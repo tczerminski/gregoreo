@@ -17,7 +17,7 @@ from gregoreo.facts.infrastructure.tenant_log import TenantLog, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import TimeSeriesStore
 from tests.faults import for_each_failure
-from tests.stores import disk_events, log_bytes, open_disk_store
+from tests.stores import definitions, disk_events, log_bytes, open_disk_store
 
 
 class SamplesPerSeries:
@@ -67,9 +67,7 @@ def test_reopening_restores_state_and_continues_at_end(path: Path) -> None:
     end = os.path.getsize(path / segment_name(0))  # one segment, from LSN 0
 
     with open_disk_store(path) as store:
-        series = store._registry.get(Labels.of(cpu))
-        assert series is not None
-        assert series.samples == [Sample(i, i * 1.5) for i in range(10)]
+        assert [s for _, _, s in store.held(cpu)] == [Sample(i, i * 1.5) for i in range(10)]
         # The next record starts at the old end; the sample is its first entry.
         assert store.append(cpu, timestamp=10, value=0.0) == end + HEADER_SIZE
 
@@ -116,9 +114,10 @@ def test_label_too_long_leaves_log_state_and_projections_untouched(path: Path) -
     labels = {"__name__": "x" * 256}
     with open_disk_store(path, projections=[view]) as store:
         size = log_bytes(path)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="label too long: 'xxx"):
             store.append(labels, timestamp=1, value=1.0)
-        assert store._registry.get(Labels.of(labels)) is None
+        assert definitions(store) == []
+        assert store.latest({}) == []
     assert view.counts == {}
     assert log_bytes(path) == size
 
@@ -221,16 +220,19 @@ def test_resend_after_crash_writes_each_sample_once() -> None:
             for r in entries
             if isinstance(r.event, SampleAppended)
         )
-        assert len(written) == len(batch) and set(written.values()) == {1}
+        assert len(written) == len(batch)
+        assert set(written.values()) == {1}
 
     # The retry adds no write to the first send's: it wrote nothing at all.
     writes = for_each_failure(scenario, check)
-    assert writes > 5 and writes == for_each_failure(send, check)
+    assert writes > 5
+    assert writes == for_each_failure(send, check)
     # Restored from a rolled segment's snapshot, not segment 0's empty one:
     # the path the comment above describes was taken. Not at every crash
     # point: one after the first send's record, before its roll, restarts
     # from segment 0, as a restart rolls nothing (docs/adr/0029).
-    assert snapshots and any(lsn > 0 for lsn in snapshots)
+    assert snapshots
+    assert any(lsn > 0 for lsn in snapshots)
 
 
 # --- the guard: no empty label value reaches the log (docs/adr/0037) -------------
@@ -249,7 +251,8 @@ def test_append_batch_rejects_an_empty_label_value(path: Path) -> None:
         assert [(i, type(e), str(e)) for i, e in result.rejected] == [
             (1, ValueError, "label 'b' has an empty value")
         ]
-        assert result.lsns[0] is not None and result.lsns[1] is None
+        assert result.lsns[0] is not None
+        assert result.lsns[1] is None
         assert result.lsns[2] is not None  # the rest is written
         assert view.counts == {1: 1, 2: 1}
     # The WAL holds nothing of the rejected sample: no series with b="", no sample at 2.

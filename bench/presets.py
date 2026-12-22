@@ -62,10 +62,10 @@ FULL = Preset(
     noise_repeats=3,
     caps=(
         "Data time shrinks with N (memory: N=100 600 s, N=1000 180 s, N=10000 60 s): "
-        "N=10000 x K=100 costs about 1 s of CPU per second of data for push and "
-        "2.5 s for the three pollers.",
-        "With 60 s of data, N=10000 sees a single 60 s poll tick: its utilization is "
-        "right on average, its latency and miss statistics come from smaller N.",
+        "the benchmark spends about 3.5 s of CPU per second of data on N=10000 x "
+        "K=100, push and the three pollers together.",
+        "With 60 s of data, N=10000 sees a single 60 s poll tick: its delay and miss "
+        "statistics come from smaller N.",
         "WAL mode runs only N=100 (120 s of data): one sync per sample makes "
         "N=1000 already slower than real time on a laptop SSD.",
         "Spike (10x series for 30 s) runs up to N=1000 in memory mode (N=10000 "
@@ -148,13 +148,12 @@ def plan(preset: Preset) -> tuple[list[Job], list[str]]:
                         run_ks = tuple(k for k in ks if k <= preset.spike_max_k_large_n)
                     elif mode == "wal":
                         run_ks = tuple(k for k in ks if k in preset.wal_spike_ks)
-                for k in ks:
-                    if k not in run_ks:
-                        skipped.append(f"{scenario} {mode} N={n} K={k}")
+                skipped += [f"{scenario} {mode} N={n} K={k}" for k in ks if k not in run_ks]
                 if run_ks:
                     jobs.append(Job(scenario, mode, n, duration, run_ks))
     scenario, mode, n, k = preset.noise_config
     duration = (preset.memory_durations if mode == "memory" else preset.wal_durations)[n]
-    for repeat in range(1, preset.noise_repeats):
-        jobs.append(Job(scenario, mode, n, duration, (k,), repeat))
+    jobs += [
+        Job(scenario, mode, n, duration, (k,), repeat) for repeat in range(1, preset.noise_repeats)
+    ]
     return jobs, skipped

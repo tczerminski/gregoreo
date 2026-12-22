@@ -100,6 +100,7 @@ from gregoreo.ingest.adapters.remote_write.http_ingest import serve  # noqa: E40
 from gregoreo.ingest.application.config import load_config  # noqa: E402
 from gregoreo.ingest.application.delivery import Refusing  # noqa: E402
 from gregoreo.ingest.infrastructure.compactor import disk_compactor  # noqa: E402
+from tests.background import in_background  # noqa: E402
 from tests.ingest_process import IngestProcess  # noqa: E402
 from tests.kill_rule import check, recovered, sent_batches, write_config  # noqa: E402
 
@@ -126,7 +127,7 @@ DEADLINE_S = 10.0
 # this one wait, where the slowness was seen. Decided: the latter, 60 s, six
 # times the deadline that was missed, still far inside the test's
 # RUN_TIMEOUT_S; a mount slower than that is reported with LazyFS's own
-# output (_wait_mounted), not just a timeout.
+# output (wait_mounted), not just a timeout.
 FIRST_MOUNT_DEADLINE_S = 60.0
 COL_DEADLINE_S = 30.0  # for a `.col` to appear: only ever reached when the run fails
 
@@ -244,7 +245,7 @@ def ingest_mutant(argv: list[str]) -> None:
 # --- LazyFS ----------------------------------------------------------------------
 
 
-def _wait_mounted(
+def wait_mounted(
     process: subprocess.Popen[Any], mount: Path, stderr: Path, deadline_s: float
 ) -> None:
     """Return once `mount` is mounted; else fail with what LazyFS said.
@@ -313,23 +314,22 @@ class LazyFS:
         # the bare name `lazyfs.toml`; main.cpp parses the config before it
         # mounts or daemonises, so the working directory is the only thing
         # it needs. Every other path it gets is absolute, as `work` is.
-        # LazyFS aborts on unmount ("terminate called without an active
-        # exception", a thread it doesn't join): harmless, but no core file.
         # Its stderr goes to a file, read only when the mount fails: a pipe
         # nobody reads could fill and stall it.
         stderr = work / "lazyfs.stderr"
         with open(stderr, "wb") as sink:
             self._process = subprocess.Popen(
-                [LAZYFS, str(self.mount), "--config-path", config.name]
-                + ["-o", "allow_other", "-o", "modules=subdir", "-o", f"subdir={root}"]
-                + ["-s", "-f"],
+                [
+                    *(LAZYFS, str(self.mount), "--config-path", config.name),
+                    *("-o", "allow_other", "-o", "modules=subdir", "-o", f"subdir={root}"),
+                    *("-s", "-f"),
+                ],
                 stdout=subprocess.DEVNULL,
                 stderr=sink,
                 cwd=work,
-                preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)),
             )
         first = not LazyFS._mounted_before
-        _wait_mounted(
+        wait_mounted(
             self._process, self.mount, stderr, FIRST_MOUNT_DEADLINE_S if first else DEADLINE_S
         )
         LazyFS._mounted_before = True
@@ -376,7 +376,7 @@ class LazyFS:
         _until(
             lambda: (
                 subprocess.run(
-                    ["fusermount3", "-u", str(self.mount)], stderr=subprocess.DEVNULL
+                    ["fusermount3", "-u", str(self.mount)], stderr=subprocess.DEVNULL, check=False
                 ).returncode
                 == 0
             ),
@@ -484,26 +484,21 @@ def run(seed: int, cuts: int) -> int:
                 process = IngestProcess(config, data, command=command)
                 startup = time.monotonic() - started
                 stop = threading.Event()
-                sender = threading.Thread(
-                    target=sent_batches,
-                    args=(process, cut, len(out["sent"]), stop, out),
-                    daemon=True,
-                )
-                sender.start()
-                time.sleep(rng.uniform(0.1, 0.8))
-                if cut in COL_CUTS:
-                    deadline = time.monotonic() + COL_DEADLINE_S
-                    while not set(_cols(data)) - cols_before:
-                        assert time.monotonic() < deadline, "".join(process.lines)
-                        time.sleep(0.01)
-                power_cut(process, lazyfs)
-                cols = set(_cols(data))
-                cuts_with_new_col += bool(cols - cols_before)
-                cols_before = cols
-                stop.set()
-                sender.join(DEADLINE_S)
-                assert not sender.is_alive()
-                assert out.get("error") is None, out["error"]
+                sending = in_background(sent_batches, process, cut, len(out["sent"]), stop, out)
+                try:
+                    time.sleep(rng.uniform(0.1, 0.8))
+                    if cut in COL_CUTS:
+                        deadline = time.monotonic() + COL_DEADLINE_S
+                        while not set(_cols(data)) - cols_before:
+                            assert time.monotonic() < deadline, "".join(process.lines)
+                            time.sleep(0.01)
+                    power_cut(process, lazyfs)
+                    cols = set(_cols(data))
+                    cuts_with_new_col += bool(cols - cols_before)
+                    cols_before = cols
+                finally:
+                    stop.set()
+                sending.result(DEADLINE_S)  # raises what the sender raised
         finally:
             lazyfs.close()
 
@@ -577,7 +572,8 @@ def shrink() -> int:
         assert os.path.getsize(data / SEGMENT) == cut + len(torn)
         medium, wal = _log(data, ops)
         assert [payload for _, _, payload in wal.recover()] == [b"first", b"second"]
-        assert wal.end == cut and os.path.getsize(data / SEGMENT) == cut
+        assert wal.end == cut
+        assert os.path.getsize(data / SEGMENT) == cut
         wal.close()
         medium.close()
         lazyfs.clear_cache()
@@ -623,6 +619,12 @@ def main(argv: list[str]) -> int:
     runs.add_argument("--cuts", type=int, default=CUTS)
     commands.add_parser("shrink", help="a cut torn tail and the next append survive power cuts")
     args = parser.parse_args(argv)
+    # LazyFS aborts on unmount, over a thread it doesn't join ("terminate
+    # called without an active exception"): harmless, but no core file. Every
+    # child inherits the limit. Not a `preexec_fn` of LazyFS's own start: it
+    # runs Python between fork and exec, and can deadlock there on a lock
+    # another thread held at the fork.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if args.command == "shrink":
         return shrink()
     return run(args.seed, args.cuts)

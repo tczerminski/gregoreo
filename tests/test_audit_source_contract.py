@@ -24,7 +24,7 @@ from gregoreo.facts.domain.audit import TransitionEntry
 from gregoreo.facts.domain.checks.base import Alert
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
-from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium
+from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application.config import load_config
 from tests.deliver_fakes import ScriptedAuditSource
@@ -81,14 +81,15 @@ def _damage_second_transition(medium: MemoryMedium) -> int:
     """The record of the write holding the second transition becomes one that
     fails its checksum (the memory medium's flipped byte), with valid records
     after it: damage, not a torn tail. Its LSN."""
-    entries = medium._files[AUDIT].entries
+    entries = medium.content(AUDIT)
     _, second = sorted(
         {position[0] for poll in _reference(medium)[0] for position, entry in poll
          if isinstance(entry, TransitionEntry)}
     )  # fmt: skip
     at = next(i for i, entry in enumerate(whole_records(medium, AUDIT)) if entry[0] == second)
     assert at < len(entries) - 1
-    entries[at] = _TORN
+    entries[at] = TORN
+    medium.replace(AUDIT, entries)
     damaged: int = second
     return damaged
 
@@ -139,8 +140,10 @@ def test_damage_is_a_problem_after_what_came_before_it(
         if source.problem is not None:
             break
     # Read twice, so the second look agrees: then it is a problem.
-    assert isinstance(source.problem, str) and source.problem
-    assert items and all(offset < damaged for (offset, _), _ in items)
+    assert isinstance(source.problem, str)
+    assert source.problem
+    assert items
+    assert all(offset < damaged for (offset, _), _ in items)
     transitions = [entry for _, entry in items if isinstance(entry, TransitionEntry)]
     assert [t.lsn for t in transitions] == [lsns[0]]
     # Sticky: nothing after the damage is handed out.

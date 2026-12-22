@@ -28,7 +28,7 @@ from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
-from gregoreo.query import open_explorer, open_live_shard, open_series_log
+from gregoreo.query import open_explorer, open_live_shard, open_series_cache, open_series_log
 from gregoreo.query.application.chart import SeriesAnswer, episode_chart
 from gregoreo.query.application.evidence import check, evidence, shard, timeline
 from gregoreo.query.application.explorer import ConfiguredChecks, Explorer
@@ -79,7 +79,9 @@ def fired(data: Path) -> list[int]:
         store.append(A, 2_000, 0.1)
         second = store.append(A, 3_000, 0.97)
         third = store.append(B, 3_000, 0.99)
-    assert first is not None and second is not None and third is not None
+    assert first is not None
+    assert second is not None
+    assert third is not None
     return [first, second, third]
 
 
@@ -195,8 +197,10 @@ def test_a_query_starts_with_no_audit_and_follows_the_first_ingest(tmp_path: Pat
         assert empty["reader"]["caught_up"] is True
         assert empty["reader"]["audit_problem"] is None
         assert empty["reader"]["series_problem"] is None
+        assert live.newest() is None
         fired(data)
         live.tick()
+        assert live.newest() == 3_000
         assert live.shard()["lsn"] == fresh(data).view.lsn
         assert [a["check"] for a in live.shard()["open_alerts"]] == ["hot", "hot"]
         # A series appended after the cache's first fold is followed too.
@@ -295,7 +299,8 @@ def test_a_long_audit_is_folded_a_chunk_per_tick_and_ends_as_a_fresh_fold(tmp_pa
                 break
             assert answer["reader"]["caught_up"] is False
         assert answer["reader"]["caught_up"] is True
-        assert seen == sorted(seen) and len(set(seen)) > 3
+        assert seen == sorted(seen)
+        assert len(set(seen)) > 3
         assert {k: v for k, v in answer.items() if k != "reader"} == shard(fresh(data).view)
 
 
@@ -359,9 +364,7 @@ def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_p
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.1)
-    with open_live_shard(data, tenant(hot())) as live:
-        live.tick()
-        cache = live._series
+    with open_explorer(data, tenant(hot())) as explorer, open_series_cache(data) as cache:
         charts: list[SeriesAnswer | None] = []
 
         class Hooked:
@@ -371,11 +374,14 @@ def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_p
                 return getattr(cache, name)
 
             def poll(self) -> None:
-                for alert in live.shard()["open_alerts"]:
-                    charts.append(live.series("hot", alert["group_key"], alert["opened"]["lsn"]))
+                charts.extend(
+                    live.series("hot", alert["group_key"], alert["opened"]["lsn"])
+                    for alert in live.shard()["open_alerts"]
+                )
                 cache.poll()
 
-        live._series = Hooked()
+        live = LiveShard(explorer, Hooked())
+        live.tick()
         with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
             store.append(B, 2_000, 0.99)
         live.tick()  # the hook: nothing open yet (the audit is folded after it)
@@ -395,28 +401,34 @@ def test_a_batch_ingest_writes_after_the_cache_poll_is_not_folded_before_its_ser
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.1)
-    with open_live_shard(data, tenant(hot())) as live:
-        live.tick()
-        cache = live._series
+    with open_explorer(data, tenant(hot())) as explorer, open_series_cache(data) as cache:
 
         class Racing:
             problem = None
+            armed = False
 
             def __getattr__(self, name: str) -> Any:
                 return getattr(cache, name)
 
             def poll(self) -> None:
                 cache.poll()
-                with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
-                    store.append(B, 2_000, 0.99)
+                if self.armed:
+                    self.armed = False
+                    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+                        store.append(B, 2_000, 0.99)
 
-        live._series = Racing()
+        racing = Racing()
+        live = LiveShard(explorer, racing)
         live.tick()
-        live._series = cache
+        racing.armed = True
+        live.tick()
+        assert not racing.armed  # the batch landed in that tick
         charts: list[SeriesAnswer | None] = []
         for _ in range(2):
-            for alert in live.shard()["open_alerts"]:
-                charts.append(live.series("hot", alert["group_key"], alert["opened"]["lsn"]))
+            charts.extend(
+                live.series("hot", alert["group_key"], alert["opened"]["lsn"])
+                for alert in live.shard()["open_alerts"]
+            )
             live.tick()
     assert None not in charts
     assert [chart["note"] for chart in charts if chart] == [None]
@@ -490,12 +502,14 @@ def test_a_transient_io_error_never_stops_query(tmp_path: Path, ticks: int, erro
         for _ in range(ticks):
             live.tick()
             reader = live.shard()["reader"]
-            assert reader["audit_problem"] is None and reader["series_problem"] is None
+            assert reader["audit_problem"] is None
+            assert reader["series_problem"] is None
             assert reader["audit_doubt"] == reader["series_doubt"] == str(error), reader
         audit_ops.fail = series_ops.fail = 0
         live.tick()
         reader = live.shard()["reader"]
-        assert reader["audit_doubt"] is None and reader["series_doubt"] is None, reader
+        assert reader["audit_doubt"] is None, reader
+        assert reader["series_doubt"] is None, reader
         expected = fresh(data, tenant(hot()))
         assert {k: v for k, v in live.shard().items() if k != "reader"} == shard(expected.view)
         chart = _chart(live, "hot", KEY_B, opened)

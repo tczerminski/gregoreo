@@ -17,9 +17,9 @@ commands from `TimeSeriesStore`.
 
 A dashed border means planned, not built yet: escalations, cold storage,
 the `compact`, `downsample`, `audit` and `deliver` processes reporting
-events to `ingest` (`deliver` exists and only journals), decisions
-recorded as WAL events, hash-linked audit chunks, the query side's PromQL (ADR 0032,
-ADR 0019 and ADR 0031, amendments of 2026-12-13), the check language
+events to `ingest` (`deliver` exists and only journals), hash-linked
+audit chunks, the query side's PromQL (ADR 0032, ADR 0019 and ADR 0031,
+amendments of 2026-12-13), the check language
 with its watermark and config compiler (ADR 0044), notification adapters,
 on-call schedules, overrides and escalation policies (ADR 0059), and
 aggregating shards (ADR 0020's amendment of 2026-12-17).
@@ -90,7 +90,7 @@ decides with the one in force then.
 
 Decisions are recorded facts (ADR 0049). Before a batch is written, each
 applied check decides its samples on the side (`Deciding`, through each
-check's `CheckBatch`), leaving the check as it was. A sample's decisions,
+check's `CheckScratchpad`), leaving the check as it was. A sample's decisions,
 `SeriesPhaseChanged` and `AlertChanged`, are written right after it, in
 the same record, in the canonical order, so the two are durable together
 or not at all, with no second sync. Once the record is durable, `apply`
@@ -121,9 +121,9 @@ flowchart LR
   registry --> defined[SeriesDefined]:::event
   registry --> appended[SampleAppended]:::event
   appended --> route{{"route the sample to the checks that observe its series"}}:::policy
-  registry --> deciding{{"before the write: each applied check decides the sample on the side (Deciding, CheckBatch); a unit too big for a record refuses the sample"}}:::policy
+  registry --> deciding{{"before the write: each applied check decides the sample on the side (Deciding, CheckScratchpad); a unit too big for a record refuses the sample"}}:::policy
   deciding --> recorded[SeriesPhaseChanged · AlertChanged, in the sample's record]:::event
-  route --> check[check: threshold, per series: debounce as a count of samples or a duration]:::aggregate
+  route --> check[check: per series, the series phase machine: threshold, debounce as a count of samples or a duration]:::aggregate
   check --> group{{"first series of a group FIRING → trigger; last one leaves → resolve"}}:::policy
   group --> transition[AlertTransition, cause = sample]:::event
   recorded --> ledger{{"after the write, and on replay: what apply decides again = what was recorded (DecisionLedger); the first difference → quarantine the check at that sample, DecisionMismatch"}}:::policy
@@ -175,7 +175,7 @@ flowchart LR
   notifier -. failed .-> retry{{"not delivered → stays pending, sent again next round; the first failed round also writes DeliveryFailing (section 7)"}}:::policy
   retry --> deliver
   delivered --> escalate{{"escalation check over delivery facts: no ack within N wall-clock ticks → escalate"}}:::planned
-  ticks[WallClockTick, reported by deliver]:::planned --> escalate
+  ticks[WallClockTicked, reported by deliver]:::planned --> escalate
   escalate --> escalated[Escalated]:::planned
   notifier -.-> adapters[notification adapters: SMTP, webhook, Slack, PagerDuty, Opsgenie, gregoreo]:::planned
   oncall([on-call lead]):::actor -.-> override[override: this person instead, from then until then]:::planned
@@ -535,7 +535,7 @@ flowchart LR
   appended[SampleAppended]:::event --> ops[operators: increase / rate, ratio by key, absent; state per key declared]:::planned
   facts[AlertTransition · Delivered · CheckQuarantined · ConfigApplied · SeriesDropped]:::event --> ops
   watermark[Watermark: tenant data time reached T]:::planned --> ops
-  ticks[WallClockTick: the wall clock read T, reported by deliver]:::planned --> ops
+  ticks[WallClockTicked: the wall clock read T, reported by deliver]:::planned --> ops
   ops --> stale{{"series silent past stale_after in data time → leaves the aggregate, named in the evidence"}}:::planned
   ops --> machine[series phase machine, debounce]:::aggregate
   machine --> transition[AlertTransition with evidence]:::event

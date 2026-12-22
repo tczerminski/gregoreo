@@ -26,7 +26,7 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from tests.faults import for_each_failure
 from tests.stores import disk_events, memory_events, open_disk_store
-from tests.test_drop_series import _store as _tenant_store
+from tests.test_drop_series import store_on as _tenant_store
 from tests.test_retention import Clock
 
 FIRING = Alert.State.FIRING
@@ -37,17 +37,17 @@ ONCALL = Receipt("alice", "slack", "#oncall")
 class FlakyNotifier:
     """Records deliveries; fails while `down` is set, or on the given call numbers."""
 
-    def __init__(self, down: bool = False, fail_on_calls: tuple[int, ...] = ()) -> None:
+    def __init__(self, *, down: bool = False, fail_on_calls: tuple[int, ...] = ()) -> None:
         self.down = down
         self.fail_on_calls = set(fail_on_calls)
         self.calls = 0
         self.sent: list[Notification] = []
 
-    def notify(self, transition: Notification) -> list[Receipt]:
+    def notify(self, notification: Notification) -> list[Receipt]:
         self.calls += 1
         if self.down or self.calls in self.fail_on_calls:
             raise RuntimeError("notifier is down")
-        self.sent.append(transition)
+        self.sent.append(notification)
         return [ONCALL]
 
     @property
@@ -244,8 +244,9 @@ def test_projections_see_delivered_live_on_replay_and_on_warm_up(path: Path) -> 
 
 
 def test_delivered_records_what_to_whom_how_where_and_when(path: Path) -> None:
-    class TwoWays:
-        def notify(self, transition: Notification) -> list[Receipt]:
+    class TwoWays(Notifier):
+        @override
+        def notify(self, notification: Notification) -> list[Receipt]:
             return [
                 Receipt("alice", "slack", "#oncall", reference="msg-1"),
                 Receipt("bob", "pager", "+48 600 000 000"),
@@ -286,8 +287,9 @@ def test_delivered_records_what_to_whom_how_where_and_when(path: Path) -> None:
 
 
 def test_sent_to_nobody_still_moves_the_position(path: Path) -> None:
-    class Nobody:
-        def notify(self, transition: Notification) -> list[Receipt]:
+    class Nobody(Notifier):
+        @override
+        def notify(self, notification: Notification) -> list[Receipt]:
             return []
 
     with open_disk_store(path, [cpu_high()], Nobody()) as store:
@@ -332,11 +334,12 @@ def test_a_round_with_no_receipts_and_no_progress_writes_nothing() -> None:
     # receipts), the second fails: the position can't pass their shared LSN
     # and nothing went out to anyone, so the round leaves no Delivered; its
     # failure is a fact (problems as facts), the only record it leaves.
-    class SilentThenDown:
+    class SilentThenDown(Notifier):
         def __init__(self) -> None:
             self.calls = 0
 
-        def notify(self, transition: Notification) -> list[Receipt]:
+        @override
+        def notify(self, notification: Notification) -> list[Receipt]:
             self.calls += 1
             if self.calls > 1:
                 raise RuntimeError("notifier is down")
@@ -534,7 +537,8 @@ def test_the_facts_are_audited_in_lsn_order_with_their_batch() -> None:
         "DeliveryFailingEntry",  # cpu_very_high did not
     ]
     assert [e.lsn for e in entries] == sorted(e.lsn for e in entries)
-    assert {e.lsn for e in entries[1:5]} == {poisoned} and poisoned < entries[5].lsn
+    assert {e.lsn for e in entries[1:5]} == {poisoned}
+    assert poisoned < entries[5].lsn
     # And a restart's catch-up leaves them as they are.
     with _tenant_store(m.crash(), Clock(5), healthy(), FlakyNotifier(down=True)) as store:
         assert list(store.audit())[: len(entries)] == entries

@@ -305,7 +305,7 @@ def test_the_reader_refuses_a_frame_that_expands_beyond_the_cap(
 ) -> None:
     # A real cap is gigabytes; shrunk here so the refusal is reachable.
     write_corpus(tmp_path / "c", _sample_corpus())
-    monkeypatch.setattr("bench.corpus._MAX_EXPANDED", 10)
+    monkeypatch.setattr("bench.corpus.MAX_EXPANDED", 10)
     with pytest.raises(CorpusError, match="expands"):
         read_corpus(tmp_path / "c")
 
@@ -348,9 +348,9 @@ def test_any_corpus_round_trips(tmp_path_factory: pytest.TempPathFactory, corpus
     assert corpus_digest(back) == corpus_digest(corpus)
 
 
-@given(st.binary(max_size=4096), st.booleans())
+@given(data=st.binary(max_size=4096), as_zstd=st.booleans())
 def test_the_reader_refuses_garbage_with_corpus_error_only(
-    tmp_path_factory: pytest.TempPathFactory, data: bytes, as_zstd: bool
+    tmp_path_factory: pytest.TempPathFactory, data: bytes, *, as_zstd: bool
 ) -> None:
     path = tmp_path_factory.mktemp("garbage") / "c"
     path.write_bytes(zstd.compress(data) if as_zstd else data)

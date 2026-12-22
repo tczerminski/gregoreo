@@ -2,15 +2,15 @@
 answering "why did it happen, and who knows?" (docs/adr/0045, the status
 board). Its state as badges, its cards (alert_cards.py), a chart fitted to
 the episode (`fitted`) in a wide and a phone layout, its time strip, the
-check's machine around each edge as a marble diagram (marbles.py), and its
+series phase machine around each edge as a marble diagram (marbles.py), and its
 episode timeline beside its versions' definitions.
 
 Why a module of its own, apart from pages.py's check page: the two pages
 share only their parts (page_parts.py, alert_cards.py), and together they
 outgrew the module limit (about 600 lines). The alert page is the one
 that draws charts and strips, so the cut is there; pages.py keeps the
-check page and re-exports `episode_page` and the chart sizes, where the
-callers have always found them.
+check page, and `episode_page` and the chart sizes are imported from
+here.
 """
 
 from collections.abc import Mapping, Sequence

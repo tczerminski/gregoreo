@@ -15,8 +15,8 @@ restart, a slow disk or a replayed log would elect differently than live
 did, and recovery could not check a change against its log) or this. The
 cost: clock skew between replicas moves a failover by the skew.
 
-Driven like the registry: `HALeaders.batch()` decides a batch's samples
-without changing anything (`HABatch.decide`, `undo` when the registry then
+Driven like the registry: `HALeaders.scratchpad()` decides a batch's samples
+without changing anything (`ScrapingScratchpad.decide`, `undo` when the registry then
 refuses the sample), and only after the batch is durable does the store
 `apply` the changes and `observe` the accepted samples, live and on replay
 alike.
@@ -100,9 +100,9 @@ class HALeaders:
     def config(self) -> HAConfig | None:
         return self._config
 
-    def batch(self) -> HABatch:
+    def scratchpad(self) -> ScrapingScratchpad:
         """Decide the samples of one batch before any of them is applied."""
-        return HABatch(self)
+        return ScrapingScratchpad(self, self._table)
 
     def apply(self, event: HALeaderChanged | HAConfigApplied) -> None:
         """Take a durable fact: a leader change, or another HA config.
@@ -114,15 +114,17 @@ class HALeaders:
         restart with a new timeout would re-elect every cluster, a change
         event per cluster for nothing, and a leader could change to a
         replica that was not even sending) or keeping them (this): a leader
-        no longer sending is replaced by the timeout rule anyway, within
-        `failover_timeout` of the next sample, and HA turned off and on again
+        no longer sending is replaced by the timeout rule anyway, by the
+        first sample of another replica strictly after `last_seen +
+        failover_timeout`, and HA turned off and on again
         starts from leaders whose `last_seen` stopped moving while it was off.
 
         Two costs, accepted:
         - the replica label renamed, its values changing with it, and the
           store restarted quickly: no replica is the leader any more, so the
           cluster's samples are dropped until `t > last_seen + timeout`, a
-          gap of up to `failover_timeout`;
+          gap longer than `failover_timeout` by up to one scrape interval
+          (the first sample to take over is the first strictly after it);
         - a row for a cluster value no longer sent is never pruned (also
           those kept while HA is off), so it stays in every snapshot. A row
           is two short strings and a number per cluster ever seen.
@@ -161,17 +163,24 @@ class HALeaders:
         self._config = config
 
 
-class HABatch:
+class ScrapingScratchpad:
     """Decides a batch's samples without changing the leaders.
 
     A batch is written as a whole before anything is applied, so a decision
     must already see the earlier decisions of its batch: a leader elected by
     its first sample, a `last_seen` moved by its second. They are kept here,
-    on the side, as RecordBatch keeps definitions (ingest/domain/registry.py).
+    on the side, as RecordScratchpad keeps definitions (ingest/domain/registry.py).
+
+    A scratchpad is not held across `HALeaders.restore`: it overlays tentative
+    decisions on the table it was made over, which a restore rebinds. The
+    store restores only at start, before any batch.
     """
 
-    def __init__(self, leaders: HALeaders) -> None:
+    def __init__(self, leaders: HALeaders, table: Mapping[str, tuple[str, int]]) -> None:
         self._leaders = leaders
+        # The leaders' own table, read-only here: `HALeaders.table()` copies it,
+        # which would cost every cluster per batch.
+        self._leaders_table = table
         self._table: dict[str, tuple[str, int]] = {}  # clusters this batch moved
         # What `undo` puts back: (cluster, its entry before, or None for
         # none), or () for a decision that changed nothing, or None for no
@@ -207,7 +216,7 @@ class HABatch:
         # a closure: this runs once per sample.
         current = self._table.get(cluster)
         if current is None:
-            current = self._leaders._table.get(cluster)
+            current = self._leaders_table.get(cluster)
         if current is None:
             change: HALeaderChanged | None = HALeaderChanged(cluster, None, replica, timestamp)
             entry = (replica, timestamp)
@@ -240,7 +249,7 @@ class HABatch:
         `decide` returned: it is not written, not applied, and decided
         nothing. Undoing a sample that passed or was dropped changes nothing.
 
-        RuntimeError with no decision to take back, as RecordBatch.undo.
+        RuntimeError with no decision to take back, as RecordScratchpad.undo.
         """
         match self._undo:
             case (cluster, previous):

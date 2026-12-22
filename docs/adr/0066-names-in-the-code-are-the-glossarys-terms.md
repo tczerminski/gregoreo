@@ -189,8 +189,8 @@ allow-list.
     its return for a posted item),
     `TimeSeriesStore.append_batch`'s `_bounds` and `encode_events`'
     `_encode_entry`;
-  - once per delivery round: `TimeSeriesStore.deliver`'s three (`_forget`,
-    `_retain`, `_snapshot`) and `_deliver_round`'s two (`_record_round`,
+  - once per delivery round: `TimeSeriesStore.deliver`'s two (`_forget`,
+    `_retain`) and `_deliver_round`'s two (`_record_round`,
     `_delivery_fact`);
   - once per compaction job started: `Compactor.maybe_start`'s eight (six
     steps, the `run` each `_step` wraps, and the build's done callback),
@@ -365,3 +365,115 @@ are public: the marble diagrams of `gregoreo/facts/docs/checks.md` are
 written in the check files' grammar and read through them, a second user
 outside the package (as private names, the closure rule would fold the
 debounce parser into its one caller in `gregoreo/`).
+
+## Amended 2026-12-21: the scratchpads
+
+Three types decided on the side for the record about to be written, and
+dropped after it, were each called a batch: `CheckBatch` (a check's phase
+and alert decisions), `RecordBatch` (the registry's definitions and
+duplicates) and `HABatch` (the scraping leaders' elections). "Batch" is
+already the word for the samples one request carries (ADR 0013's group
+commit, the writer's batches, remote write's batch), so one word named
+two things: the samples, and what is decided about them on the side.
+
+Decided: the three are scratchpads, `CheckScratchpad`, `RecordScratchpad`
+and `ScrapingScratchpad`, one glossary entry "Scratchpad" for all three.
+The factory methods that make them follow the type: `Check.scratchpad()`,
+`SeriesRegistry.scratchpad()`, `HALeaders.scratchpad()` and
+`DecidingProjection.scratchpad`; the module `checks/batch.py` is
+`checks/scratchpad.py`. A method named `batch()` returning a scratchpad
+would be two words for one thing. "Batch" stays wherever it means the
+samples.
+
+So `HABatch` leaves the acronym rule's list above, and the closure costs'
+list reads `RecordScratchpad.record` and `ScrapingScratchpad.decide` where
+it says `RecordBatch.record` and `HABatch.decide`. The HA family
+(`HALeaders`, `HALeaderChanged`, `HAConfig` and the rest) is not renamed
+here. A rename only: no stored or wire string carries any of the three
+names, so no byte changes.
+
+## Amended 2026-12-21: the series phase machine is its own type
+
+The third amendment above left open "moving the per-series automaton out
+of `Check`": `Check` was two things in one class of 689 lines. It was the
+aggregate over many series (their states, groups, each group's count of
+firing series, two outboxes, a snapshot), and it was the machine one
+series runs (`edge`, `evaluate`, `_step`, `_continued`, `_wait`, and the
+window a phase change records). The glossary, the event-storming map and
+ADR 0044 already called the second the "series phase machine", with no
+code name; the code and the docs also called it the debounce machine,
+the threshold automaton, and said "the check is the eFSM".
+
+Options were:
+
+1. **Leave it in `Check`**, and do only the smaller changes around it.
+   `Check` keeps saying it is the eFSM while it holds N series, and the
+   glossary's term keeps no code name.
+2. **Nest it, `Check.Machine`**, as this ADR's inner-types rule reads at
+   first sight. Nested, it says it is the check's alone. It is not: it
+   holds no state of the check's (four guards fixed when built, and a pure
+   step over a `SeriesState` it is handed), ADR 0044 ends every check's
+   pipeline of operators in this one machine, and a test steps it with no
+   aggregate around it.
+3. **Its own module and type (chosen):** `SeriesPhaseMachine` in
+   `facts/domain/checks/series_phase_machine.py`, a frozen value of its
+   four guards, beside `series_state.py`.
+4. **Nest `SeriesState` in the machine**, its state for one series. Not
+   done: one machine serves every series of a check, so the state is the
+   series', not the machine object's; and `SeriesState` is a term with its
+   own codec, read by `query` and by many tests.
+
+Decided:
+
+- **The series phase machine is the eFSM; a check runs one over each of
+  its series.** The bullet above that says "the check is the extended
+  finite state machine" now reads so: the finite state, the extended
+  variables, the guards and the table are the machine's. One name for it,
+  `SeriesPhaseMachine`, in the glossary; the synonyms are swept from the
+  code and the living docs.
+- **The move is verbatim.** `edge`, `evaluate`, `_step`, `_continued` and
+  `_wait` keep their names and bodies; the closure that gave a phase
+  change its window becomes the method `window(edge, before, after, now)`.
+  `Check` keeps `evaluate(current, sample)` and `phase_change(...)` as
+  thin methods over the machine: they are the seams test doubles override.
+  `Check.edge` moves with no delegator, which would be a second name.
+- **The guards are stored once.** `Check.threshold`, `debounce`,
+  `resolve_debounce` and `max_gap` are read-only properties over the
+  machine. Two copies could disagree; assigning one now raises
+  `AttributeError`. That closes a hole rather than losing a feature:
+  before, `check.threshold = 0.9` changed what the check decided and what
+  `definition()` said, while the version, cached at the first read, kept
+  naming the old definition, so two definitions ran under one identity
+  (ADR 0026).
+- **The guards are validated by `Check`, as before**, in the same order
+  and with the same messages (`max_gap`, then `independent_by`, then the
+  threshold). The machine takes its guards as given; moving the checks
+  into it would change which message a doubly wrong definition gets.
+- **`phases.SampleEdge`**, the seven edges a sample takes, and `edge_of`
+  overloaded so that the default cause returns it. `window` then matches
+  every sample edge with no `DROPPED` arm that no input reaches; the last
+  arm of the match keeps a `no branch` pragma, reworded, as the last arm
+  of any exhaustive match without a wildcard does (ADR 0068). A test holds
+  that `SampleEdge` is exactly the edges of the table's sample rows.
+
+Not done, and why: renaming `evaluate` to `step` (the domain verb is
+"evaluate", and unchanged names keep the change a move); one pass that
+returns the state, the edge and the window together (it would save calls a
+sample, but `evaluate` returning a state and `phase_change` deriving the
+fact from the pair are the seams of about 20 test doubles); making
+`DROPPED` reach `window` (the drop would have to invent an `after` and a
+`now` the arm does not read).
+
+Consequences: one more Python call per evaluation (the delegation to
+`SeriesPhaseMachine.evaluate`). Live, a sample is evaluated twice per check
+that observes it (the scratchpad's `decide`, then `apply`), so 2K more calls
+a sample for K checks; on replay once, K more (measured: 2, 4, 6 and 1, 2,
+3 for K = 1, 2, 3). No new allocation; an evaluation that takes an edge
+builds one closure and one tuple fewer, since the window's closure is gone
+(live, two of each per sample and check). With the decision ledger's change
+of the same day (ADR 0068), which takes one `holds` call off every sample,
+the two together cost 2K − 1 and K − 1. No
+behaviour, byte or check identity changes; `EVALUATION_SEMANTICS` stays 1.
+`check.py` falls to about 550 lines. What would change this: a second
+builder of machines (the check language's operators), which would then
+decide its own refusal order.

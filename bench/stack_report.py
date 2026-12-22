@@ -21,7 +21,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter
 
-from bench.charts import LIGHT, THEMED, C, Format, Row, _frame, _marker, _save, use
+from bench.charts import LIGHT, THEMED, C, Format, Row, draw_marker, frame, save, use
 
 # Colours come from the active theme (bench/charts.py), read at draw time:
 # VictoriaMetrics alone is the faintest step of vmalert's orange (the same
@@ -135,7 +135,7 @@ def _bars(
     """Horizontal bars, one group per (N, K), one bar per stack; tuned runs left out."""
     totals = [t for t in totals if not t["tuned"]]
     groups = sorted({(t["n"], t["k"]) for t in totals})
-    fig, ax = _frame(fmt, title, subtitle, meta, left=0.2, right=0.95)
+    fig, ax = frame(fmt, title, subtitle, meta, left=0.2, right=0.95)
     per_group = max(sum(1 for t in totals if (t["n"], t["k"]) == g) for g in groups)
     height = 0.8 / per_group
     biggest = max(t[key] for t in totals)
@@ -184,9 +184,12 @@ def chart_cpu(totals: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] |
         f"{_cores(g['cpu'])} of CPU; VictoriaMetrics + vmalert every {vm['interval']} s use "
         f"{_cores(vm['cpu'])}"
     )
+    # The input follows meta.json, as `_input_path` words it in the report: a run from
+    # before remote write has no `protocol` and was fed the text format.
+    fed = "text format" if meta.get("protocol", "text") == "text" else "remote write"
     subtitle = (
         "CPU (user + system) of every process of the stack, from the OS, over the run. Both "
-        "receive the same scrapes over HTTP (Prometheus text format); mixed workload, one "
+        f"receive the same scrapes over HTTP (Prometheus {fed}); mixed workload, one "
         f"scrape every {meta['scrape_s']} s, real time. 'storage only': no checks / no vmalert."
     )
     fig, ax = _bars(totals, "cpu", _cores, title, subtitle, meta, fmt)
@@ -232,11 +235,11 @@ def chart_latency(totals: list[Row], meta: Row, fmt: Format) -> tuple[Figure, st
         "(gregoreo) or the alert reaching an Alertmanager stand-in (vmalert). Dot: median; "
         "line: to p99."
     )
-    fig, ax = _frame(fmt, title, subtitle, meta, left=0.27, right=0.95)
+    fig, ax = frame(fmt, title, subtitle, meta, left=0.27, right=0.95)
     for y, t in enumerate(sel):
         colour = _colour(t)
         ax.plot([t["latency_p50_s"], t["latency_p99_s"]], [y, y], color=colour, lw=2, zorder=3)
-        _marker(ax, t["latency_p50_s"], y, colour)
+        draw_marker(ax, t["latency_p50_s"], y, colour)
         missed = t["anomalies"] - t["detected"]
         note = f", missed {missed} of {t['anomalies']}" if missed else ""
         ax.annotate(
@@ -276,7 +279,7 @@ def _input_path(meta: Row) -> str:
 
 
 def write_report(
-    results: Path, rows: list[Row], totals: list[Row], meta: Row, rendered: list[tuple[str, str]]
+    results: Path, totals: list[Row], meta: Row, rendered: list[tuple[str, str]]
 ) -> None:
     lines = [
         "# gregoreo vs VictoriaMetrics + vmalert: the whole stack",
@@ -362,10 +365,10 @@ def render(results: Path) -> None:
             if drawn is None:
                 break
             fig, title = drawn
-            _save(fig, out, name, fmt, title)
+            save(fig, out, name, fmt, title)
         use(LIGHT)
         if title:
             print(f"  {name}: {title}")
             rendered.append((name, title))
-    write_report(results, rows, totals, meta, rendered)
+    write_report(results, totals, meta, rendered)
     print(f"charts in {out}, report in {results / 'STACK.md'}")

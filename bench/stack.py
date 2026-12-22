@@ -20,7 +20,7 @@ What is compared:
 - `--ha`: an HA pair of senders (see `_drive`, ADR 0034). Each scrape is sent
   twice, by replicas r0 and r1 with the same `gregoreo_cluster`; gregoreo
   keeps the leader's samples, VictoriaMetrics drops the replica label and
-  deduplicates (see `_run_vm`).
+  deduplicates (see `run_vm`).
 - Storage alone (K=0: VictoriaMetrics without vmalert, gregoreo without
   checks), so the totals can be split into storing and alerting. This part is
   mostly Go against Python, and is reported as such.
@@ -57,7 +57,6 @@ import csv
 import json
 import os
 import platform
-import re
 import socket
 import statistics
 import subprocess
@@ -65,6 +64,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -84,6 +84,8 @@ from bench.workload import Workload
 from gregoreo.facts.domain.checks import Check, Debounce, Duration, Samples
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 
+# Where every run's directory is made; a test steers it by patching this name.
+RESULTS = Path(__file__).parent / "results"
 METRIC = "bench_value"
 SCRAPE_S = 10
 WORKLOAD_TICKS = 30
@@ -225,20 +227,18 @@ def rules_yaml(rules: list[Rule], interval: int, scrape_s: int = SCRAPE_S) -> st
         r = promql_rule(rule, scrape_s)
         lines.append(f"      - alert: {r['alert']}")
         lines.append(f"        expr: '{r['expr']}'")
-        for key in ("for", "keep_firing_for"):
-            if key in r:
-                lines.append(f"        {key}: {r[key]}")
+        lines += [f"        {key}: {r[key]}" for key in ("for", "keep_firing_for") if key in r]
     return "\n".join(lines) + "\n"
 
 
 # --- detection ----------------------------------------------------------------
 
-_FRACTION = re.compile(r"(\.\d{6})\d+")
-
 
 def parse_time(value: str) -> float:
     """RFC 3339 with up to nanoseconds (Go's format) -> epoch seconds."""
-    return datetime.fromisoformat(_FRACTION.sub(r"\1", value).replace("Z", "+00:00")).timestamp()
+    # fromisoformat takes more than six fraction digits on Python 3.14 (it
+    # drops what a microsecond cannot hold), so Go's nanoseconds need no trim.
+    return datetime.fromisoformat(value).timestamp()
 
 
 def match_detections(
@@ -286,7 +286,7 @@ class _Receiver(ThreadingHTTPServer):
 
 
 class _ReceiverHandler(BaseHTTPRequestHandler):
-    def do_POST(self) -> None:  # noqa: N802 (http.server's name)
+    def do_POST(self) -> None:  # http.server's name
         got = time.time()
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         self.send_response(200)
@@ -309,27 +309,29 @@ class _ReceiverHandler(BaseHTTPRequestHandler):
 # --- processes and measurement -----------------------------------------------
 
 
-def _free_port() -> int:
+def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port: int = s.getsockname()[1]
         return port
 
 
-def _wait_healthy(url: str, timeout: float = 30) -> None:
+def wait_healthy(url: str, timeout: float = 30) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
             with urllib.request.urlopen(f"{url}/health", timeout=1) as r:
                 if r.status == 200:
                     return
-        except OSError:
-            pass
+        except OSError as error:
+            if isinstance(error, urllib.error.HTTPError):
+                # A 503 while it starts: the error owns the open answer.
+                error.close()
         time.sleep(0.2)
     raise RuntimeError(f"{url} did not become healthy")
 
 
-def _tree_cpu(process: psutil.Process) -> float:
+def tree_cpu(process: psutil.Process) -> float:
     """CPU seconds, user and system, of a process and its descendants.
 
     The whole tree, not the process alone: gregoreo's compaction builds in
@@ -352,8 +354,8 @@ def _tree_cpu(process: psutil.Process) -> float:
     return total
 
 
-def _tree_rss(process: psutil.Process) -> int:
-    """RSS of a process and its live descendants, summed (see _tree_cpu for why
+def tree_rss(process: psutil.Process) -> int:
+    """RSS of a process and its live descendants, summed (see tree_cpu for why
     the tree). Pages they share (a spawned child shares few: spawn starts a
     fresh interpreter) count once per process: an overcount, kept for being
     what `ps` shows."""
@@ -364,7 +366,7 @@ def _tree_rss(process: psutil.Process) -> int:
     return total
 
 
-class _Meter:
+class Meter:
     """CPU over [start(), stop()] and RSS sampled every second, per process tree."""
 
     def __init__(self, procs: dict[str, int]) -> None:
@@ -374,12 +376,12 @@ class _Meter:
         self._thread = threading.Thread(target=self._sample, daemon=True)
 
     def _cpu(self) -> dict[str, float]:
-        return {n: _tree_cpu(p) for n, p in self.procs.items()}
+        return {n: tree_cpu(p) for n, p in self.procs.items()}
 
     def _sample(self) -> None:
         while not self._stop.wait(1.0):
             for n, p in self.procs.items():
-                self.rss[n].append(_tree_rss(p))
+                self.rss[n].append(tree_rss(p))
 
     def start(self) -> None:
         self.t0, self.cpu0 = time.time(), self._cpu()
@@ -476,7 +478,7 @@ def _send(requests: list[urllib.request.Request]) -> None:
 
 
 def _drive(
-    base_url: str, workload: Workload, ticks: int, meter: _Meter, protocol: str, ha: bool
+    base_url: str, workload: Workload, ticks: int, meter: Meter, protocol: str, *, ha: bool
 ) -> tuple[float, dict[str, Any]]:
     """Send every scrape to `base_url` in real time; measure from WARMUP_S to the end.
 
@@ -531,10 +533,10 @@ def _stop_all(procs: dict[str, subprocess.Popen[Any]]) -> None:
             p.kill()
 
 
-def _run_vm(
+def run_vm(
     cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ticks: int
 ) -> dict[str, Any]:
-    vm_port = _free_port()
+    vm_port = free_port()
     vm_url = f"http://127.0.0.1:{vm_port}"
     delay = TUNED_DELAY_S if cfg.tuned else DEFAULT_DELAY_S
     vm_args = [
@@ -567,12 +569,12 @@ def _run_vm(
         log = open(d / "vm.log", "w")  # noqa: SIM115 (closed in finally)
         logs.append(log)
         procs["vm"] = subprocess.Popen(vm_args, stdout=log, stderr=subprocess.STDOUT)
-        _wait_healthy(vm_url)
+        wait_healthy(vm_url)
         if cfg.k:
             (d / "rules.yml").write_text(rules_yaml(rules, cfg.interval))
             receiver = _Receiver()
             threading.Thread(target=receiver.serve_forever, daemon=True).start()
-            alert_port = _free_port()
+            alert_port = free_port()
             args = [
                 str(binary("vmalert-prod")),
                 f"-rule={d / 'rules.yml'}",
@@ -587,10 +589,10 @@ def _run_vm(
             log = open(d / "vmalert.log", "w")  # noqa: SIM115
             logs.append(log)
             procs["vmalert"] = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
-            _wait_healthy(f"http://127.0.0.1:{alert_port}")
+            wait_healthy(f"http://127.0.0.1:{alert_port}")
 
-        meter = _Meter({name: p.pid for name, p in procs.items()})
-        t0, row = _drive(vm_url, workload, ticks, meter, cfg.protocol, cfg.ha)
+        meter = Meter({name: p.pid for name, p in procs.items()})
+        t0, row = _drive(vm_url, workload, ticks, meter, cfg.protocol, ha=cfg.ha)
         if receiver is not None:
             row |= _summarize(match_detections(workload, t0, SCRAPE_S, receiver.alerts()))
         for name, p in procs.items():
@@ -608,8 +610,8 @@ def _run_vm(
     return row
 
 
-def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> dict[str, Any]:
-    port = _free_port()
+def run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> dict[str, Any]:
+    port = free_port()
     out = d / "fired.json"
     (d / "wal").mkdir()
     args = [
@@ -634,10 +636,10 @@ def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> 
     with open(d / "gregoreo.log", "w") as log:
         procs = {"gregoreo": subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)}
         try:
-            _wait_healthy(f"http://127.0.0.1:{port}")
-            meter = _Meter({"gregoreo": procs["gregoreo"].pid})
+            wait_healthy(f"http://127.0.0.1:{port}")
+            meter = Meter({"gregoreo": procs["gregoreo"].pid})
             t0, row = _drive(
-                f"http://127.0.0.1:{port}", workload, ticks, meter, cfg.protocol, cfg.ha
+                f"http://127.0.0.1:{port}", workload, ticks, meter, cfg.protocol, ha=cfg.ha
             )
             if procs["gregoreo"].poll() is not None:
                 raise RuntimeError(f"gregoreo exited early, see {d}")
@@ -657,6 +659,7 @@ def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> 
 def run_plan(
     preset: StackPreset,
     protocol: str = "remote_write",
+    *,
     ha: bool = False,
     segment_size: int | None = None,
     ttl_ms: int | None = None,
@@ -676,16 +679,19 @@ def run_plan(
 def run_stack(
     preset: StackPreset,
     protocol: str = "remote_write",
+    *,
     ha: bool = False,
     segment_size: int | None = None,
     ttl_ms: int | None = None,
 ) -> Path:
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    out = Path(__file__).parent / "results" / f"stack-{stamp}"
+    out = RESULTS / f"stack-{stamp}"
     out.mkdir(parents=True)
-    plan = run_plan(preset, protocol, ha, segment_size, ttl_ms)
+    plan = run_plan(preset, protocol, ha=ha, segment_size=segment_size, ttl_ms=ttl_ms)
+    # Not checked: outside a checkout git fails and prints nothing, and the run
+    # goes on with an empty commit.
     commit = subprocess.run(
-        ["git", "describe", "--always", "--dirty"], capture_output=True, text=True
+        ["git", "describe", "--always", "--dirty"], capture_output=True, text=True, check=False
     ).stdout.strip()
     meta = {
         "preset": preset.name,
@@ -721,9 +727,9 @@ def run_stack(
             work = Path(tmp)
             try:
                 if cfg.system == "vm":
-                    row = _run_vm(cfg, workload, rules, work, ticks)
+                    row = run_vm(cfg, workload, rules, work, ticks)
                 else:
-                    row = _run_gregoreo(cfg, workload, work, ticks)
+                    row = run_gregoreo(cfg, workload, work, ticks)
             finally:
                 # Logs, rules and relabeling are kept with the results, failed runs included.
                 for kept in [*work.glob("*.log"), *work.glob("*.yml")]:

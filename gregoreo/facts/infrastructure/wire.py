@@ -7,9 +7,8 @@ while event_log.py needed decision_codec.py to dispatch on the decision
 entries: a mutual import, which worked only by binding a module and reading
 its names late. Options were that late binding (an import order every
 reader had to understand), copies in decision_codec.py (two string formats
-that could drift apart), or this module. Decided: this module.
-event_log.py re-exports every name here, so the codecs that import them
-from the log keep doing so.
+that could drift apart), or this module. Decided: this module. Every
+codec imports these names from here, where they are defined.
 
     str:    LENGTH u16 | UTF-8 bytes
     labels: COUNT u32, then NAME str | VALUE str per pair
@@ -40,14 +39,14 @@ class EntryType(IntEnum):
     ALERT_CHANGED = 4
 
 
-def _encode_str(s: str) -> bytes:
+def encode_str(s: str) -> bytes:
     raw = s.encode("utf-8")
     if len(raw) > 0xFFFF:
         raise ValueError(f"string too long for the log: {s[:40]!r}...")
     return _U16.pack(len(raw)) + raw
 
 
-def _decode_str(payload: bytes, pos: int) -> tuple[str, int]:
+def decode_str(payload: bytes, pos: int) -> tuple[str, int]:
     if pos + _U16.size > len(payload):
         raise WALCorrupted("truncated string")
     (length,) = _U16.unpack_from(payload, pos)
@@ -69,7 +68,7 @@ def encode_labels(labels: Labels) -> bytes:
     one format.
     """
     return b"".join(
-        (_U32.pack(len(labels.pairs)), *(_encode_str(x) for pair in labels.pairs for x in pair))
+        (_U32.pack(len(labels.pairs)), *(encode_str(x) for pair in labels.pairs for x in pair))
     )
 
 
@@ -83,8 +82,8 @@ def decode_labels(payload: bytes, pos: int) -> tuple[Labels, int]:
     # Not preallocated from the count: a corrupt count of 4 billion fails at
     # the first string that isn't there, having allocated nothing.
     for _ in range(count):
-        name, pos = _decode_str(payload, pos)
-        value, pos = _decode_str(payload, pos)
+        name, pos = decode_str(payload, pos)
+        value, pos = decode_str(payload, pos)
         pairs.append((name, value))
     try:
         return Labels(tuple(pairs)), pos

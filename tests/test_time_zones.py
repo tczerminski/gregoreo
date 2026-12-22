@@ -77,23 +77,28 @@ from gregoreo.facts.domain import DeliveryFailing
 from gregoreo.facts.domain.audit import DeliveryFailingEntry
 from gregoreo.query.adapters.http.query_http import ASSETS
 from gregoreo.query.adapters.http.static_files import DIRECTORY, FILES
+from gregoreo.query.application.alert_page import (
+    CHART_HEIGHT,
+    CHART_WIDTH,
+    PHONE_HEIGHT,
+    PHONE_WIDTH,
+)
 from gregoreo.query.application.chart import ChartAnswer, Point
 from gregoreo.query.application.fragments import delta_fragments
-from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
 from gregoreo.query.application.svg import chart_svg
 from tests.audit_entries import DOWN, WEB, config, firing
 from tests.board_tools import AGE, Node, charts, one, tree, view_box
 from tests.hypothesis_profiles import examples
 from tests.test_chart_axis import (  # noqa: F401  (the module's fixtures)
     MIDNIGHT,
-    _events,
-    _shown,
-    _times,
+    event_times,
     over_midnight,
+    shown_at,
     three_seconds_in,
+    tick_times,
     x_ticks,
 )
-from tests.test_chart_words import THRESHOLD, _episodes, assert_no_text_overprints_another
+from tests.test_chart_words import THRESHOLD, assert_no_text_overprints_another, episode_points
 from tests.test_fragments import folded
 from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
@@ -205,7 +210,8 @@ def assert_moments_say_utc(root: Node, what: object) -> int:
         if when.startswith("PT"):
             shown = raw_text(time)
             assert "UTC" not in shown, (what, shown)
-            assert shown.endswith(f" {clock}") and AGE.match(shown.rsplit(" ", 1)[0]), (what, shown)
+            assert shown.endswith(f" {clock}"), (what, shown)
+            assert AGE.match(shown.rsplit(" ", 1)[0]), (what, shown)
             continue
         assert MOMENT.fullmatch(when), (what, when)
         found += 1
@@ -273,7 +279,8 @@ def test_every_page_runs_the_zone_script_from_this_server(board: Board) -> None:
     zone = getattr(ASSETS, "zone", None)
     assert zone is not None, "Assets has no `zone` (static/zone.js)"
     assert zone.startswith("/static/zone.js?v="), zone
-    assert (DIRECTORY / "zone.js").is_file() and "zone.js" in FILES
+    assert (DIRECTORY / "zone.js").is_file()
+    assert "zone.js" in FILES
     tag = f'<script src="{zone}" defer></script>'
     for what, html in [("status", board.status_html)] + [
         (name, html) for name, (_, html) in board.checks.items()
@@ -289,42 +296,44 @@ def test_the_toggles_buttons_are_24_px_targets_and_it_fits_a_phone(board: Board)
     takes no more than a phone's 343 px on a line, and the header bar wraps,
     so the toggle drops under the name rather than past the screen."""
     from tests.test_page_layout import least_width
-    from tests.test_page_top import SCREENS, _cascaded, _length, font_px
+    from tests.test_page_top import SCREENS, cascaded, css_length, font_px
 
     page = tree(board.status_html)
     shown = toggle_of(page, "status")
     del shown.attrs["hidden"]
     [header] = page.tagged("header")
     for screen in SCREENS:
-        assert _cascaded(header, "flex-wrap", screen) == "wrap", screen
-        assert _cascaded(shown, "display", screen) != "none", screen
+        assert cascaded(header, "flex-wrap", screen) == "wrap", screen
+        assert cascaded(shown, "display", screen) != "none", screen
         for button in shown.tagged("button"):
             em = font_px(button, screen)
             for prop in ("min-height", "min-width"):
-                value = _cascaded(button, prop, screen)
+                value = cascaded(button, prop, screen)
                 assert value is not None, (screen, prop)
-                assert _length(value, em, screen) >= 24, (screen, prop, value)
+                assert css_length(value, em, screen) >= 24, (screen, prop, value)
         assert least_width(shown, 375, 343.0) <= 343, least_width(shown, 375, 343.0)
 
 
 def test_the_toggle_hidden_by_the_server_stays_hidden_by_the_stylesheet(board: Board) -> None:  # noqa: F811
     """The `hidden` attribute hides only where no rule of the stylesheet
     gives the group a display: one that does is overruled for `[hidden]`."""
-    from tests.test_page_top import SCREENS, _cascaded
+    from tests.test_page_top import SCREENS, cascaded
 
     group = toggle_of(tree(board.status_html), "status")
     for screen in SCREENS:
-        assert _cascaded(group, "display", screen) in (None, "none"), screen
+        assert cascaded(group, "display", screen) in (None, "none"), screen
 
 
 # The axis.
 
 
 def _alert_charts(board: Board) -> list[tuple[Node, list[int], tuple[Any, ...]]]:  # noqa: F811
-    out = []
+    out: list[tuple[Node, list[int], tuple[Any, ...]]] = []
     for i, alert in enumerate(board.alerts):
-        for svg in charts(tree(alert["html"])):
-            out.append((svg, _events(alert["evidence"]), (i, alert["check"], view_box(svg)[2])))
+        out.extend(
+            (svg, event_times(alert["evidence"]), (i, alert["check"], view_box(svg)[2]))
+            for svg in charts(tree(alert["html"]))
+        )
     return out
 
 
@@ -334,11 +343,11 @@ def assert_ticks_say_their_times(svg: Node, events: list[int], said: object) -> 
     start, end = int(svg.attrs["data-start"]), int(svg.attrs["data-end"])
     for tick in x_ticks(svg):
         assert "data-said" in tick.attrs, (said, tick.attrs)
-        assert int(tick.attrs["data-said"]) == _shown(tick, set(events), start, end), (
+        assert int(tick.attrs["data-said"]) == shown_at(tick, set(events), start, end), (
             said,
             tick.attrs,
         )
-        assert int(tick.attrs["data-said"]) in _times(tick), (said, tick.attrs)
+        assert int(tick.attrs["data-said"]) in tick_times(tick), (said, tick.attrs)
     labels = tick_labels(svg)
     assert labels == axis_labels(said_times(svg), lambda _: None), (said, labels)
 
@@ -376,12 +385,12 @@ def test_a_3_s_start_and_a_midnight_say_their_times_and_stand_clear_in_any_zone(
     for name, fixture in (("3 s", three_seconds_in), ("midnight", over_midnight)):
         for svg in charts(tree(fixture["html"])):
             said = (name, view_box(svg)[2])
-            assert_ticks_say_their_times(svg, _events(fixture["evidence"]), said)
+            assert_ticks_say_their_times(svg, event_times(fixture["evidence"]), said)
             assert_every_zones_labels_stand_clear(svg, said)
 
 
 @settings(deadline=None, max_examples=examples(40))
-@given(_episodes(), st.sampled_from([0, MIDNIGHT - 500, MIDNIGHT - 3_600_000 - 500]))
+@given(episode_points(), st.sampled_from([0, MIDNIGHT - 500, MIDNIGHT - 3_600_000 - 500]))
 def test_a_generated_episodes_ticks_stand_clear_in_any_zone(
     episode: tuple[list[Any], bool, int], offset: int
 ) -> None:

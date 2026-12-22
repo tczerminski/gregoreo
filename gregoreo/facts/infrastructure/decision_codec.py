@@ -14,7 +14,7 @@ record (docs/adr/0049).
     ALERT_CHANGED:        TYPE u8 | BACK u16 | SERIES_ID u64 | FROM u8 | TO u8
                           | CHECK str | VERSION str | GROUP labels
 
-Little-endian; `str` and `labels` are the log's own (wire._encode_str,
+Little-endian; `str` and `labels` are the log's own (wire.encode_str,
 wire.encode_labels), so the log has one string and one labels format.
 45 + n and 33 + n + G bytes, with n the check name's bytes, a 16-digit
 version, and G the group's labels (4 for the empty group).
@@ -61,10 +61,10 @@ from gregoreo.facts.domain.checks.phases import CODE_PHASE, PHASE_CODE, PhaseEdg
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.facts.infrastructure.wire import (
     EntryType,
-    _decode_str,
-    _encode_str,
     decode_labels,
+    decode_str,
     encode_labels,
+    encode_str,
 )
 
 # BACK|SERIES_ID|FROM|TO|SINCE|COUNT, then CHECK and VERSION.
@@ -115,7 +115,7 @@ def encode(event: Decision, back: int | None) -> bytes:
                 raise ValueError(f"only a sample's decisions are WAL entries: {event!r}")
     except struct.error as error:  # SINCE or COUNT out of range
         raise ValueError(f"decision can't be encoded: {error}") from None
-    return head + _encode_str(event.check) + _encode_str(event.version) + tail
+    return head + encode_str(event.check) + encode_str(event.version) + tail
 
 
 def decode(etype: int, payload: bytes, pos: int) -> tuple[Decision, int, int]:
@@ -132,8 +132,8 @@ def decode(etype: int, payload: bytes, pos: int) -> tuple[Decision, int, int]:
     # BACK 0 would make the entry its own cause; the encoder never writes it.
     if back == 0:
         raise WALCorrupted("decision with BACK 0")
-    check, pos = _decode_str(payload, pos + head.size)
-    version, pos = _decode_str(payload, pos)
+    check, pos = decode_str(payload, pos + head.size)
+    version, pos = decode_str(payload, pos)
     # The domain types check the rest, the transition table first: a pair
     # not in it, a window it does not allow, an alert move other than
     # OK <-> FIRING. Their ValueError here means bytes nobody wrote.
@@ -145,22 +145,27 @@ def decode(etype: int, payload: bytes, pos: int) -> tuple[Decision, int, int]:
                 check,
                 version,
                 series_id,
-                _code(CODE_PHASE, frm),
-                _code(CODE_PHASE, to),
+                from_code(CODE_PHASE, frm),
+                from_code(CODE_PHASE, to),
                 Window(since, count),
             )
         else:
             _, _, frm, to = fields
             group, pos = decode_labels(payload, pos)
             event = AlertChanged(
-                check, version, group, series_id, _code(CODE_STATE, frm), _code(CODE_STATE, to)
+                check,
+                version,
+                group,
+                series_id,
+                from_code(CODE_STATE, frm),
+                from_code(CODE_STATE, to),
             )
     except ValueError as error:
         raise WALCorrupted(f"decision not as we write them: {error}") from None
     return event, back, pos
 
 
-def _code[T](table: Mapping[int, T], code: int) -> T:
+def from_code[T](table: Mapping[int, T], code: int) -> T:
     try:
         return table[code]
     except KeyError:

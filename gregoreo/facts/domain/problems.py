@@ -54,8 +54,9 @@ class StatusView:
     """What `GET /status` shows, as the store had it at one moment: the open
     problems and the numbers their impact is computed from.
 
-    Built by the store (TimeSeriesStore.status_view) on the writer thread and
-    published whole, by swapping one reference (Writer.status); the HTTP
+    Built by the store (TimeSeriesStore.status_view) on the thread that owns
+    it (the first by `Writer.start`'s caller, the rest by the writer thread)
+    and published whole, by swapping one reference (Writer.status); the HTTP
     handler only reads it. So it is immutable: `quarantined_alerts` is a read-only
     mapping. Here, in the domain, and not in
     ingest/adapters/remote_write/status.py next to its rendering: the store

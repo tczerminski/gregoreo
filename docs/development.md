@@ -40,6 +40,7 @@ uv run pytest
 uv run ruff check
 uv run ruff format
 uv run mypy
+uv run vulture gregoreo/ vulture_whitelist.py --min-confidence 60 --ignore-decorators @override
 ```
 
 CI runs the linter and the formatting check, and the gates in the same image
@@ -49,12 +50,13 @@ as above, on every push to `master` and on pull requests (ADR 0052).
 
 | Suite | In the container (`gates`, `dev`) | CI |
 | --- | --- | --- |
-| The gates: `pytest` with and without the fuzzer, `ruff`, `mypy` (ADR 0068) | yes, `gates` | `test` job, same image |
+| The gates: `pytest` with and without the fuzzer, `ruff` (its rule families: ADR 0071), `mypy` (ADR 0068), `vulture` (ADR 0069) | yes, `gates` | `test` job, same image |
 | `-m process`, the end-to-end test of `ingest`, `query` and `deliver` included | yes, `dev` | `test` job, same image |
 | The deep profile | yes, `dev` | nightly, `deep`, same image |
 | `-m timelapse` | yes, `dev` | nightly, `timelapse`, same image |
 | `-m js` | no: the image has no node and no Chrome | `js` job, runner's CPython |
 | `-m containers`, `-m lazyfs` | no: the image has no container runtime, and the tests run gregoreo in the test process | `containers` and `lazyfs` jobs; the corpus replay in `corpus-replay.yml` and nightly's `codec-corpus`; runner's CPython |
+| pip-audit over `uv.lock`, not a gate (below) | yes, `dev`, by hand | `pip-audit` job in `ci.yml` and in nightly |
 
 The suites marked "no" run on a Linux host that has what they need, or in CI
 only. The CI jobs that run on the runner's CPython (whatever patch
@@ -63,6 +65,31 @@ on CPython's patch, and runs in the image too, as a gate), `js` (node and
 Chrome), `containers`, `lazyfs`, `corpus-replay` and `codec-corpus` (a
 container runtime), and `bench-smoke` (it runs where `bench.yml` measures).
 A failure only one of them shows may come from that difference.
+
+### A check that is not a gate
+
+One more CI job checks the tree without being a gate: nothing in a change
+has to make it green before review, and it is red for a reason the gates
+cannot see. The tool is not in `uv.lock` or in the gates' image; it is
+pinned where it runs ([ADR 0024](adr/0024-tested-like-sqlite.md),
+amendment of 2026-12-20).
+
+**pip-audit: known vulnerabilities in the locked packages.** pip-audit
+2.10.1 reads an export of `uv.lock` (every group and extra; the runtime
+has no dependencies) and looks each pinned version up in the OSV and PyPI
+advisory databases. It runs in `ci.yml` on every pull request and every
+push to `master`, which catches a change that locks a known-vulnerable
+version, and in `nightly.yml` every night, which catches an advisory
+published with no commit. Not a gate: nothing in the tree can make it
+green, as an advisory published today turns it red with no change. By
+hand, in the container:
+
+```sh
+docker compose --profile dev run --rm dev bash -euo pipefail -c 'uv export --locked --all-groups --all-extras --no-emit-project --format requirements.txt --output-file /tmp/requirements.txt && uvx pip-audit==2.10.1 --disable-pip --strict -r /tmp/requirements.txt'
+```
+
+On a finding, bump the package in a change of its own. The first run,
+2026-12-20: 44 pinned packages, no known vulnerabilities.
 
 ## How it is tested
 
@@ -136,7 +163,8 @@ speed later ([ADR 0022](adr/0022-python-prototype-correctness-first-rust-later.m
   heading that doesn't exist.
 
 What isn't there, and why: MC/DC (no maintained tool measures it for
-Python; mutation testing is the occasional stronger check) and
+Python; mutation testing is the stronger check, done by hand on every
+change, ADR 0047) and
 out-of-memory injection (Python has no reliable hook, and the prototype
 doesn't promise to survive it).
 
@@ -239,16 +267,17 @@ per configuration), `timeline.csv` (per second, spike and storm),
 `meta.json` (commit, sync method, Python, OS, CPU, preset, seed, caps),
 `charts/` (SVG and 2x PNG, plus 16:9 slide variants) and `SUMMARY.md`.
 
-Data time is virtual: nothing sleeps, and latency is data-time delay plus
-the measured processing time. `validate` checks that against a real-time
-run; it also shows that a process sleeping between scrapes processes
-several times slower than the busy loop, so push's microsecond latencies
-are lower bounds. Read the caveats in `SUMMARY.md` before quoting a number.
+Data time is virtual: nothing sleeps, and push's latency is data-time delay
+plus the measured processing time; poll's rows give the data-time delay alone.
+`validate` checks that against a real-time run; it also shows that a process
+sleeping between scrapes processes several times slower than the busy loop,
+so push's microsecond latencies are lower bounds. Read the caveats in
+`SUMMARY.md` before quoting a number.
 
 ### The whole stack against VictoriaMetrics + vmalert
 
 Poll above runs in gregoreo's own process, so it models *when* a poller
-looks (latency, misses), not what polling costs. For cost, `stack` runs the
+looks (outcomes and data-time delay), not what polling costs. For cost, `stack` runs the
 real competitor: VictoriaMetrics and vmalert as native processes (pinned,
 checksum-verified binaries, downloaded to `bench/.tools/` on first use),
 against gregoreo as its own process. Both are fed the same scrapes the way

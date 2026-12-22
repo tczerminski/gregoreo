@@ -234,7 +234,7 @@ def _line(answer: object) -> str:
     return json.dumps(answer, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
-def delta_text(view: ShardView, rows: Sequence[Row]) -> str:
+def delta_text(_view: ShardView, rows: Sequence[Row]) -> str:
     """The folded entries as fact rows (facts.py), one JSON object per line.
     Entries that are no fact row (NOT_FACT_ROWS) are skipped, so a write of
     those alone is an empty delta."""
@@ -267,6 +267,7 @@ class LiveShard:
         render_delta: RenderDelta
         render_reset: RenderReset
         render_reader: RenderReader
+        coalescing_wait: Callable[[float], object]
 
     def __init__(
         self,
@@ -279,6 +280,7 @@ class LiveShard:
         render_delta: RenderDelta = delta_text,
         render_reset: RenderReset = reset_text,
         render_reader: RenderReader = reader_text,
+        coalescing_wait: Callable[[float], object] | None = None,
     ) -> None:
         self._explorer = explorer
         self._series = series
@@ -297,7 +299,15 @@ class LiveShard:
         self._rows = 0  # in the kept deltas
         self._base = START
         self._halt = threading.Event()
+        # What `follow` waits a coalescing window with, given its length: the
+        # halt's wait by default, which `stop` cuts short. An option for the
+        # stream tests: "a burst inside one window is one event" needs a
+        # window that closes after the burst's last tick. By a clock the
+        # scheduler decides that: a short window can close before the last
+        # tick, and a long one only makes it rarer and the test slower.
+        self._coalescing_wait = self._halt.wait if coalescing_wait is None else coalescing_wait
         self._followers = 0
+        self._parked = 0
         self._poller_failure: str | None = None
         # The reader state the followers last heard of, and how many times it
         # changed: a follower that saw another count sends it.
@@ -317,9 +327,24 @@ class LiveShard:
 
     @property
     def followers(self) -> int:
-        """How many `follow` calls are running: one per connected stream."""
+        """How many `follow` calls are running: one per connected stream.
+
+        A test seam: nothing in gregoreo reads it; the stream tests wait on
+        it (a follower connected, or gone) instead of sleeping. The
+        dead-code gate keeps it by name (vulture_whitelist.py)."""
         with self._lock:
             return self._followers
+
+    @property
+    def parked(self) -> int:
+        """How many `follow` calls wait for a change now; not those in their
+        coalescing window.
+
+        A test seam, as `followers`, which counts a stream before its first
+        check for changes: what is written then is sent at once, not
+        coalesced. Once parked, a follower is woken by the next change."""
+        with self._lock:
+            return self._parked
 
     # The poller.
 
@@ -592,11 +617,13 @@ class LiveShard:
                     )
 
                 with self._changed:
+                    self._parked += 1
                     moved = self._changed.wait_for(_moved, keepalive)
+                    self._parked -= 1
                 if not moved:
                     send(None)
                 else:
-                    self._halt.wait(coalesce)
+                    self._coalescing_wait(coalesce)
         finally:
             with self._lock:
                 self._followers -= 1

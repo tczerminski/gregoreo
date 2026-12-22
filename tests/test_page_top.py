@@ -31,12 +31,12 @@ import re
 from collections.abc import Callable
 
 from tests.board_tools import Node, one, tree
-from tests.test_page_layout import _rules_for, _tokens
+from tests.test_page_layout import rules_for, tokens
 from tests.test_status_board import (
     Board,
-    _selector_matches,
     board,  # noqa: F401  (the module's fixture)
     main_of,
+    selector_matches,
 )
 
 SCREENS = (375, 1440, 1920, 2560)
@@ -79,7 +79,7 @@ LINE_STYLES = {"solid", "dashed", "dotted", "double", "groove", "ridge", "inset"
 # The cascade, at one screen width.
 
 
-def _specificity(selector: str) -> tuple[int, int, int]:
+def specificity(selector: str) -> tuple[int, int, int]:
     return (
         len(re.findall(r"#[\w-]+", selector)),
         len(re.findall(r"\.[\w-]+|\[[^\]]*\]", selector)),
@@ -90,13 +90,13 @@ def _specificity(selector: str) -> tuple[int, int, int]:
 def _box(name: str, value: str) -> dict[str, str]:
     """A margin or padding shorthand's or logical property's sides."""
     base, _, rest = name.partition("-")
-    parts = _tokens(value)
+    parts = tokens(value)
     if rest == "":
         spread: dict[int, Callable[[list[str]], tuple[str, ...]]] = {
             1: lambda p: (p[0], p[0], p[0], p[0]),
             2: lambda p: (p[0], p[1], p[0], p[1]),
             3: lambda p: (p[0], p[1], p[2], p[1]),
-            4: lambda p: tuple(p),
+            4: tuple,
         }
         top, right, bottom, left = spread[len(parts)](parts)
         return {
@@ -130,7 +130,7 @@ def _font_size_of(value: str) -> str:
     raise AssertionError(f"a font shorthand this test does not read: {value}")
 
 
-def _longhands(name: str, value: str) -> dict[str, str]:
+def longhands(name: str, value: str) -> dict[str, str]:
     """What one declaration sets, by the longhands this file reads."""
     if name in ("margin", "padding") or re.fullmatch(r"(?:margin|padding)-[\w-]+", name):
         return _box(name, value)
@@ -147,24 +147,23 @@ def _longhands(name: str, value: str) -> dict[str, str]:
     if name in border:
         return {f"border-{side}": value.strip() for side in border[name]}
     if name == "gap":
-        row, *column = _tokens(value)
+        row, *column = tokens(value)
         return {"row-gap": row, "column-gap": (column or [row])[0]}
     return {name: value.strip()}
 
 
-def _cascaded(node: Node, prop: str, screen: int) -> str | None:
+def cascaded(node: Node, prop: str, screen: int) -> str | None:
     """The value the stylesheet's rules give `node`'s `prop` at `screen`
     px (by specificity, then order); None when no rule sets it."""
     best = None
-    for order, floor, selector, body in _rules_for(node):
-        if floor > screen or not _selector_matches(selector, node):
+    for order, floor, selector, body in rules_for(node):
+        if floor > screen or not selector_matches(selector, node):
             continue
         for place, (name, value) in enumerate(
             re.findall(r"(?<![-\w])([\w-]+)\s*:\s*([^;]+)", body)
         ):
-            value = value.replace("!important", "").strip()
-            found = _longhands(name, value).get(prop)
-            rank = (_specificity(selector), order, place)
+            found = longhands(name, value.replace("!important", "").strip()).get(prop)
+            rank = (specificity(selector), order, place)
             if found is not None and (best is None or rank >= best[0]):
                 best = (rank, found)
     return None if best is None else best[1]
@@ -188,25 +187,25 @@ def _commas(value: str) -> list[str]:
     return [*out, current]
 
 
-def _length(value: str, em: float, screen: int, box: float | None = None) -> float:
+def css_length(value: str, em: float, screen: int, box: float | None = None) -> float:
     """A length in CSS px: px, `em` (of `em` px), `rem`, `ch`, `%` (of `box`
     px, else of `em`, for a font size), `vw`, a sum or difference of those
     (`a + b`, `a - b`), and `calc()`, `clamp()`, `min()`, `max()` of them."""
     value = value.strip()
     call = re.fullmatch(r"(calc|clamp|min|max)\((.*)\)", value)
     if call is not None:
-        args = [_length(a, em, screen, box) for a in _commas(call[2])]
+        args = [css_length(a, em, screen, box) for a in _commas(call[2])]
         if call[1] == "calc":
             return args[0]
         if call[1] == "clamp":
             return max(args[0], min(args[1], args[2]))
         return min(args) if call[1] == "min" else max(args)
-    terms = _tokens(value)
+    terms = tokens(value)
     if len(terms) > 1:
-        total = _length(terms[0], em, screen, box)
+        total = css_length(terms[0], em, screen, box)
         for sign, term in zip(terms[1::2], terms[2::2], strict=True):
             assert sign in ("+", "-"), f"a length this test does not read: {value}"
-            total += (1 if sign == "+" else -1) * _length(term, em, screen, box)
+            total += (1 if sign == "+" else -1) * css_length(term, em, screen, box)
         return total
     if value in ("0", "auto"):
         return 0.0
@@ -222,30 +221,30 @@ def font_px(node: Node, screen: int) -> float:
     if node.parent is None:
         return ROOT_FONT
     parent = font_px(node.parent, screen)
-    value = _cascaded(node, "font-size", screen) or UA_FONT.get(node.tag)
+    value = cascaded(node, "font-size", screen) or UA_FONT.get(node.tag)
     if value is None or value == "inherit":
         return parent
-    return _length(value, parent, screen)
+    return css_length(value, parent, screen)
 
 
 def _display(node: Node, screen: int) -> str:
-    return _cascaded(node, "display", screen) or ("block" if node.tag in BLOCKS else "inline")
+    return cascaded(node, "display", screen) or ("block" if node.tag in BLOCKS else "inline")
 
 
-def _side(node: Node, prop: str, screen: int) -> float:
+def box_side(node: Node, prop: str, screen: int) -> float:
     """A margin or padding side of `node`, CSS px."""
-    value = _cascaded(node, prop, screen)
+    value = cascaded(node, prop, screen)
     if value is None:
         value = UA_MARGIN.get(node.tag, "0") if prop.startswith("margin") else "0"
-    return _length(value, font_px(node, screen), screen)
+    return css_length(value, font_px(node, screen), screen)
 
 
 def _rule_width(node: Node, side: str, screen: int) -> float:
     """The width of `node`'s border on `side` (top, bottom), CSS px; 0 for none."""
-    value = _cascaded(node, f"border-{side}", screen)
+    value = cascaded(node, f"border-{side}", screen)
     if value is None:
         return 0.0
-    parts = _tokens(value)
+    parts = tokens(value)
     if not LINE_STYLES & set(parts):
         return 0.0
     keywords = {"thin": 1.0, "medium": 3.0, "thick": 5.0}
@@ -253,7 +252,7 @@ def _rule_width(node: Node, side: str, screen: int) -> float:
         if part in keywords:
             return keywords[part]
         if re.fullmatch(r"[\d.]+px", part):
-            return _length(part, font_px(node, screen), screen)
+            return css_length(part, font_px(node, screen), screen)
     return keywords["medium"]  # a style with no width is drawn medium
 
 
@@ -264,12 +263,12 @@ def _elements(node: Node) -> list[Node]:
 def _edge_margins(node: Node, side: str, screen: int) -> list[float]:
     """The margins that meet at `node`'s `side` (top, bottom): its own, and
     its first (last) child's, through a block with no padding or border there."""
-    out = [_side(node, f"margin-{side}", screen)]
+    out = [box_side(node, f"margin-{side}", screen)]
     kids = _elements(node)
     if (
         kids
         and _display(node, screen) == "block"
-        and _side(node, f"padding-{side}", screen) == 0
+        and box_side(node, f"padding-{side}", screen) == 0
         and _rule_width(node, side, screen) == 0
     ):
         out += _edge_margins(kids[0] if side == "top" else kids[-1], side, screen)
@@ -284,9 +283,9 @@ def gap(above: Node, below: Node, screen: int) -> float:
     assert siblings.index(below) == siblings.index(above) + 1, (above.tag, below.tag)
     shown = _display(parent, screen)
     if shown in ("flex", "grid", "inline-flex", "inline-grid"):
-        row_gap = _cascaded(parent, "row-gap", screen) or "0"
-        own = _side(above, "margin-bottom", screen) + _side(below, "margin-top", screen)
-        return own + _length(row_gap, font_px(parent, screen), screen)
+        row_gap = cascaded(parent, "row-gap", screen) or "0"
+        own = box_side(above, "margin-bottom", screen) + box_side(below, "margin-top", screen)
+        return own + css_length(row_gap, font_px(parent, screen), screen)
     margins = _edge_margins(above, "bottom", screen) + _edge_margins(below, "top", screen)
     return max([m for m in margins if m > 0], default=0.0) + min(
         [m for m in margins if m < 0], default=0.0
@@ -318,10 +317,10 @@ def _logo_box(logo: Node, screen: int) -> tuple[float, float]:
     attribute; `auto` on one side keeps the other's ratio."""
     sizes = {}
     for side in ("width", "height"):
-        value = _cascaded(logo, side, screen)
-        sizes[side] = None if value in (None, "auto") else _length(value, 13, screen)
+        value = cascaded(logo, side, screen)
+        sizes[side] = None if value in (None, "auto") else css_length(value, 13, screen)
     width, height = sizes["width"], sizes["height"]
-    declared_auto = {s for s in ("width", "height") if _cascaded(logo, s, screen) == "auto"}
+    declared_auto = {s for s in ("width", "height") if cascaded(logo, s, screen) == "auto"}
     if width is None and "width" not in declared_auto:
         width = float(logo.attrs["width"])
     if height is None and "height" not in declared_auto:
@@ -366,8 +365,8 @@ def _meta(header: Node) -> Node:
 
 def _pushed_right(node: Node, screen: int) -> bool:
     return "auto" in (
-        _cascaded(node, "margin-left", screen),
-        _cascaded(node, "margin-inline-start", screen),
+        cascaded(node, "margin-left", screen),
+        cascaded(node, "margin-inline-start", screen),
     )
 
 
@@ -401,7 +400,7 @@ def test_the_header_says_as_of_which_lsn_right_after_the_wordmark(board: Board) 
                 (
                     c
                     for c in (
-                        _cascaded(n, "color", screen)
+                        cascaded(n, "color", screen)
                         for n in (meta, *meta.ancestors())
                         if n.tag != "#document"
                     )
@@ -421,7 +420,11 @@ def test_the_header_bar_is_padded_and_ruled_off_from_the_page(board: Board) -> N
         header = _header(tree(html))
         for screen in SCREENS:
             for side in ("top", "bottom"):
-                assert _side(header, f"padding-{side}", screen) >= BAR_PADDING, (kind, screen, side)
+                assert box_side(header, f"padding-{side}", screen) >= BAR_PADDING, (
+                    kind,
+                    screen,
+                    side,
+                )
             width = _rule_width(header, "bottom", screen)
             assert RULE[0] <= width <= RULE[1], (kind, screen, width)
 
@@ -504,7 +507,8 @@ def test_an_alert_pages_path_is_the_largest_text_above_the_chart(board: Board) -
         on_path = [n for n in texts if nav in (n, *n.ancestors())]
         others = [n for n in texts if nav not in (n, *n.ancestors())]
         card_texts = [n for n in others if cards in n.ancestors()]
-        assert card_texts and on_path, i
+        assert card_texts, i
+        assert on_path, i
         for screen in SCREENS:
             size = font_px(h1, screen)
             least = H1[0] if screen >= 1440 else PHONE_H1
@@ -536,12 +540,12 @@ def test_an_alert_pages_top_is_in_order_without_overlap_and_with_its_rhythm(boar
         main = main_of(page)
         for screen in SCREENS:
             for node in (header, main, nav, h1, cards):
-                assert _cascaded(node, "position", screen) not in ("absolute", "fixed"), (
+                assert cascaded(node, "position", screen) not in ("absolute", "fixed"), (
                     i,
                     screen,
                     node.tag,
                 )
-                assert _cascaded(node, "transform", screen) in (None, "none"), (i, screen, node.tag)
+                assert cascaded(node, "transform", screen) in (None, "none"), (i, screen, node.tag)
             assert gap(header, main, screen) >= 0, (i, screen, gap(header, main, screen))
             to_cards = gap(nav, cards, screen)
             assert to_cards >= TO_CONTENT, (i, screen, to_cards)
@@ -596,7 +600,7 @@ def _colour(node: Node, screen: int) -> str | None:
     """`node`'s colour as the cascade gives it, inherited from its nearest
     ancestor a rule colours; None when none does."""
     for at in (node, *node.ancestors()):
-        value = _cascaded(at, "color", screen)
+        value = cascaded(at, "color", screen)
         if value is not None and value != "inherit":
             return value
     return None

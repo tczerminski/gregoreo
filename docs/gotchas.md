@@ -479,7 +479,7 @@ test here, and to the Rust port, which is tested against this version.
   waits 2 samples in a row, where the same reasoning holds: its state
   depends on its last few samples only.)
 - **Another:** `count == debounce.n` in place of `count >= debounce.n` in
-  `_held` ([`checks/check.py`](../gregoreo/facts/domain/checks/check.py))
+  `_held` ([`checks/series_phase_machine.py`](../gregoreo/facts/domain/checks/series_phase_machine.py))
   survives every test, and is equivalent: a `Samples(n)` window starts at
   1, grows by one a sample, and leaves its phase at the sample that
   reaches n, so its count never passes n. A gap restarts it at 1, and a
@@ -570,7 +570,7 @@ test here, and to the Rust port, which is tested against this version.
 - **What happens:** every snapshot grew (the manifest's count, a byte per
   series, 98 bytes per closed segment, 16 per held sample), and every TTL
   deletion now writes a fact. Tests that pinned byte offsets, LSNs or sizes
-  broke. Derive offsets from the log (`_rolled` in
+  broke. Derive offsets from the log (`rolled_log` in
   `tests/test_tenant_log.py` reads them back from the medium), compare
   stores with and without retention after removing their `RetentionForced`
   records, and measure size limits again.
@@ -585,17 +585,39 @@ test here, and to the Rust port, which is tested against this version.
 - **Where:** `tests/stores.py`, `tests/test_tenant_log.py`,
   `tests/test_snapshot_codec.py`.
 
-### Some windows can only be reached by calling the store's internals
+### Some windows open only inside a roll
 
 - **What happens:** the store rolls the registry before retention runs, so in
   its own flow no deletion lands between a series' new sample and the next
-  roll. Tests of that window call `TimeSeriesStore._forget` directly (the
-  real write-and-dispatch path). And a roll reads exactly one file: the
-  new segment's own `recover`, which learns where the empty file ends;
-  tests that count a roll's reads allow it.
+  roll. A test of what a deletion does there sets the disk limit from the
+  sizes a twin store without one reaches, so the roll's own retention pass
+  deletes exactly the segments it wants gone. And a roll reads exactly one
+  file: the new segment's own `recover`, which learns where the empty file
+  ends; tests that count a roll's reads allow it.
 - **Where:** `tests/test_eviction.py`
   (`test_old_newest_then_new_sample_then_delete_live_equals_restart`,
   `test_a_roll_reads_no_segment`).
+
+### Tests see internal state through the medium and through answers, never through a private name
+
+- **You might expect:** a test that asks which segments a log has read, puts
+  a store in a damaged state, or asks whether a compaction is open, looks at
+  the log's or the store's own fields.
+- **What happens instead:** private names are refused in tests (ADR 0070),
+  and each question has a public form:
+  - which files were read: `ReadSpy`, a medium that wraps another and counts
+    `read`, `recover` and `follow` per file. It counts at the first record
+    asked for, as the reads are generators, and a read of a handle opened
+    before `reads.clear()` counts too;
+  - a damaged state: `MemoryMedium.content` gives a file's records,
+    `replace` writes them back changed, and a start meets the damage as it
+    would on disk. Under a running store the open handles matter:
+    [gregoreo/facts/docs/gotchas.md](../gregoreo/facts/docs/gotchas.md),
+    "`MemoryMedium.replace` changes a file under its open handles";
+  - whether `start`'s compaction is open: `compaction_write(start, [])`, an
+    empty slice. It writes nothing, and answers True only for the open job.
+- **Where:** `tests/medium_tools.py`, `tests/test_compaction_store.py`, ADR
+  [0070](adr/0070-tests-use-public-api-only.md).
 
 ### The committed corpora are anonymized, so four series' bits differ from a raw capture
 
@@ -819,3 +841,142 @@ test here, and to the Rust port, which is tested against this version.
 - **And:** ruff's B023 flags a loop variable a lambda catches even where
   the lambda runs at once; `functools.partial` binds it and says so.
 - **Where:** `gregoreo/`, everywhere the gate checks.
+
+### mypy's error count depends on the platform it runs on
+
+- **You might expect:** the same tree and the same configuration give the
+  same mypy result on every machine.
+- **What happens instead:** mypy evaluates `sys.platform` checks for the
+  platform it runs on and skips the branches for others, so a run on
+  macOS checks the darwin branches and a run on Linux the linux ones. The
+  count of errors at the gate's setup was 715 on macOS and 712 in the
+  Linux container.
+- **Why it matters:** the gate is the Linux run (AGENTS.md, "Gates"). A
+  clean mypy on macOS does not prove a clean gate, nor the reverse.
+- **Where:** ADR
+  [0068](adr/0068-types-are-checked-at-the-strictest-level.md) (amended
+  2026-12-20), [0052](adr/0052-linux-only.md).
+
+### Drawn arguments are type-checked at run time, but a `NewType` only by its supertype
+
+- **You might expect:** mypy to catch a strategy that draws a value its
+  parameter's annotation does not describe.
+- **What happens instead:** mypy never compares a strategy with an
+  annotation, so it passes one that lies. The tests check at run time:
+  `tests/conftest.py` wraps every collected `@given` test, and every state
+  machine imports `rule` and `initialize` from `tests/drawn_types.py`, so
+  such a draw fails the test with `DrawnTypeMismatch`. At run time a
+  `NewType` is its supertype: `@given(st.integers())` for `series:
+  SeriesId` passes, and only a value of another class (a `str`) is caught.
+- **Watch out:**
+  - a new state machine imports `rule` and `initialize` from
+    `tests/drawn_types.py`, not from `hypothesis.stateful`;
+    `test_no_test_file_draws_through_hypothesis_own_rule_or_initialize`
+    refuses a test file that does not;
+  - a `@given` test defined inside another test is not collected, so it is
+    not checked;
+  - an annotation that cannot be resolved at run time (a type imported
+    only under `TYPE_CHECKING`) fails its own test with a `NameError`,
+    whichever parameter it annotates: a fixture's or a `parametrize`
+    argument's too, since every annotation is evaluated;
+  - a generic class of the suite's own (or of any module but `builtins`,
+    `collections.abc` and `collections`) is checked by its origin only:
+    its arguments need not be its elements
+    (`class TwinList[T](list[tuple[T, T]])`);
+  - an annotation form the check does not know (`Never`, `LiteralString`,
+    a type variable) fails with `TypeError: cannot check a drawn argument
+    against …`: add it to `matches` and to its table in
+    `tests/test_drawn_types.py`.
+- **Where:** `tests/drawn_types.py` (what `matches` checks, and what is not
+  checked), `tests/conftest.py`, ADR
+  [0068](adr/0068-types-are-checked-at-the-strictest-level.md) (amended
+  2026-12-22).
+
+### The dead-code gate calls a method the standard library calls dead
+
+- **You might expect:** vulture reports only code nothing runs.
+- **What happens instead:** it reads `gregoreo/` alone and matches by name,
+  so it reports `do_POST`, `daemon_threads` or `request_queue_size`, which
+  `http.server` and `socketserver` look up by name; the keys of a
+  `TypedDict` answer, which the code writes as string keys; and every name
+  only a test calls, crash-model seams such as `MemoryMedium.crash`
+  included. The reverse holds too: a whitelist entry counts as a use of
+  that name anywhere, so an entry `dead` (a `TypedDict` key) hides any
+  other unused `dead`.
+- **Why it matters:** an entry kept after its use went would hide new dead
+  code of the same name, so `tests/test_vulture_gate.py` takes each entry
+  out in turn and fails when vulture no longer reports it. A parameter a
+  signature needs but the body does not use is named with a leading
+  underscore instead of entered (`_explain` in `send_error`): an entry
+  `explain` would hide the `explain` functions.
+- **And:** vulture also keeps a name quietly by configuration, and the
+  gate's tests close those ways (its command alone does not). A `# noqa`
+  on a definition's line, bare or with a `V` code, is honoured: a
+  `# noqa: F841` written for ruff also silences vulture's "unused
+  variable". A `[tool.vulture]` table in pyproject.toml
+  (`ignore_names`, `exclude`) is read from the working directory. Every
+  name in a module's `__all__` counts as used, so a dead function
+  re-exported from a package passes. `from m import x as x` counts `x` as
+  used. The tests run the gate on a copy with every `# noqa` comment
+  stripped and every `__all__` blanked, refuse any vulture table, and
+  refuse an import alias that repeats its name anywhere under `gregoreo/`
+  (ruff's PLC0414 says so too, but not in an `__init__.py`), and any
+  import alias at all in a package's `__init__.py`, where a renamed import
+  is a re-export and vulture still counts the original name. Code that
+  pretends to use a name (a string holding "# noqa" on the definition's
+  line, a `_` variable holding it, a `getattr` literal, a type comment)
+  still passes: that is a review's to catch (ADR 0069, "The threat
+  model").
+- **Where:** ADR [0069](adr/0069-dead-code-is-a-gate.md),
+  `vulture_whitelist.py`, `tests/test_vulture_gate.py`.
+
+### A pool's threads hold the interpreter's exit, even after `shutdown(wait=False)`
+
+- **You might expect:** a test that gives up on its work with
+  `future.result(timeout)` fails, and the run goes on.
+- **What happens instead:** with a `ThreadPoolExecutor`, the `with` block
+  waits for its threads with no limit, and the interpreter's exit joins them
+  even after `shutdown(wait=False, cancel_futures=True)`. Work that never
+  returns hangs the run after the `TimeoutError` was raised (probed: raised at
+  1 s, the process still alive at 15 s).
+- **Rule:** work a test waits for with a timeout runs on a daemon thread,
+  which neither waits for: `in_background` in `tests/background.py`. The
+  cost accepted: a worker that timed out is not stopped. It runs on beside
+  the tests that follow until it returns, or until the process ends and cuts
+  it without its `finally`.
+- **Where:** `tests/background.py` and its callers.
+
+### The dead-code gate never reports an unused variable with one leading underscore
+
+- **You might expect:** an alias nothing uses, `_Scanner = AuditScanner`,
+  fails the gate as `Scanner = AuditScanner` does.
+- **What happens instead:** vulture takes a variable's one leading
+  underscore to mean "unused on purpose" and says nothing. Two underscores
+  (`__Scanner`), an attribute set on an instance (`self._x`), a function or
+  a class named so are reported. No other gate reads the line either: ruff's
+  unused-variable rule looks inside functions only, and `private_uses`
+  refuses who takes the name, not the name.
+- **Why it matters:** such an alias stood in `audit_log` for the tests alone,
+  a second name for one thing. `tests/test_audit_log.py`
+  (`test_no_name_lives_in_the_code_only_for_the_tests`) pins that it stays
+  gone; any other one is a review's to catch.
+- **Where:** ADR [0069](adr/0069-dead-code-is-a-gate.md),
+  ADR [0070](adr/0070-tests-use-public-api-only.md).
+
+### A caught `HTTPError` is an open answer, and whoever catches it closes it
+
+- **You might expect:** `except OSError` around `urlopen` leaves nothing to
+  clean up: the call raised, so there is no answer to close.
+- **What happens instead:** an `HTTPError` is both the exception and the open
+  answer, with its socket and its body. One that is caught and dropped warns
+  at once (a `ResourceWarning`). One kept in a local of the function that
+  caught it sits in a reference cycle (the error, its traceback, the frame
+  that holds the error), so only the garbage collector frees it. pytest may
+  then report it only at the end of the session: every test passed, and the
+  exit code is 1.
+- **Rule:** a poll that catches an `HTTPError` calls its `close()` before it
+  polls again. The status and the message stay readable after that.
+- **Where:** `eventually` in `tests/containers/conftest.py`, `_wait` in
+  `bench/corpus_collect.py`, `wait_healthy` in `bench/stack.py`,
+  `measure_vm` in `bench/corpus_compare.py`;
+  `tests/unclosed_answers.py` finds what a poll left open.

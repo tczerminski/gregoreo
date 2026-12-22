@@ -27,6 +27,11 @@ addopts = '--cov --cov-report=term-missing -m "not containers and not process an
 # A warning is an error (ADR 0068): one left as a warning is read by nobody
 # until it becomes the bug it warned of.
 filterwarnings = ["error"]
+# A test that hangs prints every thread's stack once it has run this long
+# (pytest's own faulthandler, no dependency), so a hung gate says where it
+# waits. It does not stop the test. Above the longest single test, a
+# time-lapse (the five of `-m timelapse` take about 28 minutes together).
+faulthandler_timeout = 1800
 markers = [
     "containers: real Prometheus and vmagent in containers (docs/adr/0024, Real senders)",
     "process: starts and kills real `python -m gregoreo` processes: ingest, query, deliver",
@@ -76,6 +81,9 @@ dev = [
     "types-docker>=7.2.0.20261219",
     "types-protobuf>=7.37.0.20261218",
     "types-psutil>=7.2.2.20261217",
+    # Pinned exactly, as mypy is: a new vulture may report new names, so its
+    # version moves only in a change of its own.
+    "vulture==2.16",
     "zstandard>=0.26.0",
 ]
 
@@ -123,10 +131,50 @@ select = [
     "UP",   # pyupgrade
     "SIM",  # flake8-simplify
     "S",    # flake8-bandit: bandit's checks
+    # A private member stays with its owner, in tests and benchmarks too: a
+    # test that reads one pins an implementation. No exemption: what a test
+    # needs is public. What this rule does not see is tests/test_code_style.py's:
+    # a private name imported or given as a string (a patch target, `setattr`,
+    # `vars(x)["_x"]`), and a test class that overrides a private method.
+    "SLF",  # flake8-self: private member access
+    # `from m import x as x`: vulture counts both names as used, so a dead
+    # name imported that way would pass the dead-code gate with no entry
+    # (ADR 0069). tests/test_vulture_gate.py holds it in every module,
+    # `__init__.py` included, whatever ruff's configuration; this rule only
+    # says so in the editor, outside `__init__.py` (where ruff exempts it).
+    "PLC0414",  # useless-import-alias
+    # A blind `except` belongs only where code that is not the file's own may
+    # raise anything and must not take the process down. Each such line waives
+    # the rule for itself and says what becomes of the error; a whole file
+    # switched off would let the next one in unread.
+    "BLE",  # flake8-blind-except: an `except Exception` that swallows
+    "ARG",  # flake8-unused-arguments
+    "PLW",  # pylint's warnings: a loop variable overwritten, `run` with no `check`
+    "ERA",  # eradicate: commented-out code
+    "FBT",  # flake8-boolean-trap: a flag is named at its call
+    "PT",   # flake8-pytest-style
+    "RUF",  # ruff's own
+    "PIE",  # flake8-pie: code that does nothing
+    "RET",  # flake8-return
+    "FURB",  # refurb: an older idiom with a newer one
+    "PERF",  # perflint: a loop that is a comprehension
 ]
+ignore = [
+    # A lambda around a call looks needless, but it reads the name when it is
+    # called, not when it is made: `compactor(lambda work: writer.post(work))`
+    # stands before the line that makes `writer`. The fix reads the name at once,
+    # an unbound name or the wrong object. The rule cannot tell the two apart,
+    # and each lambda it finds here is of that kind.
+    "PLW0108",  # unnecessary-lambda
+]
+# Typography the pages, the docs and the comments mean, not a slip for the ASCII
+# character it resembles: the range and "no value" dash, the minus and
+# multiplication signs, the breadcrumb's separator, the apostrophe inside a
+# word. Any other look-alike is an escape ("\uff10") where a test needs one.
+allowed-confusables = ["–", "−", "×", "›", "’"]
 
 [tool.ruff.lint.per-file-ignores]
-# Tests hold tables (e.g. the automaton's edges) that read better unwrapped.
+# Tests hold tables (e.g. the series phase machine's edges) that read better unwrapped.
 #
 # bandit's rules (S) hold everywhere but for these, in tests/ and bench/ only:
 # - S101 `assert`: pytest and the benchmarks check with it; gregoreo/ has
@@ -137,3 +185,7 @@ select = [
 #   (docker, git, the gregoreo processes): starting them is the test.
 "tests/*" = ["E501", "S101", "S310", "S311", "S603", "S607"]
 "bench/*" = ["S101", "S310", "S311", "S603", "S607"]
+# The whitelist is read by vulture, never run: each entry is a bare name
+# (tests/test_vulture_gate.py), undefined (F821) and an expression with no
+# effect (B018) to a linter.
+"vulture_whitelist.py" = ["F821", "B018"]

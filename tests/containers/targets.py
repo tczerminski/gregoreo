@@ -32,7 +32,7 @@ class MetricsTarget:
         target = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:  # noqa: N802 (http.server's name)
+            def do_GET(self) -> None:  # http.server's name
                 if self.path.split("?")[0] != "/metrics":
                     self.send_error(404)
                     return

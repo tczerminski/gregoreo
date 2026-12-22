@@ -8,6 +8,7 @@ closed segment holds.
 
 import dataclasses
 import hashlib
+import itertools
 import random
 import struct
 from collections.abc import Callable, Collection, Iterable
@@ -70,13 +71,11 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
-    empty_snapshot,
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
-from gregoreo.ingest import open_memory_store
 from tests.hypothesis_profiles import examples
-from tests.stores import spy, tenant_log
+from tests.stores import open_test_store, spy, tenant_log
 
 LOG = bytes(range(16))
 _U64 = 2**64
@@ -87,42 +86,46 @@ def _bits(b: int) -> float:
     return value
 
 
-def _sample(series: int, t: int, v: float) -> list[Any]:
+def sample_events(series: int, t: int, v: float) -> list[Any]:
     return [SampleAppended(SeriesId(series), Sample(t, v))]
 
 
-def _defined(series: int) -> list[Any]:
+def defined(series: int) -> list[Any]:
     return [
         SeriesDefined(SeriesId(series), Labels.of({"__name__": f"s{series}"})),
-        *_sample(series, 1, 1.0),
+        *sample_events(series, 1, 1.0),
     ]
 
 
-def _closed_segment(steps: Iterable[Any]) -> list[tuple[int, int, bytes]]:
-    """The first segment's records, after `steps` were written to it and it rolled.
+def closed_segment(steps: Iterable[Any]) -> list[tuple[int, int, bytes]]:
+    """The first segment's records, after `steps` were written to it.
 
     A step is a batch (a list of one sample's events each) or a fact.
     """
     m = MemoryMedium()
-    log = TenantLog(m, segment_size=1, new_log_id=lambda: LOG)
+    forced: list[tuple[int, list[tuple[int, bytes]]]] = []
+    log = TenantLog(m, new_log_id=lambda: LOG)
     list(log.recover()[1])
     log.finish_recovery()
     for step in steps:
         if isinstance(step, list):
             list(log.append_encoded([TenantLog.encode(events) for events in step]))
         elif isinstance(step, RetentionForced):
-            # As its record, past the append's rule (it must name the oldest
-            # closed segment, and this log has none): what is built here is
-            # the record's shape in a `.col`, not a deletion.
-            for rtype, payload, _ in pack_fact(step):
-                log._write(rtype, payload)
+            # As its record, put in its place below, past the append's rule
+            # (it must name the oldest closed segment, and this log has none):
+            # what is built here is the record's shape in a `.col`, not a deletion.
+            at = len(m.content(segment_name(0)))
+            forced.append((at, [(rtype, payload) for rtype, payload, _ in pack_fact(step)]))
         else:
             log.append(step)
-    assert log.roll(empty_snapshot)
-    return list(m.open(segment_name(0), 0).recover())
+    log.close()
+    records = [(rtype, payload) for _, rtype, payload in m.open(segment_name(0)).recover()]
+    for at, parts in reversed(forced):
+        records[at:at] = parts
+    return with_offsets(records)
 
 
-def _on_medium(records: list[tuple[int, bytes]]) -> list[tuple[int, int, bytes]]:
+def on_medium(records: list[tuple[int, bytes]]) -> list[tuple[int, int, bytes]]:
     """`.col` records as a medium's read() yields them: (offset, rtype, payload)."""
     file = MemoryMedium().open("wal/00000000000000000000.col")
     list(file.recover())
@@ -132,10 +135,10 @@ def _on_medium(records: list[tuple[int, bytes]]) -> list[tuple[int, int, bytes]]
 
 
 def _compacted(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes]]:
-    return _on_medium(build(LOG, records[0][0], records).records)
+    return on_medium(build(LOG, records[0][0], records).records)
 
 
-def _reseal(col: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes]]:
+def reseal(col: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes]]:
     """`col` with offsets made contiguous again and COL_END's physical hash recomputed:
     damage that gets past the file's own integrity, to reach the checks behind it."""
     *body, (_, end_type, end) = col
@@ -166,11 +169,11 @@ _SERIES = st.integers(0, 4)
 _TIMESTAMPS = st.integers(0, _U64 - 65)  # room to step up: see _in_time_order
 _VALUES = st.floats() | st.integers(0, _U64 - 1).map(_bits)
 _TEXT = st.text(max_size=6)
-_SAMPLE_EVENTS = st.builds(_sample, _SERIES, _TIMESTAMPS, _VALUES)
+_SAMPLE_EVENTS = st.builds(sample_events, _SERIES, _TIMESTAMPS, _VALUES)
 _DEFINITION_EVENTS = st.builds(
     lambda series, value, t, v: [
         SeriesDefined(SeriesId(series), Labels.of({"__name__": value})),
-        *_sample(series, t, v),
+        *sample_events(series, t, v),
     ],
     _SERIES,
     st.text(min_size=1, max_size=6),
@@ -178,7 +181,7 @@ _DEFINITION_EVENTS = st.builds(
     _VALUES,
 )
 _HA_EVENTS = st.builds(
-    lambda leader, t, v: [HALeaderChanged("c", None, leader, t), *_sample(0, t, v)],
+    lambda leader, t, v: [HALeaderChanged("c", None, leader, t), *sample_events(0, t, v)],
     _TEXT,
     _TIMESTAMPS,
     _VALUES,
@@ -247,7 +250,7 @@ _STEPS = st.lists(
 @settings(deadline=None, max_examples=60)
 @given(_STEPS)
 def test_expand_rebuilds_every_record(steps: list[Any]) -> None:
-    records = _closed_segment(steps)
+    records = closed_segment(steps)
     col = _compacted(records)
     assert list(expand(col)) == records
     assert is_complete(col)
@@ -266,7 +269,7 @@ def test_floats_survive() -> None:
         2.2250738585072009e-308,  # the largest subnormal
         1.5,
     ]
-    records = _closed_segment([[_sample(0, t, v) for t, v in enumerate(odd)]])
+    records = closed_segment([[sample_events(0, t, v) for t, v in enumerate(odd)]])
     col = _compacted(records)
     assert list(expand(col)) == records
     [entry] = read_index(col).blocks
@@ -275,7 +278,7 @@ def test_floats_survive() -> None:
 
 
 def test_a_segment_without_samples() -> None:
-    records = _closed_segment([ConfigApplied("", ("a@1",), 3), RetentionForced(0, 9, "x", 4)])
+    records = closed_segment([ConfigApplied("", ("a@1",), 3), RetentionForced(0, 9, "x", 4)])
     col = _compacted(records)
     assert list(expand(col)) == records
     assert _of(col, RecordType.COL_BLOCK) == []
@@ -302,7 +305,7 @@ def test_a_segment_of_only_its_head() -> None:
 
 
 def test_a_series_with_one_sample() -> None:
-    records = _closed_segment([[_defined(3)]])
+    records = closed_segment([[defined(3)]])
     col = _compacted(records)
     assert list(expand(col)) == records
     [entry] = read_index(col).blocks
@@ -317,10 +320,10 @@ def test_extreme_timestamps() -> None:
     # A WAL timestamp is a u64; the column codec's are int64. Both ends of
     # both ranges, and the boundary where one wraps into the other.
     extremes = [0, 2**63 - 1, 2**63, _U64 - 1]
-    records = _closed_segment([[_sample(0, t, 1.0) for t in extremes]])
+    records = closed_segment([[sample_events(0, t, 1.0) for t in extremes]])
     col = _compacted(records)
     assert list(expand(col)) == records
-    [(offset, _, block)] = _of(col, RecordType.COL_BLOCK)
+    [(offset, _, _)] = _of(col, RecordType.COL_BLOCK)
     [entry] = read_index(col).blocks
     assert _read(col, entry) == (0, extremes, [1.0] * 4)
     assert (entry.offset, entry.min_ts, entry.max_ts) == (offset, 0, _U64 - 1)
@@ -328,12 +331,16 @@ def test_extreme_timestamps() -> None:
 
 
 def test_values_all_nan_have_a_nan_range() -> None:
-    records = _closed_segment([[_sample(0, 1, _bits(0x7FF0000000000002)), _sample(0, 2, 2.0)]])
+    stale = _bits(0x7FF0000000000002)
+    records = closed_segment(
+        [[sample_events(0, 1, stale), sample_events(0, 2, 2.0), sample_events(0, 3, 0.5)]]
+    )
     [entry] = read_index(_compacted(records)).blocks
-    assert (entry.min_value, entry.max_value) == (2.0, 2.0)  # NaN is left out
-    records = _closed_segment([[_sample(0, 1, float("nan"))]])
+    assert (entry.min_value, entry.max_value) == (0.5, 2.0)  # NaN is left out
+    records = closed_segment([[sample_events(0, 1, float("nan"))]])
     [entry] = read_index(_compacted(records)).blocks
-    assert entry.min_value != entry.min_value and entry.max_value != entry.max_value
+    assert entry.min_value != entry.min_value
+    assert entry.max_value != entry.max_value
 
 
 # --- bounds -----------------------------------------------------------------
@@ -343,10 +350,10 @@ def _busy(
     count: int, value: Callable[[int], float] = lambda t: t * 0.5
 ) -> list[tuple[int, int, bytes]]:
     batches = [
-        [_sample(0, 15_000 * t, value(t)) for t in range(start, min(start + 1000, count))]
+        [sample_events(0, 15_000 * t, value(t)) for t in range(start, min(start + 1000, count))]
         for start in range(0, count, 1000)
     ]
-    return _closed_segment(batches)
+    return closed_segment(batches)
 
 
 def test_busy_series_spans_blocks() -> None:
@@ -361,7 +368,7 @@ def test_busy_series_spans_blocks() -> None:
     assert all(_read(col, e)[1][0] == e.min_ts for e in entries)
     assert all(e.count <= MAX_BLOCK_SAMPLES for e in entries)
     assert sum(e.count for e in entries) == 20_000
-    assert all(a.max_ts < b.min_ts for a, b in zip(entries, entries[1:], strict=False))
+    assert all(a.max_ts < b.min_ts for a, b in itertools.pairwise(entries))
 
 
 def test_a_block_too_big_for_a_record_is_halved() -> None:
@@ -373,24 +380,26 @@ def test_a_block_too_big_for_a_record_is_halved() -> None:
     # whose don't); random gaps of about 2**51 still cost 8 bytes each.
     times = sorted({rng.getrandbits(64) for _ in range(count)})
     assert len(times) == count
-    samples = [_sample(0, t, _bits(rng.getrandbits(64))) for t in times]
-    records = _closed_segment([samples[at : at + 1000] for at in range(0, count, 1000)])
+    samples = [sample_events(0, t, _bits(rng.getrandbits(64))) for t in times]
+    records = closed_segment([samples[at : at + 1000] for at in range(0, count, 1000)])
     col = _compacted(records)
     assert list(expand(col)) == records
     counts = [e.count for e in read_index(col).blocks]
-    assert max(counts) < MAX_BLOCK_SAMPLES and sum(counts) == count
+    assert max(counts) < MAX_BLOCK_SAMPLES
+    assert sum(counts) == count
     assert all(len(p) <= MAX_PAYLOAD_SIZE for _, _, p in col)
 
 
 def test_many_series_pack_into_few_records() -> None:
-    records = _closed_segment(
-        [[_defined(i) for i in range(5_000)]]
-        + [[_sample(i, t, t * 0.25 + i) for i in range(5_000)] for t in range(2, 11)]
+    records = closed_segment(
+        [[defined(i) for i in range(5_000)]]
+        + [[sample_events(i, t, t * 0.25 + i) for i in range(5_000)] for t in range(2, 11)]
     )
     col = _compacted(records)
     assert list(expand(col)) == records
     entries = read_index(col).blocks
-    assert len(entries) == 5_000 and {e.count for e in entries} == {10}
+    assert len(entries) == 5_000
+    assert {e.count for e in entries} == {10}
     block_bytes = sum(e.length for e in entries)
     packed = _of(col, RecordType.COL_BLOCK)
     assert len(packed) <= -(-block_bytes // COL_RECORD_TARGET) + 1
@@ -398,16 +407,16 @@ def test_many_series_pack_into_few_records() -> None:
 
 
 def test_reads_one_block_without_its_neighbours(monkeypatch: pytest.MonkeyPatch) -> None:
-    records = _closed_segment([[_defined(i) for i in range(50)]])
+    records = closed_segment([[defined(i) for i in range(50)]])
     col = _compacted(records)
     entries = read_index(col).blocks
     assert len({e.offset for e in entries}) == 1  # all 50 in one record
-    decoded: list[bytes] = []
+    decoded: list[tuple[bytes, int | None]] = []
     real = column_codec.decode_block
     monkeypatch.setattr(
         compacted,
         "decode_block",
-        spy(real, lambda payload, max_count=None: decoded.append(payload)),
+        spy(real, lambda payload, max_count=None: decoded.append((payload, max_count))),
     )
     assert _read(col, entries[17]) == (17, [1], [1.0])
     assert len(decoded) == 1
@@ -419,18 +428,19 @@ def test_streams_fill_their_records() -> None:
     # Random values, so the index's value ranges don't compress away: its
     # stream then needs several records.
     rng = random.Random(3)
-    records = _closed_segment(
-        [[[*_defined(i)[:1], *_sample(i, 1, rng.random())] for i in range(20_000)]]
+    records = closed_segment(
+        [[[*defined(i)[:1], *sample_events(i, 1, rng.random())] for i in range(20_000)]]
     )
     col = _compacted(records)
     for rtype in _STREAMS:
         sizes = [len(p) for _, t, p in col if t == rtype]
-        assert all(size == COL_RECORD_TARGET for size in sizes[:-1]) and sizes[-1] > 0
+        assert all(size == COL_RECORD_TARGET for size in sizes[:-1])
+        assert sizes[-1] > 0
     index = [p for _, t, p in col if t == RecordType.COL_INDEX]
     assert len(index) > 1
-    assert zstd.decompress(b"".join(index)) == compacted._encode_index(read_index(col).blocks)
+    assert zstd.decompress(b"".join(index)) == compacted.encode_index(read_index(col).blocks)
     # An empty stream has no record at all: a segment without samples has no index.
-    col = _compacted(_closed_segment([ConfigApplied("", ("a@1",), 3)]))
+    col = _compacted(closed_segment([ConfigApplied("", ("a@1",), 3)]))
     assert _of(col, RecordType.COL_INDEX) == []
 
 
@@ -438,8 +448,8 @@ def test_index_many_series() -> None:
     # Random values, so the index's value ranges don't compress away: its
     # stream then needs more than one record.
     rng = random.Random(5)
-    records = _closed_segment(
-        [[[*_defined(i)[:1], *_sample(i, 1, rng.random())] for i in range(20_000)]]
+    records = closed_segment(
+        [[[*defined(i)[:1], *sample_events(i, 1, rng.random())] for i in range(20_000)]]
     )
     col = _compacted(records)
     assert list(expand(col)) == records
@@ -452,18 +462,20 @@ def test_index_many_series() -> None:
 def test_snapshot_reads_through_segment_reader() -> None:
     m = MemoryMedium()
     check = Check("hot", {"__name__": "cpu"}, threshold=3)
-    with open_memory_store(m, [check], segment_size=64) as s:
+    with open_test_store(m, [check], segment_size=64) as s:
         for t in range(1, 6):
             s.append({"__name__": "cpu"}, t, float(t))
         _, closed, following, *_ = tenant_log(s).segments()
     records = list(m.open(closed.name, closed.start).recover())
     header = decode_segment_header(records[0][1], records[0][2])
-    col = _on_medium(build(header.log_id, closed.start, records).records)
+    col = on_medium(build(header.log_id, closed.start, records).records)
     wal, compact = SegmentReader(records), SegmentReader(col[1:])
-    assert wal.read_head() and compact.read_head()
+    assert wal.read_head()
+    assert compact.read_head()
     assert compact.header == wal.header
     assert compact.snapshot == wal.snapshot
-    assert wal.snapshot is not None and len(wal.snapshot) >= 1
+    assert wal.snapshot is not None
+    assert len(wal.snapshot) >= 1
     # The chain hash in the header is what the next segment's PREV_HASH holds.
     first = next(m.open(following.name, following.start).recover())
     assert read_index(col).chain_hash == decode_segment_header(first[1], first[2]).prev_hash
@@ -474,7 +486,7 @@ def test_snapshot_reads_through_segment_reader() -> None:
 
 
 def test_build_refuses_a_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
-    records = _closed_segment([[_defined(0)]])
+    records = closed_segment([[defined(0)]])
     real = compacted.expand
     monkeypatch.setattr(compacted, "expand", lambda col: list(real(col))[:-1])
     with pytest.raises(CompactionFailed):
@@ -482,7 +494,7 @@ def test_build_refuses_a_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_build_refuses_a_segment_of_another_log_or_start() -> None:
-    records = _closed_segment([[_defined(0)]])
+    records = closed_segment([[defined(0)]])
     with pytest.raises(ValueError, match="log"):
         build(bytes(16), 0, records)
     with pytest.raises(ValueError, match="start"):
@@ -496,7 +508,7 @@ def test_build_refuses_a_segment_of_another_log_or_start() -> None:
 def test_expand_refuses(
     damage: Literal["no end", "physical hash", "block byte", "resealed block byte", "chain hash"],
 ) -> None:
-    records = _closed_segment([[_defined(0), _defined(1), _sample(0, 2, 2.5)]])
+    records = closed_segment([[defined(0), defined(1), sample_events(0, 2, 2.5)]])
     col = _compacted(records)
     match damage:
         case "no end":
@@ -509,27 +521,27 @@ def test_expand_refuses(
             offset, rtype, payload = col[i]
             col[i] = (offset, rtype, payload[:-1] + bytes([payload[-1] ^ 1]))
             if damage.startswith("resealed"):
-                col = _reseal(col)
+                col = reseal(col)
         case "chain hash":
             offset, rtype, payload = col[0]
             col[0] = (offset, rtype, payload[:-1] + bytes([payload[-1] ^ 1]))
-            col = _reseal(col)
+            col = reseal(col)
     assert is_complete(col) == (damage != "no end")
     with pytest.raises(WALCorrupted):
         list(expand(col))
 
 
 def test_build_refuses_what_its_own_reader_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    def refuse(col: object) -> NoReturn:
+    def refuse(_col: object) -> NoReturn:
         raise WALCorrupted("no")
 
     monkeypatch.setattr(compacted, "expand", refuse)
     with pytest.raises(CompactionFailed, match="refused: no"):
-        build(LOG, 0, _closed_segment([[_defined(0)]]))
+        build(LOG, 0, closed_segment([[defined(0)]]))
 
 
 def test_build_refuses_a_segment_without_its_head() -> None:
-    records = _closed_segment([[_defined(0)]])
+    records = closed_segment([[defined(0)]])
     with pytest.raises(WALCorrupted, match="begin with a header"):
         build(LOG, 0, records[1:])
     with pytest.raises(WALCorrupted, match="no snapshot end"):
@@ -545,7 +557,7 @@ _STREAMS = (RecordType.COL_RECORDS, RecordType.COL_FRAME, RecordType.COL_INDEX)
 # taken from the builder, so a forged `.col` doesn't depend on its internals.
 
 
-def _with_offsets(parts: Iterable[tuple[int, bytes]]) -> list[tuple[int, int, bytes]]:
+def with_offsets(parts: Iterable[tuple[int, bytes]]) -> list[tuple[int, int, bytes]]:
     """(offset, type, payload) as a record file from 0 assigns them on append."""
     out: list[tuple[int, int, bytes]] = []
     offset = 0
@@ -566,7 +578,7 @@ def _pack(blocks: Iterable[bytes]) -> list[bytes]:
     return payloads
 
 
-def _stream_records(rtype: int, stream: bytes) -> list[tuple[int, bytes]]:
+def stream_records(rtype: int, stream: bytes) -> list[tuple[int, bytes]]:
     """A stream as `build` writes it: one zstd frame, cut every COL_RECORD_TARGET
     bytes; no record for an empty stream."""
     if not stream:
@@ -578,19 +590,19 @@ def _stream_records(rtype: int, stream: bytes) -> list[tuple[int, bytes]]:
     ]
 
 
-def _seal(
+def seal(
     parts: list[tuple[int, bytes]], index: tuple[int, int] | None = None
 ) -> list[tuple[int, int, bytes]]:
     """`.col` records from (type, payload) parts and a COL_END with the right
     physical hash; it points at the COL_INDEX records unless `index` says where."""
-    col = _with_offsets(parts)
+    col = with_offsets(parts)
     end = sum(HEADER_SIZE + len(p) for _, p in parts)
     runs = [r for r in col if r[1] == RecordType.COL_INDEX]
     index_offset, count = index or ((runs[0][0] if runs else end), len(runs))
     hasher = hashlib.sha256()
     for record in col:
         hash_record(hasher, *record)
-    return _on_medium(
+    return on_medium(
         [*parts, (RecordType.COL_END, struct.pack("<QI32s", index_offset, count, hasher.digest()))]
     )
 
@@ -600,7 +612,7 @@ def _stream(parts: list[tuple[int, bytes]], rtype: int) -> bytes:
     return zstd.decompress(payloads) if payloads else b""
 
 
-def _sections(
+def sections(
     col: list[tuple[int, int, bytes]],
 ) -> tuple[list[tuple[int, bytes]], list[bytes], dict[int, bytes]]:
     """(head records, framed blocks, streams): the blocks unpacked, one bytes each."""
@@ -610,7 +622,7 @@ def _sections(
         p[within : within + length]
         for t, p in parts
         if t == RecordType.COL_BLOCK
-        for within, length in compacted._framed_blocks(p)
+        for within, length in compacted.framed_blocks(p)
     ]
     return head, blocks, {t: _stream(parts, t) for t in _STREAMS}
 
@@ -619,7 +631,7 @@ def _framed(series_id: int, block: bytes) -> bytes:
     return struct.pack("<QI", series_id, len(block)) + block
 
 
-def _assemble(
+def assemble(
     head: list[tuple[int, bytes]],
     blocks: list[bytes],
     streams: dict[int, bytes],
@@ -631,8 +643,8 @@ def _assemble(
     packed = _pack(blocks) if packed is None else packed
     parts = [*head, *((RecordType.COL_BLOCK, p) for p in packed)]
     for rtype in _STREAMS:
-        parts += _stream_records(rtype, streams[rtype])
-    return _seal(parts, index)
+        parts += stream_records(rtype, streams[rtype])
+    return seal(parts, index)
 
 
 def _header(head: list[tuple[int, bytes]], **changes: Any) -> list[tuple[int, bytes]]:
@@ -649,99 +661,100 @@ def _forged(how: str) -> tuple[list[Any], str]:
     """A forged `.col` and what expand says about it."""
     # Series 0 and 1, each defined, then one more sample of 0: two blocks,
     # two definitions in RECORDS, one EVENTS record in the frame.
-    col = _compacted(_closed_segment([[_defined(0), _defined(1), _sample(0, 2, 2.5)]]))
-    head, blocks, streams = _sections(col)
+    col = _compacted(closed_segment([[defined(0), defined(1), sample_events(0, 2, 2.5)]]))
+    head, blocks, streams = sections(col)
     records, frame = streams[RecordType.COL_RECORDS], streams[RecordType.COL_FRAME]
     index_offset, count, _ = struct.unpack("<QI32s", col[-1][2])
     match how:
         case "short header":
-            return _assemble([(RecordType.COL_HEADER, b"x"), *head[1:]], blocks, streams), "begin"
+            return assemble([(RecordType.COL_HEADER, b"x"), *head[1:]], blocks, streams), "begin"
         case "version":
-            return _assemble(_header(head, version=2), blocks, streams), "version 2"
+            return assemble(_header(head, version=2), blocks, streams), "version 2"
         case "bad end":
             # Its size is checked before its hash: a hash it doesn't hold
             # whole can't be compared.
-            return _seal([(t, p) for _, t, p in col[:-1]])[:-1] + [
-                (col[-1][0], RecordType.COL_END, col[-1][2] + b"x")
+            return [
+                *seal([(t, p) for _, t, p in col[:-1]])[:-1],
+                (col[-1][0], RecordType.COL_END, col[-1][2] + b"x"),
             ], "bad .col end"
         case "index count":
-            return _assemble(head, blocks, streams, (index_offset, 10**6)), "index records of"
+            return assemble(head, blocks, streams, (index_offset, 10**6)), "index records of"
         case "index offset":
-            return _assemble(head, blocks, streams, (index_offset + 1, count)), "no index"
+            return assemble(head, blocks, streams, (index_offset + 1, count)), "no index"
         case "part of the index":
-            return _assemble(head, blocks, streams, (col[-1][0], 0)), "part of its index"
+            return assemble(head, blocks, streams, (col[-1][0], 0)), "part of its index"
         case "gap":
             return [col[0], (col[1][0] + 1, *col[1][1:]), *col[2:]], "expected at"
         case "end offset":
             return [*col[:-1], (col[-1][0] + 1, *col[-1][1:])], "end at"
         case "out of place":
             parts = [(t, p) for _, t, p in col[:-1]]
-            return _seal([*parts, (RecordType.COL_BLOCK, blocks[0])]), "out of place"
+            return seal([*parts, (RecordType.COL_BLOCK, blocks[0])]), "out of place"
         case "empty block":
             empty = _framed(0, encode_block([], []))
-            return _assemble(head, [empty, *blocks], streams), "block of 0 samples"
+            return assemble(head, [empty, *blocks], streams), "block of 0 samples"
         case "packed apart":
             # Two blocks that fit one record, each in a record of its own.
             assert len(blocks) == 2
-            return _assemble(head, blocks, streams, packed=blocks), "packed apart"
+            return assemble(head, blocks, streams, packed=blocks), "packed apart"
         case "empty block record":
             packed = [b"", *_pack(blocks)]
-            return _assemble(head, blocks, streams, packed=packed), "holds no block"
+            return assemble(head, blocks, streams, packed=packed), "holds no block"
         case "block past its record":
             longer = blocks[0][:8] + struct.pack("<I", 10**6) + blocks[0][12:]
-            return _assemble(head, [longer, blocks[1]], streams), "runs past its record"
+            return assemble(head, [longer, blocks[1]], streams), "runs past its record"
         case "block head cut":
-            return _assemble(head, blocks, streams, packed=[b"".join(blocks) + b"abc"]), (
+            return assemble(head, blocks, streams, packed=[b"".join(blocks) + b"abc"]), (
                 "runs past its record"
             )
         case "series order":
-            return _assemble(head, blocks[::-1], streams), "series order"
+            return assemble(head, blocks[::-1], streams), "series order"
         case "index":
             streams[RecordType.COL_INDEX] = streams[RecordType.COL_INDEX][:-1] + b"\x01"
-            return _assemble(head, blocks, streams), "not its blocks'"
+            return assemble(head, blocks, streams), "not its blocks'"
         case "empty stream record":
             parts = [(t, p) for _, t, p in col[:-1]]
-            return _seal([*parts, (RecordType.COL_INDEX, b"")]), "wrong size"
+            return seal([*parts, (RecordType.COL_INDEX, b"")]), "wrong size"
         case "short stream record":
             parts = [(t, p) for _, t, p in col[:-1] if t != RecordType.COL_FRAME]
             at = next(i for i, (t, _) in enumerate(parts) if t == RecordType.COL_INDEX)
             whole = zstd.compress(frame)
             halves = [(RecordType.COL_FRAME, whole[:1]), (RecordType.COL_FRAME, whole[1:])]
-            return _seal([*parts[:at], *halves, *parts[at:]]), "wrong size"
+            return seal([*parts[:at], *halves, *parts[at:]]), "wrong size"
         case "item past its stream":
             streams[RecordType.COL_RECORDS] = records[:-1]  # the last item, cut
-            return _assemble(head, blocks, streams), "runs past its stream"
+            return assemble(head, blocks, streams), "runs past its stream"
         case "item unused":
             streams[RecordType.COL_RECORDS] = records + b"\x01x"
-            return _assemble(head, blocks, streams), "no record holds"
+            return assemble(head, blocks, streams), "no record holds"
         case "item is a sample":
-            sample = TenantLog.encode(_sample(0, 9, 1.0)).data
+            sample = TenantLog.encode(sample_events(0, 9, 1.0)).data
             first = records[0] + 1
             streams[RecordType.COL_RECORDS] = bytes([len(sample)]) + sample + records[first:]
-            return _assemble(head, blocks, streams), "not one non-sample"
+            return assemble(head, blocks, streams), "not one non-sample"
         case "no entries":
             streams[RecordType.COL_FRAME] = frame + bytes([RecordType.EVENTS, 0])
-            return _assemble(head, blocks, streams), "no entries"
+            return assemble(head, blocks, streams), "no entries"
         case "no series":
             streams[RecordType.COL_FRAME] = frame + bytes([RecordType.EVENTS, 1, 9])
-            return _assemble(head, blocks, streams), "series 9 of 2"
+            return assemble(head, blocks, streams), "series 9 of 2"
         case "past a series":
             streams[RecordType.COL_FRAME] = frame + bytes([RecordType.EVENTS, 1, 2])
-            return _assemble(head, blocks, streams), "past series 1"
+            return assemble(head, blocks, streams), "past series 1"
         case "samples unused":
             assert frame[-1] == 1  # the last entry: the sample of series 0
             streams[RecordType.COL_FRAME] = bytes([frame[0], frame[1] - 1]) + frame[2:-1]
-            return _assemble(head, blocks, streams), "samples in the .col no record holds"
+            return assemble(head, blocks, streams), "samples in the .col no record holds"
         case "another prev hash":
-            return _assemble(
+            return assemble(
                 _header(head, prev_hash=bytes([1]) * 32), blocks, streams
             ), "not its segment"
         case "another end":
             end = struct.unpack("<B16sQQ32s32s", head[0][1])[3]
-            return _assemble(_header(head, end=end + 1), blocks, streams), "header says"
+            return assemble(_header(head, end=end + 1), blocks, streams), "header says"
         case "end before the records do":
             end = struct.unpack("<B16sQQ32s32s", head[0][1])[3]
-            return _assemble(_header(head, end=end - 1), blocks, streams), "past its header's end"
+            return assemble(_header(head, end=end - 1), blocks, streams), "past its header's end"
         case "start near 2**64":
             # A segment whose LSNs would pass 2**64: START near it in both
             # headers, every hash but the chain right.
@@ -750,16 +763,16 @@ def _forged(how: str) -> tuple[list[Any], str]:
             segment = decode_segment_header(head[1][0], head[1][1])
             header = encode_segment_header(dataclasses.replace(segment, start=start))
             head = [head[0], (RecordType.SEGMENT_HEADER, header), *head[2:]]
-            return _assemble(_header(head, start=start, end=_U64 - 1), blocks, streams), (
+            return assemble(_header(head, start=start, end=_U64 - 1), blocks, streams), (
                 "past its header's end"
             )
         case "span over MAX_COL_SPAN":
             start = struct.unpack("<B16sQQ32s32s", head[0][1])[2]
             spanning = _header(head, end=start + MAX_COL_SPAN + 1)
-            return _assemble(spanning, blocks, streams), f"spans {MAX_COL_SPAN + 1} bytes"
+            return assemble(spanning, blocks, streams), f"spans {MAX_COL_SPAN + 1} bytes"
         case "end before start":
             end = struct.unpack("<B16sQQ32s32s", head[0][1])[3]
-            return _assemble(_header(head, start=end + 1), blocks, streams), "before it starts"
+            return assemble(_header(head, start=end + 1), blocks, streams), "before it starts"
         case _:
             raise AssertionError(how)
 
@@ -816,17 +829,18 @@ def test_expand_refuses_a_stream_record_of_an_empty_stream(rtype: RecordType) ->
     list(log.recover()[1])
     log.finish_recovery()
     col = _compacted(list(m.open(segment_name(0), 0).recover()))
-    head, blocks, streams = _sections(col)
-    assert blocks == [] and not any(streams.values())
+    head, blocks, streams = sections(col)
+    assert blocks == []
+    assert not any(streams.values())
     parts = [*head, (rtype, zstd.compress(b""))]
     with pytest.raises(WALCorrupted, match="for an empty stream"):
-        list(expand(_seal(parts)))
+        list(expand(seal(parts)))
 
 
 def test_build_refuses_a_segment_longer_than_a_col_may_hold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    records = _closed_segment([[_defined(0)]])
+    records = closed_segment([[defined(0)]])
     monkeypatch.setattr(compacted, "MAX_COL_SPAN", 100)
     with pytest.raises(CompactionFailed, match="over MAX_COL_SPAN 100"):
         build(LOG, 0, records)
@@ -836,20 +850,20 @@ def test_expand_refuses_a_record_too_big_to_be_one() -> None:
     # 3000 samples of one series, in three EVENTS records; a frame that puts
     # them all in one asks for a record of 75,000 bytes (25 per sample).
     col = _compacted(_busy(3000))
-    head, blocks, streams = _sections(col)
+    head, blocks, streams = sections(col)
     streams[RecordType.COL_FRAME] = bytes([RecordType.EVENTS]) + varint(3000) + b"\x01" * 3000
     with pytest.raises(WALCorrupted, match="rebuilt record of 75000"):
-        list(expand(_assemble(head, blocks, streams)))
+        list(expand(assemble(head, blocks, streams)))
 
 
 def test_read_index_refuses() -> None:
-    col = _compacted(_closed_segment([[_defined(0)]]))
+    col = _compacted(closed_segment([[defined(0)]]))
     with pytest.raises(WALCorrupted, match="unfinished"):
         read_index(col[:-1])
-    head, blocks, streams = _sections(col)
+    head, blocks, streams = sections(col)
     streams[RecordType.COL_INDEX] += b"x"
     with pytest.raises(WALCorrupted, match="whole entries"):
-        read_index(_assemble(head, blocks, streams))
+        read_index(assemble(head, blocks, streams))
     [entry] = read_index(col).blocks
     [(_, _, payload)] = _of(col, RecordType.COL_BLOCK)
     with pytest.raises(WALCorrupted, match="not a block of its record"):
@@ -873,13 +887,13 @@ def test_ratio() -> None:
         batch = []
         for series in range(100):
             level[series] += rng.uniform(-0.5, 0.5)
-            event = _sample(series, t, round(level[series], 2))
+            event = sample_events(series, t, round(level[series], 2))
             if scrape == 0:
                 labels = Labels.of({"__name__": "gauge", "i": str(series)})
                 event = [SeriesDefined(SeriesId(series), labels), *event]
             batch.append(event)
         batches.append(batch)
-    records = _closed_segment(batches)
+    records = closed_segment(batches)
     col = _compacted(records)
     assert list(expand(col)) == records
     wal = sum(HEADER_SIZE + len(p) for _, _, p in records) / 100_000
@@ -905,9 +919,9 @@ def test_col_record_target_is_part_of_the_format(
     # Changing the value is a change of the on-disk format: a FORMAT_VERSION
     # bump, with readers for both, or a migration (docs/adr/0040, "Packed
     # records"). None: the format's value.
-    records = _closed_segment(
-        [[_defined(i) for i in range(series)]]
-        + [[_sample(i, t, t * 0.25 + i) for i in range(series)] for t in range(2, 4)]
+    records = closed_segment(
+        [[defined(i) for i in range(series)]]
+        + [[sample_events(i, t, t * 0.25 + i) for i in range(series)] for t in range(2, 4)]
     )
     if built_at is not None:
         monkeypatch.setattr(compacted, "COL_RECORD_TARGET", built_at)
@@ -932,14 +946,14 @@ def test_col_record_target_is_part_of_the_format(
 def _with_block_times(times: list[int]) -> list[tuple[int, int, bytes]]:
     """The one-series `.col` of samples at 1..11, its block replaced by one at
     `times` (values t / 10), its index entry and physical hash made right."""
-    col = _compacted(_closed_segment([[_sample(0, t, t / 10) for t in range(1, 12)]]))
-    head, _, streams = _sections(col)
+    col = _compacted(closed_segment([[sample_events(0, t, t / 10) for t in range(1, 12)]]))
+    head, _, streams = sections(col)
     values = [t / 10 for t in times]
     framed = _framed(0, encode_block(times, values))
     offset = sum(HEADER_SIZE + len(p) for _, p in head)
-    entry = compacted._entry(0, (offset, 0, len(framed)), times, values)
-    streams[RecordType.COL_INDEX] = compacted._encode_index([entry])
-    return _assemble(head, [framed], streams)
+    entry = compacted.block_entry(0, (offset, 0, len(framed)), times, values)
+    streams[RecordType.COL_INDEX] = compacted.encode_index([entry])
+    return assemble(head, [framed], streams)
 
 
 @pytest.mark.parametrize(
@@ -972,26 +986,26 @@ def test_expand_refuses_a_series_whose_blocks_overlap_in_time() -> None:
     # Each block increasing on its own, the second starting at the first's
     # last time: the index derived from them is in the wrong order, which
     # read_tail refuses too (compacted._check_index_order).
-    col = _compacted(_closed_segment([[_sample(0, t, t / 10) for t in range(1, 12)]]))
-    head, _, streams = _sections(col)
+    col = _compacted(closed_segment([[sample_events(0, t, t / 10) for t in range(1, 12)]]))
+    head, _, streams = sections(col)
     parts = ([1, 2, 3, 4, 5, 6], [6, 7, 8, 9, 10])
     framed = [_framed(0, encode_block(ts, [t / 10 for t in ts])) for ts in parts]
     offset = sum(HEADER_SIZE + len(p) for _, p in head)
     entries = [
-        compacted._entry(0, (offset, 0, len(framed[0])), parts[0], [t / 10 for t in parts[0]]),
-        compacted._entry(
+        compacted.block_entry(0, (offset, 0, len(framed[0])), parts[0], [t / 10 for t in parts[0]]),
+        compacted.block_entry(
             0, (offset, len(framed[0]), len(framed[1])), parts[1], [t / 10 for t in parts[1]]
         ),
     ]
-    streams[RecordType.COL_INDEX] = compacted._encode_index(entries)
+    streams[RecordType.COL_INDEX] = compacted.encode_index(entries)
     with pytest.raises(WALCorrupted, match="index is out of order"):
-        list(expand(_assemble(head, framed, streams)))
+        list(expand(assemble(head, framed, streams)))
 
 
 # --- a range read holds a block's record to its framing ---------------------
 #
 # expand reads a COL_BLOCK record as blocks that fill it, head to head
-# (compacted._framed_blocks), and the index as exactly those blocks. A range
+# (compacted.framed_blocks), and the index as exactly those blocks. A range
 # read decodes only the blocks it picks, but holds the record it reads them
 # from to the same framing, and an entry to one of its blocks: what it
 # returns is correct data. It can still succeed on a file a full read
@@ -1020,9 +1034,9 @@ def test_a_range_read_refuses_a_block_record_with_bytes_past_its_last_block() ->
     # whole and its entry right: a read that checked only that block would
     # return its samples from a record expand refuses. Found by the fuzz
     # (test_a_damaged_col_reads_selectively_exactly_or_is_corruption).
-    col = _compacted(_closed_segment([[_defined(0), _defined(1), _sample(0, 2, 2.5)]]))
-    head, blocks, streams = _sections(col)
-    cut = _assemble(head, blocks, streams, packed=[blocks[0] + blocks[1][:1]])
+    col = _compacted(closed_segment([[defined(0), defined(1), sample_events(0, 2, 2.5)]]))
+    head, blocks, streams = sections(col)
+    cut = assemble(head, blocks, streams, packed=[blocks[0] + blocks[1][:1]])
     with pytest.raises(WALCorrupted, match="a block runs past its record"):
         list(expand(cut))
     with pytest.raises(WALCorrupted, match="a block runs past its record"):
@@ -1033,15 +1047,15 @@ def test_a_range_read_refuses_an_index_entry_inside_a_block() -> None:
     # A record of one block whose bytes are a whole block of their own, and
     # an index entry naming that inner one: its head agrees with the entry
     # and it decodes, but it is no block of the record's framing.
-    col = _compacted(_closed_segment([[_sample(0, t, t / 10) for t in range(1, 12)]]))
-    head, _, streams = _sections(col)
+    col = _compacted(closed_segment([[sample_events(0, t, t / 10) for t in range(1, 12)]]))
+    head, _, streams = sections(col)
     times = list(range(1, 12))
     values = [t / 10 for t in times]
     inner = _framed(0, encode_block(times, values))
     offset = sum(HEADER_SIZE + len(p) for _, p in head)
-    entry = compacted._entry(0, (offset, 12, len(inner)), times, values)
-    streams[RecordType.COL_INDEX] = compacted._encode_index([entry])
-    nested = _assemble(head, [_framed(0, inner)], streams)
+    entry = compacted.block_entry(0, (offset, 12, len(inner)), times, values)
+    streams[RecordType.COL_INDEX] = compacted.encode_index([entry])
+    nested = assemble(head, [_framed(0, inner)], streams)
     with pytest.raises(WALCorrupted, match="zstd frame in a column block"):
         list(expand(nested))
     with pytest.raises(WALCorrupted, match="names no block of its record"):
@@ -1058,26 +1072,28 @@ def test_a_range_read_refuses_an_index_entry_inside_a_block() -> None:
 # what `skim` says equals what a full `expand` says.
 
 
-def _expanded_answer(records: list[tuple[int, int, bytes]]) -> list[Any]:
+def expanded_answer(records: list[tuple[int, int, bytes]]) -> list[Any]:
     """The non-sample events, from the records."""
     others: list[Any] = []
     for lsn, rtype, payload in records:
         if rtype in (RecordType.SEGMENT_HEADER, RecordType.SNAPSHOT, RecordType.SNAPSHOT_END):
             continue
-        for entry in decode_record(lsn, rtype, payload):
-            if not isinstance(entry.event, SampleAppended):
-                others.append(entry)
+        others.extend(
+            entry
+            for entry in decode_record(lsn, rtype, payload)
+            if not isinstance(entry.event, SampleAppended)
+        )
     return others
 
 
 def _skims_as_it_expands(records: list[tuple[int, int, bytes]]) -> None:
-    assert compacted.skim(_compacted(records)).events == _expanded_answer(records)
+    assert compacted.skim(_compacted(records)).events == expanded_answer(records)
 
 
 @settings(deadline=None, max_examples=60)
 @given(_STEPS)
 def test_skim_says_what_expand_says(steps: list[Any]) -> None:
-    _skims_as_it_expands(_closed_segment(steps))
+    _skims_as_it_expands(closed_segment(steps))
 
 
 @settings(deadline=None, max_examples=40)
@@ -1089,7 +1105,7 @@ def test_skim_says_what_expand_says_with_many_blocks_per_series(
     # index names a series more than once (the FRAME's codes count each once).
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(compacted, "MAX_BLOCK_SAMPLES", block)
-        records = _closed_segment(steps)
+        records = closed_segment(steps)
         _skims_as_it_expands(records)
 
 
@@ -1097,7 +1113,7 @@ def test_skim_of_a_busy_series_in_several_blocks() -> None:
     records = _busy(20_000)
     col = _compacted(records)
     assert len(read_index(col).blocks) >= 5
-    assert compacted.skim(col).events == _expanded_answer(records)
+    assert compacted.skim(col).events == expanded_answer(records)
 
 
 def test_skim_decodes_no_block(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1108,7 +1124,7 @@ def test_skim_decodes_no_block(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(compacted, "read_block", refuse)
     monkeypatch.setattr(compacted, "decode_block", refuse)
-    assert compacted.skim(col).events == _expanded_answer(_busy(5_000))
+    assert compacted.skim(col).events == expanded_answer(_busy(5_000))
 
 
 @pytest.mark.parametrize(
@@ -1149,12 +1165,12 @@ def test_skim_refuses_a_damaged_col_by_its_physical_hash() -> None:
 
 
 def test_skim_refuses_an_index_out_of_order() -> None:
-    col = _compacted(_closed_segment([[_defined(0), _defined(1)]]))
-    head, blocks, streams = _sections(col)
+    col = _compacted(closed_segment([[defined(0), defined(1)]]))
+    head, blocks, streams = sections(col)
     entries = list(read_index(col).blocks)
-    streams[RecordType.COL_INDEX] = compacted._encode_index(entries[::-1])
+    streams[RecordType.COL_INDEX] = compacted.encode_index(entries[::-1])
     with pytest.raises(WALCorrupted, match="index is out of order"):
-        compacted.skim(_assemble(head, blocks, streams))
+        compacted.skim(assemble(head, blocks, streams))
 
 
 def test_skim_does_not_see_a_forged_block_body() -> None:
@@ -1171,10 +1187,10 @@ def test_skim_refuses_a_record_too_big_to_be_one() -> None:
     # As expand does (test_expand_refuses_a_record_too_big_to_be_one): a
     # frame that puts 3000 samples in one record asks for 75,000 bytes.
     col = _compacted(_busy(3000))
-    head, blocks, streams = _sections(col)
+    head, blocks, streams = sections(col)
     streams[RecordType.COL_FRAME] = bytes([RecordType.EVENTS]) + varint(3000) + b"\x01" * 3000
     with pytest.raises(WALCorrupted, match="rebuilt record of 75000"):
-        compacted.skim(_assemble(head, blocks, streams))
+        compacted.skim(assemble(head, blocks, streams))
 
 
 # --- decisions: entries of their sample's record, carried by RECORDS ---------------
@@ -1217,28 +1233,28 @@ def _entered(series: int, check: str, version: str = _V1) -> SeriesPhaseChanged:
 # sample (two identities, one of them with its alert change), one after a
 # definition's sample, a fact between, and the segment's last sample decided
 # too.
-_DECIDED_STEPS = [
+DECIDED_STEPS = [
     [
         [
             SeriesDefined(SeriesId(0), Labels.of({"__name__": "s0"})),
-            *_sample(0, 1_000, 97.5),
+            *sample_events(0, 1_000, 97.5),
             _fired(0),
             _alert_fired(0),
             _entered(0, "disk_full"),
         ],
-        _sample(1, 1_000, 1.0),
-        [*_sample(1, 1_010, 2.0), _entered(1, "cpu_high", _V2)],
+        sample_events(1, 1_000, 1.0),
+        [*sample_events(1, 1_010, 2.0), _entered(1, "cpu_high", _V2)],
     ],
     ConfigApplied("sha", ("a@1",), 5),
-    [_sample(0, 1_020, 3.0), [*_sample(0, 1_030, 4.0), _fired(0, "zz")]],
+    [sample_events(0, 1_020, 3.0), [*sample_events(0, 1_030, 4.0), _fired(0, "zz")]],
 ]
 
 
 def _decided_segment() -> list[tuple[int, int, bytes]]:
-    return _closed_segment(_DECIDED_STEPS)
+    return closed_segment(DECIDED_STEPS)
 
 
-def _decided_in(records: list[tuple[int, int, bytes]]) -> list[Any]:
+def decided_in(records: list[tuple[int, int, bytes]]) -> list[Any]:
     """Each decision of the segment's records with the LSN of the sample
     entry before it in its record: the WAL's own decoder, not a `.col`."""
     out = []
@@ -1256,7 +1272,7 @@ def _decided_in(records: list[tuple[int, int, bytes]]) -> list[Any]:
 
 def test_a_segment_with_decisions_expands_byte_for_byte() -> None:
     records = _decided_segment()
-    decided = _decided_in(records)
+    decided = decided_in(records)
     assert len(decided) == 5  # the segment holds what the steps wrote
     col = _compacted(records)
     assert list(expand(col)) == records
@@ -1268,19 +1284,19 @@ def test_a_segment_with_decisions_expands_byte_for_byte() -> None:
         + decision_codec.encode(r.event, r.lsn - sample)
         for r, sample in decided
     ]
-    _, _, streams = _sections(col)
-    entries = [item for item, entry in _items(streams) if entry]
+    _, _, streams = sections(col)
+    entries = [item for item, entry in stream_items(streams) if entry]
     assert [i for i in entries if i[0] in (3, 4)] == written
 
 
-def _items(streams: dict[int, bytes]) -> list[tuple[bytes, bool]]:
+def stream_items(streams: dict[int, bytes]) -> list[tuple[bytes, bool]]:
     """RECORDS' items, each with whether it is an entry of an EVENTS record
     (FRAME's code 0) or a whole record's payload, read by the format's
     layout (compacted.py's docstring)."""
     stream, frame = streams[RecordType.COL_RECORDS], streams[RecordType.COL_FRAME]
     items, item_at, frame_at = [], 0, 0
 
-    def take(entry: bool) -> None:
+    def take(*, entry: bool) -> None:
         nonlocal item_at
         length, item_at = read_varint(stream, item_at)
         items.append((stream[item_at : item_at + length], entry))
@@ -1289,13 +1305,13 @@ def _items(streams: dict[int, bytes]) -> list[tuple[bytes, bool]]:
     while frame_at < len(frame):
         rtype, frame_at = frame[frame_at], frame_at + 1
         if rtype != RecordType.EVENTS:
-            take(False)
+            take(entry=False)
             continue
         count, frame_at = read_varint(frame, frame_at)
         for _ in range(count):
             code, frame_at = read_varint(frame, frame_at)
             if code == 0:
-                take(True)
+                take(entry=True)
     assert item_at == len(stream)
     return items
 
@@ -1305,11 +1321,11 @@ def test_skim_yields_decisions_with_their_cause() -> None:
     skimmed = compacted.skim(_compacted(records)).events
     decisions = [r for r in skimmed if isinstance(r.event, _DECISION)]
     # Each at its LSN, its cause the LSN of its sample's entry.
-    assert decisions == [r for r, _ in _decided_in(records)]
-    assert [r.cause for r in decisions] == [sample for _, sample in _decided_in(records)]
+    assert decisions == [r for r, _ in decided_in(records)]
+    assert [r.cause for r in decisions] == [sample for _, sample in decided_in(records)]
     assert all(r.cause is not None and r.cause < r.lsn for r in decisions)
     # And beside them, the rest of what the segment holds, as expand says it.
-    assert skimmed == _expanded_answer(records)
+    assert skimmed == expanded_answer(records)
 
 
 def test_a_col_refuses_a_decision_caused_before_the_log_s_start() -> None:
@@ -1319,16 +1335,16 @@ def test_a_col_refuses_a_decision_caused_before_the_log_s_start() -> None:
     # chain, refuses it there.
     records = _decided_segment()
     col = _compacted(records)
-    head, blocks, streams = _sections(col)
+    head, blocks, streams = sections(col)
     stream = streams[RecordType.COL_RECORDS]
-    compacted.skim(_assemble(head, blocks, streams))  # the control, reassembled, reads
-    first, sample = _decided_in(records)[0]
+    compacted.skim(assemble(head, blocks, streams))  # the control, reassembled, reads
+    first, sample = decided_in(records)[0]
     assert first.lsn < 0xFFFF  # so a BACK of 0xFFFF lands before LSN 0
     item = bytes([3]) + decision_codec.encode(first.event, first.lsn - sample)
     forged = bytes([3]) + decision_codec.encode(first.event, 0xFFFF)
     assert stream.count(item) == 1
     streams[RecordType.COL_RECORDS] = stream.replace(item, forged)
-    damaged = _assemble(head, blocks, streams)
+    damaged = assemble(head, blocks, streams)
     with pytest.raises(WALCorrupted, match="before the log's start"):
         compacted.skim(damaged)
     with pytest.raises(WALCorrupted):
@@ -1352,7 +1368,7 @@ def _back_forged(
     """The segment's records with decision `which` given BACK `back`, and their
     `.col`: RECORDS and the chain hash forged alike, so the `.col` holds
     exactly the forged records."""
-    entry, sample = _decided_in(records)[which]
+    entry, sample = decided_in(records)[which]
     kind = bytes([3 if isinstance(entry.event, SeriesPhaseChanged) else 4])
     item = kind + decision_codec.encode(entry.event, entry.lsn - sample)
     forged_item = kind + decision_codec.encode(entry.event, back)
@@ -1360,20 +1376,20 @@ def _back_forged(
     forged = [(lsn, rtype, p.replace(item, forged_item)) for lsn, rtype, p in records]
 
     col = _compacted(records)
-    head, blocks, streams = _sections(col)
+    head, blocks, streams = sections(col)
     assert streams[RecordType.COL_RECORDS].count(item) == 1
     streams[RecordType.COL_RECORDS] = streams[RecordType.COL_RECORDS].replace(item, forged_item)
     chain = hashlib.sha256()
     for record in forged:
         hash_record(chain, *record)
-    return forged, _assemble(_header(head, chain_hash=chain.digest()), blocks, streams), entry
+    return forged, assemble(_header(head, chain_hash=chain.digest()), blocks, streams), entry
 
 
 def test_the_forged_chain_hash_is_the_one_build_writes() -> None:
     # The control for the forgeries: hashed the same way, the records as
     # written give the chain hash build put in the header.
     records = _decided_segment()
-    head, _, _ = _sections(_compacted(records))
+    head, _, _ = sections(_compacted(records))
     chain = hashlib.sha256()
     for record in records:
         hash_record(chain, *record)
@@ -1383,7 +1399,7 @@ def test_the_forged_chain_hash_is_the_one_build_writes() -> None:
 @pytest.mark.parametrize("which", [0, -1], ids=["after-its-definition", "after-a-fact-record"])
 def test_a_decision_caused_exactly_at_lsn_0_expands_and_skims(which: int) -> None:
     records = _decided_segment()
-    lsn = _decided_in(records)[which][0].lsn
+    lsn = decided_in(records)[which][0].lsn
     assert lsn <= 0xFFFF  # a BACK can reach LSN 0
     forged, col, entry = _back_forged(records, which, back=lsn)
     assert list(expand(col)) == forged
@@ -1396,7 +1412,7 @@ def test_a_decision_caused_one_byte_before_lsn_0_is_refused_by_expand_as_by_skim
     which: int,
 ) -> None:
     records = _decided_segment()
-    lsn = _decided_in(records)[which][0].lsn
+    lsn = decided_in(records)[which][0].lsn
     assert lsn + 1 <= 0xFFFF
     _, col, _ = _back_forged(records, which, back=lsn + 1)
     with pytest.raises(WALCorrupted) as skimmed:
@@ -1452,7 +1468,7 @@ def _decided(draw: st.DrawFn) -> list[Any]:
     head = []
     if draw(st.booleans()):
         head = [SeriesDefined(SeriesId(series), Labels.of({"__name__": f"s{series}"}))]
-    sample = _sample(series, draw(_TIMESTAMPS), draw(_VALUES))
+    sample = sample_events(series, draw(_TIMESTAMPS), draw(_VALUES))
     return [*head, *sample, *draw(_decisions(series))]
 
 
@@ -1477,7 +1493,7 @@ def _steps_with_decisions(draw: st.DrawFn) -> list[Any]:
 @settings(deadline=None, max_examples=examples(60))
 @given(_steps_with_decisions())
 def test_a_segment_with_decisions_expands_and_skims_as_its_records_say(steps: list[Any]) -> None:
-    records = _closed_segment(steps)
+    records = closed_segment(steps)
     col = _compacted(records)
     assert list(expand(col)) == records
-    assert compacted.skim(col).events == _expanded_answer(records)
+    assert compacted.skim(col).events == expanded_answer(records)

@@ -34,13 +34,17 @@ def open_explorer(
 @contextmanager
 def open_series_log(data: str | os.PathLike[str]) -> Iterator[LogSeries]:
     """The series of the shard in `data`, read read-only, beside the `ingest` that
-    writes it or without one: what an alert's chart reads through
-    (query/application/chart.py, `series_window` and `episode_chart`).
+    writes it or without one, each read fresh: the oracle the tests check
+    `open_series_cache`'s `SeriesCache`, what charts read through, against.
 
     A read-only `DiskMedium`, as `open_explorer` opens it (no lock, nothing
     created, written or synced), closed when the block ends; each read is a
     fresh read-only log over it (query/infrastructure/series_log.py). `data` must
     be a directory: missing, or not one, raises the OSError a start would.
+
+    A test seam: nothing in gregoreo calls it; the cache's tests read the
+    shard fresh through it, the oracle the cache is checked against (it
+    computes from the log, it holds no expected value).
     """
     with DiskMedium(data, base_of, read_only=True) as medium:
         yield LogSeries(medium)
@@ -81,7 +85,9 @@ def open_live_shard(
     The series cache is folded before it is given; the audit is folded by
     the first `tick`s, a bounded chunk each (live_shard.py says why the two
     differ). `options` are LiveShard's (`writes_per_poll`, `kept_deltas`,
-    the renderers). `data` must be a directory, as for both.
+    `kept_rows`, the renderers, `coalescing_wait`). An injected
+    `coalescing_wait` has to end by itself: `stop` cuts short only the
+    default one. `data` must be a directory, as for both.
     """
     with open_explorer(data, config) as explorer, open_series_cache(data, cache_bytes) as cache:
         yield LiveShard(explorer, cache, **options)
@@ -89,6 +95,7 @@ def open_live_shard(
 
 __all__ = [
     "open_explorer",
+    "open_live_shard",
     "open_series_cache",
     "open_series_log",
 ]

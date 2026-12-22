@@ -1,4 +1,4 @@
-"""The threshold check's series lifecycle against the diagram, edge by edge.
+"""The series phase machine against the diagram, edge by edge: its equivalence machine.
 
 The model below is the diagram of gregoreo/facts/docs/checks.md written out again by hand:
 a phase and its window (`since`, `count`), and the rule for each sample. It
@@ -22,7 +22,7 @@ before it, so a short history reaches RESOLVING only if firing needs no wait:
   and a `max_gap` of 5..40 or none.
 
 After every rule each check's phase and window equal its model's,
-`Check.edge(before, after)` names the edge the model took (None for
+`SeriesPhaseMachine.edge(before, after)` names the edge the model took (None for
 a sample that changes no phase and restarts no window), and `decided()` hands
 over exactly the model's decisions: the edge's event with its window, and the
 alert's change when the series crossed FIRING, or nothing.
@@ -40,7 +40,7 @@ from typing import Any
 
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, initialize, rule
+from hypothesis.stateful import RuleBasedStateMachine
 
 from gregoreo.facts.domain import (
     DomainEvent,
@@ -52,6 +52,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesDropped,
     SeriesId,
+    checks,
 )
 from gregoreo.facts.domain.checks import (
     MAX_SAMPLES,
@@ -67,6 +68,7 @@ from gregoreo.facts.domain.checks import (
     SeriesState,
 )
 from gregoreo.facts.domain.checks.phases import Window
+from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 
 P = SeriesPhase
@@ -143,7 +145,7 @@ class Lane:
             max_gap=self.max_gap,
         )
 
-    def expect(self, now: int, above: bool) -> tuple[str, tuple[int, int]] | None:
+    def expect(self, now: int, *, above: bool) -> tuple[str, tuple[int, int]] | None:
         """Moves the model by one real sample at `now`; returns the edge's name
         and the window its event carries, or None for no edge.
 
@@ -243,11 +245,12 @@ class PhaseMachine(RuleBasedStateMachine):
 
             m = lane.model
             was = m.phase
-            taken = None if math.isnan(value) else lane.expect(self.now, value > THRESHOLD)
+            taken = None if math.isnan(value) else lane.expect(self.now, above=value > THRESHOLD)
             expected = None if taken is None else taken[0]
             assert after == m.state()
-            assert before is not None and after is not None  # the series is defined
-            edge = Check.edge(before, after)
+            assert before is not None
+            assert after is not None
+            edge = checks.SeriesPhaseMachine.edge(before, after)
             assert (None if edge is None else edge.name) == expected
             assert decided == self._decisions(lane, was, taken, self.series)
             # By row, not by edge name: FIRED, RESOLVED and WINDOW_RESTARTED each

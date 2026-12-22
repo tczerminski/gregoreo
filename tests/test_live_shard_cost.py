@@ -22,6 +22,7 @@ from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.infrastructure.series_follower import LogFollower
+from tests.background import in_background
 from tests.explain_store import WALL, A, Receipts, hot
 from tests.stores import open_disk_store
 from tests.test_live_shard import KEY_A, fresh, live_of
@@ -89,7 +90,8 @@ def test_a_request_reads_no_file_however_long_the_history(tmp_path: Path, episod
     with counted(data) as (live, audit, series):
         assert live.shard()["lsn"] > 0
         check = live.check("hot")
-        assert check is not None and check["episodes"]
+        assert check is not None
+        assert check["episodes"]
         assert live.alert("hot", KEY_A, opened) is not None
         assert live.timeline(None, 100)["lsn"] > 0
         chart = live.series("hot", KEY_A, opened)
@@ -123,39 +125,34 @@ def test_many_readers_during_a_chunked_first_fold_see_whole_states_only(tmp_path
     the last equals a fresh fold."""
     data = tmp_path / "data"
     history(data, 6)
-    failures: list[BaseException] = []
     with live_of(data, writes_per_poll=1) as live:
         done = threading.Event()
 
         def read() -> None:
-            try:
-                last = -1
-                while not done.is_set():
-                    answer = live.shard()
-                    assert answer["lsn"] >= last
-                    last = answer["lsn"]
-                    assert len(answer["open_alerts"]) <= 1
-                    found = live.check("hot")
-                    assert found is None or found["lsn"] >= last
-                    live.timeline(None, 5)
-                    if found is not None and found["episodes"]:
-                        newest = found["episodes"][0]
-                        live.series("hot", newest["group_key"], newest["opened"]["lsn"])
-                    # A breath per round: without it four readers in a loop
-                    # starve the poller's file reads of the GIL (each read
-                    # gives it up, and waits a switch interval to get it back).
-                    time.sleep(0.001)
-            except BaseException as error:  # pragma: no cover - reported below
-                failures.append(error)
+            last = -1
+            while not done.is_set():
+                answer = live.shard()
+                assert answer["lsn"] >= last
+                last = answer["lsn"]
+                assert len(answer["open_alerts"]) <= 1
+                found = live.check("hot")
+                assert found is None or found["lsn"] >= last
+                live.timeline(None, 5)
+                if found is not None and found["episodes"]:
+                    newest = found["episodes"][0]
+                    live.series("hot", newest["group_key"], newest["opened"]["lsn"])
+                # A breath per round: without it four readers in a loop
+                # starve the poller's file reads of the GIL (each read
+                # gives it up, and waits a switch interval to get it back).
+                time.sleep(0.001)
 
-        readers = [threading.Thread(target=read) for _ in range(4)]
-        for thread in readers:
-            thread.start()
-        while live.tick():
-            pass
-        done.set()
-        for thread in readers:
-            thread.join(30)
+        readers = [in_background(read) for _ in range(4)]
+        try:
+            while live.tick():
+                pass
+        finally:
+            done.set()
+        for reader in readers:
+            reader.result(30)  # raises what the reader raised
         final = live.shard()
-    assert failures == []
     assert {k: v for k, v in final.items() if k != "reader"} == shard(fresh(data).view)

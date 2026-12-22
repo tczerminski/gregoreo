@@ -80,7 +80,9 @@ def _admit(
 
     registry = SeriesRegistry() if registry is None else registry
     leaders = _leaders() if leaders is None else leaders
-    return admit(samples, registry.batch(oldest, newest), leaders.batch(), TenantLog.encode)
+    return admit(
+        samples, registry.scratchpad(oldest, newest), leaders.scratchpad(), TenantLog.encode
+    )
 
 
 def _accepted(admitted: Admitted) -> list[tuple[int, list[Any]]]:
@@ -126,7 +128,8 @@ def test_admitted_is_a_frozen_value_with_the_outcome_fields() -> None:
 
 def test_an_empty_batch_admits_nothing() -> None:
     admitted = _admit([])
-    assert admitted.accepted == [] and admitted.encoded == []
+    assert admitted.accepted == []
+    assert admitted.encoded == []
     assert _outcomes(admitted) == ([], [], [], 0)
 
 
@@ -207,7 +210,8 @@ def test_an_empty_label_value_is_refused_before_ha_decides() -> None:
         (1, ValueError, "label 'gregoreo_cluster' has an empty value"),
     ]
     [(index, events)] = _accepted(admitted)
-    assert index == 2 and events[0] == HALeaderChanged("eu", None, "b", 2)
+    assert index == 2
+    assert events[0] == HALeaderChanged("eu", None, "b", 2)
 
 
 # --- one of the two HA labels alone (docs/adr/0034; tests/test_ha_store.py) ------
@@ -244,7 +248,8 @@ def test_a_sample_with_one_of_the_two_ha_labels_is_refused() -> None:
 def test_a_non_leader_s_sample_is_dropped_and_answered_as_accepted() -> None:
     leaders = _leaders(HA, HALeaderChanged("eu", None, "a", 1))
     admitted = _admit([(_pair("eu", "b"), 2, 1.0)], leaders=leaders)
-    assert admitted.accepted == [] and admitted.encoded == []
+    assert admitted.accepted == []
+    assert admitted.encoded == []
     assert _outcomes(admitted) == ([], [], [0], 1)
 
 
@@ -337,7 +342,8 @@ def test_a_takeover_whose_sample_is_refused_is_undone() -> None:
     )
     assert [(i, t) for i, t, _ in _refused(admitted)] == [(0, OutOfOrderSample)]
     [(index, events)] = _accepted(admitted)
-    assert index == 1 and events[0] == HALeaderChanged("eu", "a", "b", 21)
+    assert index == 1
+    assert events[0] == HALeaderChanged("eu", "a", "b", 21)
 
 
 # --- a duplicate (docs/adr/0033, "Idempotent retries"; tests/test_batch.py) ---------
@@ -456,6 +462,7 @@ def test_admission_changes_neither_the_registry_nor_the_leaders() -> None:
         leaders=leaders,
     )
     held = registry.get(Labels.of(CPU_A))
-    assert held is not None and held.samples == [Sample(5, 0.1)]
+    assert held is not None
+    assert held.samples == [Sample(5, 0.1)]
     assert registry.get(Labels.of(CPU_B)) is None
     assert leaders.table() == {"eu": ("a", 1)}

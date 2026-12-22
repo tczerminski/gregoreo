@@ -40,7 +40,6 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.event_log import (
     LOG_ID_SIZE,
     Encoded,
-    EntryType,
     RecordType,
     SegmentHeader,
     decode_definition,
@@ -56,6 +55,7 @@ from gregoreo.facts.infrastructure.event_log import (
 )
 from gregoreo.facts.infrastructure.medium import Medium, RecordFile
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
+from gregoreo.facts.infrastructure.wire import EntryType
 
 _SEGMENT_PREFIX, _SEGMENT_SUFFIX = "wal/", ".seg"
 # A compacted segment: the same segment in its other form, beside the `.seg`
@@ -841,10 +841,8 @@ class TenantLog:
         start = self._active.end
         if start - self._events_start < self._segment_size:
             return False
-        # A `.seg` holds exactly its records' bytes (base_of), so its size is
-        # its range: what the medium will report for it.
-        closing = ManifestEntry(
-            old, start, self._hash.digest(), False, None, self._newest[old], start - old
+        closing = snapshot_codec.seg_manifest_entry(
+            old, start, self._hash.digest(), self._newest[old]
         )
         head = replace(snapshot(start), manifest=(*self._manifest.values(), closing))
         self._start_segment(start, closing.chain_hash, head)
@@ -952,7 +950,7 @@ class TenantLog:
         return next(
             (
                 s
-                for s, end in zip(starts[:-2], starts[1:-1], strict=True)
+                for s, end in itertools.pairwise(starts[:-1])
                 if s not in self._cols
                 and s not in self._facts
                 and end - s <= compacted.MAX_COL_SPAN
@@ -1838,7 +1836,7 @@ class TenantLog:
                 )
 
     def _resolve_compacted(
-        self, start: int, has_seg: bool, col: ColFound | None, fact: SegmentCompacted | None
+        self, start: int, *, has_seg: bool, col: ColFound | None, fact: SegmentCompacted | None
     ) -> str:
         """Which form holds segment `start`: "seg" or "col"; WALCorrupted if neither may.
 
@@ -2084,9 +2082,8 @@ class TenantLog:
                     # Its entry as the roll that closed it wrote it, from what
                     # was just read: a `.seg`'s range, chain hash, newest time
                     # and size (a `.seg` holds exactly its records' bytes).
-                    size = reader.end - start
-                    manifest[start] = ManifestEntry(
-                        start, reader.end, previous, False, None, self._newest[start], size
+                    manifest[start] = snapshot_codec.seg_manifest_entry(
+                        start, reader.end, previous, self._newest[start]
                     )
         # The catalog is written after the WAL, so it can't hold a definition
         # or a drop the retained log doesn't. If it does, one of them was damaged.
@@ -2178,7 +2175,7 @@ class TenantLog:
                     col = ColFound(fact.physical_hash)
                 if start in self._beside or start in late:
                     col, file = _read_beside(start, fact, known_chains.get(start))
-                form = self._resolve_compacted(start, start in segs, col, fact)
+                form = self._resolve_compacted(start, has_seg=start in segs, col=col, fact=fact)
                 if form == "col" and file is not None:
                     # In place: the key keeps its position among the segments.
                     seg, self._files[start] = self._files[start], file
@@ -2821,7 +2818,7 @@ def decode_catalog_drops(rtype: int, payload: bytes) -> tuple[int, tuple[SeriesI
 
 
 def encode_catalog(entries: Iterable[tuple[int, SeriesDefined]]) -> bytes:
-    """A DEFINITIONS payload: (WAL LSN, definition) per entry."""
+    """A DEFINITIONS payload, (WAL LSN, definition) per entry: tests and fuzz only."""
     return b"".join(_LSN.pack(lsn) + encode_definition(d.series_id, d.labels) for lsn, d in entries)
 
 

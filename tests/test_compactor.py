@@ -3,8 +3,8 @@
 docs/adr/0040, "Who builds, who writes, who commits", with the work reaching
 the writer as posted items, never a timer. The store's steps (begin, write,
 commit) are tests/test_compaction_store.py's; here the Compactor drives them: a
-build in an executor (a spawn process in `ingest`; here mostly inline or a
-thread, for builds that don't pickle), then one posted writer item per step.
+build in an executor (a spawn process in `ingest`; here mostly a
+`BlockingExecutor` or a thread, for builds that don't pickle), then one posted writer item per step.
 
 What is pinned:
 - an idle tenant finishes a compaction with no further batch;
@@ -28,6 +28,7 @@ import multiprocessing
 import os
 import re
 import signal
+import socketserver
 import subprocess
 import sys
 import textwrap
@@ -66,34 +67,42 @@ from gregoreo.ingest.infrastructure.compactor import (
 from gregoreo.ingest.infrastructure.writer import Post, Writer
 from tests import builds
 from tests.ingest_process import ROOT, write
-from tests.stores import compact_inline, open_disk_store, read_segment, tenant_log
+from tests.stores import (
+    compact_inline,
+    log_of,
+    medium_of,
+    open_disk_store,
+    read_segment,
+    with_log,
+)
+from tests.test_broad_handlers import Dies
 from tests.test_compaction_store import (
-    _HOT_DEBOUNCES,
-    _SEGMENT_SIZE,
     DEBOUNCES,
+    HOT_DEBOUNCES,
     LIMITS,
     LOG,
+    SEGMENT_SIZE,
     Hour,
     TimeLapse,
-    _batch,
-    _drawn,
-    _store,
+    batch_at,
+    drawn,
     hours_drawn,
+    store_on,
     time_lapse,
 )
 from tests.test_retention import Clock
-from tests.test_writer import _post, _serving
+from tests.test_writer import post_body, serving_store
 
 WAIT = 10  # seconds: only ever reached when a test is already failing
 _COMPACTOR = "gregoreo.ingest.infrastructure.compactor"
 
 
-class InlineExecutor(Executor):
-    """Runs a build at once, on the thread that submits it (the writer's).
+class BlockingExecutor(Executor):
+    """Runs a build at once: `submit` returns when it is done.
 
-    What makes a test deterministic: the build is done when `submit`
-    returns, and its future's callback (which posts to the writer) ran
-    already, so the writer's queue holds exactly what the test expects.
+    What makes a test deterministic: the callback the Compactor then gives the
+    future (which posts to the writer) runs in that call, on the writer's
+    thread, so the writer's queue holds exactly what the test expects.
     `shut` says whether the Compactor discarded it.
     """
 
@@ -102,12 +111,8 @@ class InlineExecutor(Executor):
 
     @override
     def submit[**P, T](self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> Future[T]:
-        future: Future[T] = Future()
-        try:
-            future.set_result(fn(*args, **kwargs))
-        except Exception as error:
-            future.set_exception(error)
-        return future
+        with _threads() as pool:  # left when the build has returned or raised
+            return pool.submit(fn, *args, **kwargs)
 
     @override
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
@@ -123,7 +128,7 @@ def _data(tmp_path: Path) -> Path:
 
 
 def _disk(tmp_path: Path, **kwargs: Any) -> TimeSeriesStore:
-    return open_disk_store(_data(tmp_path), segment_size=_SEGMENT_SIZE, **kwargs)
+    return open_disk_store(_data(tmp_path), segment_size=SEGMENT_SIZE, **kwargs)
 
 
 def _wal(tmp_path: Path) -> list[str]:
@@ -149,9 +154,9 @@ def _wired(
     """A Writer whose `after_batch` starts the Compactor's jobs, as `ingest` wires them.
 
     `path_of`: a start to the path the build reads (`segment_path`). The
-    defaults here are the deterministic ones: an inline executor; a test
+    defaults here are the deterministic ones: a `BlockingExecutor`; a test
     that wants the spawn pool or threads passes `executor_factory`."""
-    options.setdefault("executor_factory", InlineExecutor)
+    options.setdefault("executor_factory", BlockingExecutor)
     writer_options = {"on_fatal": lambda: None, **(writer_options or {})}
     compactor: list[Compactor] = []
     writer = Writer(store, after_batch=lambda: compactor[0].maybe_start(), **writer_options)
@@ -159,13 +164,6 @@ def _wired(
         Compactor(store, writer.post, segment_path=path_of, log_id=store.log_id, **options)
     )
     return writer, compactor[0]
-
-
-def _job(compactor: Compactor) -> Compactor.Job:
-    """The compactor's open job: the test has just opened one."""
-    job = compactor._job
-    assert job is not None
-    return job
 
 
 def _on_disk(tmp_path: Path) -> Callable[[int], str]:
@@ -187,10 +185,10 @@ def _pump(writer: Writer) -> None:
 
 
 def _roll(writer: Writer, store: TimeSeriesStore, first: int = 1) -> int:
-    """Batches until a segment is compactable or a job is open; the next time."""
+    """Batches until a segment is compactable; the next time."""
     t = first
-    while store.compactable() is None and store._compacting is None:
-        writer.submit(_batch(t))
+    while store.compactable() is None:
+        writer.submit(batch_at(t))
         assert writer.pump_once()
         t += 1
         assert t < first + 20, "no segment became compactable"
@@ -202,6 +200,14 @@ def _until(condition: Callable[[], object], what: str) -> None:
     while not condition():
         assert time.monotonic() < deadline, f"timed out waiting for {what}"
         time.sleep(0.01)
+
+
+def _started(store: TimeSeriesStore) -> int:
+    """The segment whose build a trigger has just started: still the store's
+    compactable one, as the job is opened only once the build answered."""
+    start = store.compactable()
+    assert start is not None
+    return start
 
 
 def _pump_until(writer: Writer, condition: Callable[[], object], what: str) -> None:
@@ -253,10 +259,10 @@ def test_the_defaults() -> None:
 def test_build_from_path_builds_what_compacted_build_builds(tmp_path: Path) -> None:
     store = _disk(tmp_path)
     for t in range(1, 4):
-        store.append_batch(_batch(t))
+        store.append_batch(batch_at(t))
     start = store.compactable()
     assert start is not None
-    expected = compacted.build(store.log_id, start, read_segment(tenant_log(store)._medium, start))
+    expected = compacted.build(store.log_id, start, read_segment(medium_of(store), start))
     path = str(_data(tmp_path) / segment_name(start))
     before = (os.stat(path).st_mtime_ns, Path(path).read_bytes())
     assert build_from_path(path, store.log_id, start) == expected
@@ -269,7 +275,7 @@ def test_build_from_path_refuses_a_segment_that_is_not_whole(tmp_path: Path) -> 
     # repair (WriteAheadLog.recover would cut it, and sync: a reader must not).
     store = _disk(tmp_path)
     for t in range(1, 4):
-        store.append_batch(_batch(t))
+        store.append_batch(batch_at(t))
     start = store.compactable()
     assert start is not None
     store.close()
@@ -286,7 +292,7 @@ def test_build_from_path_refuses_bytes_after_the_last_record(tmp_path: Path) -> 
     # a closed segment not a torn tail to cut either.
     store = _disk(tmp_path)
     for t in range(1, 4):
-        store.append_batch(_batch(t))
+        store.append_batch(batch_at(t))
     start = store.compactable()
     assert start is not None
     store.close()
@@ -299,7 +305,7 @@ def test_build_from_path_refuses_bytes_after_the_last_record(tmp_path: Path) -> 
 def test_build_from_path_of_another_log_is_refused(tmp_path: Path) -> None:
     store = _disk(tmp_path)
     for t in range(1, 4):
-        store.append_batch(_batch(t))
+        store.append_batch(batch_at(t))
     start = store.compactable()
     assert start is not None
     store.close()
@@ -329,7 +335,7 @@ def test_idle_tenant_finishes_compaction(tmp_path: Path) -> None:
     writer.start()
     try:
         for t in range(1, 6):
-            writer.submit(_batch(t)).result(WAIT)
+            writer.submit(batch_at(t)).result(WAIT)
         assert not [n for n in _wal(tmp_path) if n.endswith(".col")]
         gate.set()  # from here on, no more submit
         _until(lambda: _compacted_fully(tmp_path), "the backlog compacted")
@@ -344,7 +350,7 @@ def test_a_store_opened_with_a_backlog_drains_it_without_traffic(tmp_path: Path)
     # written before compaction existed); each finished job starts the next.
     store = _disk(tmp_path)
     for t in range(1, 6):
-        store.append_batch(_batch(t))
+        store.append_batch(batch_at(t))
     store.close()
     store = _disk(tmp_path)
     writer, compactor = _wired(store, _on_disk(tmp_path))
@@ -365,9 +371,9 @@ def test_one_job_at_a_time(tmp_path: Path) -> None:
     store = _disk(tmp_path)
     writer, compactor = _wired(store, _on_disk(tmp_path), build=counting)
     t = _roll(writer, store)
-    assert len(starts) == 1  # built at once (inline), its steps queued
+    assert len(starts) == 1  # built at once, its steps queued
     compactor.maybe_start()  # busy: nothing new
-    writer.submit(_batch(t))
+    writer.submit(batch_at(t))
     assert writer.pump_once()  # the build's answer, alone: begin, the first slice queued
     assert len(starts) == 1
     _pump(writer)
@@ -391,11 +397,11 @@ def test_child_blocks_writer_answers(tmp_path: Path) -> None:
     try:
         t = 1
         while not entered.is_set():
-            writer.submit(_batch(t)).result(WAIT)
+            writer.submit(batch_at(t)).result(WAIT)
             t += 1
             assert t < 20, "no build began"
         for later in range(t, t + 5):
-            assert writer.submit(_batch(later)).result(WAIT).lsns[0] is not None
+            assert writer.submit(batch_at(later)).result(WAIT).lsns[0] is not None
         assert not gate.is_set()
         assert not [n for n in _wal(tmp_path) if n.endswith(".col")]
     finally:
@@ -410,7 +416,7 @@ def test_child_dies_then_retries(tmp_path: Path, caplog: pytest.LogCaptureFixtur
     # and the segment compacted on the retry (the delay set to 0 here).
     caplog.set_level(logging.WARNING, _COMPACTOR)
     calls: list[int] = []
-    pools: list[InlineExecutor] = []
+    pools: list[BlockingExecutor] = []
 
     def dies_once(path: str, log_id: bytes, start: int) -> Built:
         calls.append(start)
@@ -419,7 +425,7 @@ def test_child_dies_then_retries(tmp_path: Path, caplog: pytest.LogCaptureFixtur
         return build_from_path(path, log_id, start)
 
     def factory() -> Executor:
-        pools.append(InlineExecutor())
+        pools.append(BlockingExecutor())
         return pools[-1]
 
     store = _disk(tmp_path)
@@ -431,7 +437,8 @@ def test_child_dies_then_retries(tmp_path: Path, caplog: pytest.LogCaptureFixtur
     assert writer.pump_once()  # the failed build's answer: give up, the retry posted
     assert calls == [start]
     assert writer.pump_once()  # the retry, at once (no delay here)
-    assert len(_warnings(caplog)) == 1 and f"segment {start}" in _warnings(caplog)[0]
+    assert len(_warnings(caplog)) == 1
+    assert f"segment {start}" in _warnings(caplog)[0]
     assert segment_name(start).removeprefix("wal/") in _wal(tmp_path)
     assert compacted_name(start).removeprefix("wal/") not in _wal(tmp_path)
     assert calls == [start, start]
@@ -453,7 +460,7 @@ def test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_d
     # segment and the backlog behind it, growing as segments roll.
     caplog.set_level(logging.WARNING, _COMPACTOR)
     m = MemoryMedium()
-    store = _store(m)
+    store = store_on(m)
     now = [0.0]
     stuck: list[int] = []
 
@@ -471,18 +478,19 @@ def test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_d
     for minute in range(1, 5):
         for _ in range(3):  # three rolls a minute, then the delay is over
             now[0] += 20
-            writer.submit(_batch(t))
+            writer.submit(batch_at(t))
             t += 1
             _pump(writer)
         assert len(_warnings(caplog)) == minute + 1
     warnings = _warnings(caplog)
     assert all(f"segment {stuck[0]} " in w for w in warnings)
     assert set(stuck) == {stuck[0]}  # never a newer one
-    assert not any(s.compacted for s in store._log.segments())
+    assert not any(s.compacted for s in log_of(store).segments())
     counts = [re.search(r"(\d+) segments? \(", w) for w in warnings]
     backlog = [int(count[1]) for count in counts if count is not None]
     assert len(backlog) == len(warnings)
-    assert backlog == sorted(backlog) and backlog[-1] > backlog[0] >= 1
+    assert backlog == sorted(backlog)
+    assert backlog[-1] > backlog[0] >= 1
     count, size = store.compaction_backlog()
     assert f"{count} segments ({size} bytes)" in warnings[-1]
     writer.stop()
@@ -491,11 +499,11 @@ def test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_d
 
 def test_compaction_backlog_counts_the_closed_segments_not_compacted_but_the_newest() -> None:
     m = MemoryMedium()
-    store = _store(m)
+    store = store_on(m)
     assert store.compaction_backlog() == (0, 0)
     for t in range(1, 5):
-        store.append_batch(_batch(t))
-    segments = store._log.segments()
+        store.append_batch(batch_at(t))
+    segments = log_of(store).segments()
     waiting = segments[:-2]
     assert store.compaction_backlog() == (
         len(waiting),
@@ -507,13 +515,13 @@ def test_compaction_backlog_counts_the_closed_segments_not_compacted_but_the_new
 
 
 def test_a_build_that_keeps_failing_with_no_delay_never_recurses(tmp_path: Path) -> None:
-    # Minor 3a: with no retry delay, a submit that always fails retried at
+    # With no retry delay, a submit that always fails retried at
     # once from inside its own failure would recurse until RecursionError,
     # which the writer would take for a log failure. Each retry is posted
     # instead: one try per writer item, the stack flat, batches between.
     fatal = []
 
-    class Refusing(InlineExecutor):
+    class Refusing(BlockingExecutor):
         @override
         def submit[**P, T](
             self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
@@ -531,15 +539,16 @@ def test_a_build_that_keeps_failing_with_no_delay_never_recurses(tmp_path: Path)
     t = _roll(writer, store)
     for _ in range(3 * sys.getrecursionlimit()):
         assert writer.pump_once()
-    answered = writer.submit(_batch(t))
+    answered = writer.submit(batch_at(t))
     for _ in range(3):
         writer.pump_once()
-    assert answered.done() and not fatal
+    assert answered.done()
+    assert not fatal
     writer.stop()
     compactor.close()
 
 
-class _Interrupted(InlineExecutor):
+class _Interrupted(BlockingExecutor):
     """A pool whose build comes back as a KeyboardInterrupt: what a Ctrl-C that
     reached the child returns through future.result()."""
 
@@ -553,7 +562,7 @@ class _Interrupted(InlineExecutor):
 def test_a_build_that_comes_back_as_a_base_exception_is_a_warning(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # Minor 3b: whatever the build's future holds, the writer thread lives.
+    # Whatever the build's future holds, the writer thread lives.
     caplog.set_level(logging.WARNING, _COMPACTOR)
     fatal = []
     store = _disk(tmp_path)
@@ -566,15 +575,81 @@ def test_a_build_that_comes_back_as_a_base_exception_is_a_warning(
     )
     t = _roll(writer, store)
     _pump(writer)
-    assert "KeyboardInterrupt" in _warnings(caplog)[0] and not fatal
-    assert writer.submit(_batch(t)).done() is False
+    assert "KeyboardInterrupt" in _warnings(caplog)[0]
+    assert not fatal
+    assert writer.submit(batch_at(t)).done() is False
     _pump(writer)
     writer.stop()
     compactor.close()
 
 
+@pytest.mark.parametrize(
+    "raised", [RuntimeError("a bug in the build"), Dies("the child ended")], ids=type
+)
+def test_a_failed_build_is_given_up_whatever_it_raised(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, raised: BaseException
+) -> None:
+    # What a build's future holds is the child's, an Exception or not: the
+    # build is given up and the writer thread lives.
+    class Failed(BlockingExecutor):
+        @override
+        def submit[**P, T](
+            self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+        ) -> Future[T]:
+            future: Future[T] = Future()
+            future.set_exception(raised)
+            return future
+
+    caplog.set_level(logging.WARNING, _COMPACTOR)
+    fatal = []
+    store = _disk(tmp_path)
+    writer, compactor = _wired(
+        store,
+        _on_disk(tmp_path),
+        executor_factory=Failed,
+        retry_after_s=3600,
+        writer_options={"on_fatal": lambda: fatal.append(True)},
+    )
+    t = _roll(writer, store)
+    _pump(writer)
+    [warning] = _warnings(caplog)
+    assert "failed in its build" in warning
+    assert type(raised).__name__ in warning
+    assert not fatal
+    answered = writer.submit(batch_at(t))
+    _pump(writer)
+    assert answered.result().lsns[0] is not None
+    writer.stop()
+    compactor.close()
+
+
+def test_a_pool_that_ends_the_process_is_not_given_up(tmp_path: Path) -> None:
+    # A pool that cannot start a build for an error of its own gives the build
+    # up (OSError, above); one that ends the process passes through.
+    class Ending(BlockingExecutor):
+        @override
+        def submit[**P, T](
+            self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+        ) -> Future[T]:
+            raise Dies("the pool ended the process")
+
+    store = _disk(tmp_path)
+    writer, compactor = _wired(store, _on_disk(tmp_path), executor_factory=Ending)
+    t = 1
+    while store.compactable() is None:  # straight to the store: no batch starts a build
+        for labels, timestamp, value in batch_at(t):
+            store.append(labels, timestamp, value)
+        t += 1
+        assert t < 20, "no segment became compactable"
+    writer.submit(batch_at(t))  # its batch starts the build
+    with pytest.raises(Dies):
+        writer.pump_once()
+    writer.stop()
+    compactor.close()
+
+
 def test_a_spawned_worker_ignores_sigint() -> None:
-    # Minor 3b: Ctrl-C reaches the whole foreground process group. ingest
+    # Ctrl-C reaches the whole foreground process group. ingest
     # stops on it (and kills its child); the child must not die of it first,
     # nor answer a build with KeyboardInterrupt.
     pool = spawn_pool()
@@ -590,7 +665,7 @@ def test_a_spawned_worker_ignores_sigint() -> None:
 def test_a_spawned_worker_that_dies_mid_build_is_retried(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Minor 6: a real worker that dies (os._exit) mid-build: BrokenProcessPool,
+    # A real worker that dies (os._exit) mid-build: BrokenProcessPool,
     # a WARNING, the `.seg` kept, the pool replaced, and the retry compacts.
     caplog.set_level(logging.WARNING, _COMPACTOR)
     monkeypatch.setenv(builds.DIES_ONCE, str(tmp_path / "died"))
@@ -604,7 +679,7 @@ def test_a_spawned_worker_that_dies_mid_build_is_retried(
     )
     try:
         _roll(writer, store)
-        start = _job(compactor).start
+        start = _started(store)
         _pump_until(writer, lambda: _warnings(caplog), "the worker's death")
         assert "BrokenProcessPool" in _warnings(caplog)[0]
         assert segment_name(start).removeprefix("wal/") in _wal(tmp_path)
@@ -620,13 +695,13 @@ def test_a_failed_build_keeps_its_pool(tmp_path: Path, caplog: pytest.LogCapture
     # A build that raises (a damaged `.seg`, a failed self-check) left its
     # pool sound: only a broken one is replaced.
     caplog.set_level(logging.WARNING, _COMPACTOR)
-    pools: list[InlineExecutor] = []
+    pools: list[BlockingExecutor] = []
 
     def factory() -> Executor:
-        pools.append(InlineExecutor())
+        pools.append(BlockingExecutor())
         return pools[-1]
 
-    def damaged(path: str, log_id: bytes, start: int) -> Built:
+    def damaged(_path: str, _log_id: bytes, _start: int) -> Built:
         raise WALCorrupted("WAL corrupted at LSN 3")
 
     store = _disk(tmp_path)
@@ -636,7 +711,8 @@ def test_a_failed_build_keeps_its_pool(tmp_path: Path, caplog: pytest.LogCapture
     _roll(writer, store)
     _pump(writer)
     assert "WALCorrupted" in _warnings(caplog)[0]
-    assert len(pools) == 1 and not pools[0].shut
+    assert len(pools) == 1
+    assert not pools[0].shut
     assert not [n for n in _wal(tmp_path) if n.endswith(".col")]
     writer.stop()
     compactor.close()
@@ -666,17 +742,19 @@ def test_retry_waits_for_the_delay(tmp_path: Path, caplog: pytest.LogCaptureFixt
     )
     t = _roll(writer, store)
     _pump(writer)
-    assert len(calls) == 1 and len(_warnings(caplog)) == 1
+    assert len(calls) == 1
+    assert len(_warnings(caplog)) == 1
     assert "retried in 60" in _warnings(caplog)[0]
     now[0] += 59
-    writer.submit(_batch(t))
+    writer.submit(batch_at(t))
     _pump(writer)
     assert len(calls) == 1  # not yet
     now[0] += 1
-    writer.submit(_batch(t + 1))
+    writer.submit(batch_at(t + 1))
     _pump(writer)
     # The same segment again, then (each job's end) the rest of the backlog.
-    assert len(calls) > 1 and calls[1] == calls[0]
+    assert len(calls) > 1
+    assert calls[1] == calls[0]
     assert compacted_name(calls[0]).removeprefix("wal/") in _wal(tmp_path)
     writer.stop()
     compactor.close()
@@ -694,7 +772,7 @@ def test_a_pool_that_cannot_start_is_a_warning_not_a_failure(
         attempts.append(True)
         if len(attempts) == 1:
             raise OSError(11, "Resource temporarily unavailable")
-        return InlineExecutor()
+        return BlockingExecutor()
 
     store = _disk(tmp_path)
     writer, compactor = _wired(store, _on_disk(tmp_path), executor_factory=factory, retry_after_s=0)
@@ -712,24 +790,25 @@ def test_a_submit_that_fails_discards_the_pool(
 ) -> None:
     caplog.set_level(logging.WARNING, _COMPACTOR)
 
-    class Refusing(InlineExecutor):
+    class Refusing(BlockingExecutor):
         @override
         def submit[**P, T](
             self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
         ) -> Future[T]:
             raise RuntimeError("cannot schedule new futures after shutdown")
 
-    pools: list[InlineExecutor] = []
+    pools: list[BlockingExecutor] = []
 
     def factory() -> Executor:
-        pools.append(Refusing() if not pools else InlineExecutor())
+        pools.append(Refusing() if not pools else BlockingExecutor())
         return pools[-1]
 
     store = _disk(tmp_path)
     writer, compactor = _wired(store, _on_disk(tmp_path), executor_factory=factory, retry_after_s=0)
     _roll(writer, store)
     _pump(writer)
-    assert pools[0].shut and "could not start" in _warnings(caplog)[0]
+    assert pools[0].shut
+    assert "could not start" in _warnings(caplog)[0]
     assert any(n.endswith(".col") for n in _wal(tmp_path))
     writer.stop()
     compactor.close()
@@ -742,26 +821,62 @@ def test_timeout_kills_child(tmp_path: Path, caplog: pytest.LogCaptureFixture) -
     # segment stays a `.seg`.
     caplog.set_level(logging.WARNING, _COMPACTOR)
     store = _disk(tmp_path)
+    pools: list[Executor] = []
+    now = [0.0]
+
+    def factory() -> Executor:
+        pools.append(spawn_pool())
+        return pools[-1]
+
     writer, compactor = _wired(
         store,
-        lambda start: str(tmp_path / "pid"),
+        lambda _start: str(tmp_path / "pid"),
         build=builds.sleeps,
-        executor_factory=spawn_pool,
+        executor_factory=factory,
         timeout_s=0.5,
         retry_after_s=3600,
+        clock=lambda: now[0],
     )
     try:
-        _roll(writer, store)
+        t = _roll(writer, store)
         assert multiprocessing.active_children()  # the worker, started by the submit
         _pump_until(writer, lambda: _warnings(caplog), "the timeout")
         assert "0.5" in _warnings(caplog)[0]
         _until(lambda: not multiprocessing.active_children(), "the worker gone")
         assert not [n for n in _wal(tmp_path) if n.endswith(".col")]
         # A new pool next time (not the killed one): none until then.
-        assert compactor._executor is None
+        assert len(pools) == 1
+        now[0] = 3600
+        writer.submit(batch_at(t))
+        assert writer.pump_once()  # the retry, in the batch's trigger
+        assert len(pools) == 2
+        assert multiprocessing.active_children()
+        assert len(_warnings(caplog)) == 1  # the new pool took the build
     finally:
         writer.stop()
         compactor.close()
+        # A build left hanging would hold up this process' own exit.
+        for child in multiprocessing.active_children():
+            child.kill()
+
+
+def test_one_pool_serves_every_job(tmp_path: Path) -> None:
+    # A spawned worker costs the start of an interpreter, once per pool.
+    pools: list[Executor] = []
+
+    def factory() -> Executor:
+        pools.append(BlockingExecutor())
+        return pools[-1]
+
+    store = _disk(tmp_path)
+    writer, compactor = _wired(store, _on_disk(tmp_path), executor_factory=factory)
+    for t in range(1, 6):
+        writer.submit(batch_at(t))
+        _pump(writer)
+    assert len([n for n in _wal(tmp_path) if n.endswith(".col")]) > 1
+    assert len(pools) == 1
+    writer.stop()
+    compactor.close()
 
 
 def test_a_late_timeout_after_the_build_answered_is_ignored(tmp_path: Path) -> None:
@@ -772,7 +887,7 @@ def test_a_late_timeout_after_the_build_answered_is_ignored(tmp_path: Path) -> N
 
     class Timer:
         def __init__(
-            self, interval: float, function: Callable[..., None], args: tuple[Any, ...]
+            self, _interval: float, function: Callable[..., None], args: tuple[Any, ...]
         ) -> None:
             timers.append((function, args))
 
@@ -816,19 +931,25 @@ def test_slices_interleave_with_batches(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(store, "compaction_write", write_slice)
     writer, compactor = _wired(store, _on_disk(tmp_path), slice_bytes=1)
     t = _roll(writer, store)
+    start = _started(store)
+    seg = _data(tmp_path) / segment_name(start)
+    count = len(build_from_path(str(seg), store.log_id, start).records)
     assert writer.pump_once()  # the build's answer: begin, and the first slice queued
-    count = len(_job(compactor).built.records)
     order.clear()
     waiting = []
-    while store._compacting is not None:
-        waiting.append(writer.submit(_batch(t)))
+    while seg.exists():  # until the commit retires it
+        waiting.append(writer.submit(batch_at(t)))
         t += 1
         assert writer.pump_once()
+        assert len(waiting) < PUMP_LIMIT, "the job never finished"
     first = list(order)  # the first job's; the backlog's next jobs follow in the drain
     _pump(writer)
+    starts = [s.start for s in log_of(store).segments()]
+    assert not any(compaction_write(start, []) for start in starts)  # no job left open
     assert all(f.done() for f in waiting)
     slices = [i for i, step in enumerate(first) if step != "batch"]
-    assert [first[i] for i in slices] == [1] * count and count > 1
+    assert [first[i] for i in slices] == [1] * count
+    assert count > 1
     assert all(b - a == 2 and first[a + 1] == "batch" for a, b in itertools.pairwise(slices))
     writer.stop()
     compactor.close()
@@ -850,7 +971,8 @@ def test_a_slice_holds_what_fits_in_slice_bytes_and_at_least_one_record(
     writer, compactor = _wired(store, _on_disk(tmp_path), slice_bytes=slice_bytes)
     _roll(writer, store)
     _pump(writer)
-    assert slices and all(s for s in slices)
+    assert slices
+    assert all(s for s in slices)
     for i, sizes in enumerate(slices):
         assert len(sizes) == 1 or sum(sizes) <= slice_bytes
         if i + 1 < len(slices):  # full: the next record would not have fit
@@ -865,15 +987,15 @@ def test_a_slice_holds_what_fits_in_slice_bytes_and_at_least_one_record(
 
 
 def _memory_build(medium: MemoryMedium) -> Callable[[str, bytes, int], Built]:
-    """A build that reads the segment from a memory medium (not picklable: inline)."""
+    """A build that reads the segment from a memory medium (not picklable: built in this process)."""
 
-    def build(name: str, log_id: bytes, start: int) -> Built:
+    def build(_name: str, log_id: bytes, start: int) -> Built:
         return compacted.build(log_id, start, read_segment(medium, start))
 
     return build
 
 
-class _Held(InlineExecutor):
+class _Held(BlockingExecutor):
     """Builds at once, but holds the first build's answer until `answer()`: a test
     can then run batches between the build and its first step. Later builds
     answer at once."""
@@ -900,7 +1022,7 @@ class _Held(InlineExecutor):
 
 @pytest.mark.parametrize("step", ["begin", "write", "commit"])
 def test_retention_cancels_a_job_with_a_warning(
-    caplog: pytest.LogCaptureFixture, step: str
+    caplog: pytest.LogCaptureFixture, step: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Retention wins (the store answers False at whichever step comes next);
     # the Compactor logs it, drops the job, and the next segment is
@@ -909,7 +1031,17 @@ def test_retention_cancels_a_job_with_a_warning(
     # (after the first slice), the commit (before the last slice).
     caplog.set_level(logging.WARNING, _COMPACTOR)
     m, clock = MemoryMedium(), Clock(0)
-    store = _store(m, clock=clock, retention=Retention(ttl_ms=10))
+    store = store_on(m, clock=clock, retention=Retention(ttl_ms=10))
+    written: list[int] = []  # the segment of each slice written
+    write_slice = store.compaction_write
+
+    def spy(start: int, records: Sequence[tuple[int, bytes]]) -> bool:
+        done = write_slice(start, records)
+        if done:
+            written.append(start)
+        return done
+
+    monkeypatch.setattr(store, "compaction_write", spy)
     executor = _Held()
     writer, compactor = _wired(
         store,
@@ -920,34 +1052,41 @@ def test_retention_cancels_a_job_with_a_warning(
         retry_after_s=0,
     )
     _roll(writer, store)
-    job = _job(compactor)
+    start = _started(store)
     if step != "begin":
         executor.answer()
-        last = {"write": 1, "commit": None}[step]
-        while True:
-            assert writer.pump_once()
-            if job.at == (last or len(job.built.records) - 1):
-                break
+        assert executor.held is not None
+        _, built = executor.held
+        last = {"write": 1, "commit": len(built.records) - 1}[step]
+        _pump_until(writer, lambda: len(written) == last, f"{last} slices")
+        assert written == [start] * last
     # Queued now: the step after the slice just written (none for "begin":
     # the answer is held). The batch goes behind it, and its roll deletes
     # the segment (every sample is past the TTL of 10 at 100).
     clock.now = 100
-    writer.submit(_batch(100))
+    writer.submit(batch_at(100))
     if step == "begin":
         assert writer.pump_once()
         executor.answer()
     _pump(writer)
-    assert job.start not in [s.start for s in store._log.segments()]
+    assert start not in [s.start for s in log_of(store).segments()]
     [warning] = _warnings(caplog)
-    assert f"segment {job.start}" in warning and "cancelled" in warning
-    assert store._compacting is None and compactor._job is None
+    assert f"segment {start}" in warning
+    assert "cancelled" in warning
+    assert {
+        "begin": "no longer compactable",
+        "write": "retention deleted its segment",
+        "commit": "at its commit",
+    }[step] in warning  # the step after the batch, not a later one
+    assert not store.compaction_write(start, [])
     # Retention took every segment the TTL had passed, so nothing was left
-    # to retry: later rolls are compacted as ever (no delay here).
+    # to retry: later rolls are compacted as ever (no delay here), so the
+    # Compactor dropped the job too: with one open it starts none.
     for t in range(101, 105):
-        writer.submit(_batch(t))
+        writer.submit(batch_at(t))
         _pump(writer)
-    assert any(s.compacted for s in store._log.segments())
-    assert not [n for n in m.names() if n == compacted_name(job.start)]
+    assert any(s.compacted for s in log_of(store).segments())
+    assert not [n for n in m.names() if n == compacted_name(start)]
     writer.stop()
     compactor.close()
 
@@ -961,7 +1100,7 @@ def test_a_job_whose_segment_retention_deleted_does_not_delay_the_next(
     # delay is for the segment that failed; another one starts at once.
     caplog.set_level(logging.WARNING, _COMPACTOR)
     m, clock = MemoryMedium(), Clock(0)
-    store = _store(m, clock=clock, retention=Retention(ttl_ms=98))
+    store = store_on(m, clock=clock, retention=Retention(ttl_ms=98))
     executor = _Held()
     writer, compactor = _wired(
         store,
@@ -973,19 +1112,21 @@ def test_a_job_whose_segment_retention_deleted_does_not_delay_the_next(
     t = 1
     while store.compactable() is None:
         clock.now = t
-        writer.submit(_batch(t))
+        writer.submit(batch_at(t))
         assert writer.pump_once()
         t += 1
-    first = _job(compactor).start
+        assert t < 20, "no segment became compactable"
+    first = _started(store)
     clock.now = 100  # cutoff 2: only the oldest segment (t=1) goes
-    writer.submit(_batch(100))
+    writer.submit(batch_at(100))
     assert writer.pump_once()
-    assert first not in [s.start for s in store._log.segments()]
+    assert first not in [s.start for s in log_of(store).segments()]
     executor.answer()  # the build's late answer: its job is cancelled at begin
     _pump(writer)
     [warning] = _warnings(caplog)
-    assert f"segment {first}" in warning and "gone" in warning
-    assert any(s.compacted for s in store._log.segments())  # the next, at once
+    assert f"segment {first}" in warning
+    assert "gone" in warning
+    assert any(s.compacted for s in log_of(store).segments())  # the next, at once
     writer.stop()
     compactor.close()
 
@@ -997,7 +1138,7 @@ def test_a_commit_whose_hash_is_not_the_builders_is_given_up(
     # job (the `.col` deleted, the `.seg` kept); the Compactor logs it.
     caplog.set_level(logging.WARNING, _COMPACTOR)
     m = MemoryMedium()
-    store = _store(m)
+    store = store_on(m)
 
     def wrong_hash(name: str, log_id: bytes, start: int) -> Built:
         built = _memory_build(m)(name, log_id, start)
@@ -1019,29 +1160,35 @@ def test_close_mid_job_drops_its_queued_steps(tmp_path: Path) -> None:
     # serve closes the Compactor after the writer stopped; in pump mode a
     # step may still be queued: it finds its job gone and does nothing.
     store = _disk(tmp_path)
-    writer, compactor = _wired(store, _on_disk(tmp_path))
-    pool = compactor._executor_factory
+    pools: list[BlockingExecutor] = []
+
+    def factory() -> Executor:
+        pools.append(BlockingExecutor())
+        return pools[-1]
+
+    writer, compactor = _wired(store, _on_disk(tmp_path), executor_factory=factory)
     t = _roll(writer, store)
-    executor = compactor._executor
-    assert isinstance(executor, InlineExecutor)
+    start = _started(store)
+    assert [pool.shut for pool in pools] == [False]
     compactor.close()
-    assert executor.shut and pool is InlineExecutor
+    assert [pool.shut for pool in pools] == [True]
     _pump(writer)  # the build's answer: dropped
-    assert store._compacting is None
-    writer.submit(_batch(t))
+    assert not store.compaction_write(start, [])  # no job was opened
+    writer.submit(batch_at(t))
     _pump(writer)  # a batch's maybe_start: closed, nothing starts
     assert not [n for n in _wal(tmp_path) if n.endswith(".col")]
+    assert len(pools) == 1  # nor a new pool
     compactor.close()  # twice is once
     writer.stop()
 
 
-def test_close_kills_an_idle_spawn_worker() -> None:
-    store = _store(MemoryMedium())  # never read: only the pool is under test
-    compactor = Compactor(
-        store, lambda work: None, segment_path=str, log_id=LOG, executor_factory=spawn_pool
-    )
-    compactor._executor = spawn_pool()
-    compactor._executor.submit(os.getpid).result(WAIT)
+def test_close_kills_an_idle_spawn_worker(tmp_path: Path) -> None:
+    # Idle: its one job is committed, and the pool keeps it for the next.
+    store = _disk(tmp_path)
+    writer, compactor = _wired(store, _on_disk(tmp_path), executor_factory=spawn_pool)
+    _roll(writer, store)
+    _pump_until(writer, lambda: _compacted_fully(tmp_path), "the compaction")
+    writer.stop()
     assert multiprocessing.active_children()
     compactor.close()
     _until(lambda: not multiprocessing.active_children(), "the worker gone")
@@ -1051,20 +1198,29 @@ def test_close_kills_an_idle_spawn_worker() -> None:
 # --- serve, and the real child ----------------------------------------------------------
 
 
-def test_disk_compactor_reads_the_segment_files_of_its_directory(tmp_path: Path) -> None:
+def test_disk_compactor_reads_the_segment_files_of_its_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # `ingest`'s composition: the path a start maps to is the file the
     # DiskMedium wrote, absolute (the child need not share our cwd), and a
-    # real spawned child builds the `.col` from it.
+    # real spawned child builds the `.col` from it. The directory is given
+    # relative to a cwd that is left before the job, and that the child never
+    # had: spawn starts it in the one this process began in. So a path that
+    # stayed relative, or was made absolute later, names no file.
     store = _disk(tmp_path)
     compactor: list[Compactor] = []
     writer = Writer(store, after_batch=lambda: compactor[0].maybe_start())
-    compactor.append(disk_compactor(store, os.path.relpath(_data(tmp_path)))(writer.post))
-    path = compactor[0]._segment_path(7)
-    assert os.path.isabs(path) and path == str(_data(tmp_path) / segment_name(7))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(tmp_path)
+    compactor.append(disk_compactor(store, _data(tmp_path).name)(writer.post))
+    monkeypatch.chdir(elsewhere)
     try:
         _roll(writer, store)
-        _pump_until(writer, lambda: store._compacting is None and compactor[0]._job is None, "it")
+        _pump_until(writer, lambda: _compacted_fully(tmp_path), "the compaction")
         assert any(n.endswith(".col") for n in _wal(tmp_path))
+        starts = [s.start for s in log_of(store).segments()]
+        assert not any(store.compaction_write(start, []) for start in starts)  # no job left open
     finally:
         writer.stop()
         compactor[0].close()
@@ -1074,26 +1230,30 @@ def test_serve_compacts_in_the_background(tmp_path: Path) -> None:
     # Through HTTP: serve wires after_batch to the Compactor and posts one
     # maybe_start at start; an idle server finishes what it began.
     store = _disk(tmp_path)
-    made: list[Compactor] = []
+    closed: list[bool] = []
+
+    class Closing(Compactor):
+        @override
+        def close(self) -> None:
+            closed.append(True)
+            super().close()
 
     def compactor(post: Post) -> Compactor:
-        made.append(
-            Compactor(
-                store,
-                post,
-                segment_path=_on_disk(tmp_path),
-                log_id=store.log_id,
-                executor_factory=_threads,
-            )
+        return Closing(
+            store,
+            post,
+            segment_path=_on_disk(tmp_path),
+            log_id=store.log_id,
+            executor_factory=_threads,
         )
-        return made[0]
 
-    with _serving(store, compactor=compactor) as (url, _, _):
+    with serving_store(store, compactor=compactor) as (url, _, _):
         for t in range(1, 6):
             body = "".join(f'cpu{{host="{h}"}} {t / 3 + i} {t}\n' for i, h in enumerate("abc"))
-            assert _post(url, body)[0] == 204
+            assert post_body(url, body)[0] == 204
         _until(lambda: _compacted_fully(tmp_path), "the backlog compacted")
-    assert made[0]._closed  # serve closed it after the writer stopped
+        assert not closed
+    assert closed == [True]  # serve closed it as it returned
 
 
 def test_a_posted_item_that_fails_at_start_is_fail_stop(
@@ -1112,7 +1272,7 @@ def test_a_posted_item_that_fails_at_start_is_fail_stop(
     from gregoreo.ingest.adapters.remote_write import http_ingest
 
     started, failure_handled, fatal = threading.Event(), threading.Event(), threading.Event()
-    real_start, real_bind = Writer.start, http_ingest._Server.server_bind
+    real_start, real_bind = Writer.start, socketserver.TCPServer.server_bind
 
     def start(writer: Writer) -> None:
         started.set()
@@ -1133,14 +1293,14 @@ def test_a_posted_item_that_fails_at_start_is_fail_stop(
 
             super().__init__(store, **{**kwargs, "on_fatal": on_fatal})
 
-    def bind(server: http_ingest._Server) -> None:
+    def bind(server: socketserver.TCPServer) -> None:
         if started.is_set():
             assert failure_handled.wait(WAIT), "the posted item never failed"
         real_bind(server)
 
     monkeypatch.setattr(Writer, "start", start)
     monkeypatch.setattr(http_ingest, "Writer", Watched)
-    monkeypatch.setattr(http_ingest._Server, "server_bind", bind)
+    monkeypatch.setattr(socketserver.TCPServer, "server_bind", bind)
 
     class Failing:
         closed = False
@@ -1160,7 +1320,7 @@ def test_a_posted_item_that_fails_at_start_is_fail_stop(
             "port": 0,
             "ready": lambda server: box.setdefault("server", server),
             "on_fatal": fatal.set,
-            "compactor": lambda post: failing,
+            "compactor": lambda _post: failing,
         },
         daemon=True,
     )
@@ -1238,7 +1398,7 @@ class _ThroughWriter:
 
     Reads go straight to the store (the test's thread is the writer's, as
     in pump mode). A batch is pumped only until it is answered, so the
-    compaction steps it queued (after_batch, an inline build) stay queued
+    compaction steps it queued (after_batch, a build that blocks) stay queued
     until the lapse's `_compact`: the same moment the plain time-lapse
     compacts inline, so the twin's facts land at the same place.
     """
@@ -1253,7 +1413,7 @@ class _ThroughWriter:
             build=_memory_build(medium),
             segment_path=segment_name,
             log_id=store.log_id,
-            executor_factory=InlineExecutor,
+            executor_factory=BlockingExecutor,
             # Not 0: a failed build would then be retried in the same drain
             # and hide behind its success. None is expected here.
             retry_after_s=3600,
@@ -1311,14 +1471,16 @@ class _WriterLapse(TimeLapse):
     @override
     def _open(self) -> None:
         super()._open()
-        self.through = _ThroughWriter(self.stores[0], self.media[0])
-        # A proxy in the store's place: it answers the writes itself and
-        # hands every other attribute to the store (__getattr__), which no
-        # type says. Options were a Protocol of every store member the
-        # lapse touches (its private `_log` and `_compacting` included,
-        # restated here and kept in step by hand) or a subclass of the store
-        # that is no store; the proxy keeps one script for both lapses.
+        store = self.stores[0]
+        self.through = _ThroughWriter(store, self.media[0])
+        # A proxy in the store's place: it answers the writes itself and hands
+        # every other attribute to the store (__getattr__), which no type says.
+        # Options were a Protocol of every store member the lapse touches
+        # (restated here and kept in step by hand) or a subclass of the store
+        # that is no store; the proxy keeps one script for both lapses. The
+        # store's log and medium are the proxy's too, for the lapse's `log_of`.
         self.stores[0] = self.through  # type: ignore[call-overload]
+        with_log(self.stores[0], log_of(store), self.media[0])
 
     @override
     def _compact(self) -> None:
@@ -1326,11 +1488,13 @@ class _WriterLapse(TimeLapse):
         self.through.drain()
         # The writer kept up: once its queue ran dry, nothing is left to
         # compact (no `.seg` backlog beyond the hot tail).
-        assert subject.compactable() is None and subject._compacting is None
+        assert subject.compactable() is None
+        starts = [s.start for s in log_of(subject).segments()]
+        assert not any(subject.compaction_write(start, []) for start in starts)
         while (start := twin.compactable()) is not None:
             assert compact_inline(twin, start) == start
             self.compactions += 1
-        self.retained_deleted |= twin._log.segments()[0].start > 0
+        self.retained_deleted |= log_of(twin).segments()[0].start > 0
 
 
 def test_time_lapse_through_the_writer() -> None:
@@ -1367,11 +1531,11 @@ def test_time_lapse_through_the_writer() -> None:
     @example(
         hours=[Hour(tuple(range(6)), add_check=i == 1) for i in range(8)],
         limit=None,
-        debounces=_HOT_DEBOUNCES,
+        debounces=HOT_DEBOUNCES,
     )
     @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
     def run(hours: list[Hour], limit: int | None, debounces: tuple[Debounce, Debounce]) -> None:
-        lapse = _drawn(hours, limit, _WriterLapse, debounces)
+        lapse = drawn(hours, limit, _WriterLapse, debounces)
         assert isinstance(lapse, _WriterLapse)
         reached.append((lapse.compactions, lapse.retained_deleted))
         event("compacted" if lapse.compactions else "compacted nothing")
@@ -1385,15 +1549,17 @@ def test_time_lapse_through_the_writer() -> None:
 @pytest.mark.timelapse
 def test_time_lapse_through_the_writer_fixed() -> None:
     lapse = time_lapse(2, 12, _WriterLapse)
-    assert isinstance(lapse, _WriterLapse) and lapse.compactions > 20
+    assert isinstance(lapse, _WriterLapse)
+    assert lapse.compactions > 20
 
 
 def test_the_time_lapse_lapse_runs_compaction_through_the_writer() -> None:
-    # What makes the test above about the writer: the subject is behind it.
+    # What makes the test above about the writer: the subject is behind it,
+    # a store in memory, so its builds read the medium: build_from_path would
+    # find no file, and `_compact` refuse the backlog it leaves.
     lapse = _WriterLapse(ttl=3_600_000, segment_size=16 << 10)
     try:
         assert isinstance(lapse.stores[0], _ThroughWriter)
-        assert lapse.stores[0].compactor._build is not build_from_path
     finally:
         lapse.close()
 
@@ -1401,7 +1567,8 @@ def test_the_time_lapse_lapse_runs_compaction_through_the_writer() -> None:
 @pytest.mark.timelapse
 def test_time_lapse_through_the_writer_long() -> None:
     lapse = time_lapse(7, 36, _WriterLapse)
-    assert isinstance(lapse, _WriterLapse) and lapse.compactions > 100
+    assert isinstance(lapse, _WriterLapse)
+    assert lapse.compactions > 100
 
 
 # --- the real child, over HTTP -----------------------------------------------------------

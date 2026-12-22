@@ -29,8 +29,6 @@ from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import (
     Reply,
     Stream,
-    _Server,
-    handler,
     respond,
     serve_query,
     sse_frame,
@@ -167,11 +165,13 @@ def test_a_group_of_any_labels_is_reachable_by_its_key(tmp_path: Path) -> None:
     with serving(data) as (url, live):
         wait_until(lambda: live.shard()["lsn"] >= opened)
         status, answer = get_json(url, f"/api/alerts/hot/{key}/{opened}")
-        assert status == 200 and answer["group"] == group
+        assert status == 200
+        assert answer["group"] == group
         query = urllib.parse.urlencode({"check": "hot", "group_key": key, "opening_lsn": opened})
         status, chart = get_json(url, f"/api/series?{query}")
         assert status == 200
-        assert chart["series"] == labels and chart["points"] == [[1_000, 0.95]]
+        assert chart["series"] == labels
+        assert chart["points"] == [[1_000, 0.95]]
 
 
 def test_a_check_of_any_name_is_reachable_percent_encoded(tmp_path: Path) -> None:
@@ -185,20 +185,23 @@ def test_a_check_of_any_name_is_reachable_percent_encoded(tmp_path: Path) -> Non
         wait_until(lambda: live.shard()["lsn"] >= opened)
         quoted = urllib.parse.quote(name, safe="")
         status, answer = get_json(url, f"/api/checks/{quoted}")
-        assert status == 200 and answer["name"] == name
+        assert status == 200
+        assert answer["name"] == name
         status, answer = get_json(url, f"/api/alerts/{quoted}/{KEY_A}/{opened}")
-        assert status == 200 and answer["check"] == name
+        assert status == 200
+        assert answer["check"] == name
         series_query = urllib.parse.urlencode(
             {"check": name, "group_key": KEY_A, "opening_lsn": opened}
         )
         status, chart = get_json(url, f"/api/series?{series_query}")
-        assert status == 200 and chart["points"] == [[1_000, 0.95]]
+        assert status == 200
+        assert chart["points"] == [[1_000, 0.95]]
 
 
 # Refusals: 400, 404 and 405, with nothing changed.
 
 REFUSED = [
-    # Malformed: 400.
+    # Malformed, so 400.
     ("/api/checks/%zz", 400),
     ("/api/checks/%C5", 400),  # not UTF-8
     ("/api/checks/%", 400),
@@ -226,7 +229,7 @@ REFUSED = [
     ("/events?after=1", 400),
     ("/events?after=1-2&after=1-2", 400),
     ("api/shard", 400),
-    # Unknown: 404.
+    # Unknown, so 404.
     ("/nothing", 404),
     ("/api", 404),
     ("/api/shard/", 404),
@@ -269,7 +272,7 @@ def test_a_refused_request_says_why_and_changes_nothing(
     assert answer.content_type == "application/json; charset=utf-8"
     assert set(json.loads(answer.body)) == {"error"}
     if target.isascii() and " " not in target:  # http.client refuses to send the others
-        got, headers, body = get(url, target)
+        got, _, body = get(url, target)
         assert (got, json.loads(body)) == (status, json.loads(answer.body))
     assert (live.position, live.kept, tree(data)) == before
 
@@ -316,7 +319,8 @@ def test_sse_frames_an_event_with_one_data_line_per_line() -> None:
     assert sse_frame(None) == b": keepalive\n\n"
     # Line separators other than CR and LF are data, as the SSE parser reads them.
     assert (
-        sse_frame(Event("delta", (1, 0), "a b")) == "event: delta\nid: 1-0\ndata: a b\n\n".encode()
+        sse_frame(Event("delta", (1, 0), "a\u2028b"))
+        == "event: delta\nid: 1-0\ndata: a\u2028b\n\n".encode()
     )
 
 
@@ -445,37 +449,45 @@ def test_shutdown_ends_the_streams(tmp_path: Path) -> None:
     # serving's exit shut the server down; the stream ended with it.
     wait_until(lambda: live.followers == 0)
     rest = client.file.read()
-    assert rest.startswith(b": connected\n\nevent: reader\n") and rest.endswith(b"\n\n")
+    assert rest.startswith(b": connected\n\nevent: reader\n")
+    assert rest.endswith(b"\n\n")
     assert rest.count(b"event: ") == 1
     client.close()
 
 
+@pytest.mark.parametrize("gone", [ConnectionResetError, TimeoutError])
 def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    gone: type[OSError],
 ) -> None:
     data = tmp_path / "data"
     data.mkdir()
-    with serving(data) as (url, live):
-        # A second server, bound and never served: enough to call its
-        # handler of errors as socketserver does, inside the except.
-        server = _Server(("127.0.0.1", 0), handler(live, 0.25, 15.0, 30.0))
-        try:
-            with caplog.at_level("INFO", logger="gregoreo.query.adapters.http.query_http"):
-                try:
-                    raise ConnectionResetError("reset by peer")
-                except ConnectionResetError:
-                    with socket.socket() as request:
-                        server.handle_error(request, ("127.0.0.1", 1))
-            assert "client ('127.0.0.1', 1) gone" in caplog.text
-            assert "Traceback" not in capsys.readouterr().err
+
+    class Done(Exception):
+        """Ends `serve_query` once the bound server was asked what this test asks."""
+
+    def ready(server: HTTPServer) -> None:
+        # Its handler of errors, called as socketserver does: inside the except.
+        with caplog.at_level("INFO", logger="gregoreo.query.adapters.http.query_http"):
             try:
-                raise ValueError("a bug")
-            except ValueError:
+                raise gone("the client went away")
+            except gone:
                 with socket.socket() as request:
                     server.handle_error(request, ("127.0.0.1", 1))
-            assert "ValueError: a bug" in capsys.readouterr().err
-        finally:
-            server.server_close()
+        assert "client ('127.0.0.1', 1) gone" in caplog.text
+        assert "Traceback" not in capsys.readouterr().err
+        try:
+            raise ValueError("a bug")
+        except ValueError:
+            with socket.socket() as request:
+                server.handle_error(request, ("127.0.0.1", 1))
+        assert "ValueError: a bug" in capsys.readouterr().err
+        raise Done
+
+    with open_live_shard(data, None) as live, pytest.raises(Done):
+        serve_query(live, "127.0.0.1", 0, ready)
 
 
 # What reaches the server as bytes: every answer is JSON, whatever was sent.
@@ -706,8 +718,8 @@ def test_a_pages_wrong_address_is_an_html_page_with_a_way_back(
     page = answer.body.decode()
     assert page.lstrip().lower().startswith("<!doctype html"), page[:80]
     assert re.search(r'<a\s[^>]*href="/"', page), page
-    with pytest.raises(ValueError):
+    with pytest.raises(json.JSONDecodeError):
         json.loads(page)
-    got, headers, body = get(url, target)
+    got, _, body = get(url, target)
     assert (got, body) == (404, answer.body)
     assert (live.position, live.kept, tree(data)) == before

@@ -80,7 +80,7 @@ def scaled(rule: Rule, ms_per_scrape: int) -> Check:
     )
 
 
-def _stop(signum: int, frame: object) -> None:
+def _stop(_signum: int, _frame: object) -> None:
     raise SystemExit(0)
 
 

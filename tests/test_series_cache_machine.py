@@ -21,18 +21,13 @@ windows the rules draw, inverted ones too.
 
 import shutil
 import tempfile
+from collections.abc import Collection, Iterator, Mapping
 from pathlib import Path
 from typing import override
 
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
-from hypothesis.stateful import (
-    RuleBasedStateMachine,
-    initialize,
-    invariant,
-    precondition,
-    rule,
-)
+from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -42,10 +37,11 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.query import open_series_log
 from gregoreo.query.application.chart import Selector, series_window
 from gregoreo.query.application.series_cache import SeriesCache
-from gregoreo.query.application.series_state import Cold
+from gregoreo.query.application.series_feed import Change, Columns, Reset
 from gregoreo.query.infrastructure.series_follower import LogFollower
+from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
-from tests.stores import after_each_roll, compact_inline, open_disk_store, tenant_log
+from tests.stores import after_each_roll, compact_inline, log_of, open_disk_store, tenant_log
 from tests.test_retention import Clock
 
 SIZE = 200
@@ -64,12 +60,37 @@ SELECTORS = [Selector(_labels(h)) for h in HOSTS] + [
 ]
 
 
+class Feed(LogFollower):
+    """The follower, noting what a cache was told and what it asked for: how many
+    resets it gave, and the `.seg`s it was asked to read in part."""
+
+    def __init__(self, medium: DiskMedium) -> None:
+        super().__init__(medium)
+        self.resets = 0
+        self.in_part: set[int] = set()
+
+    @override
+    def poll(self) -> Iterator[Change]:
+        for change in super().poll():
+            self.resets += isinstance(change, Reset)
+            yield change
+
+    @override
+    def columns(
+        self, start: int, series_ids: Collection[int] | None = None
+    ) -> Mapping[int, Columns]:
+        if series_ids is not None:
+            self.in_part.add(start)
+        return super().columns(start, series_ids)
+
+
 class Cached:
     """A cache over its own read-only medium."""
 
     def __init__(self, data: Path, cache_bytes: int) -> None:
         self.medium = DiskMedium(data, base_of, read_only=True)
-        self.cache = SeriesCache(LogFollower(self.medium), cache_bytes=cache_bytes)
+        self.feed = Feed(self.medium)
+        self.cache = SeriesCache(self.feed, cache_bytes=cache_bytes)
 
     def close(self) -> None:
         self.medium.close()
@@ -81,7 +102,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         poll_in_retention=st.booleans(),
         mid=st.integers(350, 2_000),
     )
-    def start(self, disk_limit: int | None, poll_in_retention: bool, mid: int) -> None:
+    def start(self, disk_limit: int | None, *, poll_in_retention: bool, mid: int) -> None:
         self.retention = Retention(ttl_ms=TTL, max_disk_bytes=disk_limit)
         self.poll_in_retention = poll_in_retention
         self.root = Path(tempfile.mkdtemp(prefix="series-cache-"))
@@ -127,7 +148,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             )
             if self.poll_in_retention:
                 # Inside the writer: its roll is written, its retention not yet.
-                after_each_roll(tenant_log(self.store), lambda: self.live.cache.poll())
+                after_each_roll(tenant_log(self.store), self.live.cache.poll)
         return self.store
 
     @rule(
@@ -143,7 +164,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             store.append_batch(
                 [(dict(_labels(h).pairs), t, t / 7 + i) for i, h in enumerate(hosts)]
             )
-        self.lsns.append(store._log.segments()[-1].end)
+        self.lsns.append(log_of(store).segments()[-1].end)
 
     @rule(steps=st.integers(5, 30), host=st.sampled_from(HOSTS))
     def sleep(self, steps: int, host: str) -> None:
@@ -153,19 +174,19 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         for _ in range(steps):
             self.clock.now += 97
             store.append_batch([(dict(_labels(host).pairs), self.clock.now, 1.0)])
-        self.lsns.append(store._log.segments()[-1].end)
+        self.lsns.append(log_of(store).segments()[-1].end)
 
     @rule(host=st.sampled_from(HOSTS))
     def live_briefly(self, host: str) -> None:
         store = self._open()
         self.clock.now += 1
         store.append_batch([(dict(_labels(host).pairs), self.clock.now, 2.0)])
-        self.brief.append(store._log.segments()[-1].end)
+        self.brief.append(log_of(store).segments()[-1].end)
         store.drop_series({"host": host}, "machine")
-        self.lsns.append(store._log.segments()[-1].end)
+        self.lsns.append(log_of(store).segments()[-1].end)
 
     @rule(all_of_them=st.booleans())
-    def compact(self, all_of_them: bool) -> None:
+    def compact(self, *, all_of_them: bool) -> None:
         store = self._open()
         while compact_inline(store) is not None and all_of_them:
             pass
@@ -174,7 +195,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
     def drop(self, host: str) -> None:
         store = self._open()
         store.drop_series({"host": host}, "machine")
-        self.lsns.append(store._log.segments()[-1].end)
+        self.lsns.append(log_of(store).segments()[-1].end)
 
     @precondition(lambda self: self.store is not None)
     @rule()
@@ -186,7 +207,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
 
     @precondition(lambda self: self.store is not None)
     @rule(garbage=st.binary(min_size=1, max_size=20), catalog=st.booleans())
-    def crash_with_a_torn_tail(self, garbage: bytes, catalog: bool) -> None:
+    def crash_with_a_torn_tail(self, garbage: bytes, *, catalog: bool) -> None:
         # The writer stops mid-append: bytes of a record that never completed.
         # The next rule that writes restarts it, and its start cuts them.
         assert self.store is not None  # the precondition
@@ -210,11 +231,9 @@ class SeriesCacheMachine(RuleBasedStateMachine):
 
     @invariant()
     def the_cache_answers_as_a_fresh_read(self) -> None:
-        before = self.live.cache._state
+        resets = self.live.feed.resets
         self.live.cache.poll()
-        event(
-            f"live folded again: {before.active is not None and self.live.cache._state is not before}"
-        )
+        event(f"live folded again: {self.live.feed.resets > resets}")
         self.tiny.cache.poll()
         self.mid.cache.poll()
         assert self.live.cache.problem is None
@@ -244,9 +263,11 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             # next step (a compaction, a retention, a refold) meets the
             # segments it holds in part, the next read asking for others.
             series_window(self.mid.cache, SELECTORS[0], *self.windows[0])
-            held = self.mid.cache._state.cold.values()
-            part_read = any(isinstance(e, Cold.Seg) and not e.whole for e in held)
-            event(f"part-read .seg held: {part_read}")
+            # Held, as far as the outside tells: bytes held, and a retained .seg
+            # that was read in part.
+            retained = self.mid.cache.layout().entries
+            in_part = any(s in self.mid.feed.in_part and not col for s, col in retained)
+            event(f"part-read .seg held: {in_part and self.mid.cache.cold_bytes > 0}")
             layout = self.live.cache.layout()
             assert restarted.cache.layout() == layout
             # What the history reached, for --hypothesis-show-statistics.

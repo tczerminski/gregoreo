@@ -43,8 +43,6 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks.base import (
-    CAUSE_CODE,
-    CODE_CAUSE,
     CODE_STATE,
     STATE_CODE,
     Alert,
@@ -53,28 +51,31 @@ from gregoreo.facts.domain.checks.base import (
     CheckRemoved,
     Notification,
 )
+from gregoreo.facts.domain.checks.kinds import CAUSE_CODE, CODE_CAUSE
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.problems import Opening
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
-    _decode_str,
-    _encode_str,
     decode_delivery_failing,
     decode_ha_config,
-    decode_labels,
     decode_quarantine_at,
     encode_check_quarantined,
     encode_delivery_failing,
     encode_ha_config,
-    encode_labels,
 )
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
+from gregoreo.facts.infrastructure.wire import (
+    decode_labels,
+    decode_str,
+    encode_labels,
+    encode_str,
+)
 
 # 2 since the HA section (docs/adr/0034), 3 since the problems section
 # (docs/adr/0038), 4 since the newest samples and the manifest
 # (docs/adr/0042), 5 since a series state holds COUNT, the samples in its
-# running window (checks/check.py), 6 since a check's decisions are
+# running window (checks/series_phase_machine.py), 6 since a check's decisions are
 # entries of their sample's EVENTS record (decision_codec.py). Those two
 # change no section of this codec: a check's state is bytes its own codec
 # writes inside the check section. Why bump on every format change, these two
@@ -187,10 +188,10 @@ def encode(snapshot: Snapshot) -> list[bytes]:
         return b"".join(
             (
                 _FLAG.pack(1),
-                _encode_str(snapshot.config.sha),
+                encode_str(snapshot.config.sha),
                 _AT.pack(snapshot.config.at),
                 _COUNT.pack(len(snapshot.config.identities)),
-                *(_encode_str(i) for i in snapshot.config.identities),
+                *(encode_str(i) for i in snapshot.config.identities),
             )
         )
 
@@ -200,8 +201,8 @@ def encode(snapshot: Snapshot) -> list[bytes]:
                 return b"".join(
                     (
                         _FLAG.pack(_ALERT_KIND),
-                        _encode_str(n.check),
-                        _encode_str(n.version),
+                        encode_str(n.check),
+                        encode_str(n.version),
                         encode_labels(n.group),
                         _ALERT.pack(
                             STATE_CODE[n.from_state],
@@ -220,8 +221,8 @@ def encode(snapshot: Snapshot) -> list[bytes]:
                 return b"".join(
                     (
                         _FLAG.pack(_REMOVED_KIND),
-                        _encode_str(n.check),
-                        _encode_str(n.version),
+                        encode_str(n.check),
+                        encode_str(n.version),
                         _I64.pack(n.lsn),
                     )
                 )
@@ -231,7 +232,7 @@ def encode(snapshot: Snapshot) -> list[bytes]:
         parts = [_POSITIONS.pack(snapshot.lsn, snapshot.delivered), _encode_config()]
         parts.append(_COUNT.pack(len(snapshot.checks)))
         for identity, state in sorted(snapshot.checks.items()):
-            parts += [_encode_str(identity), _COUNT.pack(len(state)), state]
+            parts += [encode_str(identity), _COUNT.pack(len(state)), state]
         _check_newest_samples()
         parts.append(_COUNT.pack(len(snapshot.last_timestamps)))
         for series_id, timestamp in sorted(snapshot.last_timestamps.items()):
@@ -243,18 +244,18 @@ def encode(snapshot: Snapshot) -> list[bytes]:
         parts.append(_COUNT.pack(len(snapshot.open_alerts.decided)))
         for identity, group, lsn, alert_state in snapshot.open_alerts.decided:
             parts += [
-                _encode_str(identity),
+                encode_str(identity),
                 encode_labels(group),
                 _DECIDED.pack(lsn, STATE_CODE[alert_state]),
             ]
         parts.append(_COUNT.pack(len(snapshot.open_alerts.closed)))
         for identity, lsn in snapshot.open_alerts.closed:
-            parts += [_encode_str(identity), _I64.pack(lsn)]
+            parts += [encode_str(identity), _I64.pack(lsn)]
         parts.append(_COUNT.pack(len(snapshot.pending)))
         parts += (_encode_notification(n) for n in snapshot.pending)
         parts += [encode_ha_config(snapshot.ha_config), _COUNT.pack(len(snapshot.ha_leaders))]
         for cluster, (leader, last_seen) in sorted(snapshot.ha_leaders.items()):
-            parts += [_encode_str(cluster), _encode_str(leader), _LAST_SEEN.pack(last_seen)]
+            parts += [encode_str(cluster), encode_str(leader), _LAST_SEEN.pack(last_seen)]
         parts.append(_COUNT.pack(len(snapshot.problems)))
         for entry in sorted(snapshot.problems, key=lambda entry: entry.lsn):
             rtype, payload = _encode_problem(entry.event)
@@ -323,7 +324,7 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     # Any: the keys are of several kinds (IDs, names, tuples), compared
     # only with one another.
     def _strictly_ascending(keys: Sequence[Any], what: str) -> None:
-        if any(a >= b for a, b in zip(keys, keys[1:], strict=False)):
+        if any(a >= b for a, b in itertools.pairwise(keys)):
             raise WALCorrupted(f"snapshot {what} not sorted or not unique")
 
     def _decode_notification() -> Notification:
@@ -459,6 +460,25 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     return snapshot
 
 
+def seg_manifest_entry(
+    start: int, end: int, chain_hash: bytes, newest_timestamp: int | None
+) -> ManifestEntry:
+    """A closed `.seg`'s manifest entry, its size its range (tenant_log.base_of). Here, beside
+    the checks that refuse a `.seg` entry of any other size, encoding and decoding. Not on
+    `ManifestEntry`: its docstring keeps the medium's rule out of the domain. Not in the log, its
+    only caller, which is over its line ceiling; the `TenantLog` split moves this to the log's
+    manifest part anyway. Cost accepted until then: a public codec name that only the log calls."""
+    return ManifestEntry(
+        start,
+        end,
+        chain_hash,
+        compacted=False,
+        physical_hash=None,
+        newest_timestamp=newest_timestamp,
+        size=end - start,
+    )
+
+
 # --- writing ----------------------------------------------------------------
 
 
@@ -508,7 +528,7 @@ class _Reader:
         return values
 
     def string(self) -> str:
-        value, self.pos = _decode_str(self.data, self.pos)
+        value, self.pos = decode_str(self.data, self.pos)
         return value
 
     def labels(self) -> Labels:
@@ -533,6 +553,11 @@ def decode_manifest(data: bytes) -> tuple[ManifestEntry, ...]:
     """The entries `encode_manifest` wrote; WALCorrupted for anything else.
 
     It has no snapshot LSN, so the last entry's END is checked by `decode`.
+
+    A codec half fuzzed on its own: `decode` reads the manifest inside a
+    snapshot, so nothing in gregoreo calls this; the codec's tests and the
+    decoder fuzz do, against `encode_manifest`. The dead-code gate keeps it
+    by name (vulture_whitelist.py).
     """
     reader = _Reader(data, 0)
     entries = _decode_manifest(reader)

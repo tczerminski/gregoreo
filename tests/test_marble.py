@@ -27,7 +27,8 @@ def test_a_valid_block_is_read_row_by_row() -> None:
     assert m.check == "threshold 0.9, debounce 2"
     assert m.rows["value"] == ("0.1", "0.95", "0.95", "0.1")
     assert m.rows["phase"] == ("OK", "PEND", "FIRE", "OK")
-    assert "series" not in m.rows and "t" not in m.rows
+    assert "series" not in m.rows
+    assert "t" not in m.rows
 
 
 def test_blank_lines_are_ignored() -> None:
@@ -98,7 +99,8 @@ def test_a_wrong_diagram_fails_and_names_the_column() -> None:
     assert "docs/checks.md:43" in message  # the phase row: the 4th row, the first is line 40
     assert "column 3" in message
     assert "phase" in message
-    assert "expected PEND" in message and "got FIRE" in message
+    assert "expected PEND" in message
+    assert "got FIRE" in message
 
 
 def test_only_the_first_differing_column_is_reported() -> None:
@@ -237,7 +239,8 @@ def test_fact_row_with_a_wrong_token_fails_naming_the_column() -> None:
     message = str(caught.value)
     assert "docs/checks.md:43" in message  # the fact row: the 4th row, the first is line 40
     assert "fact, column 3" in message
-    assert "expected +P" in message and "got FIRE" in message
+    assert "expected +P" in message
+    assert "got FIRE" in message
 
 
 def test_fact_row_with_an_unknown_token_is_refused_naming_file_and_line() -> None:

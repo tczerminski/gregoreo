@@ -24,7 +24,7 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of
 from tests.stores import memory_events
-from tests.test_drop_series import _store
+from tests.test_drop_series import store_on
 from tests.test_retention import Clock
 
 NAME = "flapping"  # 8 bytes of UTF-8: n
@@ -64,7 +64,7 @@ class _Flapping:
 
     def __init__(self, checks: list[Check]) -> None:
         self.medium = MemoryMedium()
-        self.store = _store(self.medium, Clock(1_000), checks)
+        self.store = store_on(self.medium, Clock(1_000), checks)
         self.t = 0
 
     def _sizes(self) -> tuple[int, int]:
@@ -195,7 +195,8 @@ def test_the_bench_compacts_the_closed_segments_alone(
     second = _bench(tmp_path / "second", 200, 120, capsys)
     for store in ("with-check", "without-check"):
         a, b = _segments(tmp_path / "first" / store), _segments(tmp_path / "second" / store)
-        assert a == b and len(a) >= 2
+        assert a == b
+        assert len(a) >= 2
     assert first["col_bytes"]["with_check"] == second["col_bytes"]["with_check"]
     assert first["col_bytes"]["without_check"] == second["col_bytes"]["without_check"]
     # Its edges: those the WAL holds before the active segment, counted here.
@@ -231,7 +232,8 @@ def test_the_bench_refuses_a_data_directory_that_holds_something(
         flapping.main(["--series", "1", "--samples", "4", "--data", str(tmp_path)])
     assert exit_.value.code == 2
     err = capsys.readouterr().err
-    assert err.startswith("usage: python -m bench.flapping") and "error:" in err
+    assert err.startswith("usage: python -m bench.flapping")
+    assert "error:" in err
     assert "Traceback" not in err
     assert sorted(p.name for p in tmp_path.iterdir()) == ["note"]
     assert (tmp_path / "note").read_text() == "kept"

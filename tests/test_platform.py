@@ -29,7 +29,7 @@ import pytest
 
 from gregoreo.__main__ import main
 from tests.conftest import NOT_LINUX
-from tests.stores import open_disk_store
+from tests.stores import log_of, open_disk_store
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = ROOT / "gregoreo"
@@ -58,7 +58,7 @@ def _populated(data: Path) -> None:
     # segments, a catalog and the audit.
     store = open_disk_store(data, segment_size=256)
     t = 1
-    while len(store._log.segments()) < 3:
+    while len(log_of(store).segments()) < 3:
         store.append({"__name__": "temp"}, t, 0.95)
         t += 1
     store.close()
@@ -139,8 +139,10 @@ def test_every_command_refuses_another_platform_and_changes_nothing(
     assert code == 2, f"exit code {code}, stderr: {err!r}"
     assert out == ""
     # One sentence, on one line: what is supported, and the command to run instead.
-    assert err.count("\n") == 1 and err.endswith("\n"), err
-    assert "Linux" in err and "docker compose" in err, err
+    assert err.count("\n") == 1, err
+    assert err.endswith("\n"), err
+    assert "Linux" in err, err
+    assert "docker compose" in err, err
     # A refusal changes nothing: the data directory is byte for byte as it
     # was, the config too, and no catalog appeared (before the check existed,
     # a start on macOS left a 0-byte series.*.catalog behind).
@@ -185,13 +187,16 @@ def _pytest_as_if_on(platform: str | None, plugins: Path) -> subprocess.Complete
         arguments = ["-p", "foreign_platform"]
     path = os.pathsep.join(filter(None, [str(plugins), os.environ.get("PYTHONPATH")]))
     return subprocess.run(
-        [sys.executable, "-m", "pytest", *arguments, "tests/test_check_purity.py"]
-        + ["--collect-only", "-q", "--no-cov", "-p", "no:cacheprovider"],
+        [
+            *(sys.executable, "-m", "pytest", *arguments, "tests/test_check_purity.py"),
+            *("--collect-only", "-q", "--no-cov", "-p", "no:cacheprovider"),
+        ],
         cwd=ROOT,
         env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": path},
         capture_output=True,
         text=True,
         timeout=120,
+        check=False,
     )
 
 
@@ -203,7 +208,8 @@ def test_a_run_on_another_host_stops_with_one_sentence(tmp_path: Path, platform:
     assert NOT_LINUX in output
     assert "docker compose --profile dev run --rm gates" in NOT_LINUX
     assert "docker compose --profile dev run --rm dev uv run pytest" in NOT_LINUX
-    assert "\n" not in NOT_LINUX and ". " not in NOT_LINUX  # one sentence
+    assert "\n" not in NOT_LINUX
+    assert ". " not in NOT_LINUX
     # Stopped before collection: no test was collected.
     assert "test_check_purity.py::" not in output, output
 

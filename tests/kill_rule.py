@@ -61,27 +61,24 @@ def sent_batches(
     Batch n holds one sample per host of the phase, all with value n and one
     timestamp (wall time, so retention judges them as it would real data;
     each batch's later than the last, as one series' samples must be).
-    Anything but a lost answer (an assertion, a bug here) is kept in
-    out["error"] for the test's thread to raise: a thread's exception would
-    otherwise only be printed.
+    Anything but a lost answer (an assertion, a bug here) is raised: run it
+    `in_background` and ask its future for the result, since a bare thread's
+    exception would only be printed.
     """
-    try:
-        n = first
-        while not stop.is_set():
-            timestamp = max(int(time.time() * 1000), out["last_timestamp"] + 1)
-            out["last_timestamp"] = timestamp
-            batch = [series({"__name__": "load", "host": h}, timestamp, n) for h in hosts(phase)]
-            out["sent"][n] = (timestamp, phase)
-            try:
-                code = process.write(batch, timeout=5)
-            except OSError:  # killed while the batch was in flight: the answer is lost
-                out["lost"].add(n)
-                return
-            assert code == 204, f"batch {n}: {code}"
-            out["acked"].add(n)
-            n += 1
-    except BaseException as error:
-        out["error"] = error
+    n = first
+    while not stop.is_set():
+        timestamp = max(int(time.time() * 1000), out["last_timestamp"] + 1)
+        out["last_timestamp"] = timestamp
+        batch = [series({"__name__": "load", "host": h}, timestamp, n) for h in hosts(phase)]
+        out["sent"][n] = (timestamp, phase)
+        try:
+            code = process.write(batch, timeout=5)
+        except OSError:  # killed while the batch was in flight: the answer is lost
+            out["lost"].add(n)
+            return
+        assert code == 204, f"batch {n}: {code}"
+        out["acked"].add(n)
+        n += 1
 
 
 def recovered(data: Path) -> dict[int, set[tuple[str, int]]]:

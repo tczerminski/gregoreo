@@ -105,6 +105,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from typing import override
 
 from gregoreo.query.adapters.http.static_files import FILES, url
+from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.fragments import (
     PAGE_ROWS,
     Assets,
@@ -126,7 +127,7 @@ from gregoreo.query.application.live_shard import (
     parse_event_id,
 )
 from gregoreo.query.application.marbles import decisions_of
-from gregoreo.query.application.pages import check_page, episode_page, wrong_address_page
+from gregoreo.query.application.pages import check_page, wrong_address_page
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +168,6 @@ ASSETS = Assets(
     icon=url("favicon.svg"),
     icon_ico=url("favicon.ico"),
     mark=url("mark-dark.svg"),
-    icons=url("icons.svg"),
     chart=url("chart.js"),
     zone=url("zone.js"),
 )
@@ -344,7 +344,7 @@ def respond(
         # taken before its evidence is read, so a fact folded in between is sent
         # again on the stream (the indicator shows for a fact the page already
         # holds, a reload too many) and never lost (the page silently stale).
-        _, _, position = live.snapshot(lambda view: None)
+        _, _, position = live.snapshot(lambda _view: None)
         episode = live.alert_chart(name, key, lsn)
         if episode is None:
             return _missing(f"episode {name}/{key}/{lsn}")
@@ -522,6 +522,14 @@ def handler(
             route (a target past 64 KiB: 414; too many or too long headers:
             431; a bad request line or version: 400; a version from 2.0 up:
             505), as JSON `{"error"}` like every other answer, not its HTML."""
+            # `explain` (http.server's longer text for its HTML page) is not
+            # used: the JSON answer carries `message` only. It keeps the
+            # base's name, since a caller may pass it by keyword and a renamed
+            # parameter answers that with a TypeError, so the leading
+            # underscore that marks an unused parameter elsewhere cannot mark
+            # it. Deleted instead, which says "unused on purpose" to a reader
+            # and to the dead-code gate alike.
+            del explain
             self.close_connection = True
             # Every refusal goes out with a status line. Only a real HTTP/0.9
             # request, a GET, keeps HTTP/0.9's bare body: its route answers
@@ -548,7 +556,7 @@ def handler(
                 self.wfile.write(body)
 
         @override
-        def log_message(self, *args: object) -> None:
+        def log_message(self, format: str, *args: object) -> None:
             pass  # a line per request is noise; the answers say what went wrong
 
     Handler.timeout = timeout
@@ -566,8 +574,6 @@ class _Server(ThreadingHTTPServer):
     def server_bind(self) -> None:
         # No reverse DNS for server_name (http_ingest.py's _Server says why).
         socketserver.TCPServer.server_bind(self)
-        host, port = self.server_address[:2]
-        self.server_name, self.server_port = str(host), int(port)
 
     @override
     def handle_error(

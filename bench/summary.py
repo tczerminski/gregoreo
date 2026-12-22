@@ -30,8 +30,9 @@ def _main(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _key_table(rows: list[dict[str, Any]]) -> list[str]:
     out = [
         "| scenario | mode | N | K | model | interval | ticks | anomalies | missed | "
-        "of which merged | latency p50 | latency p99 | utilization | peak 1 s | eval µs/sample |",
-        "|---|---|--:|--:|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|",
+        "of which merged | delay p50 | latency p50 | latency p99 | utilization | peak 1 s | "
+        "eval µs/sample |",
+        "|---|---|--:|--:|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|",
     ]
     order = {"steady": 0, "spike": 1, "storm": 2, "mixed": 3}
     for r in sorted(
@@ -41,10 +42,13 @@ def _key_table(rows: list[dict[str, Any]]) -> list[str]:
     ):  # fmt: skip
         interval = "–" if r["model"] == "push" else f"{r['interval']} s"
         missed = f"{r['missed']} ({r['missed'] / r['anomalies']:.0%})" if r["anomalies"] else "–"
+        # Data-time delay, the one time poll reports (0 for push).
+        delay = r["data_delay_p50_s"]
+        delay_s = "–" if delay is None else f"{delay:.3g} s"
         out.append(
             f"| {r['scenario']} | {r['mode']} | {r['n']:,} | {r['k']} | {r['model']} | "
             f"{interval} | {r['ticks']} | {r['anomalies']} | {missed} | {r['merged']} | "
-            f"{_ms(r['latency_p50_ms'])} | {_ms(r['latency_p99_ms'])} | "
+            f"{delay_s} | {_ms(r['latency_p50_ms'])} | {_ms(r['latency_p99_ms'])} | "
             f"{_f(r['utilization'])} | {_f(r['peak_utilization_1s'])} | "
             f"{_f(r['eval_us_per_sample'])} |"
         )
@@ -93,23 +97,23 @@ def _noise(rows: list[dict[str, Any]]) -> list[str]:
     return out
 
 
-def _caveats(
-    rows: list[dict[str, Any]], meta: Mapping[str, Any], validation: Mapping[str, Any] | None
-) -> list[str]:
+def _caveats(rows: list[dict[str, Any]], validation: Mapping[str, Any] | None) -> list[str]:
     main = _main(rows)
     out = []
 
     if validation:
-        push, poll = validation["push"], validation["poll"]
+        push = validation["push"]
         slow_push = push["real_processing_median_ms"] / push["virtual_processing_median_ms"]
-        slow_poll = poll["real_processing_median_ms"] / poll["virtual_processing_median_ms"]
+        # Poll's tick times and latency differences stay in validate.json, the
+        # virtual clock's check: published, a tick time reads as poll's cost.
         out.append(
             f"- **Virtual clock vs real time ({'PASS' if validation['pass'] else 'FAIL'}).** "
             f"`validate` ran N={validation['config']['n']}, K={validation['config']['k']} in "
             f"real time: the same anomalies were detected, and the worst per-anomaly latency "
-            f"difference was {push['worst_diff_ms']} ms for push and {poll['worst_diff_ms']} ms "
-            f"for poll (tolerance {validation['tolerance_ms']} ms). But processing itself was "
-            f"{slow_push:.1f}x (push, per scrape) and {slow_poll:.1f}x (poll, per tick) slower "
+            f"difference was {push['worst_diff_ms']} ms for push (tolerance "
+            f"{validation['tolerance_ms']} ms; poll's "
+            f"{'stayed within' if validation['poll']['pass'] else 'exceeded'} it). But push's "
+            f"processing per scrape was {slow_push:.1f}x slower "
             "in real time than in the busy loop: a process that sleeps between scrapes runs on "
             "a slower, colder CPU. So push's microsecond latencies and utilizations far below "
             "1.0 are lower bounds; in real time push detection took "
@@ -139,25 +143,13 @@ def _caveats(
         "before it are in `queue_p50_ms` / `queue_p99_ms` in results.csv."
     )
 
-    polls = [r for r in main if r["model"] == "poll" and r["eval_ms"]]
-    if polls:
-        share = sum(r["query_ms"] for r in polls) / sum(r["eval_ms"] for r in polls)
-        out.append(
-            f"- **Poll's query.** `TimeSeriesStore.latest` answers from an inverted label "
-            f"index (the intersection of each matcher pair's series); over all poll runs it is "
-            f"{share:.0%} of evaluation time. Each check queries on its own, as a rule in a "
-            "rule group does, and there is no query cache across checks."
-        )
-
-    spikes = [r for r in main if r["scenario"] == "spike"]
+    spikes = [r for r in main if r["scenario"] == "spike" and r["model"] == "push"]
     if spikes:
         worst = max(spikes, key=lambda r: r["peak_utilization_1s"])
         out.append(
-            "- **The spike measures series creation.** `SeriesRegistry.record` picks a new "
-            "series id with `max()` over all ids, which is O(N) per new series, so the spike's "
-            f"first second costs up to {worst['peak_utilization_1s']:.3g} busy s "
-            f"({worst['mode']}, N={worst['n']:,}) for push and poll alike. That is a store "
-            "cost, not a check cost; it was not changed here."
+            "- **The spike measures series creation.** The spike's first second costs up to "
+            f"{worst['peak_utilization_1s']:.3g} busy s ({worst['mode']}, N={worst['n']:,}) "
+            "for push. That is a store cost, not a check cost."
         )
         out.append(
             "- **Poll keeps evaluating series that stopped.** After the spike, its extra "
@@ -191,10 +183,9 @@ def _caveats(
             "`append_batch`: one sync per scrape (a scrape over 64 KiB is split into several "
             "records, each synced), and checks see a sample only once its batch is durable. "
             "Push latency and processing there are the whole batch's wall time, so they grow "
-            "with N, unlike in the other modes, where they are one append's. Poll's latency, "
-            "as specified, is tick time minus anomaly start plus the tick's cost: it does not "
-            "count writing the scrape that made the sample visible, so next to group commit "
-            "it is the more flattering of the two."
+            "with N, unlike in the other modes, where they are one append's. Poll's data-time "
+            "delay does not count writing the scrape that made the sample visible, so next to "
+            "group commit it is the more flattering of the two."
         )
 
     few = sorted({(r["mode"], r["n"], r["interval"], r["ticks"]) for r in main
@@ -203,9 +194,8 @@ def _caveats(
         cases = ", ".join(f"{m} N={n:,} every {i} s: {t} tick(s)" for m, n, i, t in few)
         out.append(
             "- **Short runs have few ticks.** Data time shrinks with N, so some polls tick "
-            f"only a few times ({cases}). Their utilization is a fair average; their latency "
-            "and miss statistics are not, and the latency and miss charts use the N with "
-            "the longest run instead."
+            f"only a few times ({cases}). Their delay and miss statistics are not a fair "
+            "average, and the miss chart uses the N with the longest run instead."
         )
 
     storms = sorted({(r["mode"], r["n"], r["duration_s"]) for r in main
@@ -220,15 +210,16 @@ def _caveats(
         out.append(
             "- **Storm phase.** The storm starts at half the run plus 7 s, off the ticks on "
             f"purpose ({phases}). Starting on a tick would be poll's best case, just before "
-            "one its worst; this is one arbitrary phase, and the storm rows' poll latency "
+            "one its worst; this is one arbitrary phase, and the storm rows' poll delay "
             "depends on it."
         )
     out += [
         "- **One run per configuration.** Except the repeated configuration in Noise, every "
         "number is a single run; read small differences against the noise table.",
-        "- **Push and poll pay different write costs.** Poll's write pass has no checks; each "
-        "poll interval is a separate evaluator over that same pass, timed on its own, and its "
-        "utilization is the shared write time plus its own evaluation time.",
+        "- **Poll reports no cost.** Poll's write pass has no checks; each poll interval is a "
+        "separate evaluator over that same pass, reported by its outcomes and its data-time "
+        "delay only: its latency would add its tick time, a cost. Its write time is the "
+        "no-check baseline of push's evaluation cost.",
     ]
     return out
 
@@ -251,7 +242,8 @@ def write_summary(
         f"ran {meta['runtime_s']} s",
         "",
         "Data time is virtual: the workload advances a simulated clock and nothing sleeps. "
-        "Latency is data-time delay plus measured processing wall time; utilization is "
+        "Push's latency is data-time delay plus measured processing wall time; poll's "
+        "rows give the data-time delay alone. Utilization is push's "
         "processing wall time per second of data time (above 1.0 the system cannot keep up "
         "in real time). Both models run the same `Check` (no debounce) over the "
         "same seeded data; `tests/test_bench.py` checks that polling at the scrape interval "
@@ -260,7 +252,7 @@ def write_summary(
         "**Poll here is a model of when a poller looks, not of what it costs.** It runs in "
         "the same process and queries the store with a function call: no rule engine "
         "process, no HTTP, no query parsing or serialization, no TSDB work. Use it for "
-        "latency and misses; the cost of real polling (VictoriaMetrics + vmalert as their "
+        "data-time delay and misses; the cost of real polling (VictoriaMetrics + vmalert as their "
         "own processes) is measured by `python -m bench stack`, see STACK.md there.",
         "",
         "## Charts",
@@ -269,14 +261,14 @@ def write_summary(
     for name, title in charts:
         lines += [f"### {title}", "", f"![{title}](charts/{name}.svg)", ""]
     lines += ["## Caveats: read before quoting a number", ""]
-    lines += _caveats(rows, meta, validation)
+    lines += _caveats(rows, validation)
     lines += ["", "## Caps", ""]
     lines += [f"- {cap}" for cap in preset["caps"]]
     if meta["skipped"]:
         lines += ["", f"Skipped by the caps ({len(meta['skipped'])}): "
                   + ", ".join(f"`{s}`" for s in meta["skipped"]) + "."]  # fmt: skip
-    lines += ["", "## Noise", ""] + _noise(rows)
-    lines += ["", "## All configurations", ""] + _key_table(rows)
+    lines += ["", "## Noise", "", *_noise(rows)]
+    lines += ["", "## All configurations", "", *_key_table(rows)]
     lines += [
         "",
         "Columns are described in `bench/run.py`; every row is in results.csv, per-second "

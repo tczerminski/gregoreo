@@ -3,7 +3,7 @@ durable, written after each sample in its record, and compared again once
 the sample is applied, live and on replay.
 
 `Deciding` is the tentative side. Per batch it asks each applied check's
-`CheckBatch` what a sample will make it decide, on an overlay that leaves
+`CheckScratchpad` what a sample will make it decide, on an overlay that leaves
 the check as it was, so the decisions can be encoded with their sample:
 one record holds both, durable together or not at all, with no second sync
 and no recovery state "a sample without its decisions". The check itself
@@ -20,6 +20,7 @@ from typing import Protocol, TypeIs
 
 from gregoreo.facts.domain import (
     Labels,
+    Observer,
     Projection,
     Recorded,
     SampleAppended,
@@ -34,8 +35,8 @@ from gregoreo.facts.domain.checks import (
     DecidingProjection,
     Notification,
 )
-from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
+from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 from gregoreo.facts.domain.events import DomainEvent, ErrorValue, SeriesDropped
 
 
@@ -82,12 +83,14 @@ class Deciding:
         # once and cannot disagree with the lookup.
         self._by_id, self._applied = by_id, applied
         self._routes = routes
-        self._batches: dict[int, CheckBatch] = {}  # by id(check), made at its first sample
+        self._scratchpads: dict[int, CheckScratchpad] = {}  # by id(check), made at its first sample
         self._defined: dict[SeriesId, list[DecidingProjection]] = {}  # series defined in this batch
         self._silent: set[int] = set()
         self._raised: dict[SampleAppended, list[tuple[DecidingProjection, Exception]]] = {}
-        # The last unit's definition, sample and the batches that decided it: undo's.
-        self._last: tuple[SeriesId | None, SampleAppended | None, list[CheckBatch]] | None = None
+        # The last unit's definition, sample and the scratchpads that decided it: undo's.
+        self._last: tuple[SeriesId | None, SampleAppended | None, list[CheckScratchpad]] | None = (
+            None
+        )
 
     def decide(self, events: list[DomainEvent], labels: Labels) -> list[Decision]:
         """The decisions of one unit (`[HALeaderChanged?, SeriesDefined?,
@@ -102,10 +105,10 @@ class Deciding:
             check = self._by_id.get(id(projection))
             return check if check is not None and check.identity in self._applied else None
 
-        def _batch(check: DecidingProjection) -> CheckBatch:
-            if (batch := self._batches.get(id(check))) is None:
-                batch = self._batches[id(check)] = check.batch()
-            return batch
+        def _scratchpad(check: DecidingProjection) -> CheckScratchpad:
+            if (scratchpad := self._scratchpads.get(id(check))) is None:
+                scratchpad = self._scratchpads[id(check)] = check.scratchpad()
+            return scratchpad
 
         defined, appended, undo, by_identity = None, None, [], []
         for event in events:
@@ -130,15 +133,15 @@ class Deciding:
                         if id(check) in self._silent:
                             continue
                         try:
-                            batch = _batch(check)
+                            scratchpad = _scratchpad(check)
                             if defined is not None:
-                                batch.define(series_id, labels)
-                            decisions = batch.decide(series_id, sample)
-                        except Exception as error:
+                                scratchpad.define(series_id, labels)
+                            decisions = scratchpad.decide(series_id, sample)
+                        except Exception as error:  # noqa: BLE001 (the store quarantines the check)
                             self._silent.add(id(check))
                             self._raised.setdefault(event, []).append((check, error))
                             continue
-                        undo.append(batch)
+                        undo.append(scratchpad)
                         by_identity.append((check.identity, decisions))
                 case _:
                     pass  # an HA leader change: decided by the store, not a check
@@ -146,25 +149,25 @@ class Deciding:
         return [d for _, decisions in sorted(by_identity, key=lambda p: p[0]) for d in decisions]
 
     def undo(self) -> None:
-        """Take back the last unit, which the log refused: each batch that decided
+        """Take back the last unit, which the log refused: each scratchpad that decided
         it, its definition, and a raise in it (nothing durable, nothing to
         quarantine), with the silence that raise began."""
         if self._last is None:
             raise RuntimeError("undo follows a decide")
-        defined, sample, batches = self._last
-        for batch in batches:
-            batch.undo()
+        defined, sample, scratchpads = self._last
+        for scratchpad in scratchpads:
+            scratchpad.undo()
         # A raise at a sample that never happened silences nothing: apply
         # never meets that sample, so it decides the batch's later samples
         # as if the raise never was, and their records must hold the
         # check's decisions too, or the write and every replay mismatch.
-        # What the raising batch left open (a definition written before
+        # What the raising scratchpad left open (a definition written before
         # decide raised) is not taken back: its entry is the refused
         # series', and nothing reads it. The registry may reuse that series
         # ID in the batch, but a define the check doesn't observe writes
         # nothing over it, so what keeps it unread is the route: a series
         # defined in the batch goes only to the checks that observe it
-        # (wants), and a check that does defines it afresh. The batch,
+        # (wants), and a check that does defines it afresh. The scratchpad,
         # stale entry included, dies with the batch. Options were reverting
         # it too (code no test can tell from this) or this.
         raised = [] if sample is None else self._raised.pop(sample, [])  # no sample: no raise
@@ -188,8 +191,11 @@ def wants(projection: Projection, labels: Labels) -> bool:
     return observes is None or observes(labels)
 
 
-def is_observer(projection: Projection) -> bool:
+def is_observer(projection: Projection) -> TypeIs[Observer]:
     """Whether the projection declares the series it wants (an Observer)."""
+    # The check stays getattr, for the per-call cost `wants` explains; the
+    # return type says what it checks: the Observer contract (`observes`),
+    # so the type checker narrows a projection that passes to an Observer.
     return getattr(projection, "observes", None) is not None
 
 
@@ -208,51 +214,64 @@ class Mismatch:
 class DecisionLedger:
     """Recorded decisions against those `apply` just decided, sample by sample.
 
-    The store opens each sample with what the identities that applied it
-    decided (`applied`), then hands it each recorded decision that follows
-    the sample in the log (`recorded`), until the first entry that is not
-    one of them ends it (`ended`; `close` at the end of a batch or of the
-    log). Compared in order, by `==`: the canonical order is part of what
-    was recorded, so a set would let a reordered record through. An
+    The store opens each sample with its LSN and what the identities that
+    applied it decided (`applied`), then hands it each recorded decision
+    that follows the sample in the log (`recorded`), until the first entry
+    that is not one of them ends it (`ended`; `close` at the end of a batch
+    or of the log). Compared in order, by `==`: the canonical order is part
+    of what was recorded, so a set would let a reordered record through. An
     identity not among those that applied the sample is not compared:
     before the hot tail, held until its snapshot, warming up, quarantined
     or removed, its check decided nothing to hold the record to.
+
+    It takes an entry's parts (the LSN, the event, the cause by keyword),
+    not the entry. Why: the store's dispatch matches on `entry.event`, which
+    the type checker narrows, but never the generic `Recorded` around it, so
+    a method taking a `Recorded[SampleAppended]` needed a run-time check and
+    a raise no input reaches (docs/adr/0068, amended 2026-12-21). The cost:
+    a call site holds two integers, the entry's LSN and its cause, that the
+    type checker cannot tell apart; `cause` is keyword-only so that the one
+    passed is visible.
     """
 
     def __init__(self) -> None:
-        # The open sample and what its identities still expect, one value:
-        # None until the first `applied`, never one without the other.
-        self._open: tuple[Recorded[SampleAppended], dict[str, list[Decision]]] | None = None
+        # The open sample (its LSN and event) and what its identities still
+        # expect, one value: None until the first `applied`, never one
+        # without the other.
+        self._open: tuple[int, SampleAppended, dict[str, list[Decision]]] | None = None
 
     def applied(
-        self, sample: Recorded[SampleAppended], decided: Mapping[str, list[Decision]]
+        self, lsn: int, sample: SampleAppended, decided: Mapping[str, list[Decision]]
     ) -> None:
-        """Open `sample`, decided as `decided` by identity.
+        """Open `sample`, at `lsn`, decided as `decided` by identity.
 
         Precondition: the caller has ended the previous sample with `ended`
         (at this sample) or `close`. What that sample left unmatched is
         overwritten here, unchecked."""
-        self._open = sample, {i: list(d) for i, d in decided.items()}
+        self._open = lsn, sample, {i: list(d) for i, d in decided.items()}
 
-    def _open_sample(self) -> tuple[Recorded[SampleAppended], dict[str, list[Decision]]]:
+    def _open_sample(self) -> tuple[int, SampleAppended, dict[str, list[Decision]]]:
         """The open sample and what it expects; ValueError with none open: a
         recorded decision is always its sample's, which `applied` opened."""
         if self._open is None:
             raise ValueError("a decision of another sample than the open one")
         return self._open
 
-    def recorded(self, entry: Recorded[Decision]) -> Mismatch | None:
+    def recorded(self, decision: Decision) -> Mismatch | None:
         """A recorded decision of the open sample, against the next one its
         identity decided again; None when they are equal or it is not compared."""
-        identity = f"{entry.event.check}@{entry.event.version}"
-        sample, expected_by = self._open_sample()
+        identity = f"{decision.check}@{decision.version}"
+        lsn, sample, expected_by = self._open_sample()
         expected = expected_by.get(identity)
         if expected is None:
             return None
         recomputed = expected.pop(0) if expected else None
-        if recomputed == entry.event:
+        if recomputed == decision:
             return None
-        return Mismatch(identity, sample, entry.event, recomputed)
+        # The entry is built here only, for a mismatch: nothing is allocated
+        # for a sample that matches. A sample has no cause (a reported fact,
+        # docs/adr/0067), so this entry equals the one dispatched.
+        return Mismatch(identity, Recorded(lsn, sample), decision, recomputed)
 
     def ended(self, entry: Recorded[DomainEvent]) -> list[Mismatch]:
         """What the open sample left unmatched, once `entry` is not one of its
@@ -270,28 +289,28 @@ class DecisionLedger:
         """What the open sample decided and its record does not hold, by identity."""
         if self._open is None:
             return []
-        sample, expected = self._open
+        lsn, sample, expected = self._open
         # The sample stays open with nothing expected: a decision of it that
         # still follows is compared with nothing, as one of an identity that
         # did not apply it.
-        self._open = sample, {}
+        self._open = lsn, sample, {}
         return [
-            Mismatch(identity, sample, None, decision)
+            Mismatch(identity, Recorded(lsn, sample), None, decision)
             for identity in sorted(expected)
             for decision in expected[identity]
         ]
 
-    def fact(self, entry: Recorded[Decision], labels: Labels) -> Audited:
+    def fact(self, decision: Decision, labels: Labels, *, cause: int | None) -> Audited:
         """The audit's entry for a recorded decision of the open sample: at the
-        sample's LSN (its SOURCE_LSN, `entry.cause`), with the sample, as the
-        audit names a decision's cause; `labels` the sample's series'."""
-        recorded, _ = self._open_sample()
-        if entry.cause != recorded.lsn:
+        sample's LSN (its SOURCE_LSN, the decision's `cause`), with the sample,
+        as the audit names a decision's cause; `labels` the sample's series'."""
+        lsn, appended, _ = self._open_sample()
+        if cause != lsn:
             raise ValueError("a decision of another sample than the open one")
-        sample = recorded.event.sample
+        sample = appended.sample
         return Audited(
-            recorded.lsn,
-            entry.event,
+            lsn,
+            decision,
             sample=DecidingSample(labels, sample.value),
             timestamp=sample.timestamp,
         )
@@ -308,17 +327,9 @@ class Stopped(Protocol):
     def error(self) -> ErrorValue: ...
 
 
-def is_decision(
-    entry: Recorded,
-) -> TypeIs[Recorded[SeriesPhaseChanged] | Recorded[AlertChanged]]:
-    """Whether `entry` records a decision: `holds` (facts.domain.events) for
-    either kind of one, which the type checker then knows `inert` takes."""
-    return isinstance(entry.event, SeriesPhaseChanged | AlertChanged)
-
-
-def inert(entry: Recorded[Decision], quarantined: Iterable[Stopped]) -> bool:
+def inert(decision: Decision, quarantined: Iterable[Stopped], *, cause: int | None) -> bool:
     """Whether a recorded decision is inert (docs/adr/0049): its check was
-    quarantined before the sample that caused it, or at that sample for any
+    quarantined before the sample that caused it (`cause`, its LSN), or at that sample for any
     reason but a `DecisionMismatch`. An inert decision stays in the WAL and
     is nothing else: not compared, not audited, given to no projection."""
     # Decided before the write, a sample's decisions can't know that apply
@@ -342,15 +353,12 @@ def inert(entry: Recorded[Decision], quarantined: Iterable[Stopped]) -> bool:
     # the fact after a crash before the write's audit would audit other
     # entries than the live write) or this. Cost: the audit shows decisions
     # a fixed check would not make; the quarantine beside them says why.
-    identity = f"{entry.event.check}@{entry.event.version}"
-    if entry.cause is None:
+    identity = f"{decision.check}@{decision.version}"
+    if cause is None:
         raise ValueError("a recorded decision without its sample")
     return any(
         getattr(q.projection, "identity", None) == identity
-        and (
-            q.lsn < entry.cause
-            or (q.lsn == entry.cause and q.error.type != DecisionMismatch.__name__)
-        )
+        and (q.lsn < cause or (q.lsn == cause and q.error.type != DecisionMismatch.__name__))
         for q in quarantined
     )
 
@@ -413,20 +421,22 @@ def mismatched(
 
 
 def closings(
-    drop: Recorded[SeriesDropped],
+    lsn: int,
+    drop: SeriesDropped,
     checks: Iterable[DecidingProjection],
     applied: Collection[str],
     labels: Mapping[SeriesId, Labels],
 ) -> list[Audited]:
     """The phase closings a drop made the checks decide, drained from each, as the
     audit holds them: those of applied identities, with the dropped series'
-    `labels` (the registry's, taken before it forgot them) and the drop.
+    `labels` (the registry's, taken before it forgot them) and the drop, at
+    its `lsn`.
 
     Derived at the drop's LSN, never recorded in the WAL: only a sample's
     decisions are, and a drop's closings follow from the drop the way a
     drop's alert closing always has (docs/adr/0049)."""
     return [
-        Audited(drop.lsn, change, (labels[change.series_id],), drop=drop.event)
+        Audited(lsn, change, (labels[change.series_id],), drop=drop)
         for check in checks
         for change in check.decided()
         if check.identity in applied

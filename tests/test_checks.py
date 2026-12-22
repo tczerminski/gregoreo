@@ -40,16 +40,16 @@ class Log:
     def __init__(self) -> None:
         self._lsn = 0
 
-    def _entry(self, event: SeriesDefined | SampleAppended | SeriesDropped) -> Recorded:
+    def entry(self, event: SeriesDefined | SampleAppended | SeriesDropped) -> Recorded:
         entry = Recorded(self._lsn, event)
         self._lsn += 100
         return entry
 
     def define(self, series_id: int, **labels: str) -> Recorded:
-        return self._entry(SeriesDefined(SeriesId(series_id), Labels.of(labels)))
+        return self.entry(SeriesDefined(SeriesId(series_id), Labels.of(labels)))
 
     def sample(self, series_id: int, timestamp: int, value: float) -> Recorded:
-        return self._entry(SampleAppended(SeriesId(series_id), Sample(timestamp, value)))
+        return self.entry(SampleAppended(SeriesId(series_id), Sample(timestamp, value)))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -247,10 +247,11 @@ def test_threshold_gap_is_per_series() -> None:
         feed(check, log.sample(2, ts, 0.1))
     assert feed(check, log.sample(1, 100, 1.0)) == []  # gap for host a: still PENDING
     state = check.state(SeriesId(1))
-    assert isinstance(state, SeriesState.Pending) and state.window.since == 100
+    assert isinstance(state, SeriesState.Pending)
+    assert state.window.since == 100
 
 
-# Every edge of the threshold automaton, as (phase, since, count) -> sample -> (phase, since, count).
+# Every edge of the series phase machine, as (phase, since, count) -> sample -> (phase, since, count).
 # Defaults: debounce 30 ms, resolve_debounce 20 ms, max_gap 60; the previous sample was at 100.
 # `count` is the number of samples in the running window, this one included.
 P = SeriesPhase
@@ -293,11 +294,21 @@ EDGES = [
 
 
 @pytest.mark.parametrize(
-    "from_phase, since, count, ts, value, to_phase, to_since, to_count, overrides",
+    (
+        "from_phase",
+        "since",
+        "count",
+        "ts",
+        "value",
+        "to_phase",
+        "to_since",
+        "to_count",
+        "overrides",
+    ),
     [edge[:9] for edge in EDGES],
     ids=[f"{e[0].name}->{e[5].name}: {e[9]}" for e in EDGES],
 )
-def test_threshold_automaton_edge(
+def test_series_phase_machine_edge(
     from_phase: SeriesPhase,
     since: int | None,
     count: int,
@@ -439,14 +450,20 @@ def test_long_nan_stretch_counts_as_silence_for_the_gap_rule() -> None:
 
 
 @pytest.mark.parametrize(
-    "make",
+    ("make", "reason"),
     [
-        lambda: Check("c", CPU, threshold=0.9, debounce=Duration(-1)),
-        lambda: Check("c", CPU, threshold=0.9, resolve_debounce=Duration(-1)),
-        lambda: Check("c", CPU, threshold=0.9, max_gap=0),
-        lambda: Check("c", CPU, threshold=math.nan),
-        lambda: Check("c", CPU, threshold=math.inf),
-        lambda: Check("c", CPU, threshold=-math.inf),
+        (
+            lambda: Check("c", CPU, threshold=0.9, debounce=Duration(-1)),
+            "a duration must be at least 1 ms",
+        ),
+        (
+            lambda: Check("c", CPU, threshold=0.9, resolve_debounce=Duration(-1)),
+            "a duration must be at least 1 ms",
+        ),
+        (lambda: Check("c", CPU, threshold=0.9, max_gap=0), "max_gap must be positive"),
+        (lambda: Check("c", CPU, threshold=math.nan), "a finite number, not nan"),
+        (lambda: Check("c", CPU, threshold=math.inf), "a finite number, not inf"),
+        (lambda: Check("c", CPU, threshold=-math.inf), "a finite number, not -inf"),
     ],
     ids=[
         "negative debounce",
@@ -460,9 +477,9 @@ def test_long_nan_stretch_counts_as_silence_for_the_gap_rule() -> None:
     ],
 )
 def test_a_check_that_could_never_behave_is_refused_when_configured(
-    make: Callable[[], Check],
+    make: Callable[[], Check], reason: str
 ) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=reason):
         make()
 
 
@@ -572,7 +589,8 @@ def test_a_check_ignores_a_drop_of_series_it_does_not_track() -> None:
     _firing(check, log, [(1, {"__name__": "cpu"})])
     before = check.states()
     check.apply(_drop(500, 1, 7, 8))
-    assert check.drain() == [] and check.states() == before
+    assert check.drain() == []
+    assert check.states() == before
 
 
 def test_transition_cause_and_value_agree() -> None:
@@ -585,13 +603,13 @@ def test_transition_cause_and_value_agree() -> None:
     make(1.0, Cause.SAMPLE)
     make(None, Cause.CONFIG)
     make(None, Cause.SERIES_DROPPED)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="a value is there exactly when a sample decided"):
         make(None, Cause.SAMPLE)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="a value is there exactly when a sample decided"):
         make(1.0, Cause.CONFIG)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="a value is there exactly when a sample decided"):
         make(1.0, Cause.SERIES_DROPPED)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="a dropped series closes an alert, it can't open one"):
         make(None, Cause.SERIES_DROPPED, to=FIRING)
 
 
@@ -599,10 +617,18 @@ def test_transition_cause_and_value_agree() -> None:
 
 
 @pytest.mark.parametrize(
-    "make", [lambda: Samples(0), lambda: Samples(-1), lambda: Duration(0), lambda: Duration(-5)]
+    ("make", "reason"),
+    [
+        (lambda: Samples(0), "a sample count must be at least 1"),
+        (lambda: Samples(-1), "a sample count must be at least 1"),
+        (lambda: Duration(0), "a duration must be at least 1 ms"),
+        (lambda: Duration(-5), "a duration must be at least 1 ms"),
+    ],
 )
-def test_debounce_values_refuse_non_positive(make: Callable[[], Samples | Duration]) -> None:
-    with pytest.raises(ValueError):
+def test_debounce_values_refuse_non_positive(
+    make: Callable[[], Samples | Duration], reason: str
+) -> None:
+    with pytest.raises(ValueError, match=reason):
         make()
 
 
@@ -638,7 +664,8 @@ def test_definition_names_the_debounce_form() -> None:
         "samples": 3
     }
     plain = Check("c", {}, 1.0).definition()
-    assert plain["debounce"] is None and plain["resolve_debounce"] is None
+    assert plain["debounce"] is None
+    assert plain["resolve_debounce"] is None
 
 
 # --- Counting samples --------------------------------------------------------
@@ -785,9 +812,7 @@ def test_transition_is_built_from_the_alert_change() -> None:
         for series_id, shift in ((1, 0), (2, 1), (3, 3)):
             entries.append(log.sample(series_id, ts * 10, values[(ts + shift) % len(values)]))
     entries.append(
-        log._entry(
-            SeriesDropped((SeriesId(1), SeriesId(2), SeriesId(3)), DropReason.TTL, "", 9_000)
-        )
+        log.entry(SeriesDropped((SeriesId(1), SeriesId(2), SeriesId(3)), DropReason.TTL, "", 9_000))
     )
 
     from gregoreo.facts.domain.checks import AlertChanged

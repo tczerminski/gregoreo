@@ -1,13 +1,15 @@
 """The palette is one coherent set, not a list of hex values: one source, one
 name per meaning, derived in OKLCH, and every pair used legible.
 
-- **One source.** The Python palette (query/application/svg_parts.py) holds every
-  token; shard.css's `:root` carries the same names (`LINK` is `--link`)
-  with the same values. The stylesheet stays a static file (the CSP allows
-  this server's files only), so equality is held by this test, not by
-  generating the CSS. A name means one thing: `LINE` in Python and `--line`
-  in the stylesheet were two colours, and two names for one value
-  (`PROBLEM` and `ORANGE`) are a synonym.
+- **One set.** shard.css's `:root` holds every token. Each one the Python
+  palette (query/application/svg_parts.py) draws with too is there under
+  the same name (`TEXT` is `--text`) with the same value; the tokens only
+  the stylesheet uses (the links', the banners' tints) are the stylesheet's
+  alone, as nothing in Python reads them. The stylesheet stays a static
+  file (the CSP allows this server's files only), so equality is held by
+  this test, not by generating the CSS. A name means one thing: `LINE` in
+  Python and `--line` in the stylesheet were two colours, and two names for
+  one value (`PROBLEM` and `ORANGE`) are a synonym.
 - **OKLCH.** Lightness, chroma and hue as perceived (Björn Ottosson, "A
   perceptual color space for image processing", 2020,
   https://bottosson.github.io/posts/oklab/): the neutrals are one hue on a
@@ -21,6 +23,7 @@ The tests pin the rule, not the values: a palette re-derived to meet it
 passes whatever its hex values.
 """
 
+import itertools
 import math
 import re
 
@@ -36,9 +39,9 @@ from gregoreo.query.application.svg_parts import (
     PROBLEM,
     STATE_COLOURS,
     TEXT,
-    contrast,
 )
 from tests.board_tools import css_blocks
+from tests.test_status_board import contrast
 
 CSS = DIRECTORY / "shard.css"
 HEX = re.compile(r"#[0-9a-f]{6}")
@@ -98,13 +101,10 @@ def link_colour() -> str:
     return css_palette()[name]
 
 
-def test_the_stylesheets_tokens_are_the_python_palettes_one_to_one() -> None:
+def test_each_python_token_is_the_stylesheets_of_its_name() -> None:
     python = {css_name(name): value for name, value in python_palette().items()}
     css = css_palette()
-    assert set(python) == set(css), {
-        "only in Python": sorted(set(python) - set(css)),
-        "only in shard.css": sorted(set(css) - set(python)),
-    }
+    assert set(python) <= set(css), {"only in Python": sorted(set(python) - set(css))}
     differing = {n: (python[n], css[n]) for n in python if python[n] != css[n]}
     assert differing == {}, differing
 
@@ -112,7 +112,7 @@ def test_the_stylesheets_tokens_are_the_python_palettes_one_to_one() -> None:
 def test_no_two_tokens_name_one_colour() -> None:
     """A value with two names is a synonym; the glossary allows none."""
     by_value: dict[str, list[str]] = {}
-    for name, value in python_palette().items():
+    for name, value in css_palette().items():
         by_value.setdefault(value, []).append(name)
     assert {v: n for v, n in by_value.items() if len(n) > 1} == {}
 
@@ -144,8 +144,10 @@ def test_oklch_is_ottossons() -> None:
     """Reference points: white and black, and sRGB red, green and blue as
     Ottosson's post and CSS Color 4 give them."""
     white, black = oklch("#ffffff"), oklch("#000000")
-    assert abs(white[0] - 1) < 1e-6 and white[1] < 1e-6
-    assert black[0] == 0 and black[1] == 0
+    assert abs(white[0] - 1) < 1e-6
+    assert white[1] < 1e-6
+    assert black[0] == 0
+    assert black[1] == 0
     for colour, (lightness, chroma, hue) in {
         "#ff0000": (0.62796, 0.25768, 29.2339),
         "#00ff00": (0.86644, 0.29483, 142.4953),
@@ -160,7 +162,7 @@ def test_oklch_is_ottossons() -> None:
 def hue_spread(hues: list[float]) -> float:
     """The smallest arc, in degrees, holding every hue (hue is circular)."""
     ordered = sorted(hues)
-    gaps = [b - a for a, b in zip(ordered, ordered[1:], strict=False)]
+    gaps = [b - a for a, b in itertools.pairwise(ordered)]
     gaps.append(ordered[0] + 360 - ordered[-1])
     return 360 - max(gaps)
 
@@ -201,7 +203,7 @@ def test_the_neutrals_share_one_hue() -> None:
 def test_the_neutrals_lightness_rises_along_the_ramp() -> None:
     ramp = [BACKGROUND, PANEL, GRID, MUTED, TEXT]
     lightness = [oklch(c.lower())[0] for c in ramp]
-    steps = [b - a for a, b in zip(lightness, lightness[1:], strict=False)]
+    steps = [b - a for a, b in itertools.pairwise(lightness)]
     assert all(step >= RAMP_STEP for step in steps), dict(
         zip(RAMP, [round(x, 3) for x in lightness], strict=True)
     )
@@ -277,11 +279,13 @@ def banner_tints() -> list[tuple[str, str, str, str]]:
                     return name
         raise AssertionError(f"{selector} has no accent")
 
-    out = []
+    out: list[tuple[str, str, str, str]] = []
     for selector, rule in rules.items():
         for prop in ("background", "border", "border-color"):
-            for name in re.findall(r"var\(--([\w-]+)\)", rule.get(prop, "")):
-                out.append((selector, prop, name, accent(selector)))
+            out.extend(
+                (selector, prop, name, accent(selector))
+                for name in re.findall(r"var\(--([\w-]+)\)", rule.get(prop, ""))
+            )
     return out
 
 
@@ -345,7 +349,8 @@ def test_every_badges_word_meets_aa_on_its_fill() -> None:
     assert {"ok", "firing", "quarantined", "closed", "pending", "resolving"} <= set(states)
     base_ink = _declared(".badge", "color")
     base_fill = _declared(".badge", "background")
-    assert base_ink is not None and base_fill is not None
+    assert base_ink is not None
+    assert base_fill is not None
     for state in states:
         ink = _colour(_declared(f".badge.st-{state}", "color") or base_ink)
         fill = _declared(f".badge.st-{state}", "background") or base_fill

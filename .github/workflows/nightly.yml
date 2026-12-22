@@ -100,3 +100,20 @@ jobs:
           name: codec-corpus-reports
           path: bench/results/
           if-no-files-found: ignore
+
+  pip-audit:
+    # The same audit as ci.yml's pip-audit job, which says why and how. Here
+    # for the advisory published with no commit: a lock that was clean on
+    # its pull request can be known-vulnerable a week later, and no push
+    # would run ci.yml to say so.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: .tool-versions
+      - name: Known vulnerabilities in uv.lock
+        run: |
+          uv export --locked --all-groups --all-extras --no-emit-project --format requirements.txt --output-file "$RUNNER_TEMP/requirements.txt"
+          uvx pip-audit==2.10.1 --disable-pip --strict -r "$RUNNER_TEMP/requirements.txt"

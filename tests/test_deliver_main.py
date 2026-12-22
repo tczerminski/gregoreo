@@ -97,7 +97,8 @@ def assert_journaled(journal: Path, config: Path, fired: int, resolved: int) -> 
     determines them)."""
     [check] = load_config(config).checks
     raw = journal.read_bytes()
-    assert raw.endswith(b"\n") and raw.count(b"\n") == 2
+    assert raw.endswith(b"\n")
+    assert raw.count(b"\n") == 2
     first, second = (json.loads(line) for line in raw.splitlines())
     common = {
         "notification": "alert_transition",
@@ -113,7 +114,10 @@ def assert_journaled(journal: Path, config: Path, fired: int, resolved: int) -> 
         (second, resolved, ("firing", "ok"), T + 15_000, 0.5),
     ):
         offset, index = line.pop("audit_offset"), line.pop("audit_index")
-        assert type(offset) is int and type(index) is int and offset >= 0 and index >= 0
+        assert type(offset) is int
+        assert type(index) is int
+        assert offset >= 0
+        assert index >= 0
         positions.append((offset, index))
         assert line == common | {
             "lsn": lsn,
@@ -203,7 +207,8 @@ def refused(capsys: pytest.CaptureFixture[str], data: Path, journal: Path, code:
     assert deliver(data, journal)[0] == code
     out, err = capsys.readouterr()
     assert out == ""
-    assert err.count("\n") == 1 and err.endswith("\n"), err
+    assert err.count("\n") == 1, err
+    assert err.endswith("\n"), err
     return err
 
 
@@ -292,7 +297,7 @@ def test_a_journal_write_failure_exits_70(
 ) -> None:
     written(config, data)  # its syncs run before the failure is installed
 
-    def failing(fd: int) -> None:
+    def failing(_fd: int) -> None:
         raise OSError(errno.EIO, "Input/output error")
 
     monkeypatch.setattr(os, "fsync", failing)
@@ -311,7 +316,7 @@ def test_an_io_error_opening_the_data_exits_70(
     # Patched where `deliver` opens its medium, as `query`'s EIO test patches
     # its own opening (tests/test_query_main.py): EIO is the disk failing,
     # not the arguments, so 70, which a supervisor restarts.
-    def failing(*args: object, **options: object) -> NoReturn:
+    def failing(*_args: object, **_options: object) -> NoReturn:
         raise OSError(errno.EIO, "Input/output error", str(data))
 
     monkeypatch.setattr("gregoreo.deliver.compose.DiskMedium", failing)

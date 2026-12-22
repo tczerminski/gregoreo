@@ -15,7 +15,7 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.query import open_live_shard
+from gregoreo.query import open_explorer, open_live_shard, open_series_cache
 from gregoreo.query.adapters.http import static_files
 from gregoreo.query.adapters.http.query_http import ASSETS, Stream, respond
 from gregoreo.query.adapters.http.static_files import COPIED, DIRECTORY, FILES, VENDORED
@@ -69,10 +69,11 @@ def test_the_vendored_files_are_the_pinned_releases() -> None:
     assert 'version:"2.0.11"' in htmx
     sse = (DIRECTORY / "sse.js").read_text()
     # The attribute names the page uses are the extension's (2.2.4).
-    assert "'sse-connect'" in sse and "'sse-swap'" in sse
+    assert "'sse-connect'" in sse
+    assert "'sse-swap'" in sse
 
 
-def test_the_logo_files_are_copies_of_the_projects_own(tmp_path: Path) -> None:
+def test_the_logo_files_are_copies_of_the_projects_own() -> None:
     """Copied from docs/assets, never redrawn: both the copy and its source hash
     to the one sha256 in static_files.COPIED."""
     root = DIRECTORY.parents[4]
@@ -142,7 +143,9 @@ def test_the_pages_own_script_moves_its_stream_to_the_last_event() -> None:
     assert "event.detail.lastEventId" in script
     assert 'setAttribute("sse-connect", "/events?after=" + encodeURIComponent(id))' in script
     code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("//"))
-    assert "eval" not in code and "innerHTML" not in code and "Function" not in code
+    assert "eval" not in code
+    assert "innerHTML" not in code
+    assert "Function" not in code
 
 
 # The pages.
@@ -161,13 +164,17 @@ def test_the_page_is_local_only_and_starts_its_stream_where_it_was_rendered(tmp_
         reply = answered(live, "GET", "/")
         position, reader = live.position, live.shard()["reader"]
     page = reply.body.decode()
-    assert reply.status == 200 and reply.content_type == "text/html; charset=utf-8"
+    assert reply.status == 200
+    assert reply.content_type == "text/html; charset=utf-8"
     assert reply.cache == "no-store"
     headers = dict(reply.headers)
     csp = headers["Content-Security-Policy"]
-    assert "default-src 'none'" in csp and "script-src 'self';" in csp
-    assert "unsafe-inline" not in csp and "unsafe-eval" not in csp
-    assert "hx-on" not in page and "js:" not in page  # nothing htmx would evaluate
+    assert "default-src 'none'" in csp
+    assert "script-src 'self';" in csp
+    assert "unsafe-inline" not in csp
+    assert "unsafe-eval" not in csp
+    assert "hx-on" not in page
+    assert "js:" not in page
     assert '"allowEval":false' in page
     assert f'<link rel="icon" href="{ASSETS.icon}" type="image/svg+xml">' in page
     assert '<meta name="description" content="' in page
@@ -177,7 +184,8 @@ def test_the_page_is_local_only_and_starts_its_stream_where_it_was_rendered(tmp_
         unescaped = url.replace("&amp;", "&")
         local = unescaped.startswith("/") and not unescaped.startswith("//")
         assert local or unescaped.startswith("#"), url
-    assert "http://" not in page and "https://" not in page
+    assert "http://" not in page
+    assert "https://" not in page
     assert "<script>" not in page  # no inline script: only src= ones
     # The stream's three in order, and the zones' (tests/test_time_zones.py).
     zone = f'<script src="{getattr(ASSETS, "zone", None)}" defer>'
@@ -219,10 +227,12 @@ def test_the_check_and_alert_pages_and_their_refusals(tmp_path: Path) -> None:
         check = answered(live, "GET", "/checks/hot")
         alert = answered(live, "GET", f"/alerts/hot/{KEY_A}/{first}")
         for reply in (check, alert):
-            assert reply.status == 200 and reply.content_type == "text/html; charset=utf-8"
+            assert reply.status == 200
+            assert reply.content_type == "text/html; charset=utf-8"
             assert dict(reply.headers)["Content-Security-Policy"]
             for url in references(reply.body.decode()):
-                assert url.startswith("/") and not url.startswith("//"), url
+                assert url.startswith("/"), url
+                assert not url.startswith("//"), url
         # A check page runs only the zones' script (static/zone.js); an alert
         # page its chart's too (the hover readout and the marble replay,
         # static/chart.js).
@@ -347,7 +357,8 @@ def test_every_stream_starts_with_the_reader_state(tmp_path: Path) -> None:
         thread.join(5)
         late_thread.join(5)
     [event] = _events(events)
-    assert event.kind == "reader" and event.position == live.position
+    assert event.kind == "reader"
+    assert event.position == live.position
     assert json.loads(event.data) == live.shard()["reader"]
     assert [e and e.kind for e in late] == ["reset", "reader"]  # its catch-up, then the state
 
@@ -373,15 +384,16 @@ def test_a_change_of_only_the_reader_state_is_pushed(tmp_path: Path) -> None:
     """The poller fails: no audit entry moves, and every follower is told."""
     data = tmp_path / "data"
     data.mkdir()
-    with live_of(data) as live:
+    with open_explorer(data, None) as explorer, open_series_cache(data) as cache:
+        live = LiveShard(explorer, cache)
         live.tick()
         events, thread = follow_events(live, keepalive=60, coalesce=0.01)
         wait_until(lambda: len(events) == 1)  # the state on connect
 
-        def broken(max_writes: int | None = None) -> NoReturn:
+        def broken(_max_writes: int | None = None) -> NoReturn:
             raise RuntimeError("a bug in the fold")
 
-        vars(live._explorer)["read"] = broken
+        vars(explorer)["read"] = broken
         poller = threading.Thread(target=live.run, args=(0.01,), daemon=True)
         poller.start()
         poller.join(5)
@@ -476,7 +488,8 @@ def test_an_open_alert_on_a_backfilled_shard_spreads_across_the_chart(tmp_path: 
         live.tick()
         page = answered(live, "GET", f"/alerts/hot/{KEY_A}/{opened}").body.decode()
     xs, width = polyline_xs(page)
-    assert min(xs) < 0.1 * width and max(xs) > 0.9 * width, (min(xs), max(xs))
+    assert min(xs) < 0.1 * width, (min(xs), max(xs))
+    assert max(xs) > 0.9 * width, (min(xs), max(xs))
 
 
 def test_a_check_named_dot_dot_has_reachable_pages(tmp_path: Path) -> None:
@@ -496,10 +509,11 @@ def test_a_check_named_dot_dot_has_reachable_pages(tmp_path: Path) -> None:
         assert f'href="{alert}"' in page
         check = answered(live, "GET", "/checks?name=..")
         assert check.status == 200
-        assert re.search(r"<h1\b[^>]*>(?:(?!</h1>).)*\.\.", check.body.decode(), re.S)
+        assert re.search(r"<h1\b[^>]*>(?:(?!</h1>).)*\.\.", check.body.decode(), re.DOTALL)
         assert f'href="{alert}"' in check.body.decode()
         reply = answered(live, "GET", alert.replace("&amp;", "&"))
-        assert reply.status == 200 and re.search(r'class="chart\b', reply.body.decode())
+        assert reply.status == 200
+        assert re.search(r'class="chart\b', reply.body.decode())
 
 
 def chart_window_drawn(page: str) -> tuple[int, int]:
@@ -510,7 +524,8 @@ def chart_window_drawn(page: str) -> tuple[int, int]:
     }
     assert len(windows) == 1, windows
     [(start, end)] = windows
-    assert start is not None and end is not None, "a chart without data-start and data-end"
+    assert start is not None, "a chart without data-start and data-end"
+    assert end is not None, "a chart without data-start and data-end"
     return int(start), int(end)
 
 
@@ -676,8 +691,9 @@ def test_an_older_page_in_flight_while_a_delta_trims_the_list_loses_no_row(tmp_p
         _, again = asked
         page = arrive_older(page, again)
         assert_timeline_whole(page, live)
-        rows, older = timeline_lsns(page)
-        assert PAGE_ROWS + 1 in older and PAGE_ROWS + 2 in older
+        _, older = timeline_lsns(page)
+        assert PAGE_ROWS + 1 in older
+        assert PAGE_ROWS + 2 in older
 
 
 OLDER_STEPS = st.lists(

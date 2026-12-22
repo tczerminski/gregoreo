@@ -37,7 +37,7 @@ from gregoreo.ingest.application.config import load_config
 from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.verify import LogKeptMoving
 from tests.ingest_process import IngestProcess, run_ingest, series, status, write
-from tests.stores import open_disk_store
+from tests.stores import log_of, open_disk_store
 
 CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
 
@@ -70,7 +70,8 @@ def refused(capsys: pytest.CaptureFixture[str], argv: list[str], code: int = 2) 
     assert main(argv) == code
     out, err = capsys.readouterr()
     assert out == ""
-    assert err.count("\n") == 1 and err.endswith("\n"), err
+    assert err.count("\n") == 1, err
+    assert err.endswith("\n"), err
     return err
 
 
@@ -233,7 +234,7 @@ def test_module_runs_main(
 
 
 def _raises(error: BaseException) -> Callable[..., NoReturn]:
-    def fail(*args: object, **kwargs: object) -> NoReturn:
+    def fail(*_args: object, **_kwargs: object) -> NoReturn:
         raise error
 
     return fail
@@ -274,7 +275,7 @@ def test_an_io_error_while_the_medium_opens_exits_70(
     # moment later in recovery: the same code, 70, so a supervisor treats a
     # failing disk the same whichever call met it first. 2 is for what the
     # operator must fix in the arguments.
-    def failing(self: FileOps, path: str | os.PathLike[str]) -> NoReturn:
+    def failing(_self: FileOps, _path: str | os.PathLike[str]) -> NoReturn:
         raise OSError(errno.EIO, "Input/output error")
 
     monkeypatch.setattr("gregoreo.facts.infrastructure.disk_medium.FileOps.sync_directory", failing)
@@ -386,13 +387,14 @@ def test_ingest_exits_65_on_a_missing_middle_segment_and_changes_nothing(
     # the middle is refused, and the directory left as found.
     store = open_disk_store(data, segment_size=256)
     t = 1
-    while len(store._log.segments()) < 5:
+    while len(log_of(store).segments()) < 5:
         store.append({"__name__": "temp"}, t, 0.1)
         t += 1
-    *older, hot, _ = (s.start for s in store._log.segments())
+    *older, hot, _ = (s.start for s in log_of(store).segments())
     store.close()
     middle = older[1]
-    assert middle < hot and len(older) > 2
+    assert middle < hot
+    assert len(older) > 2
     (data / "wal" / f"{middle:020d}.seg").unlink()
     before = contents(data)
     err = refused(capsys, ingest_argv(config, data), code=65)
@@ -407,10 +409,10 @@ def _written(data: Path, segments: int = 5) -> list[int]:
     """A closed log of `segments` segments in `data`; their starts."""
     store = open_disk_store(data, segment_size=256)
     t = 1
-    while len(store._log.segments()) < segments:
+    while len(log_of(store).segments()) < segments:
         store.append({"__name__": "temp"}, t, 0.1)
         t += 1
-    starts = [s.start for s in store._log.segments()]
+    starts = [s.start for s in log_of(store).segments()]
     store.close()
     return starts
 
@@ -502,9 +504,7 @@ def test_verify_reports_a_quarantine_its_facts_say_too(
     ]
 
 
-def test_verify_exits_65_naming_the_segment(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path
-) -> None:
+def test_verify_exits_65_naming_the_segment(capsys: pytest.CaptureFixture[str], data: Path) -> None:
     # A byte flipped in an older segment: a start passes it (name, form and
     # size are right), verify reads it.
     starts = _written(data)
@@ -541,7 +541,7 @@ def test_verify_of_data_with_no_log_exits_2(
 
 
 def test_verify_of_a_log_caught_mid_creation_exits_2_and_changes_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, data: Path
+    capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
     # Segment 0 cut to its header, as a crash before the first snapshot was
     # whole leaves it: no acknowledged record, which the next start rewrites.
@@ -591,16 +591,20 @@ def test_a_data_directory_of_an_older_snapshot_format_exits_65_and_is_left_as_fo
         first = True
         for _, rtype, payload in records:
             if rtype == RecordType.SNAPSHOT and first:
-                payload, first = bytes([3]) + payload[1:], False
-            file.append(rtype, payload)
+                file.append(rtype, bytes([3]) + payload[1:])
+                first = False
+            else:
+                file.append(rtype, payload)
         file.close()
     before = contents(data)
     older = f"data directory {data}: corrupted log: "
     err = refused(capsys, ingest_argv(config, data), code=65)
-    assert err.startswith(older) and "unknown snapshot version 3" in err
+    assert err.startswith(older)
+    assert "unknown snapshot version 3" in err
     assert contents(data) == before
     err = refused(capsys, ["verify", "--data", str(data)], code=65)
-    assert err.startswith(older) and "unknown snapshot version 3" in err
+    assert err.startswith(older)
+    assert "unknown snapshot version 3" in err
     assert contents(data) == before
 
 
@@ -628,9 +632,7 @@ def test_verify_with_a_bad_config_exits_2(
     assert tree(tmp_path) == before
 
 
-def test_verify_runs_beside_ingest(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path
-) -> None:
+def test_verify_runs_beside_ingest(capsys: pytest.CaptureFixture[str], data: Path) -> None:
     _written(data)
     with DiskMedium(data, base_of):  # ingest's lock
         assert main(["verify", "--data", str(data)]) == 0
@@ -701,10 +703,10 @@ def test_an_os_error_after_binding_is_not_a_usage_error(
 
     def serve(
         store: TimeSeriesStore,
-        host: str,
-        port: int,
+        _host: str,
+        _port: int,
         ready: Callable[[Bound], object],
-        **options: object,  # the compactor, say
+        **_options: object,  # the compactor, say
     ) -> NoReturn:
         store.close()
         ready(Bound())
@@ -712,7 +714,7 @@ def test_an_os_error_after_binding_is_not_a_usage_error(
 
     monkeypatch.setattr("gregoreo.__main__.serve", serve)
     with pytest.raises(OSError, match="Bad file descriptor"):
-        main(ingest_argv(config, data), on_signal=lambda number, handler: None)
+        main(ingest_argv(config, data), on_signal=lambda _number, _handler: None)
 
 
 # --- Ingest, in this process --------------------------------------------------
@@ -745,7 +747,8 @@ def test_sigterm_closes_store_and_medium_and_returns_0(
     assert signals.installed.wait(10), "ingest did not bind within 10 s"
     assert set(signals.handlers) == {signal.SIGTERM, signal.SIGINT}
     err = capsys.readouterr().err
-    assert err.startswith("gregoreo listening on 127.0.0.1:") and err.count("\n") == 1
+    assert err.startswith("gregoreo listening on 127.0.0.1:")
+    assert err.count("\n") == 1
     url = "http://" + err.removeprefix("gregoreo listening on ").strip()
 
     now = int(time.time() * 1000)
@@ -830,5 +833,6 @@ def test_bad_data_directory_exits_2_in_a_real_process(tmp_path: Path, config: Pa
     before = tree(tmp_path)
     result = run_ingest(config, tmp_path / "nowhere")
     assert result.returncode == 2
-    assert result.stderr.count("\n") == 1 and str(tmp_path / "nowhere") in result.stderr
+    assert result.stderr.count("\n") == 1
+    assert str(tmp_path / "nowhere") in result.stderr
     assert tree(tmp_path) == before

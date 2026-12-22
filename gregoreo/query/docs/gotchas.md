@@ -112,7 +112,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 
 - **You might expect:** an alert page's marble diagram to replay the series
   from its first sample, as the docs' engine does.
-- **What happens:** it folds the check's machine from the last sample at
+- **What happens:** it folds the series phase machine from the last sample at
   or below the threshold before the opening (or the last above it before
   the resolving), whose state is known without the series' history: ok
   (firing) with no window. That sample's own notification is the decision
@@ -616,8 +616,9 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   first checks for changes and parks in its wait. A test that writes as soon
   as `followers == 1` can land its first writes in that check: they are sent
   at once as a catch-up, not coalesced, and a "one event" test flakes.
-- **What to do:** wait until the follower is parked: `Parked`, a condition
-  that says so from inside `wait_for`, under the lock the wait releases.
+- **What to do:** wait until `LiveShard.parked` counts the follower: it is
+  counted under the lock its wait then releases, so the next change wakes
+  it.
 - **Where:** `tests/test_live_stream.py`
   (`test_fifty_writes_within_the_window_arrive_as_one_event`).
 
@@ -817,3 +818,16 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   facts. The series-phase fold shows them as lanes, on the read side, later.
 - **Where:** `NOT_FACT_ROWS` in `gregoreo/query/application/facts.py`;
   `delta_text` in `gregoreo/query/application/live_shard.py`.
+
+### `send_error` deletes a parameter it never uses
+
+- **What happens:** the query server's `send_error` takes `explain` and
+  starts with `del explain`, where other unused parameters in gregoreo are
+  named with a leading underscore.
+- **Why:** `send_error` overrides http.server's, whose callers may pass
+  `explain` by keyword. Renamed `_explain`, the override would answer that
+  call with a `TypeError` instead of a 4xx. The `del` tells the reader and
+  the dead-code gate that it is unused on purpose.
+- **Where:** `gregoreo/query/adapters/http/query_http.py`; ADR
+  [0069](../../../docs/adr/0069-dead-code-is-a-gate.md) (amendment
+  2026-12-22); `tests/test_stdlib_overrides.py`.

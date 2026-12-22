@@ -35,8 +35,8 @@ from tests.explain_store import WALL, A, Receipts, hot
 from tests.stores import open_disk_store
 from tests.test_evidence import explored
 from tests.test_fragments import READER
-from tests.test_page_layout import _intrinsic_min, _px, _tokens
-from tests.test_page_top import SCREENS, _cascaded, _length, font_px
+from tests.test_page_layout import intrinsic_min, to_px, tokens
+from tests.test_page_top import SCREENS, cascaded, css_length, font_px
 from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 CONTENT = {375: 343.0, 1440: 1368.0, 1920: 1824.0, 2560: 2400.0}
@@ -57,7 +57,7 @@ DURATIONS["400 d"] = 400 * 86_400 * SECOND
 # Text widths.
 
 
-def _hidden(node: Node) -> bool:
+def hidden(node: Node) -> bool:
     return node.tag in ("title", "script", "style")
 
 
@@ -65,17 +65,17 @@ def _icons(node: Node) -> list[Node]:
     return [n for n in node.walk() if n.tag == "svg" and "i" in n.classes()]
 
 
-def _width(node: Node, text: str, screen: int) -> float:
+def text_width(node: Node, text: str, screen: int) -> float:
     return len(text) * ADVANCE * font_px(node, screen)
 
 
-def _icon_width(node: Node, screen: int) -> float:
+def icon_width(node: Node, screen: int) -> float:
     return ICON * font_px(node, screen)
 
 
-def _nowrap(node: Node, screen: int) -> bool:
+def nowrap(node: Node, screen: int) -> bool:
     for at in (node, *node.ancestors()):
-        value = _cascaded(at, "white-space", screen)
+        value = cascaded(at, "white-space", screen)
         if value is not None:
             return value == "nowrap"
     return False
@@ -83,7 +83,7 @@ def _nowrap(node: Node, screen: int) -> bool:
 
 def _anywhere(node: Node, screen: int) -> bool:
     for at in (node, *node.ancestors()):
-        value = _cascaded(at, "overflow-wrap", screen) or _cascaded(at, "word-break", screen)
+        value = cascaded(at, "overflow-wrap", screen) or cascaded(at, "word-break", screen)
         if value is not None:
             return value in ("anywhere", "break-word", "break-all")
     return False
@@ -91,14 +91,14 @@ def _anywhere(node: Node, screen: int) -> bool:
 
 def _whole_width(node: Node, screen: int) -> float:
     """`node` laid out on one line: its text and its icons."""
-    if _hidden(node):
+    if hidden(node):
         return 0.0
     if node.tag == "svg":
-        return _icon_width(node, screen) if "i" in node.classes() else 0.0
+        return icon_width(node, screen) if "i" in node.classes() else 0.0
     total = 0.0
     for child in node.children:
         if isinstance(child, str):
-            total += _width(node, child, screen)
+            total += text_width(node, child, screen)
         else:
             total += _whole_width(child, screen)
     return total
@@ -111,9 +111,9 @@ def unbreakable(cell: Node, screen: int) -> list[tuple[str, float]]:
     pieces: list[tuple[str, float]] = []
 
     def walk(node: Node) -> None:
-        if _hidden(node):
+        if hidden(node):
             return
-        if node is not cell and _nowrap(node, screen):
+        if node is not cell and nowrap(node, screen):
             pieces.append((node.text(), _whole_width(node, screen)))
             return
         for child in node.children:
@@ -122,9 +122,9 @@ def unbreakable(cell: Node, screen: int) -> list[tuple[str, float]]:
                 continue
             for word in child.split():
                 if _anywhere(node, screen):
-                    pieces.append((word[:1], _width(node, word[:1], screen)))
+                    pieces.append((word[:1], text_width(node, word[:1], screen)))
                 else:
-                    pieces.append((word, _width(node, word, screen)))
+                    pieces.append((word, text_width(node, word, screen)))
 
     walk(cell)
     return pieces
@@ -136,8 +136,8 @@ def _widest_line(cell: Node, screen: int) -> float:
     lines, current = [], 0.0
     for child in cell.children:
         if isinstance(child, str):
-            current += _width(cell, child, screen)
-        elif (_cascaded(child, "display", screen) or "inline") == "block":
+            current += text_width(cell, child, screen)
+        elif (cascaded(child, "display", screen) or "inline") == "block":
             lines += [current, _whole_width(child, screen)]
             current = 0.0
         else:
@@ -149,30 +149,30 @@ def _widest_line(cell: Node, screen: int) -> float:
 
 
 def _gap(node: Node, screen: int) -> float:
-    value = _cascaded(node, "column-gap", screen)
+    value = cascaded(node, "column-gap", screen)
     if value is None:
         found = _cascaded_raw(node, "gap", screen)
         if found is None:
             return 0.0
-        parts = _tokens(found)
+        parts = tokens(found)
         value = parts[1] if len(parts) > 1 else parts[0]
-    return _length(value, font_px(node, screen), screen)
+    return css_length(value, font_px(node, screen), screen)
 
 
 def _cascaded_raw(node: Node, prop: str, screen: int) -> str | None:
     """A shorthand's own value (test_page_top's cascade expands `gap` to its row gap)."""
-    from tests.test_page_layout import _rules_for
-    from tests.test_page_top import _specificity
-    from tests.test_status_board import _selector_matches
+    from tests.test_page_layout import rules_for
+    from tests.test_page_top import specificity
+    from tests.test_status_board import selector_matches
 
     best = None
-    for order, floor, selector, body in _rules_for(node):
-        if floor > screen or not _selector_matches(selector, node):
+    for order, floor, selector, body in rules_for(node):
+        if floor > screen or not selector_matches(selector, node):
             continue
         for place, (name, value) in enumerate(
             re.findall(r"(?<![-\w])([\w-]+)\s*:\s*([^;]+)", body)
         ):
-            rank = (_specificity(selector), order, place)
+            rank = (specificity(selector), order, place)
             if name == prop and (best is None or rank >= best[0]):
                 best = (rank, value.strip())
     return None if best is None else best[1]
@@ -185,14 +185,14 @@ def track_widths(row: Node, cells: list[Node], available: float, screen: int) ->
     """The widths of the tracks `row`'s template gives it in `available` px:
     its own, or its list's where it is a subgrid (its content tracks are
     then sized by `cells` alone, as wide as the list's for a list of one)."""
-    template = _cascaded(row, "grid-template-columns", screen)
+    template = cascaded(row, "grid-template-columns", screen)
     if template == "subgrid":  # the row takes its list's columns
-        template = _cascaded(row.up(), "grid-template-columns", screen)
+        template = cascaded(row.up(), "grid-template-columns", screen)
     assert template is not None, row.attrs
     tracks = []
-    for token in _tokens(template):
+    for token in tokens(template):
         if token.startswith("repeat("):
-            count, *inner = _tokens(token[token.index("(") + 1 : token.rindex(")")])
+            count, *inner = tokens(token[token.index("(") + 1 : token.rindex(")")])
             tracks += inner * int(count)
         else:
             tracks.append(token)
@@ -207,7 +207,7 @@ def track_widths(row: Node, cells: list[Node], available: float, screen: int) ->
     def side(value: str, i: int) -> float:
         """One side of a `minmax()`: a length, or a content keyword sized
         as its own track would be (to its widest line)."""
-        return widest(i) if value in CONTENT_TRACKS else _length(value, em, screen)
+        return widest(i) if value in CONTENT_TRACKS else css_length(value, em, screen)
 
     for i, track in enumerate(tracks):
         if track in CONTENT_TRACKS or track.startswith("fit-content("):
@@ -220,7 +220,7 @@ def track_widths(row: Node, cells: list[Node], available: float, screen: int) ->
             limit.append(0.0)
             flex.append(float(track[:-2]))
         elif track.startswith("minmax("):
-            low, high = _tokens(track[track.index("(") + 1 : track.rindex(")")])
+            low, high = tokens(track[track.index("(") + 1 : track.rindex(")")])
             base.append(side(low, i))
             if high.endswith("fr"):
                 limit.append(base[-1])
@@ -229,7 +229,7 @@ def track_widths(row: Node, cells: list[Node], available: float, screen: int) ->
                 limit.append(max(base[-1], side(high, i)))
                 flex.append(0.0)
         else:
-            base.append(_length(track, em, screen))
+            base.append(css_length(track, em, screen))
             limit.append(base[-1])
             flex.append(0.0)
     free = available - sum(base) - gap * (len(tracks) - 1)
@@ -255,7 +255,7 @@ def _placed(cells: list[Node], tracks: int, screen: int) -> list[tuple[Node, int
     out: list[tuple[Node, int | None]] = []
     at = 0
     for cell in cells:
-        if (_cascaded(cell, "grid-column", screen) or "auto").replace(" ", "") == "1/-1":
+        if (cascaded(cell, "grid-column", screen) or "auto").replace(" ", "") == "1/-1":
             out.append((cell, None))
             continue
         out.append((cell, at % tracks))
@@ -316,12 +316,12 @@ COLUMNS_IN_A_ROW = {375: 1, 1440: 2, 1920: 2, 2560: 2}
 def _tracks_that_fit(group: Node, screen: int) -> int:
     """How many tracks `repeat(auto-fit, minmax(<min>, 1fr))` makes room for in
     the screen's content, before empty ones collapse."""
-    template = _cascaded(group, "grid-template-columns", screen)
+    template = cascaded(group, "grid-template-columns", screen)
     assert template is not None, group.attrs
-    least = _intrinsic_min(template)
+    least = intrinsic_min(template)
     assert least is not None, (group.attrs, template)
     gap = _gap(group, screen)
-    return max(1, int((CONTENT[screen] + gap) // (_px(least, CONTENT[screen]) + gap)))
+    return max(1, int((CONTENT[screen] + gap) // (to_px(least, CONTENT[screen]) + gap)))
 
 
 def _room(fit: int, want: int, screen: int) -> bool:
@@ -368,26 +368,31 @@ def test_a_long_line_scrolls_inside_its_column_and_never_widens_it(board: Board)
             if "column" in node.classes():
                 seen += 1
                 for screen in SCREENS:
-                    value = _cascaded(node, "min-width", screen)
-                    assert value is not None and _length(value, 13, screen) == 0, (
+                    value = cascaded(node, "min-width", screen)
+                    assert value is not None, (
+                        node.attrs,
+                        value,
+                    )
+                    assert css_length(value, 13, screen) == 0, (
                         node.attrs,
                         value,
                     )
             if node.tag == "pre" and node.inside(lambda n: "column" in n.classes()):
                 pres += 1
                 for screen in SCREENS:
-                    scrolls = _cascaded(node, "overflow-x", screen) or _cascaded_raw(
+                    scrolls = cascaded(node, "overflow-x", screen) or _cascaded_raw(
                         node, "overflow", screen
                     )
                     assert scrolls in ("auto", "scroll"), (screen, scrolls)
-    assert seen and pres, (seen, pres)
+    assert seen, (seen, pres)
+    assert pres, (seen, pres)
 
 
 def test_a_subgrid_row_takes_its_lists_columns(monkeypatch: pytest.MonkeyPatch) -> None:
     """A row whose template is `subgrid` is laid out in its list's tracks."""
-    from tests.test_page_width import _fed
+    from tests.test_page_width import fed
 
-    _fed(
+    fed(
         monkeypatch,
         (".rows", "display: grid; grid-template-columns: 10px minmax(0, 1fr) 30px"),
         (".rows .row", "grid-template-columns: subgrid; column-gap: 0"),

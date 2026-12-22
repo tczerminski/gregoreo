@@ -6,9 +6,11 @@ test's directory.
 """
 
 import os
+import weakref
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from typing import Any, ClassVar, TypeIs, override
 
+from gregoreo import ingest
 from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
@@ -21,11 +23,11 @@ from gregoreo.facts.domain import (
     Recorded,
     RetentionForced,
     SegmentCompacted,
+    SeriesDefined,
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
-from gregoreo.facts.domain.checks import Check
-from gregoreo.facts.domain.checks.base import DecidingProjection, MalformedState
+from gregoreo.facts.domain.checks.base import DecidingProjection
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted
@@ -33,18 +35,93 @@ from gregoreo.facts.infrastructure.audit_codec import decode_audit_record, decod
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType, hash_record
-from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, _File
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import (
     ColFound,
     TenantLog,
     base_of,
     segment_name,
 )
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
-from gregoreo.ingest import _open
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.store import Log, Quarantine, Segment
+
+# The log each store a test opened was built over. The store keeps its log
+# private: it is the port the composition root injected, and a public way
+# back to it would hand the writer's log (append, roll, delete) to every
+# holder of a store. A test that built the log keeps it instead, here, and
+# reads it with `log_of`. Weak keys, so a store a test let go takes its log
+# with it.
+_LOGS: weakref.WeakKeyDictionary[TimeSeriesStore, Log] = weakref.WeakKeyDictionary()
+# And the medium that log is on, for a test that reads a segment's file by its
+# name, as the builder's child does (`compact_inline`): the log keeps it private.
+_MEDIA: weakref.WeakKeyDictionary[TimeSeriesStore, Medium] = weakref.WeakKeyDictionary()
+
+
+def with_log(store: TimeSeriesStore, log: Log, medium: Medium | None = None) -> TimeSeriesStore:
+    """`store`, which a test built over `log`: `log_of(store)` is `log` from now on,
+    and `medium_of(store)` the `medium` the test gave that log, if it says so."""
+    _LOGS[store] = log
+    if medium is not None:
+        _MEDIA[store] = medium
+    return store
+
+
+def log_of(store: TimeSeriesStore) -> Log:
+    """The log `store` was built over, by a test opener of this module or a
+    test that built it itself (`with_log`)."""
+    assert store in _LOGS, "a store not opened by a test opener (tests/stores.py)"
+    return _LOGS[store]
+
+
+def medium_of(store: TimeSeriesStore) -> Medium:
+    """The medium `store`'s log is on, by an opener that told `with_log`."""
+    assert store in _MEDIA, "a store whose opener did not say its medium (with_log)"
+    return _MEDIA[store]
+
+
+def open_test_store(
+    medium: Medium,
+    projections: Iterable[Projection] = (),
+    notifier: Notifier | None = None,
+    clock: Callable[[], int] | None = None,
+    *,
+    segment_size: int = 64 << 20,
+    retention: Retention | None = None,
+    ha: HAConfig | None = None,
+) -> TimeSeriesStore:
+    """`open_memory_store`'s store, on any medium, with its log kept: `log_of`.
+
+    Built by the composition root's own builder, over a log made here: for
+    the tests that read the store's log. Options were a public
+    `TimeSeriesStore.log` (one line, but every holder of a store could then
+    append to, roll or delete from its log) or this.
+    """
+    log = TenantLog(medium, segment_size)
+    store = ingest.open_store_over(log, projections, notifier, clock, retention=retention, ha=ha)
+    return with_log(store, log, medium)
+
+
+def open_test_tenant_store(
+    medium: Medium,
+    config: Config,
+    notifier: Notifier,
+    clock: Callable[[], int] | None = None,
+    *,
+    projections: Iterable[Projection] = (),
+) -> TimeSeriesStore:
+    """`open_tenant_store`'s store, built by `open_test_store` with the config's
+    settings, so its log is kept: `log_of`."""
+    return open_test_store(
+        medium,
+        [*config.checks, *projections],
+        notifier,
+        clock,
+        segment_size=config.segment_size,
+        retention=config.retention,
+        ha=config.ha,
+    )
 
 
 def open_disk_store(
@@ -60,9 +137,10 @@ def open_disk_store(
     """A store on `directory` (made if missing), with the arguments the removed
     `open_store` took (ADR 0039).
 
-    The root's builder (`gregoreo.ingest._open`, behind `open_tenant_store`), with
-    the settings one by one, for the reason `open_memory_store` takes them
-    so: a `Config` always has a retention, and these tests need none.
+    The tests' opener (`open_test_store`, the root's builder as a test
+    builds it), with the settings one by one, for the reason
+    `open_memory_store` takes them so: a `Config` always has a retention,
+    and these tests need none.
 
     The store owns its `DiskMedium` here, unlike in production: closing the
     store releases the directory, so a test reopens the same path the way a
@@ -72,7 +150,7 @@ def open_disk_store(
     os.makedirs(directory, exist_ok=True)
     medium = DiskMedium(directory, base_of)
     try:
-        store = _open(
+        store = open_test_store(
             medium,
             projections,
             notifier,
@@ -127,18 +205,10 @@ def spy[**P, R](real: Callable[P, R], note: Callable[P, object]) -> Callable[P, 
 
 def whole_records(m: MemoryMedium, name: str) -> list[tuple[int, int, bytes]]:
     """A memory file's records, (lsn, type, payload), asserting none is torn."""
-    entries = m._files[name].entries
+    entries = m.content(name)
     whole = [e for e in entries if isinstance(e, tuple)]
     assert len(whole) == len(entries), f"{name} has a torn record"
     return whole
-
-
-def series_checks(store: TimeSeriesStore) -> list[Check]:
-    """The store's active checks, asserting each is a Check (its states, its
-    snapshot), as every check the tests give a store is."""
-    checks = [c for c in store._checks if isinstance(c, Check)]
-    assert len(checks) == len(store._checks), store._checks
-    return checks
 
 
 def quarantined_check(quarantine: Quarantine) -> DecidingProjection:
@@ -157,8 +227,9 @@ def written(store: TimeSeriesStore, labels: Mapping[str, str], timestamp: int, v
 
 def tenant_log(store: TimeSeriesStore) -> TenantLog:
     """The store's log as the TenantLog it is, or the one inside a FullReplay,
-    for what only that log has (its medium, its segments' names)."""
-    log = store._log.log if isinstance(store._log, FullReplay) else store._log
+    for what only that log has (its segments' names)."""
+    log = log_of(store)
+    log = log.log if isinstance(log, FullReplay) else log
     assert isinstance(log, TenantLog)
     return log
 
@@ -185,6 +256,11 @@ def events_from(log: Log, lsn: int = 0) -> Generator[Recorded[DomainEvent]]:
     retained history (`replay(0)`): the catalog's definitions and drops of
     deleted segments, then every segment's events."""
     return (r for r in log.replay(0) if r.lsn >= lsn)
+
+
+def definitions(store: TimeSeriesStore) -> list[SeriesDefined]:
+    """The series the retained log defines, in order of definition, dropped ones included."""
+    return [r.event for r in log_of(store).replay(0) if isinstance(r.event, SeriesDefined)]
 
 
 def audit_writes(directory: str | os.PathLike[str]) -> dict[int, list[AuditEntry]]:
@@ -341,7 +417,7 @@ class KeepingLog(TenantLog):
         # A fact naming a `.seg` with no `.col`: what this log always leaves.
         if fact is not None and has_seg and col is None:
             return "seg"
-        return super()._resolve_compacted(start, has_seg, col, fact)
+        return super()._resolve_compacted(start, has_seg=has_seg, col=col, fact=fact)
 
     @override
     def _expected_file(self, entry: ManifestEntry) -> tuple[str, int]:
@@ -538,7 +614,7 @@ def compact_inline(store: TimeSeriesStore, start: int | None = None, slices: int
     if start is None:
         return None
     log = tenant_log(store)  # the one log with segments to compact
-    built = compacted.build(log.log_id, start, read_segment(log._medium, start))
+    built = compacted.build(log.log_id, start, read_segment(medium_of(store), start))
     assert store.compaction_begin(start)
     n = len(built.records)
     for i in range(slices):
@@ -556,7 +632,7 @@ def open_keeping_store(
 ) -> TimeSeriesStore:
     """`open_tenant_store`'s store, on a KeepingLog: the never-compacting twin.
 
-    `log_id`: the subject's (`store._log.log_id`), for a new log. A `.col`'s
+    `log_id`: the subject's (`store.log_id`), for a new log. A `.col`'s
     header carries its log's id, so the physical hash in each
     SegmentCompacted does too: twins with ids of their own would write
     facts, and audits, that differ in that hash alone. Options were
@@ -565,12 +641,13 @@ def open_keeping_store(
     """
     log = KeepingLog(medium, config.segment_size, new_log_id=lambda: log_id)
     try:
-        return TimeSeriesStore(
+        store = TimeSeriesStore(
             log, config.checks, notifier, clock, retention=config.retention, ha=config.ha
         )
     except BaseException:
         log.close()
         raise
+    return with_log(store, log, medium)
 
 
 # --- local recovery: the full read kept as the oracle ---------------------------------
@@ -584,10 +661,8 @@ def copied(m: MemoryMedium) -> MemoryMedium:
     start repairs its medium (finish_recovery) and the live store goes on.
     """
     after = MemoryMedium()
-    for name, file in m._files.items():
-        copy = _File(file.base)
-        copy.entries = list(file.entries)
-        after._files[name] = copy
+    for name in m.names():
+        after.replace(name, m.content(name), base_of(name))
     return after
 
 
@@ -603,33 +678,15 @@ def open_full_read_store(
     The twin of `open_keeping_store`: the same settings, on `TenantLog(...,
     full_read=True)`, which reads every retained segment, checks the chain
     from the oldest, and replays the store from there (docs/adr/0042,
-    "Two modes, one recovery: `full_read`"). A snapshot section the store
-    refuses is WALCorrupted, as the root reports it (`gregoreo.ingest._open`), so
+    "Two modes, one recovery: `full_read`"). Built by the root's builder, so
     the two starts are compared by exception type too. `log_id`: for a new
     log, as for `open_keeping_store`.
     """
     log = TenantLog(medium, config.segment_size, new_log_id=lambda: log_id, full_read=True)
-    try:
-        return TimeSeriesStore(
-            log, config.checks, notifier, clock, retention=config.retention, ha=config.ha
-        )
-    except MalformedState as error:
-        log.close()
-        raise WALCorrupted(f"snapshot: {error}") from error
-    except BaseException:
-        log.close()
-        raise
-
-
-def bounds(store: TimeSeriesStore) -> tuple[int | None, int | None]:
-    """The sample times the store's batch accepts now, (oldest, newest), None for
-    no bound, as append_batch takes them: within the TTL and the future margin
-    of the store's clock."""
-    retention = store._retention
-    if retention is None:
-        return None, None
-    now = store._clock()
-    return now - retention.ttl_ms, now + retention.future_margin_ms
+    store = ingest.open_store_over(
+        log, config.checks, notifier, clock, retention=config.retention, ha=config.ha
+    )
+    return with_log(store, log, medium)
 
 
 def forge_snapshots(log: TenantLog, change: Callable[[Snapshot], Snapshot]) -> None:

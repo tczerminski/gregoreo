@@ -16,8 +16,8 @@ would leave in the hot tail), for each `COL_RECORD_TARGET` asked for
 3. the records are appended, one by one, to a new `.col` on a
    `DiskMedium` in a temporary directory beside DATA (the same disk), as
    `TenantLog.write_compaction` appends them on the writer thread: each
-   append written, checked by `fstat` and synced (`F_FULLFSYNC` on macOS,
-   `fdatasync` on Linux). That time is what the writer spends per roll on
+   append written, checked by `fstat` and synced (`fdatasync`; Linux only,
+   ADR 0052). That time is what the writer spends per roll on
    the `.col`, split into slices between batches.
 
 The commit adds two more synced appends that don't depend on the target

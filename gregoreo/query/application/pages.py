@@ -3,7 +3,7 @@ the LSN it was rendered at (the status page, live, is fragments.py's). Each
 answers one question (docs/adr/0045, the status board):
 
 - an alert (`episode_page`): why did it happen, and who knows? Drawn in
-  alert_page.py, re-exported here: the two pages together outgrew the
+  alert_page.py, its own module: the two pages together outgrew the
   module limit (about 600 lines), and the alert page, the one with charts
   and strips, is the cohesive part to cut off;
 - a check (`check_page`): how is it behaving? Its state as a badge with its
@@ -29,14 +29,6 @@ from collections.abc import Collection, Mapping
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import series_text
 from gregoreo.query.application.alert_cards import definition_html, identity_title
-
-# The alert page, its own module (alert_page.py: why the cut is there), and
-# its names still importable from here, where the callers have found them.
-from gregoreo.query.application.alert_page import CHART_HEIGHT as CHART_HEIGHT
-from gregoreo.query.application.alert_page import CHART_WIDTH as CHART_WIDTH
-from gregoreo.query.application.alert_page import PHONE_HEIGHT as PHONE_HEIGHT
-from gregoreo.query.application.alert_page import PHONE_WIDTH as PHONE_WIDTH
-from gregoreo.query.application.alert_page import episode_page as episode_page
 from gregoreo.query.application.evidence import CheckAnswer, EpisodeSummary
 from gregoreo.query.application.fact_text import title
 from gregoreo.query.application.facts import LabelsObject

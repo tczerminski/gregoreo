@@ -33,6 +33,14 @@ what a refused sample decided; `Admitted` is what `append_batch` then
 makes durable.
 → [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
 
+**ADR (`docs/adr/NNNN-kebab-title.md`).** An architecture decision record:
+one decision, with its context, the options, what was decided, the
+consequences, its status and date. Self-contained, numbered in order and
+listed in `docs/adr/README.md`. A decision changed later is an amendment
+with its date, or a new ADR that marks the old one "Superseded by NNNN";
+none is deleted. The only design record gregoreo keeps.
+→ [ADR 0000](adr/0000-record-decisions.md)
+
 **Aggregating shard (planned).** A full shard whose input is facts that
 other shards report: each written to its own WAL with its *provenance*,
 duplicates dropped by it, and global checks (*`all_firing`*,
@@ -184,7 +192,8 @@ audit log from closed WAL segments: it copies every event but the samples
 into *audit chunks*, and resolves each decision's reference to its deciding
 sample into labels, value and time, so entries still read on their own.
 Its progress comes back to `ingest` as a fact, and retention waits for it.
-Today `ingest` writes `audit.log` itself, and decisions are not in the WAL.
+Today `ingest` writes `audit.log` itself; a sample's decisions are already
+in the WAL ([ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md)).
 → [ADR 0031](adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)
 
 **Axis tick (`chart_text.axis_ticks`, `g.x-tick`).** A label on an
@@ -281,26 +290,14 @@ hash to it. Integrity, not authentication (unkeyed). Not the physical hash.
 projection*): it follows the series its matcher selects, keeps a *series
 state* per series and emits alert transitions. It judges each sample in
 the write path, as soon as the sample is durable. The one kind of check,
-with no type name. An extended finite state machine (eFSM): the *series
-phase* is its finite state, the series state's window and last seen time
-its extended variables, the debounces and `max_gap` its guards, and the
-*transition table* (`TRANSITIONS`) the one place its transitions live.
+with no type name. The aggregate over its series: it runs the *series
+phase machine* over each of them, and reads its threshold, debounces and
+`max_gap` through it (read-only: a built check's guards cannot be
+assigned).
 → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
 [ADR 0066](adr/0066-names-in-the-code-are-the-glossarys-terms.md),
 [`checks/check.py`](../gregoreo/facts/domain/checks/check.py),
-[`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
-
-**Check batch (`CheckBatch`, `Check.batch()`).** What a check will
-decide for a batch's samples, known before they are durable, with the
-check left as it was. It keeps an overlay of only what the batch touched
-(the states of its series, their groups' firing counts, the series it
-defined); reads fall through to the check, and discarding the batch
-discards the overlay. `decide` returns the *tentative decisions* of one
-sample, `define` adds a series defined earlier in the batch, and `undo`
-takes back the last unit (one `decide`, with its `define`), once. It
-decides through the check's one pure step (`Check._decide`), the
-same step `apply` uses. The registry's `RecordBatch` is its precedent.
-→ [`checks/batch.py`](../gregoreo/facts/domain/checks/batch.py)
+[`checks/series_phase_machine.py`](../gregoreo/facts/domain/checks/series_phase_machine.py)
 
 **Check contract.** What every check is: a pure in-memory function
 `(state, event) -> (new state, decisions)`, with no I/O, no clock, no
@@ -315,7 +312,10 @@ future Wasm plugins and the Rust port too. →
 **Check identity (`name@version`).** What a running check is known by: its
 name and a 16-hex-char hash of its definition (`Check.identity`). Change any
 parameter and it is a new identity, which starts fresh. Not the name alone:
-two versions of `cpu_high` are two identities.
+two versions of `cpu_high` are two identities. The threshold is held as a
+float (`Check.threshold`), the one value the version hashes and `evaluate`
+compares; the config refuses an integer threshold a float cannot hold
+exactly (`2**53 + 1`), naming the nearest float.
 → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
 **Check language (planned).** gregoreo's own rule language, not PromQL
@@ -329,7 +329,7 @@ compiles to the same tree. Specified by the *check language standard*.
 
 **Check language standard.** The normative specification of the check
 language, [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md): the canonical form,
-every operator, the phase machine, limits, diagnostics and floating-point
+every operator, the series phase machine, limits, diagnostics and floating-point
 rules. It binds the Python reference and the Rust port, and its diagrams,
 trees, refusals and step tables are the *conformance cases* both must
 pass. A draft: its open issues are its Appendix A.
@@ -378,11 +378,11 @@ the answers' string `cause` key are *signature* tags; `Recorded.cause`
 and `BACK` are the *trigger*; `QuarantineCause`, *`DecidingSample`* and
 *`DropCause`* are the audit's readable copies of a cited fact. The audit
 copies, one hop, each cited fact whose kind it does not hold (a sample,
-a wall-clock tick). → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
+a `WallClockTicked`). → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Clock (of a stream, planned; `"clock"` in evidence).** Which time a
 *stream* of the check language runs on: `data` (sample timestamps and the
-watermark) or `wall` (wall-clock ticks). Both are made of facts; no check
+watermark) or `wall` (`WallClockTicked` facts). Both are made of facts; no check
 reads a clock. An operator never mixes the two. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 5
 
 **Closed by (`closed_by`; today the answers' string `cause`, planned
@@ -547,6 +547,15 @@ decimals its exporter wrote, refused beyond 2 ulp, recorded in
 `meta.rounded`). → [ADR 0041](adr/0041-codec-corpus.md),
 [`bench/corpus/README.md`](../bench/corpus/README.md)
 
+**Crash-only.** The rule that whatever ends the writer thread other than
+`Writer.stop` ends `ingest`'s process too: `on_fatal` is called once and the
+process exits (70), and the way back is recovery from the WAL. **Fail-stop**
+is its orderly case, a log failure; crash-only also covers anything else
+that escapes the writer thread's loop.
+→ [ADR 0033](adr/0033-remote-write-ingestion.md),
+"Amended 2026-12-22: the writer is crash-only",
+[`writer.py`](../gregoreo/ingest/infrastructure/writer.py)
+
 **Crash sweep.** A test that cuts a scenario at every write (or every
 system call) it makes, one cut per run, and checks what recovery makes of
 each cut: that it starts, keeps everything acknowledged, and reaches only
@@ -573,6 +582,16 @@ some `ConfigApplied` listed an identity of it and the newest lists none
 retention. Not a removed *version*: a name with a newer version live is a
 live check. → `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
+**Dead-code whitelist (`vulture_whitelist.py`).** The names the dead-code
+gate (vulture over `gregoreo/`, in the gates) reports with no caller in
+`gregoreo/` but keeps on purpose, one `name  # reason` line each: names the
+standard library reads by name, `TypedDict` keys, *test seams*, codec
+halves fuzzed on their own, write paths waiting for their entry point, and
+records. A name that lives only so a test can read it is not one of them:
+it is removed. An entry leaves with its use: a test fails when vulture no
+longer needs it. → [ADR 0069](adr/0069-dead-code-is-a-gate.md),
+[`tests/test_vulture_gate.py`](../tests/test_vulture_gate.py)
+
 **Debounce (`debounce`, `resolve_debounce`; `Samples`, `Duration`).** How
 long a `threshold` check's condition must hold before the series fires
 (`debounce`) or resolves (`resolve_debounce`). Meanwhile the series is
@@ -597,7 +616,7 @@ snapshot state), so `Samples(n)` and the config refuse a larger n, and a
 [`ingest/application/config.py`](../gregoreo/ingest/application/config.py)
 
 **Deciding (`Deciding`).** The write path's tentative side: per batch,
-each applied check's *check batch*, asked for a sample's decisions before
+each applied check's *scratchpad*, asked for a sample's decisions before
 the sample is written, so they go into its unit (`decide`), and taken
 back with a unit the log refuses (`undo`). A known series goes to the
 checks of its route, one defined in the batch to those that observe it.
@@ -634,8 +653,8 @@ notifier its *alert transitions*. → [`checks/decisions.py`](../gregoreo/facts/
 
 **Decision ledger (`DecisionLedger`, `Mismatch`).** Holds a sample's
 recorded *decisions* to the ones `apply` just decided again, live and on
-replay: `applied` opens a sample with what each identity that applied it
-decided, `recorded` takes each decision entry after it, and `ended` ends
+replay: `applied` opens a sample with its LSN and what each identity that
+applied it decided, `recorded` takes each decision entry after it, and `ended` ends
 the comparison at the first entry that is not one of them (`close` at the
 end of a batch or of the log), saying what was left unmatched. Compared
 in order, by `==`. A `Mismatch` is one difference: recorded but not
@@ -814,10 +833,10 @@ start and the live store (`LocalEqualsFullRead`).
 timeout: an alert nobody acknowledges within a level's timeout goes to
 the next level; acknowledge and resolve end it. An explicit finite state
 machine whose every transition is a fact, and whose timeouts are decided
-by *wall-clock ticks*, never by a timer. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
+by *`WallClockTicked`* facts, never by a timer. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 
 **Evaluation semantics number (`EVALUATION_SEMANTICS`).** The number of
-what `Check.evaluate` and its phase machine decide, 1 today. It
+what the *series phase machine* (`SeriesPhaseMachine.evaluate`) decides, 1 today. It
 is the second key of every check's definition (`"semantics"`,
 after `"type"`), so it is hashed into every version. Bumped by a change
 that decides differently for some input, it gives every check a new
@@ -911,8 +930,8 @@ config row is `EpisodeConfigRow` (evidence.py), which always has its `change`. B
 write or sync): it stops accepting, answers what waits with 503, and exits
 70, so a supervisor restarts it and recovery replays the log. Not retried
 in place: a failed fsync can't be trusted (fsyncgate). Not used for a
-failed compaction build, which loses nothing.
-→ [ADR 0039](adr/0039-the-disk-medium.md)
+failed compaction build, which loses nothing. The orderly case of the
+**Crash-only** rule. → [ADR 0039](adr/0039-the-disk-medium.md)
 
 **`finish_recovery`.** The step after every recovered event was read: the
 repairs (torn tails cut, superseded catalog generations and a settled
@@ -939,7 +958,7 @@ The manifest records it (`ManifestEntry.compacted`, FORM 0 or 1).
 constant like `COL_RECORD_TARGET` included) means a new version or a
 migration. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Framing (of a `COL_BLOCK` record, `_framed_blocks`).** Reading a block
+**Framing (of a `COL_BLOCK` record, `framed_blocks`).** Reading a block
 record as blocks head to head that fill it exactly, by their 12-byte heads,
 without decoding them. `expand` frames every record; a range read frames
 each record it decodes from, and refuses an index entry that is not one
@@ -977,9 +996,10 @@ segment whose build fails every time holds back every newer one until
 retention deletes it. Accepted and made visible: each WARNING names the
 stuck segment and the backlog. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Held samples (`SeriesRegistry.held()`).** The samples the registry holds
-in memory, all series summed: what eviction by position bounds, at most
-the hot tail's samples plus one per series.
+**Held samples (`TimeSeriesStore.held(matcher)`,
+`SeriesRegistry.held_samples`).** The samples the registry holds in memory,
+all series summed: what eviction by position bounds, at most the hot tail's
+samples plus one per series.
 → [ADR 0042](adr/0042-local-recovery.md)
 
 **Hot tail.** The active segment and the newest closed one, always plain
@@ -1038,13 +1058,21 @@ ADR 0032; the query process is the other. Called `serve` before 2026-12-13
 (ADR 0032's amendment); the HTTP function `http_ingest.serve` keeps its name.
 Its memory is meant to be O(series + checks) with no samples: check
 states, the registry, routing and each series' newest sample. The hot
-tail's samples it holds today serve `read_series`, which leaves for
-`query`, and the duplicate check of a resent batch: with only the newest
+tail's samples it holds today serve one thing, the duplicate check of a
+resent batch (`read_series` reads the log on disk): with only the newest
 sample held, a resend older than it would be refused as late. Whether a
 resent batch of several scrapes stays idempotent there is open (ADR 0032's
 amendment, "What `ingest` keeps in memory"). The hot tail itself stays on
 disk.
 → [ADR 0039](adr/0039-the-disk-medium.md)
+
+**Injected option.** An argument of a constructor or an opener through
+which a test gives its own part, to place events without a real clock,
+thread or process: `LiveShard`'s `coalescing_wait`, a store's `clock`, the
+compactor's `executor_factory`, the series cache's `feed`. gregoreo runs
+with the default or, where there is none (`feed`), with what its
+composition root passes. Not a *test seam*, which nothing in `gregoreo/`
+calls. → [ADR 0070](adr/0070-tests-use-public-api-only.md)
 
 **Journal (`Journal`).** `deliver`'s *notification sink* today: a local
 file with one compact JSON line per notification, each synced, carrying
@@ -1066,7 +1094,7 @@ until a reopen). Its events are `Journal.Event` (`SEALED`, `APPENDED`,
 
 **Key (of a stream, planned).** What tells the parts of a *stream* apart:
 a series (all its labels), or the values of a list of label names after
-an aggregation. The phase machine runs once per key of a check's final
+an aggregation. The series phase machine runs once per key of a check's final
 stream. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 4.5
 
 **Label normalization (`normalize_labels`).** The one rule every ingest
@@ -1166,14 +1194,14 @@ the facts after it (`_advance`: `SegmentCompacted` changes a form,
 refused (`_manifest_refusal`). A local start checks the older segments'
 files against it. → [ADR 0042](adr/0042-local-recovery.md), "The manifest"
 
-**Marble diagram (`marble` block).** A picture of a check's phase machine
+**Marble diagram (`marble` block).** A picture of the series phase machine
 in a Markdown file: a fenced block with the language `marble`, one row per
 line (`check:`, `series:`, `t:`, `value:`, then the expected `count:`,
 `phase:`, `notify:`; `●` the alert fired, `○` it resolved), one column
 per sample. A test feeds the `value:` row
 to a real `Check` and fails, naming file, line and column, when
 the diagram claims something the check does not do. →
-[checks.md](../gregoreo/facts/docs/checks.md#the-phase-machine-drawn),
+[checks.md](../gregoreo/facts/docs/checks.md#the-series-phase-machine-drawn),
 [ADR 0043](adr/0043-one-check-type.md),
 [`tests/marble.py`](../tests/marble.py),
 [`tests/test_marble_docs.py`](../tests/test_marble_docs.py).
@@ -1235,6 +1263,11 @@ contribution, a window with too few points, a NaN result. Not zero and
 not an alert: it changes no phase. Not silence either, which emits
 nothing; `absent` is what turns silence into a value.
 → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 4.6
+
+**Node.** One host of a replicated gregoreo: it runs its own `ingest`,
+which writes its own WAL, and never writes another node's log. Not a
+**Replica (HA)**, which is a member of a sender's HA cluster.
+→ [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-22-the-single-writer-is-a-permanent-invariant)
 
 **Notification (`Notification`).** What the store hands the notifier: an
 `AlertTransition` or a `CheckRemoved`. Not the delivery itself, which is
@@ -1334,8 +1367,10 @@ included; an end with nowhere to go is a `<span aria-disabled="true">`. A page h
 `--text`, `--green`, `--red`, `--yellow`, `--problem`, `--info`, `--link`,
 `--problem-ground`, `--problem-border`, `--quarantined-ground`,
 `--quarantined-border`).**
-The explorer's colours, one token per meaning, held in `svg_parts.py` and
-carried name for name by shard.css's `:root` (`LINK` is `--link`).
+The explorer's colours, one token per meaning, held in shard.css's `:root`;
+each one Python draws with is in `svg_parts.py` too, name for name (`TEXT`
+is `--text`), and `--link` and the banners' tints are the stylesheet's
+alone.
 Derived in OKLCH: the neutrals one hue on a rising lightness ramp, the six
 semantic hues one lightness and one chroma, the definition versions' hues
 (`NEUTRAL_HUES`) likewise, a banner's ground and border tints of its
@@ -1366,7 +1401,7 @@ the series phase machine: `PENDING_ENTERED`, `PENDING_CANCELLED`, `FIRED`,
 (a sample past `max_gap` restarts the running *window* and keeps the
 phase) and `DROPPED` (the series was dropped). Named for what happened, not
 for the pair of phases: ok → firing and pending → firing are both `FIRED`.
-`Check.edge(before, after)` names the edge one sample took, or
+`SeriesPhaseMachine.edge(before, after)` names the edge one sample took, or
 None when the phase is the same and no window restarted (a count going up).
 → [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
@@ -1531,6 +1566,15 @@ decision's `cause` key (`sample`, `config`, `series_dropped`,
 [ADR 0045](adr/0045-query-process-and-explain.md),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
+**Remote write (`remote_write.decode`, `WRITE_PATH`).** Prometheus' protocol
+for pushing samples: a protobuf `WriteRequest` in one snappy block (or, as
+vmagent may send it, one zstd frame) POSTed to `/api/v1/write`, version
+1.0. One of the two ways samples enter `ingest`, beside the Prometheus text
+format; Prometheus and vmagent send it unchanged. Decoded by hand, with the
+standard library only.
+→ [`ingest/adapters/remote_write/`](../gregoreo/ingest/adapters/remote_write/),
+[ADR 0033](adr/0033-remote-write-ingestion.md)
+
 **Replay (marble diagram, `static/chart.js`).** On an alert's page, the
 button under a marble diagram that reveals its columns (`data-step`) one
 at a time, the count, phase and notify rows with their value; a second
@@ -1629,6 +1673,30 @@ never the target, as the figure: over the full segments (every one but the
 last, which the corpus' end cuts short) and over all of them. → [ADR 0041](adr/0041-codec-corpus.md),
 [ADR 0040](adr/0040-compacted-segments.md)
 
+**Scratchpad (`CheckScratchpad`, `RecordScratchpad`, `ScrapingScratchpad`).**
+Tentative decisions for the record about to be written, kept on the side
+and dropped after it: the aggregate it was made from is left as it was,
+and changes only in `apply`, once the record is durable. A scratchpad
+lives for one batch of samples and keeps an overlay of only what the
+batch touched; reads fall through to its aggregate, and discarding the
+scratchpad discards the overlay. Each one's `undo` takes back the last
+unit, once, for a sample the log then refuses. A check's
+(`CheckScratchpad`, made by `Check.scratchpad()`) holds its phase and
+alert decisions: the states of the series it sampled, their groups'
+firing counts and the series it defined; `decide` returns the
+*tentative decisions* of one sample, `define` adds a series defined
+earlier in the batch, and it decides through the check's one pure step
+(`Check._decide`), the same step `apply` uses. The registry's
+(`RecordScratchpad`, made by `SeriesRegistry.scratchpad()`) holds
+definitions and duplicates (`record`), the check's precedent. The
+scraping leader's (`ScrapingScratchpad`, made by `HALeaders.scratchpad()`)
+holds the leaders' elections and `last_seen` moves (`decide`). "Batch"
+stays the word for the samples one request carries.
+→ [ADR 0066](adr/0066-names-in-the-code-are-the-glossarys-terms.md),
+[`checks/scratchpad.py`](../gregoreo/facts/domain/checks/scratchpad.py),
+[`ingest/domain/registry.py`](../gregoreo/ingest/domain/registry.py),
+[`facts/domain/ha.py`](../gregoreo/facts/domain/ha.py)
+
 **Second look (`SecondLook`, `judge`, `TRANSITIONS`).** The machine both
 `query` followers judge each poll with: FOLLOWING, DOUBTING (a *doubt*)
 and STOPPED (a `problem`), its edges in one table, a look from STOPPED
@@ -1698,23 +1766,36 @@ place state changes, live and at recovery alike.
 → [ADR 0004](adr/0004-series-definitions-and-ids.md), [ADR 0042](adr/0042-local-recovery.md)
 
 **Series phase (`SeriesPhase`; `ok`, `pending`, `firing`, `resolving`).**
-Where one series of a check stands in its debounce machine:
+Where one series of a check stands in the *series phase machine*:
 `ok`, `pending` (above the threshold, waiting out its debounce), `firing`,
 `resolving` (back under it, waiting out its resolve debounce). The strips
 draw it: `ok` green and `firing` red, filled; `pending` and `resolving`
 hatched in their destination's hue (on its way to `firing`, to `ok`).
 Spelled lowercase everywhere a reader reads it; the marble notation's
 codes (`OK`, `PEND`, `FIRE`, `RESOLV`) are shown only in a diagram's
-legend, beside their words. The finite state of the check's eFSM; its
+legend, beside their words. The finite state of the series phase machine; its
 moves are the *transition table*'s (`TRANSITIONS`). Outward, as its
 alert sees it, a series only fires or does not: `SeriesState.firing` is
 true in `firing` and `resolving`, false in `ok` and `pending`; anything
 else about a series is asked of its phase.
-→ `facts/domain/checks/check.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md),
+→ [`checks/series_phase_machine.py`](../gregoreo/facts/domain/checks/series_phase_machine.py), [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md),
 [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
+**Series phase machine (`SeriesPhaseMachine`).** The extended finite
+state machine (eFSM) one series of a check runs: the *series phase* is its
+finite state, the *series state*'s window and last seen time its extended
+variables, the threshold, the debounces and `max_gap` its guards, and the
+*transition table* (`TRANSITIONS`) the one place its transitions live. A
+value of its four guards: `evaluate(state, sample)` moves a series state
+by one sample and asks the table for the move, `edge(before, after)` names
+the *phase edge* a sample took, `window(edge, before, after, now)` gives
+the *window* the edge records. A *check* runs one over each of its series;
+it holds no series of its own.
+→ [ADR 0066](adr/0066-names-in-the-code-are-the-glossarys-terms.md),
+[`checks/series_phase_machine.py`](../gregoreo/facts/domain/checks/series_phase_machine.py)
+
 **Series state (`SeriesState`, one of `SeriesState.Variant`).** One
-series' place in a check's automaton, one variant per *series phase*, each
+series' place in the *series phase machine*, one variant per *series phase*, each
 holding only what its phase has: `SeriesState.OK` (`last_seen`, none before
 the first sample), `SeriesState.Pending` and `SeriesState.Resolving` (the
 phase's `window`, `since` and `count`, and `last_seen`), `SeriesState.Firing`
@@ -1774,7 +1855,10 @@ becomes `cause.signature`. The page reads "closed by <signature>" from
 it either way.
 → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
-**Single writer.** `ingest` is the only process that writes the WAL. The
+**Single writer.** `ingest` is the only process that writes the WAL, a
+permanent invariant: no second writer is ever added, and under replication
+each node's `ingest` writes its own WAL
+([amendment of 2026-12-22](adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-22-the-single-writer-is-a-permanent-invariant)). The
 others (`compact`, `deliver`, `audit`, a cold-storage adapter; planned) report
 what has already happened to them as events. `ingest` accepts each as a fact
 or refuses it, checked against the log, as it does with samples. Events
@@ -1796,7 +1880,8 @@ waits behind a whole segment's writes. → [ADR 0040](adr/0040-compacted-segment
 **Snapshot.** The store's derived state, written at the start of every
 segment: check states, pending notifications, the delivery position, each
 series' newest time and newest sample, the last config, HA leaders, open
-problems, and the manifest of closed segments (codec version 4). A restart
+problems, and the manifest of closed segments (codec version 4).
+`TimeSeriesStore.snapshot(lsn)` takes one, for a roll to write. A restart
 restores checks from the newest one and replays the hot tail; no other
 sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
 [ADR 0042](adr/0042-local-recovery.md)
@@ -1889,13 +1974,28 @@ only: data time moves with a *watermark*, wall time with a *wall-clock
 tick*; a sample moves neither. Its rise (time advance) is how an operator
 learns that time passed with no data. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 5.3
 
-**Tentative decision.** A *decision* a *check batch* returns for a sample
+**Tentative decision.** A *decision* a check's *scratchpad* returns for a sample
 not yet durable, so it can be written in the same record as its sample.
 After the record is durable, `apply` decides the same one again and
 changes the check, and the *decision ledger* holds the two to each other;
 a refused sample's tentative decisions are taken back with `undo`, and a
-discarded batch leaves nothing behind. *Deciding* asks each check for them.
-→ [`checks/batch.py`](../gregoreo/facts/domain/checks/batch.py)
+discarded scratchpad leaves nothing behind. *Deciding* asks each check for them.
+→ [`checks/scratchpad.py`](../gregoreo/facts/domain/checks/scratchpad.py)
+
+**Test seam.** A documented public hook nothing in `gregoreo/` calls, which
+a test needs to drive or observe behaviour deterministically, since tests
+use public names only:
+`MemoryMedium.crash`, `tear`, `fail_after`, `failure_pending`, `content`
+and `replace` (with `TORN`, a torn record) and `Writer.pump_once` (the
+crash model's), `LiveShard.followers`, `LiveShard.parked`,
+`SeriesCache.hot_bytes`, `TimeSeriesStore.held`. Documented where it is
+defined, and kept by an entry in the *dead-code whitelist* unless
+`gregoreo/` uses the same name elsewhere. Not a value a test reads as its
+expectation, which the test holds itself. Not an *injected option* either,
+which gregoreo itself runs through. →
+[ADR 0070](adr/0070-tests-use-public-api-only.md),
+[ADR 0069](adr/0069-dead-code-is-a-gate.md),
+[ADR 0024](adr/0024-tested-like-sqlite.md)
 
 **Tier, tiered retention (planned).** A tier is one resolution of
 aggregates (for example 5 min or 1 h) that `downsample` writes and `query`
@@ -1948,7 +2048,9 @@ refuses (`WALCorrupted`, exit 65) and changes nothing.
 series phase machine's rule lives: 13 rows keyed (before, after, cause),
 10 caused by a sample and 3 by a dropped series, each naming its *phase
 edge*. `edge_of(before, after, cause)` looks a move up and raises an
-*illegal transition* for anything else. Not the *second look*'s
+*illegal transition* for anything else. `SampleEdge` is the type of the
+seven edges of the sample rows (every edge but `DROPPED`), what `edge_of`
+returns for the default cause. Not the *second look*'s
 `TRANSITIONS`, the follower machine's own table in `query`.
 → [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
@@ -1999,7 +2101,7 @@ discarded, not delivered; a config-added check then announces where it
 ended. → [ADR 0040](adr/0040-compacted-segments.md), "The hot tail";
 [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
-**Wall-clock tick (planned).** A fact in the log that says "the wall clock
+**Wall-clock tick (`WallClockTicked`, planned).** A fact in the log that says "the wall clock
 read T", reported to `ingest` by `deliver`, for example every 10 s per
 tenant. The wall clock may decide only which facts are written to the
 log (a sample admitted at the gate, a TTL `SeriesDropped`, a tick); no
@@ -2048,17 +2150,21 @@ records: none only for a `DROPPED` out of firing, every other edge one;
 an edge that opens a window (`PENDING_ENTERED`, `RESOLVING_ENTERED`,
 `WINDOW_RESTARTED`) with a count of 1. Next to `edge_of`, the other half
 of what makes a phase change possible; `SeriesPhaseChanged` and
-`PhaseEntry` both call it, so the rule lives in one place.
+`PhaseEntry` both call it, so the rule lives in one place. The side that
+produces a sample edge's window is `SeriesPhaseMachine.window`.
 → [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
 **Wire primitives (`wire`).** The log's one string format (u16 length,
-UTF-8: `_encode_str`, `_decode_str`), its one labels format (`encode_labels`,
+UTF-8: `encode_str`, `decode_str`), its one labels format (`encode_labels`,
 `decode_labels`) and the codes of the entries in an EVENTS record
 (`EntryType`). A leaf module every codec imports, so the log's codec and the
-decision codec do not import each other; `event_log` re-exports them.
+decision codec do not import each other; every codec imports them from
+here.
 → [`facts/infrastructure/wire.py`](../gregoreo/facts/infrastructure/wire.py)
 
-**Writer thread.** The one thread that calls the store: it merges waiting
+**Writer thread.** The thread that owns the store once `Writer.start` has
+computed the first view on its caller's thread: from then on it alone calls
+the store. It merges waiting
 HTTP requests into batches and runs posted items (compaction steps) between
 them. Only it changes the medium. It reads the store through `Writer.Store`,
 the port of the four members it calls (`append_batch`, `close`,

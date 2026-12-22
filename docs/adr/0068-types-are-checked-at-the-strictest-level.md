@@ -20,9 +20,11 @@ something more: to tell `self._run` in one class from another module's
 checker computes.
 
 Measured on the branch that set this up, with mypy 2.5.0 at the
-configuration below: 715 errors in 58 of the 112 files under `gregoreo/`
-(union-attr 173, attr-defined 103, arg-type 102, type-arg 86, index 53, …),
-and 8,380 in `tests/` and `bench/`, most of them unannotated functions.
+configuration below: 715 errors (counted on macOS; 712 in the gates'
+Linux container: amended 2026-12-20, below) in 58 of the 112 files under
+`gregoreo/` (union-attr 173, attr-defined 103, arg-type 102, type-arg 86,
+index 53, …), and 8,380 in `tests/` and `bench/`, most of them unannotated
+functions.
 `gregoreo/` held 77 `assert`s, 22 `# type: ignore`s or `cast`s, and pytest
 let warnings (an unclosed file, an unraisable exception in a finalizer)
 pass.
@@ -152,3 +154,125 @@ from construction instead of finding it among its facts, and the shard
 view holds the `DeliveryFailing` that opened its open delivery problem
 (`ShardView.outage`) instead of a reader looking it up on the timeline.
 
+## Amended 2026-12-20: the count is the gates' Linux count
+
+The 715 errors in the Context were counted on macOS. mypy checks the
+branches of `sys.platform` for the platform it runs on, so the same code
+gives another count elsewhere: in the gates' Linux container (ADR 0052)
+the same configuration gave 712. The Linux count is the one the gates
+see. The per-code figures beside it are from the macOS run.
+
+## Amended 2026-12-21: the decision ledger takes an entry's parts
+
+The store's dispatch matched on `entry.event` and then handed the whole
+entry to the decision ledger (`DecisionLedger.applied`, `recorded`,
+`fact`), to `inert` and to `closings`, which took `Recorded[SampleAppended]`,
+`Recorded[Decision]` and `Recorded[SeriesDropped]`. A class pattern
+narrows `entry.event` but never the generic `Recorded` around it, so each
+of the three call sites needed a narrowing (`holds`, or `is_decision` for
+the two kinds of decision) and a `raise` no input reaches, pinned with a
+`no cover` pragma: this ADR's fourth preference.
+
+Decided, by its first (typed away, no check at run time): those functions
+take the parts, the LSN and the event, with a decision's cause as a
+keyword-only `cause`. `applied(lsn, sample, decided)`, `recorded(decision)`,
+`fact(decision, labels, *, cause)`, `inert(decision, quarantined, *,
+cause)`, `closings(lsn, drop, ...)`. The three pinned raises are gone, and
+`is_decision` with them; the census of narrowings above loses it. At run
+time that is one `holds` call fewer per sample, live and on replay. The
+ledger builds a `Recorded` again only where it makes a `Mismatch`, which
+the store's quarantine takes whole; a sample has no cause, so the entry
+rebuilt equals the one dispatched.
+
+The sentence above, "a class pattern does not narrow a generic `Recorded`
+(`holds` does, at a pinned pragma)", still holds where an entry is kept
+whole (`holds` stays for those), but no pragma is pinned for it any more.
+
+The cost: a call site now holds two integers, the entry's LSN and its
+cause, which the type checker cannot tell apart once the entry is
+unpacked. `cause` is keyword-only so that the one passed is visible, and
+`fact` refuses a cause other than the open sample's LSN. `inert` cannot
+refuse one: any integer is a place against a quarantine. Its two call
+sites, the store's `_dispatch` and the warm-up from the log in
+`subscribe`, are held by tests instead: in
+`tests/test_decision_mismatch.py`, the entry's LSN given in place of its
+cause fails
+`test_a_projection_subscribed_after_a_live_mismatch_gets_the_mismatchs_decisions`
+at either site, and
+`test_a_live_mismatch_s_recorded_decisions_survive_a_crash_before_the_audit`
+at `_dispatch`.
+
+## Amended 2026-12-22: drawn arguments are checked against their annotations at run time
+
+mypy checks a `@given` test's body against its parameters' annotations,
+and nothing checks the strategies against them: `@given(st.integers())`
+feeding a parameter annotated `Labels` type-checks, runs, and every line
+after it reasons about a value of the wrong type. mypy does not compare
+`given`'s keywords with the decorated signature, so the strict gate above
+does not reach what the strategies produce. The same holds for a
+state machine's rules, which draw through `rule` and `initialize`.
+
+Options:
+
+1. **Leave it to review**: a lying annotation is found only by a reader.
+2. **typeguard's `check_type`**: a dependency for the tests, for the few
+   annotation forms the suite does not use.
+3. **A mypy plugin**: a function hook on `given` sees the keywords and
+   the strategies' inferred types and can type the decorator from them
+   (probed: it catches `st.text()` for `n: int`). Not chosen: it must
+   rebuild the wanted signature for `self`, fixtures, `parametrize`
+   arguments and positional strategies; a lie inside a container reaches
+   it as `SearchStrategy[list[Any]]` (`given` takes `SearchStrategy[Any]`,
+   so the element type is lost) and passes, as any strategy typed `Any`
+   does; a machine's rules need a second hook; and it binds the suite to
+   mypy's plugin API.
+4. **A run-time check in the standard library** (chosen), under a hundred
+   lines, for the forms the suite's annotations use.
+
+For state machines, Hypothesis has no public place to wrap a rule once it
+is made. Leaving the rules unchecked was weighed against exporting checked
+decorators; the decorators were chosen: about ten import lines.
+
+Decided:
+
+- `tests/drawn_types.py` compares each drawn argument with its parameter's
+  annotation before the test or the rule runs, and a mismatch fails it
+  with `DrawnTypeMismatch`, naming the function, the parameter, the
+  annotation and the drawn value's type.
+- `tests/conftest.py` hands every collected test to `check_drawn_types`,
+  which wraps a `@given` test's `hypothesis.inner_test` (Hypothesis reads
+  it on every run, so explicit `@example`s are checked too).
+- Every `RuleBasedStateMachine` in `tests/` imports `rule` and `initialize`
+  from `tests/drawn_types.py`, which wrap the function with the same check
+  and hand it to Hypothesis' own. A source scan,
+  `test_no_test_file_draws_through_hypothesis_own_rule_or_initialize`,
+  refuses a test file that reaches Hypothesis' own through any import of
+  `hypothesis`, so a new machine cannot go unchecked unseen.
+- Annotations are read on every call, not at collection: an annotation
+  that cannot be resolved (a type imported only under `TYPE_CHECKING`)
+  fails its own test with a `NameError` instead of stopping the session.
+- An annotation form the check does not know (`Never`, `LiteralString`, a
+  type variable) is refused with a `TypeError` that names it, so a new form
+  is added on purpose, never passed silently.
+
+Limits, accepted: a `NewType` is checked by its supertype (at run time a
+`SeriesId` is an `int`, so only a value of another class is caught); a
+generic class of the suite's own, or of any module but `builtins`,
+`collections.abc` and `collections`, is checked by its origin only, since
+its arguments need not be its elements; a `@given` test defined inside
+another test is not collected, so it is not checked; fixtures and
+`parametrize` arguments are not compared, since pytest, not a strategy,
+supplies them.
+
+Measured at this amendment: the suite's 141 collected `@given` tests draw
+261 parameters and the ten machine files' rules 98, all annotated (the
+check's own scenarios and canaries aside), and all matched, so no strategy
+and no annotation changed. A call costs 7.6 to 7.8 µs for `get_type_hints`
+and under 20 µs for the whole check (dev container, Python 3.14.11, three
+annotated parameters, 200,000 calls, three runs; 16.4 to 16.6 µs in one
+session and 19.2 to 19.7 µs in another, so the bound is what reproduces); an
+example takes milliseconds. The cost is about 1 % on the ten machine files
+under `CI=1` (101.8 s against 100.8 s), and within noise on the fuzz-heavy
+`tests/test_fuzz_decoders.py` (10.70 s and 10.98 s on, 10.82 s and 10.84 s
+off). What would change this: a type checker that compares strategies with
+annotations, which would make the run-time check redundant.

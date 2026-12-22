@@ -45,6 +45,8 @@ jobs:
         run: uv run --locked ruff format --check
       - name: Mypy
         run: uv run --locked mypy
+      - name: Vulture
+        run: uv run --locked vulture gregoreo/ vulture_whitelist.py --min-confidence 60 --ignore-decorators @override
 
   test:
     # Linux only (docs/adr/0052). The gates run in the image the laptops run
@@ -57,21 +59,26 @@ jobs:
     # the same image, so a test cannot be green on one CPython and red on the
     # other, and the Dockerfile and compose.yaml run on every push. Cost: the
     # image is built from scratch on every run, a fresh runner having no
-    # cached layers. The service runs the six commands of AGENTS.md,
+    # cached layers. The service runs the commands of AGENTS.md,
     # "Gates": pytest with and without the fuzzer, each failing below 100%
-    # branch coverage (docs/adr/0024), ruff, and mypy (docs/adr/0068). GitHub sets CI=true, which
+    # branch coverage (docs/adr/0024), ruff, mypy (docs/adr/0068) and
+    # vulture. GitHub sets CI=true, which
     # compose passes in and which loads the derandomized Hypothesis profile
     # (tests/conftest.py): the same examples, and so the same coverage, on
     # every run.
     runs-on: ubuntu-latest
-    # Not yet measured in the image on a runner. Estimated from the job it
-    # replaces: one pytest run and `-m process` took 6:30 and 9:37 on the
-    # runner (master runs 49771956661, 50040076323); the gates run pytest
-    # twice, plus ruff and the image build, so about 22 minutes; twice that
-    # is 45. A job timeout stops a hang from
-    # holding the runner for GitHub's default of 6 hours; the first runs set
-    # the measured figure.
-    timeout-minutes: 45
+    # Measured in the image on a runner: 26:20 for the job, its two pytest
+    # runs 12:32 and 12:11 (master run 50630705192). A pull request's run
+    # (51048604030) was much slower: its first pytest run took 23:25, and a
+    # timeout of 45 minutes cancelled its second at 94%, about 21 minutes in,
+    # with nothing hung. At that pace the whole job takes about 50 minutes (an
+    # extrapolation). That branch had about 12% more tests, and the same run
+    # was about 19% slower on one laptop, so most of the difference is put
+    # down to a slower runner: inferred from the times, not measured.
+    # Decided: 75, one and a half times those 50 minutes. A job timeout stops
+    # a hang from holding the runner for GitHub's default of 6 hours. Cost: a
+    # real hang holds it 30 minutes longer than 45 did.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Gates in the container (100% branch coverage)
@@ -162,6 +169,42 @@ jobs:
         env:
           GREGOREO_IT_REQUIRE_RUNTIME: "1"
         run: uv run --locked pytest -m lazyfs --no-cov -v
+
+  pip-audit:
+    # Known vulnerabilities in the locked packages, every group (the tests'
+    # and the benchmark's: the runtime has none). Not a gate in the sense of
+    # AGENTS.md, as nothing in the tree can make it green: an advisory
+    # published today turns it red with no change here. Here, it catches the
+    # pull request that locks a known-vulnerable version; the nightly
+    # catches the advisory that arrives without a commit.
+    # The tool: pip-audit (PyPA, the OSV and PyPI advisory databases, no
+    # account) over Safety, whose database needs a key for current data.
+    # How it runs: pinned and by uvx, so it enters neither uv.lock nor the
+    # image the gates run in (it pulls in pip and a resolver of its own).
+    # What it reads: an export of uv.lock, not an installed environment, so
+    # it audits what the lock pins whatever the runner has. The export is
+    # pinned and hashed, so --disable-pip reads it as it is; pip resolving
+    # it again could audit other versions than the lock's. --strict: a
+    # package pip-audit cannot collect fails the audit instead of passing
+    # unread. --all-extras and --no-emit-project change nothing today (no
+    # extras; no [build-system], so the project is not exported); they keep
+    # the export to the lock's packages, all of them, when either arrives.
+    # No `if` on the job or a step: an audit that runs only on some events
+    # is no audit on the others. On the runner's own Python: pip-audit only
+    # reads the list, CPython's patch cannot change what it finds.
+    runs-on: ubuntu-latest
+    # Measured 2026-12-20 in the dev image: well under a minute, most of it
+    # the first download of pip-audit; 5 stops a hung advisory server.
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: .tool-versions
+      - name: Known vulnerabilities in uv.lock
+        run: |
+          uv export --locked --all-groups --all-extras --no-emit-project --format requirements.txt --output-file "$RUNNER_TEMP/requirements.txt"
+          uvx pip-audit==2.10.1 --disable-pip --strict -r "$RUNNER_TEMP/requirements.txt"
 
   bench-smoke:
     # The full benchmarks run only on master (bench.yml); this catches a broken

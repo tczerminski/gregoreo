@@ -11,10 +11,11 @@ from gregoreo.facts.domain.checks.base import (
     Cause,
     MalformedState,
 )
-from gregoreo.facts.domain.checks.batch import CheckBatch
-from gregoreo.facts.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration, Samples
+from gregoreo.facts.domain.checks.debounce import Debounce, Duration, Samples
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
-from gregoreo.facts.domain.checks.phases import PhaseEdge, SeriesPhase, Window, edge_of
+from gregoreo.facts.domain.checks.phases import SeriesPhase
+from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
+from gregoreo.facts.domain.checks.series_phase_machine import SeriesPhaseMachine
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.events import (
     DomainEvent,
@@ -34,17 +35,9 @@ from gregoreo.facts.domain.series import Sample, SeriesId
 # type, the whole fleet at once, with no way back but removing and re-adding
 # each check. Bumping this number instead changes every check's
 # identity: each warms up and is announced as a new check (docs/adr/0056).
-# Bump it with any change to what `evaluate` or the phase machine decides;
+# Bump it with any change to what the series phase machine decides;
 # a change that decides the same (a refactor, a comment) keeps it.
 EVALUATION_SEMANTICS = 1
-
-
-# The most samples a window counts, the largest u32 COUNT holds. A Samples(n)
-# window never passes n (it fires at n), but a Duration window keeps counting
-# for as long as the value holds, so its count saturates here instead of
-# overflowing COUNT. The ceiling is debounce.MAX_SAMPLES, which Samples and
-# the config loader use too; the trade-off is written there.
-_COUNT_MAX = MAX_SAMPLES
 
 # A series' state inside a check snapshot: SERIES_ID|LENGTH, then LENGTH
 # bytes of SeriesState.encode. Preceded by a u32 count.
@@ -56,8 +49,14 @@ class Check:
     """Fires once the value has stayed above `threshold` for `debounce`,
     and resolves once it has stayed at or below it for `resolve_debounce`.
 
-    The phase machine, its diagram and its one transition table are in
-    `phases.py`.
+    The aggregate over the series a check observes: their states, their
+    groups, each group's count of firing series, the decisions, the
+    snapshot. Each series runs the series phase machine
+    (`SeriesPhaseMachine`, series_phase_machine.py), which holds the four
+    guards and what a debounce, data time and `max_gap` mean; its diagram
+    and its one transition table are in `phases.py`. The guards are
+    read-only properties over the machine: one copy, so the definition (and
+    the identity) and what is decided cannot disagree.
 
     One class, the one kind of check (docs/adr/0043): no base class for
     kinds. A base with abstract `initial`, `evaluate` and a state codec was
@@ -65,22 +64,11 @@ class Check:
     used, so its code is here and the state codec is the state's own
     (`SeriesState.encode`, `SeriesState.decode`).
 
-    With no debounce (`None`) the windowed phase is skipped (OK -> FIRING, FIRING -> OK).
-
-    A debounce is held in samples or in data time. `Samples(n)`: the n-th
-    sample in a row on the same side, the one that opened the window counted
-    as the first. `Duration(ms)`: a sample at least `ms` after the window's
-    first. Either is counted per series: each series has its own window.
-
-    Time is data time: durations are measured between sample timestamps, so
-    replaying the log reproduces exactly the same decisions. With `max_gap`
-    set, a sample arriving more than `max_gap` after the previous one restarts
-    a running window at that sample, its count at 1: nobody knows what the
-    value did during the silence, so it can't count towards a debounce. A gap
-    never changes the phase by itself; noticing that data stopped arriving
-    altogether is a job for a wall-clock based system alert. A NaN sample is
-    no sample (`apply` drops it before `evaluate`): it neither counts in a
-    window nor breaks one.
+    A debounce is counted per series: each series has its own window. A
+    gap never changes the phase by itself; noticing that data stopped
+    arriving altogether is a job for a wall-clock based system alert. A NaN
+    sample is no sample (`apply` drops it before `evaluate`): it neither
+    counts in a window nor breaks one.
 
     Two levels (gregoreo/facts/docs/checks.md, docs/adr/0028). Evaluation is per series:
     state, the for/resolve clocks and warm-up are facts about one series'
@@ -182,10 +170,34 @@ class Check:
         # here too, as a check built in code is no less configured.
         if not math.isfinite(threshold):
             raise ValueError(f"threshold must be a finite number, not {threshold}")
-        self.threshold = threshold
-        self.debounce = debounce
-        self.resolve_debounce = resolve_debounce
-        self.max_gap = max_gap
+        # One float, compared and hashed: as given, 2**53 + 3 hashed as 2**53 + 4 but
+        # decided as itself. Options and cost: docs/adr/0026 (amendment 2026-12-20).
+        self._machine = SeriesPhaseMachine(float(threshold), debounce, resolve_debounce, max_gap)
+
+    # The guards, read through the machine: stored once, so the definition
+    # (and the version hashed from it) cannot say one thing while the machine
+    # decides another. Options were four attributes beside the machine (two
+    # copies, and an assignment that changed the definition but not the
+    # decisions) or these properties (chosen). The cost: a built check's
+    # guards can no longer be assigned. Before, an assignment changed what the
+    # check decided and what definition() said, while the version, cached at
+    # the first read, kept naming the old definition: two definitions under
+    # one identity (ADR 0026).
+    @property
+    def threshold(self) -> float:
+        return self._machine.threshold
+
+    @property
+    def debounce(self) -> Debounce | None:
+        return self._machine.debounce
+
+    @property
+    def resolve_debounce(self) -> Debounce | None:
+        return self._machine.resolve_debounce
+
+    @property
+    def max_gap(self) -> int | None:
+        return self._machine.max_gap
 
     @property
     def independent_by(self) -> tuple[str, ...]:
@@ -225,8 +237,8 @@ class Check:
             "semantics": EVALUATION_SEMANTICS,
             "name": self.name,
             "matcher": dict(self._matcher),
-            # float(): 1 and 1.0 are the same threshold but different JSON.
-            "threshold": float(self.threshold),
+            # A float (__init__): 1 and 1.0 are one threshold and one JSON.
+            "threshold": self.threshold,
             "debounce": _describe(self.debounce),
             "resolve_debounce": _describe(self.resolve_debounce),
             "max_gap": self.max_gap,
@@ -255,11 +267,11 @@ class Check:
         # Computed per read it cost a json.dumps and a SHA-256, about 4 µs,
         # and the write path read it about 3K + 2R times per sample (K checks
         # configured, R routed). A check that could change after it is built
-        # would need this computed again, or its old version kept. At the
-        # first read, not in __init__: a subclass's definition() may read
-        # attributes it sets after calling Check's __init__. Not
-        # functools.cached_property: checks import only pure modules, and an
-        # attribute does the same.
+        # would need this computed again, or its old version kept; its guards
+        # are read-only properties, so it cannot. At the first read, not in
+        # __init__: a subclass's definition() may read attributes it sets
+        # after calling Check's __init__. Not functools.cached_property:
+        # checks import only pure modules, and an attribute does the same.
         if self._version is None:
             canonical = json.dumps(self.definition(), sort_keys=True, separators=(",", ":"))
             self._version = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
@@ -269,31 +281,11 @@ class Check:
     def identity(self) -> str:
         return f"{self.name}@{self.version}"
 
-    @staticmethod
-    def edge(before: SeriesState.Variant, after: SeriesState.Variant) -> PhaseEdge | None:
-        """The edge of the series lifecycle one sample took, or None for no fact.
-
-        A sample that keeps the phase is a fact only when it restarted the
-        running window (a sample past `max_gap`): its start moved. A count going
-        up is no fact; the next phase change carries the window. Every other
-        pair is the table's to name or to refuse (phases.edge_of).
-        """
-        before_window, after_window = SeriesState.window_of(before), SeriesState.window_of(after)
-        if before.phase is after.phase and (
-            None if before_window is None else before_window.since
-        ) == (None if after_window is None else after_window.since):
-            return None
-        return edge_of(before.phase, after.phase)
-
     def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
-        after = self._step(current, sample)
-        # The table, not this match, says which moves exist. Options were
-        # trusting the match (two places that could drift apart) or asking
-        # the table for every move (chosen): a move the table lacks raises
-        # IllegalTransition, and the store quarantines the check instead of
-        # recording a phase nobody drew. The cost is one dict lookup a sample.
-        self.edge(current, after)
-        return after
+        """The state one sample moves a series to: the series phase machine's
+        step. A method of the check's, over the machine, so a test double can
+        decide otherwise for one check."""
+        return self._machine.evaluate(current, sample)
 
     def phase_change(
         self,
@@ -304,47 +296,12 @@ class Check:
     ) -> SeriesPhaseChanged | None:
         """The lifecycle edge `sample` made a series take (`after` its state), or None.
         A drop's edge is decided in `apply`."""
-        edge = self.edge(before, after)
+        edge = SeriesPhaseMachine.edge(before, after)
         if edge is None:
             return None
-        now = sample.timestamp
-
-        def _window_of() -> Window | None:
-            """The window a sample-caused edge records (decisions.SeriesPhaseChanged).
-
-            A cancelled window is the one before the sample. A FIRED or RESOLVED one is
-            the window that held, the sample included: the same window `_step` measured,
-            from `_continued`, so the two can't disagree on a gap; out of OK or FIRING
-            (no wait) it is the sample alone. An opened or restarted window is the one
-            `after` holds, (now, 1).
-            """
-            # A cancelled edge leaves PENDING or RESOLVING, and an entered or
-            # restarted one lands in one (the edge table): the window is
-            # there, and SeriesPhaseChanged refuses an edge without its own.
-            match edge:
-                case PhaseEdge.PENDING_CANCELLED | PhaseEdge.RESOLVING_CANCELLED:
-                    return SeriesState.window_of(before)
-                case PhaseEdge.FIRED | PhaseEdge.RESOLVED:
-                    match before:
-                        case SeriesState.Pending() | SeriesState.Resolving():
-                            return Window(*self._continued(before, now))
-                        case (
-                            SeriesState.OK() | SeriesState.Firing()
-                        ):  # pragma: no branch (the four variants are every state)
-                            return Window(now, 1)
-                # DROPPED is no sample's edge (`edge` asks the table for a
-                # sample's); it shares this arm so the match is exhaustive with no
-                # wildcard, and out of OK `after` has no window.
-                case (
-                    PhaseEdge.PENDING_ENTERED
-                    | PhaseEdge.RESOLVING_ENTERED
-                    | PhaseEdge.WINDOW_RESTARTED
-                    | PhaseEdge.DROPPED
-                ):  # pragma: no branch (the six edges are every edge)
-                    return SeriesState.window_of(after)
-
+        window = self._machine.window(edge, before, after, sample.timestamp)
         return SeriesPhaseChanged(
-            self.name, self.version, series_id, before.phase, after.phase, _window_of()
+            self.name, self.version, series_id, before.phase, after.phase, window
         )
 
     def observes(self, labels: Labels) -> bool:
@@ -474,8 +431,8 @@ class Check:
         definition, and changes nothing.
 
         The one place a sample is decided. `apply` stores what it returns;
-        a CheckBatch keeps it in its overlay. Options were a second copy of
-        this logic in the batch (two places that could drift) or this step
+        a CheckScratchpad keeps it in its overlay. Options were a second copy of
+        this logic in the scratchpad (two places that could drift) or this step
         both call (chosen), so a tentative decision is the applied one.
         """
         if math.isnan(sample.value):
@@ -505,10 +462,10 @@ class Check:
             )
         return after, firing + (1 if now else -1), decisions
 
-    def batch(self) -> CheckBatch:
+    def scratchpad(self) -> CheckScratchpad:
         """Decides a batch's samples before they are durable, without
-        changing this check (see CheckBatch)."""
-        return CheckBatch(self)
+        changing this check (see CheckScratchpad)."""
+        return CheckScratchpad(self, self._groups, self._states, self._firing, self._decide)
 
     def drain(self) -> list[AlertTransition]:
         decided, self._outbox = self._outbox, []
@@ -589,99 +546,3 @@ class Check:
 
     def states(self) -> dict[SeriesId, SeriesState.Variant]:
         return dict(self._states)
-
-    def _continued(
-        self, current: SeriesState.Pending | SeriesState.Resolving, now: int
-    ) -> tuple[int, int]:
-        """The running window with the sample at `now` in it: (since, count).
-
-        A gap restarts it here, start and count alike: the samples before the
-        silence can't vouch for it, whichever measure the debounce uses.
-        """
-        gap = self.max_gap is not None and now - current.last_seen > self.max_gap
-        if gap:
-            return now, 1
-        return current.window.since, min(current.window.count + 1, _COUNT_MAX)
-
-    def _step(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
-        """The match of the diagram: the state one sample moves `current` to."""
-        now = sample.timestamp
-        above = sample.value > self.threshold
-        # By variant, then by `above`: a match on the pair can't be proved
-        # exhaustive by the type checker, one on the variants can, so a phase
-        # added later without its moves fails the gate, not a sample.
-        match current:
-            case SeriesState.OK():
-                if not above:
-                    return SeriesState.OK(now)
-                return self._wait(
-                    SeriesState.Pending, now, 1, now, self.debounce, then=SeriesState.Firing
-                )
-            case SeriesState.Pending():
-                if not above:
-                    return SeriesState.OK(now)
-                # This and RESOLVING's wait continue a window; the others open
-                # one at (now, 1).
-                since, count = self._continued(current, now)
-                return self._wait(
-                    SeriesState.Pending,
-                    since,
-                    count,
-                    now,
-                    self.debounce,
-                    then=SeriesState.Firing,
-                )
-            case SeriesState.Firing():
-                if above:
-                    return SeriesState.Firing(now)
-                return self._wait(
-                    SeriesState.Resolving,
-                    now,
-                    1,
-                    now,
-                    self.resolve_debounce,
-                    then=SeriesState.OK,
-                )
-            case SeriesState.Resolving():  # pragma: no branch (the four variants are every state)
-                if above:
-                    return SeriesState.Firing(now)
-                since, count = self._continued(current, now)
-                return self._wait(
-                    SeriesState.Resolving,
-                    since,
-                    count,
-                    now,
-                    self.resolve_debounce,
-                    then=SeriesState.OK,
-                )
-
-    @staticmethod
-    def _wait(
-        phase: type[SeriesState.Pending | SeriesState.Resolving],
-        since: int,
-        count: int,
-        now: int,
-        debounce: Debounce | None,
-        then: type[SeriesState.OK | SeriesState.Firing],
-    ) -> SeriesState.Variant:
-        """Stay in a windowed phase until the window has waited out `debounce`, then move on."""
-
-        def _held() -> bool:
-            """Whether a window that started at `since` and holds `count` samples (the
-            one at `now` included) has waited out `debounce`.
-
-            None (no wait) holds at once, so the windowed phase is skipped without a
-            special case in the machine. Samples counts the window's first sample
-            as 1, so Samples(1) holds at once too: the same as no debounce.
-            """
-            match debounce:
-                case None:
-                    return True
-                case Duration(ms):
-                    return now - since >= ms
-                case Samples(n):  # pragma: no branch (the three debounce shapes are every debounce)
-                    return count >= n
-
-        if _held():
-            return then(now)
-        return phase(Window(since, count), now)

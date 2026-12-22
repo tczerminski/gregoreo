@@ -57,7 +57,7 @@ from gregoreo.query.application.page_parts import alert_href, check_href
 from gregoreo.query.domain.episodes import ClosedBy
 from tests.board_tools import Node, badges, css_blocks, one, tree
 from tests.explain_store import WALL, A, B, NanBuggy, Receipts, hot, tenant, warm
-from tests.marble import _PHASES as MARBLE_PHASES
+from tests.marble import PHASE_WORDS as MARBLE_PHASES
 from tests.page_tools import answered
 from tests.stores import open_disk_store
 from tests.test_status_board import Board, board, under_quarantine  # noqa: F401  (the board's module fixture)
@@ -197,9 +197,11 @@ def said(root: Node) -> list[tuple[str, str]]:
             if isinstance(child, str) and child.strip():
                 text = child if code is None else re.sub(rf"\b{re.escape(code)}\b", "", child)
                 out.append((f"<{node.tag} {node.attrs}>", text))
-        for name in SAID_ATTRIBUTES:
-            if name in node.attrs:
-                out.append((f"<{node.tag}> {name}", node.attrs[name]))
+        out.extend(
+            (f"<{node.tag}> {name}", node.attrs[name])
+            for name in SAID_ATTRIBUTES
+            if name in node.attrs
+        )
     return out
 
 
@@ -236,7 +238,8 @@ def test_a_transition_sentence_spells_its_states_as_the_domain_does(board: Board
             assert want in text, (alert["check"], want)
             sentences += 1
         said_ = [m for m in markers if not any(m.startswith(f"{a} → ") for a in ALERT_STATES)]
-        assert markers and said_ == [], said_[:3]
+        assert markers, said_[:3]
+        assert said_ == [], said_[:3]
     assert sentences >= 10, sentences
 
 
@@ -293,7 +296,8 @@ def test_a_marble_diagram_explains_each_code_it_uses_in_a_legend(board: Board) -
         assert used <= set(entries), (where, used, sorted(entries))
         for code, entry in entries.items():
             words = re.findall(r"[A-Za-z]+", entry.text())
-            assert code in words and CODES[code] in words, (where, code, entry.text())
+            assert code in words, (where, code, entry.text())
+            assert CODES[code] in words, (where, code, entry.text())
 
 
 # 2. No page-only words.
@@ -303,10 +307,11 @@ def test_frozen_and_resolved_appear_nowhere_on_any_page(board: Board, closings: 
     """Neither word, in any case, as a word, a `data-badge` value, a class,
     a `data-*` name or a title, on any page, nor in a selector of the
     stylesheet the pages link."""
-    found = []
+    found: list[tuple[str, str]] = []
     for path, html in every_page(board, closings).items():
-        for m in PAGE_ONLY.finditer(html):
-            found.append((path, html[max(0, m.start() - 60) : m.end() + 20]))
+        found.extend(
+            (path, html[max(0, m.start() - 60) : m.end() + 20]) for m in PAGE_ONLY.finditer(html)
+        )
     assert found == [], found[:10]
     selectors = [head[-1] for head, _ in css_blocks(CSS.read_text())]
     assert [s for s in selectors if PAGE_ONLY.search(s)] == []
@@ -339,15 +344,17 @@ def test_the_glossary_spells_a_state_as_the_domain_does() -> None:
     capitals (an edge's member name, `FIRED`; a marble code, `PEND`), and so
     do the marble notation's own entries, which describe the diagrams'
     notation (ADR 0043)."""
-    found = []
+    found: list[str] = []
     for paragraph in GLOSSARY.read_text().split("\n\n"):
-        term = re.match(r"\*\*(.+?)\*\*", paragraph.strip(), re.S)
+        term = re.match(r"\*\*(.+?)\*\*", paragraph.strip(), re.DOTALL)
         if term and "marble" in term[1].lower():
             continue
         prose = re.sub(r"`[^`]*`", "", paragraph)
         for pattern in (GLOSSARY_CAPITALS, RESOLVED_USED):
-            for m in pattern.finditer(prose):
-                found.append(prose[max(0, m.start() - 40) : m.end() + 20].replace("\n", " "))
+            found.extend(
+                prose[max(0, m.start() - 40) : m.end() + 20].replace("\n", " ")
+                for m in pattern.finditer(prose)
+            )
     assert found == [], found
 
 
@@ -366,7 +373,7 @@ def test_no_name_in_the_code_says_frozen() -> None:
     quarantined in every identifier under gregoreo/ (functions, classes,
     arguments, variables, attributes, keyword names). The one exception is
     no name of ours: `frozen=True`, a dataclass' keyword argument."""
-    found = []
+    found: list[str] = []
     for path in sorted((ROOT / "gregoreo").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(), str(path))):
             names = []
@@ -387,9 +394,11 @@ def test_no_name_in_the_code_says_frozen() -> None:
             # Every kind above has a line: an expression, a statement, an
             # argument, an import's alias or a keyword argument.
             assert isinstance(node, ast.expr | ast.stmt | ast.arg | ast.alias | ast.keyword)
-            for name in names:
-                if "frozen" in identifier_words(name):
-                    found.append(f"{path.relative_to(ROOT)}:{node.lineno}: {name}")
+            found.extend(
+                f"{path.relative_to(ROOT)}:{node.lineno}: {name}"
+                for name in names
+                if "frozen" in identifier_words(name)
+            )
     assert found == [], found
 
 
@@ -532,7 +541,8 @@ def test_an_ended_quarantines_crumb_carries_no_marker(tmp_path: Path) -> None:
         evidence, _ = charted
         html = _get(live, alert_href("nanny", episode.group_key, episode.opening_lsn))
     held = evidence["quarantined_since"]
-    assert held is not None and held["until"] is not None, held
+    assert held is not None, held
+    assert held["until"] is not None, held
     assert badges(check_crumb(tree(html), "nanny")) == []
 
 
@@ -577,9 +587,9 @@ def state_values(root: Node) -> list[tuple[str, str]]:
     values, `st-*` classes, and strip segments' `s-*` classes."""
     out: list[tuple[str, str]] = []
     for node in root.walk():
-        for name in ("data-badge", "data-state"):
-            if name in node.attrs:
-                out.append((name, node.attrs[name]))
+        out.extend(
+            (name, node.attrs[name]) for name in ("data-badge", "data-state") if name in node.attrs
+        )
         for c in node.classes():
             if c.startswith("st-"):
                 out.append(("st-", c[3:]))
@@ -648,7 +658,7 @@ def glossary_terms() -> list[set[str]]:
     (`**term.**`): the exact code names an entry defines."""
     out = []
     for paragraph in GLOSSARY.read_text().split("\n\n"):
-        found = re.match(r"\*\*(.+?)\*\*", paragraph.strip(), re.S)
+        found = re.match(r"\*\*(.+?)\*\*", paragraph.strip(), re.DOTALL)
         if found:
             out.append(set(re.findall(r"`([^`]+)`", found[1])))
     assert len(out) > 100, len(out)
@@ -719,7 +729,8 @@ def test_a_settled_states_badge_is_filled_in_its_colour() -> None:
 def test_a_transitional_phases_badge_is_hatched_in_its_destinations_hue() -> None:
     for state, colour in HATCHED.items():
         background = declared(f".badge.st-{state}", "background")
-        assert background is not None and "repeating-linear-gradient" in background, state
+        assert background is not None, state
+        assert "repeating-linear-gradient" in background, state
         assert colour in var_names(background), (state, background)
         assert not set(var_names(background)) & (set(SEMANTIC) - {colour}), background
 
@@ -763,12 +774,11 @@ def test_each_state_has_one_colour_across_its_rules() -> None:
 
 def segment_fills(root: Node) -> list[tuple[str, str]]:
     """(state, fill) of every strip segment: its `s-*` class and its rect's fill."""
-    out = []
+    out: list[tuple[str, str]] = []
     for g in root.tagged("g"):
         if "seg" in g.classes():
             [state] = [c[2:] for c in g.classes() if c.startswith("s-")]
-            for rect in g.tagged("rect"):
-                out.append((state, rect.attrs["fill"].lower()))
+            out.extend((state, rect.attrs["fill"].lower()) for rect in g.tagged("rect"))
     return out
 
 
@@ -792,12 +802,14 @@ def test_strip_segments_and_hatches_are_drawn_in_the_stylesheets_colours(
                 assert fill == want[state], (path, state, fill)
             else:
                 assert state in MUTED, (path, state)
-                assert fill not in semantic and not fill.startswith("url("), (path, state, fill)
+                assert fill not in semantic, (path, state, fill)
+                assert not fill.startswith("url("), (path, state, fill)
         for pattern in page.tagged("pattern"):
             name = pattern.attrs["id"]
             if name.removeprefix("hatch-") in HATCHED:
                 stripes = {r.attrs["fill"].lower() for r in pattern.tagged("rect")}
                 hue = palette[HATCHED[name.removeprefix("hatch-")]]
-                assert hue in stripes and not (stripes - {hue}) & semantic, (name, stripes)
+                assert hue in stripes, (name, stripes)
+                assert not (stripes - {hue}) & semantic, (name, stripes)
                 seen.add(name)
     assert {"ok", "firing", "quarantined", "dead", "hatch-pending", "hatch-resolving"} <= seen, seen

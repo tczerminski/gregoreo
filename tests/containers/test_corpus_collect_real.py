@@ -15,8 +15,9 @@ from bench.corpus_collect import collect
 pytestmark = pytest.mark.containers
 
 
+@pytest.mark.usefixtures("host_alias")
 def test_a_short_collection_is_flushed_complete_and_reads_back(
-    tmp_path: Path, host_alias: str
+    tmp_path: Path,
 ) -> None:
     out = tmp_path / "short.jsonl.zst"
     corpus = collect(out, interval_s=1, duration_s=20)
@@ -25,4 +26,5 @@ def test_a_short_collection_is_flushed_complete_and_reads_back(
     assert len({s.timestamps[-1] for s in corpus.series}) == 1  # the queue was flushed
     assert corpus.meta["duration_s"] == 20
     assert corpus.meta["duplicates"] == 0
-    assert corpus.meta["gaps"] == [] and corpus.meta["ragged_edges"] == []
+    assert corpus.meta["gaps"] == []
+    assert corpus.meta["ragged_edges"] == []

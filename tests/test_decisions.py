@@ -148,7 +148,7 @@ WINDOWS = [
 
 
 @pytest.mark.parametrize(
-    "params, samples, change, alert", [w[1:] for w in WINDOWS], ids=[w[0] for w in WINDOWS]
+    ("params", "samples", "change", "alert"), [w[1:] for w in WINDOWS], ids=[w[0] for w in WINDOWS]
 )
 def test_window_by_edge(
     params: dict[str, Any],
@@ -282,7 +282,7 @@ def test_a_drop_of_series_all_ok_decides_nothing() -> None:
 
 
 @pytest.mark.parametrize(
-    "before, after, cause",
+    ("before", "after", "cause"),
     [
         (P.OK, P.RESOLVING, Cause.SAMPLE),
         (P.PENDING, P.RESOLVING, Cause.SAMPLE),
@@ -302,33 +302,103 @@ def test_events_refuse_what_the_table_refuses(
 
 
 @pytest.mark.parametrize(
-    "before, after, window, cause",
+    ("before", "after", "window", "cause", "reason"),
     [
         # An opened window holds exactly its first sample.
-        (P.OK, P.PENDING, (1, 2), Cause.SAMPLE),
-        (P.FIRING, P.RESOLVING, (1, 2), Cause.SAMPLE),
-        (P.PENDING, P.PENDING, (1, 3), Cause.SAMPLE),
-        (P.RESOLVING, P.RESOLVING, (1, 2), Cause.SAMPLE),
+        (
+            P.OK,
+            P.PENDING,
+            (1, 2),
+            Cause.SAMPLE,
+            "PENDING_ENTERED opens a window with its first sample only",
+        ),
+        (
+            P.FIRING,
+            P.RESOLVING,
+            (1, 2),
+            Cause.SAMPLE,
+            "RESOLVING_ENTERED opens a window with its first sample only",
+        ),
+        (
+            P.PENDING,
+            P.PENDING,
+            (1, 3),
+            Cause.SAMPLE,
+            "WINDOW_RESTARTED opens a window with its first sample only",
+        ),
+        (
+            P.RESOLVING,
+            P.RESOLVING,
+            (1, 2),
+            Cause.SAMPLE,
+            "WINDOW_RESTARTED opens a window with its first sample only",
+        ),
         # Every sample edge has a window.
-        (P.OK, P.PENDING, None, Cause.SAMPLE),
-        (P.PENDING, P.OK, None, Cause.SAMPLE),
-        (P.PENDING, P.FIRING, None, Cause.SAMPLE),
-        (P.OK, P.FIRING, None, Cause.SAMPLE),
-        (P.FIRING, P.RESOLVING, None, Cause.SAMPLE),
-        (P.RESOLVING, P.FIRING, None, Cause.SAMPLE),
-        (P.RESOLVING, P.OK, None, Cause.SAMPLE),
-        (P.FIRING, P.OK, None, Cause.SAMPLE),
-        (P.PENDING, P.PENDING, None, Cause.SAMPLE),
+        (P.OK, P.PENDING, None, Cause.SAMPLE, "PENDING_ENTERED out of OK has the wrong window"),
+        (
+            P.PENDING,
+            P.OK,
+            None,
+            Cause.SAMPLE,
+            "PENDING_CANCELLED out of PENDING has the wrong window",
+        ),
+        (P.PENDING, P.FIRING, None, Cause.SAMPLE, "FIRED out of PENDING has the wrong window"),
+        (P.OK, P.FIRING, None, Cause.SAMPLE, "FIRED out of OK has the wrong window"),
+        (
+            P.FIRING,
+            P.RESOLVING,
+            None,
+            Cause.SAMPLE,
+            "RESOLVING_ENTERED out of FIRING has the wrong window",
+        ),
+        (
+            P.RESOLVING,
+            P.FIRING,
+            None,
+            Cause.SAMPLE,
+            "RESOLVING_CANCELLED out of RESOLVING has the wrong window",
+        ),
+        (P.RESOLVING, P.OK, None, Cause.SAMPLE, "RESOLVED out of RESOLVING has the wrong window"),
+        (P.FIRING, P.OK, None, Cause.SAMPLE, "RESOLVED out of FIRING has the wrong window"),
+        (
+            P.PENDING,
+            P.PENDING,
+            None,
+            Cause.SAMPLE,
+            "WINDOW_RESTARTED out of PENDING has the wrong window",
+        ),
         # A drop out of a waiting phase closes its window; out of FIRING there is none.
-        (P.PENDING, P.OK, None, Cause.SERIES_DROPPED),
-        (P.RESOLVING, P.OK, None, Cause.SERIES_DROPPED),
-        (P.FIRING, P.OK, (1, 1), Cause.SERIES_DROPPED),
+        (
+            P.PENDING,
+            P.OK,
+            None,
+            Cause.SERIES_DROPPED,
+            "DROPPED out of PENDING has the wrong window",
+        ),
+        (
+            P.RESOLVING,
+            P.OK,
+            None,
+            Cause.SERIES_DROPPED,
+            "DROPPED out of RESOLVING has the wrong window",
+        ),
+        (
+            P.FIRING,
+            P.OK,
+            (1, 1),
+            Cause.SERIES_DROPPED,
+            "DROPPED out of FIRING has the wrong window",
+        ),
     ],
 )
 def test_events_refuse_a_window_the_edge_cannot_have(
-    before: SeriesPhase, after: SeriesPhase, window: tuple[int, int] | None, cause: Cause
+    before: SeriesPhase,
+    after: SeriesPhase,
+    window: tuple[int, int] | None,
+    cause: Cause,
+    reason: str,
 ) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=reason):
         _phase(_check(), 1, before, after, window, cause)
 
 
@@ -345,7 +415,7 @@ def test_events_accept_the_windows_of_the_table() -> None:
 
 
 @pytest.mark.parametrize(
-    "before, after",
+    ("before", "after"),
     [
         (OK, OK),
         (FIRING, FIRING),
@@ -357,7 +427,7 @@ def test_events_accept_the_windows_of_the_table() -> None:
 def test_an_alert_changes_only_between_ok_and_firing(
     before: Alert.State | SeriesPhase, after: Alert.State | SeriesPhase
 ) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="an alert goes from OK to FIRING or back"):
         # A series phase where an alert state belongs: the refusal under test.
         _alert(_check(), 1, {}, before, after)  # type: ignore[arg-type]
 

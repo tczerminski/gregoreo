@@ -10,7 +10,7 @@ import dataclasses
 import os
 import struct
 from collections.abc import Sequence
-from typing import Any, override
+from typing import Any, ClassVar, override
 
 import pytest
 
@@ -40,7 +40,6 @@ from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.event_log import (
     HASH_SIZE,
-    EntryType,
     RecordType,
     decode_check_quarantined,
     decode_delivery_failing,
@@ -61,6 +60,8 @@ from gregoreo.facts.infrastructure.event_log import (
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
+from gregoreo.facts.infrastructure.wire import EntryType
+from tests.test_broad_handlers import Dies
 
 SAMPLE, DEFINITION = b"\x00", b"\x01"
 
@@ -186,7 +187,8 @@ def test_well_formed_records_read_back_as_written() -> None:
         ),
         pytest.param(
             RecordType.DELIVERED,
-            _delivered(_GOOD_DELIVERY.replace(_FIXED, _fixed(2, 0))),
+            # With no group, as a closing has none: only the kind is wrong.
+            _delivered(_GOOD_DELIVERY.replace(_FIXED + _GROUP, _fixed(2, 0))),
             id="unknown delivery kind",
         ),
         pytest.param(
@@ -196,7 +198,7 @@ def test_well_formed_records_read_back_as_written() -> None:
         ),
         pytest.param(
             RecordType.DELIVERED,
-            _delivered(_GOOD_DELIVERY.replace(_FIXED, _fixed(1, 2))),
+            _delivered(_GOOD_DELIVERY.replace(_FIXED + _GROUP, _fixed(1, 2))),
             id="check removed with a state other than OK",
         ),
         pytest.param(
@@ -309,10 +311,10 @@ def test_a_drop_too_big_for_one_record_is_split_in_order() -> None:
 def test_a_note_that_cannot_fit_is_refused() -> None:
     with pytest.raises(ValueError, match="no room"):
         encode_series_dropped(SeriesDropped(_ids(1), DropReason.OPERATOR, "x" * 0xFFFF, 0))
-    with pytest.raises(ValueError):  # past a u16 length: no room either
+    with pytest.raises(ValueError, match="no room"):  # past a u16 length: no room either
         encode_series_dropped(SeriesDropped(_ids(1), DropReason.OPERATOR, "x" * 0x10000, 0))
     log = _events_log()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="no room"):
         log.append(SeriesDropped(_ids(1), DropReason.OPERATOR, "x" * 0xFFFF, 0))
     assert list(log.replay(0)) == []
 
@@ -642,7 +644,8 @@ def test_an_error_value_is_made_from_names_and_messages_that_are_not_plain_str(
 ) -> None:
     value = ErrorValue.of(error)
     assert value == expected
-    assert type(value.type) is str and type(value.message) is str
+    assert type(value.type) is str
+    assert type(value.message) is str
     [(_, payload, _)] = pack_fact(CheckQuarantined("c@1", 0, None, value, 0))
     assert decode_check_quarantined(payload).error == value
 
@@ -664,6 +667,37 @@ def test_an_error_value_is_made_from_any_exception_type(
     assert value.type == expected
     [(_, payload, _)] = pack_fact(CheckQuarantined("c@1", 0, None, value, 0))
     assert decode_check_quarantined(payload).error == value
+
+
+class _EndingName(type):
+    """A `__name__` that ends the process the first time it is read, and is
+    "E" after: what reports a failure here reads the name too."""
+
+    read: ClassVar[list[bool]] = []
+
+    @override
+    @property
+    def __name__(cls) -> str:  # type: ignore[override]
+        if not _EndingName.read:
+            _EndingName.read.append(True)
+            raise Dies("a __name__ that ends the process")
+        return "E"
+
+
+class _EndingMessage(Exception):
+    @override
+    def __str__(self) -> str:
+        raise Dies("a __str__ that ends the process")
+
+
+@pytest.mark.parametrize(
+    "error", [_EndingName("E", (Exception,), {})(), _EndingMessage()], ids=["name", "message"]
+)
+def test_an_error_value_lets_what_is_not_an_exception_pass(error: BaseException) -> None:
+    # The fallbacks stand in for an error of the exception's own, never for
+    # a process that is ending.
+    with pytest.raises(Dies):
+        ErrorValue.of(error)
 
 
 def test_an_error_value_is_cut_after_escaping() -> None:
@@ -992,11 +1026,11 @@ def test_a_physical_hash_is_the_size_of_the_logs_chain_hashes() -> None:
 
 
 def test_a_segment_compacted_range_hash_and_size_are_never_malformed() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"empty or negative LSN range \[10, 10\)"):
         SegmentCompacted(10, 10, _DIGEST, 1)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"empty or negative LSN range \[-1, 10\)"):
         SegmentCompacted(-1, 10, _DIGEST, 1)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="a physical hash is a sha256: 32 bytes"):
         SegmentCompacted(0, 10, _DIGEST[:-1], 1)
     with pytest.raises(ValueError, match="bytes"):
         SegmentCompacted(0, 10, _DIGEST, 0)

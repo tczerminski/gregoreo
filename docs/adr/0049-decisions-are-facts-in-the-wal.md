@@ -290,3 +290,5 @@ event except raw samples and definitions:
 Options for the alert change were a new kind (two kinds for one meaning in
 the audit), or this reuse. Decided: reuse, because the audit's language
 already names it.
+
+Amended 2026-12-21: `RecordBatch` is `RecordScratchpad`, ADR 0066.

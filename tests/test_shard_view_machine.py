@@ -46,11 +46,11 @@ from typing import Any, override
 import pytest
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
+from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 
 from gregoreo.facts.domain import Delivered, Recorded
 from gregoreo.facts.domain.audit import HALeaderEntry, TransitionEntry
-from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks import Alert, Check
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
@@ -64,8 +64,10 @@ from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.domain.shard_view import ShardView
 from gregoreo.query.infrastructure.series_follower import LogFollower
+from tests.drawn_types import initialize, rule
 from tests.explain_store import TEMP, WALL, NanBuggy, Switch, hot, warm
 from tests.hypothesis_profiles import examples
+from tests.restart_tools import snapshot_now
 from tests.stores import open_disk_store
 from tests.test_shard_view import everything
 
@@ -86,7 +88,7 @@ VALUES = [0.1, 0.6, 0.95, 2.0, math.nan, math.inf, -math.inf]
 CONFIGS: dict[str, Callable[[], list[Check]]] = {
     "hot": lambda: [hot()],
     "hot+warm": lambda: [hot(), warm()],
-    "none": lambda: [],
+    "none": list,
     "hot@0.5": lambda: [hot(0.5)],
     "nanny+hot": lambda: [NanBuggy(), hot()],
 }
@@ -234,12 +236,11 @@ class ShardMachine(RuleBasedStateMachine):
         # alerts(): a check that raised while it warmed up is FIRING inside
         # and announced nothing, so no fact says it fired.
         running = {check.identity for check in self.checks}
-        firing = {
+        return {
             (_name(identity), group)
-            for identity in self.store._open.open_identities() & running
-            for group, _ in self.store._open.open_for(identity)
+            for identity, group, _, state in snapshot_now(self.store).open_alerts.decided
+            if identity in running and state is not Alert.State.OK
         }
-        return firing
 
     def _track(self, cause: str | None = None) -> None:
         """Count the alerts that opened and closed since the last look, a closing
@@ -302,7 +303,7 @@ class ShardMachine(RuleBasedStateMachine):
         self._follow()
 
     @rule(up=st.booleans())
-    def notifier_up_or_down(self, up: bool) -> None:
+    def notifier_up_or_down(self, *, up: bool) -> None:
         self.notifier.up = up
         self.store.deliver()
         self._follow()
@@ -339,7 +340,7 @@ class ShardMachine(RuleBasedStateMachine):
         | st.integers(min_value=0, max_value=PREADS_PASSED),
         doubt_first=st.booleans(),
     )
-    def a_read_fails_after(self, host: str, passed: int, doubt_first: bool) -> None:
+    def a_read_fails_after(self, host: str, passed: int, *, doubt_first: bool) -> None:
         """New writes, then one tick whose audit read fails after `passed` preads
         that succeed: past one or more whole writes, or at the place it
         stopped before. Either way a doubt, however many polls fail in a row:

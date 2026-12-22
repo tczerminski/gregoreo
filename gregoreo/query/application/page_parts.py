@@ -66,7 +66,6 @@ class Assets:
     icon: str = "/static/favicon.svg"
     icon_ico: str = "/static/favicon.ico"
     mark: str = "/static/mark-dark.svg"
-    icons: str = ICONS
     chart: str = "/static/chart.js"
     zone: str = "/static/zone.js"
 

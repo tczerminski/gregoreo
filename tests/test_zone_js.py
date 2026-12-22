@@ -58,10 +58,10 @@ import pytest
 
 from gregoreo.facts.domain import DeliveryFailing
 from gregoreo.facts.domain.audit import DeliveryFailingEntry
+from gregoreo.query.application.alert_page import CHART_HEIGHT, CHART_WIDTH
 from gregoreo.query.application.chart import ChartAnswer
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.application.page_parts import time_html
-from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH
 from gregoreo.query.application.svg import chart_svg
 from tests.audit_entries import DOWN, WEB, config, firing
 from tests.board_tools import Node, as_json, charts, plotted, series_lines, tree, view_box
@@ -328,7 +328,8 @@ def test_the_toggle_switches_every_time_and_keeps_the_choice(board: Board) -> No
         assert_moments_in(utc_times, times_of(page), tz, "utc", what)
         assert_pressed(page, [l1, u1, g1], "utc", what)
         assert kept == {KEY: "utc"}, (what, kept)
-        assert again == utc_times and kept_again == kept, (what, "the pressed one switched")
+        assert again == utc_times, (what, "the pressed one switched")
+        assert kept_again == kept, (what, "the pressed one switched")
         assert_moments_in(back, times_of(page), tz, "local", what)
         assert_pressed(page, [l2, u2, g2], "local", what)
         assert kept_back == {KEY: "local"}, (what, kept_back)
@@ -370,9 +371,7 @@ def _stream() -> tuple[Node, list[Node], list[Node]]:
     return page, sections, prepended
 
 
-def _swapped(
-    steps_before: list[Any], page: Node, sections: list[Node], rows: list[Node]
-) -> list[Any]:
+def _swapped(steps_before: list[Any], sections: list[Node], rows: list[Node]) -> list[Any]:
     steps = list(steps_before)
     steps += [["oob", as_json(s)] for s in sections]
     steps += [["prepend", ["#timeline-rows", 0], as_json(r)] for r in reversed(rows)]
@@ -398,8 +397,8 @@ def test_times_the_stream_adds_show_the_zone_chosen_before_and_after_a_switch() 
     assert rows, "the delta prepends no row"
     expected = _after(page, sections, rows)
     tz = ZONES[0]
-    local = _swapped([], page, sections, rows)
-    switched = _swapped([["click", ['button[value="utc"]', 0]]], page, sections, rows)
+    local = _swapped([], sections, rows)
+    switched = _swapped([["click", ['button[value="utc"]', 0]]], sections, rows)
     [[*_, shown_local], [*_, shown_utc]] = run(
         tz, scenario(body_of(page), local), scenario(body_of(page), switched)
     )
@@ -533,9 +532,7 @@ def _readout(
 ) -> tuple[int, str]:
     svg = charts(page)[0]
     width = view_box(svg)[2]
-    x, y, t, _ = sorted(
-        (p for line in series_lines(svg) for p in plotted(line)), key=lambda p: p[2]
-    )[0]
+    x, y, t, _ = min((p for line in series_lines(svg) for p in plotted(line)), key=lambda p: p[2])
     steps = [
         *steps_before,
         ["pointer", ["svg.chart", 0], (x + 0.2) * SCALE, y],

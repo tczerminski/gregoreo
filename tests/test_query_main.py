@@ -71,7 +71,8 @@ def test_query_serves_until_a_signal_and_returns_0(
     thread.start()
     assert signals.installed.wait(10)
     err = capsys.readouterr().err
-    assert err.startswith("gregoreo listening on 127.0.0.1:") and err.count("\n") == 1
+    assert err.startswith("gregoreo listening on 127.0.0.1:")
+    assert err.count("\n") == 1
     url = "http://" + err.removeprefix("gregoreo listening on ").strip()
     wait_until(lambda: get_json(url, "/api/shard")[1]["reader"]["caught_up"])
     status, answer = get_json(url, "/api/checks/hot")
@@ -84,7 +85,7 @@ def test_query_serves_until_a_signal_and_returns_0(
 
 
 def refused(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str]:
-    code = main(["query", *argv], on_signal=lambda number, handler: None)
+    code = main(["query", *argv], on_signal=lambda _number, _handler: None)
     return code, capsys.readouterr().err
 
 
@@ -104,7 +105,8 @@ def test_query_with_a_bad_config_exits_2(
     data = tmp_path / "data"
     data.mkdir()
     code, err = refused(capsys, "--data", str(data), "--config", str(config), "--port", "0")
-    assert code == 2 and err.startswith(f"config directory {config}: ")
+    assert code == 2
+    assert err.startswith(f"config directory {config}: ")
 
 
 def test_query_on_a_port_in_use_exits_2(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
@@ -115,7 +117,8 @@ def test_query_on_a_port_in_use_exits_2(capsys: pytest.CaptureFixture[str], tmp_
         taken.listen()
         port = taken.getsockname()[1]
         code, err = refused(capsys, "--data", str(data), "--port", str(port))
-    assert code == 2 and err.startswith(f"cannot listen on 127.0.0.1:{port}: ")
+    assert code == 2
+    assert err.startswith(f"cannot listen on 127.0.0.1:{port}: ")
 
 
 @pytest.mark.parametrize("value", ["-1", "lots"])
@@ -131,7 +134,7 @@ def test_query_with_bad_cache_bytes_is_a_usage_error(
 def test_an_io_error_opening_the_data_exits_70(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    def failing(*args: object, **options: object) -> NoReturn:
+    def failing(*_args: object, **_options: object) -> NoReturn:
         raise OSError(errno.EIO, "Input/output error", str(tmp_path))
 
     monkeypatch.setattr("gregoreo.__main__.open_live_shard", failing)
@@ -147,14 +150,14 @@ def test_an_os_error_after_binding_is_not_a_usage_error(
         server_address = ("127.0.0.1", 1)
 
     def serve(
-        live: object, host: str, port: int, ready: Callable[[Bound], None], **options: object
+        _live: object, _host: str, _port: int, ready: Callable[[Bound], None], **_options: object
     ) -> NoReturn:
         ready(Bound())
         raise OSError(errno.EBADF, "Bad file descriptor")
 
     monkeypatch.setattr("gregoreo.__main__.serve_query", serve)
     with pytest.raises(OSError, match="Bad file descriptor"):
-        main(["query", "--data", str(tmp_path), "--port", "0"], on_signal=lambda n, h: None)
+        main(["query", "--data", str(tmp_path), "--port", "0"], on_signal=lambda _n, _h: None)
 
 
 # A real process.
@@ -168,8 +171,10 @@ def test_query_beside_ingest_end_to_end(tmp_path: Path, config: Path) -> None:
     data.mkdir()
     ingest = IngestProcess(config, data)
     query = subprocess.Popen(
-        [sys.executable, "-m", "gregoreo", "query", "--data", str(data)]
-        + ["--config", str(config), "--port", "0"],
+        [
+            *(sys.executable, "-m", "gregoreo", "query", "--data", str(data)),
+            *("--config", str(config), "--port", "0"),
+        ],
         cwd=ROOT,
         env={**os.environ, "PYTHONPATH": str(ROOT)},
         stdout=subprocess.DEVNULL,
@@ -196,7 +201,8 @@ def test_query_beside_ingest_end_to_end(tmp_path: Path, config: Path) -> None:
             f"/api/series?check=hot&group_key={alert['group_key']}"
             f"&opening_lsn={alert['opened']['lsn']}",
         )
-        assert status == 200 and chart["points"] == [[now, 0.95]]
+        assert status == 200
+        assert chart["points"] == [[now, 0.95]]
     finally:
         query.send_signal(signal.SIGTERM)
         assert query.wait(20) == 0

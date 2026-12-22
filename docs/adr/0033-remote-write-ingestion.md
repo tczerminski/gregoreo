@@ -1,6 +1,7 @@
 # 33. Remote write ingestion: Prometheus remote write 1.0, decoded by hand
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-20: the decoder reads seven fields;
+  amended 2026-12-22: the writer is crash-only
 - Date: 2026-12-11
 - Refines: [0015](0015-http-ingestion-prometheus-text.md) (which rejected
   remote write over its two libraries; this keeps zero runtime dependencies
@@ -487,3 +488,38 @@ said so; where it differs, what changed.
     delivered could change after the fact: a notification sent for a
     state the data no longer shows, and a decision whose causing sample
     is no longer the one that decides it.
+
+## Amended 2026-12-20: seven fields, not six
+
+Option 1 above says `protobuf` reads every field of every message "to use
+six of them". The decoder reads seven: `timeseries` (1) of
+`WriteRequest`; `labels` (1) and `samples` (2) of `TimeSeries`; `name` (1)
+and `value` (2) of `Label`; `value` (1) and `timestamp` (2) of `Sample`.
+It also counts an eighth, `histograms` (4) of `TimeSeries`, without
+decoding it. The argument stands: a few fields out of every message's.
+
+## Amended 2026-12-22: the writer is crash-only
+
+Two rules for the writer thread ("Writer thread", above):
+
+- **The first view comes before the thread.** `Writer.start()` computes
+  the first view of `/status` on its caller's thread, before the writer
+  thread exists, with no handler around it. What it raises, of any kind,
+  propagates unchanged, and no thread is started; `ingest`'s own `finally`
+  stops the writer, which closes the store once. Nothing needs refusing:
+  no request can reach the writer before the server serves. From the
+  thread's start on, the store is the writer thread's alone.
+- **The writer thread ending ends the process.** Ending any other way than
+  by `stop()` (a `SystemExit` in a batch or a posted item, an error raised
+  inside the failure path itself) calls `on_fatal`, once, from a `finally`
+  around the thread's loop. A log failure still answers every waiting
+  request with a 503 first and calls `on_fatal` itself; the `finally` is
+  the guarantee behind it.
+
+Why: crash-only. One way out (the process ends) and one way back
+(recovery from the WAL), as after a power cut. The options were handing a
+failed first view from the thread to `start()` (a future and two broad
+handlers, one of them on the thread, to report an error the caller could
+compute itself), and a thread that could die quietly while the server kept
+accepting requests nobody would write. No thread, timer or watchdog was
+added: the `finally` is on the thread that already exists.

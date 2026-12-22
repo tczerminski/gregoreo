@@ -33,7 +33,7 @@ from gregoreo.query.application.page_parts import PAGE_ROWS
 from tests.board_tools import Node, tree
 from tests.explain_store import WALL, Receipts, hot
 from tests.page_tools import answered
-from tests.stores import open_disk_store
+from tests.stores import log_of, open_disk_store
 
 FACT_ID = re.compile(r"f-(\d+)-(\d+)")
 DROPS = PAGE_ROWS + 15
@@ -48,7 +48,7 @@ def dropped(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, list[int]]:
         for i in range(DROPS):
             store.append({"__name__": "temp", "host": f"gone{i:03}"}, 1_000 + i, 0.1)
             store.drop_series({"host": f"gone{i:03}"}, "the host was retired")
-        lsns = [r.lsn for r in store._log.replay(0) if isinstance(r.event, SeriesDropped)]
+        lsns = [r.lsn for r in log_of(store).replay(0) if isinstance(r.event, SeriesDropped)]
     assert len(lsns) == DROPS
     return data, lsns
 
@@ -105,11 +105,13 @@ def test_each_row_id_is_its_lsn_and_its_place_in_its_write(dropped: tuple[Path, 
         n.attrs["id"]
         for n in doc.by_id("timeline-rows").all(lambda n: n.tag == "li" and "id" in n.attrs)
     ]
-    assert ids and all(FACT_ID.fullmatch(i) for i in ids), ids[:5]
+    assert ids, ids[:5]
+    assert all(FACT_ID.fullmatch(i) for i in ids), ids[:5]
     assert len(set(ids)) == len(ids)
     for row in doc.by_id("timeline-rows").all(lambda n: n.tag == "li" and "id" in n.attrs):
         said = re.match(r"LSN (\d+)", row.attrs.get("title", ""))
-        assert said and int(said[1]) == _fact_id(row.attrs["id"])[0], row.attrs
+        assert said, row.attrs
+        assert int(said[1]) == _fact_id(row.attrs["id"])[0], row.attrs
 
 
 def test_the_older_facts_button_shows_while_older_facts_remain(

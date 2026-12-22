@@ -1,4 +1,4 @@
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from typing import Protocol, runtime_checkable
 
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
@@ -98,14 +98,29 @@ class SimulatedCrash(Exception):
     """Raised by `fail_after`: the process "died" before the record was stored."""
 
 
-class _Torn:
-    """A record whose write did not complete: invalid bytes at the tail."""
+class Torn:
+    """Bytes that are not a valid record: a write that did not complete at the
+    tail, or a record damaged where it stands.
+
+    Public for the damage seams (`MemoryMedium.content`, `replace`): a test
+    reads `TORN` in a file's records and writes it, or a `Torn` of its own
+    size, where damage should be.
+
+    `size` is how many bytes it holds, counted in the file's size. A torn
+    write (`TORN`) has some bytes on disk but not a whole record; that count
+    is arbitrary, it only has to be positive and less than a header. A
+    record damaged in place (a flipped byte) keeps its whole size, and the
+    model must say so: a start checks a closed segment's size against its
+    manifest, so a model that could only shrink damage to a torn write's size
+    would refuse a start that the disk lets through (to refuse at the full
+    read).
+    """
+
+    def __init__(self, size: int = HEADER_SIZE - 1) -> None:
+        self.size = size
 
 
-_TORN = _Torn()
-# A torn write has some bytes on disk but not a whole record; the exact count
-# is arbitrary, it only has to be positive and less than a header.
-_TORN_SIZE = HEADER_SIZE - 1
+TORN = Torn()
 
 
 class _File:
@@ -113,19 +128,27 @@ class _File:
 
     def __init__(self, base: int) -> None:
         self.base = base
-        self.entries: list[tuple[int, int, bytes] | _Torn] = []
+        self.entries: list[tuple[int, int, bytes] | Torn] = []
 
     def size(self) -> int:
-        return sum(
-            _TORN_SIZE if isinstance(e, _Torn) else HEADER_SIZE + len(e[2]) for e in self.entries
-        )
+        return sum(e.size if isinstance(e, Torn) else HEADER_SIZE + len(e[2]) for e in self.entries)
+
+    def end(self) -> int | None:
+        """Where the last record ends, as an LSN (the base with no record); None if it
+        is torn: no record can follow it. From the last entry alone, never a read: a
+        record cut from the middle is not noticed, where a file's length would show it."""
+        if not self.entries:
+            return self.base
+        last = self.entries[-1]
+        return None if isinstance(last, Torn) else last[0] + HEADER_SIZE + len(last[2])
 
 
 def _tear(file: _File) -> None:
     # One rule for tear() and torn failures: a torn tail torn again is still
-    # one torn tail.
-    if not file.entries or file.entries[-1] is not _TORN:
-        file.entries.append(_TORN)
+    # one torn tail. By type, as every reader: Torn is public, so `replace`
+    # may have put back another instance than TORN.
+    if not file.entries or not isinstance(file.entries[-1], Torn):
+        file.entries.append(TORN)
 
 
 class MemoryRecordFile:
@@ -135,9 +158,16 @@ class MemoryRecordFile:
     crash loses nothing that `append` returned for.
     """
 
-    def __init__(self, medium: MemoryMedium, file: _File) -> None:
-        self._medium = medium
+    def __init__(
+        self, file: _File, check_alive: Callable[[], None], count_append: Callable[[], None]
+    ) -> None:
+        # The medium's state (alive, an armed failure) stays the medium's:
+        # the file gets two callables, "refuse if dead" and "count this
+        # append against an armed failure", rather than the medium itself,
+        # so it reaches nothing else of it.
         self._file = file
+        self._check_alive = check_alive
+        self._count_append = count_append
         self._end: int | None = None
         self._torn_at: int | None = None
         self._closed = False
@@ -146,7 +176,7 @@ class MemoryRecordFile:
         # As WriteAheadLog: a closed handle refuses every call, so a test
         # on the model fails where a use after close on disk would act on
         # whatever file reused the fd.
-        self._medium._check_alive()
+        self._check_alive()
         if self._closed:
             raise RuntimeError("WAL closed")
 
@@ -161,16 +191,21 @@ class MemoryRecordFile:
         self._closed = True
 
     def append(self, rtype: int, payload: bytes) -> int:
-        def _maybe_fail() -> None:
-            if self._medium._fails_now():
-                if self._medium._torn_failure:
-                    _tear(self._file)
-                self._medium._die()
-
         lsn = self.end
         if len(payload) > MAX_PAYLOAD_SIZE:
             raise ValueError("WAL - payload too large")
-        _maybe_fail()
+        # Like WriteAheadLog, refuses an append whose LSN (the handle's end) is not
+        # where the file ends, but compares differently: the disk compares the
+        # file's length, this model the end of the file's last record. A file
+        # `replace` left with a record cut from its middle keeps that end, so
+        # the model takes the append where the disk refuses it. Accepted:
+        # `replace` takes such a gap on purpose (damage a recovery test needs),
+        # and a length would misjudge a torn record of unchanged size. Before
+        # the append is counted: nothing is written, so an armed failure waits
+        # for a write.
+        if self._file.end() != lsn:
+            raise OSError("WAL - the file does not end at the log's end; recover it")
+        self._count_append()
         self._file.entries.append((lsn, rtype, payload))
         self._end = lsn + HEADER_SIZE + len(payload)
         return lsn
@@ -183,7 +218,7 @@ class MemoryRecordFile:
         entries = self._file.entries
         lsn = self._file.base
         for i, entry in enumerate(entries):
-            if isinstance(entry, _Torn):
+            if isinstance(entry, Torn):
                 # Same rule as on disk: a torn record can only be the last
                 # thing, anything valid after it means acknowledged data was
                 # damaged and cutting would lose it.
@@ -203,7 +238,7 @@ class MemoryRecordFile:
         lsn = self._file.base
         entries = list(self._file.entries)
         for i, entry in enumerate(entries):
-            if isinstance(entry, _Torn):
+            if isinstance(entry, Torn):
                 # As on disk: a torn record ends the read quietly if it is the
                 # last thing, and anything valid after it is damage. An entry
                 # before `start` is not looked at, so damage there is not seen.
@@ -227,10 +262,10 @@ class MemoryRecordFile:
             at = self._torn_at
         else:
             valid = self._torn_at if self._torn_at is not None else self.end
-            starts = {e[0] for e in entries if not isinstance(e, _Torn)}
+            starts = {e[0] for e in entries if not isinstance(e, Torn)}
             if at != valid and at not in starts:
                 raise ValueError(f"no record starts at {at}")
-        kept = sum(1 for e in entries if not isinstance(e, _Torn) and e[0] < at)
+        kept = sum(1 for e in entries if not isinstance(e, Torn) and e[0] < at)
         del entries[kept:]  # the records from `at` on, and the torn tail after them
         self._end, self._torn_at = at, None
 
@@ -240,7 +275,7 @@ class MemoryRecordFile:
         end = self._torn_at if self._torn_at is not None else self.end
         boundary = False
         for entry in list(self._file.entries):
-            if isinstance(entry, _Torn) or entry[0] >= end:
+            if isinstance(entry, Torn) or entry[0] >= end:
                 break
             if entry[0] == start:
                 boundary = True
@@ -259,6 +294,12 @@ class MemoryMedium:
     core can have are of the kind "acted before the record was durable" or
     "assumed a half-written record was there". A naive memory log makes both
     invisible. `crash`, `tear` and `fail_after` make them reproducible.
+
+    Those three, `failure_pending`, and the damage seams `content` and
+    `replace` are the crash model's test seams (ADR 0023, ADR 0024): nothing
+    in gregoreo calls them, the crash sweeps, fault and damage tests do
+    (tests/faults.py, tests/disk_faults.py). The dead-code gate keeps them
+    by name (vulture_whitelist.py) where another use of the name does not.
     """
 
     def __init__(self) -> None:
@@ -288,7 +329,16 @@ class MemoryMedium:
         file = self._files.setdefault(name, _File(base))
         if file.base != base:
             raise ValueError(f"{name} starts at {file.base}, not {base}")
-        return MemoryRecordFile(self, file)
+
+        def count_append() -> None:
+            # An append counted against an armed failure: the failing one
+            # leaves a torn record if the failure is torn, and kills the medium.
+            if self._fails_now():
+                if self._torn_failure:
+                    _tear(file)
+                self._die()
+
+        return MemoryRecordFile(file, self._check_alive, count_append)
 
     def delete(self, name: str) -> None:
         self._check_alive()
@@ -329,6 +379,51 @@ class MemoryMedium:
         """
         self._check_alive()
         _tear(self._files[name])
+
+    # `content` and `replace` are the crash model's damage seams. On disk a
+    # test damages a file through the file system (a flipped byte, a cut, a
+    # file copied over another); the model has no file system, so a test
+    # reads a file's records with `content` and puts damaged ones back with
+    # `replace`. The options were these two, or a test reaching into the
+    # medium's private files, which ties every damage test to this class's
+    # layout.
+
+    def content(self, name: str) -> list[tuple[int, int, bytes] | Torn]:
+        """A copy of the file's records as stored, a torn or damaged one as a `Torn`.
+
+        KeyError for a missing file, as `size`.
+        """
+        self._check_alive()
+        return list(self._files[name].entries)
+
+    def replace(
+        self, name: str, entries: Iterable[tuple[int, int, bytes] | Torn], base: int = 0
+    ) -> None:
+        """The file now holds exactly `entries`; created with `base` if missing.
+
+        In place: a handle opened before is on the changed file, as a process
+        holding a file on disk is on the damage done to it. It keeps the end
+        it knew: until it recovers again, `read` stops at that old end, and
+        `append` refuses if the file no longer ends there, as a
+        WriteAheadLog's does. `follow` goes by the file as it is now: with no
+        `recover` it gives the new records, and raises WALCorrupted on a torn
+        one in the middle. Swapping in a new file (a rename(2) over it) would
+        leave such a handle on the old records, and the damage tests that
+        change a file under a live log would then test nothing. To give a
+        handle the old records, `delete` first: `replace` then creates a new
+        file.
+
+        Refuses another `base` than an existing file's (ValueError, as
+        `open`): a record's LSN is stored in it. Not counted against
+        `fail_after`: damage is the test's doing, not a write of the process,
+        so an armed failure still falls on the process's own n-th append.
+        """
+        self._check_alive()
+        file = self._files.get(name, _File(base))
+        if file.base != base:
+            raise ValueError(f"{name} starts at {file.base}, not {base}")
+        file.entries = list(entries)
+        self._files[name] = file
 
     def fail_after(self, n: int, *, torn: bool = False, deletes: bool = False) -> None:
         """The n-th next `append` on any file raises SimulatedCrash, and the medium dies.

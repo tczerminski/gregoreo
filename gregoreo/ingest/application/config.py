@@ -239,20 +239,21 @@ def load_config(directory: str | Path) -> Config:
         # A JSON number of any size loads: an integer as an int, one with a
         # fraction or an exponent past the largest float as a PastMax
         # (_number). The check holds its threshold as a float (Check), so the
-        # limit is where float() overflows, the same for every spelling: a
-        # number that rounds to the largest float loads as it, one that
-        # rounds past it is too large. For a fraction or an exponent,
-        # float() itself tells (PastMax). For an integer the limit is halfway
-        # from the largest float to the next power of two, 2**1024 - 2**970:
-        # from there float() rounds up (a tie goes to the even neighbour,
-        # and the largest float's mantissa is odd) and raises. Options were
-        # float() inside an OverflowError catch (a statement where the other
-        # refusals are one condition) or that bound, derived from the largest
-        # float and its ulp (chosen). Refused here, not left to Check: an
-        # integer past it would raise an OverflowError there (math.isfinite)
-        # and a PastMax, infinity, a ValueError of Check's own, neither
-        # naming the file. One fault, one message naming the file, whatever
-        # the spelling or the sign.
+        # limit is where float() overflows, the same for every spelling. A
+        # number with a fraction or an exponent that rounds to the largest
+        # float loads as it, and one that rounds past it is too large; an
+        # integer that rounds to it is not exact, refused below. For a
+        # fraction or an exponent, float() itself tells (PastMax). For an
+        # integer the limit is halfway from the largest float to the next
+        # power of two, 2**1024 - 2**970: from there float() rounds up (a tie
+        # goes to the even neighbour, and the largest float's mantissa is
+        # odd) and raises. Options were float() inside an OverflowError catch
+        # (a statement where the other refusals are one condition) or that
+        # bound, derived from the largest float and its ulp (chosen). Refused
+        # here, not left to Check: an integer past it would raise an
+        # OverflowError there (math.isfinite) and a PastMax, infinity, a
+        # ValueError of Check's own, neither naming the file. One fault, one
+        # message naming the file, whatever the spelling or the sign.
         if isinstance(threshold, PastMax) or (
             _is_int(threshold) and abs(threshold) >= _FLOAT_OVERFLOWS
         ):
@@ -261,6 +262,22 @@ def load_config(directory: str | Path) -> Config:
         # silent failure strict loading exists to prevent.
         if not (_is_int(threshold) or (isinstance(threshold, float) and math.isfinite(threshold))):
             raise ValueError(f"{path}: 'threshold' has the wrong type")
+        # An integer a float cannot hold exactly (2**53 + 1, 10**308) would be
+        # decided and hashed as its nearest float, a number the file does not
+        # say. Options were rounding it silently (the check then decides on
+        # a number nobody wrote), keeping and comparing it as an integer (a
+        # second kind of threshold, and a new version for every integer one),
+        # or refusing it naming the nearest float, the number to write
+        # instead (chosen, docs/adr/0026). The cost: a huge integer threshold
+        # is written as its float. A fraction or an exponent says the number
+        # is a float, so it rounds as floats do and is not refused. The
+        # refusal above leaves only an int or a finite float here, and a
+        # finite float equals its own float(), so the test needs no int guard.
+        if float(threshold) != threshold:
+            raise ValueError(
+                f"{path}: 'threshold' {threshold} is not exact as a float, "
+                f"the nearest is {float(threshold)}"
+            )
         debounce, resolve_debounce = (
             parse_debounce(check_values[key], key, path) if key in check_values else None
             for key in _DEBOUNCES

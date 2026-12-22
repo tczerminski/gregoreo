@@ -86,7 +86,7 @@ def test_state_codec_round_trips_count(count: int) -> None:
 
 
 @pytest.mark.parametrize(
-    "has_since, count",
+    ("has_since", "count"),
     [(1, 0), (0, 1), (0, 2**32 - 1)],
     ids=["since without a count", "count without since", "big count without since"],
 )
@@ -100,7 +100,7 @@ def test_state_decoder_refuses_inconsistent_count(has_since: int, count: int) ->
 
 
 @pytest.mark.parametrize(
-    "phase, has_since, count",
+    ("phase", "has_since", "count"),
     [
         (SeriesPhase.PENDING, 0, 0),
         (SeriesPhase.RESOLVING, 0, 0),
@@ -142,7 +142,7 @@ def test_none_and_zero_are_different_states() -> None:
 
 
 @pytest.mark.parametrize(
-    "phase, has_since, count",
+    ("phase", "has_since", "count"),
     [
         (SeriesPhase.PENDING, 1, 1),
         (SeriesPhase.FIRING, 0, 0),
@@ -195,7 +195,7 @@ def test_exactly_the_states_own_bytes_decode_and_each_re_encodes_the_same() -> N
 
 
 @pytest.mark.parametrize(
-    "decode, data",
+    ("decode", "data"),
     [
         (SeriesState.decode, b""),
         (SeriesState.decode, SeriesState.encode(SeriesState.OK())[:-1]),
@@ -268,10 +268,12 @@ def test_check_restored_from_its_snapshot_decides_like_the_original(
 
 
 def test_restore_replaces_series_and_leaves_the_outbox() -> None:
-    check = Check("hot", {"__name__": "cpu"}, 5.0)
+    # `drain` empties the outbox it answers, so a twin fed the same says what it held.
+    check, twin = (Check("hot", {"__name__": "cpu"}, 5.0) for _ in range(2))
     for e in _events(random.Random(1)):
         check.apply(e)
-    pending = list(check._outbox)
+        twin.apply(e)
+    pending = twin.drain()
     assert pending
 
     other = Check("hot", {"__name__": "cpu"}, 5.0)
@@ -279,7 +281,7 @@ def test_restore_replaces_series_and_leaves_the_outbox() -> None:
     snapshot = other.snapshot()
     check.restore(snapshot, AnyLabels())
     assert list(check.states()) == [9]  # the old series are gone
-    assert check._outbox == pending
+    assert check.drain() == pending
 
 
 def test_restore_refuses_a_series_without_labels_and_changes_nothing() -> None:
@@ -533,13 +535,13 @@ def test_unknown_format_version_is_corruption() -> None:
 
 
 def test_an_unencodable_snapshot_is_a_value_error() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="snapshot can't be encoded"):
         snapshot_codec.encode(_snapshot(last_timestamps={SeriesId(1): -1}))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="string too long for the log"):
         snapshot_codec.encode(_snapshot(config=ConfigApplied("x" * 70_000, (), 0)))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="not a notification: 'not a notification'"):
         snapshot_codec.encode(_snapshot(pending=("not a notification",)))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="snapshot can't be encoded"):
         snapshot_codec.encode(_snapshot(ha_leaders={"c": ("a", -1)}))
 
 
@@ -788,7 +790,8 @@ def test_a_pending_alert_round_trips_with_each_cause() -> None:
         decoded = snapshot_codec.decode(snapshot_codec.encode(snapshot))
         assert decoded == snapshot
         [owed] = decoded.pending
-        assert isinstance(owed, AlertTransition) and owed.cause is pending.cause
+        assert isinstance(owed, AlertTransition)
+        assert owed.cause is pending.cause
 
 
 def test_check_snapshot_naming_more_state_bytes_than_it_holds_is_refused() -> None:
@@ -892,9 +895,9 @@ def test_a_damaged_problems_section_is_corruption(problems: bytes, match: str) -
 
 
 def test_an_unencodable_problem_is_a_value_error() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="snapshot can't be encoded"):
         snapshot_codec.encode(_snapshot(problems=(Recorded(-1, _FAILING),)))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="not a fact that opens a problem: 'not a fact'"):
         snapshot_codec.encode(_snapshot(problems=(Recorded(1, "not a fact"),)))
 
 
@@ -904,8 +907,18 @@ _HASH = bytes(range(32))
 _OTHER_HASH = bytes(range(32, 64))
 # A closed `.seg` and the `.col` after it, as a snapshot at 4096 holds them:
 # contiguous, oldest first, the last ending at or below the snapshot's LSN.
-_SEG = ManifestEntry(0, 1000, _HASH, False, None, None, 1000)
-_COL = ManifestEntry(1000, 4096, _OTHER_HASH, True, _HASH, 1_700_000_000_000, 77)
+_SEG = ManifestEntry(
+    0, 1000, _HASH, compacted=False, physical_hash=None, newest_timestamp=None, size=1000
+)
+_COL = ManifestEntry(
+    1000,
+    4096,
+    _OTHER_HASH,
+    compacted=True,
+    physical_hash=_HASH,
+    newest_timestamp=1_700_000_000_000,
+    size=77,
+)
 
 
 def _nan(bits: int) -> float:
@@ -1106,7 +1119,9 @@ def test_a_crafted_manifest_is_valid() -> None:
     # The control for the manifest cases below.
     assert snapshot_codec.decode_manifest(_VALID_MANIFEST) == (
         _SEG,
-        ManifestEntry(1000, 4096, _HASH, True, _HASH, 5, 77),
+        ManifestEntry(
+            1000, 4096, _HASH, compacted=True, physical_hash=_HASH, newest_timestamp=5, size=77
+        ),
     )
     snapshot = snapshot_codec.decode(_stream(_body(pos=_AT_4096, manifest=_VALID_MANIFEST)))
     assert snapshot.manifest == snapshot_codec.decode_manifest(_VALID_MANIFEST)

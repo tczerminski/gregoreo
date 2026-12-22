@@ -24,8 +24,8 @@ the page reads in greyscale and with red-green colour blindness. The
 colours (docs/adr/0061): ok green, firing red, quarantined yellow, pending
 hatched red (on its way to firing), resolving hatched green (on its way to
 ok). Each text colour on the dark background, and the dark background as
-text on each fill, meets WCAG AA (4.5:1 for normal text): `contrast`
-computes it, and a test holds every pair used to it.
+text on each fill, meets WCAG AA (4.5:1 for normal text): the tests compute
+the ratio with their own WCAG formula and hold every pair used to it.
 
 A picture at the page's size (the chart, the episode's strip). A picture
 drawn in a viewBox and set to its box's width scales everything in it by
@@ -61,11 +61,13 @@ page's pixels.
 
 import html
 
-# The palette: one source. shard.css's `:root` carries every token here under
-# the same name (`LINK` is `--link`) and value, and a test holds the two
-# equal (tests/test_palette.py): the stylesheet stays a static file, as the
-# CSP allows this server's files only. One name means one thing, and one
-# colour has one name.
+# The palette: one set. shard.css's `:root` holds every token, and carries
+# each one here under the same name (`TEXT` is `--text`) and value; a test
+# holds the two equal (tests/test_palette.py): the stylesheet stays a static
+# file, as the CSP allows this server's files only. The tokens only the
+# stylesheet uses (`--link`, the banners' grounds and borders) are its
+# alone: nothing in Python draws with them. One name means one thing, and
+# one colour has one name.
 #
 # The values are derived, not picked (docs/adr/0061), in OKLCH: lightness L
 # (0 to 1), chroma C and hue h as perceived (Björn Ottosson's OKLab, 2020),
@@ -120,15 +122,15 @@ import html
 # YELLOW       0.76  0.12   75.4   #dda652   0.761 0.120  75.7
 # PROBLEM      0.76  0.12   50.6   #ee9a68   0.760 0.120  50.9
 # INFO         0.76  0.12  264.2   #8ab0fe   0.761 0.120 263.9
-# LINK         0.76  0.12  235.7   #5bbdf3   0.761 0.120 235.5
+# --link       0.76  0.12  235.7   #5bbdf3   0.761 0.120 235.5
 # version 0    0.80  0.10  235.7   #7bc8f5   0.800 0.100 235.5
 # version 1    0.80  0.10  264.2   #9dbdff   0.799 0.101 264.3
 # version 2    0.80  0.10  299.5   #c7aff5   0.799 0.100 299.9
 # version 3    0.80  0.10  330     #e3a6dd   0.800 0.101 329.9
-# PROBLEM_GROUND      0.245 0.03 50.6  #2c1c13  0.244 0.030  50.2
-# PROBLEM_BORDER      0.40  0.06 50.6  #623e29  0.401 0.060  50.6
-# QUARANTINED_GROUND  0.245 0.03 75.4  #291e10  0.244 0.030  72.4
-# QUARANTINED_BORDER  0.40  0.06 75.4  #5a4320  0.400 0.060  76.1
+# --problem-ground      0.245 0.03 50.6  #2c1c13  0.244 0.030  50.2
+# --problem-border      0.40  0.06 50.6  #623e29  0.401 0.060  50.6
+# --quarantined-ground  0.245 0.03 75.4  #291e10  0.244 0.030  72.4
+# --quarantined-border  0.40  0.06 75.4  #5a4320  0.400 0.060  76.1
 #
 # The neutrals keep the lightness and chroma they had before the rule (only
 # their hue was set to 270); the hues are the earlier colours' own, and the
@@ -157,17 +159,6 @@ apart from firing's red."""
 INFO = "#8ab0fe"
 """Neutral information that is no state: "catching up", a derived note, a
 chart's note, the chart's series. Yellow means a quarantine only."""
-LINK = "#5bbdf3"
-"""A link, and the focus ring."""
-PROBLEM_GROUND = "#2c1c13"
-"""A banner's ground (a failing delivery's, an unreadable log's): every banner
-but a quarantine's."""
-PROBLEM_BORDER = "#623e29"
-"""A problem banner's border, its accent (PROBLEM) on the left."""
-QUARANTINED_GROUND = "#291e10"
-"""A quarantine banner's ground."""
-QUARANTINED_BORDER = "#5a4320"
-"""A quarantine banner's border, its accent (YELLOW) on the left."""
 
 STATE_COLOURS: dict[str, str] = {
     "ok": GREEN,
@@ -209,18 +200,6 @@ def esc(value: object) -> str:
     `>`, `"` and `'` escaped. The one escape the page uses; nothing is written
     without it."""
     return html.escape(str(value), quote=True)
-
-
-def contrast(foreground: str, background: str) -> float:
-    """The WCAG 2 contrast ratio of two `#rrggbb` colours, from 1 to 21."""
-
-    def luminance(colour: str) -> float:
-        channels = [int(colour[i : i + 2], 16) / 255 for i in (1, 3, 5)]
-        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
-        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
-
-    high, low = sorted((luminance(foreground), luminance(background)), reverse=True)
-    return (high + 0.05) / (low + 0.05)
 
 
 def defs() -> str:

@@ -62,17 +62,19 @@ from gregoreo.facts.domain.checks import (
     SeriesState,
 )
 from gregoreo.facts.domain.checks.base import AlertTransition
-from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 from gregoreo.facts.domain.events import DomainEvent
 from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.projection import Observer
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from tests import restart_tools
 from tests import test_snapshots as snap
 from tests.hypothesis_profiles import examples
 from tests.stores import (
@@ -82,9 +84,10 @@ from tests.stores import (
     memory_events,
     open_disk_store,
     quarantined_check,
+    with_log,
 )
-from tests.test_drop_series import _store
-from tests.test_quarantine import _copy, _files
+from tests.test_drop_series import store_on
+from tests.test_quarantine import copy_of, files_of
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -110,12 +113,12 @@ def _open(
     **kwargs: Any,
 ) -> TimeSeriesStore:
     # A fixed clock and log id: two runs of the same inputs write the same bytes.
-    return _store(m, Clock(1_000), list(checks), notifier, **kwargs)
+    return store_on(m, Clock(1_000), list(checks), notifier, **kwargs)
 
 
 def _log(m: MemoryMedium) -> list[Recorded]:
     """Every event the log holds, read back as a restart would, `m` left alive."""
-    return memory_events(_copy(m))
+    return memory_events(copy_of(m))
 
 
 def _is_decision(entry: Recorded) -> TypeIs[Recorded[Decision]]:
@@ -136,7 +139,7 @@ def _units(
 
 
 def _records(m: MemoryMedium, name: str = SEGMENT) -> list[tuple[int, int, bytes]]:
-    return [e for e in m._files[name].entries if isinstance(e, tuple)]
+    return [e for e in m.content(name) if isinstance(e, tuple)]
 
 
 def _record_of(m: MemoryMedium, lsn: int) -> int:
@@ -337,7 +340,8 @@ def test_nothing_recorded_for_a_subscribed_check() -> None:
         s.subscribe(check)
         s.append(host("a"), 1, 99.0)
         state = check.state(SeriesId(1))
-        assert state is not None and state.firing  # it did decide
+        assert state is not None
+        assert state.firing
     assert _decisions(m) == []
 
 
@@ -346,17 +350,18 @@ def test_nothing_recorded_for_a_nan() -> None:
     with _open(m, [Check("hot", CPU, 50.0, debounce=Samples(3))]) as s:
         s.append_batch([(host("a"), 1, 99.0), (host("a"), 2, float("nan"))])
     [(_, first), (_, nan)] = _units(_log(m))
-    assert len(first) == 1 and nan == []
+    assert len(first) == 1
+    assert nan == []
 
 
 def test_nothing_recorded_for_a_duplicate() -> None:
     m = MemoryMedium()
     with _open(m, [_per_host()]) as s:
         s.append(host("a"), 1, 99.0)
-        written = _files(m)
+        written = files_of(m)
         result = s.append_batch([(host("a"), 1, 99.0)])
         assert result.duplicates == (0,)
-        assert _files(m) == written
+        assert files_of(m) == written
 
 
 def test_nothing_recorded_for_a_non_leader_s_sample() -> None:
@@ -415,7 +420,7 @@ def test_a_refused_sample_leaves_no_trace() -> None:
     with _open(twin, [Check("hot", CPU, 50.0)]) as t:
         t.append_batch([batch[0], batch[2]])
     assert [(i, type(e)) for i, e in result.rejected] == [(1, ValueError)]
-    assert _files(m) == _files(twin)
+    assert files_of(m) == files_of(twin)
     hot, twin_hot = Check("hot", CPU, 50.0), Check("hot", CPU, 50.0)
     with _open(m.crash(), [hot]), _open(twin.crash(), [twin_hot]):
         assert hot.snapshot() == twin_hot.snapshot()
@@ -440,15 +445,37 @@ def test_a_unit_too_big_for_a_record_refuses_the_sample() -> None:
     with _open(twin, [check()]) as t:
         t.append_batch(batch[1:])
     [(index, error)] = result.rejected
-    assert index == 0 and isinstance(error, ValueError)
-    assert result.lsns[1] is not None and result.lsns[2] is not None
-    assert _files(m) == _files(twin)
+    assert index == 0
+    assert isinstance(error, ValueError)
+    assert result.lsns[1] is not None
+    assert result.lsns[2] is not None
+    assert files_of(m) == files_of(twin)
 
 
 # --- a check that raises while deciding ----------------------------------------------
 
 
-class _RaisingBatch(CheckBatch):
+class WrappedScratchpad(CheckScratchpad):
+    """The scratchpad a check made, its three calls passed on: a double overrides
+    `decide` and needs nothing of how a CheckScratchpad is built."""
+
+    def __init__(self, made: CheckScratchpad) -> None:
+        self._made = made
+
+    @override
+    def define(self, series_id: SeriesId, labels: Labels) -> None:
+        self._made.define(series_id, labels)
+
+    @override
+    def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
+        return self._made.decide(series_id, sample)
+
+    @override
+    def undo(self) -> None:
+        self._made.undo()
+
+
+class _RaisingScratchpad(WrappedScratchpad):
     @override
     def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
         if sample.value == 66.0:
@@ -457,11 +484,11 @@ class _RaisingBatch(CheckBatch):
 
 
 class RaisesWhenDeciding(Check):
-    """Decides through a batch that raises on 66.0; `apply` never raises."""
+    """Decides through a scratchpad that raises on 66.0; `apply` never raises."""
 
     @override
-    def batch(self) -> CheckBatch:
-        return _RaisingBatch(self)
+    def scratchpad(self) -> CheckScratchpad:
+        return _RaisingScratchpad(super().scratchpad())
 
 
 def test_a_check_raising_only_when_deciding_is_quarantined_after_the_write() -> None:
@@ -486,8 +513,10 @@ def test_a_check_raising_only_when_deciding_is_quarantined_after_the_write() -> 
         [],
     ]
     [fact] = [e.event for e in events if isinstance(e.event, CheckQuarantined)]
-    assert fact.identity == fragile.identity and fact.failed_lsn == b1 != a1
-    assert fact.error.type == "ZeroDivisionError" and fact.cause is not None
+    assert fact.identity == fragile.identity
+    assert fact.failed_lsn == b1 != a1
+    assert fact.error.type == "ZeroDivisionError"
+    assert fact.cause is not None
     assert (fact.cause.labels, fact.cause.timestamp, fact.cause.value, fact.cause.lsn) == (
         Labels.of(host("b")),
         1,
@@ -497,14 +526,15 @@ def test_a_check_raising_only_when_deciding_is_quarantined_after_the_write() -> 
     # The next start obeys the fact, compares what fragile did record, and
     # writes nothing more.
     restarted = [RaisesWhenDeciding("fragile", CPU, 50.0), _per_host("sound")]
-    with _open(m.crash(), restarted) as s:
+    after = copy_of(m)
+    with _open(after, restarted) as s:
         assert [(quarantined_check(q).name, q.lsn) for q in s.quarantined] == [("fragile", b1)]
-    assert [e.event for e in _log(m) if isinstance(e.event, CheckQuarantined)] == [fact]
+    assert [e.event for e in _log(after) if isinstance(e.event, CheckQuarantined)] == [fact]
 
 
 def test_a_check_raising_when_deciding_a_refused_sample_is_never_undone() -> None:
     # The raise comes on the batch's first sample, which the log then
-    # refuses: the raising check's batch decided nothing, so there is
+    # refuses: the raising check's scratchpad decided nothing, so there is
     # nothing of it to take back, and the batch goes on. Nothing of the
     # refused sample was durable, so nothing is quarantined: the check
     # decides the next batch as ever.
@@ -579,7 +609,7 @@ def _decisions_by_sample(m: MemoryMedium) -> list[tuple[Labels, float, list[Any]
 
 
 @pytest.mark.parametrize(
-    "refused, checks",
+    ("refused", "checks"),
     [
         # A sender's label the log can't hold, and a value that hits a check's
         # bug, in one batch: the bug raises in decide and in apply alike.
@@ -618,9 +648,10 @@ def test_a_raise_on_a_refused_sample_leaves_the_rest_of_its_batch_decided(
     [(_, _, decided)] = _decisions_by_sample(m)
     assert {d.check for d in decided} == {c.name for c in checks()}  # the raising one too
     _fold_agrees(m, checks())
-    with _open(m.crash(), checks()) as s:
+    after = copy_of(m)
+    with _open(after, checks()) as s:
         assert s.quarantined == ()
-    assert not [e for e in _log(m) if holds(e, CheckQuarantined)]
+    assert not [e for e in _log(after) if holds(e, CheckQuarantined)]
 
 
 def test_a_refused_unit_keeps_an_earlier_raise_s_silence() -> None:
@@ -645,7 +676,7 @@ def test_every_check_raising_on_a_refused_sample_decides_on() -> None:
 
 
 def test_a_refused_series_id_reused_by_an_unobserved_series_records_nothing() -> None:
-    # The refused cpu sample's definition may leave buggy's batch tracking its
+    # The refused cpu sample's definition may leave buggy's scratchpad tracking its
     # series ID; the next series defined, mem, which buggy does not observe,
     # gets that ID. A series defined in the batch goes only to the checks
     # that observe it, so nothing of buggy is recorded for mem.
@@ -667,7 +698,7 @@ def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert() -> None:
     from tests.explain_store import A, B, NanBuggy
 
     def run(m: MemoryMedium, seen: Projection) -> TimeSeriesStore:
-        return _open(m, [NanBuggy(), seen], snap._down())
+        return _open(m, [NanBuggy(), seen], restart_tools.down())
 
     live = Seen()
     m = MemoryMedium()
@@ -694,12 +725,13 @@ def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert() -> None:
     ]
     stream = _audit_stream(m)
     again = Seen()
-    with run(m.crash(), again) as s:
+    after = copy_of(m)
+    with run(after, again) as s:
         assert [(quarantined_check(q).identity, q.lsn) for q in s.quarantined] == [
             (NanBuggy().identity, a2)
         ]
         assert s.pending == pending
-    assert _audit_stream(m) == stream
+    assert _audit_stream(after) == stream
     assert again.decisions == live.decisions
 
 
@@ -726,7 +758,7 @@ def test_a_check_quarantined_at_a_sample_leaves_that_sample_s_decisions_inert() 
     assert audit == []
 
 
-class _Forgets(CheckBatch):
+class _Forgets(WrappedScratchpad):
     @override
     def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
         super().decide(series_id, sample)
@@ -738,8 +770,8 @@ class Forgetful(Check):
     record and replay disagree at every deciding sample."""
 
     @override
-    def batch(self) -> CheckBatch:
-        return _Forgets(self)
+    def scratchpad(self) -> CheckScratchpad:
+        return _Forgets(super().scratchpad())
 
 
 def _forgotten(at: int) -> ErrorValue:
@@ -756,7 +788,7 @@ def test_a_live_mismatch_at_a_batch_s_last_sample_quarantines_at_that_write() ->
     # next start. The write itself stands: its sample is durable. And the
     # quarantine comes before the write's delivery round: what the check
     # decided at that sample is not sent, and no Delivered precedes the fact.
-    m, notifier = MemoryMedium(), snap.Notifier()
+    m, notifier = MemoryMedium(), restart_tools.Notifier()
     with _open(m, [Forgetful("forgetful", CPU, 50.0)], notifier) as s:
         [a] = s.append_batch([(host("a"), 1, 99.0)]).lsns
         assert a is not None
@@ -765,12 +797,14 @@ def test_a_live_mismatch_at_a_batch_s_last_sample_quarantines_at_that_write() ->
         assert notifier.sent == []
         assert s.pending == ()
     assert not [e for e in _log(m) if holds(e, Delivered) and e.lsn < fact.lsn]
-    assert fact.event.failed_lsn == a and fact.event.error == _forgotten(1)
+    assert fact.event.failed_lsn == a
+    assert fact.event.error == _forgotten(1)
     assert fact.event.cause == QuarantineCause(Labels.of(host("a")), 1, 99.0, a)
-    found = _files(m)
-    with _open(m.crash(), [Forgetful("forgetful", CPU, 50.0)]) as s:
+    found = files_of(m)
+    after = copy_of(m)
+    with _open(after, [Forgetful("forgetful", CPU, 50.0)]) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(a, _forgotten(1))]
-    assert _files(m) == found  # obeyed: nothing more written
+    assert files_of(after) == found  # obeyed: nothing more written
 
 
 def test_a_live_mismatch_mid_batch_quarantines_once_at_its_sample() -> None:
@@ -811,7 +845,8 @@ def test_an_alert_change_without_its_phase_change_is_refused_with_its_sample() -
         result = s.append_batch([(host("a"), 1, 99.0)])
         assert result.lsns == (None,)
         [(index, error)] = result.rejected
-        assert index == 0 and isinstance(error, ValueError)
+        assert index == 0
+        assert isinstance(error, ValueError)
         assert "an alert change not after its phase change" in str(error)
         assert s.quarantined == ()
         assert two.snapshot() == before
@@ -830,9 +865,10 @@ class _Plain:
             self.seen.append(entry.lsn)
 
 
-class _Watching(_Plain):
+class _Watching(_Plain, Observer):
     """An Observer: it says which series it tracks."""
 
+    @override
     def observes(self, labels: Labels) -> bool:
         return True
 
@@ -878,10 +914,12 @@ def test_subscribe_warms_up_with_what_dispatch_would_hand_over() -> None:
         if isinstance(e.event, SeriesPhaseChanged | AlertChanged)
         and not (e.event.check == "bad" and e.cause is not None and e.cause >= stop.lsn)
     ]
-    assert expected and len(expected) < len(
+    assert expected
+    assert len(expected) < len(
         [e for e in _log(m) if isinstance(e.event, SeriesPhaseChanged | AlertChanged)]
     )
-    assert live_plain.seen == expected and live_watching.seen == []
+    assert live_plain.seen == expected
+    assert live_watching.seen == []
     assert plain.seen == expected
     assert watching.seen == []
     assert spy.seen == []
@@ -936,9 +974,10 @@ def test_a_start_after_the_audit_s_last_write_was_cut_catches_up_that_write_alon
     m = MemoryMedium()
     checks = _flapping_hot_tail(m)
     last = calls[-1]
-    assert last and all(isinstance(e.event, SeriesPhaseChanged) for e in last)
+    assert last
+    assert all(isinstance(e.event, SeriesPhaseChanged) for e in last)
     m = m.crash()
-    del m._files[AUDIT].entries[-1]  # the last write: one record
+    m.replace(AUDIT, m.content(AUDIT)[:-1])  # the last write: one record
     del calls[:]
     with _open(m, checks):
         pass
@@ -978,7 +1017,9 @@ def test_audit_holds_phase_entries_and_unchanged_transitions() -> None:
         result = s.append_batch([(host("a"), 1, 99.0), (host("a"), 2, 99.0), (host("a"), 3, 10.0)])
         audit = [e for e in s.audit() if isinstance(e, PhaseEntry | TransitionEntry)]
     one, two, three = result.lsns
-    assert one is not None and two is not None and three is not None
+    assert one is not None
+    assert two is not None
+    assert three is not None
     a = Labels.of(host("a"))
 
     def phase(
@@ -1072,7 +1113,7 @@ def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides()
 
     live = check()
     m = MemoryMedium()
-    with _open(m, [live], snap._down()) as s:
+    with _open(m, [live], restart_tools.down()) as s:
         s.append(host("b"), 1, 10.0)  # DeliveryFailing from here on: the notifier is down
         s.append_batch([(host("a"), 2, 99.0), (host("a"), 3, 10.0), (host("a"), 4, 10.0)])
         audited = len(_records(m, AUDIT))
@@ -1113,12 +1154,13 @@ def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides()
     whole = _audit_stream(m)
     # A restart leaves the audit as it is; one that lost the drop's audit
     # write derives the same closings again.
-    with _open(m.crash(), [check()], snap._down()):
+    after = copy_of(m)
+    with _open(after, [check()], restart_tools.down()):
         pass
-    assert _audit_stream(m) == whole
+    assert _audit_stream(after) == whole
     m = m.crash()
-    del m._files[AUDIT].entries[audited:]
-    with _open(m, [check()], snap._down()) as s:
+    m.replace(AUDIT, m.content(AUDIT)[:audited])
+    with _open(m, [check()], restart_tools.down()) as s:
         assert [e for e in s.audit() if e.lsn <= drop.lsn] == [
             e for e in audit if e.lsn <= drop.lsn
         ]
@@ -1134,13 +1176,13 @@ def test_recovery_catches_up_by_the_cause_lsn() -> None:
     # start that compared the entries' own LSNs with it would audit them
     # twice.
     m = MemoryMedium()
-    with _open(m, [_per_host()], snap._down()) as s:
+    with _open(m, [_per_host()], restart_tools.down()) as s:
         s.append(host("a"), 1, 99.0)  # DeliveryFailing, from here on down
         s.append_batch([(host("b"), 2, 10.0), (host("b"), 3, 99.0)])
     stream = _audit_stream(m)
     assert _entries(stream)[-1][1] == 0  # the batch's last decision ends the audit
     m = m.crash()
-    with _open(m, [_per_host()], snap._down()):
+    with _open(m, [_per_host()], restart_tools.down()):
         pass
     assert _audit_stream(m) == stream
 
@@ -1150,15 +1192,15 @@ def test_a_crash_before_the_audit_write_is_caught_up_whatever_the_config() -> No
     # start audits what the log RECORDED, also with the check gone from the
     # config: the recorded decisions are facts, not today's checks' opinion.
     m = MemoryMedium()
-    with _open(m, [_per_host()], snap._down()) as s:
+    with _open(m, [_per_host()], restart_tools.down()) as s:
         s.append(host("a"), 1, 10.0)
         s.append(host("b"), 1, 99.0)  # DeliveryFailing, from here on down
         audited = len(_records(m, AUDIT))
         lsns = s.append_batch([(host("a"), 2, 99.0), (host("a"), 3, 10.0)]).lsns
     whole = _audit_stream(m)
     m = m.crash()
-    del m._files[AUDIT].entries[audited:]  # the crash came before the batch's audit write
-    with _open(m, [], snap._down()):
+    m.replace(AUDIT, m.content(AUDIT)[:audited])  # the crash came before the batch's audit write
+    with _open(m, [], restart_tools.down()):
         pass
     newest = lsns[-1]
     assert newest is not None
@@ -1172,7 +1214,7 @@ def test_a_crash_before_the_audit_write_is_caught_up_whatever_the_config() -> No
     ]
 
 
-def _batches(seed: int, count: int) -> list[list[tuple[dict[str, Any], int, float]]]:
+def seeded_batches(seed: int, count: int) -> list[list[tuple[dict[str, Any], int, float]]]:
     rng = random.Random(seed)
     out, t = [], 0
     for _ in range(count):
@@ -1186,7 +1228,7 @@ def _batches(seed: int, count: int) -> list[list[tuple[dict[str, Any], int, floa
     return out
 
 
-def _checks() -> list[Check]:
+def fresh_checks() -> list[Check]:
     return [
         Check(
             "held",
@@ -1205,16 +1247,16 @@ def _checks() -> list[Check]:
 @pytest.mark.parametrize("seed", range(4))
 def test_live_equals_restart(seed: int) -> None:
     m = MemoryMedium()
-    live = _checks()
-    with _open(m, live, snap._down()) as s:
-        for batch in _batches(seed, 12):
+    live = fresh_checks()
+    with _open(m, live, restart_tools.down()) as s:
+        for batch in seeded_batches(seed, 12):
             s.append_batch(batch)
         pending = s.pending
     assert any(_is_decision(e) for e in _log(m))
     stream = _audit_stream(m)
-    restarted = _checks()
+    restarted = fresh_checks()
     m = m.crash()
-    with _open(m, restarted, snap._down()) as s:
+    with _open(m, restarted, restart_tools.down()) as s:
         assert s.pending == pending
         assert [c.snapshot() for c in restarted] == [c.snapshot() for c in live]
     assert _audit_stream(m) == stream
@@ -1223,15 +1265,15 @@ def test_live_equals_restart(seed: int) -> None:
 @pytest.mark.parametrize("seed", range(4))
 def test_a_crash_before_the_audit_write_is_caught_up_to_the_same_bytes(seed: int) -> None:
     m = MemoryMedium()
-    with _open(m, _checks(), snap._down()) as s:
-        for batch in _batches(seed, 6):
+    with _open(m, fresh_checks(), restart_tools.down()) as s:
+        for batch in seeded_batches(seed, 6):
             s.append_batch(batch)
         audited = len(_records(m, AUDIT))
-        s.append_batch(_batches(seed + 100, 1)[0] + [(host("z"), 10_000, 99.0)])
+        s.append_batch(seeded_batches(seed + 100, 1)[0] + [(host("z"), 10_000, 99.0)])
     stream = _audit_stream(m)
     m = m.crash()
-    del m._files[AUDIT].entries[audited:]
-    with _open(m, _checks(), snap._down()):
+    m.replace(AUDIT, m.content(AUDIT)[:audited])
+    with _open(m, fresh_checks(), restart_tools.down()):
         pass
     assert _audit_stream(m) == stream
 
@@ -1254,11 +1296,14 @@ def test_the_decisions_outbox_stays_empty_between_writes() -> None:
         s.subscribe(late)
         assert late.decided() == []
         s.append_batch([(host("b"), 1_000, 99.0)])  # b PENDING in hot, FIRING in late
-        assert late.decided() == [] and check.decided() == []
+        assert late.decided() == []
+        assert check.decided() == []
         s.drop_series({"host": "b"}, "gone")  # both end b's lifecycle
-        assert late.decided() == [] and check.decided() == []
+        assert late.decided() == []
+        assert check.decided() == []
         s.append(host("a"), 2_000, 99.0)
-        assert late.decided() == [] and check.decided() == []
+        assert late.decided() == []
+        assert check.decided() == []
     replayed = Check("hot", CPU, 50.0, debounce=Samples(2))
     with _open(m.crash(), [replayed]):
         assert replayed.decided() == []
@@ -1279,7 +1324,7 @@ def test_decided_is_part_of_the_check_protocol() -> None:
         def alerts(self) -> list[Alert]:
             return []
 
-        def batch(self) -> CheckBatch:
+        def scratchpad(self) -> CheckScratchpad:
             raise NotImplementedError
 
     class With(Without):
@@ -1288,11 +1333,11 @@ def test_decided_is_part_of_the_check_protocol() -> None:
 
     # A member that is not there: None, as for __hash__. Made with type():
     # a class statement would override With's method with a non-method.
-    NoBatch = type("NoBatch", (With,), {"batch": None})
+    NoScratchpad = type("NoScratchpad", (With,), {"scratchpad": None})
 
     assert not isinstance(Without(), DecidingProjection)
     assert isinstance(With(), DecidingProjection)
-    assert not isinstance(NoBatch(), DecidingProjection)
+    assert not isinstance(NoScratchpad(), DecidingProjection)
 
 
 # --- who sees a recorded decision --------------------------------------------------------
@@ -1309,7 +1354,8 @@ class Seen:
             self.decisions.append(entry)
 
 
-class SeenByObserver(Seen):
+class SeenByObserver(Seen, Observer):
+    @override
     def observes(self, labels: Labels) -> bool:
         return True
 
@@ -1360,12 +1406,12 @@ def test_the_ledger_matches_what_was_recomputed_in_order() -> None:
     from gregoreo.ingest.application.deciding import DecisionLedger
 
     ledger = DecisionLedger()
-    ledger.applied(_sample(7), {_HOT.identity: [_FIRED, _OPENED]})
-    assert ledger.recorded(_entry(_FIRED, 30, 7)) is None
+    ledger.applied(7, _sample(7).event, {_HOT.identity: [_FIRED, _OPENED]})
+    assert ledger.recorded(_FIRED) is None
     assert ledger.ended(_entry(_FIRED, 30, 7)) == []
-    assert ledger.recorded(_entry(_OPENED, 70, 7)) is None
+    assert ledger.recorded(_OPENED) is None
     assert ledger.ended(_sample(120)) == []
-    ledger.applied(_sample(120), {_HOT.identity: []})
+    ledger.applied(120, _sample(120).event, {_HOT.identity: []})
     assert ledger.close() == []
 
 
@@ -1377,10 +1423,10 @@ def test_opening_a_sample_reports_nothing_its_end_does() -> None:
 
     identity = _HOT.identity
     ledger = DecisionLedger()
-    ledger.applied(_sample(7), {identity: [_FIRED]})
+    ledger.applied(7, _sample(7).event, {identity: [_FIRED]})
     assert ledger.ended(_entry(_OPENED, 30, 7)) == []  # one of its decisions: still open
     assert ledger.ended(_sample(120)) == [Mismatch(identity, _sample(7), None, _FIRED)]
-    ledger.applied(_sample(120), {identity: []})
+    ledger.applied(120, _sample(120).event, {identity: []})
     assert ledger.close() == []
 
 
@@ -1391,48 +1437,47 @@ def test_the_ledger_reports_each_way_to_differ() -> None:
     # Recomputed but not recorded: said once the sample's decisions end, at
     # the next entry that is not one of them, or at close.
     ledger = DecisionLedger()
-    ledger.applied(_sample(7), {identity: [_FIRED]})
+    ledger.applied(7, _sample(7).event, {identity: [_FIRED]})
     assert ledger.ended(_sample(120)) == [Mismatch(identity, _sample(7), None, _FIRED)]
-    ledger.applied(_sample(120), {identity: []})
+    ledger.applied(120, _sample(120).event, {identity: []})
     assert ledger.ended(_sample(200)) == []
-    ledger.applied(_sample(200), {identity: [_FIRED]})
+    ledger.applied(200, _sample(200).event, {identity: [_FIRED]})
     assert ledger.close() == [Mismatch(identity, _sample(200), None, _FIRED)]
     # Recorded but not recomputed.
     ledger = DecisionLedger()
-    ledger.applied(_sample(7), {identity: []})
-    assert ledger.recorded(_entry(_FIRED, 30, 7)) == Mismatch(identity, _sample(7), _FIRED, None)
+    ledger.applied(7, _sample(7).event, {identity: []})
+    assert ledger.recorded(_FIRED) == Mismatch(identity, _sample(7), _FIRED, None)
     # Both, unequal: a forged window, SINCE not the sample's time.
     forged = _phase(_HOT, 1, OK, FIRING, 6, 1)
     ledger = DecisionLedger()
-    ledger.applied(_sample(7), {identity: [_FIRED]})
-    assert ledger.recorded(_entry(forged, 30, 7)) == Mismatch(identity, _sample(7), forged, _FIRED)
+    ledger.applied(7, _sample(7).event, {identity: [_FIRED]})
+    assert ledger.recorded(forged) == Mismatch(identity, _sample(7), forged, _FIRED)
     # In order, not as a set.
     ledger = DecisionLedger()
-    ledger.applied(_sample(7), {identity: [_FIRED, _OPENED]})
-    assert ledger.recorded(_entry(_OPENED, 30, 7)) == Mismatch(
-        identity, _sample(7), _OPENED, _FIRED
-    )
+    ledger.applied(7, _sample(7).event, {identity: [_FIRED, _OPENED]})
+    assert ledger.recorded(_OPENED) == Mismatch(identity, _sample(7), _OPENED, _FIRED)
 
 
 def test_the_ledger_ignores_an_identity_that_did_not_apply_the_sample() -> None:
     from gregoreo.ingest.application.deciding import DecisionLedger
 
     ledger = DecisionLedger()
-    ledger.applied(_sample(7), {})
-    assert ledger.recorded(_entry(_FIRED, 30, 7)) is None
+    ledger.applied(7, _sample(7).event, {})
+    assert ledger.recorded(_FIRED) is None
     assert ledger.close() == []
 
 
 def _forge_since(m: MemoryMedium, since: int) -> None:
     """Rewrite the SINCE of the log's only phase change in place: the bytes of
     a writer that lied, which no checksum can tell from honest ones."""
-    entries = m._files[SEGMENT].entries
+    entries = m.content(SEGMENT)
     for lsn, rtype, payload in _records(m):
         at = payload.find(bytes([3]) + struct.pack("<H", 25))  # TYPE 3, BACK over a sample
         if at >= 0:
             data = bytearray(payload)
             struct.pack_into("<Q", data, at + 13, since)  # past TYPE BACK SERIES_ID FROM TO
             entries[entries.index((lsn, rtype, payload))] = (lsn, rtype, bytes(data))
+            m.replace(SEGMENT, entries)
             return
     raise AssertionError("no phase change to forge")
 
@@ -1455,18 +1500,20 @@ def test_a_forged_window_quarantines_the_check_at_replay() -> None:
     assert forged.window == Window(6, 1)
     honest = replace(forged, window=Window(7, 1))
     error = ErrorValue("DecisionMismatch", f"recorded {forged} / recomputed {honest}")
-    full = snap.FullRead(_copy(m), 1 << 20, read_only=True)
-    with TimeSeriesStore(full, checks(), None, Clock(1_000), read_only=True) as s:
+    full = snap.FullRead(copy_of(m), 1 << 20, read_only=True)
+    with with_log(TimeSeriesStore(full, checks(), None, Clock(1_000), read_only=True), full) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
     end = _log(m)[-1].lsn
     with _open(m, checks()) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
     [fact] = [e for e in _log(m) if holds(e, CheckQuarantined)]
-    assert fact.lsn > end and (fact.event.failed_lsn, fact.event.error) == (seven, error)
-    found = _files(m)
-    with _open(m.crash(), checks()) as s:
+    assert fact.lsn > end
+    assert (fact.event.failed_lsn, fact.event.error) == (seven, error)
+    found = files_of(m)
+    after = copy_of(m)
+    with _open(after, checks()) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
-    assert _files(m) == found
+    assert files_of(after) == found
 
 
 # --- order independence (T4-4) and the differential --------------------------------------
@@ -1606,7 +1653,7 @@ def _ops(draw: st.DrawFn) -> tuple[int, bool, list[tuple[str, Any]]]:
     return draw(st.sampled_from([0, 1, 2, 2, 3, 4, 4])), draw(st.booleans()), ops
 
 
-def _fleet(definition: int, grouped: bool) -> list[Check]:
+def _fleet(definition: int, *, grouped: bool) -> list[Check]:
     group: dict[str, Any] = {"independent_by": ["host"]} if grouped else {}
     return [
         Check("moving", CPU, 50.0, **_DEFINITIONS[definition], **group),
@@ -1628,7 +1675,7 @@ def test_recorded_decisions_equal_a_fresh_fold(
     # whole run, so a warm-up is the whole log, as the fold is.
     definition, grouped, ops = run
     m = MemoryMedium()
-    s = _open(m, _fleet(definition, grouped))
+    s = _open(m, _fleet(definition, grouped=grouped))
     try:
         for kind, arg in ops:
             if kind == "batch":
@@ -1638,18 +1685,18 @@ def test_recorded_decisions_equal_a_fresh_fold(
             else:
                 s.close()
                 m = m.crash()
-                folds = _fold_states(m, definition, grouped)
+                folds = _fold_states(m, definition, grouped=grouped)
                 if arg != definition and any(p in (PENDING, RESOLVING) for p in folds):
                     event("version change with a window open")
                 definition = arg
-                s = _open(m, _fleet(definition, grouped))
+                s = _open(m, _fleet(definition, grouped=grouped))
         audit = list(s.audit())
     finally:
         s.close()
     events = _log(m)
     seen = set()
     for check in {
-        c.identity: c for d in range(len(_DEFINITIONS)) for c in _fleet(d, grouped)
+        c.identity: c for d in range(len(_DEFINITIONS)) for c in _fleet(d, grouped=grouped)
     }.values():
         fold = Check(
             check.name, CPU, 50.0,
@@ -1703,9 +1750,9 @@ def test_recorded_decisions_equal_a_fresh_fold(
         event(f"edge {edge.name}")
 
 
-def _fold_states(m: MemoryMedium, definition: int, grouped: bool) -> list[SeriesPhase]:
+def _fold_states(m: MemoryMedium, definition: int, *, grouped: bool) -> list[SeriesPhase]:
     """The phase of every series of "moving" at the log's end, by a fresh fold."""
-    [moving, _] = _fleet(definition, grouped)
+    [moving, _] = _fleet(definition, grouped=grouped)
     for entry in _log(m):
         moving.apply(entry)
     return [state.phase for state in moving.states().values()]
@@ -1735,14 +1782,14 @@ def test_time_lapse_windows_across_batches_a_version_change_and_compaction() -> 
     a = 1
     group = Labels((("host", "a"),))
     m = MemoryMedium()
-    with _open(m, [v1], snap._down()) as s:
+    with _open(m, [v1], restart_tools.down()) as s:
         for t, value in [(10, 99.0), (20, 99.0), (30, 99.0), (40, 99.0), (50, 10.0)]:
             s.append_batch([(host("a"), t, value)])
         for t, value in [(60, 10.0), (70, 10.0), (80, 99.0), (90, 99.0)]:
             s.append_batch([(host("a"), t, value)])
     m = m.crash()
     live = [_timed(60.0)]
-    with _open(m, live, snap._down(), segment_size=600) as s:
+    with _open(m, live, restart_tools.down(), segment_size=600) as s:
         for t, value in [(100, 99.0), (110, 99.0), (120, 10.0), (130, 10.0), (140, 10.0)]:
             s.append_batch([(host("a"), t, value)])
         for t in range(150, 600, 10):  # b, below: rolls, and decides nothing
@@ -1776,7 +1823,7 @@ def test_time_lapse_windows_across_batches_a_version_change_and_compaction() -> 
     stream = _audit_stream(m)
     m = m.crash()
     restarted = [_timed(60.0)]
-    with _open(m, restarted, snap._down(), segment_size=600) as s:
+    with _open(m, restarted, restart_tools.down(), segment_size=600) as s:
         assert s.pending == pending
         assert s.quarantined == ()
     assert [c.snapshot() for c in restarted] == [c.snapshot() for c in live]
@@ -1791,14 +1838,14 @@ def _disk_checks() -> list[Check]:
 
 
 def _disk_open(path: Path) -> TimeSeriesStore:
-    return open_disk_store(path, _disk_checks(), snap._down(), Clock(1_000))
+    return open_disk_store(path, _disk_checks(), restart_tools.down(), Clock(1_000))
 
 
 def _state(path: Path) -> tuple[Any, ...]:
     """What a start of `path` makes of it: the events, the checks' states and the
     audit's entries; and `path`'s files as the start left them."""
     checks = _disk_checks()
-    with open_disk_store(path, checks, snap._down(), Clock(1_000)) as s:
+    with open_disk_store(path, checks, restart_tools.down(), Clock(1_000)) as s:
         audit = list(s.audit())
         pending = s.pending
     return disk_events(_copied(path)), [c.snapshot() for c in checks], audit, pending

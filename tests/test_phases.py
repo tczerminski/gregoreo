@@ -11,7 +11,15 @@ from typing import override
 import pytest
 
 from gregoreo.facts.domain import CheckQuarantined, Sample
-from gregoreo.facts.domain.checks import Cause, Check, SeriesPhase, SeriesState, phases
+from gregoreo.facts.domain.checks import (
+    Cause,
+    Check,
+    SeriesPhase,
+    SeriesPhaseChanged,
+    SeriesPhaseMachine,
+    SeriesState,
+    phases,
+)
 from gregoreo.facts.domain.checks.phases import PhaseEdge, Window
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
@@ -80,7 +88,7 @@ def test_every_other_pair_is_refused() -> None:
 
 
 @pytest.mark.parametrize(
-    "before, after",
+    ("before", "after"),
     [
         (P.OK, P.RESOLVING),
         (P.PENDING, P.RESOLVING),
@@ -97,47 +105,29 @@ def test_the_named_illegal_moves_are_refused_for_a_sample(
         phases.edge_of(before, after)
 
 
-def test_edge_of_a_state_pair() -> None:
-    E = phases.PhaseEdge
-    edge = Check.edge
-    ok, firing = SeriesState.OK(10), SeriesState.Firing(10)
-    # No phase change and no window restarted: no fact.
-    assert edge(ok, SeriesState.OK(20)) is None
-    assert edge(firing, SeriesState.Firing(20)) is None
-    pending = SeriesState.Pending(Window(10, 1), 10)
-    assert edge(pending, SeriesState.Pending(Window(10, 2), 20)) is None
-    assert edge(pending, SeriesState.Pending(Window(90, 1), 90)) is E.WINDOW_RESTARTED
-    resolving = SeriesState.Resolving(Window(10, 2), 15)
-    assert edge(resolving, SeriesState.Resolving(Window(10, 3), 20)) is None
-    assert edge(resolving, SeriesState.Resolving(Window(90, 1), 90)) is E.WINDOW_RESTARTED
-    # A phase change is the table's.
-    assert edge(ok, pending) is E.PENDING_ENTERED
-    assert edge(pending, ok) is E.PENDING_CANCELLED
-    assert edge(pending, firing) is E.FIRED
-    assert edge(ok, firing) is E.FIRED
-    assert edge(firing, resolving) is E.RESOLVING_ENTERED
-    assert edge(resolving, firing) is E.RESOLVING_CANCELLED
-    assert edge(resolving, ok) is E.RESOLVED
-    assert edge(firing, ok) is E.RESOLVED
-    # And a pair the table lacks is refused, not ignored.
-    with pytest.raises(phases.IllegalTransition):
-        edge(ok, resolving)
-    with pytest.raises(phases.IllegalTransition):
-        edge(firing, pending)
+def _skipping(threshold: float) -> SeriesPhaseMachine:
+    """A series phase machine whose step has a bug: a sample above moves OK
+    straight to RESOLVING, a move the table lacks."""
+
+    class SkippingMachine(SeriesPhaseMachine):
+        @override
+        def _step(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
+            if current.phase is P.OK and sample.value > self.threshold:
+                return SeriesState.Resolving(Window(sample.timestamp, 1), sample.timestamp)
+            return super()._step(current, sample)
+
+    return SkippingMachine(threshold)
 
 
 class SkipsToResolving(Check):
-    """A check whose step has a bug: a sample above moves OK straight to
-    RESOLVING, a move the table lacks."""
+    """A check that evaluates with that machine."""
 
     def __init__(self) -> None:
         super().__init__("skips", {"__name__": "cpu"}, threshold=0.5)
 
     @override
-    def _step(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
-        if current.phase is P.OK and sample.value > self.threshold:
-            return SeriesState.Resolving(Window(sample.timestamp, 1), sample.timestamp)
-        return super()._step(current, sample)
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
+        return _skipping(self.threshold).evaluate(current, sample)
 
 
 def test_evaluate_refuses_a_move_its_step_makes_that_the_table_lacks() -> None:
@@ -156,7 +146,39 @@ def test_a_check_making_a_move_the_table_lacks_is_quarantined_as_a_fact() -> Non
     [fact] = [r.event for r in memory_events(medium) if isinstance(r.event, CheckQuarantined)]
     assert (fact.identity, fact.failed_lsn) == (check.identity, failed)
     assert fact.error.type == "IllegalTransition"
-    assert "OK" in fact.error.message and "RESOLVING" in fact.error.message
+    assert "OK" in fact.error.message
+    assert "RESOLVING" in fact.error.message
+
+
+class JumpsToResolving(Check):
+    """A check whose public `evaluate` decides otherwise than its machine: a
+    sample above moves OK straight to RESOLVING, a move the table lacks. No
+    machine refuses it first, so only the check's own reading of the edge
+    stands between it and a phase nobody drew."""
+
+    def __init__(self) -> None:
+        super().__init__("jumps", {"__name__": "cpu"}, threshold=0.5)
+
+    @override
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
+        if current.phase is P.OK and sample.value > 0.5:
+            return SeriesState.Resolving(Window(sample.timestamp, 1), sample.timestamp)
+        return super().evaluate(current, sample)
+
+
+def test_a_check_whose_evaluate_makes_a_move_the_table_lacks_is_quarantined() -> None:
+    medium, check = MemoryMedium(), JumpsToResolving()
+    store = open_memory_store(medium, [check], None, lambda: 1_234)
+    store.append({"__name__": "cpu"}, timestamp=1, value=0.1)
+    failed = store.append({"__name__": "cpu"}, timestamp=2, value=1.0)
+    events = [r.event for r in memory_events(medium)]
+    [fact] = [e for e in events if isinstance(e, CheckQuarantined)]
+    assert (fact.identity, fact.failed_lsn) == (check.identity, failed)
+    assert fact.error.type == "IllegalTransition"
+    assert "OK" in fact.error.message
+    assert "RESOLVING" in fact.error.message
+    # Refused, not ignored: no phase change was recorded for the move.
+    assert not [e for e in events if isinstance(e, SeriesPhaseChanged)]
 
 
 def test_a_window_holds_at_least_one_sample() -> None:
@@ -164,7 +186,7 @@ def test_a_window_holds_at_least_one_sample() -> None:
     assert (window.since, window.count) == (0, 1)
     assert Window(1_000, 7) == Window(1_000, 7)
     for count in (0, -1):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="a window holds at least one sample"):
             Window(1_000, count)
     with pytest.raises(AttributeError):
         window.count = 2  # type: ignore[misc]  # frozen: refused at run time too
@@ -198,7 +220,7 @@ STATES_WRITTEN_BEFORE = [
 # fmt: on
 
 
-@pytest.mark.parametrize("hex_bytes, state", STATES_WRITTEN_BEFORE)
+@pytest.mark.parametrize(("hex_bytes", "state"), STATES_WRITTEN_BEFORE)
 def test_a_state_written_before_the_move_still_decodes(
     hex_bytes: str, state: SeriesState.Variant
 ) -> None:

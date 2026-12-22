@@ -27,7 +27,8 @@ def write(directory: Path, relative: str, content: object) -> None:
 def test_version_ignores_how_the_check_was_written() -> None:
     a = Check("cpu", {"host": "a", "__name__": "cpu"}, 0.9, debounce=Duration(30))
     b = Check("cpu", {"__name__": "cpu", "host": "a"}, 0.90, debounce=Duration(30))
-    assert a.version == b.version and a.identity == f"cpu@{a.version}"
+    assert a.version == b.version
+    assert a.identity == f"cpu@{a.version}"
     assert len(a.version) == 16
     assert Check("c", CPU, 1).version == Check("c", CPU, 1.0).version
 
@@ -129,7 +130,7 @@ def test_bad_tenant_file_is_rejected_with_the_file_name(
     tmp_path: Path, tenant: dict[str, object]
 ) -> None:
     write(tmp_path, "tenant.json", tenant)
-    with pytest.raises(ValueError, match="tenant.json"):
+    with pytest.raises(ValueError, match=r"/tenant\.json: "):
         load_config(tmp_path)
 
 
@@ -182,7 +183,7 @@ def test_a_bad_ha_section_is_rejected(tmp_path: Path, ha: dict[str, object], mat
 @pytest.mark.parametrize("text", ["{not json", "[]", '"x"'])
 def test_a_file_that_is_not_a_json_object_is_rejected(tmp_path: Path, text: str) -> None:
     write(tmp_path, "tenant.json", text)
-    with pytest.raises(ValueError, match="tenant.json"):
+    with pytest.raises(ValueError, match=r"/tenant\.json: "):
         load_config(tmp_path)
 
 
@@ -237,7 +238,9 @@ def test_n_of_m_type_is_refused_with_a_hint(tmp_path: Path) -> None:
 def test_two_files_with_one_check_name_are_rejected(tmp_path: Path) -> None:
     write(tmp_path, "checks/a.json", GOOD)
     write(tmp_path, "checks/b.json", GOOD)
-    with pytest.raises(ValueError, match="b.json"):
+    with pytest.raises(
+        ValueError, match=r"/b\.json: check name 'cpu' is already used by .*/a\.json$"
+    ):
         load_config(tmp_path)
 
 
@@ -252,8 +255,8 @@ def test_transitions_and_deliveries_carry_the_version() -> None:
     seen = []
 
     class Notifier:
-        def notify(self, transition: Notification) -> list[Receipt]:
-            seen.append(transition)
+        def notify(self, notification: Notification) -> list[Receipt]:
+            seen.append(notification)
             return [Receipt("alice", "slack", "#oncall")]
 
     check = Check("hot", CPU, 0.9)
@@ -275,8 +278,10 @@ def loaded(tmp_path: Path, **extra: object) -> Check:
 
 def test_debounce_integer_is_a_count(tmp_path: Path) -> None:
     check = loaded(tmp_path, debounce=3, resolve_debounce=2)
-    assert check.debounce == Samples(3) and check.resolve_debounce == Samples(2)
-    assert loaded(tmp_path).debounce is None and loaded(tmp_path).resolve_debounce is None
+    assert check.debounce == Samples(3)
+    assert check.resolve_debounce == Samples(2)
+    assert loaded(tmp_path).debounce is None
+    assert loaded(tmp_path).resolve_debounce is None
 
 
 @pytest.mark.parametrize(
@@ -284,7 +289,8 @@ def test_debounce_integer_is_a_count(tmp_path: Path) -> None:
 )
 def test_debounce_string_is_a_duration(tmp_path: Path, text: str, ms: int) -> None:
     check = loaded(tmp_path, debounce=text, resolve_debounce=text)
-    assert check.debounce == Duration(ms) and check.resolve_debounce == Duration(ms)
+    assert check.debounce == Duration(ms)
+    assert check.resolve_debounce == Duration(ms)
 
 
 def test_max_gap_is_a_duration_string(tmp_path: Path) -> None:
@@ -332,7 +338,7 @@ def test_a_count_with_more_digits_than_int_converts_names_the_file(tmp_path: Pat
 
 @pytest.mark.parametrize("bad", [False, 0.0])
 def test_false_and_zero_point_zero_are_wrong_types_not_zero(
-    tmp_path: Path, bad: bool | float
+    tmp_path: Path, *, bad: bool | float
 ) -> None:
     # Not "omit it": the fix for `false` or `0.0` is not to leave the key out.
     rejected(tmp_path, GOOD | {"debounce": bad}, match="whole number of samples")

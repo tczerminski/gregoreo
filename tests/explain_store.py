@@ -14,7 +14,7 @@ from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.ingest.application.config import Config, Retention
-from gregoreo.ingest.application.delivery import NotifierUnavailable
+from gregoreo.ingest.application.delivery import Notifier, NotifierUnavailable
 
 WALL = 1_765_000_000_000  # the store's wall clock in these tests, ms
 TEMP = {"__name__": "temp"}
@@ -44,9 +44,10 @@ class Receipts:
         return (Receipt("alice", "slack", "#ops", f"ref-{notification.lsn}"),)
 
 
-class Nobody:
+class Nobody(Notifier):
     """A notifier that sends each decision to nobody: delivered, with no receipt."""
 
+    @override
     def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         return ()
 
@@ -54,7 +55,7 @@ class Nobody:
 class Switch(Receipts):
     """Receipts while `up`, and NotifierUnavailable while not."""
 
-    def __init__(self, up: bool = False) -> None:
+    def __init__(self, *, up: bool = False) -> None:
         self.up = up
 
     @override

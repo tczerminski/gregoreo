@@ -100,7 +100,7 @@ def run(data: Path, journal: Path, on_signal: Callable[[int, Any], object]) -> i
         # The handler only sets the event; the loop sees it between polls, so a
         # poll is never cut short mid-line (the journal's torn line is for a
         # kill, not for a stop asked).
-        def stop(number: int, frame: object) -> None:
+        def stop(_number: int, _frame: object) -> None:
             stopping.set()
 
         for number in (signal.SIGTERM, signal.SIGINT):

@@ -35,13 +35,12 @@ from gregoreo.facts.infrastructure.event_log import encode_retention_forced
 from gregoreo.facts.infrastructure.medium import MemoryMedium, MemoryRecordFile
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
-from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
-from tests.stores import forge_snapshots, tenant_log
-from tests.test_manifest import _head
-from tests.test_snapshots import _files
+from tests import medium_tools, restart_tools
+from tests.stores import forge_snapshots, log_of, open_test_store, tenant_log, with_log
+from tests.test_manifest import read_head
 
 LOG = bytes(16)
 CPU = {"__name__": "cpu"}
@@ -94,7 +93,7 @@ def test_roll_keeps_the_hot_tail_and_each_newest() -> None:
     # From 200 on: series 1 holds its samples of the third segment.
     assert _times(registry, 1) == [5, 6]
     assert _times(registry, 2) == [2]
-    assert registry.held() == 2 + 1
+    assert len(registry.held_samples({})) == 2 + 1
     # The newest times, what the out-of-order guard checks, are untouched.
     assert registry.last_timestamps() == {SeriesId(1): 6, SeriesId(2): 2}
     assert registry.newest_samples() == {
@@ -134,7 +133,7 @@ def test_deletion_fact_trims_by_lsn() -> None:
     # segment): everything before the active segment goes.
     registry.apply(RetentionForced(200, 300, "max_disk_bytes", 0), 353)
     assert _times(registry, 3) == [4]
-    assert registry.held() == 1
+    assert len(registry.held_samples({})) == 1
     # The newest times stay, for the out-of-order guard.
     assert registry.last_timestamps() == {SeriesId(1): 1, SeriesId(2): 2, SeriesId(3): 4}
 
@@ -185,7 +184,7 @@ def test_restore_newest_seeds_each_series_and_refuses_an_undefined_one() -> None
     assert _times(registry, 2) == []
     # Its seed lies before the hot tail: a deletion of its segment drops it.
     registry.apply(RetentionForced(0, 100, "ttl", 0), 101)
-    assert registry.held() == 0
+    assert len(registry.held_samples({})) == 0
 
 
 def test_restore_newest_after_a_sample_or_a_roll_is_refused() -> None:
@@ -203,7 +202,7 @@ def test_restore_newest_after_a_sample_or_a_roll_is_refused() -> None:
     rolled.roll(100)
     with pytest.raises(RuntimeError, match="before any sample"):
         rolled.restore_newest({SeriesId(1): (Sample(5, 1.0), 3)}, 200)
-    assert rolled.held() == 0
+    assert len(rolled.held_samples({})) == 0
 
 
 # --- live equals replay, over any interleaving ----------------------------------------
@@ -222,7 +221,7 @@ _OPS = st.lists(
 def _decide(registry: SeriesRegistry, labels: Labels, sample: Sample) -> str:
     """A resend's answer: new, a duplicate, or why it is refused."""
     try:
-        return "duplicate" if not registry.batch().record(labels, sample) else "new"
+        return "duplicate" if not registry.scratchpad().record(labels, sample) else "new"
     except (OutOfOrderSample, SampleConflict) as error:
         return type(error).__name__
 
@@ -300,11 +299,12 @@ def test_restore_newest_then_replay_equals_live(
     for series_id in defined.values():
         labels = _labels(series_id)
         live_series, replayed = live.get(labels), replay.get(labels)
-        assert live_series is not None and replayed is not None
+        assert live_series is not None
+        assert replayed is not None
         assert live_series.samples == replayed.samples
     assert live.latest({}) == replay.latest({})
     assert live.newest_samples() == replay.newest_samples()
-    assert live.held() == replay.held()
+    assert live.held_samples({}) == replay.held_samples({})
     for step in steps:
         if step[0] == "event" and isinstance(step[2], SampleAppended):
             labels, sample = _labels(step[2].series_id), step[2].sample
@@ -332,7 +332,9 @@ def _store(
 ) -> TimeSeriesStore:
     log = TenantLog(m, segment_size, new_log_id=lambda: LOG)
     try:
-        return TimeSeriesStore(log, (), None, clock=clock or Clock(), retention=retention)
+        return with_log(
+            TimeSeriesStore(log, (), None, clock=clock or Clock(), retention=retention), log
+        )
     except BaseException:
         log.close()
         raise
@@ -359,7 +361,9 @@ def _answers(
 
 
 def _sample_lsns(store: TimeSeriesStore) -> list[tuple[int, SampleAppended]]:
-    return [(r.lsn, r.event) for r in store._log.replay(0) if isinstance(r.event, SampleAppended)]
+    return [
+        (r.lsn, r.event) for r in log_of(store).replay(0) if isinstance(r.event, SampleAppended)
+    ]
 
 
 def test_resend_at_the_hot_tail_boundary_live_equals_restart() -> None:
@@ -368,12 +372,12 @@ def test_resend_at_the_hot_tail_boundary_live_equals_restart() -> None:
     written: list[tuple[int, int]] = []  # (time, LSN) of cpu's samples
     store.append(MEM, 1, 1.0)  # mem's only sample: its newest, long before the hot tail
     t = 1
-    while len(store._log.segments()) < 5:  # one series across four segments and more
+    while len(log_of(store).segments()) < 5:  # one series across four segments and more
         lsn = store.append(CPU, t, float(t))
         assert lsn is not None
         written.append((t, lsn))
         t += 1
-    hot = store._log.hot_tail_start()
+    hot = log_of(store).hot_tail_start()
     before = max(time for time, lsn in written if lsn < hot)
     at = min(time for time, lsn in written if lsn >= hot)
     assert before + 1 == at
@@ -397,9 +401,9 @@ def test_forced_delete_of_the_newest_closed_live_equals_restart() -> None:
     store = _store(m, retention=retention, clock=clock)
     for t in (1, 2, 3):
         store.append(CPU, t, float(t))  # each rolls, and its segment is deleted
-    segments = store._log.segments()
+    segments = log_of(store).segments()
     assert len(segments) == 1
-    facts = [r.event for r in store._log.replay(0) if isinstance(r.event, RetentionForced)]
+    facts = [r.event for r in log_of(store).replay(0) if isinstance(r.event, RetentionForced)]
     assert facts[-1].end == segments[0].start  # the newest closed went
     resends = [(CPU, t, float(t)) for t in (1, 2, 3)]
     live = _answers(store, resends)
@@ -442,7 +446,7 @@ def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted: int
 
     twin_medium = MemoryMedium()
     twin_log = TenantLog(twin_medium, 128, new_log_id=lambda: LOG)
-    twin = TimeSeriesStore(twin_log, (), None, clock=Clock(10))
+    twin = with_log(TimeSeriesStore(twin_log, (), None, clock=Clock(10)), twin_log)
     roll(twin, twin_log, run(twin, twin_log))
     segments = twin_log.segments()
     # A fact's bytes: fixed-width fields, so any range's are the same.
@@ -455,19 +459,15 @@ def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted: int
     m, clock = MemoryMedium(), Clock(10)
     retention = Retention(ttl_ms=10**12, max_disk_bytes=limit)
     log = TenantLog(m, 128, new_log_id=lambda: LOG)
-    store = TimeSeriesStore(log, (), None, clock=clock, retention=retention)
+    store = with_log(TimeSeriesStore(log, (), None, clock=clock, retention=retention), log)
     t = run(store, log)
-    cpu = store._registry.get(Labels.of(CPU))
-    assert cpu is not None
-    assert [s.timestamp for s in cpu.samples] == [1, t]
+    assert [s.timestamp for _, _, s in store.held(CPU)] == [1, t]
     roll(store, log, t)
     assert log.segments()[0].start == kept
     resends = [(CPU, 1, 1.0), (CPU, t, float(t)), (MEM, t - 1, float(t - 1))]
     live = _answers(store, resends)
     assert live[2][:2] == ["OutOfOrderSample", "duplicate"]
-    cpu = store._registry.get(Labels.of(CPU))
-    assert cpu is not None
-    assert [s.timestamp for s in cpu.samples] == [t]
+    assert [s.timestamp for _, _, s in store.held(CPU)] == [t]
     store.close()
     restarted = _store(m.crash(), segment_size=128, clock=clock, retention=retention)
     assert _answers(restarted, resends) == live
@@ -482,15 +482,15 @@ def test_memory_is_the_hot_tail() -> None:
     for t in range(1, 200):
         # Uneven: host 0 every ms, the others ever more rarely.
         batch = [(h, t, 1.0) for i, h in enumerate(hosts) if t % (i * 7 + 1) == 0]
-        count = len(store._log.segments())
+        count = len(log_of(store).segments())
         store.append_batch(batch)
-        rolls += len(store._log.segments()) - count
-        hot = store._log.hot_tail_start()
+        rolls += len(log_of(store).segments()) - count
+        hot = log_of(store).hot_tail_start()
         in_hot_tail = sum(1 for lsn, _ in _sample_lsns(store) if lsn >= hot)
-        assert store._registry.held() <= in_hot_tail + len(hosts)
+        assert len(store.held({})) <= in_hot_tail + len(hosts)
     assert rolls >= 10
     # And far below what was written.
-    assert store._registry.held() < len(_sample_lsns(store)) // 3
+    assert len(store.held({})) < len(_sample_lsns(store)) // 3
     store.close()
 
 
@@ -523,18 +523,19 @@ def test_a_roll_reads_no_segment(retention: Retention | None) -> None:
     store = _store(m, segment_size=64, retention=retention, clock=Clock(10))
     for t in range(1, 4):
         store.append(CPU, t, 1.0)
-    count = len(store._log.segments())
+    count = len(log_of(store).segments())
     existing = {s.name for s in tenant_log(store).segments()}
     m.reads.clear()
     t = 4
-    while len(store._log.segments()) == count:
+    while len(log_of(store).segments()) == count:
         store.append(CPU, t, 1.0)
         t += 1
     # Rolled, nothing to delete: no segment that was there before the roll
     # was read. The new one is, once: its `recover` on creation, which reads
     # an empty file to learn its end.
-    assert existing and not existing & set(m.reads), m.reads
-    assert len(store._log.segments()) == count + 1  # nothing was deleted
+    assert existing, m.reads
+    assert not existing & set(m.reads), m.reads
+    assert len(log_of(store).segments()) == count + 1  # nothing was deleted
     assert {n: c for n, c in m.reads.items() if n.startswith("wal/")} == {
         tenant_log(store).segments()[-1].name: 1
     }
@@ -546,20 +547,20 @@ def test_snapshot_carries_newest_samples() -> None:
     store = _store(m, segment_size=128)
     newest: dict[SeriesId, tuple[Sample, int]] = {}
     t = 1
-    count = len(store._log.segments())
-    while len(store._log.segments()) == count:
+    count = len(log_of(store).segments())
+    while len(log_of(store).segments()) == count:
         batch = [(CPU, t, 1.0)] + ([(MEM, t, 2.0)] if t < 3 else [])
         result = store.append_batch(batch)
         for (labels, ts, value), lsn in zip(batch, result.lsns, strict=True):
-            series = store._registry.get(Labels.of(labels))
-            assert series is not None and lsn is not None
-            newest[series.id] = (Sample(ts, value), lsn)
+            [(series_id, _, _)] = store.latest(labels)
+            assert lsn is not None
+            newest[series_id] = (Sample(ts, value), lsn)
         t += 1
-    start = store._log.segments()[-1].start
-    snapshot = _head(m, start)[1]
+    start = log_of(store).segments()[-1].start
+    snapshot = read_head(m, start)[1]
     assert snapshot.newest_samples == newest
     # The registry's at the roll: a roll keeps every series' newest.
-    assert store._registry.newest_samples() == newest
+    assert restart_tools.snapshot_now(store).newest_samples == newest
     store.close()
 
 
@@ -570,17 +571,17 @@ def test_restart_right_after_a_roll_equals_live() -> None:
     m = MemoryMedium()
     store = _store(m, segment_size=96)
     t = 1
-    count = len(store._log.segments())
-    while len(store._log.segments()) < 4:
-        count = len(store._log.segments())
+    count = len(log_of(store).segments())
+    while len(log_of(store).segments()) < 4:
+        count = len(log_of(store).segments())
         store.append(CPU, t, float(t))
         t += 1
-    assert len(store._log.segments()) == count + 1  # the last append rolled
+    assert len(log_of(store).segments()) == count + 1  # the last append rolled
     resends = [(CPU, x, float(x)) for x in range(1, t)]
-    live = (_answers(store, resends), store._registry.held())
+    live = (_answers(store, resends), store.held({}))
     store.close()
     restarted = _store(m.crash(), segment_size=96)
-    assert (_answers(restarted, resends), restarted._registry.held()) == live
+    assert (_answers(restarted, resends), restarted.held({})) == live
     restarted.close()
 
 
@@ -591,18 +592,17 @@ def _undefined_newest() -> MemoryMedium:
     with that snapshot."""
     m = MemoryMedium()
     store = _store(m, retention=Retention(ttl_ms=10**9, max_disk_bytes=1), clock=Clock(10))
-    newest, times = store._registry.newest_samples, store._registry.last_timestamps
     forge_snapshots(
         tenant_log(store),
         lambda taken: dataclasses.replace(
             taken,
-            newest_samples={**newest(), SeriesId(99): (Sample(1, 1.0), 0)},
-            last_timestamps={**times(), SeriesId(99): 1},
+            newest_samples={**taken.newest_samples, SeriesId(99): (Sample(1, 1.0), 0)},
+            last_timestamps={**taken.last_timestamps, SeriesId(99): 1},
         ),
     )
     for t in (1, 2):
         store.append(CPU, t, 1.0)
-    assert len(store._log.segments()) == 1
+    assert len(log_of(store).segments()) == 1
     store.close()
     return m.crash()
 
@@ -610,24 +610,24 @@ def _undefined_newest() -> MemoryMedium:
 def test_a_newest_sample_of_an_undefined_series_is_corruption() -> None:
     m = _undefined_newest()
     # The domain says what is wrong with the section...
-    with pytest.raises(MalformedState, match="newest samples: .*undefined series 99"):
+    with pytest.raises(MalformedState, match=r"newest samples: .*undefined series 99"):
         _store(m)
     # ...and opening a store reports it as a damaged log, changing nothing.
-    before = _files(m)
-    with pytest.raises(WALCorrupted, match="newest samples: .*undefined series 99"):
-        open_memory_store(m, [], segment_size=32)
-    assert _files(m) == before
+    before = medium_tools.files(m)
+    with pytest.raises(WALCorrupted, match=r"newest samples: .*undefined series 99"):
+        open_test_store(m, [], segment_size=32)
+    assert medium_tools.files(m) == before
 
 
 @pytest.mark.parametrize("full_read", [True, False])
-def test_replay_starts_are_the_replayed_segments_once_recovered(full_read: bool) -> None:
+def test_replay_starts_are_the_replayed_segments_once_recovered(*, full_read: bool) -> None:
     # Every retained segment with a full read; the hot tail, H and A, in a
     # local start (docs/adr/0042, "The local start, step by step").
     m = MemoryMedium()
     store = _store(m)
     for t in (1, 2, 3):
         store.append(CPU, t, 1.0)
-    starts = [s.start for s in store._log.segments()]
+    starts = [s.start for s in log_of(store).segments()]
     assert len(starts) > 2
     store.close()
     log = TenantLog(m.crash(), 32, full_read=full_read)

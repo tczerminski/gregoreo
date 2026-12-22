@@ -25,7 +25,7 @@ the paths, the node ids and the deselects, as the job's run would.
 Why a parser of its own and not a YAML library: the tests depend only on
 the standard library, pytest and hypothesis. The workflows use a small,
 regular part of YAML (block mappings and lists, `|` and `>-` scalars, flow
-lists of plain strings, comments), and that is all `_parse` reads.
+lists of plain strings, comments), and that is all `parse` reads.
 Constructs a run's job set depends on and this test does not model fail
 the test instead of being misread; extend the test with them. They are: an
 `if:` on a job or a step that runs pytest, `continue-on-error` there (a
@@ -117,7 +117,7 @@ def _scalar(text: str) -> Any:
 _KEY = re.compile(r"^([^\s:#'\"][^:]*?|\"[^\"]*\"|'[^']*'):(?:\s+(.*))?$")
 
 
-def _parse(text: str) -> Any:
+def parse(text: str) -> Any:
     """The document `text` as dicts, lists and strings."""
     lines: list[tuple[int, str, str]] = []
     for raw in text.splitlines():
@@ -209,7 +209,7 @@ def test_the_reader_reads_what_the_workflows_use() -> None:
         "          echo '# not a comment'\n"
         "          uv run pytest -m js | tee js.log\n"
     )
-    assert _parse(text) == {
+    assert parse(text) == {
         "on": {"pull_request": {"paths": ["a/**"]}, "push": {"branches": ["master", "x"]}},
         "jobs": {
             "one": {
@@ -231,7 +231,7 @@ def test_the_reader_reads_what_the_workflows_use() -> None:
 
 @functools.cache
 def _workflows() -> dict[str, dict[str, Any]]:
-    return {path.name: _parse(path.read_text()) for path in sorted(WORKFLOWS.glob("*.yml"))}
+    return {path.name: parse(path.read_text()) for path in sorted(WORKFLOWS.glob("*.yml"))}
 
 
 def _glob(pattern: str) -> re.Pattern[str]:
@@ -342,12 +342,15 @@ _OUTPUT_ONLY = {"-v", "-vv", "-q", "-s", "-rs", "--no-cov"}
 @functools.cache
 def _collected(arguments: tuple[str, ...]) -> frozenset[str]:
     run = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q", "--no-cov"]
-        + ["-p", "no:cacheprovider", *arguments],
+        [
+            *(sys.executable, "-m", "pytest", "--collect-only", "-q", "--no-cov"),
+            *("-p", "no:cacheprovider", *arguments),
+        ],
         cwd=ROOT,
         capture_output=True,
         text=True,
         timeout=300,
+        check=False,
     )
     assert run.returncode == 0, f"pytest {' '.join(arguments)}:\n{run.stdout}{run.stderr}"
     return frozenset(line for line in run.stdout.splitlines() if "::" in line)

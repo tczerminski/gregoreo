@@ -30,7 +30,6 @@ from gregoreo.ingest.adapters.remote_write.http_ingest import (
     PATH,
     WRITE_PATH,
     TextParser,
-    _Server,
     answer,
     decode_write_request,
     normalize_labels,
@@ -41,7 +40,7 @@ from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.infrastructure.writer import Writer
 from tests.rw_reference import encode_write_request
-from tests.stores import open_disk_store
+from tests.stores import log_of, open_disk_store
 
 
 def test_parses_labels_value_and_timestamp() -> None:
@@ -71,7 +70,9 @@ def test_comments_and_blank_lines_are_skipped_bad_lines_reported() -> None:
     body = "# HELP m help\n\nm 1 5\nm{a=1} 2 5\nm notanumber 5\n"
     samples, errors = TextParser().parse(body, now_ms=0)
     assert [s[2] for s in samples] == [1.0]
-    assert len(errors) == 2 and errors[0].startswith("line 4:") and errors[1].startswith("line 5:")
+    assert len(errors) == 2
+    assert errors[0].startswith("line 4:")
+    assert errors[1].startswith("line 5:")
 
 
 def test_a_label_set_is_parsed_once() -> None:
@@ -136,7 +137,7 @@ def _post(url: str, body: str) -> tuple[int, str]:
 def test_one_request_is_one_batch_and_checks_run_before_the_response(
     server: tuple[str, TimeSeriesStore, _Recorder],
 ) -> None:
-    url, store, recorder = server
+    url, _, recorder = server
     status, _ = _post(url, 'temp{job="api",host="a"} 0.5 1000\ntemp{job="api",host="b"} 0.95 1000')
     assert status == 204
     assert recorder.told() == [(Alert.State.FIRING, "b")]
@@ -145,11 +146,12 @@ def test_one_request_is_one_batch_and_checks_run_before_the_response(
 def test_rejected_samples_are_reported_and_the_rest_written(
     server: tuple[str, TimeSeriesStore, _Recorder],
 ) -> None:
-    url, store, recorder = server
+    url, store, _ = server
     _post(url, 'temp{job="api"} 0.5 2000')
     status, body = _post(url, 'temp{job="api"} 0.95 1000\ntemp{job="db"} 0.5 1000\nbroken')
     assert status == 400
-    assert "sample 0" in body and "line 3" in body
+    assert "sample 0" in body
+    assert "line 3" in body
     assert store.latest({"job": "db"})  # the valid sample was written
 
 
@@ -176,7 +178,8 @@ def test_health_and_unknown_paths(server: tuple[str, TimeSeriesStore, _Recorder]
 def test_an_unparsable_line_is_reported_and_the_rest_kept(line: str) -> None:
     samples, errors = TextParser().parse(f"ok 1 5\n{line}\n", now_ms=0)
     assert [s[2] for s in samples] == [1.0]
-    assert len(errors) == 1 and errors[0].startswith("line 2:")
+    assert len(errors) == 1
+    assert errors[0].startswith("line 2:")
 
 
 def test_label_sets_past_the_cache_limit_are_parsed_each_time() -> None:
@@ -184,7 +187,8 @@ def test_label_sets_past_the_cache_limit_are_parsed_each_time() -> None:
     parser.parse('m{a="1"} 1 1', now_ms=0)
     first, _ = parser.parse('m{a="2"} 1 1', now_ms=0)
     second, _ = parser.parse('m{a="2"} 2 2', now_ms=0)
-    assert first[0][0] == second[0][0] and first[0][0] is not second[0][0]
+    assert first[0][0] == second[0][0]
+    assert first[0][0] is not second[0][0]
 
 
 def test_posting_to_another_path_is_not_found(
@@ -201,10 +205,13 @@ def test_posting_to_another_path_is_not_found(
 
 def test_serve_without_a_ready_callback_just_serves(monkeypatch: pytest.MonkeyPatch) -> None:
     served = []
-    monkeypatch.setattr(_Server, "serve_forever", lambda self: served.append(self.server_address))
+    monkeypatch.setattr(
+        HTTPServer, "serve_forever", lambda self: served.append(self.server_address)
+    )
     serve(open_memory_store(MemoryMedium()), port=0)
     [(host, port)] = served
-    assert host == "127.0.0.1" and port > 0
+    assert host == "127.0.0.1"
+    assert port > 0
 
 
 # --- Prometheus remote write 1.0 at /api/v1/write (docs/adr/0033) ---------------
@@ -512,7 +519,8 @@ def test_rejected_samples_are_400_and_the_rest_written(
     )
     status, text = _rw(url, body)
     assert status == 400
-    assert text.startswith("sample 0: ") and len(text.splitlines()) == 1
+    assert text.startswith("sample 0: ")
+    assert len(text.splitlines()) == 1
     assert _stored(store, {"__name__": "temp"}) == [
         ({"__name__": "temp", "job": "api"}, 2000, 0.5),
         ({"__name__": "temp", "job": "db"}, 1000, 0.5),
@@ -563,7 +571,7 @@ def test_exemplars_and_metadata_are_ignored(server: tuple[str, TimeSeriesStore, 
 def test_a_resent_request_is_204(
     server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
 ) -> None:
-    url, store, recorder = server
+    url, _, recorder = server
     body = encode_write_request(
         [_series({"__name__": "temp", "job": "api"}, (1000, 0.5), (2000, 0.95), (3000, 0.97))]
     )
@@ -621,7 +629,8 @@ def test_empty_request_writes_nothing(
     url, _, recorder = server
     before = _wal_bytes(tmp_path)
     assert _rw(url, encode_write_request([])) == (204, "")
-    assert _wal_bytes(tmp_path) == before and recorder.decisions == []
+    assert _wal_bytes(tmp_path) == before
+    assert recorder.decisions == []
 
 
 def test_vmagent_protocol_probe_gets_version_1(
@@ -767,7 +776,8 @@ def test_zstd_matches_snappy_for_the_same_request(tmp_path: Path) -> None:
     snappy_body = bytes(cramjam.snappy.compress_raw(request))
     via_snappy = _stored_in(tmp_path, "snappy", "snappy", snappy_body)
     via_zstd = _stored_in(tmp_path, "zstd", "zstd", _zstd(request))
-    assert via_snappy and via_snappy == via_zstd
+    assert via_snappy
+    assert via_snappy == via_zstd
 
 
 def _zstd(raw: bytes, **options: Any) -> bytes:
@@ -855,7 +865,8 @@ def test_a_body_of_only_a_skippable_zstd_frame_is_an_empty_request(
     before = _wal_bytes(tmp_path)
     skippable = struct.pack("<II", 0x184D2A50, 3) + b"abc"
     assert _rw(url, skippable, encoding="zstd") == (204, "")
-    assert _wal_bytes(tmp_path) == before and recorder.decisions == []
+    assert _wal_bytes(tmp_path) == before
+    assert recorder.decisions == []
 
 
 def test_a_zstd_frame_with_a_window_over_the_limit_is_400(
@@ -870,7 +881,8 @@ def test_a_zstd_frame_with_a_window_over_the_limit_is_400(
     request = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))], snappy=False)
     status, text = _rw(url, compressor.compress(request) + compressor.flush(), encoding="zstd")
     assert status == 400
-    assert "zstd frame can't be decoded: " in text and "too much memory" in text
+    assert "zstd frame can't be decoded: " in text
+    assert "too much memory" in text
     assert _wal_bytes(tmp_path) == before
 
 
@@ -983,7 +995,6 @@ def test_zstd_content_that_is_not_protobuf_is_400(
 )
 def test_both_paths_give_one_series_for_an_empty_value(
     server: tuple[str, TimeSeriesStore, _Recorder],
-    tmp_path: Path,
     text: str,
     pairs: tuple[tuple[str, str], tuple[str, str], tuple[str, str]]
     | tuple[tuple[str, str], tuple[str, str]],
@@ -995,7 +1006,7 @@ def test_both_paths_give_one_series_for_an_empty_value(
     assert _rw(url, encode_write_request([TimeSeries(pairs, ((2000, 2.0),), 0)])) == (204, "")
     assert _stored(store, {}) == [({"__name__": "m", "a": "1"}, 2000, 2.0)]  # one series
     # And one in the log: the empty label never made a second definition.
-    events = [e.event for e in store._log.replay(0)]  # the store has the directory
+    events = [e.event for e in log_of(store).replay(0)]  # the store has the directory
     defined = [e.labels for e in events if isinstance(e, SeriesDefined)]
     assert defined == [Labels.of({"__name__": "m", "a": "1"})]
 
@@ -1016,7 +1027,8 @@ def test_a_text_line_with_a_name_twice_is_refused(
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     status, body = _post(url, line)
-    assert status == 400 and f"duplicate label name {name!r}" in body
+    assert status == 400
+    assert f"duplicate label name {name!r}" in body
     assert _wal_bytes(tmp_path) == before  # nothing written
 
 
@@ -1030,7 +1042,7 @@ def test_a_duplicate_with_an_empty_first_value_is_refused() -> None:
         [],
         ["series 0: duplicate label name 'a'"],
     )
-    with pytest.raises(ValueError, match="^duplicate label name 'a'$"):
+    with pytest.raises(ValueError, match=r"^duplicate label name 'a'$"):
         normalize_labels(pairs)
 
 
@@ -1053,15 +1065,28 @@ def test_the_cache_holds_the_normalized_labels() -> None:
     second, _ = parser.parse('m{b="",a="1"} 2 2', now_ms=0)
     assert first[0][0] == {"__name__": "m", "a": "1"}
     assert first[0][0] is second[0][0]
-    assert parser._labels == {'m{b="",a="1"}': {"__name__": "m", "a": "1"}}
+
+
+def test_a_head_takes_one_place_in_the_cache() -> None:
+    parser = TextParser(max_cached=2)
+    heads = ('m{b="",a="1"}', 'm{a="2"}')
+    first = [parser.parse(f"{head} 1 1", now_ms=0)[0][0][0] for head in heads]
+    second = [parser.parse(f"{head} 2 2", now_ms=0)[0][0][0] for head in heads]
+    assert first == [{"__name__": "m", "a": "1"}, {"__name__": "m", "a": "2"}]
+    assert second[0] is first[0]
+    assert second[1] is first[1]
 
 
 def test_a_refused_head_is_never_cached() -> None:
-    parser = TextParser()
+    parser = TextParser(max_cached=1)
     for _ in range(2):  # refused each time, not served from the cache the second
         samples, errors = parser.parse('m{a="1",a="2"} 1', now_ms=0)
-        assert samples == [] and len(errors) == 1
-    assert parser._labels == {}
+        assert samples == []
+        assert len(errors) == 1
+    # The one place is still free: the next good head takes it.
+    first, _ = parser.parse('m{a="1"} 1 1', now_ms=0)
+    second, _ = parser.parse('m{a="1"} 2 2', now_ms=0)
+    assert first[0][0] is second[0][0]
 
 
 def _rule_before_adr_0037(pairs: Iterable[tuple[str, str]]) -> str | dict[str, str]:
@@ -1111,7 +1136,7 @@ def test_an_empty_label_value_from_any_path_is_a_400_naming_it() -> None:
     writer = Writer(store)
     future = writer.submit([({"__name__": "m"}, 1, 1.0), ({"__name__": "m", "b": ""}, 2, 1.0)])
     assert writer.pump_once()
-    result = future.result()
+    result = future.result(10)
     writer.stop()
     assert answer(result, []) == (400, b"sample 1: label 'b' has an empty value\n")
     assert result.lsns[0] is not None

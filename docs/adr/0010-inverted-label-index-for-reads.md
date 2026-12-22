@@ -1,6 +1,11 @@
 # 10. latest() answers from an inverted label index
 
-- Status: Accepted
+- Status: Accepted; its reason overtaken: the in-process poll is no cost
+  baseline ([0012](0012-benchmark-methodology.md)'s status,
+  [0014](0014-alerting-cost-against-a-real-stack.md)), reads belong to
+  `query` ([0032](0032-serve-and-query-are-separate-processes.md),
+  [0065](0065-one-directory-per-process.md)), and Python timings are
+  internal ([0046](0046-measure-what-transfers.md))
 - Date: 2026-12-09
 - Commits: 1f2f095, 11cee5c
 

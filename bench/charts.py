@@ -23,17 +23,15 @@ from typing import Any
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-from matplotlib.axes import Axes  # noqa: E402
-from matplotlib.figure import Figure  # noqa: E402
-from matplotlib.ticker import FuncFormatter, NullFormatter  # noqa: E402
+import matplotlib.pyplot as plt
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
+from matplotlib.ticker import FuncFormatter, NullFormatter
 
-from bench.summary import write_summary  # noqa: E402
+from bench.summary import write_summary
 
 type Row = dict[str, Any]
 """A row of results.csv, timeline.csv or meta.json, its numbers parsed."""
-
-POLL_MARKERS = {1: "o", 15: "s", 60: "D"}
 
 
 @dataclass(frozen=True)
@@ -144,7 +142,7 @@ def _footer(meta: Mapping[str, Any]) -> str:
     )
 
 
-def _frame(
+def frame(
     fmt: Format,
     title: str,
     subtitle: str,
@@ -228,11 +226,6 @@ def _place(fig: Figure, ax: Axes, fmt: Format, labels: list[Label]) -> None:
                         textcoords="offset points", va="center", annotation_clip=False)  # fmt: skip
 
 
-def _times(ratio: float) -> str:
-    """A ratio for a title: 0.49x, 3.2x, 21x, 103x."""
-    return f"{ratio:.2g}x" if ratio < 10 else f"{ratio:,.0f}x"
-
-
 def _value(
     ax: Axes,
     fmt: Format,
@@ -255,7 +248,7 @@ def _value(
     )
 
 
-def _save(fig: Figure, out: Path, name: str, fmt: Format, title: str) -> None:
+def save(fig: Figure, out: Path, name: str, fmt: Format, title: str) -> None:
     for ax in fig.axes:
         ax.xaxis.set_minor_formatter(NullFormatter())
         ax.yaxis.set_minor_formatter(NullFormatter())
@@ -275,17 +268,12 @@ def _ms(value: float) -> str:
     return f"{value * 1000:.3g} µs"
 
 
-def _log_ms_axis(ax: Axes) -> None:
-    ax.set_yscale("log")
-    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _ms(v)))
-
-
 # ---------------------------------------------------------------- the charts
 
 
 def reference_n(rows: list[Row], min_ticks: int = 5) -> int | None:
     """The N whose steady memory run gives every poll interval enough ticks for
-    latency and miss statistics (the longest data time wins)."""
+    miss statistics (the longest data time wins)."""
     candidates = []
     for r in select(rows, scenario="steady", mode="memory", model="push"):
         polls = select(rows, scenario="steady", mode="memory", model="poll", n=r["n"])
@@ -301,199 +289,53 @@ LOWER_BOUND = (
 )
 
 
-def _marker(ax: Axes, x: float, y: float, colour: str, marker: str = "o", size: float = 8) -> None:
+def draw_marker(
+    ax: Axes, x: float, y: float, colour: str, marker: str = "o", size: float = 8
+) -> None:
     ax.plot(x, y, marker, color=colour, ms=size, mec=C.surface, mew=1.5, zorder=4)
 
 
 def chart_latency(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | None:
-    n = reference_n(rows)
-    if n is None:
+    # Push alone: poll reports a data-time delay, not a latency; it is in the
+    # key table.
+    steady = select(rows, scenario="steady", mode="memory", model="push")
+    if not steady:
         return None
-    k = min(r["k"] for r in select(rows, scenario="steady", mode="memory", n=n))
-    push = one(rows, scenario="steady", mode="memory", n=n, k=k, model="push")
-    assert push is not None  # the reference N has its push run
-    polls = sorted(
-        select(rows, scenario="steady", mode="memory", n=n, k=k, model="poll"),
-        key=lambda r: r["interval"],
-    )
-    slowest = polls[-1]
+    k = min(r["k"] for r in steady)
+    pushes = sorted((r for r in steady if r["k"] == k), key=lambda r: r["n"])
+    last = pushes[-1]
     title = (
-        f"Push fires {_ms(push['latency_p50_ms'])} after the anomalous sample is written; "
-        f"polling every {slowest['interval']} s fires {_ms(slowest['latency_p50_ms'])} "
-        "after it at the median"
+        f"Push fires {_ms(last['latency_p50_ms'])} after the anomalous sample is written at "
+        f"the median, with {last['n']:,} series"
     )
     subtitle = (
-        f"Detection latency (data-time delay + processing), median and p99 over the detected "
-        f"anomalies; steady scenario, N={n} series, K={k} check, memory mode, "
-        f"{push['anomalies']} anomalies"
+        f"Push detection latency (data-time delay + processing), median and p99 over the "
+        f"detected anomalies; steady scenario, K={k} check, memory mode. Poll's data-time "
+        "delay is in the key table."
     )
-    fig, ax = _frame(fmt, title, subtitle, meta, LOWER_BOUND)
-    xs = [p["interval"] for p in polls]
+    fig, ax = frame(fmt, title, subtitle, meta, LOWER_BOUND)
+    xs = [r["n"] for r in pushes]
     labels = []
     for q, style, name in (("p50", "-", "median"), ("p99", "--", "p99")):
-        ys = [p[f"latency_{q}_ms"] for p in polls]
-        ax.plot(xs, ys, style, color=C.poll[15], lw=2, zorder=2)
-        for p, y in zip(polls, ys, strict=True):
-            _marker(ax, p["interval"], y, poll_colour(p["interval"]),
-                    POLL_MARKERS.get(p["interval"], "o"))  # fmt: skip
-            if p is polls[-1]:
-                continue
-            # Median and p99 within 3x share one label: on a log axis they sit
-            # too close for two. Below and to the right of the point, clear of
-            # poll's lines rising to the right and of the axis on the left.
-            lo, hi = p["latency_p50_ms"], p["latency_p99_ms"]
-            if hi < 3 * lo:
-                if q == "p50":
-                    text = f"median {_ms(lo)}, p99 {_ms(hi)}"
-                    _value(ax, fmt, p["interval"], y, text, dy=-1, dx=12, ha="left")
-            else:
-                _value(ax, fmt, p["interval"], y, _ms(y), dy=8 if q == "p99" else -9)
-        labels.append(Label(xs[-1], ys[-1], f"poll, {name}: {_ms(ys[-1])}", C.poll[15]))
-        push_y = push[f"latency_{q}_ms"]
-        ax.axhline(push_y, color=C.push, lw=2, ls=style, zorder=2)
-        labels.append(Label(xs[-1], push_y, f"push, {name}: {_ms(push_y)}", C.push))
+        ys = [r[f"latency_{q}_ms"] for r in pushes]
+        ax.plot(xs, ys, style, color=C.push, lw=2, marker="o", ms=8, mec=C.surface, mew=1.5,
+                zorder=2)  # fmt: skip
+        labels.append(Label(xs[-1], ys[-1], f"push, {name}: {_ms(ys[-1])}", C.push))
     ax.set_xscale("log")
-    ax.set_xticks(xs, [f"{x} s" for x in xs])
+    ax.set_xticks(xs, [f"{x:,}" for x in xs])
     ax.minorticks_off()
-    ax.set_xlabel("poll interval (log scale)")
-    _log_ms_axis(ax)
-    ax.set_ylabel("detection latency (log scale)")
-    ax.set_xlim(xs[0] * 0.7, xs[-1] * 1.3)
-    _place(fig, ax, fmt, labels)
-    return fig, title
-
-
-def chart_cost(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | None:
-    ks = sorted({r["k"] for r in select(rows, scenario="steady", mode="memory")})
-    ns = sorted({r["n"] for r in select(rows, scenario="steady", mode="memory")})
-    complete = [
-        n
-        for n in ns
-        if {r["k"] for r in select(rows, scenario="steady", mode="memory", n=n)} == set(ks)
-    ]
-    if not complete or len(ks) < 2:
-        return None
-    n = complete[-1]
-    sel = select(rows, scenario="steady", mode="memory", n=n)
-    push = sorted([r for r in sel if r["model"] == "push"], key=lambda r: r["k"])
-    intervals = sorted({r["interval"] for r in sel if r["model"] == "poll"})
-    top = push[-1]
-    poll_top = {r["interval"]: r for r in sel if r["model"] == "poll" and r["k"] == top["k"]}
-    fast, slow = poll_top[intervals[0]], poll_top[intervals[-1]]
-    title = (
-        f"Push evaluates every sample: at K={top['k']} it costs "
-        f"{top['eval_us_per_sample']:.3g} µs per sample, "
-        f"{top['eval_us_per_sample'] / slow['eval_us_per_sample']:.0f}x a {intervals[-1]} s "
-        f"poll and {_times(top['eval_us_per_sample'] / fast['eval_us_per_sample'])} a "
-        f"{intervals[0]} s poll"
-    )
-    subtitle = (
-        f"Check evaluation wall time per ingested sample; steady scenario, N={n:,}, memory "
-        "mode. Push: append time minus the same appends without checks. Poll: tick time, "
-        "including its indexed query."
-    )
-    fig, ax = _frame(fmt, title, subtitle, meta)
-    labels = []
-    xs = [r["k"] for r in push]
-    ys = [r["eval_us_per_sample"] for r in push]
-    ax.plot(xs, ys, "-", color=C.push, lw=2, zorder=3)
-    for x, y in zip(xs, ys, strict=True):
-        _marker(ax, x, y, C.push)
-    labels.append(Label(xs[-1], ys[-1], f"push: {ys[-1]:.3g} µs", C.push))
-    for interval in intervals:
-        pr = sorted(
-            [r for r in sel if r["model"] == "poll" and r["interval"] == interval],
-            key=lambda r: r["k"],
-        )
-        px, py = [r["k"] for r in pr], [r["eval_us_per_sample"] for r in pr]
-        colour = poll_colour(interval)
-        ax.plot(px, py, "-", color=colour, lw=2, zorder=3)
-        for x, y in zip(px, py, strict=True):
-            _marker(ax, x, y, colour, POLL_MARKERS.get(interval, "o"))
-        labels.append(Label(px[-1], py[-1], f"poll every {interval} s: {py[-1]:.3g} µs", colour))
-    ax.set_xscale("log")
-    ax.set_yscale("log")
-    ax.set_xticks(xs, [str(x) for x in xs])
-    ax.minorticks_off()
-    ax.set_xlim(xs[0] / 1.4, xs[-1] * 1.4)
-    ax.set_xlabel("checks K, each matching every series (log scale)")
-    ax.set_ylabel("evaluation cost per sample (log scale)")
-    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g} µs"))
-    _place(fig, ax, fmt, labels)
-    return fig, title
-
-
-def chart_utilization(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | None:
-    sel = select(rows, scenario="steady", mode="memory")
-    if not sel:
-        return None
-    k = max(r["k"] for r in sel)
-    sel = [r for r in sel if r["k"] == k]
-    ns = sorted({r["n"] for r in sel})
-    push = sorted([r for r in sel if r["model"] == "push"], key=lambda r: r["n"])
-    intervals = sorted({r["interval"] for r in sel if r["model"] == "poll"})
-    wal_rows = select(rows, scenario="steady", mode="wal", model="push")
-    wal = min(wal_rows, key=lambda r: r["k"]) if wal_rows else None
-    top = push[-1]
-    u = top["utilization"]
-    poll_fast = next(
-        (r for r in sel if r["model"] == "poll" and r["n"] == top["n"] and r["interval"] == 1),
-        None,
-    )
-    title = f"At N={top['n']:,} and K={k}, push needs {u:.2f} busy s per second of data"
-    if u >= 0.8:
-        title += ": at the real-time limit"
-    if poll_fast:
-        title += f" (polling every second: {poll_fast['utilization']:.2f})"
-    if wal:
-        title += f"; a WAL syncing every sample needs {wal['utilization']:.2f} at only N={wal['n']}"
-    subtitle = (
-        "Utilization: processing wall time (writes + evaluation) per second of data time; "
-        f"steady scenario, K={k} checks, memory mode unless marked. At 1.0 the system falls "
-        "behind real time."
-    )
-    fig, ax = _frame(fmt, title, subtitle, meta, LOWER_BOUND)
-    labels = []
-    xs, ys = [r["n"] for r in push], [r["utilization"] for r in push]
-    ax.plot(xs, ys, "-", color=C.push, lw=2, zorder=3)
-    for x, y in zip(xs, ys, strict=True):
-        _marker(ax, x, y, C.push)
-    labels.append(Label(xs[-1], ys[-1], f"push: {ys[-1]:.2f}", C.push))
-    for interval in intervals:
-        pr = sorted(
-            [r for r in sel if r["model"] == "poll" and r["interval"] == interval],
-            key=lambda r: r["n"],
-        )
-        colour = poll_colour(interval)
-        px, py = [r["n"] for r in pr], [r["utilization"] for r in pr]
-        ax.plot(px, py, "-", color=colour, lw=2, zorder=3)
-        for x, y in zip(px, py, strict=True):
-            _marker(ax, x, y, colour, POLL_MARKERS.get(interval, "o"))
-        labels.append(Label(px[-1], py[-1], f"poll every {interval} s: {py[-1]:.2f}", colour))
-    if wal:
-        ax.plot(
-            wal["n"], wal["utilization"], "o", ms=10, mfc=C.surface, mec=C.push, mew=2, zorder=4
-        )
-        ax.annotate(
-            f"push + WAL, sync per sample, K={wal['k']}: {wal['utilization']:.2g}",
-            (wal["n"], wal["utilization"]), xytext=(10, 0), textcoords="offset points",
-            va="center", color=C.ink, fontsize=8.5 * fmt.scale,
-        )  # fmt: skip
-    ax.axhline(1.0, color=C.ink, lw=1.2, ls=(0, (4, 3)), zorder=1)
-    ax.annotate(
-        "1.0: cannot keep up in real time", (xs[0], 1.0), xytext=(0, 5),
-        textcoords="offset points", color=C.ink, fontsize=8.5 * fmt.scale, va="bottom",
-    )  # fmt: skip
-    ax.set_xscale("log")
-    ax.set_yscale("log")
-    ax.set_xticks(ns, [f"{n:,}" for n in ns])
-    ax.minorticks_off()
-    ax.set_xlim(ns[0] / 1.5, ns[-1] * 1.5)
     ax.set_xlabel("series N (log scale)")
-    ax.set_ylabel("utilization, busy s per data s (log scale)")
-    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
-    values = [r["utilization"] for r in sel] + ([wal["utilization"]] if wal else [])
-    ax.set_ylim(min(values) / 2, max(2.0, max(values) * 2))
+    # Linear from 0, not log: push alone lies inside one decade (53 to 85 µs
+    # in a quick run), where a log axis has no power of ten to tick, and its
+    # 20 µs run-to-run noise would fill the height as a trend. The top is
+    # the first tick at or above the highest value, so the axis is labelled
+    # at both ends. A median is never above its p99, so the p99s give the top.
+    top = max(r["latency_p99_ms"] for r in pushes)
+    # MaxNLocator's ticks stop at the first one at or above the max: the last is the top.
+    ax.set_ylim(0, ax.yaxis.get_major_locator().tick_values(0, top)[-1])
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _ms(v)))
+    ax.set_ylabel("push detection latency")
+    ax.set_xlim(xs[0] * 0.7, xs[-1] * 1.3)
     _place(fig, ax, fmt, labels)
     return fig, title
 
@@ -555,7 +397,7 @@ def chart_timeline(
         f"memory mode; {what}. Push only: in-process poll's ticks say nothing about a "
         "real rule engine's cost (see the stack benchmark)."
     )
-    fig, ax = _frame(fmt, title, subtitle, meta)
+    fig, ax = frame(fmt, title, subtitle, meta)
     ax.plot([t["t"] for t in push], [t["utilization"] for t in push], color=C.push, lw=1.6,
             zorder=3)  # fmt: skip
     if scenario == "spike":
@@ -568,7 +410,7 @@ def chart_timeline(
                 textcoords="offset points", va="top", color=C.ink_2,
                 fontsize=8.5 * fmt.scale)  # fmt: skip
     for point, colour in highlights:
-        _marker(ax, point["t"], point["utilization"], colour, size=7)
+        draw_marker(ax, point["t"], point["utilization"], colour, size=7)
     last = push[-1]["t"]
     values = [t["utilization"] for t in push if t["utilization"] > 0]
     if max(values) / min(values) > 50:
@@ -614,7 +456,7 @@ def chart_missed(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] 
         "but the alert was still firing from an earlier anomaly of that series. Short lines: "
         "expected share between ticks, 1 − length / interval."
     )
-    fig, ax = _frame(fmt, title, subtitle, meta)
+    fig, ax = frame(fmt, title, subtitle, meta)
     width = 0.8 / len(polls)
     for i, p in enumerate(polls):
         colour = poll_colour(p["interval"])
@@ -671,12 +513,12 @@ def chart_mixed(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] |
         f"N={n:,}, memory mode. Dashed: push with K identical checks that all match every "
         "series (steady scenario), where available."
     )
-    fig, ax = _frame(fmt, title, subtitle, meta)
+    fig, ax = frame(fmt, title, subtitle, meta)
     labels = []
     xs, ys = [r["k"] for r in push], [r["eval_us_per_sample"] for r in push]
     ax.plot(xs, ys, "-", color=C.push, lw=2, zorder=3)
     for r in push:
-        _marker(ax, r["k"], r["eval_us_per_sample"], C.push)
+        draw_marker(ax, r["k"], r["eval_us_per_sample"], C.push)
     labels.append(Label(xs[-1], ys[-1], f"push: {ys[-1]:.3g} µs", C.push))
     worst = sorted(
         select(rows, scenario="steady", mode="memory", n=n, model="push"), key=lambda r: r["k"]
@@ -734,7 +576,7 @@ def chart_wal(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | N
         f"registry, checks, delivery); steady scenario, N={n}. Sync includes the Delivered "
         "record appended after a transition is delivered."
     )
-    fig, ax = _frame(fmt, title, subtitle, meta, left=0.27, right=0.97)
+    fig, ax = frame(fmt, title, subtitle, meta, left=0.27, right=0.97)
     ys = list(range(len(bars)))[::-1]
     for y, (_, sync, rest, colour) in zip(ys, bars, strict=True):
         ax.barh(y, rest, height=0.55, color=colour, zorder=2)
@@ -787,12 +629,12 @@ def chart_group_commit(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure,
         f"(a scrape over 64 KiB is split into several synced records). "
         f"Sync: {meta['sync_method']}."
     )
-    fig, ax = _frame(fmt, title, subtitle, meta)
+    fig, ax = frame(fmt, title, subtitle, meta)
     labels = []
     xs, ys = [r["n"] for r in batch], [per_sample(r) for r in batch]
     ax.plot(xs, ys, "-", color=C.push, lw=2, zorder=3)
     for x, y in zip(xs, ys, strict=True):
-        _marker(ax, x, y, C.push)
+        draw_marker(ax, x, y, C.push)
     labels.append(Label(xs[-1], ys[-1], f"WAL, sync per scrape: {_ms(ys[-1])}", C.push))
     if memory:
         mx, my = [r["n"] for r in memory], [per_sample(r) for r in memory]
@@ -831,7 +673,7 @@ def render(results: Path) -> list[tuple[str, str]]:
         ("latency", lambda fmt: chart_latency(rows, meta, fmt)),
         ("mixed", lambda fmt: chart_mixed(rows, meta, fmt)),
         # "cost" and "utilization" compared push with an in-process poll; that
-        # poll is only a model of *when* a poller looks (latency, misses), not
+        # poll is only a model of *when* a poller looks (data-time delay, misses), not
         # of what it costs, so those charts are gone (see bench/stack.py).
         ("timeline-spike", lambda fmt: chart_timeline(rows, timeline, meta, fmt, "spike")),
         ("timeline-storm", lambda fmt: chart_timeline(rows, timeline, meta, fmt, "storm")),
@@ -848,7 +690,7 @@ def render(results: Path) -> list[tuple[str, str]]:
             if drawn is None:
                 break
             fig, title = drawn
-            _save(fig, out, name, fmt, title)
+            save(fig, out, name, fmt, title)
         use(LIGHT)
         if title is None:
             print(f"  {name}: not enough data in this run, skipped")

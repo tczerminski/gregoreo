@@ -28,7 +28,7 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.checks.base import AlertTransition
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.ingest.application import TimeSeriesStore
-from tests.stores import disk_events, holds, open_disk_store
+from tests.stores import disk_events, holds, log_of, open_disk_store
 
 FIRING = Alert.State.FIRING
 CPU_A = {"__name__": "cpu", "host": "a"}
@@ -117,7 +117,8 @@ def test_routing_changes_no_decision(path: Path) -> None:
     with open_disk_store(path.with_name("other.bin"), projections=map(Unrouted, unrouted)) as store:
         write(store)
     assert [c.states() for c in routed] == [c.states() for c in unrouted]
-    assert routed[0].states() and len(routed[1].states()) == 3
+    assert routed[0].states()
+    assert len(routed[1].states()) == 3
 
 
 def test_routes_are_rebuilt_on_restart(path: Path) -> None:
@@ -130,7 +131,8 @@ def test_routes_are_rebuilt_on_restart(path: Path) -> None:
         store.append(MEM, timestamp=1, value=1.0)
     assert check.samples == 2  # one replayed, one live; never mem
     state = check.state(SeriesId(1))
-    assert state is not None and state.firing
+    assert state is not None
+    assert state.firing
 
 
 def test_a_subscribed_check_is_routed_for_old_and_new_series(path: Path) -> None:
@@ -165,7 +167,8 @@ def test_observes_raising_quarantines_at_the_definition_live_and_on_replay(path:
         mem_lsn = store.append(MEM, timestamp=0, value=1.0)
         store.append(CPU_A, timestamp=1, value=1.0)
         [quarantine] = store.quarantined
-    assert cpu_lsn is not None and mem_lsn is not None
+    assert cpu_lsn is not None
+    assert mem_lsn is not None
     assert cpu_lsn < quarantine.lsn < mem_lsn  # at mem's definition, before its sample
     assert len(healthy.samples) == 3
 
@@ -235,9 +238,9 @@ PROBLEMS: list[DomainEvent] = [FAILING, QUARANTINED, RESTORED]
 
 def _append_problems(store: TimeSeriesStore) -> None:
     """PROBLEMS written to the store's log, each as the fact of its kind."""
-    store._log.append(FAILING)
-    store._log.append(QUARANTINED)
-    store._log.append(RESTORED)
+    log_of(store).append(FAILING)
+    log_of(store).append(QUARANTINED)
+    log_of(store).append(RESTORED)
 
 
 def test_problem_facts_reach_plain_projections_only(path: Path) -> None:

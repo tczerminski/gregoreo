@@ -1,6 +1,11 @@
 # 11. Route samples only to the projections that select their series
 
-- Status: Accepted
+- Status: Accepted; measurements superseded by
+  [0014](0014-alerting-cost-against-a-real-stack.md) and
+  [0046](0046-measure-what-transfers.md) (the in-process poll is no cost
+  baseline, Python timings stay internal); the decision stands on the
+  operation count: a sample costs the checks that observe its series (13
+  of 1,000 in `mixed`), not every check
 - Date: 2026-12-09
 - Commits: f58c08e, 6f73c14
 - Renamed 2026-12-10: `selects` is now `observes`, `Selective` is now

@@ -127,7 +127,7 @@ otherwise be found hours later, at replay, far from the recorder that made
 it. Which exceptions can still escape the reader: `OSError` for a path
 that cannot be read (a missing file is a caller's mistake, not a damaged
 corpus) and `MemoryError` on a machine too small for a corpus of at most
-`_MAX_EXPANDED` bytes. The expanded size is capped because a few
+`MAX_EXPANDED` bytes. The expanded size is capped because a few
 kilobytes of zstd can expand to gigabytes; the cap is generous (real
 corpora are hundreds of megabytes) and is an upper bound on memory, not a
 promise that a corpus that size fits. The fuzz tests hold the reader to
@@ -154,7 +154,7 @@ _VALUE_WIDTH = 16  # hex digits of one u64
 # the machine), a small cap (refuses real corpora, which are hundreds of MB),
 # or a generous one (this): it still stops the bomb before it is allocated
 # and is a number to raise on the day a corpus outgrows it.
-_MAX_EXPANDED = 4 << 30
+MAX_EXPANDED = 4 << 30
 # serde_json's recursion limit is 128; a meta nested deeper than this is
 # refused so that every reader can read it (and Python's json never reaches
 # its own recursion limit).
@@ -315,16 +315,16 @@ def write_corpus(path: Path, corpus: Corpus) -> None:
         _check_series(series, previous)
         previous = series
     lines = [_dumps({"corpus": CORPUS_VERSION, "meta": corpus.meta})]
-    for series in corpus.series:
-        lines.append(
-            _dumps(
-                {
-                    "labels": dict(series.labels),
-                    "t": list(series.timestamps),
-                    "v": [f"{bits:016x}" for bits in series.bits],
-                }
-            )
+    lines += [
+        _dumps(
+            {
+                "labels": dict(series.labels),
+                "t": list(series.timestamps),
+                "v": [f"{bits:016x}" for bits in series.bits],
+            }
         )
+        for series in corpus.series
+    ]
     path.write_bytes(zstd.compress(("\n".join(lines) + "\n").encode("ascii")))
 
 
@@ -360,11 +360,11 @@ def _decompress(data: bytes) -> bytes:
     # would make a codec comparison quietly smaller than it should be.
     decompressor = zstd.ZstdDecompressor()
     try:
-        out = decompressor.decompress(data, max_length=_MAX_EXPANDED + 1)
+        out = decompressor.decompress(data, max_length=MAX_EXPANDED + 1)
     except zstd.ZstdError as e:
         raise CorpusError(f"not a zstd frame: {e}") from e
-    if len(out) > _MAX_EXPANDED:
-        raise CorpusError(f"the frame expands to more than {_MAX_EXPANDED} bytes")
+    if len(out) > MAX_EXPANDED:
+        raise CorpusError(f"the frame expands to more than {MAX_EXPANDED} bytes")
     if not decompressor.eof or decompressor.unused_data:
         raise CorpusError("zstd frame is truncated or followed by other bytes")
     return out

@@ -66,9 +66,8 @@ class BoardModel(TypedDict):
     checks: list[CheckRow]
 
 
-def unknown(identity: str) -> None:
+def unknown(_identity: str) -> None:
     """No definition recorded for any identity: a page without a config."""
-    return None
 
 
 def threshold_of(definition: Check.Definition | None) -> float | None:

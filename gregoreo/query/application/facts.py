@@ -22,10 +22,10 @@ The rules every row keeps:
 - **Labels are objects** of name to value, `__name__` included.
 - **One shape per key**: a key is always there, null when it has nothing,
   so a client never tests for a key; and a key has one type wherever the
-  rows have it. In a row, `cause` is always a word of CAUSES (what decided
-  a decision); a quarantine fact's failing sample, an object, is `failure`
-  (`failure_object`). Problem rows (evidence.py, `shard`) are `/status`'s,
-  whose `cause` is that sample.
+  rows have it. In a row, `cause` is always a word of the cause vocabulary
+  (`cause_of`: what decided a decision); a quarantine fact's failing
+  sample, an object, is `failure` (`failure_object`). Problem rows
+  (evidence.py, `shard`) are `/status`'s, whose `cause` is that sample.
 """
 
 from typing import Literal, NotRequired, TypedDict, final
@@ -285,18 +285,6 @@ type FactRow = (
 )
 """An audit entry as a row: one type per kind, told apart by `kind`."""
 
-CAUSES = ("sample", "config", "series_dropped", "removed")
-"""What decided a decision, the one vocabulary of every `cause` the answers
-show: a sample moved a series, a config announced where a new identity
-stands, the group's last firing series was dropped, or the check (that
-identity) was removed. A transition's `Cause` and an episode's `ClosedBy`
-both map into it, here and only here (`cause_of`, `cause_of_closing`).
-
-Options were the fold's own words in each place (a transition's cause
-"series_dropped", the episode's `closed_by` "drop" for the same thing: two
-names a reader must learn are one) or one closed set (this), which a new
-cause joins on purpose, with its test."""
-
 NOT_FACT_ROWS: frozenset[type] = frozenset({PhaseEntry})
 """The audit entry kinds that are no fact row: a series' lifecycle edges.
 
@@ -306,6 +294,16 @@ quarantines, deliveries). The series-phase fold shows them as lanes, on the
 read side, later. Options were a row per edge or a named exclusion; the
 exclusion was chosen. A reader that walks entries skips these kinds."""
 
+# What decided a decision, the one vocabulary of every `cause` the answers
+# show: "sample" (a sample moved a series), "config" (a config announced
+# where a new identity stands), "series_dropped" (the group's last firing
+# series was dropped) or "removed" (the check, that identity, was removed).
+# A transition's `Cause` and an episode's `ClosedBy` both map into it, here
+# and only here (`cause_of`, `cause_of_closing`). Options were the fold's
+# own words in each place (a transition's cause "series_dropped", the
+# episode's `closed_by` "drop" for the same thing: two names a reader must
+# learn are one) or one closed set (this), which a new cause joins on
+# purpose, with its test.
 _TRANSITION_CAUSES: dict[Cause, str] = {
     Cause.SAMPLE: "sample",
     Cause.CONFIG: "config",
@@ -468,7 +466,7 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
             }
         case CheckQuarantinedEntry(fact=quarantined):
             # `failure`, not `/status`'s `cause`: in a fact row `cause` is the
-            # decision vocabulary (CAUSES), and an object under the same key
+            # decision vocabulary (`cause_of`), and an object under the same key
             # would collide with it. Problem rows follow `/status` instead.
             return {
                 "kind": "check_quarantined",
@@ -529,7 +527,7 @@ def _sample(sample: DecidingSample, timestamp: int) -> InputSample:
 def failure_object(failing: QuarantineCause | None) -> FailureObject | None:
     """The sample a check failed on, as a quarantine's fact row says it (null when
     it failed on no sample): `failure`, never `cause`, which in a row is
-    always a word of CAUSES."""
+    always a word of the cause vocabulary (`cause_of`)."""
     if failing is None:
         return None
     return {

@@ -43,7 +43,7 @@ from gregoreo.facts.domain.checks import (
     SeriesPhaseChanged,
 )
 from gregoreo.facts.domain.events import holds
-from gregoreo.facts.domain.ha import HABatch, HAConfig, HALeaders
+from gregoreo.facts.domain.ha import HAConfig, HALeaders, ScrapingScratchpad
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.domain.problems import Problem, Problems, StatusView
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
@@ -56,13 +56,12 @@ from gregoreo.ingest.application.deciding import (
     closings,
     compared,
     inert,
-    is_decision,
     is_observer,
     mismatched,
     wants,
 )
 from gregoreo.ingest.application.delivery import Notifier, Silent, delivery_order, identity_of
-from gregoreo.ingest.domain.registry import RecordBatch, SeriesRegistry, UnknownSeries
+from gregoreo.ingest.domain.registry import RecordScratchpad, SeriesRegistry, UnknownSeries
 
 logger = logging.getLogger(__name__)
 
@@ -428,8 +427,8 @@ class TimeSeriesStore:
         # EventLog.
         def _admit(
             samples: Iterable[tuple[Mapping[str, str], int, float]],
-            registry: RecordBatch,
-            ha: HABatch,
+            registry: RecordScratchpad,
+            ha: ScrapingScratchpad,
             deciding: Deciding,
         ) -> tuple[Admitted, Callable[[], Iterator[tuple[int, list[int]]]]]:
             """The batch admitted with the log's encoder, and the write of it."""
@@ -538,9 +537,9 @@ class TimeSeriesStore:
         # Series -> the projections its samples go to, in projection order.
         #
         # docs/adr/0011. Why route at all: handing every sample to every check and letting
-        # each discard what it doesn't track costs ~0.16 µs per check per
-        # sample, so a sample paid for every check in the store; with 1,000
-        # selective checks push cost more than polling every second. Options:
+        # each discard what it doesn't track makes a sample cost one call per
+        # check in the store; routed, it costs the checks that observe its
+        # series (13 of 1,000 in the benchmark's `mixed`). Options:
         #   - match each sample against an index of check matchers: per-sample
         #     work, and a second index to keep;
         #   - decide once per series, when it is defined (this): a series'
@@ -726,8 +725,8 @@ class TimeSeriesStore:
             self._salvaged, self._touched = [], {}
             labels = self._registry.labels()
             for check in held.checks:
-                # MalformedState if the section isn't what this check writes;
-                # the composition root reports it as corruption (gregoreo/__init__),
+                # MalformedState if the section isn't what this check writes; the
+                # composition root (gregoreo/ingest/__init__.py) reports it as corruption,
                 # naming the segment whose snapshot it is: a snapshot's LSN is its
                 # segment's start. Options were the root naming it (it doesn't know
                 # which snapshot the store restored) or here, where it is known.
@@ -934,8 +933,7 @@ class TimeSeriesStore:
 
         # No Delivered record yet means nothing has gone out: everything is owed.
         # There are no logs from before delivery existed, so no "first start
-        # on an old log" case to tell apart (we had one, with a marker record,
-        # and dropped it as complexity for data that doesn't exist).
+        # on an old log" case to tell apart.
         # The highest position, not the last: part of a round too big for one
         # record carries none (-1), and a position never moves back anyway.
         delivered = -1
@@ -1349,8 +1347,8 @@ class TimeSeriesStore:
         # and a rejected sample leaves no trace anywhere. Checks run here, in
         # the write path, instead of a separate evaluator polling the store:
         # that is the point of gregoreo (decisions as soon as data arrives,
-        # from exactly that data), and the benchmark is there to say what it
-        # costs.
+        # from exactly that data); what that costs against a real stack is
+        # the stack benchmark's (docs/adr/0014), internal (docs/adr/0046).
         #
         # docs/adr/0013. The batch is explicit, chosen by the caller (a
         # scrape, a remote-write request), rather than formed in the
@@ -1365,7 +1363,7 @@ class TimeSeriesStore:
         # docs/adr/0049. The applied checks decide each sample on the side
         # first (Deciding), so its decisions are written in its unit.
         deciding = Deciding(self._checks_by_id, self._applied, self._routes)
-        registry, ha = self._registry.batch(*_bounds()), self._ha.batch()
+        registry, ha = self._registry.scratchpad(*_bounds()), self._ha.scratchpad()
         admitted, write = self._admit(samples, registry, ha, deciding)
         lsns: list[int | None] = [None] * admitted.count
         if admitted.accepted:
@@ -1417,8 +1415,7 @@ class TimeSeriesStore:
         """
 
         # The phases: the closures (the round's retention, a sibling for each
-        # deletion it makes, and the snapshot a roll starts with), then the
-        # round, the roll and the retention pass.
+        # deletion it makes), then the round, the roll and the retention pass.
         #
         # `now` is passed: it is _retain's, not this scope's.
         def _forget(segment: Segment, reason: str, now: int) -> None:
@@ -1531,31 +1528,6 @@ class TimeSeriesStore:
             self._registry.evict_before(cutoff)
             return bool(stale)
 
-        def _snapshot(lsn: int) -> Snapshot:
-            """The state now, for a segment starting at `lsn` (see EventLog.roll)."""
-            # Pending notifications are in it, so a notifier that is down never
-            # keeps old segments alive (docs/adr/0027). OpenAlerts goes in as it
-            # is: OK markers included, since a marker is what keeps an older
-            # Delivered replayed after the snapshot from reopening an alert;
-            # entries a closing covers it no longer holds (see OpenAlerts).
-            return Snapshot(
-                lsn,
-                {c.identity: c.snapshot() for c in self._checks if isinstance(c, Check)},
-                (*self._resend, *self._pending),
-                self._delivered,
-                self._open.snapshot(),
-                self._registry.last_timestamps(),
-                self._config,
-                # Both, always: their defaults mean HA off and no leaders, so a
-                # snapshot without them would say so silently (docs/adr/0034).
-                ha_config=self._ha.config,
-                ha_leaders=self._ha.table(),
-                problems=self._problems.state(),
-                # A start that replays from here holds each series' newest from
-                # these (SeriesRegistry.restore_newest), as live holds it.
-                newest_samples=self._registry.newest_samples(),
-            )
-
         self._writable()
         self._deliver_round()
         # docs/adr/0027. Options for when to snapshot were before the round
@@ -1571,12 +1543,12 @@ class TimeSeriesStore:
         # a roll is the only moment a segment can become deletable (only
         # closed ones are). Options were a timer (a thread, which the store
         # has none of, and a pass while a batch is half applied) or this.
-        rolled = self._log.roll(_snapshot)
+        rolled = self._log.roll(self.snapshot)
         if rolled:
             # Live equals restart (ADR 0029, amendment): the new segment's
-            # snapshot record is synced at its start, so
-            # it is the newest durable thing, live as after a restart, which
-            # counts it (_restore). Told to the writer too, at once: its
+            # snapshot record is synced at its start, so it is the newest
+            # durable thing, live as after a restart, which counts it
+            # (_restore). Told to the writer too, at once: its
             # on_durable call in append_batch came before this round, and
             # /status would otherwise publish the snapshot only at the next
             # view (Writer._publish takes the view's max). Options were
@@ -1602,6 +1574,33 @@ class TimeSeriesStore:
             # bare round (this): it appends a Delivered but never rolls, so
             # it cannot recurse; the next call rolls if that filled the segment.
             self._deliver_round()
+
+    def snapshot(self, lsn: int) -> Snapshot:
+        """The state now, for a segment starting at `lsn` (see EventLog.roll).
+        A read, writer thread only: it changes nothing."""
+        # Public, not deliver's closure: the tests holding a restart to live read it too.
+        # Pending notifications are in it, so a notifier that is down never
+        # keeps old segments alive (docs/adr/0027). OpenAlerts goes in as it
+        # is: OK markers included, since a marker is what keeps an older
+        # Delivered replayed after the snapshot from reopening an alert;
+        # entries a closing covers it no longer holds (see OpenAlerts).
+        return Snapshot(
+            lsn,
+            {c.identity: c.snapshot() for c in self._checks if isinstance(c, Check)},
+            (*self._resend, *self._pending),
+            self._delivered,
+            self._open.snapshot(),
+            self._registry.last_timestamps(),
+            self._config,
+            # Both, always: their defaults mean HA off and no leaders, so a
+            # snapshot without them would say so silently (docs/adr/0034).
+            ha_config=self._ha.config,
+            ha_leaders=self._ha.table(),
+            problems=self._problems.state(),
+            # A start that replays from here holds each series' newest from
+            # these (SeriesRegistry.restore_newest), as live holds it.
+            newest_samples=self._registry.newest_samples(),
+        )
 
     def _deliver_round(self) -> None:
         def _record_round() -> list[Audited]:
@@ -1678,7 +1677,7 @@ class TimeSeriesStore:
         for transition in self._pending:
             try:
                 receipts = self._notifier.notify(transition)
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 (ends the round, tried again)
                 failed = (transition, error)
                 break
             at = self._clock()
@@ -1889,6 +1888,7 @@ class TimeSeriesStore:
         read can be repeated, a drop can't be undone), or an explicit flag
         for "all" (nobody has needed it yet). Matching nothing writes
         nothing and returns []. Like a batch, it delivers before returning.
+        Only tests call it until the ingest port over Unix domain sockets does.
         """
         self._writable()
         if not matcher:
@@ -2037,6 +2037,16 @@ class TimeSeriesStore:
         oldest = None if self._retention is None else self._clock() - self._retention.ttl_ms
         return self._registry.latest(matcher, oldest)
 
+    def held(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
+        """Read-only: every sample in memory of the series whose labels include `matcher`,
+        a copy, series in ID order, each in time order. Writer thread only.
+
+        It exists to show that memory is the hot tail (docs/adr/0042): live holds
+        exactly what a restart holds. `latest` and `read_series` can't: one gives
+        the newest alone, the other reads the log, and both leave out what is past
+        the TTL by the clock, which memory lets go at the next roll."""
+        return self._registry.held_samples(matcher)
+
     def read_series(
         self, matcher: Mapping[str, str], start_ts: int, end_ts: int
     ) -> list[tuple[SeriesId, Labels, Sample]]:
@@ -2059,9 +2069,8 @@ class TimeSeriesStore:
         # the log: the bound is retention's, and the store holds the clock
         # and the retention; the log is storage and answers what it holds.
         # Options were the log taking a cutoff argument (every caller of the
-        # log, the tests' differentials and later the query process, would
-        # have to know to pass it), the log reading a clock (a second place
-        # retention's rule lives), or no bound (an idle tenant, whose
+        # log would have to know to pass it), the log reading a clock (a
+        # second place retention's rule lives), or no bound (an idle tenant, whose
         # segments past the TTL wait for the next roll to be deleted, would
         # answer with them, and a restart, which evicts on start, without:
         # the store's answer would depend on when it last rolled).
@@ -2070,8 +2079,7 @@ class TimeSeriesStore:
         labels = dict(self._registry.select(matcher))
         # A list, not the log's lazy iterator: a caller holding an iterator
         # across a batch could see a segment deleted under it by the roll's
-        # retention. The query process (ADR 0032) will need a consistent view
-        # of its own; until then a read is whole when it returns.
+        # retention.
         return [
             (SeriesId(series_id), labels[SeriesId(series_id)], Sample(timestamp, value))
             for series_id, timestamp, value in self._log.read_series(labels, start_ts, end_ts)
@@ -2129,8 +2137,9 @@ class TimeSeriesStore:
     def subscribe(self, projection: Projection) -> None:
         """Attach a new projection: warm it up from history, then keep it live.
 
-        A test tool: production checks come only from the repo's YAML config,
+        A test tool: production checks come only from the repo's JSON config,
         and the decisions of a check added here alone are not in the audit.
+        Only tests call it; checks arriving as facts settle whether it stays.
         """
 
         def _check_names() -> set[str]:
@@ -2175,14 +2184,11 @@ class TimeSeriesStore:
         #
         # Every projection warms up from the hot tail, a plain one too
         # (docs/adr/0042, "What a local start trusts, and `verify` checks";
-        # gregoreo/facts/docs/gotchas.md): what a
-        # local restart at this moment replays into it (`replay`, the same
-        # call the store's recovery makes), so live equals restart. Before,
-        # a plain projection read the whole retained log live, which a
-        # restart no longer replays; and once older segments are remote
-        # (cold storage, stage 2) a warm-up must not fetch them. A
-        # projection that needs the whole retained log reads it through
-        # `read_series`.
+        # gregoreo/facts/docs/gotchas.md): what a local restart at this moment
+        # replays into it (`replay`, the same call the store's recovery
+        # makes), so live equals restart; and once older segments are remote
+        # (cold storage, stage 2) a warm-up must not fetch them. A projection
+        # that needs the whole retained log reads it through `read_series`.
         #
         # Definitions still come in: those of the series alive below the
         # hot tail from the catalog, the rest as replay meets them, so a
@@ -2209,8 +2215,8 @@ class TimeSeriesStore:
                     | AlertChanged()
                 ) if is_observer(projection) or isinstance(projection, DecidingProjection):
                     continue  # as live: to plain projections only, never to a check
-                case SeriesPhaseChanged() | AlertChanged() if is_decision(entry) and inert(
-                    entry, self._quarantined
+                case SeriesPhaseChanged() | AlertChanged() if inert(
+                    entry.event, self._quarantined, cause=entry.cause
                 ):
                     continue  # as live: an inert decision goes to no projection
             try:
@@ -2224,7 +2230,7 @@ class TimeSeriesStore:
                             wanted.pop(series_id, None)
                     case _:
                         pass  # nothing else changes which series it wants
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 (quarantines the projection)
                 # Out of the loop first: the quarantine may append its fact,
                 # and the log is then no longer being read.
                 failed = (entry, error)
@@ -2265,7 +2271,7 @@ class TimeSeriesStore:
                 try:
                     projection.apply(entry)
                     _touch(projection)
-                except Exception as error:
+                except Exception as error:  # noqa: BLE001 (quarantines the projection)
                     self._quarantine(projection, entry, error)
 
         # Facts written before this entry go first: projections see the log
@@ -2295,11 +2301,8 @@ class TimeSeriesStore:
                 # is in _checks_by_id before the hot tail: one the snapshot has
                 # a section for sits out (_hold) until the snapshot's LSN,
                 # the active segment's start, which is at or past the hot
-                # tail's. The registry (above), HA (above) and every plain
-                # projection still get it: a plain projection is no check,
-                # and whatever it keeps (a count, a dashboard's history) is
-                # about the whole retained log; the rule "checks warm up from
-                # the hot tail" (docs/adr/0040) is about checks.
+                # tail's. A local start replays none (docs/adr/0042); in a
+                # full read the registry, HA and plain projections get it.
                 cold = entry.lsn < self._hot_tail
                 # docs/adr/0049. What each check decided, taken at every
                 # sample so no outbox piles up, and held to the record (the
@@ -2316,26 +2319,20 @@ class TimeSeriesStore:
                             identity = check.identity
                             if compared(identity, entry.lsn, self._applied, self._left_out):
                                 decided[identity] = made
-                    except Exception as error:
+                    except Exception as error:  # noqa: BLE001 (quarantines the projection)
                         self._quarantine(projection, entry, error)
-                if not holds(
-                    entry, SampleAppended
-                ):  # pragma: no cover (the case matched its event)
-                    raise TypeError("not a sample")
-                self._ledger.applied(entry, decided)
+                self._ledger.applied(entry.lsn, entry.event, decided)
             case SeriesPhaseChanged() | AlertChanged():
-                if not is_decision(entry):  # pragma: no cover (the case matched its event)
-                    raise TypeError("not a decision")
                 # docs/adr/0049. A recorded decision not inert (deciding.inert):
                 # held to what apply just decided again, audited at its sample,
                 # and, as the problem facts below, to every projection that is
                 # neither an Observer nor a check. Not to a check: it decides
                 # its own, and one that read another's could decide by it.
-                if not inert(entry, self._quarantined):
-                    found = [self._ledger.recorded(entry)]
+                if not inert(entry.event, self._quarantined, cause=entry.cause):
+                    found = [self._ledger.recorded(entry.event)]
                     mismatched(found, self._checks_by_id.values(), self._quarantine)
                     labels = self._registry.labels_of(entry.event.series_id)
-                    self._made.append(self._ledger.fact(entry, labels))
+                    self._made.append(self._ledger.fact(entry.event, labels, cause=entry.cause))
                     _apply_to(_bystanders())
             case SeriesDefined(series_id, labels):
                 route = []
@@ -2345,7 +2342,7 @@ class TimeSeriesStore:
                         _touch(projection)
                         if wants(projection, labels):
                             route.append(projection)
-                    except Exception as error:
+                    except Exception as error:  # noqa: BLE001 (quarantines the projection)
                         self._quarantine(projection, entry, error)
                 # A projection that raised was quarantined before it could join.
                 self._routes[series_id] = tuple(route)
@@ -2357,10 +2354,9 @@ class TimeSeriesStore:
                         self._open.delivered(d)
                 # To every projection that isn't an Observer. An Observer
                 # declares which series it wants, and a delivery is about
-                # alerts, not series (docs/adr/0028; before, it named one
-                # series and went to that series' observers too). Sending it
-                # to all would undo routing: every check touched, so drained,
-                # after every round (docs/adr/0011).
+                # alerts, not series (docs/adr/0028). Sending it to all would
+                # undo routing: every check touched, so drained, after every
+                # round (docs/adr/0011).
                 _apply_to([p for p in self._projections if not is_observer(p)])
             case SeriesDropped(series_ids):
                 # The registry forgot them (it ran first), so no sample of
@@ -2377,9 +2373,9 @@ class TimeSeriesStore:
                 _apply_to(list(self._projections))
                 # Each dropped series' lifecycle ends here (docs/adr/0049):
                 # derived, as the drop's alert closings, never recorded.
-                if not holds(entry, SeriesDropped):  # pragma: no cover (the case matched its event)
-                    raise TypeError("not a drop")
-                self._made += closings(entry, self._checks_by_id.values(), self._applied, gone)
+                self._made += closings(
+                    entry.lsn, entry.event, self._checks_by_id.values(), self._applied, gone
+                )
             case HALeaderChanged() | HAConfigApplied():
                 # docs/adr/0034. Then, as a Delivered, to every projection
                 # that isn't an Observer: checks are unaware of HA (they see
@@ -2424,8 +2420,6 @@ class TimeSeriesStore:
             # every event comes from the log's decoders or the store's own
             # writes, which make nothing else. (The registry, which ran
             # first, ignores what it doesn't know: it guards nothing here.)
-            # So the match never falls through, which coverage counts as a
-            # branch never taken.
             case (
                 ConfigApplied() | RetentionForced()
             ):  # pragma: no branch (the fourteen kinds are every event)
@@ -2533,5 +2527,5 @@ class TimeSeriesStore:
     def __enter__(self) -> TimeSeriesStore:
         return self
 
-    def __exit__(self, *exc: object) -> None:
+    def __exit__(self, *_exc: object) -> None:
         self.close()

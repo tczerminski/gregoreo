@@ -32,6 +32,8 @@ sleep for a fixed time: `eventually` polls a condition with a deadline.
 """
 
 import functools
+import http.client
+import itertools
 import json
 import os
 import struct
@@ -46,10 +48,11 @@ from dataclasses import dataclass, field
 from email.message import Message
 from http.server import HTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import docker
 import pytest
+from docker.errors import DockerException
 from testcontainers.core.container import DockerContainer
 
 from gregoreo.facts.domain import (
@@ -136,7 +139,8 @@ def _runtime() -> tuple[str | None, bool]:
             version = client.version()
         finally:
             client.close()
-    except Exception as error:  # no socket, no daemon, a refused connection: all "absent"
+    # No socket, no daemon, a refused connection: all "absent".
+    except (DockerException, OSError) as error:
         return f"no container runtime answers ({error.__class__.__name__}: {error})", False
     names = " ".join(str(c.get("Name", "")) for c in version.get("Components", []))
     return None, "podman" in names.lower()
@@ -195,15 +199,19 @@ def eventually[T](
 
     Never a fixed sleep: the wait between polls is short (0.1 s), and the
     deadline is only reached by a test that already fails. A predicate that
-    raises is polled again (a container's API may not answer yet)."""
+    raises because a container's API does not answer yet is polled again."""
     deadline = time.monotonic() + timeout_s
-    last: BaseException | None = None
+    last: OSError | http.client.HTTPException | None = None
     while True:
         try:
             value = predicate()
             if value:
                 return value
-        except Exception as error:
+        except (OSError, http.client.HTTPException) as error:
+            if isinstance(error, urllib.error.HTTPError):
+                # It owns the open answer, and `last` and its traceback keep
+                # each other alive: unclosed, it would wait for the collector.
+                error.close()
             last = error
         if time.monotonic() > deadline:
             raise AssertionError(f"{what} did not hold within {timeout_s} s") from last
@@ -305,12 +313,13 @@ class Recorder:
         return (Receipt("it", "test", "recorder"),)
 
 
-class Down:
+class Down(Notifier):
     """A notifier that is down, for a fresh store opened to read the log back. It
     is never called: nothing is owed, so the start's delivery round sends
     nothing and the store writes nothing. With something owed, that round
     would fail and write a DeliveryFailing (docs/adr/0038)."""
 
+    @override
     def notify(self, notification: Notification) -> tuple[Receipt]:
         raise RuntimeError("down: a store opened to read back delivers nothing")
 
@@ -380,7 +389,7 @@ class Gregoreo:
         self.drop_answers_until = 0.0
         # The request's BatchResult, handed from `after_write` to the request
         # log's `_reply`: both run on the request's own HTTP thread.
-        self._written = threading.local()
+        self.batch_result = threading.local()
         self.fatal = threading.Event()
         self.port = 0
         self._server: Any = None
@@ -404,7 +413,7 @@ class Gregoreo:
         self.unavailable_until = time.monotonic() + seconds
 
     def _after_write(self, result: BatchResult) -> None:
-        self._written.result = result
+        self.batch_result.result = result
         if time.monotonic() < self.drop_answers_until:
             raise Unavailable("written, but the answer is dropped by a test")
 
@@ -544,12 +553,13 @@ def _logging(Handler: type, gregoreo: Gregoreo) -> type:
     are overridden here and keeps them methods."""
     # The hooks below override the handler's own methods: if `_read_body` were
     # ever folded away, the override would silently stop running.
-    assert "_read_body" in vars(Handler) and "_reply" in vars(Handler), Handler
+    assert "_read_body" in vars(Handler), Handler
+    assert "_reply" in vars(Handler), Handler
 
     class Logged(Handler):  # type: ignore[misc]
         _body: bytes | None = None
 
-        def do_POST(self) -> None:  # noqa: N802 (http.server's name)
+        def do_POST(self) -> None:  # http.server's name
             if gregoreo.answer is not None:
                 path = self.path.partition("?")[0]
                 override = gregoreo.answer(self.headers, path)
@@ -568,9 +578,9 @@ def _logging(Handler: type, gregoreo: Gregoreo) -> type:
             path, _, query = self.path.partition("?")
             encoding = self.headers.get("Content-Encoding")
             logged = LoggedRequest(path, query, encoding, status, len(self._body or b""))
-            result = getattr(gregoreo._written, "result", None)
+            result = getattr(gregoreo.batch_result, "result", None)
             if result is not None:
-                gregoreo._written.result = None
+                gregoreo.batch_result.result = None
                 logged.written, logged.duplicates = True, len(result.duplicates)
             if path == WRITE_PATH and status == 204 and self._body:
                 # Decoded once already, by gregoreo, or it would not be a 204.
@@ -600,7 +610,7 @@ def gregoreo_server(tmp_path: Path, host_alias: str) -> Iterator[Callable[..., G
 
 
 @pytest.fixture
-def metrics_target(host_alias: str) -> Iterator[MetricsTarget]:
+def metrics_target() -> Iterator[MetricsTarget]:
     target = MetricsTarget()
     yield target
     target.close()
@@ -711,7 +721,7 @@ def _scrape_config(target: MetricsTarget, host: str) -> str:
 
 
 @pytest.fixture
-def senders(host_alias: str) -> Iterator[list[Sender]]:
+def senders() -> Iterator[list[Sender]]:
     made: list[Sender] = []
     yield made
     for sender in made:
@@ -840,14 +850,14 @@ def assert_counter_has_no_gap_and_no_repeat(
     assert values == [float(v) for v in range(int(values[0]), int(values[0]) + len(values))], (
         f"{series}: not consecutive: {values}"
     )
-    assert all(a < b for a, b in zip(times, times[1:], strict=False)), "times not increasing"
+    assert all(a < b for a, b in itertools.pairwise(times)), "times not increasing"
     return values
 
 
 def assert_acked_are_in_the_wal(
     gregoreo: Gregoreo,
     contents: WALContents,
-    keep: Callable[[dict[str, str], int], bool] = lambda labels, timestamp: True,
+    keep: Callable[[dict[str, str], int], bool] = lambda _labels, _timestamp: True,
 ) -> int:
     """Every sample gregoreo answered 204 is in the log: a 204 promises it is durable.
 

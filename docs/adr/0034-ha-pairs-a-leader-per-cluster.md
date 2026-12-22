@@ -3,7 +3,8 @@
 - Status: Accepted; amended 2026-12-12 by [0042](0042-local-recovery.md)
   (the seed is the hot tail's snapshot; the check of every snapshot moves
   to `verify`); amended 2026-12-13 for [0043](0043-one-check-type.md) (the
-  debounce example now counts samples, as a count debounce does)
+  debounce example now counts samples, as a count debounce does); amended
+  2026-12-20 (the gap is longer than `failover_timeout`)
 - Date: 2026-12-11
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
   (a second configuration recorded in the log),
@@ -51,7 +52,7 @@ None of these is a Kubernetes cluster, a replica or shard of gregoreo itself
      `failover_timeout`.
    - Checks see one coherent stream, and debounce counts real scrapes.
    - The cost is a gap in data of up to `failover_timeout` when the leader
-     dies.
+     dies (longer: amended 2026-12-20, below).
 2. **A time window per series**, as in VictoriaMetrics'
    `-dedup.minScrapeInterval`.
    - No gap.
@@ -150,13 +151,13 @@ never stored is `__x__`.
   (every restart with another timeout would re-elect every cluster: a change
   event per cluster for nothing) or keeping it (chosen). A leader that no
   longer sends is replaced by the timeout rule anyway, within
-  `failover_timeout` of the next sample. HA turned off and on again starts
-  from leaders whose `last_seen` stopped while it was off. Two costs,
-  accepted:
+  `failover_timeout` of the next sample (longer: amended 2026-12-20,
+  below). HA turned off and on again starts from leaders whose `last_seen`
+  stopped while it was off. Two costs, accepted:
   - If the replica label is renamed and its values change with it, a quick
     restart finds no current leader among the senders: every sample is
     dropped until `t > last_seen + failover_timeout`, a gap of up to
-    `failover_timeout`.
+    `failover_timeout` (longer: amended 2026-12-20, below).
   - Rows for cluster values that are no longer sent are never pruned,
     including those kept while HA is off, so they stay in every snapshot.
     No pruning is planned: a row is two short strings and a number.
@@ -211,9 +212,9 @@ never stored is `__x__`.
 
 - Checks never learn about HA. They see one series per target, as if there
   were one scraper.
-- When a leader dies, its cluster has a gap of up to `failover_timeout`.
-  This is the price of a single coherent stream. The audit shows the gap and
-  its cause.
+- When a leader dies, its cluster has a gap of up to `failover_timeout`
+  (longer: amended 2026-12-20, below). This is the price of a single
+  coherent stream. The audit shows the gap and its cause.
 - Senders must set both labels as `external_labels`, with the same cluster
   value and a different replica value on each member. A misconfiguration is a
   loud 400, not a silent merge.
@@ -265,3 +266,18 @@ fires 30 s after the first sample, and over both replicas interleaved
 (A@0, B@3, A@15) after 15 s. A count is a duration that depends on how
 many samples arrive, which is why a leader per cluster matters to checks:
 with one stream per cluster, a count counts real scrapes (docs/gotchas.md).
+
+## Amended 2026-12-20: the gap is longer than `failover_timeout`
+
+Option 1, "Decided while building the store part" and "Consequences" put
+the gap a dead leader leaves at "up to `failover_timeout`". It is longer.
+Another replica takes over with its first sample strictly after
+`last_seen + failover_timeout` (`t > last_seen + timeout`; at exactly the
+timeout the leader is late, not gone), and that sample comes on the
+replica's own scrape schedule. So the gap between the last sample kept
+and the next is longer than `failover_timeout`, by up to one scrape
+interval of the replica that takes over. With the default timeout of
+30 s and a scrape every 15 s, a leader whose last sample is at 0 s is
+replaced by a replica scraping at 7 s, 22 s, 37 s at 37 s: a gap of 37 s.
+The same holds after a renamed replica label, where no sender is the
+leader. Nothing in the decision changes; only the size of its cost.

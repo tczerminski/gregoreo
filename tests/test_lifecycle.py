@@ -30,7 +30,7 @@ from unittest import mock
 import pytest
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
+from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 
 from gregoreo.deliver.adapters.journal.journal import Journal
 from gregoreo.deliver.application.deliverer import AuditDamaged, Deliverer
@@ -48,6 +48,7 @@ from tests.deliver_fakes import (
     transition,
     unowed,
 )
+from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 from tests.test_journal import UNICODE, line_of
 
@@ -107,7 +108,7 @@ def _failed() -> tuple[Deliverer, ScriptedAuditSource, MemorySink]:
     sink = MemorySink()
     sink.fail_after = 0
     deliverer = Deliverer(source, sink)
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="Input/output error"):
         deliverer.poll()
     return deliverer, source, sink
 
@@ -134,7 +135,8 @@ def test_every_pair_outside_a_table_is_refused_and_changes_nothing(tmp_path: Pat
         for state, happened in outside:
             with pytest.raises(IllegalTransition) as refused:
                 step(table, state, happened)
-            assert state.name in str(refused.value) and happened.name in str(refused.value)
+            assert state.name in str(refused.value)
+            assert happened.name in str(refused.value)
             assert isinstance(refused.value, ValueError)
 
     refuses(DELIVERER_TABLE, Deliverer.State, Deliverer.Event)
@@ -154,7 +156,10 @@ def test_every_pair_outside_a_table_is_refused_and_changes_nothing(tmp_path: Pat
     path = tmp_path / "journal"
     journal = Journal(path)
     journal.notify(transition(1), (10, 0))
-    with mock.patch.object(os, "fsync", _fsync_failing_once()), pytest.raises(OSError):
+    with (
+        mock.patch.object(os, "fsync", _fsync_failing_once()),
+        pytest.raises(OSError, match="Input/output error"),
+    ):
         journal.notify(removal(2), (20, 0))
     assert journal.tail is J.UNSYNCED
     held = path.read_bytes()
@@ -378,7 +383,7 @@ class DelivererMachine(RuleBasedStateMachine):
         if self.source_raises:
             # The source raises before it hands out anything: fail-stop.
             self._edge(DE.FAILED, D.FAILED)
-            with pytest.raises(OSError):
+            with pytest.raises(OSError, match="Input/output error"):
                 self.deliverer.poll()
             return
         self.script.append(items)
@@ -510,7 +515,9 @@ class JournalMachine(RuleBasedStateMachine):
         self.writes.armed = fails == "write"
         if fails is not None:
             event(f"journal: the {fails} fails")
-            with pytest.raises(OSError):
+            with pytest.raises(
+                OSError, match=os.strerror(errno.EIO if fails == "sync" else errno.ENOSPC)
+            ):
                 self.journal.notify(entry, position)
         else:
             self.journal.notify(entry, position)

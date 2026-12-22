@@ -51,6 +51,7 @@ import pytest
 from gregoreo.facts.domain import CheckQuarantined, SampleAppended, SeriesDefined, SeriesId
 from gregoreo.facts.domain.checks import SeriesPhase, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.phases import Window
+from tests.background import in_background
 from tests.ingest_process import IngestProcess
 from tests.kill_rule import CHECK, check, recovered, sent_batches, write_config
 from tests.stores import disk_events, holds
@@ -161,20 +162,15 @@ def test_kill9_at_random_points_recovers(tmp_path: Path) -> None:
             process = IngestProcess(config, data)  # recovery succeeded: it bound
             startup = time.monotonic() - began
             stop = threading.Event()
-            sender = threading.Thread(
-                target=sent_batches,
-                args=(process, kill, len(out["sent"]), stop, out),
-                daemon=True,
-            )
-            sender.start()
-            time.sleep(rng.uniform(0.05, 0.6))
-            if kill in COL_KILLS:
-                _until_a_new_col(data, process, cols_before)
-            process.kill9()
-            stop.set()
-            sender.join(10)
-            assert not sender.is_alive()
-            assert out.get("error") is None, out["error"]
+            sending = in_background(sent_batches, process, kill, len(out["sent"]), stop, out)
+            try:
+                time.sleep(rng.uniform(0.05, 0.6))
+                if kill in COL_KILLS:
+                    _until_a_new_col(data, process, cols_before)
+                process.kill9()
+            finally:
+                stop.set()
+            sending.result(10)  # raises what the sender raised
 
         cols = set(_cols(data))
         kills_with_new_col += bool(cols - cols_before)

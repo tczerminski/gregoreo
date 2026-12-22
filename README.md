@@ -36,9 +36,9 @@ moment a sample arrives: no timer, no polling. Every decision is recorded
 with the sample that caused it, the version of the check and its position
 in the log; when and to whom it was delivered is a fact in the log.
 Replaying the log rebuilds every decision exactly, and an audit log
-derived from it keeps each one past retention. Recording the decisions in
-the log itself is planned ([ADR
-0031](docs/adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)).
+derived from it keeps each one past retention. Each decision a sample
+causes is recorded in the log itself too, in that sample's record ([ADR
+0049](docs/adr/0049-decisions-are-facts-in-the-wal.md)).
 
 > An alert is a materialized view over metrics, so let the database compute it.
 
@@ -250,7 +250,7 @@ from one that names it ("blocked … derived from the fact at LSN 398").
 browser, as a status board: the shard's problems first with how many
 alerts they left unnotified, each check's state and history, and per
 alert why it fired, who knows, a chart of the series that decided, and
-the check's machine sample by sample:
+the series phase machine sample by sample:
 
 ```sh
 uv run python -m gregoreo query --data data --config config   # http://127.0.0.1:9091

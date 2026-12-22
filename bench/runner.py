@@ -104,22 +104,19 @@ class RunResult:
     write_ns: int = 0  # wall time of all appends
     write_cpu_ns: int = 0
     sync_ns: int = 0  # part of write_ns spent in sync calls (wal mode)
-    eval_ns: int = 0  # poll: wall time of all ticks
-    eval_cpu_ns: int = 0
-    query_ns: int = 0  # poll: part of eval_ns spent in store.latest
     fired: list[Fired] = field(default_factory=list)
     resolved: list[tuple[int, int]] = field(default_factory=list)  # (series, t) back to OK
     transitions: list[tuple[int, int, str, str]] = field(default_factory=list)
-    timeline: list[tuple[int, int, int]] = field(default_factory=list)  # (t, write_ns, eval_ns)
-
-    @property
-    def processing_ns(self) -> int:
-        return self.write_ns + self.eval_ns
+    # (t, write_ns, eval_ns): eval_ns is poll's tick time, 0 for push, whose
+    # checks run inside its writes. Only `bench validate` reads poll's, as
+    # the virtual processing time it checks against real time.
+    timeline: list[tuple[int, int, int]] = field(default_factory=list)
 
     @property
     def utilization(self) -> float:
-        """Processing wall time per second of data time; above 1.0 it cannot keep up."""
-        return self.processing_ns / (self.workload.duration * 1e9)
+        """Push's write wall time (checks included) per second of data time;
+        above 1.0 it cannot keep up. Poll's is not reported (`bench/run.py`)."""
+        return self.write_ns / (self.workload.duration * 1e9)
 
     def detections(self) -> list[Detection]:
         """Each anomaly paired with the first FIRING of its series inside its window."""
@@ -154,7 +151,7 @@ class RunResult:
         return state
 
 
-class _Recorder:
+class Recorder:
     def __init__(self) -> None:
         self.decisions: list[AlertTransition] = []
 
@@ -186,7 +183,7 @@ def _timed_sync(result_box: list[int]) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def _store(
+def bench_store(
     mode: str, checks: Sequence[Check], notifier: Notifier | None
 ) -> Iterator[TimeSeriesStore]:
     if mode == "memory":
@@ -220,33 +217,33 @@ def _store(
         raise ValueError(f"unknown mode {mode!r}")
 
 
-def _series(decision: AlertTransition) -> int:
+def decided_series(decision: AlertTransition) -> int:
     return int(dict(decision.labels.pairs)["series"])
 
 
 def _key(t: AlertTransition) -> tuple[int, int, str, str]:
-    return (_series(t), t.timestamp, t.from_state.name, t.to_state.name)
+    return (decided_series(t), t.timestamp, t.from_state.name, t.to_state.name)
 
 
 def _note(
     result: RunResult, tr: AlertTransition, t: int, processing: int, queue: int | None
 ) -> None:
     if tr.to_state is Alert.State.FIRING:
-        result.fired.append(Fired(_series(tr), t, processing, queue))
+        result.fired.append(Fired(decided_series(tr), t, processing, queue))
     elif tr.to_state is Alert.State.OK:
-        result.resolved.append((_series(tr), t))
+        result.resolved.append((decided_series(tr), t))
 
 
 def run_push(workload: Workload, mode: str, k: int) -> RunResult:
     result = RunResult(workload, mode, k, "push", 0)
-    recorder = _Recorder()
+    recorder = Recorder()
     synced = [0]
     labels = workload.labels
     perf, cpu = time.perf_counter_ns, time.process_time_ns
     gc.collect()
     with (
         _timed_sync(synced),
-        _store(mode, [r.check for r in make_rules(workload, k)], recorder) as store,
+        bench_store(mode, [r.check for r in make_rules(workload, k)], recorder) as store,
     ):
         for t in range(workload.duration):
             values = workload.scrape(t)  # generating data is not measured
@@ -300,8 +297,9 @@ def run_poll(
     """One write pass with no checks; one evaluator, with its own K checks, per (K, interval).
 
     Evaluators are timed one by one: each stands for a separate rule
-    evaluator reading the same database, and its utilization is the shared
-    write cost plus its own evaluation cost.
+    evaluator reading the same database, and its tick time is part of its
+    detection latency. That latency is not reported (`bench/run.py`); only
+    `bench validate` reads it, and the tick times, against real time.
     """
     pairs = [(k, interval) for k in ks for interval in intervals]
     results = [RunResult(workload, mode, k, "poll", interval) for k, interval in pairs]
@@ -309,7 +307,7 @@ def run_poll(
     labels = workload.labels
     perf, cpu = time.perf_counter_ns, time.process_time_ns
     gc.collect()
-    with _timed_sync(synced), _store(mode, (), None) as store:
+    with _timed_sync(synced), bench_store(mode, (), None) as store:
         evaluators = [
             PollingEvaluator(store, make_rules(workload, k), interval) for k, interval in pairs
         ]
@@ -343,17 +341,12 @@ def run_poll(
             for result, evaluator in zip(results, evaluators, strict=True):
                 spent = 0
                 if evaluator.due(t):
-                    c0 = cpu()
                     e0 = perf()
                     transitions = evaluator.tick(t)
                     spent = perf() - e0
-                    result.eval_cpu_ns += cpu() - c0
-                    result.eval_ns += spent
                     for tr in transitions:
                         result.transitions.append(_key(tr))
                         if tr.check == REFERENCE_CHECK:
                             _note(result, tr, t, spent, None)
                 result.timeline.append((t, w1 - w0, spent))
-        for result, evaluator in zip(results, evaluators, strict=True):
-            result.query_ns = evaluator.query_ns
     return results

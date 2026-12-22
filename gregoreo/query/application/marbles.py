@@ -9,7 +9,7 @@ of samples, the check as an operator, and the streams it makes.
   (`threshold 0.9 · debounce 3 · resolve_debounce 2`), the docs' `check:`
   row.
 - **count**: the debounce window's samples (`.` without a window).
-- **phase**: the automaton's phase after the sample, by its code in the
+- **phase**: the series phase machine's phase after the sample, by its code in the
   docs' notation (OK, PEND, FIRE, RESOLV), the edge marked.
 - **notify**: ● the alert went firing, ○ it went ok, ✗ a decision not sent
   (it waits behind a failing delivery), `.` nothing.
@@ -32,7 +32,8 @@ middle elided as one marble that says how many it skips; a gap past the
 check's `max_gap` breaks the input line (`_stream`).
 
 The rows are the check's own machine, not a picture of it: `fold` runs the
-check's `evaluate` (facts/domain/checks/check.py), built from the recorded
+check's `evaluate` (the series phase machine,
+facts/domain/checks/series_phase_machine.py), built from the recorded
 definition, over the chart's samples, exactly as the check folded them
 (a NaN is no sample: Check.apply drops it). A test holds them equal
 to the docs' marble engine over the series' every sample. The fold starts
@@ -57,6 +58,7 @@ replay (static/chart.js) only reveals what is written here, step by step
 """
 
 import bisect
+import itertools
 import math
 from collections.abc import Mapping, Sequence
 from typing import NotRequired, TypedDict
@@ -305,7 +307,7 @@ def diagrams(
         )
     check = machine(definition)
 
-    def _start(at: int, above: bool) -> int:
+    def _start(at: int, *, above: bool) -> int:
         """The index of the last sample before data time `at` with a finite value on
         the `above` side of the threshold: where the fold's state is known (the
         module docstring). 0 when there is none: the chart's first sample, in
@@ -327,6 +329,7 @@ def diagrams(
         cut: int,
         edge: int,
         after: str,
+        *,
         phone: bool,
     ) -> str:
         """One diagram: the stream of `shown` columns of `folded` (an elided marble
@@ -358,10 +361,10 @@ def diagrams(
             f'<rect class="edge" x="{px(x_of[edge] - SLOT / 2)}" y="24" width="{SLOT}"'
             f' height="{HEIGHT - 24}" fill="{BACKGROUND}"/>',
         ]
-        for row in ("value", "count", "phase", "notify"):
-            parts.append(
-                f'<text class="row" x="4" y="{ROWS_Y[row] + 6}" fill="{MUTED}">{row}</text>'
-            )
+        parts += [
+            f'<text class="row" x="4" y="{ROWS_Y[row] + 6}" fill="{MUTED}">{row}</text>'
+            for row in ("value", "count", "phase", "notify")
+        ]
         parts += _stream(folded, shown, x_of, width)
         parts.append(
             f'<rect class="operator" x="8" y="{ROWS_Y["box"]}" width="{width - 16}"'
@@ -381,13 +384,13 @@ def diagrams(
     ) -> list[str]:
         """The input stream's line, broken between two neighbouring samples further
         apart than the check's `max_gap`: there the machine forgot its window
-        (facts/domain/checks/check.py), and a line drawn through would say the
+        (facts/domain/checks/series_phase_machine.py), and a line drawn through would say the
         samples ran on. Neighbours with an elided stretch between them are not
         a gap: the elided marble says what lies there."""
         gap = check.max_gap
         breaks = [
             k
-            for k, (i, j) in enumerate(zip(shown, shown[1:], strict=False))
+            for k, (i, j) in enumerate(itertools.pairwise(shown))
             if gap is not None and j == i + 1 and folded[j]["t"] - folded[i]["t"] > gap
         ]
         starts = [LABELS] + [x_of[shown[k + 1]] - SLOT * 0.35 for k in breaks]
@@ -467,7 +470,7 @@ def diagrams(
     out: list[str] = []
     drawn: list[str] = []
     for name, at, side, phase, after in edges:
-        columns = fold(check, points, _start(at, side), phase)
+        columns = fold(check, points, _start(at, above=side), phase)
         # The first sample's own decision (the module docstring).
         first = columns[0]
         first["notify"] = ("●" if first["above"] else "○") if first["t"] in decisions else "."
@@ -499,7 +502,7 @@ def diagrams(
                 f'<figure class="marble {"narrow" if phone else "wide"}"><figcaption>'
                 f'<span>{said}</span><button type="button" data-replay=""'
                 f' aria-controls="{ident}">{icon("play")}replay</button></figcaption>'
-                f"{_svg(ident, name, columns, shown, cut, edge, after, phone)}"
+                f"{_svg(ident, name, columns, shown, cut, edge, after, phone=phone)}"
                 f"{legend([columns[i]['phase'] for i in shown])}</figure>"
             )
         drawn.append(f'<div class="column">{"".join(figures)}</div>')

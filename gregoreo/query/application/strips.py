@@ -43,6 +43,7 @@ guess between them) or the LSN (this); every mark's title has its times.
 Every segment and marker has a `<title>` with its LSN and its clock.
 """
 
+import itertools
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -81,7 +82,6 @@ LANE = 18
 FONT = 11
 """The strip's text size, and its event icons' width and height."""
 GAP = 4
-CAPTION = 12
 WALL_NOTE = "placed in audit order, at the data time of the data-time fact before it"
 """What a wall-clock mark's title says of its place on a data-time axis."""
 _PLACES = {
@@ -437,8 +437,9 @@ def state_spans(
             # The same state again (a version change's announcement keeps the
             # alert FIRING): one segment, titled by the decision that began it.
             last = spans.pop()
-            t, title = last.start, last.title
-        spans.append(Span(t, next_t, state, title))
+            spans.append(Span(last.start, next_t, state, last.title))
+        else:
+            spans.append(Span(t, next_t, state, title))
     held = evidence["quarantined_since"]
     if held is None:
         return spans
@@ -558,7 +559,7 @@ def history_spans(
         edges |= {a, b}
     cuts = sorted(c for c in edges if lo <= c <= hi)
     spans: list[Span] = []
-    for a, b in zip(cuts, cuts[1:], strict=False):
+    for a, b in itertools.pairwise(cuts):
         held = [title for q0, q1, title in held_by if q0 <= a < q1]
         burning = [_group_text(group) for f0, f1, group in firing if f0 <= a < f1]
         if held:
@@ -569,10 +570,11 @@ def history_spans(
             kind, what = "ok", "ok: live, nothing firing"
         else:
             kind, what = "dead", "dead: no config runs it"
+        start = a
         if spans and (spans[-1].kind, spans[-1].label) == (kind, what):
-            a = spans.pop().start
-        title = f"{what} · LSN {a} to {b - 1} · audit order (an LSN axis has no clock)"
-        spans.append(Span(a, b, kind, title, what))
+            start = spans.pop().start
+        title = f"{what} · LSN {start} to {b - 1} · audit order (an LSN axis has no clock)"
+        spans.append(Span(start, b, kind, title, what))
     return spans, lo, hi
 
 

@@ -21,7 +21,7 @@ page:
 These are marble diagrams drawn by hand: time runs left to right, one
 column per scrape, one row per series. Every hand-drawn diagram on this
 page assumes a scrape every **10 s**. (The `marble` blocks under "The
-phase machine, drawn" are a different, executable format with its own
+series phase machine, drawn" are a different, executable format with its own
 default of 15 s a column; see there.)
 
 | Mark | Meaning |
@@ -63,7 +63,7 @@ changes: a count is a duration that depends on the scrape interval
 A NaN sample neither counts nor breaks a wait, and with `max_gap` a sample
 after a longer silence starts the wait again at 1.
 
-## The phase machine, drawn
+## The series phase machine, drawn
 
 Under the per-series state of the diagrams above, a `threshold` series is
 in one of four phases: `OK`, `PENDING` (above the threshold, waiting to
@@ -76,15 +76,19 @@ a real `Check`, through the same entry point the store uses
 check does. A diagram that no longer matches the code fails the build
 (`tests/test_marble_docs.py`, [ADR 0043](../../../docs/adr/0043-one-check-type.md)).
 
-### The check is an eFSM
+### The series phase machine is an eFSM
 
-The check is an extended finite state machine (eFSM). Its finite state is
+A check is the aggregate over its series; each series runs the series
+phase machine (`SeriesPhaseMachine`, in
+[`series_phase_machine.py`](../domain/checks/series_phase_machine.py)),
+an extended finite state machine (eFSM). Its finite state is
 the series phase (`SeriesPhase`: `OK`, `PENDING`, `FIRING`, `RESOLVING`).
 Its extended variables are the rest of the series state (`SeriesState`):
 the window of a `PENDING` or `RESOLVING` phase (`since`, the data time of
 its first sample, and `count`, the samples it holds) and the time of the
 series' last sample (`last_seen`). Its guards are the debounce, the
-resolve debounce and `max_gap`: they decide, from those variables and the
+resolve debounce and `max_gap` (with the threshold, its four guards, which
+`Check` reads through it): they decide, from those variables and the
 new sample, which of the allowed moves a sample makes. The allowed moves
 are `TRANSITIONS` in
 [`phases.py`](../domain/checks/phases.py), each a `PhaseEdge`, the one

@@ -44,11 +44,11 @@ root [gotchas](../../../docs/gotchas.md).
   matters; a count when "this many observations" is the point, whatever
   their spacing.
 - **See it:** the marble diagrams of
-  [the phase machine](checks.md#the-phase-machine-drawn) show the dip, the
+  [the series phase machine](checks.md#the-series-phase-machine-drawn) show the dip, the
   NaN, the gap and `debounce 1`; a test runs each of them.
 - **Where:** `Samples` and `Duration` in
   [`checks/debounce.py`](../domain/checks/debounce.py),
-  [`checks/check.py`](../domain/checks/check.py) (`_held`),
+  [`checks/series_phase_machine.py`](../domain/checks/series_phase_machine.py) (`_held`),
   ADR [0043](../../../docs/adr/0043-one-check-type.md).
 
 ### Renaming `for_duration` to `debounce` by hand turns milliseconds into samples
@@ -157,7 +157,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **You might expect:** each sample evaluated once by each check that
   tracks its series.
 - **What happens:** live, a check decides each sample twice: once on the
-  side before the batch is written (`Deciding`, through its `CheckBatch`),
+  side before the batch is written (`Deciding`, through its `CheckScratchpad`),
   so the decisions go into the sample's record, and once in `apply`, after
   the record is durable. Replay evaluates once. A NaN, or a series the
   check doesn't track, reaches no `evaluate` either way.
@@ -169,6 +169,21 @@ root [gotchas](../../../docs/gotchas.md).
   operations, never timed.
 - **Where:** `gregoreo/ingest/application/deciding.py`, ADR
   [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md).
+
+### A scratchpad is not held across a restore
+
+- **You might expect:** a `CheckScratchpad` or `ScrapingScratchpad` made before a `restore`
+  to decide from what was restored.
+- **What happens:** it decides from the tables it was made over, which
+  `Check.restore` and `HALeaders.restore` rebind. Nothing in the store
+  reaches this: it restores only while it starts, and a scratchpad lives inside
+  one `append_batch`.
+- **Why:** a scratchpad is an overlay of tentative decisions on the state it was
+  made over, and handing it the tables (not a copy) is what keeps a scratchpad
+  from costing every tracked series. Refilling the tables in place would
+  make `restore` pay for a case no caller has.
+- **Where:** `gregoreo/facts/domain/checks/scratchpad.py`,
+  `gregoreo/facts/domain/ha.py`.
 
 ### A check that raises only while deciding is quarantined at that sample
 
@@ -304,6 +319,26 @@ root [gotchas](../../../docs/gotchas.md).
   configured and R routed.
 - **Where:** `Check.version` in `gregoreo/facts/domain/checks/check.py`,
   `tests/test_evaluation_semantics.py`.
+
+### A check's guards cannot be assigned
+
+- **You might expect:** `check.threshold = 0.8` on a built check to change
+  what it decides, or at least to be allowed.
+- **What happens:** it raises `AttributeError`, for `threshold`,
+  `debounce`, `resolve_debounce` and `max_gap` alike. They are read-only
+  properties over the check's series phase machine (`SeriesPhaseMachine`, a
+  frozen value). To change a guard, build a new check: a changed
+  definition is a new identity anyway.
+- **Why:** a check's identity is its name and a hash of its definition
+  (ADR 0026). Before the guards were read-only, an assignment changed what
+  the check decided and what `definition()` said, while the version, cached
+  at the first read, kept naming the old definition: two definitions under
+  one identity. The guards are now stored once, in the machine, with no
+  setter.
+- **Where:** `Check` in `gregoreo/facts/domain/checks/check.py`,
+  `gregoreo/facts/domain/checks/series_phase_machine.py`, ADR
+  [0066](../../../docs/adr/0066-names-in-the-code-are-the-glossarys-terms.md)
+  (amended 2026-12-21).
 
 ## Storage
 
@@ -621,3 +656,47 @@ root [gotchas](../../../docs/gotchas.md).
   per series first (`_in_time_order` in `tests/test_compacted.py`).
 - **Where:** `compacted.read_block`, ADR [0040](../../../docs/adr/0040-compacted-segments.md)
   ("A block's times strictly increase").
+
+### `MemoryMedium.replace` changes a file under its open handles
+
+- **You might expect:** `replace` puts a new file in place of the old one,
+  as a `rename(2)` over it would, so a log already holding the file keeps
+  reading the records it had.
+- **What happens:** the file is rewritten in place, but a handle opened
+  before `replace` keeps the end it knew until it recovers again. Until then
+  `read` stops at the old end, so a record added past it is not seen, and
+  `append` refuses (`OSError`, nothing written) if the file no longer ends
+  there. Only where the last record ends is compared, not the file's length
+  as a `WriteAheadLog` does on disk: after damage that leaves that end where
+  it was (a record cut from the middle, say), the model takes the append and
+  the disk would refuse it. `follow` goes by
+  the file as it is now, before any `recover`: it gives a held handle the new
+  records, and raises `WALCorrupted` on a torn record in the middle. To give
+  a live handle the old records and a new file to everyone opening it
+  afterwards, `delete` the name first; `replace` then creates a new file.
+- **Why:** damage on disk (a flipped byte, a cut, a file copied over
+  another) is seen by a process that already holds the file, and the damage
+  tests that change a file under a live log rely on that. `replace` is not
+  a write of the process either, so it does not count against `fail_after`.
+- **Where:** `MemoryMedium.replace` and `MemoryRecordFile.append` in
+  `gregoreo/facts/infrastructure/medium.py`,
+  ADR [0023](../../../docs/adr/0023-core-first-over-a-storage-medium.md),
+  [0024](../../../docs/adr/0024-tested-like-sqlite.md).
+
+### A damaged record on the model keeps its size, a torn write does not
+
+- **You might expect:** `TORN` stands for any bytes that are not a valid
+  record, wherever they are.
+- **What happens:** `TORN` is a torn write at the tail, fewer bytes than a
+  header, and a file's size counts it so. A record damaged where it stands
+  (a flipped byte) is a `Torn` of the record's own size,
+  `Torn(HEADER_SIZE + len(payload))`. Put `TORN` in the middle of a closed
+  segment instead and a start refuses at once: the manifest lists the
+  segment's old size, which the model no longer holds. On disk the same
+  damage keeps the size, the start goes through, and only a full read
+  refuses.
+- **Why:** the model medium is the oracle the crash sweeps trust, and it
+  must see recovery as the disk does; the size is one of the things a start
+  checks.
+- **Where:** `Torn` in `gregoreo/facts/infrastructure/medium.py`;
+  `tests/test_damage_agreement.py`.

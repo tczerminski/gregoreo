@@ -3,7 +3,9 @@
 - Status: Accepted; amended 2026-12-16: the definition that is hashed is
   the canonical expression tree ([0057](0057-the-check-language-standard.md), planned);
   a threshold check's definition holds an evaluation-semantics number, by
-  [0056](0056-evaluation-semantics-number.md)
+  [0056](0056-evaluation-semantics-number.md); amended 2026-12-20: the
+  threshold hashed and the threshold compared are one float, and the config
+  refuses an integer threshold a float cannot hold exactly
 - Date: 2026-12-10
 - Refines: [0006](0006-at-least-once-delivery.md) (what is owed after a
   config change), [0017](0017-delivered-is-a-domain-event.md) (Delivered is
@@ -189,3 +191,44 @@ identity and the old one closed, as this ADR describes.
 
 Planned: until the tree form is implemented, a definition is as described
 above this amendment.
+
+## Amendment (2026-12-20): one float threshold, hashed and compared
+
+The definition held `float(threshold)`, while `evaluate` compared a sample
+with the threshold as given. For an integer a float cannot hold, the two
+differed: `2**53 + 3` and `9007199254740996.0` (its nearest float) hashed
+to one version, yet a sample of exactly `9007199254740996.0` was above the
+integer and not above the float. One identity decided two ways, and a
+replay under the other spelling would meet decisions its own check never
+made.
+
+Options:
+
+- compare and hash the integer as an integer: exact, but a second kind of
+  threshold, and a new version for every integer threshold in use;
+- round the integer to its float silently: one value, but the check decides
+  on a number the config does not say;
+- hold the threshold as a float in `Check`, and have the config refuse an
+  integer threshold a float cannot hold exactly, naming the nearest float
+  (chosen).
+
+Decided: `Check` holds `float(threshold)`, which both `evaluate` and the
+definition use. The config refuses, for example, `2**53 + 1` with
+`'threshold' 9007199254740993 is not exact as a float, the nearest is
+9007199254740992.0`, after the "too large" and "wrong type" refusals of
+the threshold and before the keys after it; `2**53` and `2**53 + 2` load. A
+number written with a fraction or an exponent says it is a float, and
+rounds as floats do.
+
+Consequences: every exact threshold, as an integer or as a float, decides
+and hashes as before, so no version and no `EVALUATION_SEMANTICS` changes.
+An integer between the largest float and halfway to `2**1024`, which
+loaded as the largest float, is now refused as not exact. The cost: an
+operator with a huge integer threshold writes it as its float. A check
+built in code with such an integer is held as its nearest float.
+
+A log decided with an integer threshold that is not exact (possible only
+before this change), restarted with the config rewritten to its nearest
+float (the same identity), is quarantined for a `DecisionMismatch` on
+replay. Accepted: nothing is deployed, and the alternative would keep two
+values for one check.

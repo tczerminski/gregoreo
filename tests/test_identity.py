@@ -28,7 +28,9 @@ from gregoreo.facts.domain.checks import (
     Cause,
     Check,
     CheckRemoved,
+    Duration,
     Notification,
+    Samples,
     SeriesPhase,
 )
 from gregoreo.facts.domain.open_alerts import OpenAlerts
@@ -54,14 +56,14 @@ class RecordingNotifier:
     the Delivered records are how the store knows who was.
     """
 
-    def __init__(self, down: bool = False) -> None:
+    def __init__(self, *, down: bool = False) -> None:
         self.down = down
         self.sent: list[Notification] = []
 
-    def notify(self, transition: Notification) -> list[Receipt]:
+    def notify(self, notification: Notification) -> list[Receipt]:
         if self.down:
             raise RuntimeError("notifier is down")
-        self.sent.append(transition)
+        self.sent.append(notification)
         return [ONCALL]
 
 
@@ -300,7 +302,8 @@ def test_the_first_start_with_checks_writes_config_applied_before_any_sample() -
     with open_memory_store(m, [cpu_high()]) as s:
         lsn = s.append(CPU, 1, 1.0)
     [applied] = configs(m)
-    assert lsn is not None and applied.lsn < lsn
+    assert lsn is not None
+    assert applied.lsn < lsn
 
 
 def test_a_new_check_on_old_data_announces_where_its_warm_up_ended() -> None:
@@ -314,7 +317,8 @@ def test_a_new_check_on_old_data_announces_where_its_warm_up_ended() -> None:
     with open_memory_store(m, [cpu_high(), mem_high()], n):
         pass
     [t] = n.sent
-    assert isinstance(t, AlertTransition) and what(t) == ("cpu_high", OK, FIRING)
+    assert isinstance(t, AlertTransition)
+    assert what(t) == ("cpu_high", OK, FIRING)
     assert (t.lsn, t.timestamp) == (configs(m)[0].lsn, 3)
 
 
@@ -433,9 +437,9 @@ def test_a_config_too_large_for_a_record_is_refused_before_anything_is_written()
 
 
 def test_config_applied_lists_identities_sorted_and_unique() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="identities must be sorted and unique"):
         ConfigApplied("", ("b@1", "a@1"), 0)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="identities must be sorted and unique"):
         ConfigApplied("", ("a@1", "a@1"), 0)
 
 
@@ -486,7 +490,7 @@ def test_a_closing_is_refused_as_a_delivery_and_changes_nothing() -> None:
 def test_an_alert_goes_from_ok_to_firing_or_back() -> None:
     pending = SeriesPhase.PENDING  # a series' phase, never an alert's state
     for frm, to in ((OK, OK), (FIRING, FIRING), (OK, pending), (pending, FIRING)):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="an alert goes from OK to FIRING or back"):
             # A series phase where an alert state belongs: the refusal under test.
             _decided("a", "1", "x", frm, to, 1)  # type: ignore[arg-type]
 
@@ -556,3 +560,105 @@ def test_every_write_failure_during_a_config_change_loses_and_invents_nothing() 
         assert again.sent == []
 
     assert for_each_failure(scenario, check) > 5
+
+
+# A threshold the check decides on and the one its version hashes are one
+# value, a float (docs/adr/0026). 2**53 + 3 has no float of its own: the
+# nearest is 2**53 + 4, 9007199254740996.0, so the integer and that float
+# hash to one version. Compared as the integer, a sample of exactly
+# 9007199254740996.0 is above 2**53 + 3 but not above the float: one
+# identity deciding two ways, and a replay under the other spelling would
+# meet a decision its own check never made.
+BIG = 2**53 + 3
+NEAREST = 9007199254740996.0  # written out: 2**53 + 4, the float nearest BIG
+NEXT = 9007199254740998.0  # the next float above NEAREST
+
+
+def _big(threshold: float) -> Check:
+    return Check("big", CPU, threshold=threshold)
+
+
+def test_an_integer_threshold_and_its_nearest_float_are_one_check() -> None:
+    integer, nearest = _big(BIG), _big(NEAREST)
+    assert integer.identity == nearest.identity
+    # What each check sends: after a sample at the threshold (not above it,
+    # so nothing), and after one above it (fired).
+    heard: list[tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]] = []
+    for check in (integer, nearest):
+        n = RecordingNotifier()
+        with open_memory_store(MemoryMedium(), [check], n) as s:
+            s.append(CPU, 1, NEAREST)
+            at_threshold = [what(t) for t in n.sent]
+            s.append(CPU, 2, NEXT)
+        heard.append((at_threshold, [what(t) for t in n.sent]))
+    assert heard[0] == heard[1] == ([], [("big", OK, FIRING)])
+    # One value held, a float: the one the version hashes.
+    assert type(integer.threshold) is float
+    assert integer.threshold == nearest.threshold == NEAREST
+
+
+def test_an_integer_threshold_that_rounds_down_is_held_as_the_float_below() -> None:
+    # 2**53 + 1 lies halfway between 2**53 and 2**53 + 2; the tie goes to the
+    # even neighbour, 2**53, below it. Held as 2**53, a sample of 2**53 + 2 is
+    # above the threshold and fires, as it does for the float spelling.
+    below = 9007199254740992.0  # written out: 2**53, the float nearest 2**53 + 1
+    integer, nearest = _big(2**53 + 1), _big(below)
+    assert integer.threshold == nearest.threshold == below
+    assert integer.identity == nearest.identity
+    for check in (integer, nearest):
+        n = RecordingNotifier()
+        with open_memory_store(MemoryMedium(), [check], n) as s:
+            s.append(CPU, 1, 9007199254740994.0)  # 2**53 + 2, the next float above
+        assert [what(t) for t in n.sent] == [("big", OK, FIRING)]
+
+
+# Versions computed at the base of the change that made the check hold its
+# threshold as a float, written out: an exact threshold, as an integer or as
+# a float, keeps the identity it had, so no running check is announced anew.
+EXACT_VERSIONS = [
+    pytest.param(Check("cpu", CPU, threshold=0.9), "18036b30916f5483", id="0.9"),
+    pytest.param(Check("cpu", CPU, threshold=90), "659b7810df5c5fa1", id="90"),
+    pytest.param(Check("cpu", CPU, threshold=90.0), "659b7810df5c5fa1", id="90.0"),
+    pytest.param(Check("cpu", CPU, threshold=0), "9705b7824e264cd1", id="0"),
+    pytest.param(Check("cpu", CPU, threshold=0.0), "9705b7824e264cd1", id="0.0"),
+    pytest.param(Check("cpu", CPU, threshold=-5), "5aec9baf0cbcf6aa", id="-5"),
+    pytest.param(Check("cpu", CPU, threshold=-5.0), "5aec9baf0cbcf6aa", id="-5.0"),
+    pytest.param(Check("cpu", CPU, threshold=2**53), "b5dc610b5c6550c8", id="2**53"),
+    pytest.param(
+        Check("cpu", CPU, threshold=9007199254740992.0), "b5dc610b5c6550c8", id="2**53 as a float"
+    ),
+    pytest.param(Check("cpu", CPU, threshold=2**1024 - 2**971), "f5d793613c58278d", id="float max"),
+    pytest.param(
+        Check("cpu", CPU, threshold=1.7976931348623157e308),
+        "f5d793613c58278d",
+        id="float max as a float",
+    ),
+    pytest.param(
+        Check("cpu_high", {"job": "api"}, threshold=90, debounce=Duration(10_000)),
+        "f28eb6c4bca665e9",
+        id="cpu_high",
+    ),
+    pytest.param(
+        Check(
+            "flap",
+            {},
+            threshold=1,
+            debounce=Samples(3),
+            resolve_debounce=Duration(60_000),
+            max_gap=30_000,
+            independent_by=("host",),
+        ),
+        "3a9aa205432b1585",
+        id="every parameter",
+    ),
+    # Inexact as an integer, but the version always hashed the float: kept.
+    # 2**53 + 1 is a tie that rounds down, to 2**53, so it is 2**53's check.
+    pytest.param(Check("cpu", CPU, threshold=2**53 + 1), "b5dc610b5c6550c8", id="2**53 + 1"),
+    pytest.param(_big(BIG), "7f716adcf3fea54b", id="2**53 + 3"),
+    pytest.param(_big(NEAREST), "7f716adcf3fea54b", id="2**53 + 4 as a float"),
+]
+
+
+@pytest.mark.parametrize(("check", "version"), EXACT_VERSIONS)
+def test_a_threshold_held_as_a_float_keeps_every_version(check: Check, version: str) -> None:
+    assert check.version == version

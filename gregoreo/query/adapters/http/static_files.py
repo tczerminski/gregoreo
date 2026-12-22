@@ -34,7 +34,6 @@ class Vendored:
     """A file taken whole from a release: what it is and where it came from."""
 
     name: str
-    package: str
     version: str
     url: str
     sha256: str
@@ -44,7 +43,6 @@ class Vendored:
 VENDORED = (
     Vendored(
         name="htmx.min.js",
-        package="htmx.org",
         version="2.0.11",
         url="https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz",
         sha256="d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717",
@@ -52,7 +50,6 @@ VENDORED = (
     ),
     Vendored(
         name="sse.js",
-        package="htmx-ext-sse",
         version="2.2.4",
         url="https://registry.npmjs.org/htmx-ext-sse/-/htmx-ext-sse-2.2.4.tgz",
         sha256="3b5992a541619babefc4c169505af474df5c3039da51e59b96ccf9241ecd61d2",
@@ -66,7 +63,6 @@ VENDORED = (
     # LICENSE, both texts, sits beside it (icons.LICENSE, below).
     Vendored(
         name="icons.svg",
-        package="lucide-static",
         version="1.91.0",
         url="https://registry.npmjs.org/lucide-static/-/lucide-static-1.91.0.tgz",
         sha256="eb84ca6825cc14b5df3416405aa981c76bac3c8cbe807ffc32eeee8272e57053",
@@ -77,7 +73,6 @@ VENDORED = (
     # texts, kept beside it. Not served (no page loads it: `_TYPES`).
     Vendored(
         name="icons.LICENSE",
-        package="lucide-static",
         version="1.91.0",
         url="https://registry.npmjs.org/lucide-static/-/lucide-static-1.91.0.tgz",
         sha256="b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",

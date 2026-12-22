@@ -220,7 +220,9 @@ How it is built:
 ## Consequences
 
 - `TimeSeriesStore.audit()` reads every entry in order, for tests now and
-  a CLI later.
+  a CLI later. (Amended 2026-12-20: no CLI reads it; `gregoreo explain`
+  reads the audit through `query`'s read side. It stays the store's public
+  read of its own audit, through which tests observe it.)
 - A write that decided something costs one more synced record, however
   many decisions it made (a few, only when they don't fit one record); a
   batch that decided nothing writes nothing to the audit.
@@ -304,7 +306,8 @@ decisions, `AlertTransition` with a reference to its deciding sample, which
 today are derived again on replay and written only to the audit. The audit
 log holds the events and no raw samples. A separate `audit` process builds
 it by reading closed WAL segments and copying the events into its
-hash-linked chunks (the amendment above). Nothing here is built yet.
+hash-linked chunks (the amendment above). Nothing here is built yet
+(part of it is now: note of 2026-12-20, below).
 
 **Entries still read on their own** (the Decision above). When the audit
 process copies a decision, it resolves the reference to its sample: the
@@ -326,6 +329,20 @@ recorded event. A mismatch is a determinism bug, or a change of behaviour
 between versions, and it shows up instead of passing silently. What
 `ingest` does on a mismatch (refuse to start, quarantine the check as a
 fact, or log it and carry on) is open, for the design.
+
+Note (2026-12-20): [ADR 0049](0049-decisions-are-facts-in-the-wal.md)
+built part of this on 2026-12-15. A sample's decisions are WAL events in
+its record (`SeriesPhaseChanged`, `AlertChanged`), and replay compares
+them with what it recomputes. A mismatch quarantines the check through
+`CheckQuarantined` (`DecisionMismatch`), which settles the question above.
+The debounce window is carried by `SeriesPhaseChanged`, a WAL event,
+which settles the first half of the last cost below (the debounce-window
+samples become WAL events). The second half did not hold: the audit did
+get a new kind and a format number (see the next amendment). Not built:
+the `audit` process and its chunks; `ingest` still writes `audit.log`
+itself, and a config's announcements, a dropped series' closings and
+`CheckRemoved` are not decisions of a sample: they are written to the
+audit, and `CheckRemoved` is held by the snapshot too.
 
 Options were:
 

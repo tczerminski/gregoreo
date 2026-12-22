@@ -6,7 +6,7 @@ from typing import Any, override
 
 import pytest
 
-from gregoreo.facts.domain import HALeaderChanged, Labels, Projection, SampleAppended, SeriesId
+from gregoreo.facts.domain import HALeaderChanged, Projection, SampleAppended, SeriesId
 from gregoreo.facts.domain.checks import (
     Alert,
     AlertTransition,
@@ -24,9 +24,10 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import SegmentInfo, TenantLog
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
-from tests.stores import disk_events, open_disk_store
-from tests.test_quarantine import _copy
-from tests.test_tenant_log import _compact
+from tests import restart_tools
+from tests.stores import disk_events, log_of, open_disk_store, open_test_store
+from tests.test_quarantine import copy_of
+from tests.test_tenant_log import compact
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 PENDING = SeriesPhase.PENDING  # a series' phase: an alert is never pending
@@ -37,8 +38,8 @@ class RecordingNotifier:
     def __init__(self) -> None:
         self.sent: list[Notification] = []
 
-    def notify(self, transition: Notification) -> tuple[()]:
-        self.sent.append(transition)
+    def notify(self, notification: Notification) -> tuple[()]:
+        self.sent.append(notification)
         return ()
 
     @property
@@ -220,12 +221,11 @@ def test_registry_still_stores_nan_samples(path: Path) -> None:
     check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check]) as store:
         store.append(CPU, timestamp=1, value=math.nan)
-        series = store._registry.get(Labels.of(CPU))
-        assert series is not None
-        [sample] = series.samples
+        [(_, _, sample)] = store.held(CPU)
         assert math.isnan(sample.value)
     state = check.state(SeriesId(1))
-    assert state is not None and state.last_seen is None  # the check saw no data
+    assert state is not None
+    assert state.last_seen is None
 
 
 def test_duplicate_check_names_are_rejected(path: Path) -> None:
@@ -275,8 +275,8 @@ def _above(m: MemoryMedium, segments: int = 4) -> list[tuple[int, int]]:
     """Host a above 0.9 every 100 s until the log has `segments` segments; the
     (LSN, timestamp) of each sample. Its series is defined in segment 0."""
     written: list[tuple[int, int]] = []
-    with open_memory_store(m, segment_size=_SEGMENT) as store:
-        while len(store._log.segments()) < segments:
+    with open_test_store(m, segment_size=_SEGMENT) as store:
+        while len(log_of(store).segments()) < segments:
             t = 100 * (len(written) + 1)
             lsn = store.append(HOST_A, t, 0.95)
             assert lsn is not None
@@ -285,7 +285,7 @@ def _above(m: MemoryMedium, segments: int = 4) -> list[tuple[int, int]]:
 
 
 def _hot_tail(m: MemoryMedium) -> int:
-    log = TenantLog(_copy(m), _SEGMENT)
+    log = TenantLog(copy_of(m), _SEGMENT)
     try:
         list(log.recover()[1])
         return log.hot_tail_start()
@@ -299,8 +299,8 @@ def test_subscribe_warms_up_from_hot_tail() -> None:
     hot = _hot_tail(m)
     assert 0 < hot < written[-1][0]  # samples on both sides of it
     hot_samples = [(lsn, t) for lsn, t in written if lsn >= hot]
-    with open_memory_store(m, segment_size=_SEGMENT) as store:
-        assert store._log.hot_tail_start() == hot
+    with open_test_store(m, segment_size=_SEGMENT) as store:
+        assert log_of(store).hot_tail_start() == hot
         late = SeenCheck()
         store.subscribe(late)
     assert late.seen == [lsn for lsn, _ in hot_samples]
@@ -335,8 +335,8 @@ def test_recovery_restores_a_check_with_a_snapshot_section_unchanged() -> None:
     m, notifier = MemoryMedium(), RecordingNotifier()
     live = SeenCheck()
     written: list[tuple[int, int]] = []
-    with open_memory_store(m, [live], notifier, segment_size=_SEGMENT) as store:
-        while len(store._log.segments()) < 4:
+    with open_test_store(m, [live], notifier, segment_size=_SEGMENT) as store:
+        while len(log_of(store).segments()) < 4:
             t = 100 * (len(written) + 1)
             lsn = store.append(HOST_A, t, 0.95)
             assert lsn is not None
@@ -345,8 +345,8 @@ def test_recovery_restores_a_check_with_a_snapshot_section_unchanged() -> None:
     [fired] = notifier.transitions
     assert fired.to_state is FIRING
     restarted, again = SeenCheck(), RecordingNotifier()
-    with open_memory_store(m, [restarted], again, segment_size=_SEGMENT) as store:
-        snapshot = store._log.segments()[-1].start
+    with open_test_store(m, [restarted], again, segment_size=_SEGMENT) as store:
+        snapshot = log_of(store).segments()[-1].start
     assert restarted.states() == live.states()
     [state] = restarted.states().values()
     assert state.firing  # what a hot-tail warm-up could not say
@@ -396,8 +396,8 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh() -> None
     # across a time it did not exist.
     m = MemoryMedium()
     written: list[tuple[int, int]] = []
-    with open_memory_store(m, [SeenCheck()], segment_size=_SEGMENT) as store:
-        while len(store._log.segments()) < 4:
+    with open_test_store(m, [SeenCheck()], segment_size=_SEGMENT) as store:
+        while len(log_of(store).segments()) < 4:
             t = 100 * (len(written) + 1)
             lsn = store.append(HOST_A, t, 0.95)
             assert lsn is not None
@@ -408,10 +408,10 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh() -> None
     # removal stays the newest.
     newest = _segments(m)[-1].start
     other = Check("other", CPU, threshold=0.9)
-    with open_memory_store(m, [other], segment_size=_NO_ROLL):
+    with open_test_store(m, [other], segment_size=_NO_ROLL):
         pass  # a ConfigApplied without X: X's CheckRemoved
     notifier, back = RecordingNotifier(), SeenCheck()
-    with open_memory_store(m, [back], notifier, segment_size=_NO_ROLL):
+    with open_test_store(m, [back], notifier, segment_size=_NO_ROLL):
         pass
     assert _segments(m)[-1].start == newest  # no roll: X's old section is still there
     assert back.seen == [lsn for lsn, _ in hot_samples]
@@ -425,14 +425,14 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh() -> None
 
 def _compact_old(m: MemoryMedium) -> list[int]:
     """Every compactable segment of the log on `m` compacted, through the log's
-    own steps and its fact (tests/test_tenant_log.py's `_compact`); their starts."""
+    own steps and its fact (tests/test_tenant_log.py's `compact`); their starts."""
     log = TenantLog(m, _SEGMENT)
     try:
         list(log.recover()[1])
         log.finish_recovery()
         done = []
         while (start := log.compactable()) is not None:
-            _compact(log, m, start)
+            compact(log, m, start)
             done.append(start)
         return done
     finally:
@@ -455,7 +455,7 @@ def test_warm_up_same_with_and_without_compaction() -> None:
         with open_memory_store(m, segment_size=_SEGMENT) as store:
             store.subscribe(subscribed)
         recovered = SeenCheck()
-        with open_memory_store(_copy(m), [recovered], segment_size=_SEGMENT):
+        with open_memory_store(copy_of(m), [recovered], segment_size=_SEGMENT):
             pass
         states += [subscribed.states(), recovered.states()]
         seen += [subscribed.seen, recovered.seen]
@@ -465,7 +465,7 @@ def test_warm_up_same_with_and_without_compaction() -> None:
 
 
 def _segments(m: MemoryMedium) -> list[SegmentInfo]:
-    log = TenantLog(_copy(m), _SEGMENT)
+    log = TenantLog(copy_of(m), _SEGMENT)
     try:
         list(log.recover()[1])
         return log.segments()
@@ -542,7 +542,7 @@ def _sampled(notifier: RecordingNotifier) -> list[tuple[Any, ...]]:
 
 
 @pytest.mark.parametrize("compacting", [False, True], ids=["plain", "compacting"])
-def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting: bool) -> None:
+def test_time_lapse_subscribe_and_restart_warm_up_alike(*, compacting: bool) -> None:
     # The hot tail by position, through rolls, compaction, a series that
     # starts mid-run, one dropped, and an HA pair whose leader fails over
     # long before the hot tail. At every checkpoint the same checks warm up
@@ -570,8 +570,10 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting: bool) -> Non
                 value = rng.choice([0.5, 0.95, 0.95, 0.99])
                 out.append(({"__name__": "cpu", "host": host}, t, value))
             value = rng.choice([0.5, 0.95])
-            for replica in ["a", "b"] if t <= 800 else ["b"]:
-                out.append(({**_PAIR, "__replica__": replica}, t, value))
+            out.extend(
+                ({**_PAIR, "__replica__": replica}, t, value)
+                for replica in (["a", "b"] if t <= 800 else ["b"])
+            )
         return out
 
     def write(store: TimeSeriesStore, samples: list[tuple[dict[str, str], int, float]]) -> None:
@@ -580,7 +582,7 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting: bool) -> Non
     def opened(
         medium: MemoryMedium, checks: Iterable[Projection] = (), notifier: Notifier | None = None
     ) -> TimeSeriesStore:
-        return open_memory_store(medium, checks, notifier, segment_size=_SEGMENT, ha=_HA)
+        return open_test_store(medium, checks, notifier, segment_size=_SEGMENT, ha=_HA)
 
     compacted, bit, decided, changes = [], 0, 0, []
     with opened(m) as store:
@@ -602,17 +604,17 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting: bool) -> Non
         hot = starts[-2] if len(starts) > 1 else starts[-1]
         with (
             opened(m, notifier=live) as store,
-            opened(_copy(m), recovered, restarted) as twin,
+            opened(copy_of(m), recovered, restarted) as twin,
         ):
             # No checks configured, so this start wrote nothing and didn't
             # roll: subscribe warms up from the same hot tail.
-            assert store._log.hot_tail_start() == hot
+            assert log_of(store).hot_tail_start() == hot
             changes += [
-                r.lsn < hot for r in store._log.replay(0) if isinstance(r.event, HALeaderChanged)
+                r.lsn < hot for r in log_of(store).replay(0) if isinstance(r.event, HALeaderChanged)
             ]
-            model = _model(store._log.replay(0), hot, checkpoint)
+            model = _model(log_of(store).replay(0), hot, checkpoint)
             # Whether the rule bit here: a whole-log warm-up would differ.
-            whole = _model(store._log.replay(0), 0, checkpoint)
+            whole = _model(log_of(store).replay(0), 0, checkpoint)
             bit += [c.states() for c in whole] != [c.states() for c in model]
             for check in subscribed:
                 store.subscribe(check)
@@ -624,7 +626,7 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting: bool) -> Non
             write(twin, samples)
             for s, r in zip(subscribed, recovered, strict=True):
                 assert s.states() == r.states(), (checkpoint, s.name)
-            assert store._ha.table() == twin._ha.table(), checkpoint
+            assert restart_tools.leaders(store) == restart_tools.leaders(twin), checkpoint
         assert _sampled(live) == _sampled(restarted), checkpoint
         decided += len(_sampled(live))
     # The run did what it claims: many segments, compaction (or none), a
@@ -632,4 +634,6 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting: bool) -> Non
     # what a warm-up holds, and decisions to compare.
     assert len(_segments(m)) > 6
     assert bool(compacted) is compacting
-    assert any(changes) and bit and decided
+    assert any(changes)
+    assert bit
+    assert decided

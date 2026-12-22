@@ -155,22 +155,31 @@ def violations(root: Path = ROOT) -> list[str]:
     modules = _modules(root)
     sources = {name: path.read_text(encoding="utf-8") for name, path in modules.items()}
 
-    def targets_of(name: str, is_package: bool) -> list[str]:
+    def targets_of(name: str, *, is_package: bool) -> list[str]:
         """What a module imports: every module named, and X.Y of `from X import Y` if a module.
 
         `imports` also names the builtins that load code (`eval`, `open`): no
         import here; tests/test_check_purity.py holds them for the checks.
         """
         source = sources[name]
-        named = [target for target in imports(source, name, is_package) if target not in ESCAPES]
-        submodules = [target for target in followed(source, name, is_package) if target in modules]
+        named = [
+            target
+            for target in imports(source, name, is_package=is_package)
+            if target not in ESCAPES
+        ]
+        submodules = [
+            target for target in followed(source, name, is_package=is_package) if target in modules
+        ]
         return list(dict.fromkeys([*named, *submodules]))
 
-    targets = {name: targets_of(name, path.name == "__init__.py") for name, path in modules.items()}
+    targets = {
+        name: targets_of(name, is_package=path.name == "__init__.py")
+        for name, path in modules.items()
+    }
     return [
         *_files(root),
         *(line for name in modules for line in _imports(name, targets[name], sources[name])),
-        *_writers(root, sources),
+        *_writers(sources),
         *_glossary(root),
         *_col(modules, targets),
     ]
@@ -301,7 +310,7 @@ def _imports(name: str, targets: list[str], source: str) -> list[str]:
     return wrong
 
 
-def _writers(root: Path, sources: dict[str, str]) -> list[str]:
+def _writers(sources: dict[str, str]) -> list[str]:
     """Rule 9: outside ingest, `TenantLog` and `DiskMedium` are opened read-only."""
     allowed = {_name(Path(path)) for path in ALLOWED_WRITERS}
     wrong = []
@@ -396,6 +405,7 @@ def test_every_module_of_the_package_is_scanned() -> None:
         "gregoreo",
         "gregoreo.__main__",
         "gregoreo.facts.domain.checks.check",
+        "gregoreo.facts.domain.checks.series_phase_machine",
         "gregoreo.ingest.adapters.remote_write.http_ingest",
         "gregoreo.query.application.live_shard",
         "gregoreo.query.domain.shard_view",

@@ -33,11 +33,13 @@ def _line(path: str, source: str, number: int) -> str:
 
 def exceptions(sources: dict[str, str]) -> list[str]:
     """`path: <the line, stripped>` for every ignore and every cast, sorted."""
-    found = []
+    found: list[str] = []
     for path, source in sources.items():
-        for token in tokenize.generate_tokens(io.StringIO(source).readline):
-            if token.type == tokenize.COMMENT and _IGNORE.match(token.string):
-                found.append(f"{path}: {token.line.strip()}")
+        found.extend(
+            f"{path}: {token.line.strip()}"
+            for token in tokenize.generate_tokens(io.StringIO(source).readline)
+            if token.type == tokenize.COMMENT and _IGNORE.match(token.string)
+        )
         tree = ast.parse(source, path)
         casts = {
             alias.asname or alias.name
@@ -92,7 +94,7 @@ def _sources() -> dict[str, str]:
 
 # The ignores the type checker is told, each where a test does on purpose
 # what the types rule out, and each with its why-comment at the line. All in
-# tests/: gregoreo/ and bench/ have none, and no file has a cast.
+# tests/: gregoreo/ and bench/ have none, and only one file has casts.
 IGNORES = [
     # A value of the wrong type, passed on purpose: the run-time refusal of
     # what the annotations already rule out is what the test checks.
@@ -110,15 +112,24 @@ IGNORES = [
     "tests/test_decisions.py: alert.to_state = OK  # type: ignore[misc]",
     'tests/test_event_log.py: error.message = "other"  # type: ignore[misc]  # frozen: refused at run time too',
     "tests/test_phases.py: window.count = 2  # type: ignore[misc]  # frozen: refused at run time too",
+    "tests/test_series_phase_machine.py: machine.threshold = 1.0  # type: ignore[misc]  # frozen: refused at run time too",
+    "tests/test_series_phase_machine.py: check.threshold = 1.0  # type: ignore[misc]  # read-only: refused at run time too",
+    "tests/test_series_phase_machine.py: check.debounce = None  # type: ignore[misc]  # read-only: refused at run time too",
+    "tests/test_series_phase_machine.py: check.resolve_debounce = None  # type: ignore[misc]  # read-only: refused at run time too",
+    "tests/test_series_phase_machine.py: check.max_gap = None  # type: ignore[misc]  # read-only: refused at run time too",
     "tests/test_second_look.py: after.look = F  # type: ignore[misc]  # frozen: refused at run time too",
     "tests/test_status.py: view.quarantined_alerts[check.identity] = 0  # type: ignore[index]  # read-only at run time too",
     # Hostile values: a `__name__` or `__str__` that is no plain str, which
     # their own types rule out; the error value must survive each.
     "tests/test_event_log.py: def __name__(cls) -> str:  # type: ignore[override]",
     "tests/test_event_log.py: def __name__(cls) -> str:  # type: ignore[override]",
+    "tests/test_event_log.py: def __name__(cls) -> str:  # type: ignore[override]",
     "tests/test_event_log.py: def __name__(cls) -> int:  # type: ignore[override]",
     "tests/test_event_log.py: def __name__(cls) -> _Sly:  # type: ignore[override]",
     "tests/test_event_log.py: return 42  # type: ignore[return-value]",
+    # A parameter with no annotation, which strict mode refuses: the drawn-type
+    # check must pass it rather than fail on a missing hint.
+    "tests/test_drawn_types.py: def draws(n, m: int) -> None:  # type: ignore[no-untyped-def]",
     # Stand-ins a type cannot describe.
     # A subclass of a class made at run time.
     "tests/containers/conftest.py: class Logged(Handler):  # type: ignore[misc]",
@@ -128,6 +139,10 @@ IGNORES = [
     "tests/test_stack.py: process: psutil.Process = tree  # type: ignore[assignment]",
     # A duck BatchResult, which is frozen.
     "tests/test_writer.py: return Broken(store.append_batch(samples))  # type: ignore[return-value]",
+    # Nothing behind an HTTP handler's factory: the class reads what it is
+    # given only when a request comes, and the test makes none.
+    'tests/test_stdlib_overrides.py: "ingest": http_ingest.handler(cast(Any, None), 1.0),',
+    'tests/test_stdlib_overrides.py: "query": query_http.handler(cast(Any, None), 0.0, 0.0, 1.0),',
 ]
 
 
@@ -140,11 +155,11 @@ def test_no_type_check_is_switched_off_unlisted() -> None:
 # test run by construction, and says why. A `case _` after exhaustive cases is not one:
 # mypy's exhaustive-match proves the cases, so the arm goes.
 PRAGMAS = [
-    "gregoreo/facts/domain/checks/check.py: ):  # pragma: no branch (the four variants are every state)",
-    "gregoreo/facts/domain/checks/check.py: ):  # pragma: no branch (the six edges are every edge)",
     "gregoreo/facts/domain/checks/check.py: case Samples(n):  # pragma: no branch (the three debounce shapes are every debounce)",
-    "gregoreo/facts/domain/checks/check.py: case Samples(n):  # pragma: no branch (the three debounce shapes are every debounce)",
-    "gregoreo/facts/domain/checks/check.py: case SeriesState.Resolving():  # pragma: no branch (the four variants are every state)",
+    "gregoreo/facts/domain/checks/series_phase_machine.py: ):  # pragma: no branch (the four variants are every state)",
+    "gregoreo/facts/domain/checks/series_phase_machine.py: ):  # pragma: no branch (the seven sample edges are every one)",
+    "gregoreo/facts/domain/checks/series_phase_machine.py: case Samples(n):  # pragma: no branch (the three debounce shapes are every debounce)",
+    "gregoreo/facts/domain/checks/series_phase_machine.py: case SeriesState.Resolving():  # pragma: no branch (the four variants are every state)",
     "gregoreo/facts/domain/checks/series_state.py: ):  # pragma: no branch (the four variants are every state)",
     "gregoreo/facts/domain/checks/series_state.py: case SeriesPhase.RESOLVING:  # pragma: no branch (the three phases are every phase)",
     "gregoreo/facts/domain/ha.py: case ():  # pragma: no branch (None, a pair and the empty pair are every undo)",
@@ -155,10 +170,7 @@ PRAGMAS = [
     "gregoreo/facts/infrastructure/tenant_log.py: if reader is None:  # pragma: no cover (`starts` holds the active segment at least)",
     "gregoreo/facts/infrastructure/wal.py: if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)",
     "gregoreo/ingest/application/store.py: ):  # pragma: no branch (the fourteen kinds are every event)",
-    "gregoreo/ingest/application/store.py: ):  # pragma: no cover (the case matched its event)",
     "gregoreo/ingest/application/store.py: case None:  # pragma: no branch (a fact of either kind, or none)",
-    "gregoreo/ingest/application/store.py: if not holds(entry, SeriesDropped):  # pragma: no cover (the case matched its event)",
-    "gregoreo/ingest/application/store.py: if not is_decision(entry):  # pragma: no cover (the case matched its event)",
     "gregoreo/ingest/domain/registry.py: case None:  # pragma: no branch (the two shapes and None are every case)",
     "gregoreo/ingest/infrastructure/compactor.py: def exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child only)",
     "gregoreo/ingest/infrastructure/writer.py: def exit_process() -> None:  # pragma: no cover (it would end the test run)",
@@ -329,18 +341,18 @@ def narrowings(sources: dict[str, str]) -> list[str]:
 def getattrs(sources: dict[str, str]) -> list[str]:
     """`path: <the line, stripped>` for every `getattr(x, "literal", ...)`, sorted:
     a read of a known name that the type checker cannot see."""
-    found = []
+    found: list[str] = []
     for path, source in sources.items():
-        for node in ast.walk(ast.parse(source, path)):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == "getattr"
-                and len(node.args) >= 2
-                and isinstance(node.args[1], ast.Constant)
-                and isinstance(node.args[1].value, str)
-            ):
-                found.append(_line(path, source, node.lineno))
+        found.extend(
+            _line(path, source, node.lineno)
+            for node in ast.walk(ast.parse(source, path))
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)
+        )
     return sorted(found)
 
 
@@ -375,9 +387,9 @@ ANYS = [
     # Keys of several kinds (IDs, names, tuples), only compared.
     "gregoreo/facts/infrastructure/snapshot_codec.py: def _strictly_ascending(keys: Sequence[Any], what: str) -> None:",
     # One undo log over three overlays of different key and value types.
-    "gregoreo/facts/domain/checks/batch.py: self._open: list[tuple[dict[Any, Any], object, object]] = []",
-    "gregoreo/facts/domain/checks/batch.py: self._last: list[tuple[dict[Any, Any], object, object]] | None = None",
-    "gregoreo/facts/domain/checks/batch.py: def _put(self, overlay: dict[Any, Any], key: object, value: object) -> None:",
+    "gregoreo/facts/domain/checks/scratchpad.py: self._open: list[tuple[dict[Any, Any], object, object]] = []",
+    "gregoreo/facts/domain/checks/scratchpad.py: self._last: list[tuple[dict[Any, Any], object, object]] | None = None",
+    "gregoreo/facts/domain/checks/scratchpad.py: def _put(self, overlay: dict[Any, Any], key: object, value: object) -> None:",
     # The audit table's one erasure: a dict can't tie a key's type to its
     # value's parameter, so each row is checked where it is made (`_row`),
     # and the table holds the checked encoders under this one alias.
@@ -395,11 +407,13 @@ def test_no_any_is_left_in_gregoreo_unlisted() -> None:
 
 
 # Every narrowing left: each has evidence of the type it claims (an
-# isinstance of the class it names), never only a test of something else.
+# isinstance of the class it names, or for a protocol the member that makes
+# it one: an Observer is a projection whose `observes` is set), never only a
+# test of something else.
 NARROWINGS = [
     "gregoreo/facts/domain/events.py: holds -> TypeIs[Recorded[E]]",
     "gregoreo/ingest/application/config.py: _is_int -> TypeIs[int]",
-    "gregoreo/ingest/application/deciding.py: is_decision -> TypeIs[Recorded[SeriesPhaseChanged] | Recorded[AlertChanged]]",
+    "gregoreo/ingest/application/deciding.py: is_observer -> TypeIs[Observer]",
 ]
 
 
@@ -429,9 +443,19 @@ def test_no_getattr_of_a_known_name_is_left_in_gregoreo_unlisted() -> None:
 # Every lint suppression, each with its reason.
 NOQAS = [
     'gregoreo/deliver/adapters/journal/journal.py: self._file = open(path, "a+b")  # noqa: SIM115 (open until close, not a with)',
-    "gregoreo/ingest/adapters/remote_write/http_ingest.py: def do_GET(self) -> None:  # noqa: N802 (http.server's name)",
-    "gregoreo/ingest/adapters/remote_write/http_ingest.py: def do_POST(self) -> None:  # noqa: N802 (http.server's name)",
-    "gregoreo/ingest/adapters/remote_write/http_ingest.py: do_HEAD = do_GET  # noqa: N815 (http.server's name)",
+    "gregoreo/facts/domain/events.py: except Exception:  # noqa: BLE001 (a fallback name)",
+    "gregoreo/facts/domain/events.py: except Exception:  # noqa: BLE001 (a fallback text)",
+    "gregoreo/ingest/application/deciding.py: except Exception as error:  # noqa: BLE001 (the store quarantines the check)",
+    "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (ends the round, tried again)",
+    "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
+    "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
+    "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
+    "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
+    "gregoreo/ingest/infrastructure/compactor.py: except BaseException as error:  # noqa: BLE001 (gives up the build)",
+    "gregoreo/ingest/infrastructure/compactor.py: except Exception as error:  # noqa: BLE001 (gives up the build)",
+    "gregoreo/ingest/infrastructure/writer.py: except Exception as error:  # noqa: BLE001 (a failed log: refuses, and exits)",
+    "gregoreo/ingest/infrastructure/writer.py: except Exception as error:  # noqa: BLE001 (a failed log: refuses, and exits)",
+    "gregoreo/query/application/single_flight.py: except Exception:  # noqa: BLE001 (raises it as LogRefused, by its text)",
 ]
 
 

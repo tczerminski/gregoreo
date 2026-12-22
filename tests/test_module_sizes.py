@@ -11,7 +11,7 @@ shrinks a module lowers its ceiling by a one-line change in the same
 commit, so the space freed is not quietly filled again.
 
 The ceilings:
-- `store.py`: 2539 lines: 2453, 60 below the 2513 it had before a batch's
+- `store.py`: 2531 lines: 2453, 60 below the 2513 it had before a batch's
   admission moved to `gregoreo/ingest/application/admission.py`, then 11
   more when its single-use helpers were folded into their callers as
   closures (ADR 0066, held by tests/test_code_style.py), then 26 more when
@@ -22,20 +22,22 @@ The ceilings:
   the why-comments of it and of the checks held by id); then 2 when the
   retention deletion was folded into the round as a closure, with its
   phase comment; then 10 when its checks became one dict by id (the
-  list read from it). Its split follows the TLA+ spec;
-- `tenant_log.py`: 2841: the 2819 it had, then 9 more from the same folds
-  and 13 from the same typing. The growth is indentation (a folded line
+  list read from it); then 8 fewer when the decision ledger took a
+  sample's LSN and event instead of its entry, and the three refusals
+  that only narrowed the entry went. Its split follows the TLA+ spec;
+- `tenant_log.py`: 2838: the 2819 it had, then 9 more from the same folds
+  and 13 from the same typing, then 3 fewer when the codec took over
+  building a closed `.seg`'s manifest entry. The growth is indentation (a folded line
   wraps), refusals and annotations, no new behaviour; the ceilings still
   forbid new behaviour in either until its split;
 - `audit_log.py`: 600, the new-module bound, once the scanner moved to
   `gregoreo/facts/infrastructure/audit_scanner.py` and the codec to
   `gregoreo/facts/infrastructure/audit_codec.py` (it had reached 806);
-- `check.py`: 689, and `series_state.py`: 161, the sizes they had when
-  the check's base class was folded into `Check`, the one kind of check
-  (ADR 0043, ADR 0066), and its series' state moved to a module of its own;
-  `check.py`'s 685 then grew by 4 for its exhaustive matches' pragmas, kept
-  with every why-comment whole (an explanation is never cut to fit a
-  ceiling); `check.py` is over the new-module bound, so it may not grow either;
+- `series_state.py`: 161, the size it had when the series' state of the
+  one kind of check (ADR 0043, ADR 0066) moved to a module of its own;
+- `check.py`: 600, the new-module bound, once the series phase machine
+  moved out of `Check` to `gregoreo/facts/domain/checks/series_phase_machine.py`,
+  also 600 (it had reached 689, the aggregate and the machine in one class);
 - every module of `gregoreo/` added with check decisions recorded in the
   WAL (ADR 0049), listed by name: 600 each;
 - every module of `deliver`'s hexagon (ADR 0065), listed by name: 600 each.
@@ -51,12 +53,11 @@ SPLIT_DUE = {
     # Each with its growth from folding single-use helpers into closures
     # (indentation) and from the strict type check (refusals, annotations,
     # the reasons of its pragmas, the log port's encoding): no new behaviour.
-    "gregoreo/ingest/application/store.py": 2513 - 60 + 11 + 26 + 2 + 35 + 2 + 10,
-    "gregoreo/facts/infrastructure/tenant_log.py": 2819 + 9 + 13,
+    "gregoreo/ingest/application/store.py": 2513 - 60 + 11 + 26 + 2 + 35 + 2 + 10 - 8,
+    "gregoreo/facts/infrastructure/tenant_log.py": 2819 + 9 + 13 - 3,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
-    # The one kind of check, its base class folded in, and its series'
-    # state: each held at the size it had then.
-    "gregoreo/facts/domain/checks/check.py": 689,
+    # The series' state of the one kind of check, held at the size it had
+    # when it moved to a module of its own.
     "gregoreo/facts/domain/checks/series_state.py": 161,
 }
 
@@ -64,7 +65,9 @@ NEW_MODULE_LIMIT = 600
 NEW_MODULES = [
     "gregoreo/ingest/application/admission.py",
     "gregoreo/ingest/application/deciding.py",
-    "gregoreo/facts/domain/checks/batch.py",
+    "gregoreo/facts/domain/checks/scratchpad.py",
+    "gregoreo/facts/domain/checks/check.py",
+    "gregoreo/facts/domain/checks/series_phase_machine.py",
     "gregoreo/facts/domain/checks/decisions.py",
     "gregoreo/facts/domain/checks/kinds.py",
     "gregoreo/facts/domain/checks/phases.py",

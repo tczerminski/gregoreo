@@ -120,7 +120,8 @@ def _loaded_where_fcntl_offers_f_fullfsync(monkeypatch: pytest.MonkeyPatch) -> l
     for name in ("wal", "disk_medium"):  # disk_medium imports wal: wal first
         qualified = f"gregoreo.facts.infrastructure.{name}"
         spec = importlib.util.spec_from_file_location(qualified, sys.modules[qualified].__file__)
-        assert spec is not None and spec.loader is not None, qualified
+        assert spec is not None, qualified
+        assert spec.loader is not None, qualified
         module = importlib.util.module_from_spec(spec)
         monkeypatch.setitem(sys.modules, qualified, module)
         monkeypatch.setattr(infrastructure, name, module)
@@ -153,7 +154,7 @@ def _recording_syncs(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         calls.append(("fdatasync", fd_path(fd)))
         real_fdatasync(fd)
 
-    def controlling(fd: int, command: int, *rest: object) -> int:
+    def controlling(_fd: int, command: int, *_rest: object) -> int:
         calls.append(("fcntl", command))
         return 0
 
@@ -236,7 +237,8 @@ def test_a_directory_is_synced_with_fsync_through_a_read_only_directory_fd(
     assert calls[0][0] == "open"
     flags = calls[0][1]
     assert flags is not None
-    assert flags & os.O_DIRECTORY and flags & os.O_CLOEXEC
+    assert flags & os.O_DIRECTORY
+    assert flags & os.O_CLOEXEC
     assert flags & os.O_ACCMODE == os.O_RDONLY
     assert calls[1:] == [("fsync", None)]
 
@@ -264,8 +266,8 @@ class _Ops(FileOps):
     ) -> None:
         self.synced: list[str] = []
         self._fail_sync_directory = fail_sync_directory
-        self._write = write
-        self._fsync = fsync
+        self.on_write = write
+        self.on_fsync = fsync
 
     @override
     def sync_directory(self, path: str | os.PathLike[str]) -> None:
@@ -275,14 +277,14 @@ class _Ops(FileOps):
 
     @override
     def write(self, fd: int, data: bytes) -> int:
-        if self._write is not None:
-            return self._write(fd, data)
+        if self.on_write is not None:
+            return self.on_write(fd, data)
         return super().write(fd, data)
 
     @override
     def fsync(self, fd: int) -> None:
-        if self._fsync is not None:
-            self._fsync(fd)
+        if self.on_fsync is not None:
+            self.on_fsync(fd)
         super().fsync(fd)
 
 
@@ -323,7 +325,7 @@ def test_a_short_write_is_an_error_and_the_end_stays(path: Path) -> None:
     log.close()
 
 
-def _fail(fd: int) -> None:
+def _fail(_fd: int) -> None:
     raise OSError("fsync failed")
 
 
@@ -337,10 +339,10 @@ def test_after_a_short_write_the_log_refuses_until_recovered(path: Path) -> None
     log = _wal_with(path, ops)
     first = log.append(0, b"first")
     end = log.end
-    ops._write = lambda fd, data: os.write(fd, data[:3])
+    ops.on_write = lambda fd, data: os.write(fd, data[:3])
     with pytest.raises(OSError, match="short write"):
         log.append(0, b"failed")
-    ops._write = None
+    ops.on_write = None
     assert log.end == end
     with pytest.raises(OSError, match="does not end"):
         log.append(0, b"after")
@@ -364,14 +366,14 @@ def test_after_a_failed_sync_the_handle_refuses_everything(path: Path, where: st
         with open(path, "ab") as raw:
             raw.write(b"\x07" * 5)  # a torn tail for recover() to cut, and sync
         recovering = log.recover()
-        ops._fsync = _fail
+        ops.on_fsync = _fail
         with pytest.raises(OSError, match="fsync failed"):
             list(recovering)
     else:
-        ops._fsync = _fail
+        ops.on_fsync = _fail
         with pytest.raises(OSError, match="fsync failed"):
             log.append(0, b"failed")
-    ops._fsync = None
+    ops.on_fsync = None
     for call in (
         lambda: log.append(0, b"after"),
         lambda: list(log.read()),
@@ -381,7 +383,8 @@ def test_after_a_failed_sync_the_handle_refuses_everything(path: Path, where: st
             call()
     log.close()
     fresh = WriteAheadLog(path)
-    assert [lsn for lsn, _, _ in fresh.recover()][0] == first
+    kept = [lsn for lsn, _, _ in fresh.recover()]
+    assert kept[0] == first
     fresh.append(0, b"after")
     fresh.close()
 
@@ -466,7 +469,8 @@ def test_recovery_makes_what_it_read_durable(tmp_path: Path) -> None:
     log.close()
     fresh = WriteAheadLog(path, ops=ops)
     read = [lsn for lsn, _, _ in fresh.recover()]
-    assert read[0] == first and len(read) == 2
+    assert read[0] == first
+    assert len(read) == 2
     fresh.close()
     survivor = WriteAheadLog(ops.crash() / "wal.bin")
     assert [lsn for lsn, _, _ in survivor.recover()] == read
@@ -480,7 +484,7 @@ def test_a_sync_that_fails_in_recovery_poisons_the_handle(path: Path) -> None:
     log = WriteAheadLog(path, ops=ops)
     with pytest.raises(OSError, match="fsync failed"):
         list(log.recover())
-    ops._fsync = None
+    ops.on_fsync = None
     for call in (
         lambda: list(log.recover()),
         lambda: log.append(0, b"after"),
@@ -520,11 +524,11 @@ def test_an_eio_from_fdatasync_itself_poisons_the_handle_until_a_new_open(
         with open(path, "ab") as raw:
             raw.write(b"\x07" * 5)  # a torn tail: recover() cuts it, then syncs
         monkeypatch.setattr(os, "fdatasync", failing_once)
-        with pytest.raises(OSError) as raised:
+        with pytest.raises(OSError, match="Input/output error") as raised:
             list(log.recover())
     else:
         monkeypatch.setattr(os, "fdatasync", failing_once)
-        with pytest.raises(OSError) as raised:
+        with pytest.raises(OSError, match="Input/output error") as raised:
             log.append(0, b"failed")
     assert raised.value.errno == errno.EIO
     left = path.read_bytes()
@@ -540,7 +544,8 @@ def test_an_eio_from_fdatasync_itself_poisons_the_handle_until_a_new_open(
     assert path.read_bytes() == left
     log.close()
     fresh = WriteAheadLog(path)
-    assert [lsn for lsn, _, _ in fresh.recover()][0] == first
+    kept = [lsn for lsn, _, _ in fresh.recover()]
+    assert kept[0] == first
     end = fresh.end
     assert fresh.append(0, b"after") == end
     fresh.close()

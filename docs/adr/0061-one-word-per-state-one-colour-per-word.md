@@ -8,6 +8,9 @@
   the types this record names are now `SeriesPhase` (was
   `ThresholdPhase`), `Alert.State` and `SeriesPhase.FIRING` (was
   `CheckState`) and `Check.State` (was `Section`)
+- Amended 2026-12-20 by [0069](0069-dead-code-is-a-gate.md): the
+  stylesheet holds the whole palette; `svg_parts.py` keeps only the tokens
+  Python draws with (below)
 
 ## Context
 
@@ -105,10 +108,11 @@ values), on one of three axes:
 
 Colour is never alone: every state also has its word and an icon or glyph.
 
-**One palette, derived in OKLCH.** One source, `svg_parts.py`; shard.css's
-`:root` carries the same tokens under the same names (`LINK` is `--link`)
-and values, and a test holds them equal (the stylesheet stays a static
-file: the CSP allows this server's files only). One name means one thing
+**One palette, derived in OKLCH.** One set: shard.css's `:root` holds
+every token, and `svg_parts.py` those Python draws with, under the same
+names (`TEXT` is `--text`) and values (amended 2026-12-20, below), and a
+test holds them equal (the stylesheet stays a static file: the CSP allows
+this server's files only). One name means one thing
 and one colour has one name. The values are derived by a rule, in OKLCH
 (Björn Ottosson's OKLab, 2020: lightness, chroma and hue as perceived):
 
@@ -156,3 +160,15 @@ every pair used, badge words on their fills included, meets WCAG AA
 - ADR 0038 and other earlier ADRs say "frozen" for an alert a quarantine
   holds; read it as `quarantined` (they are records of their time and are
   not rewritten). ADR 0045 is amended in place.
+
+## Amendment, 2026-12-20
+
+The Python palette held five tokens nothing in Python drew with (`LINK`,
+`PROBLEM_GROUND`, `PROBLEM_BORDER`, `QUARANTINED_GROUND`,
+`QUARANTINED_BORDER`), kept only so a test could compare them with the
+stylesheet. The dead-code gate (ADR 0069) removed them: shard.css's `:root`
+now holds every token, `svg_parts.py` holds those Python draws with under
+the same names and values (`TEXT` is `--text`), and `--link` and the
+banners' grounds and borders are the stylesheet's alone. The rule and the
+derivation are unchanged, and tests/test_palette.py checks them on the
+stylesheet's whole palette.

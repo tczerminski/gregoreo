@@ -19,8 +19,10 @@ the [ADRs](../../docs/adr/README.md), the `.col` format in
 
 Today: nothing of its own. Compaction runs inside `ingest`
 ([compaction.md](docs/compaction.md)). Planned: it reads closed `.seg`
-files read-only and writes `.col` files, derived from the log and rebuilt
-from it; the commit, a `SegmentCompacted` fact, is reported to `ingest`.
+files read-only and writes `.col` files; the commit, a `SegmentCompacted`
+fact, is reported to `ingest`. A `.col` is derived and can be rebuilt
+from its `.seg` only until that fact: after it, the `.col` replaces the
+`.seg` and is the segment's only copy (ADR 0032, ADR 0040, ADR 0042).
 
 ## Ports and adapters
 

@@ -18,7 +18,9 @@ def _run(root: Path) -> Path:
 
 def test_copies_report_and_svgs_without_slides_or_data(tmp_path: Path) -> None:
     dest = tmp_path / "docs"
-    publish(_run(tmp_path), dest)
+    copied = publish(_run(tmp_path), dest)
+    # The reports first, in their own order, then the charts.
+    assert copied == [dest / "SUMMARY.md", dest / "meta.json", dest / "charts" / "latency.svg"]
     files = sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file())
     assert files == ["SUMMARY.md", "charts/latency.svg", "meta.json"]
 

@@ -38,6 +38,7 @@ import time
 from collections.abc import Sequence
 from email.message import Message
 from pathlib import Path
+from typing import override
 
 from bench.remote_write_client import HEADERS, encode_write_request
 from gregoreo.facts.domain.checks.base import Notification
@@ -53,6 +54,7 @@ from gregoreo.ingest.application.config import (
     Config,
     Retention,
 )
+from gregoreo.ingest.application.delivery import Notifier
 
 EPOCH = 1_800_000_000_000  # an ordinary wall time in ms, as the other benches use
 SCRAPE = 10_000  # 10 s between scrapes
@@ -107,9 +109,10 @@ def headers() -> Message:
     return message
 
 
-class _Nobody:
+class _Nobody(Notifier):
     """The notifier: no checks run, so nothing is ever delivered."""
 
+    @override
     def notify(self, notification: Notification) -> Sequence[Receipt]:
         raise RuntimeError("the ingest profile runs no checks")
 
@@ -132,7 +135,7 @@ def profile(
             t0 = time.perf_counter()
             profiler.enable()
             for body in requests:
-                samples, errors = decode_write_request(message, body)
+                samples, _ = decode_write_request(message, body)
                 result = store.append_batch(samples)
                 written += sum(lsn is not None for lsn in result.lsns)
             profiler.disable()

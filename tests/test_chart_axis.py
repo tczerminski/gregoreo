@@ -40,12 +40,17 @@ import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
+from gregoreo.query.application.alert_page import (
+    CHART_HEIGHT,
+    CHART_WIDTH,
+    PHONE_HEIGHT,
+    PHONE_WIDTH,
+)
 from gregoreo.query.application.chart import ChartAnswer, Point
-from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
 from gregoreo.query.application.svg import chart_svg
 from tests.board_tools import Node, charts, placement, tree, view_box
 from tests.hypothesis_profiles import examples
-from tests.test_chart_words import THRESHOLD, _episodes, assert_no_text_overprints_another
+from tests.test_chart_words import THRESHOLD, assert_no_text_overprints_another, episode_points
 from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?!T)")
@@ -69,7 +74,7 @@ def x_ticks(svg: Node) -> list[Node]:
     return [g for g in svg.tagged("g") if "x-tick" in g.classes()]
 
 
-def _times(tick: Node) -> list[int]:
+def tick_times(tick: Node) -> list[int]:
     return [int(t) for t in tick.attrs["data-times"].split()]
 
 
@@ -84,13 +89,13 @@ def _tooltip(tick: Node) -> str:
     return "".join(c for c in titles[0].children if isinstance(c, str))
 
 
-def _shown(tick: Node, events: set[int], start: int, end: int) -> int:
+def shown_at(tick: Node, events: set[int], start: int, end: int) -> int:
     """The time a tick's label says: its earliest decision's, else the
     start's, else the end's."""
-    held = [t for t in _times(tick) if t in events]
+    held = [t for t in tick_times(tick) if t in events]
     if held:
         return min(held)
-    return start if start in _times(tick) else end
+    return start if start in tick_times(tick) else end
 
 
 GUTTER, MARGIN = 40.0, 4.0
@@ -113,17 +118,18 @@ def assert_the_axis_ticks(svg: Node, events: list[int], said: object) -> None:
     start, end = int(svg.attrs["data-start"]), int(svg.attrs["data-end"])
     ticks = x_ticks(svg)
     assert ticks, (said, "no tick on the axis")
-    times = [t for tick in ticks for t in _times(tick)]
+    times = [t for tick in ticks for t in tick_times(tick)]
     assert times == sorted({start, end, *events}), (said, times, sorted({start, end, *events}))
-    assert start in _times(ticks[0]) and end in _times(ticks[-1]), (said, times)
+    assert start in tick_times(ticks[0]), (said, times)
+    assert end in tick_times(ticks[-1]), (said, times)
     day = None
     width = view_box(svg)[2]
     scales = (1.0,) if width == PHONE_WIDTH else (1368 / 800, 1824 / 800, 2400 / 800)
     for i, tick in enumerate(ticks):
         label, tooltip = _label(tick), _tooltip(tick)
-        for t in _times(tick):
+        for t in tick_times(tick):
             assert _iso(t) in tooltip, (said, label, _iso(t), tooltip)
-        shown = _shown(tick, set(events), start, end)
+        shown = shown_at(tick, set(events), start, end)
         assert _clock(shown) in label, (said, i, label, _clock(shown))
         [text] = tick.tagged("text")
         anchor, offset = placement(text, "x")
@@ -143,7 +149,7 @@ def assert_the_axis_ticks(svg: Node, events: list[int], said: object) -> None:
             assert not DATE.search(text.text()), (said, text.text())
 
 
-def _events(evidence: Mapping[str, Any]) -> list[int]:
+def event_times(evidence: Mapping[str, Any]) -> list[int]:
     """An episode's events on its chart: each decision with a finite input,
     a dot (query/application/pages.py)."""
     return [
@@ -161,13 +167,13 @@ def test_an_alert_pages_axis_has_a_tick_at_each_decision(board: Board) -> None: 
     collide; nothing overprints another."""
     merged = 0
     for i, alert in enumerate(board.alerts):
-        events = _events(alert["evidence"])
+        events = event_times(alert["evidence"])
         assert events, (i, alert["check"])
         for svg in charts(tree(alert["html"])):
             said = (i, alert["check"], view_box(svg)[2])
             assert_the_axis_ticks(svg, events, said)
             assert_no_text_overprints_another(svg, said)
-            merged += any(len(_times(t)) > 1 for t in x_ticks(svg))
+            merged += any(len(tick_times(t)) > 1 for t in x_ticks(svg))
     assert merged, "a tick on the board stands for more than one time"
 
 
@@ -186,8 +192,8 @@ def test_a_one_day_chart_says_its_date_once(board: Board) -> None:  # noqa: F811
 def _labelled_at(svg: Node, t: int) -> Node:
     """The one tick whose label says `t`'s time, standing at `t`'s x."""
     start, end = int(svg.attrs["data-start"]), int(svg.attrs["data-end"])
-    found = [tick for tick in x_ticks(svg) if t in _times(tick)]
-    assert len(found) == 1, [_times(tick) for tick in x_ticks(svg)]
+    found = [tick for tick in x_ticks(svg) if t in tick_times(tick)]
+    assert len(found) == 1, [tick_times(tick) for tick in x_ticks(svg)]
     [tick] = found
     assert _clock(t) in _label(tick), (_label(tick), _clock(t))
     [text] = tick.tagged("text")
@@ -239,7 +245,7 @@ def three_seconds_in(tmp_path_factory: pytest.TempPathFactory) -> Board.Alert:
             if live.shard()["reader"]["caught_up"]:
                 break
         assert live.shard()["reader"]["caught_up"]
-        [alert] = Board(data, written, live).alerts
+        [alert] = Board(written, live).alerts
     return alert
 
 
@@ -253,7 +259,7 @@ def test_a_decision_3_s_after_the_start_is_labelled_at_its_dot(
     tooltip. Both decisions are labelled on the phone too."""
     resolved = THREE_SECONDS + 6 * SECOND
     events = [THREE_SECONDS, resolved]
-    assert sorted(set(_events(three_seconds_in["evidence"]))) == events
+    assert sorted(set(event_times(three_seconds_in["evidence"]))) == events
     wide, narrow = charts(tree(three_seconds_in["html"]))
     for svg, x in ((wide, 229.0), (narrow, 114.75)):
         said = view_box(svg)[2]
@@ -306,7 +312,7 @@ def over_midnight(tmp_path_factory: pytest.TempPathFactory) -> Board.Alert:
             if live.shard()["reader"]["caught_up"]:
                 break
         assert live.shard()["reader"]["caught_up"]
-        [alert] = Board(data, written, live).alerts
+        [alert] = Board(written, live).alerts
     return alert
 
 
@@ -317,7 +323,7 @@ def test_a_tick_where_the_day_changes_says_its_date(over_midnight: Mapping[str, 
     changed), the resolve and the end. On the phone, whose labels collide
     at its least width, they merge, and the rules still hold."""
     events = [MIDNIGHT + 20 * SECOND, MIDNIGHT + 220 * SECOND]
-    assert sorted(set(_events(over_midnight["evidence"]))) == events
+    assert sorted(set(event_times(over_midnight["evidence"]))) == events
     wide, narrow = charts(tree(over_midnight["html"]))
     for svg in (wide, narrow):
         said = view_box(svg)[2]
@@ -325,7 +331,7 @@ def test_a_tick_where_the_day_changes_says_its_date(over_midnight: Mapping[str, 
         assert_no_text_overprints_another(svg, said)
     found = [d for t in wide.tagged("text") for d in DATE.findall(t.text())]
     assert found == ["2024-12-12", "2024-12-13"], found
-    got = [(_times(t), DATE.findall(_label(t)), _label(t)) for t in x_ticks(wide)]
+    got = [(tick_times(t), DATE.findall(_label(t)), _label(t)) for t in x_ticks(wide)]
     expected = [
         ([1_734_047_840_000], ["2024-12-12"], "23:57:20"),
         ([1_734_048_020_000], ["2024-12-13"], "00:00:20"),
@@ -376,15 +382,16 @@ def test_ticks_that_would_collide_merge_into_one_with_every_time_in_its_tooltip(
         events = [t for t, *_ in markers]
         assert_the_axis_ticks(svg, events, width)
         assert_no_text_overprints_another(svg, width)
-        [pair] = [t for t in x_ticks(svg) if T + 500 * SECOND in _times(t)]
-        assert T + 501 * SECOND in _times(pair), (width, _times(pair))
+        [pair] = [t for t in x_ticks(svg) if T + 500 * SECOND in tick_times(t)]
+        assert T + 501 * SECOND in tick_times(pair), (width, tick_times(pair))
         tooltip = _tooltip(pair)
-        assert "2024-12-12T10:48:20Z" in tooltip and "2024-12-12T10:48:21Z" in tooltip, tooltip
+        assert "2024-12-12T10:48:20Z" in tooltip, tooltip
+        assert "2024-12-12T10:48:21Z" in tooltip, tooltip
         if width == CHART_WIDTH:
-            assert _times(pair) == [T + 500 * SECOND, T + 501 * SECOND], _times(pair)
+            assert tick_times(pair) == [T + 500 * SECOND, T + 501 * SECOND], tick_times(pair)
             assert "10:48:20" in _label(pair), _label(pair)
-            [alone] = [t for t in x_ticks(svg) if T + 700 * SECOND in _times(t)]
-            assert _times(alone) == [T + 700 * SECOND], _times(alone)
+            [alone] = [t for t in x_ticks(svg) if T + 700 * SECOND in tick_times(t)]
+            assert tick_times(alone) == [T + 700 * SECOND], tick_times(alone)
             assert "10:51:40" in _label(alone), _label(alone)
 
 
@@ -395,7 +402,7 @@ def test_ticks_that_would_collide_merge_into_one_with_every_time_in_its_tooltip(
 
 
 @settings(deadline=None, max_examples=examples(60))
-@given(_episodes(), st.sampled_from([0, MIDNIGHT - 500]))
+@given(episode_points(), st.sampled_from([0, MIDNIGHT - 500]))
 def test_a_generated_episodes_axis_ticks_each_event_and_no_label_overprints_another(
     episode: tuple[list[Any], bool, int], offset: int
 ) -> None:

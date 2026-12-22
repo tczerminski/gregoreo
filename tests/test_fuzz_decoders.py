@@ -86,7 +86,7 @@ from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.facts.infrastructure import snapshot_codec
+from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_codec import (
     AuditKind,
     decode_audit_header,
@@ -110,9 +110,6 @@ from gregoreo.facts.infrastructure.column_codec import (
     varint,
 )
 from gregoreo.facts.infrastructure.compacted import (
-    _encode_index,
-    _framed_blocks,
-    _index_records,
     build,
     build_from_path,
     expand,
@@ -124,15 +121,13 @@ from gregoreo.facts.infrastructure.compacted import (
     skim,
 )
 from gregoreo.facts.infrastructure.event_log import (
-    _DELIVERED,
     RecordType,
     SegmentHeader,
-    _encode_delivery,
-    _encode_str,
     decode_record,
     decode_segment_header,
     encode_check_quarantined,
     encode_config,
+    encode_delivered,
     encode_delivery_failing,
     encode_delivery_restored,
     encode_events,
@@ -180,20 +175,20 @@ from tests.hypothesis_profiles import examples
 from tests.rw_reference import encode_write_request
 from tests.stores import holds, open_disk_store
 from tests.test_compacted import (
-    _DECIDED_STEPS,
+    DECIDED_STEPS,
     LOG,
-    _assemble,
-    _closed_segment,
-    _decided_in,
-    _defined,
-    _expanded_answer,
-    _items,
-    _on_medium,
-    _reseal,
-    _sample,
-    _seal,
-    _sections,
-    _stream_records,
+    assemble,
+    closed_segment,
+    decided_in,
+    defined,
+    expanded_answer,
+    on_medium,
+    reseal,
+    sample_events,
+    seal,
+    sections,
+    stream_items,
+    stream_records,
 )
 from tests.test_query_http import serving
 
@@ -204,10 +199,7 @@ _RECORD_TYPES = st.sampled_from(list(RecordType)) | st.integers(0, 255)
 def _encode(events: Sequence[DomainEvent]) -> bytes:
     """Encode decoded events back into the payload they must have come from."""
     if len(events) == 1 and isinstance(events[0], Delivered):
-        d = events[0]
-        return _DELIVERED.pack(d.up_to, len(d.deliveries)) + b"".join(
-            _encode_delivery(x) for x in d.deliveries
-        )
+        return encode_delivered(events[0])
     if len(events) == 1 and isinstance(events[0], ConfigApplied):
         return encode_config(events[0])
     if len(events) == 1 and isinstance(events[0], RetentionForced):
@@ -387,7 +379,8 @@ def test_a_damaged_record_file_parses_a_prefix_or_is_corruption(
         parsed = parse_records(bytes(raw), base)
     except WALCorrupted:
         return
-    assert parsed == written[: len(parsed)] and len(parsed) < len(written)
+    assert parsed == written[: len(parsed)]
+    assert len(parsed) < len(written)
 
 
 @settings(deadline=None)
@@ -425,14 +418,16 @@ def test_parse_records_accepts_exactly_what_recovery_accepts_whole(
         strict = None
     try:
         whole = list(wal.recover(cut=False))
-        torn = wal._torn_at is not None
+        wal.cut_tail()  # cuts the torn tail recovery left; nothing when it found none
+        torn = path.stat().st_size < len(raw)
     except WALCorrupted:
         whole, torn = None, False
     finally:
         wal.close()
     assert parsed == strict
     if parsed is not None:
-        assert whole == parsed and not torn
+        assert whole == parsed
+        assert not torn
     else:
         assert whole is None or torn
 
@@ -497,9 +492,9 @@ def test_a_damaged_closed_segment_builds_or_is_corruption(
     # a shorter segment, built losslessly) or is WALCorrupted; never another
     # exception, and never a `.col` of records that weren't there.
     batches = data.draw(st.integers(1, 4), label="batches")
-    segment = _closed_segment(
-        [[_defined(i) for i in range(2)]]
-        + [[_sample(i, t, t / 3) for i in range(2)] for t in range(2, batches + 1)]
+    segment = closed_segment(
+        [[defined(i) for i in range(2)]]
+        + [[sample_events(i, t, t / 3) for i in range(2)] for t in range(2, batches + 1)]
     )
     image = b"".join(encode_record(*record) for record in segment)
     raw = bytearray(image)
@@ -514,8 +509,9 @@ def test_a_damaged_closed_segment_builds_or_is_corruption(
         built = build_from_path(str(path), LOG, 0)
     except WALCorrupted:
         return
-    rebuilt = list(expand(_on_medium(built.records)))
-    assert rebuilt == segment[: len(rebuilt)] and len(rebuilt) < len(segment)
+    rebuilt = list(expand(on_medium(built.records)))
+    assert rebuilt == segment[: len(rebuilt)]
+    assert len(rebuilt) < len(segment)
 
 
 _OK, _FIRING = Alert.State.OK, Alert.State.FIRING
@@ -569,17 +565,19 @@ def _delivered_payload(draw: st.DrawFn) -> bytes:
     closing with a group, a pending alert, an unknown kind or state), a
     count that disagrees, a byte flipped or the payload cut.
     """
+    head = struct.Struct("<qI")  # UP_TO|COUNT, then the deliveries
     entries = []
     for delivery in draw(st.lists(_DELIVERIES, max_size=3)):
-        raw = bytearray(_encode_delivery(delivery))
-        fixed = len(_encode_str(delivery.check)) + len(_encode_str(delivery.version))
+        raw = bytearray(encode_delivered(Delivered(0, (delivery,)))[head.size :])
+        # CHECK and VERSION, each LENGTH u16 and UTF-8.
+        fixed = 2 + len(delivery.check.encode()) + 2 + len(delivery.version.encode())
         if draw(st.integers(0, 9)) == 0:  # KIND|LSN|STATE|AT: kind at 0, state at 9
             raw[fixed + draw(st.sampled_from([0, 9]))] = draw(st.integers(0, 3))
         entries.append(bytes(raw))
     count = len(entries)
     if draw(st.integers(0, 9)) == 0:
         count = draw(st.integers(0, 4))
-    data = bytearray(_DELIVERED.pack(draw(st.integers(-1, 2**63 - 1)), count) + b"".join(entries))
+    data = bytearray(head.pack(draw(st.integers(-1, 2**63 - 1)), count) + b"".join(entries))
     match draw(st.integers(0, 9)):
         case 0 if data:
             data[draw(st.integers(0, len(data) - 1))] ^= draw(st.integers(1, 255))
@@ -1280,9 +1278,9 @@ class _Raising(Exception):
         raise RuntimeError("no")
 
 
-@given(_ANY_TEXT, st.booleans())
+@given(text=_ANY_TEXT, raising=st.booleans())
 def test_an_error_value_is_made_from_any_exception_and_can_be_written(
-    text: str, raising: bool
+    text: str, *, raising: bool
 ) -> None:
     # A quarantine is written whatever the check raised (docs/adr/0007).
     error = ErrorValue.of(_Raising() if raising else ValueError(text))
@@ -1609,9 +1607,25 @@ def _manifests(draw: st.DrawFn, below: int) -> tuple[ManifestEntry, ...]:
         if draw(st.booleans()):
             event("manifest .col")
             size = draw(st.integers(1, 2**64 - 1))
-            return ManifestEntry(start, end, draw(_HASHES), True, draw(_HASHES), newest, size)
+            return ManifestEntry(
+                start,
+                end,
+                draw(_HASHES),
+                compacted=True,
+                physical_hash=draw(_HASHES),
+                newest_timestamp=newest,
+                size=size,
+            )
         event("manifest .seg")
-        return ManifestEntry(start, end, draw(_HASHES), False, None, newest, end - start)
+        return ManifestEntry(
+            start,
+            end,
+            draw(_HASHES),
+            compacted=False,
+            physical_hash=None,
+            newest_timestamp=newest,
+            size=end - start,
+        )
 
     return tuple(entry(a, b) for a, b in itertools.pairwise(bounds))
 
@@ -1683,8 +1697,24 @@ def _value_bits(snapshot: Snapshot) -> tuple[Snapshot, dict[SeriesId, tuple[int,
 # whose value is a NaN with a payload (its bits must survive, NaN != NaN).
 _HELD_NAN = Sample(100, _float_of(0x7FF0000000000002))
 _BOTH_FORMS = (
-    ManifestEntry(0, 1000, bytes(range(32)), False, None, None, 1000),
-    ManifestEntry(1000, 4096, bytes(32), True, bytes(range(32)), 2**64 - 1, 77),
+    ManifestEntry(
+        0,
+        1000,
+        bytes(range(32)),
+        compacted=False,
+        physical_hash=None,
+        newest_timestamp=None,
+        size=1000,
+    ),
+    ManifestEntry(
+        1000,
+        4096,
+        bytes(32),
+        compacted=True,
+        physical_hash=bytes(range(32)),
+        newest_timestamp=2**64 - 1,
+        size=77,
+    ),
 )
 
 
@@ -1880,7 +1910,8 @@ def test_any_segment_frames_exactly_or_is_corruption(records: list[tuple[int, by
         assert all(r == RecordType.SNAPSHOT for r, _ in records[1:])
         assert not records or records[0] == (RecordType.SEGMENT_HEADER, _HEADER_PAYLOAD)
     else:
-        assert reader.header is not None and reader.snapshot is not None
+        assert reader.header is not None
+        assert reader.snapshot is not None
         head = [
             (RecordType.SEGMENT_HEADER, encode_segment_header(reader.header)),
             *((RecordType.SNAPSHOT, p) for p in reader.snapshot),
@@ -2056,7 +2087,7 @@ def test_any_audit_record_decodes_exactly_or_is_corruption(payload: bytes) -> No
         more, chunk = decode_audit_record(payload)
     except WALCorrupted:
         return
-    assert encode_audit_record(more, chunk) == payload
+    assert encode_audit_record(more=more, chunk=chunk) == payload
 
 
 def _audit_write_decodes_exactly_or_refuses(stream: bytes) -> None:
@@ -2317,26 +2348,27 @@ def _decodes_or_is_refused_as_encoded(body: bytes, encoding: str) -> None:
     headers = Message()
     headers["Content-Type"] = "application/x-protobuf"
     headers["Content-Encoding"] = encoding
+    status = None
     try:
-        samples, errors = decode_request(headers, body)
+        decode_request(headers, body)
     except Refused as refused:
-        # 4xx only: a 5xx would be retried by the sender for ever (ADR 0033).
-        assert refused.status in (400, 413)
-        return
+        status = refused.status
+    # 4xx only: a 5xx would be retried by the sender for ever (ADR 0033).
+    assert status in (None, 400, 413)
 
 
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 
 
-@given(st.binary(max_size=256), st.booleans())
-def test_any_bytes_as_zstd_decode_or_are_refused(data: bytes, with_magic: bool) -> None:
+@given(data=st.binary(max_size=256), with_magic=st.booleans())
+def test_any_bytes_as_zstd_decode_or_are_refused(data: bytes, *, with_magic: bool) -> None:
     # Random bytes are nearly always refused at the header; the magic gets some past it.
     _decodes_or_is_refused_as_encoded((_ZSTD_MAGIC if with_magic else b"") + data, "zstd")
 
 
-@given(st.lists(_WRITE_SERIES, max_size=3), st.booleans(), st.data())
+@given(series=st.lists(_WRITE_SERIES, max_size=3), checksum=st.booleans(), data=st.data())
 def test_a_damaged_zstd_frame_decodes_or_is_refused(
-    series: list[TimeSeries], checksum: bool, data: st.DataObject
+    series: list[TimeSeries], *, checksum: bool, data: st.DataObject
 ) -> None:
     # Damage to a valid frame reaches the block decoder and the protobuf parsers under it.
     frame = bytearray(
@@ -2497,9 +2529,9 @@ def test_damaged_values_decode_exactly_or_are_corruption(
     _values_exact_or_refused(damaged, len(values) + data.draw(st.integers(-1, 1)))
 
 
-@given(st.binary(max_size=64), st.booleans())
+@given(data=st.binary(max_size=64), with_magic=st.booleans())
 def test_any_bytes_as_a_column_block_decode_exactly_or_are_corruption(
-    data: bytes, with_magic: bool
+    data: bytes, *, with_magic: bool
 ) -> None:
     _block_exact_or_refused((_ZSTD_MAGIC if with_magic else b"") + data)
 
@@ -2543,9 +2575,12 @@ _COL_STREAMS = (RecordType.COL_RECORDS, RecordType.COL_FRAME, RecordType.COL_IND
 @functools.cache
 def _real_cols() -> tuple[tuple[tuple[int, int, bytes], ...], ...]:
     segments: list[list[Any]] = [
-        [[_defined(0), _defined(1), _sample(0, 2, float("nan"))], ConfigApplied("", ("a@1",), 1)],
-        [[_sample(0, t, t / 10) for t in range(1, 12)]],
-        [[[HALeaderChanged("c", None, "r1", 3), *_sample(5, 3, -0.0)]]],
+        [
+            [defined(0), defined(1), sample_events(0, 2, float("nan"))],
+            ConfigApplied("", ("a@1",), 1),
+        ],
+        [[sample_events(0, t, t / 10) for t in range(1, 12)]],
+        [[[HALeaderChanged("c", None, "r1", 3), *sample_events(5, 3, -0.0)]]],
         [RetentionForced(0, 9, "x", 4)],
     ]
     # Big enough for real layouts of several records: 3500 series of one
@@ -2554,12 +2589,17 @@ def _real_cols() -> tuple[tuple[tuple[int, int, bytes], ...], ...]:
     # record of the wrong size can be reached from real files.
     rng = random.Random(11)
     segments.append(
-        [[[*_defined(i)[:1], *_sample(i, rng.getrandbits(40), rng.random())] for i in range(3500)]]
+        [
+            [
+                [*defined(i)[:1], *sample_events(i, rng.getrandbits(40), rng.random())]
+                for i in range(3500)
+            ]
+        ]
     )
     out = []
     for steps in segments:
-        records = _closed_segment(steps)
-        out.append(tuple(_on_medium(build(bytes(range(16)), 0, records).records)))
+        records = closed_segment(steps)
+        out.append(tuple(on_medium(build(bytes(range(16)), 0, records).records)))
     return tuple(out)
 
 
@@ -2585,25 +2625,28 @@ def _col_exact_or_refused(col: Sequence[tuple[int, int, bytes]]) -> None:
         pass
     else:
         header = decode_segment_header(out[0][1], out[0][2])
-        again = _on_medium(build(header.log_id, header.start, out).records)
+        again = on_medium(build(header.log_id, header.start, out).records)
         assert list(expand(again)) == out
         for stream in _COL_STREAMS:
             assert _stream_of(again, stream) == _stream_of(col, stream)
         assert skimmed is not None
-        assert skimmed.events == _expanded_answer(out)
+        assert skimmed.events == expanded_answer(out)
     try:
         index = read_index(col)
     except WALCorrupted:
         pass
     else:
-        frame = b"".join(p for _, _, p in _index_records(col))
+        # COL_END: INDEX_OFFSET|INDEX_COUNT|PHYSICAL_HASH; the index's records
+        # are the INDEX_COUNT before it.
+        _, count, _ = struct.unpack("<QI32s", col[-1][2])
+        frame = b"".join(p for _, _, p in col[len(col) - 1 - count : -1])
         stored = zstd.decompress(frame) if frame else b""
-        assert _encode_index(index.blocks) == stored
+        assert compacted.encode_index(index.blocks) == stored
     for _, rtype, payload in col:
         if rtype != RecordType.COL_BLOCK:
             continue
         try:
-            places = _framed_blocks(payload)
+            places = compacted.framed_blocks(payload)
         except WALCorrupted:
             continue
         for within, length in places:
@@ -2642,7 +2685,7 @@ def _damaged_col(
             # frame cut every COL_RECORD_TARGET bytes, so a record of one
             # that spans several (the big real `.col`'s INDEX spans two) is
             # a piece of a frame, which zstd alone can't open. Damaged under
-            # zstd, then cut again as the builder cuts (tests/test_compacted.py's `_stream_records`)
+            # zstd, then cut again as the builder cuts (tests/test_compacted.py's `stream_records`)
             # and spliced in place of the stream's records (offsets from the
             # first on, as appended; later records keep theirs, as the
             # other cases leave them, for the reseal below to settle).
@@ -2652,7 +2695,7 @@ def _damaged_col(
             frame = b"".join(col[i][2] for i in mine)
             streams = _damaged(zstd.decompress(frame), data.draw)
             spliced, position = [], col[mine[0]][0]
-            for t, p in _stream_records(rtype, streams):
+            for t, p in stream_records(rtype, streams):
                 spliced.append((position, t, p))
                 position += HEADER_SIZE + len(p)
             col[mine[0] : mine[-1] + 1] = spliced
@@ -2672,9 +2715,9 @@ def _damaged_col(
     # (else any resized record before the index is refused there, first).
     match data.draw(st.sampled_from(["as is", "hash", "hash and index", "hash and index"])):
         case "hash" if is_complete(col) and len(col[-1][2]) >= 32:
-            col = _reseal(col)
+            col = reseal(col)
         case "hash and index":
-            col = _seal([(t, p) for _, t, p in col if t != RecordType.COL_END])
+            col = seal([(t, p) for _, t, p in col if t != RecordType.COL_END])
         case _:
             pass  # as is
     return col
@@ -2691,7 +2734,7 @@ def _decided_cols() -> tuple[tuple[tuple[int, int, bytes], ...], ...]:
     """The `.col` of a segment whose records hold decisions: several on one
     sample, and on its last sample (tests/test_compacted.py). Built when a
     test runs, not when this module is collected."""
-    return (tuple(_on_medium(build(LOG, 0, _closed_segment(_DECIDED_STEPS)).records)),)
+    return (tuple(on_medium(build(LOG, 0, closed_segment(DECIDED_STEPS)).records)),)
 
 
 @settings(deadline=None)
@@ -2701,13 +2744,16 @@ def test_a_damaged_col_with_decisions_expands_exactly_or_is_corruption(data: st.
 
 
 @settings(deadline=None)
-@given(st.lists(st.tuples(_COL_TYPES, st.binary(max_size=48)), max_size=8), st.booleans())
+@given(
+    records=st.lists(st.tuples(_COL_TYPES, st.binary(max_size=48)), max_size=8),
+    sealed=st.booleans(),
+)
 def test_any_col_records_expand_exactly_or_are_corruption(
-    records: list[tuple[int, bytes]], sealed: bool
+    records: list[tuple[int, bytes]], *, sealed: bool
 ) -> None:
-    col = _on_medium(records)
+    col = on_medium(records)
     if sealed and is_complete(col) and len(col[-1][2]) >= 32:
-        col = _reseal(col)
+        col = reseal(col)
     _col_exact_or_refused(col)
 
 
@@ -2740,12 +2786,12 @@ _ITEM_ALWAYS_REFUSED = frozenset(_ITEM_DAMAGE) - {
 @settings(deadline=None, max_examples=examples(200))
 @given(st.data())
 def test_a_col_whose_records_hold_a_damaged_decision_is_refused(data: st.DataObject) -> None:
-    records = _closed_segment(_DECIDED_STEPS)
-    head, blocks, streams = _sections(list(_decided_cols()[0]))
-    listed = _items(streams)
+    records = closed_segment(DECIDED_STEPS)
+    head, blocks, streams = sections(list(_decided_cols()[0]))
+    listed = stream_items(streams)
     decisions = [i for i, (item, entry) in enumerate(listed) if entry and item[0] in (3, 4)]
     items = [item for item, _ in listed]
-    decided = _decided_in(records)
+    decided = decided_in(records)
     assert len(decisions) == len(decided)
     k = data.draw(st.integers(0, len(decisions) - 1), label="decision")
     at, (entry, _) = decisions[k], decided[k]
@@ -2789,7 +2835,7 @@ def test_a_col_whose_records_hold_a_damaged_decision_is_refused(data: st.DataObj
         return
     items[at] = bytes(item)
     streams[RecordType.COL_RECORDS] = b"".join(varint(len(i)) + i for i in items)
-    damaged = _assemble(head, blocks, streams)
+    damaged = assemble(head, blocks, streams)
     with pytest.raises(WALCorrupted):
         list(expand(damaged))
     try:
@@ -2837,7 +2883,7 @@ def _block_samples(col: Sequence[tuple[int, int, bytes]]) -> set[tuple[int, int,
         if rtype != RecordType.COL_BLOCK:
             continue
         with contextlib.suppress(WALCorrupted):
-            for within, length in _framed_blocks(payload):
+            for within, length in compacted.framed_blocks(payload):
                 with contextlib.suppress(WALCorrupted):
                     series_id, ts, values = read_block(payload, within, length)
                     held.update(
@@ -2913,15 +2959,15 @@ def _cut_one_byte_past_its_first_block() -> list[tuple[int, bytes]]:
     out here). Its first block is whole and its entry right; expand refuses
     the record, so a selective read must too."""
     segment = [
-        [_defined(0), _defined(1), _sample(0, 2, float("nan"))],
+        [defined(0), defined(1), sample_events(0, 2, float("nan"))],
         ConfigApplied("", ("a@1",), 1),
     ]
-    parts = build(bytes(range(16)), 0, _closed_segment(segment)).records[:-1]
+    parts = build(bytes(range(16)), 0, closed_segment(segment)).records[:-1]
     at = next(i for i, (rtype, _) in enumerate(parts) if rtype == RecordType.COL_BLOCK)
     payload = parts[at][1]
-    first = _framed_blocks(payload)[0][1]
+    first = compacted.framed_blocks(payload)[0][1]
     parts[at] = (RecordType.COL_BLOCK, payload[: first + 1])
-    return [(rtype, payload) for _, rtype, payload in _seal(parts)]
+    return [(rtype, payload) for _, rtype, payload in seal(parts)]
 
 
 @settings(deadline=None)
@@ -2932,7 +2978,7 @@ def _cut_one_byte_past_its_first_block() -> list[tuple[int, bytes]]:
 def test_any_col_records_read_selectively_exactly_or_are_corruption(
     records: list[tuple[int, bytes]], ids: Collection[int], read_range: tuple[int, int]
 ) -> None:
-    _selected_exactly_or_refused(_on_medium(records), ids, *read_range)
+    _selected_exactly_or_refused(on_medium(records), ids, *read_range)
 
 
 @settings(deadline=None)
@@ -2954,7 +3000,7 @@ _LABEL_NAMES = st.from_regex(r"[A-Za-z_][A-Za-z0-9_]{0,6}", fullmatch=True)
 @given(
     st.one_of(
         st.text(),
-        st.text(alphabet="0123456789abcdefABCDEF \n_+-xX٠", min_size=14, max_size=18),
+        st.text(alphabet="0123456789abcdefABCDEF \n_+-xX\u0660", min_size=14, max_size=18),
         st.text(alphabet='{}=,"\\ \nahost_1', max_size=24),
     )
 )
@@ -2968,15 +3014,18 @@ def test_a_group_argument_parses_exactly_or_is_refused(text: str) -> None:
     label set whose key is that set's, or ValueError naming the text; never
     another exception."""
     try:
-        key, labels = parse_group(text)
+        (key, labels), refusal = parse_group(text), None
     except ValueError as error:
-        assert repr(text) in str(error)
+        key, labels, refusal = "", None, str(error)
+    if refusal is not None:
+        assert repr(text) in refusal
         assert not (len(text) == 16 and set(text) <= _HEX)
+    elif labels is None:
+        assert key == text
+        assert len(key) == 16
+        assert set(key) <= _HEX
     else:
-        if labels is None:
-            assert key == text and len(key) == 16 and set(key) <= _HEX
-        else:
-            assert key == group_key(labels)
+        assert key == group_key(labels)
 
 
 @given(st.dictionaries(_LABEL_NAMES, st.text(), max_size=4))
@@ -2995,8 +3044,10 @@ def test_a_group_written_as_prometheus_writes_it_parses_back(pairs: dict[str, st
 # an API route (the stream route aside).
 
 _ROUTE_WORDS = st.sampled_from(
-    ["", "api", "shard", "checks", "alerts", "timeline", "series", "events", "hot", "cold"]
-    + ["%", "%2F", "%zz", "%C5", "%C5%BC", "+", "ż", "1", "01", "-1", "1-0", "?", "#", "."]
+    [
+        *("", "api", "shard", "checks", "alerts", "timeline", "series", "events", "hot", "cold"),
+        *("%", "%2F", "%zz", "%C5", "%C5%BC", "+", "ż", "1", "01", "-1", "1-0", "?", "#", "."),
+    ]
 )
 _PARAM_NAMES = st.sampled_from(
     ["before", "limit", "check", "group_key", "opening_lsn", "after", "x", "", "%zz", "lim%69t"]
@@ -3286,12 +3337,14 @@ def test_a_journal_opens_at_a_valid_line_or_is_refused_unchanged(
     path = tmp_path_factory.mktemp("journal") / "journal"
     path.write_bytes(raw)
     try:
-        expected = reference_last_position(raw)
-    except Journal.Refused as refusal:
+        expected, refusal = reference_last_position(raw), None
+    except Journal.Refused as error:
+        expected, refusal = None, str(error)
+    if refusal is not None:
         event("refused")
         with pytest.raises(Journal.Refused) as refused:
             Journal(path)
-        assert str(refused.value) == str(refusal)
+        assert str(refused.value) == refusal
         assert path.read_bytes() == raw
         return
     event("no position" if expected is None else "a position")

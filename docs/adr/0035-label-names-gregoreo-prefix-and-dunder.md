@@ -1,6 +1,6 @@
 # 35. Label names: `gregoreo_` for ours that stay in the data, `__x__` for ones never stored
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-20: where a `cluster` label comes from
 - Date: 2026-12-11
 - First applied in: [0034](0034-ha-pairs-a-leader-per-cluster.md)
   (`gregoreo_cluster` and `__replica__`)
@@ -12,7 +12,8 @@ cluster label and replica label (ADR 0034). Others will follow: downsampled
 blocks, system alerts, perhaps labels on alerts sent to receivers.
 
 Each such name can collide with the labels users already have:
-- Kubernetes service discovery gives targets a `cluster` label.
+- Kubernetes service discovery gives targets a `cluster` label (corrected:
+  amended 2026-12-20, below).
 - In Prometheus, a target's label wins over an external label.
 
 Each name can also break the Prometheus compatibility gregoreo is aiming
@@ -68,3 +69,14 @@ setup.
 - The `gregoreo_` namespace is ours. It isn't enforced yet: a sender could
   send its own `gregoreo_…` label. Whether ingest should reject that is open,
   and will be decided when a second `gregoreo_` label appears.
+
+## Amended 2026-12-20: where a `cluster` label comes from
+
+The Context says Kubernetes service discovery gives targets a `cluster`
+label. It does not: Prometheus' Kubernetes service discovery gives
+`__meta_kubernetes_*` labels only, and those are dropped after relabeling
+unless a rule copies them to a label. A `cluster` label is common all the
+same, set by an operator's relabeling rule or as an external label, the
+usual way to tell clusters apart when several write to one store. The
+collision the rule guards against is the same: a short name like
+`cluster` is one a user may already have. The decision stands.

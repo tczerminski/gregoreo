@@ -1,6 +1,11 @@
 # 42. Local recovery: a start reads the hot tail, memory is the hot tail, `gregoreo verify` reads the rest
 
-- Status: Accepted
+- Status: Accepted; "Memory is the hot tail" overtaken by
+  [0032](0032-serve-and-query-are-separate-processes.md)'s amendment of
+  2026-12-13 and the memory budget decided that day: the memory
+  budget rules the held hot tail out at GiB segments, so the samples stay
+  on disk; the duplicate check's form (a bounded window per series or a
+  digest of each request) is open, to be decided in the writer's project
 - Date: 2026-12-12
 - Scope: stage 1 of cold storage, with no backend and no network; stage
   2 (backends as output adapters) is a project of its own
@@ -203,6 +208,13 @@ in the manifest: no fact says it went.
   the facts the deleted segment held.
 
 ### Memory is the hot tail: eviction by position
+
+The plan to keep the hot tail's samples in memory is overtaken 2026-12-13
+(see the status); the eviction described here is what runs today, until the
+writer's project replaces the held hot tail with the duplicate check's
+decided form (open: a bounded window per series or a digest of each
+request). The held samples have one user, the
+duplicate check of a resent batch; `read_series` reads the log on disk.
 
 At each roll the registry drops, per series, the samples older than the new
 hot tail's start, keeping the series' newest sample (`SeriesRegistry.roll`,

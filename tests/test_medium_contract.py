@@ -6,7 +6,7 @@ import pytest
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import (
-    _TORN,
+    TORN,
     Medium,
     MemoryMedium,
     RecordFile,
@@ -128,8 +128,8 @@ def test_invalid_record_followed_by_a_valid_one_is_corruption() -> None:
     m = MemoryMedium()
     f = m.open("x")
     list(f.recover())
-    m.tear("x")
     f.append(1, b"a")
+    m.replace("x", [TORN, *m.content("x")])
     with pytest.raises(WALCorrupted):
         list(m.crash().open("x").recover())
 
@@ -181,15 +181,16 @@ def test_after_a_simulated_crash_the_medium_is_dead() -> None:
     assert list(m.crash().open("x").recover()) == []
 
 
-def test_a_torn_failure_on_a_torn_tail_leaves_one_torn_tail() -> None:
-    # Same rule as tear(): a torn tail torn again is still one torn tail, so
-    # recovery cuts it instead of calling it corruption.
+def test_a_torn_failure_after_a_cut_torn_tail_leaves_one_torn_tail() -> None:
+    # The next process cuts the torn tail before it appends, and its own
+    # append is torn in turn: one torn tail again, which recovery cuts.
     m = MemoryMedium()
     f = m.open("x")
     list(f.recover())
     f.append(1, b"a")
     m.tear("x")
     size = m.size("x")
+    list(f.recover())
     m.fail_after(1, torn=True)
     with pytest.raises(SimulatedCrash):
         f.append(1, b"b")
@@ -295,7 +296,7 @@ def test_base_mismatch_is_refused_and_changes_nothing(medium: Medium) -> None:
     f.append(1, b"a")
     f.close()
     names, size = medium.names(), medium.size(SEGMENT)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"\.seg starts at 1000, not 0"):
         medium.open(SEGMENT, base=0)
     assert medium.names() == names
     assert medium.size(SEGMENT) == size
@@ -312,7 +313,7 @@ def test_base_mismatch_is_refused_and_changes_nothing(medium: Medium) -> None:
 class _MemoryHarness:
     base = 1000
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, _tmp_path: Path) -> None:
         self._medium = MemoryMedium()
 
     def open(self) -> RecordFile:
@@ -327,7 +328,9 @@ class _MemoryHarness:
     def damage_first_record(self) -> None:
         # The model has no bytes to flip; a torn entry in the record's place
         # is what a damaged record is to it.
-        self._medium._files[SEGMENT].entries[0] = _TORN
+        entries = self._medium.content(SEGMENT)
+        entries[0] = TORN
+        self._medium.replace(SEGMENT, entries, 1000)
 
     def restart(self) -> RecordFile:
         self._medium = self._medium.crash()
@@ -509,7 +512,7 @@ def test_a_cut_only_goes_from_a_record_within_the_file(f_factory: _Harness) -> N
     g = f_factory.restart()
     list(g.recover(cut=False))
     for at in (first + 1, g.end + 1, first - 1):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=f"no record starts at {at}$"):
             g.cut_tail(at)
     g.cut_tail(g.end)  # the end itself: nothing to cut
     assert [p for _, _, p in g.read(f_factory.base)] == [b"a"]
@@ -562,7 +565,7 @@ def test_read_from_inside_a_record_is_corruption(f: RecordFile) -> None:
 
 
 def test_oversized_payload_is_refused(f: RecordFile, base: int) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="payload too large"):
         f.append(1, b"x" * (MAX_PAYLOAD_SIZE + 1))
     assert f.append(1, b"x" * MAX_PAYLOAD_SIZE) == base
 
@@ -577,7 +580,7 @@ def test_disk_log_satisfies_the_protocol(tmp_path: Path) -> None:
 
 
 def test_failure_at_a_write_counts_from_one() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="fail_after counts appends from 1"):
         MemoryMedium().fail_after(0)
 
 
@@ -590,7 +593,9 @@ def test_torn_failure_leaves_a_torn_tail_that_recovery_cuts() -> None:
     with pytest.raises(SimulatedCrash):
         f.append(1, b"b")
     after = m.crash()
-    assert after.size("x") > HEADER_SIZE + 1  # the torn bytes are there
+    # The torn bytes are there, fewer than a header: some of a record, never
+    # enough to read as one.
+    assert HEADER_SIZE + 1 < after.size("x") < 2 * HEADER_SIZE + 1
     g = after.open("x")
     assert [lsn for lsn, _, _ in g.recover()] == [first]
     assert after.size("x") == HEADER_SIZE + 1
@@ -631,6 +636,54 @@ def test_a_handle_reads_only_up_to_its_own_end(f_factory: _Harness) -> None:
     a.append(1, b"b")
     assert [lsn for lsn, _, _ in b.read(f_factory.base)] == [first]
     assert [p for _, _, p in b.recover()] == [b"a", b"b"]
+
+
+@pytest.mark.parametrize(
+    ("change", "left"),
+    [("longer", b"abc"), ("shorter", b"a"), ("emptied", b""), ("torn", b"ab")],
+)
+def test_an_append_where_the_file_does_not_end_at_the_handle_s_end_is_refused(
+    f_factory: _Harness, change: str, left: bytes
+) -> None:
+    # The record's LSN would name the handle's end while its bytes land at
+    # the file's: a record no reader finds where its LSN says. Refused,
+    # nothing written, until the handle recovers and knows the file's end.
+    held = f_factory.open()
+    list(held.recover())
+    first = held.append(1, b"a")
+    second = held.append(1, b"b")
+    if change == "torn":
+        f_factory.tear_tail()
+    else:
+        other = f_factory.open()
+        list(other.recover())
+        if change == "longer":
+            other.append(1, b"c")
+        else:
+            other.cut_tail(second if change == "shorter" else first)
+    size = f_factory.size()
+    for _ in range(2):  # refused again too: a refusal does not learn the file's end
+        with pytest.raises(OSError, match="the file does not end at the log's end"):
+            held.append(1, b"d")
+    # A payload no record can hold is refused as that, wherever the file ends.
+    with pytest.raises(ValueError, match="payload too large"):
+        held.append(1, bytes(MAX_PAYLOAD_SIZE + 1))
+    assert f_factory.size() == size
+    assert b"".join(p for _, _, p in held.recover()) == left
+    held.append(1, b"d")
+    assert b"".join(p for _, _, p in held.read(f_factory.base)) == left + b"d"
+
+
+def test_an_append_after_damage_that_left_the_file_s_end_is_accepted(f_factory: _Harness) -> None:
+    # Only where the file ends is looked at, not what it holds: one check
+    # per append, not a read. The damage is the next recovery's to find.
+    f = f_factory.open()
+    list(f.recover())
+    f.append(1, b"a")
+    f.append(1, b"b")
+    f_factory.damage_first_record()
+    end = f.end
+    assert f.append(1, b"c") == end
 
 
 def test_a_closed_handle_refuses_everything_and_changes_nothing(f_factory: _Harness) -> None:

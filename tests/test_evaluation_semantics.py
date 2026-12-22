@@ -27,7 +27,7 @@ import pytest
 from gregoreo.facts.domain import CheckQuarantined, ConfigApplied
 from gregoreo.facts.domain.checks import Check, Duration
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from tests.test_decision_mismatch import CPU, Eager33, _log, _open, double, host
+from tests.test_decision_mismatch import CPU, Eager33, double, host, logged_events, open_checked
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -105,7 +105,12 @@ def test_the_identity_holds_no_clock_and_no_environment() -> None:
     for seed, tz in (("1", "UTC"), ("2", "Asia/Tokyo")):
         env = {**os.environ, "PYTHONHASHSEED": seed, "TZ": tz, "PYTHONPATH": ROOT}
         out = subprocess.run(
-            [sys.executable, "-c", code], env=env, cwd="/", capture_output=True, text=True
+            [sys.executable, "-c", code],
+            env=env,
+            cwd="/",
+            capture_output=True,
+            text=True,
+            check=False,
         )
         assert out.returncode == 0, out.stderr
         found.add(out.stdout.strip())
@@ -120,26 +125,26 @@ def test_a_log_of_another_semantics_meets_new_checks_not_their_mismatches(
     # (its ConfigApplied lists only the new identity), warms up, and nothing
     # is compared against what the old identity recorded.
     m = MemoryMedium()
-    with _open(m, [double(Check)]) as s:
+    with open_checked(m, [double(Check)]) as s:
         s.append_batch([(host("a"), 1, 33.0), (host("b"), 2, 10.0)])
     old = double(Check).identity
     # The contrast: the same release without the bump is a mismatch.
     contrast = m.crash()
-    with _open(contrast, [double(Eager33)]) as s:
+    with open_checked(contrast, [double(Eager33)]) as s:
         assert [q.error.type for q in s.quarantined] == ["DecisionMismatch"]
     _semantics(monkeypatch, 2)
     released = double(Eager33)
     assert released.identity != old
     m = m.crash()
-    with _open(m, [released]) as s:
+    with open_checked(m, [released]) as s:
         assert s.quarantined == ()
         assert s.problems() == ()
-    logged = _log(m)
+    logged = logged_events(m)
     configs = [e.event for e in logged if isinstance(e.event, ConfigApplied)]
     assert [c.identities for c in configs] == [(old,), (released.identity,)]
     assert not [e for e in logged if isinstance(e.event, CheckQuarantined)]
     # And it stays a new check, not a quarantined one, at the next start.
-    with _open(m.crash(), [double(Eager33)]) as s:
+    with open_checked(m.crash(), [double(Eager33)]) as s:
         assert s.quarantined == ()
 
 

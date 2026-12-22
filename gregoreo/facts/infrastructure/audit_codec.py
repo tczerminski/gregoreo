@@ -32,18 +32,15 @@ from gregoreo.facts.domain.audit import (
     TTLDropEntry,
 )
 from gregoreo.facts.domain.checks.base import (
-    CAUSE_CODE,
-    CODE_CAUSE,
     CODE_STATE,
     STATE_CODE,
     Cause,
 )
+from gregoreo.facts.domain.checks.kinds import CAUSE_CODE, CODE_CAUSE
 from gregoreo.facts.infrastructure.event_log import (
-    _CODE_REASON,
-    _REASON_CODE,
+    CODE_REASON,
+    REASON_CODE,
     RecordType,
-    _decode_str,
-    _encode_str,
     decode_check_quarantined,
     decode_config,
     decode_delivered,
@@ -51,7 +48,6 @@ from gregoreo.facts.infrastructure.event_log import (
     decode_delivery_restored,
     decode_ha_config_applied,
     decode_ha_leader_changed,
-    decode_labels,
     decode_retention_forced,
     decode_segment_compacted,
     encode_check_quarantined,
@@ -61,7 +57,6 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_delivery_restored,
     encode_ha_config_applied,
     encode_ha_leader_changed,
-    encode_labels,
     encode_retention_forced,
     encode_segment_compacted,
 )
@@ -70,6 +65,12 @@ from gregoreo.facts.infrastructure.phase_entry_codec import (
     encode_phase_body,
 )
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
+from gregoreo.facts.infrastructure.wire import (
+    decode_labels,
+    decode_str,
+    encode_labels,
+    encode_str,
+)
 
 LOG_ID_SIZE = 16  # as tenant_log.LOG_ID_SIZE; not imported: tenant_log imports this
 # The audit's own format number, first in its header, as a `.col` begins
@@ -173,8 +174,8 @@ def encode_body(entry: AuditEntry) -> bytes:
         match entry:
             case TransitionEntry():
                 parts = [
-                    _encode_str(entry.check),
-                    _encode_str(entry.version),
+                    encode_str(entry.check),
+                    encode_str(entry.version),
                     encode_labels(entry.group),
                     _TRANSITION.pack(
                         STATE_CODE[entry.from_state],
@@ -187,22 +188,22 @@ def encode_body(entry: AuditEntry) -> bytes:
                     parts += [encode_labels(entry.sample.labels), _VALUE.pack(entry.sample.value)]
                 if entry.drop is not None:
                     parts += [
-                        _REASON.pack(_REASON_CODE[entry.drop.reason]),
-                        _encode_str(entry.drop.note),
+                        _REASON.pack(REASON_CODE[entry.drop.reason]),
+                        encode_str(entry.drop.note),
                         encode_labels(entry.drop.series),
                     ]
                 return b"".join(parts)
             case PhaseEntry():
                 return encode_phase_body(entry)
             case CheckRemovedEntry():
-                return _encode_str(entry.check) + _encode_str(entry.version)
+                return encode_str(entry.check) + encode_str(entry.version)
             case ConfigEntry():
                 return encode_config(entry.config)
             case OperatorDropEntry():
                 return b"".join(
                     (
                         _AT.pack(entry.at),
-                        _encode_str(entry.note),
+                        encode_str(entry.note),
                         _COUNT.pack(len(entry.labels)),
                         *(encode_labels(labels) for labels in entry.labels),
                     )
@@ -245,8 +246,8 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
             raise WALCorrupted("trailing bytes in audit entry")
 
     def _decode_transition() -> TransitionEntry:
-        check, pos = _decode_str(body, 0)
-        version, pos = _decode_str(body, pos)
+        check, pos = decode_str(body, 0)
+        version, pos = decode_str(body, pos)
         group, pos = decode_labels(body, pos)
         from_code, to_code, cause_code, timestamp = _unpack(_TRANSITION, body, pos)
         pos += _TRANSITION.size
@@ -263,11 +264,11 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
             sample = DecidingSample(labels, value)
         elif cause is Cause.SERIES_DROPPED:
             (code,) = _unpack(_REASON, body, pos)
-            if code not in _CODE_REASON:
+            if code not in CODE_REASON:
                 raise WALCorrupted(f"unknown drop reason {code} in audit entry")
-            note, pos = _decode_str(body, pos + _REASON.size)
+            note, pos = decode_str(body, pos + _REASON.size)
             series, pos = decode_labels(body, pos)
-            drop = DropCause(_CODE_REASON[code], note, series)
+            drop = DropCause(CODE_REASON[code], note, series)
         _end(pos)
         return TransitionEntry(
             lsn,
@@ -284,7 +285,7 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
 
     def _decode_operator_drop() -> OperatorDropEntry:
         (at,) = _unpack(_AT, body, 0)
-        note, pos = _decode_str(body, _AT.size)
+        note, pos = decode_str(body, _AT.size)
         (count,) = _unpack(_COUNT, body, pos)
         pos += _COUNT.size
         labels = []
@@ -303,8 +304,8 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
             case AuditKind.SERIES_PHASE_CHANGED:
                 entry = decode_phase_body(body, lsn)
             case AuditKind.CHECK_REMOVED:
-                check, pos = _decode_str(body, 0)
-                version, pos = _decode_str(body, pos)
+                check, pos = decode_str(body, 0)
+                version, pos = decode_str(body, pos)
                 _end(pos)
                 entry = CheckRemovedEntry(lsn, check, version)
             case AuditKind.CONFIG_APPLIED:
@@ -376,7 +377,7 @@ def decode_write(stream: bytes) -> list[AuditEntry]:
     return entries
 
 
-def encode_audit_record(more: bool, chunk: bytes) -> bytes:
+def encode_audit_record(*, more: bool, chunk: bytes) -> bytes:
     return _FLAG.pack(more) + chunk
 
 
@@ -384,7 +385,9 @@ def write_records(entries: Sequence[AuditEntry]) -> list[bytes]:
     """The AUDIT payloads of one write: its stream cut into CHUNK-sized parts."""
     stream = encode_write(entries)
     chunks = [stream[i : i + CHUNK] for i in range(0, len(stream), CHUNK)]
-    return [encode_audit_record(i < len(chunks) - 1, chunk) for i, chunk in enumerate(chunks)]
+    return [
+        encode_audit_record(more=i < len(chunks) - 1, chunk=chunk) for i, chunk in enumerate(chunks)
+    ]
 
 
 def decode_audit_record(payload: bytes) -> tuple[bool, bytes]:

@@ -271,9 +271,10 @@ comes from operators feeding it, never from a new kind:
   [0005](adr/0005-data-time-in-checks.md)). With `max_gap`, a sample
   arriving after a longer silence restarts any running wait at that
   sample, its count at 1: the silence can't count towards a debounce. A
-  gap never changes the state by itself. Internally it is an explicit
-  automaton with one extra phase, RESOLVING, which is still FIRING from
-  the outside:
+  gap never changes the state by itself. Internally each series runs
+  the series phase machine (`SeriesPhaseMachine`), an explicit state
+  machine with one extra phase, RESOLVING, which is still FIRING from the
+  outside:
 
   ```mermaid
   stateDiagram-v2
@@ -423,11 +424,12 @@ A duration is one number and one unit (`"90s"`, not `"1m30s"`; no days in
 a check: `"24h"`). `0`, `null` and a zero duration are refused with "omit
 it for no debounce". The old keys `for_duration` and `resolve_for`, and
 `"type": "n_of_m"`, are refused with a message naming the replacement (ADR
-[0043](adr/0043-one-check-type.md)). A threshold is held as a float: a
-number that rounds to the largest float loads as it, whatever its spelling,
-and one that rounds past it, written as an integer (`1` and 400 zeros) or
-with an exponent (`1e400`), of either sign, is refused as "too large"; the
-tokens `NaN`, `Infinity` and
+[0043](adr/0043-one-check-type.md)). A threshold is held as a float. An integer a float cannot hold exactly
+is refused as "not exact" (`'threshold' <n> is not exact as a float, the
+nearest is <float>`); one written with a fraction or an exponent loads as
+`float()` reads it. From 2^1024 - 2^970 up, whatever the spelling (an
+integer of 400 digits, `1e400`) and of either sign, it is refused as "too
+large". The tokens `NaN`, `Infinity` and
 `-Infinity`, which are no JSON numbers, as "the wrong type". See
 `gregoreo/ingest/application/config.py`.
 
@@ -604,7 +606,7 @@ there is no authentication.
   time on a tick of its time axis (close times share one), dated where
   the day changes, a dot and a label at the point pointed at (or picked
   by the arrow keys) saying its series, value and moment, and at a
-  decision its transition, LSN and cause, a time strip of versions, states and events, the check's machine around each edge as a marble diagram, and
+  decision its transition, LSN and cause, a time strip of versions, states and events, the series phase machine around each edge as a marble diagram, and
   its episode timeline beside the definitions of the versions it ran
   under. An open alert's page shows "newer facts · reload" once a fact of
   its episode lands. Every page is headed by its path (`status › check ›

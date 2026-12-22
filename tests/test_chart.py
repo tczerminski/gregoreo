@@ -247,7 +247,8 @@ def test_a_non_transition_row_with_inputs_does_not_name_the_series() -> None:
 
 def test_a_selector_selects_as_a_check_does() -> None:
     exact = Selector(Labels.of(A))
-    assert exact.selects(Labels.of(A)) and not exact.selects(Labels.of({**A, "job": "x"}))
+    assert exact.selects(Labels.of(A))
+    assert not exact.selects(Labels.of({**A, "job": "x"}))
     grouped = Selector(Labels.of(CPU), Labels.of({"host": "a", "rack": ""}))
     assert grouped.selects(Labels.of({**A, "job": "node", "instance": "x:9100"}))
     assert not grouped.selects(Labels.of({**A, "rack": "r1"}))  # rack must be absent or ""
@@ -368,7 +369,8 @@ def test_nan_and_the_infinities_are_strings() -> None:
 
 def test_an_unknown_series_has_no_points_and_says_so() -> None:
     answer = _window(Scripted([_found((), matches=())]), as_of=42)
-    assert answer["points"] == [] and answer["beyond_retention"] is False
+    assert answer["points"] == []
+    assert answer["beyond_retention"] is False
     assert answer["series"] == A
     assert answer["note"] == (
         'no series {"__name__": "cpu", "host": "a"} is defined at LSN 42 in the retained log'
@@ -383,12 +385,15 @@ GROUPED = Selector(Labels.of(CPU), Labels.of({"host": "a"}))
 def test_a_group_with_one_series_charts_it() -> None:
     full = {**A, "job": "node"}
     answer = _window(Scripted([_found(matches=(full,))]), series=GROUPED)
-    assert answer["series"] == full and answer["note"] is None and answer["points"]
+    assert answer["series"] == full
+    assert answer["note"] is None
+    assert answer["points"]
 
 
 def test_a_group_with_no_series_says_so() -> None:
     answer = _window(Scripted([_found((), matches=())]), series=GROUPED, as_of=42)
-    assert answer["series"] is None and answer["points"] == []
+    assert answer["series"] is None
+    assert answer["points"] == []
     assert answer["note"] == (
         'no series of the check\'s matcher {"__name__": "cpu"} in the group {"host": "a"} '
         "is defined at LSN 42 in the retained log"
@@ -398,7 +403,8 @@ def test_a_group_with_no_series_says_so() -> None:
 def test_a_group_with_several_series_names_none_of_them() -> None:
     many = ({**A, "instance": "x:1"}, {**A, "instance": "x:2"})
     answer = _window(Scripted([_found((), matches=many)]), series=GROUPED)
-    assert answer["series"] is None and answer["points"] == []
+    assert answer["series"] is None
+    assert answer["points"] == []
     assert answer["note"] == (
         'the group {"host": "a"} has 2 series of the check\'s matcher {"__name__": "cpu"}, '
         "and no fact says which one decided"
@@ -420,7 +426,7 @@ def test_a_refusal_of_a_group_names_no_series() -> None:
     ],
 )
 def test_beyond_retention_is_a_window_starting_where_samples_were_deleted(
-    lost: int | None, start: int, beyond: bool
+    lost: int | None, start: int, *, beyond: bool
 ) -> None:
     answer = _window(Scripted([_found(lost=lost)]), start=start, end=start + 10)
     assert answer["beyond_retention"] is beyond
@@ -431,14 +437,16 @@ def test_a_file_gone_when_the_pass_opened_it_is_read_again() -> None:
     # log as it is now becomes that, and the pass is read again.
     log = Scripted([LogMoved("wal/0.seg"), _found()], [L2])
     answer = _window(log)
-    assert answer["note"] is None and answer["points"] == [(1, 1.0)]
+    assert answer["note"] is None
+    assert answer["points"] == [(1, 1.0)]
     assert (log.read_calls, log.layout_calls) == (2, 1)
 
 
 def test_a_refusal_on_a_log_standing_still_is_a_note_not_an_exception() -> None:
     log = Scripted([LogRefused("segment 0: WAL corrupted at LSN 9")] * 2, [LogRefused("bad")] * 2)
     answer = _window(log)
-    assert answer["points"] == [] and answer["beyond_retention"] is False
+    assert answer["points"] == []
+    assert answer["beyond_retention"] is False
     assert answer["note"] == "the log refused the read: segment 0: WAL corrupted at LSN 9"
     assert (log.read_calls, log.layout_calls) == (2, 2)
 
@@ -470,7 +478,8 @@ def test_a_layout_caught_mid_deletion_is_read_again() -> None:
 def test_after_three_passes_the_log_moved_under_the_answer_is_a_note() -> None:
     log = Scripted([LogMoved("a"), LogMoved("b"), LogMoved("c")], [L1, L2, L1])
     answer = _window(log)
-    assert RETRIES == 3 and log.read_calls == RETRIES
+    assert RETRIES == 3
+    assert log.read_calls == RETRIES
     assert answer["points"] == []
     assert answer["note"] == (
         "the log changed under the read 3 times; ask again (the last pass: c)"
@@ -482,7 +491,8 @@ def test_a_segment_retention_deleted_under_the_pass_is_accepted() -> None:
     # above it: a RetentionForced deleted it.
     log = Scripted([_found(gone={0: False})], [L2])
     answer = _window(log)
-    assert answer["note"] is None and answer["points"] == [(1, 1.0)]
+    assert answer["note"] is None
+    assert answer["points"] == [(1, 1.0)]
     assert (log.read_calls, log.layout_calls) == (1, 1)
 
 
@@ -511,7 +521,8 @@ def test_a_segment_gone_and_a_layout_that_refuses_is_a_note() -> None:
 def test_a_segment_gone_while_the_layout_moves_is_read_again() -> None:
     log = Scripted([_found(gone={0: False}), _found(((2, 2.0),))], [LogMoved("z")])
     answer = _window(log)
-    assert answer["points"] == [(2, 2.0)] and answer["note"] is None
+    assert answer["points"] == [(2, 2.0)]
+    assert answer["note"] is None
 
 
 def test_segments_gone_under_every_pass_end_in_a_note() -> None:

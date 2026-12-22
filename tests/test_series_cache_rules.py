@@ -9,7 +9,7 @@ import copy
 import threading
 import time
 from array import array
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import replace
 from typing import Any, NoReturn, override
 
@@ -40,8 +40,18 @@ from gregoreo.query.application.chart import (
     series_window,
 )
 from gregoreo.query.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache
-from gregoreo.query.application.series_feed import Block, Cataloged, Change, Columns, Reset, Rolled
+from gregoreo.query.application.series_feed import (
+    Block,
+    Cataloged,
+    Change,
+    Columns,
+    LogFeed,
+    Reset,
+    Rolled,
+)
 from gregoreo.query.application.single_flight import Flights
+from tests.background import in_background
+from tests.test_broad_handlers import Dies
 
 CPU = {"__name__": "cpu"}
 A = {**CPU, "host": "a"}
@@ -63,19 +73,21 @@ def _defined(lsn: int, series: int, host: str) -> Recorded:
     return Recorded(lsn, SeriesDefined(SeriesId(series), Labels.of({**CPU, "host": host})))
 
 
-def _entry(start: int, end: int, newest: int | None, compacted: bool = False) -> ManifestEntry:
+def _entry(start: int, end: int, newest: int | None, *, compacted: bool = False) -> ManifestEntry:
     return ManifestEntry(
         start, end, bytes(32), compacted, bytes(32) if compacted else None, newest, end - start
     )
 
 
-class Script:
+class Script(LogFeed):
     """A LogFeed whose changes the test queues and whose files are dicts."""
+
+    # In the class: the port's are properties, which an instance can't set.
+    problem: str | None = None
+    doubt: str | None = None
 
     def __init__(self) -> None:
         self.queued: list[Any] = []
-        self.problem: str | None = None
-        self.doubt: str | None = None  # the port's: a scripted feed states it too
         self.segs: dict[int, dict[int, list[tuple[int, float]]]] = {}
         self.cols: dict[int, dict[int, list[list[tuple[int, float]]]]] = {}
         self.heads: dict[int, dict[int, int]] = {}
@@ -84,6 +96,7 @@ class Script:
         self.during: dict[str, Exception | Callable[[], object] | None] = {}
         self.wanted: list[Any] = []  # the series each `columns` call asked for
 
+    @override
     def poll(self) -> Iterator[Change]:
         queued, self.queued = self.queued, []
         yield from queued
@@ -96,6 +109,7 @@ class Script:
         if action is not None:
             action()
 
+    @override
     def columns(
         self, start: int, series_ids: Collection[int] | None = None
     ) -> Mapping[int, Columns]:
@@ -107,6 +121,7 @@ class Script:
             if series_ids is None or sid in series_ids
         }
 
+    @override
     def blocks(self, start: int) -> Mapping[int, tuple[Block, ...]]:
         self._call("blocks", start)
         found = {}
@@ -127,20 +142,26 @@ class Script:
             )
         return found
 
+    @override
     def block(self, start: int, block: Block) -> Columns:
         self._call("block", start)
         rows = self.cols[start][block.series_id][block.within]
         return array("Q", [t for t, _ in rows]), array("d", [v for _, v in rows])
 
-    def last_timestamps(self, start: int, compacted: bool) -> Mapping[int, int]:
+    @override
+    def last_timestamps(self, start: int, *, compacted: bool) -> Mapping[int, int]:
         self._call("head", start)
         return self.heads[start]
 
 
 def _scripted(cache_bytes: int = DEFAULT_CACHE_BYTES) -> tuple[Script, SeriesCache]:
-    """Segments 0 (closed, cold) and 100 (active), series 0 (host a) in both,
-    series 1 (host b) in the first only."""
     script = Script()
+    return script, _over(script, cache_bytes)
+
+
+def _over(script: Script, cache_bytes: int = DEFAULT_CACHE_BYTES) -> SeriesCache:
+    """A cache over `script`, given segments 0 (closed, cold) and 100 (active),
+    series 0 (host a) in both, series 1 (host b) in the first only."""
     script.segs[0] = {0: [(1, 1.0), (2, 2.0)], 1: [(1, 9.0)]}
     script.cols[0] = {0: [[(1, 1.0)], [(2, 2.0)]], 1: [[(1, 9.0)]]}
     script.heads = {0: {}, 100: {0: 2, 1: 1}}
@@ -151,7 +172,7 @@ def _scripted(cache_bytes: int = DEFAULT_CACHE_BYTES) -> tuple[Script, SeriesCac
         _sample(110, 0, 3, 3.0),
     ]
     cache.poll()
-    return script, cache
+    return cache
 
 
 def _points(
@@ -222,7 +243,8 @@ def test_retention_drops_a_segment_and_says_so() -> None:
     cache.poll()
     assert cache.layout() == Layout((), 100)
     answer = _cached(cache, A, 0, 100)
-    assert answer["points"] == [(3, 3.0)] and answer["beyond_retention"] is True
+    assert answer["points"] == [(3, 3.0)]
+    assert answer["beyond_retention"] is True
     assert _cached(cache, B, 0, 100)["beyond_retention"] is True
     assert ("head", 100) in script.calls
     calls = len(script.calls)
@@ -281,7 +303,8 @@ def test_a_roll_takes_the_old_hot_segment_out_of_the_hot_tail() -> None:
     assert script.calls == []  # moved into the LRU as they were: not read again
     # Its definition left with it: what the catalog holds is what stays.
     note = _cached(cache, C, 0, 100)["note"]
-    assert note is not None and note.startswith("no series")
+    assert note is not None
+    assert note.startswith("no series")
 
 
 def test_a_fresh_catalog_replaces_and_an_appended_one_adds() -> None:
@@ -300,7 +323,8 @@ def test_a_reset_forgets_everything() -> None:
     _points(cache, "a")
     script.queued = [Reset()]
     cache.poll()
-    assert cache.cold_bytes == 0 and cache.hot_bytes == 0
+    assert cache.cold_bytes == 0
+    assert cache.hot_bytes == 0
     assert _cached(cache, A, 0, 100)["note"] == (
         "the log refused the read: the log is not created yet"
     )
@@ -361,69 +385,61 @@ def test_blocks_decoded_stay_while_the_budget_allows() -> None:
 
 def test_reads_between_polls_from_another_thread_see_whole_polls() -> None:
     script, cache = _scripted()
-    errors: list[BaseException] = []
     stop = threading.Event()
 
     def reader() -> None:
-        try:
-            while not stop.is_set():
-                points = _points(cache, "a", 0, 10**9)
-                times = [t for t, _ in points]
-                assert times == sorted(set(times))
-        except BaseException as error:  # pragma: no cover (reported below)
-            errors.append(error)
+        while not stop.is_set():
+            points = _points(cache, "a", 0, 10**9)
+            times = [t for t, _ in points]
+            assert times == sorted(set(times))
 
-    thread = threading.Thread(target=reader)
-    thread.start()
+    reading = in_background(reader)
     try:
         for i in range(2_000):
             script.queued = [_sample(200 + i, 0, 10 + i)]
             cache.poll()
     finally:
         stop.set()
-        thread.join()
-    assert errors == []
+    reading.result(10)  # raises what the reader raised
     assert len(_points(cache, "a", 0, 10**9)) == 2_003
 
 
-def _read_meanwhile() -> tuple[threading.Thread, list[Any]]:
+def _read_meanwhile(cache: SeriesCache) -> tuple[threading.Thread, list[Any]]:
     """A read from another thread, started now; what it answered, once it did."""
     answered: list[Any] = []
 
     def read() -> None:
-        answered.append(_points(cache_under_test[0], "a"))
+        answered.append(_points(cache, "a"))
 
     thread = threading.Thread(target=read)
     thread.start()
     return thread, answered
 
 
-cache_under_test: list[SeriesCache] = []
-
-
 class _Slow(Script):
-    """A feed whose poll lets a read from another thread run while it streams."""
+    """A feed whose poll lets a read of `cache` from another thread run while it
+    streams, once the test gave it one."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cache: SeriesCache | None = None
+        self.meanwhile: list[Any] = []
 
     @override
     def poll(self) -> Iterator[Change]:
         queued, self.queued = self.queued, []
         for change in queued:
             yield change
-            thread, answered = _read_meanwhile()
-            thread.join(timeout=5)
-            self.meanwhile.append(list(answered))
-
-    meanwhile: list[Any]
+            if self.cache is not None:
+                thread, answered = _read_meanwhile(self.cache)
+                thread.join(timeout=5)
+                self.meanwhile.append(list(answered))
 
 
 def _slow() -> tuple[_Slow, SeriesCache]:
     script = _Slow()
-    script.meanwhile = []
-    base, cache = _scripted()
-    script.segs, script.cols, script.heads = base.segs, base.cols, base.heads
-    cache._feed = script
-    cache_under_test[:] = [cache]
-    return script, cache
+    script.cache = _over(script)
+    return script, script.cache
 
 
 def test_a_poll_streams_without_the_lock_and_applies_at_once() -> None:
@@ -457,12 +473,14 @@ def test_concurrent_first_readers_wait_for_one_load() -> None:
     script.during["columns"] = lambda: time.sleep(0.2)
     answers: list[Any] = []
     threads = [
-        threading.Thread(target=lambda: answers.append(_points(cache, "a"))) for _ in range(8)
+        threading.Thread(target=lambda: answers.append(_points(cache, "a")), daemon=True)
+        for _ in range(8)
     ]
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(10)
+        assert not thread.is_alive()
     assert script.calls == [("columns", 0)]
     assert answers == [[(1, 1.0), (2, 2.0), (3, 3.0)]] * 8
 
@@ -478,12 +496,14 @@ def test_a_failed_load_is_every_waiting_readers_failure() -> None:
     script.during["head"] = None
     answers: list[Any] = []
     threads = [
-        threading.Thread(target=lambda: answers.append(_cached(cache, A, 0, 100))) for _ in range(4)
+        threading.Thread(target=lambda: answers.append(_cached(cache, A, 0, 100)), daemon=True)
+        for _ in range(4)
     ]
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(10)
+        assert not thread.is_alive()
     # One load failed for all four, each read once more (the rule's second
     # pass): the second load succeeds.
     assert all(a["points"] == [(1, 1.0), (2, 2.0), (3, 3.0)] for a in answers)
@@ -511,7 +531,9 @@ def test_a_seg_read_in_part_grows_by_the_series_asked_for() -> None:
     # Bigger on disk than the budget, so read a series at a time, each kept
     # while it fits: a series asked for again is not read again.
     script, cache = _scripted(cache_bytes=10_000)
-    big = ManifestEntry(0, 100, bytes(32), False, None, 2, 100)
+    big = ManifestEntry(
+        0, 100, bytes(32), compacted=False, physical_hash=None, newest_timestamp=2, size=100
+    )
     script.queued = [Rolled(100, (replace(big, size=10**6),)), _sample(110, 0, 3, 3.0)]
     cache.poll()
     assert _points(cache, "a") == [(1, 1.0), (2, 2.0), (3, 3.0)]
@@ -528,22 +550,73 @@ def test_a_seg_read_in_part_grows_by_the_series_asked_for() -> None:
 def test_a_fold_is_applied_without_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     # Built aside: a refold's changes go into the new state as they stream,
     # the lock only taken to swap it in; a fold of 2 x 64 MiB takes seconds.
+    # Seen by a read from another thread, started inside each apply: answered
+    # before the apply ends, or only once the poll let go of the lock.
     script, cache = _scripted()
-    held: list[bool] = []
+    before = [(1, 1.0), (2, 2.0), (3, 3.0)]
+    assert _points(cache, "a") == before  # segment 0 decoded: the reads below load nothing
+    reads: list[tuple[threading.Thread, list[Any]]] = []
+    during: list[Any] = []  # what each read had answered when its apply went on
+    patience = 5.0
     apply = series_state.State.apply
 
     def watched(state: series_state.State, change: series_state.State.Applied) -> None:
-        held.append(cache._lock.locked())
+        thread, answered = _read_meanwhile(cache)
+        thread.join(patience)
+        reads.append((thread, answered))
+        during.append(list(answered))
         apply(state, change)
 
     monkeypatch.setattr(series_state.State, "apply", watched)
     script.heads[200] = {}
-    script.queued = [Reset(), Rolled(200, ()), _sample(210, 0, 7, 7.0)]
+    script.queued = [
+        Reset(),
+        Cataloged(((5, 0, Labels.of(A)),), (), fresh=True),
+        Rolled(200, ()),
+        _sample(210, 0, 7, 7.0),
+    ]
     cache.poll()
-    assert held == [False, False]
-    script.queued = [_sample(220, 0, 8, 8.0)]
+    assert during == [[before]] * 3  # the old log, while the new one is built
+    reads.clear()
+    during.clear()
+    patience = 0.2  # spent whole: these reads wait for the poll
+    script.queued = [_sample(220, 0, 8, 8.0), _sample(230, 0, 9, 9.0)]
     cache.poll()
-    assert held == [False, False, True]  # a poll's changes, applied at once
+    assert during == [[], []]
+    for thread, _ in reads:
+        thread.join(5)
+    # A poll's changes, applied at once: no read saw the first without the second.
+    assert [answered for _, answered in reads] == [[[(7, 7.0), (8, 8.0), (9, 9.0)]]] * 2
+
+
+def _after_another(monkeypatch: pytest.MonkeyPatch, kind: type) -> list[object]:
+    """Every load of columns whose key names a `kind` comes right after another
+    reader's for the same key, which ended and kept what it read; the keys it
+    was done for."""
+    once = Flights.once
+    met: list[object] = []
+
+    def after_another(flights: Flights[Any, Any], key: Any, load: Callable[[], Any]) -> Any:
+        if isinstance(key[2], kind):
+            met.append(key[2])
+            once(flights, key, load)
+        return once(flights, key, load)
+
+    monkeypatch.setattr(Flights, "once", after_another)
+    return met
+
+
+def _counts_exactly(
+    script: Script, cache: SeriesCache, columns: Iterable[Columns], blocks: Iterable[Block]
+) -> None:
+    """`cache` counts these bytes for segment 0, alone in its LRU, and takes the
+    same off when retention deletes the segment."""
+    held = sum(map(series_state.columns_bytes, columns))
+    held += sum(map(series_state.block_bytes, blocks))
+    assert cache.cold_bytes == held > 0
+    script.queued = [Recorded(130, RetentionForced(0, 100, "ttl", 0))]
+    cache.poll()
+    assert cache.cold_bytes == 0
 
 
 def test_a_series_loaded_meanwhile_is_not_loaded_again(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -551,65 +624,42 @@ def test_a_series_loaded_meanwhile_is_not_loaded_again(monkeypatch: pytest.Monke
     # load only after another's load for it ended and kept it: the leader
     # looks again before reading, so one read, and its bytes counted once.
     # The other reader's load is placed right before the leader's, at the
-    # cache's single-flight gate, so a read through the public path meets it.
+    # single-flight gate (Flights.once): the feed is not asked between the
+    # look and the lead, so no hook of a scripted feed runs there.
     script, cache = _scripted(cache_bytes=10_000)
-    big = ManifestEntry(0, 100, bytes(32), False, None, 2, 100)
+    big = ManifestEntry(
+        0, 100, bytes(32), compacted=False, physical_hash=None, newest_timestamp=2, size=100
+    )
     script.queued = [Rolled(100, (replace(big, size=10**6),)), _sample(110, 0, 3, 3.0)]
     cache.poll()
     _points(cache, "a")  # the .seg read in part: series a only
     calls = len(script.calls)
-    once = cache._column_flights.once
-    met: list[tuple[series_state.State, int, object]] = []
-
-    def after_another(
-        key: tuple[series_state.State, int, object], load: Callable[[], Columns]
-    ) -> Columns:
-        if isinstance(key[2], int):  # a series of a .seg read in part
-            met.append(key)
-            once(key, load)
-        return once(key, load)
-
-    monkeypatch.setattr(cache._column_flights, "once", after_another)
-    _points(cache, "b")
+    met = _after_another(monkeypatch, int)  # a series of a .seg read in part
+    assert _points(cache, "b") == [(1, 9.0)]
     assert met  # the other reader's load did come first
-    assert len(script.calls) == calls + 1
-    state = cache._state
-    entry = state.cold[0]
-    assert isinstance(entry, series_state.Cold.Seg)  # a .seg's entry holds series
-    held = sum(series_state.columns_bytes(c) for c in entry.series.values())
-    assert entry.size == state.cold_bytes == held
+    assert script.calls[calls:] == [("columns", 0)]
+    _counts_exactly(script, cache, script.columns(0).values(), [])
 
 
 def test_a_block_decoded_meanwhile_is_not_decoded_again(monkeypatch: pytest.MonkeyPatch) -> None:
     # A reader that saw a block missing leads its decode only after another's
     # decode of it ended and kept it: the leader looks again before reading,
     # so one read per block, and its bytes counted once. The other reader's
-    # decode is placed right before each leader's, at the cache's single-
-    # flight gate, so a read through the cache's public path meets it.
+    # decode is placed right before each leader's, as in the test above.
     script, cache = _scripted(cache_bytes=10**6)
     script.queued = [Recorded(120, SegmentCompacted(0, 100, bytes(32), 1))]
     cache.poll()
-    once = cache._column_flights.once
-    met: list[tuple[series_state.State, int, object]] = []
-
-    def after_another(
-        key: tuple[series_state.State, int, object], load: Callable[[], Columns]
-    ) -> Columns:
-        if isinstance(key[2], tuple):  # a block's place: (offset, within)
-            met.append(key)
-            once(key, load)
-        return once(key, load)
-
-    monkeypatch.setattr(cache._column_flights, "once", after_another)
+    met = _after_another(monkeypatch, tuple)  # a block's place: (offset, within)
     assert _points(cache, "a") == [(1, 1.0), (2, 2.0), (3, 3.0)]
     assert met  # the other reader's decode did come first
     assert script.calls.count(("block", 0)) == 2  # series a's two blocks, each read once
-    state = cache._state
-    entry = state.cold[0]
-    assert isinstance(entry, series_state.Cold.Col)  # a .col's entry holds blocks
-    held = sum(series_state.columns_bytes(c) for c in entry.decoded.values())
-    held += sum(series_state.block_bytes(b) for found in entry.blocks.values() for b in found)
-    assert entry.size == state.cold_bytes == held
+    index = script.blocks(0)
+    _counts_exactly(
+        script,
+        cache,
+        [script.block(0, block) for block in index[0]],
+        [block for found in index.values() for block in found],
+    )
 
 
 class _Streaming(Script):
@@ -625,56 +675,74 @@ class _Streaming(Script):
 
 
 def test_two_pollers_at_once_apply_each_change_once() -> None:
-    base, cache = _scripted()
     script = _Streaming()
-    script.segs, script.cols, script.heads = base.segs, base.cols, base.heads
-    cache._feed = script
+    cache = _over(script)
     script.queued = [_sample(120 + i, 0, 4 + i, float(4 + i)) for i in range(10)]
-    threads = [threading.Thread(target=cache.poll) for _ in range(2)]
+    threads = [threading.Thread(target=cache.poll, daemon=True) for _ in range(2)]
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(10)
+        assert not thread.is_alive()
     assert _points(cache, "a") == [(t, float(t)) for t in range(1, 4)] + [
         (t, float(t)) for t in range(4, 14)
     ]
 
 
-def test_a_waiter_raises_its_own_error_caused_by_the_leaders() -> None:
-    script, cache = _scripted()
-    key = (cache._state, 0, None)
+def _raised_by_both(error: BaseException) -> tuple[BaseException, BaseException]:
+    """What the leader and a waiter raise when the load both want fails with
+    `error`, the waiter surely waiting on the leader's flight by then."""
+    looked = threading.Event()
+
+    class Key:
+        """A key that says when the waiter looked it up: under the lock a load's
+        end needs, so the leader's flight is found, never missed."""
+
+        @override
+        def __hash__(self) -> int:
+            if threading.current_thread() is not leader:
+                looked.set()
+            return 0
+
+        @override
+        def __eq__(self, other: object) -> bool:
+            return self is other
+
+    flights: Flights[Key, None] = Flights()  # the load never returns: it raises
+    key = Key()
     started, release = threading.Event(), threading.Event()
-    raised: list[BaseException] = []
 
     def load() -> NoReturn:
         started.set()
-        release.wait()
-        raise LogMoved("segment 0 is gone")
+        assert release.wait(5)
+        raise error
 
-    def lead() -> None:
+    def once(raised: list[BaseException]) -> None:
         try:
-            cache._flights.once(key, load)
-        except LogMoved as error:
-            raised.append(error)
+            flights.once(key, load)
+        except BaseException as caught:  # noqa: BLE001 (what each raised is the test's to read)
+            raised.append(caught)
 
-    leader = threading.Thread(target=lead)
+    leaders: list[BaseException] = []
+    leader = threading.Thread(target=once, args=(leaders,), daemon=True)
     leader.start()
-    started.wait()
-    waiter: list[BaseException] = []
-
-    def wait() -> None:
-        try:
-            cache._flights.once(key, load)
-        except LogMoved as error:
-            waiter.append(error)
-
-    other = threading.Thread(target=wait)
-    other.start()
-    time.sleep(0.1)  # the waiter finds the leader's flight and waits on it
+    assert started.wait(5)
+    waiters: list[BaseException] = []
+    waiter = threading.Thread(target=once, args=(waiters,), daemon=True)
+    waiter.start()
+    assert looked.wait(5)
     release.set()
-    leader.join()
-    other.join()
-    [leaders], [own] = raised, waiter
+    leader.join(5)
+    waiter.join(5)
+    assert not leader.is_alive()
+    assert not waiter.is_alive()
+    [own], [waited] = leaders, waiters
+    return own, waited
+
+
+def test_a_waiter_raises_its_own_error_caused_by_the_leaders() -> None:
+    leaders, own = _raised_by_both(LogMoved("segment 0 is gone"))
+    assert type(leaders) is type(own) is LogMoved
     assert own is not leaders
     assert own.__cause__ is leaders
     assert own.args == leaders.args
@@ -696,7 +764,7 @@ def test_a_part_read_seg_loaded_across_its_compaction_is_not_kept() -> None:
 
     script.during["columns"] = compacted_meanwhile
     assert _points(cache, "a", 0, 3) == [(1, 1.0), (2, 2.0)]
-    assert 0 not in cache._state.cold
+    assert cache.cold_bytes == 0  # nothing kept: an entry has bytes
     calls = len(script.calls)
     assert _points(cache, "b", 0, 3) == [(1, 9.0)]
     assert ("columns", 0) not in script.calls[calls:]
@@ -710,38 +778,32 @@ class _Odd(Exception):
 
 
 def test_a_waiter_still_fails_when_the_leaders_error_cannot_be_copied() -> None:
-    flights: Flights[str, None] = Flights()  # the load never returns: it raises
-    started, release = threading.Event(), threading.Event()
+    leaders, own = _raised_by_both(_Odd("segment 0", 7))
+    assert type(leaders) is _Odd
+    assert type(own) is LogRefused
+    assert str(own) == "segment 0 (7)"
+    assert own.__cause__ is leaders
 
-    def load() -> NoReturn:
-        started.set()
-        release.wait()
-        raise _Odd("segment 0", 7)
 
-    def lead() -> None:
-        with pytest.raises(_Odd):
-            flights.once("k", load)
+class _EndsWhenCopied(Exception):
+    """An error whose copy ends the process: made once by the leader's load,
+    the second time by a waiter's copy."""
 
-    leader = threading.Thread(target=lead)
-    leader.start()
-    started.wait()
-    waited: list[BaseException] = []
+    made = 0
 
-    def wait() -> None:
-        try:
-            flights.once("k", load)
-        except LogRefused as error:
-            waited.append(error)
+    def __init__(self, *args: object) -> None:
+        type(self).made += 1
+        if type(self).made > 1:
+            raise Dies("a copy that ends the process")
+        super().__init__(*args)
 
-    other = threading.Thread(target=wait)
-    other.start()
-    time.sleep(0.1)  # the waiter finds the leader's flight and waits on it
-    release.set()
-    leader.join()
-    other.join()
-    [error] = waited
-    assert str(error) == "segment 0 (7)"
-    assert isinstance(error.__cause__, _Odd)
+
+def test_a_copy_that_ends_the_process_reaches_the_waiter() -> None:
+    # LogRefused stands in for an error that cannot be copied, never for a
+    # process that is ending.
+    leaders, own = _raised_by_both(_EndsWhenCopied("segment 0"))
+    assert type(leaders) is _EndsWhenCopied
+    assert type(own) is Dies
 
 
 def test_a_retention_of_the_active_segment_is_refused_and_changes_nothing() -> None:

@@ -38,6 +38,7 @@ from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_explorer, open_live_shard
 from gregoreo.query.application import fragments
+from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.chart import ChartAnswer
 from gregoreo.query.application.evidence import Definitions, check, evidence, shard, timeline
 from gregoreo.query.application.fact_text import GLYPHS, Row, glyph, words
@@ -53,7 +54,7 @@ from gregoreo.query.application.fragments import (
 )
 from gregoreo.query.application.live_shard import LiveShard, Reader
 from gregoreo.query.application.page_parts import fact_row
-from gregoreo.query.application.pages import check_page, episode_page
+from gregoreo.query.application.pages import check_page
 from gregoreo.query.application.timeline_html import timeline_page, timeline_rows
 from gregoreo.query.domain.episodes import Position
 from gregoreo.query.domain.shard_view import ShardView
@@ -95,7 +96,8 @@ def assert_html_whole(text: str) -> None:
     stack: list[str] = []
     for tag, _ in structure(text).tags:
         if tag.startswith("/"):
-            assert stack and stack[-1] == tag[1:], (tag, stack[-3:])
+            assert stack, (tag, stack[-3:])
+            assert stack[-1] == tag[1:], (tag, stack[-3:])
             stack.pop()
         elif tag not in ("meta", "link", "img"):
             stack.append(tag)
@@ -166,10 +168,12 @@ def test_the_reader_says_caught_up_catching_up_or_why_it_stopped() -> None:
     assert "caught up" in tree(reader_event(READER)).text()
     assert "catching up" in tree(reader_event({**READER, "caught_up": False})).text()
     degraded = reader_event({**READER, "audit_problem": "torn", "poller_failure": "E: x"})
-    assert "torn" in tree(degraded).text() and "E: x" in tree(degraded).text()
+    assert "torn" in tree(degraded).text()
+    assert "E: x" in tree(degraded).text()
     assert "degraded" in degraded
     event = reader_event(READER)
-    assert 'hx-swap-oob="true"' in event and 'id="reader"' in event
+    assert 'hx-swap-oob="true"' in event
+    assert 'id="reader"' in event
 
 
 @pytest.mark.parametrize(
@@ -185,7 +189,8 @@ def test_a_doubt_says_retrying_and_why_never_stopped(
     doubting[key] = "[Errno 24] Too many open files"
     found = tree(reader_event(doubting))
     text = found.text()
-    assert "retrying" in text and "stopped" not in text, text
+    assert "retrying" in text, text
+    assert "stopped" not in text, text
     assert f"{file} could not be read ([Errno 24] Too many open files); retrying" in text, text
     assert "retrying" not in tree(reader_event(READER)).text()
 
@@ -276,7 +281,8 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path: 
         groups = [g.classes() for g in svg.tagged("g")]
         assert sum("threshold" in c for c in groups) == 2
         assert sum("marker" in c for c in groups) == 2  # the opening and the closing decisions
-    assert "threshold 0.9" in html and "threshold 0.8" in html
+    assert "threshold 0.9" in html
+    assert "threshold 0.8" in html
     # Closed by a sample: closed, with its cause, never the green ok of a state.
     [h1] = tree(html).tagged("h1")
     assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["closed"]
@@ -300,7 +306,8 @@ def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_n
     with explored(data) as explorer:
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
-    assert found is not None and found["closed"] is not None
+    assert found is not None
+    assert found["closed"] is not None
     html = episode_page(found, CHART)
     page = tree(html)
     [h1] = page.tagged("h1")
@@ -311,13 +318,15 @@ def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_n
     assert status.having("data-badge")[0].text() == "closed · removed"
     # Closed: its state will not change again, so no "current", and no stream.
     assert one(status.tagged("h2"), "headings").text() == "status"
-    assert page.having("sse-connect") == [] and page.having("id", "newer-facts") == []
+    assert page.having("sse-connect") == []
+    assert page.having("id", "newer-facts") == []
     assert page.having("data-span") == []
     [link] = [a for a in status.tagged("a") if "LSN" in a.text()]
     assert link.text() == f"LSN {found['closed']['lsn']}"
     assert page.by_id("strip").having("data-legend") == []  # a marble's own is required
     states = {s for strip in strips(page.by_id("strip")) for s in segment_states(strip)}
-    assert "pending" not in states and states, states
+    assert "pending" not in states, states
+    assert states, states
 
 
 def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_names_them() -> None:
@@ -329,7 +338,8 @@ def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_nam
     pending = 0
     for strip in strips(page.by_id("strip")):
         states = segment_states(strip)
-        assert "pending" in states and "resolving" not in states, states
+        assert "pending" in states, states
+        assert "resolving" not in states, states
         for g in strip.tagged("g"):
             if "s-pending" in g.classes():
                 [title] = [c for c in g.children if getattr(c, "tag", None) == "title"]
@@ -491,7 +501,7 @@ _FIXED = {
     *("firing", "quarantine", "ended", "caught_up", "audit_problem", "series_problem"),
     *("poller_failure", "data", "sample", "check_quarantined", "quarantined", "x"),
     *("audit_doubt", "series_doubt"),
-    *("delivery_failing", "wall", "notification"),
+    *("delivery_failing", "wall", "notification", "position", "offset", "index"),
 }
 
 
@@ -504,13 +514,15 @@ def test_every_key_of_the_reader_fixture_is_a_fixed_text() -> None:
 
 
 def test_every_fixed_text_of_the_failing_fixture_is_a_fixed_text() -> None:
-    """The draw that once failed, pinned: `text="delivery_failing"` was the
+    """The draws that once failed, pinned: `text="delivery_failing"` was the
     fixture's own kind, so the fragment's shape changed with the text (a
     delivery_failing row is drawn as one, with its icon), not an escaping
-    fault. As with `audit_doubt`, an `@example` would bypass the filter, so
-    the pin is this: the failing fixture's kind, its clock and its key are
-    excluded from the texts."""
+    fault; `text="index"` renamed a key of its `position` in `_plain` (a
+    KeyError in the title). As with `audit_doubt`, an `@example` would
+    bypass the filter, so the pin is this: the failing fixture's kind, its
+    clock and its keys are excluded from the texts."""
     assert {"delivery_failing", "wall", "notification"} <= _FIXED
+    assert {"position", "offset", "index"} <= _FIXED
 
 
 @settings(deadline=None)
@@ -598,12 +610,12 @@ def folded(*entries: AuditEntry) -> tuple[ShardView, list[tuple[tuple[int, int],
     """A view and the rows of its last write, as the poller hands them over."""
     view = fold(*entries)
     last = entries[-1].lsn
-    rows = [(position, entry) for entry, position in _placed(view, entries) if entry.lsn == last]
+    rows = [(position, entry) for entry, position in _placed(entries) if entry.lsn == last]
     return view, rows
 
 
 def _placed(
-    view: ShardView, entries: Sequence[AuditEntry]
+    entries: Sequence[AuditEntry],
 ) -> list[
     tuple[
         TransitionEntry
@@ -733,7 +745,7 @@ def test_a_page_patched_write_by_write_reads_as_a_fresh_render(
 
 
 def _drive(
-    tmp_path_factory: pytest.TempPathFactory, steps: Iterable[str], per_write: bool = False
+    tmp_path_factory: pytest.TempPathFactory, steps: Iterable[str], *, per_write: bool = False
 ) -> None:
     data = tmp_path_factory.mktemp("m") / "data"
     data.mkdir()
@@ -774,9 +786,9 @@ def _drive(
 
 
 def test_a_delta_renders_its_own_rows_whatever_the_history(monkeypatch: pytest.MonkeyPatch) -> None:
-    rendered: list[Row] = []
+    rendered: list[tuple[Row, str | None]] = []
     monkeypatch.setattr(
-        fragments, "fact_row", spy(fact_row, lambda row, ident=None: rendered.append(row))
+        fragments, "fact_row", spy(fact_row, lambda row, ident=None: rendered.append((row, ident)))
     )
     sizes = []
     for history in (PAGE_ROWS + 10, 2_000):  # both past a page: each delta trims one row
@@ -878,8 +890,9 @@ def test_a_page_from_any_position_resumed_reads_as_a_fresh_render(
             behind = True
             while behind:
                 behind = live.tick()
-                pages[live.position] = page_of(live._explorer.view)
-        fresh = shown(page_of(live._explorer.view))
+                page, _, position = live.snapshot(page_of)
+                pages[position] = page
+        fresh = shown(live.snapshot(page_of)[0])
         assert len(pages) > len(RESUME_STEPS)
         for position, page in pages.items():
             event = live.changes_after(position)

@@ -34,11 +34,7 @@ import pytest
 from gregoreo.facts.domain import Labels, RetentionForced, SegmentCompacted, SeriesId
 from gregoreo.facts.domain.checks import Check, Duration
 from gregoreo.facts.domain.series import (
-    OutOfOrderSample,
     Sample,
-    SampleConflict,
-    TooFarInFuture,
-    TooOld,
 )
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType, decode_retention_forced
@@ -51,14 +47,14 @@ from gregoreo.facts.infrastructure.tenant_log import (
 )
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from tests import restart_tools
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
-from tests.stores import bounds, compact_inline, copied, forge_snapshots
-from tests.test_compaction_crashes import _opened
-from tests.test_disk_crashes import _Unsynced
-from tests.test_manifest import _agrees
-from tests.test_quarantine import _copy
-from tests.test_snapshots import _down
+from tests.stores import compact_inline, copied, definitions, forge_snapshots, log_of, with_log
+from tests.test_compaction_crashes import opened_medium
+from tests.test_disk_crashes import Unsynced
+from tests.test_manifest import manifest_agrees
+from tests.test_quarantine import copy_of
 
 _SEGMENT_SIZE = 64
 _LOG_ID = bytes(range(16))
@@ -78,7 +74,7 @@ def _bad_snapshot(log: TenantLog, *args: Any, **kwargs: Any) -> TimeSeriesStore:
     every roll raises ValueError before anything of it is written."""
     bad = {SeriesId(999): (Sample(0, 0.0), 0)}
     forge_snapshots(log, lambda taken: replace(taken, newest_samples=bad))
-    return TimeSeriesStore(log, *args, **kwargs)
+    return with_log(TimeSeriesStore(log, *args, **kwargs), log)
 
 
 # --- the steps ------------------------------------------------------------------------
@@ -112,13 +108,13 @@ def _write(t: int, hosts: tuple[str, ...] = _HOSTS) -> Step:
 def _clock(now: int) -> Step:
     """The wall clock moves; no write, so no crash can cut it."""
 
-    def move(store: TimeSeriesStore, clock: Clock) -> None:
+    def move(_store: TimeSeriesStore, clock: Clock) -> None:
         clock.now = now
 
     return move
 
 
-def _compact(store: TimeSeriesStore, clock: Clock) -> None:
+def _compact(store: TimeSeriesStore, _clock: Clock) -> None:
     assert compact_inline(store) is not None
 
 
@@ -126,7 +122,7 @@ def _refused_roll(t: int) -> Step:
     """A batch whose roll refuses its snapshot: ValueError, the batch durable."""
 
     def write(store: TimeSeriesStore, clock: Clock) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="newest sample of series 999, not in last_timestamps"):
             _write(t)(store, clock)
 
     return write
@@ -212,24 +208,53 @@ RESTARTS: dict[str, Callable[[Medium], TenantLog]] = {"full_read": _full_read, "
 Answers = tuple[Any, ...]
 
 
-def _answers(store: TimeSeriesStore, resends: tuple[Resend, ...] = ()) -> Answers:
+def _answers(store: TimeSeriesStore, state: State) -> Answers:
+    retention = state.scenario.retention
+    oldest = None if retention is None else state.clock.now - retention.ttl_ms
     return (
         store.latest({}),
         store.read_series({}, 0, 2**62),
         store.pending,
-        tuple(_resend(store, *r) for r in resends),
+        _decisions(store, state.scenario.resends, oldest),
+        restart_tools.held(store, oldest),
     )
 
 
-def _resend(store: TimeSeriesStore, labels: dict[str, str], t: int, value: float) -> str:
-    """What the store would answer a resend, decided as append_batch decides it
-    (RecordBatch, with the store's bounds) but not written: a model is taken
-    at every boundary of a run, and writing would change the run."""
-    try:
-        events = store._registry.batch(*bounds(store)).record(Labels.of(labels), Sample(t, value))
-    except (OutOfOrderSample, SampleConflict, TooOld, TooFarInFuture) as error:
-        return type(error).__name__
-    return "duplicate" if not events else "new"
+def _decisions(
+    store: TimeSeriesStore, resends: tuple[Resend, ...], oldest: int | None
+) -> tuple[str, ...]:
+    """What the store is to answer the resends, sent as one batch: the rule of
+    docs/adr/0042 ("Memory is the hot tail") written here plainly, over the
+    samples the store holds and each series' newest time. Not asked of the
+    store: a model is taken at every boundary of a run, and a batch would
+    change the run. `_restarted` asks a restart, and holds it to this."""
+    labels = {d.series_id: d.labels for d in definitions(store)}
+    times = restart_tools.snapshot_now(store).last_timestamps
+    newest = {labels[series_id]: t for series_id, t in times.items()}
+    values = {(k, x.timestamp): x.value for _, k, x in store.held({})}
+
+    def decide(series: Labels, t: int, value: float) -> str:
+        if oldest is not None and t < oldest:
+            return "TooOld"
+        if series not in newest or t > newest[series]:
+            newest[series] = t
+            return "new"
+        if (series, t) not in values:
+            return "OutOfOrderSample"
+        return "duplicate" if values[series, t] == value else "SampleConflict"
+
+    return tuple(decide(Labels.of(k), t, value) for k, t, value in resends)
+
+
+def _resent(store: TimeSeriesStore, resends: tuple[Resend, ...]) -> tuple[str, ...]:
+    """What the store answers the resends, sent as one batch."""
+    result = store.append_batch(resends)
+    answers = ["new"] * len(resends)
+    for i, error in result.rejected:
+        answers[i] = type(error).__name__
+    for i in result.duplicates:
+        answers[i] = "duplicate"
+    return tuple(answers)
 
 
 @dataclass
@@ -288,12 +313,13 @@ def _open(
 ) -> TimeSeriesStore:
     tenant = (log or _local)(m)
     try:
-        return (store or scenario.store)(
-            tenant, _checks(), _down(), clock=clock, retention=scenario.retention
+        opened = (store or scenario.store)(
+            tenant, _checks(), restart_tools.down(), clock=clock, retention=scenario.retention
         )
     except BaseException:
         tenant.close()
         raise
+    return with_log(opened, tenant, m)
 
 
 class _Boundaries:
@@ -315,7 +341,7 @@ class _Boundaries:
     def __init__(self, medium: Medium, boundary: Callable[[], None]) -> None:
         self.medium, self._boundary = medium, boundary
 
-    def appending(self, rtype: int, payload: bytes) -> None:
+    def appending(self, rtype: int, _payload: bytes) -> None:
         if rtype == RecordType.RETENTION_FORCED:
             self._boundary()
 
@@ -402,10 +428,10 @@ def _models(name: str) -> Models:
     facts: list[Any] = []
 
     def observe(store: TimeSeriesStore) -> None:
-        models.answers.append(_answers(store, state.scenario.resends))
+        models.answers.append(_answers(store, state))
         if state.at == 0 and len(models.answers) > 1:
             models.ends.append(len(models.answers) - 1)
-        facts[:] = [r.event for r in store._log.replay(0)]
+        facts[:] = [r.event for r in log_of(store).replay(0)]
 
     _run(MemoryMedium(), state, observe)
     assert len(models.ends) == len(SCENARIOS[name].steps) + 1
@@ -429,14 +455,16 @@ def _models(name: str) -> Models:
 
 def _restarted(open_medium: Callable[[], Medium], state: State, restart: str) -> Answers:
     """What a restart of the medium answers, its log checked against its files."""
-    with _opened(open_medium()) as m:
+    with opened_medium(open_medium()) as m:
         # A plain store, whatever the scenario ran: a store whose rolls
         # refuse their snapshot wrote nothing of them, and a restart
         # rolls as any store would.
         store = _open(state.scenario, m, state.clock, RESTARTS[restart], TimeSeriesStore)
         try:
-            _agrees(store._log, m)
-            return _answers(store, state.scenario.resends)
+            manifest_agrees(log_of(store), m)
+            answers = _answers(store, state)
+            assert _resent(store, state.scenario.resends) == answers[3]
+            return answers
         finally:
             store.close()
 
@@ -522,9 +550,9 @@ def _disk_check(state: State, restart: str) -> Callable[[Path], None]:
 
             def twin() -> Callable[[], DiskMedium]:
                 copy = shutil.copytree(root, f"{scratch}/copy")
-                return lambda: DiskMedium(copy, base_of, ops=_Unsynced())
+                return lambda: DiskMedium(copy, base_of, ops=Unsynced())
 
-            _verify(lambda: DiskMedium(root, base_of, ops=_Unsynced()), state, restart, twin)
+            _verify(lambda: DiskMedium(root, base_of, ops=Unsynced()), state, restart, twin)
 
     return check
 
@@ -617,29 +645,30 @@ def test_a_crash_inside_the_restart_s_own_deletions_is_repaired_by_the_next() ->
     # state the files check tolerates.
     leftover = _leftovers()
     state = State(SCENARIOS["ttl_delete"], clock=Clock(1200))
-    log = _full_read(_copy(leftover))
+    log = _full_read(copy_of(leftover))
     facts = [r.event for r in log.recover()[1] if isinstance(r.event, RetentionForced)]
     log.close()
     assert len(facts) >= 2
     assert all(segment_name(f.start) in leftover.names() for f in facts)
-    with _opened(_copy(leftover)) as m:
+    with opened_medium(copy_of(leftover)) as m:
         clean = _open(state.scenario, m, state.clock)
         try:
             assert not any(segment_name(f.start) in m.names() for f in facts)
-            expected = _answers(clean)
+            expected = _answers(clean, state)
         finally:
             clean.close()
 
     def restart(m: MemoryMedium) -> None:
-        m._files.update(_copy(leftover)._files)  # the leftover state, no write counted
+        for name in leftover.names():  # the leftover state, no write counted
+            m.replace(name, leftover.content(name), base_of(name))
         _open(state.scenario, m, state.clock).close()
 
     def check(m: MemoryMedium) -> None:
-        with _opened(m) as medium:
+        with opened_medium(m) as medium:
             again = _open(state.scenario, medium, state.clock)
             try:
-                _agrees(again._log, medium)
-                assert _answers(again) == expected
+                manifest_agrees(log_of(again), medium)
+                assert _answers(again, state) == expected
             finally:
                 again.close()
 

@@ -43,7 +43,7 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import PATH, serve
 from gregoreo.ingest.adapters.remote_write.status import StatusView, render_status, series_text
 from gregoreo.ingest.application import TimeSeriesStore, delivery
-from tests.stores import memory_events
+from tests.stores import log_of, memory_events, open_test_store
 
 WAIT = 10  # seconds: only ever reached when a test is already failing
 POISON = 666.0
@@ -175,7 +175,8 @@ def test_a_quarantine_without_a_cause_has_cause_null_too() -> None:
     # The key is there, null: one shape per problem, whatever the kind.
     _, body = _rendered(_view([_quarantine(cause=None)], {"high_latency@3f9a1c": 0}))
     [problem] = body["problems"]
-    assert "cause" in problem and problem["cause"] is None
+    assert "cause" in problem
+    assert problem["cause"] is None
     assert problem["impact"] == "the check is blind; 0 open alerts quarantined"
 
 
@@ -361,12 +362,12 @@ def test_a_restart_from_a_snapshot_with_nothing_after_it_is_at_the_snapshot() ->
     # Retention may have deleted every event before the snapshot: the newest
     # durable thing the store knows of is the snapshot, at its segment's start.
     medium = MemoryMedium()
-    store = open_memory_store(medium, [BuggyCheck()], Notifier(), segment_size=1)
+    store = open_test_store(medium, [BuggyCheck()], Notifier(), segment_size=1)
     [lsn] = store.append_batch([_sample("a", 1, 0.1)]).lsns  # then rolls: a snapshot past it
     assert lsn is not None
-    [segment] = [s for s in store._log.segments() if s.start > lsn]
+    [segment] = [s for s in log_of(store).segments() if s.start > lsn]
     store.close()
-    again = open_memory_store(medium.crash(), [BuggyCheck()], Notifier(), segment_size=1)
+    again = open_test_store(medium.crash(), [BuggyCheck()], Notifier(), segment_size=1)
     assert again.status_view().durable_lsn == segment.start
 
 
@@ -377,15 +378,15 @@ def test_a_roll_is_durable_live_as_after_a_restart() -> None:
     # writer (on_durable), so /status publishes the same.
     medium = MemoryMedium()
     told: list[int] = []
-    store = open_memory_store(medium, [BuggyCheck()], Notifier(), segment_size=1)
+    store = open_test_store(medium, [BuggyCheck()], Notifier(), segment_size=1)
     store.on_durable(told.append)
     [lsn] = store.append_batch([_sample("a", 1, 0.1)]).lsns  # then rolls
     assert lsn is not None
-    [segment] = [s for s in store._log.segments() if s.start > lsn]
+    [segment] = [s for s in log_of(store).segments() if s.start > lsn]
     assert store.status_view().durable_lsn == segment.start
     assert told[-1] == segment.start
     store.close()
-    again = open_memory_store(medium.crash(), [BuggyCheck()], Notifier(), segment_size=1)
+    again = open_test_store(medium.crash(), [BuggyCheck()], Notifier(), segment_size=1)
     assert again.status_view().durable_lsn == segment.start
 
 
@@ -420,13 +421,12 @@ def _serving(store: TimeSeriesStore) -> Iterator[str]:
 
 def _get(url: str, timeout: float = WAIT, path: str = "/status") -> tuple[int, str, dict[str, Any]]:
     try:
-        with urllib.request.urlopen(url + path, timeout=timeout) as r:
-            assert r.headers["Cache-Control"] == "no-store"
-            return r.status, r.headers["Content-Type"], json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        with e:  # its body is a temporary file: closed, not left to the collector
-            assert e.headers["Cache-Control"] == "no-store"
-            return e.code, e.headers["Content-Type"], json.loads(e.read())
+        answer = urllib.request.urlopen(url + path, timeout=timeout)
+    except urllib.error.HTTPError as refused:
+        answer = refused  # an answer too, with its status
+    with answer as r:  # an error's body is a temporary file: closed, not left to the collector
+        assert r.headers["Cache-Control"] == "no-store"
+        return r.status, r.headers["Content-Type"], json.loads(r.read())
 
 
 def _head(url: str, path: str) -> tuple[int, dict[str, Any], bytes]:
@@ -515,13 +515,14 @@ def test_a_server_with_both_kinds_answers_503_every_field_pinned() -> None:
     assert failing < quarantined
 
 
-class Stuck:
+class Stuck(delivery.Notifier):
     """A notifier that blocks in notify() until released."""
 
     def __init__(self) -> None:
         self.entered = threading.Event()
         self.release = threading.Event()
 
+    @override
     def notify(self, notification: Notification) -> Sequence[Receipt]:
         self.entered.set()
         assert self.release.wait(WAIT), "never released"
@@ -594,4 +595,5 @@ def test_the_store_says_a_batch_is_durable_before_its_round() -> None:
     # Durable through the sample's decisions, which follow it in its record.
     [(call, [durable])] = told
     assert lsn is not None
-    assert call == "notify" and durable > lsn
+    assert call == "notify"
+    assert durable > lsn

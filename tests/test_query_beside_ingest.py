@@ -34,6 +34,8 @@ from tests.explain_store import Receipts, hot, tenant
 from tests.stores import (
     after_each_roll,
     before_each_delete,
+    log_of,
+    medium_of,
     open_disk_store,
     read_segment,
     tenant_log,
@@ -66,7 +68,7 @@ def _same_as_a_query_started_now(live: LiveShard, data: Path) -> int:
     _clean(answer)
     assert answer == ReadShardAnswer(**shard(fresh(data).view), reader=answer["reader"])
     charts = 0
-    newest = live._series.newest
+    newest = live.newest()
     with open_series_log(data) as log:
         checked = live.check("hot")
         assert checked is not None
@@ -121,7 +123,7 @@ class Ingest:
         if start is None:
             return False
         log = tenant_log(self.store)
-        built = compacted.build(log.log_id, start, read_segment(log._medium, start))
+        built = compacted.build(log.log_id, start, read_segment(medium_of(self.store), start))
         assert self.store.compaction_begin(start)
         self.tick()
         n = len(built.records)
@@ -177,10 +179,12 @@ def test_query_follows_appends_rolls_compactions_and_retention(
                 while ingest.compact():
                     compactions += 1
             charted = max(charted, _same_as_a_query_started_now(live, data))
-        segments = ingest.store._log.segments()
+        segments = log_of(ingest.store).segments()
         # What the history reached: otherwise the test proves less than it says.
-        assert ingest.retentions > 0 and segments[0].start > 0
-        assert compactions > 0 and any(s.compacted for s in segments)
+        assert ingest.retentions > 0
+        assert segments[0].start > 0
+        assert compactions > 0
+        assert any(s.compacted for s in segments)
         assert charted >= 6
 
 

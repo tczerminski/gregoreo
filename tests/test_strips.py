@@ -140,7 +140,8 @@ def test_the_version_bands_lie_in_the_version_lane(data: Path) -> None:
     # unrecorded one's beside its chip).
     # An unrecorded version's word too narrow to fit is "?".
     words = re.findall(r'<text x="[^"]*" y="([^"]*)" fill="[^"]*">(@[^<]*|\?)</text>', drawn)
-    assert len(words) == 2 and all(float(y) == 4 + 18 / 2 + 4 for y, _ in words), words
+    assert len(words) == 2, words
+    assert all(float(y) == 4 + 18 / 2 + 4 for y, _ in words), words
 
 
 TITLED = re.compile(r'<g class="([^"]*)"[^>]*><title>([^<]*)</title>')
@@ -202,7 +203,8 @@ def test_a_wall_clock_fact_is_drawn_as_placed_and_says_where(data: Path) -> None
     found = explained(data, config=tenant(hot(0.8)))
     drawn = episode_strip(found, 0, 10_000, 800)
     walls = re.findall(r'<g class="mark[^"]*wall"[^>]*><title>([^<]*)</title>', drawn)
-    assert walls and all("placed" in title for title in walls)
+    assert walls
+    assert all("placed" in title for title in walls)
     assert all("wall clock" in title or "(no clock)" in title for title in walls)
     assert any("config change" in title for title in walls)
     # The tick under the icon, in the mark or in the SVG that places it.
@@ -211,7 +213,8 @@ def test_a_wall_clock_fact_is_drawn_as_placed_and_says_where(data: Path) -> None
         drawn,
     )
     timed = re.findall(r'<g class="mark"[^>]*><title>([^<]*)</title>', drawn)
-    assert timed and not any("placed" in title for title in timed)
+    assert timed
+    assert not any("placed" in title for title in timed)
     assert all("data clock" in title for title in timed)
 
 
@@ -222,7 +225,8 @@ def test_a_quarantine_lays_frozen_over_the_firing_alert(data: Path) -> None:
     found = explained(data, "nanny", tenant(nanny()))
     states = assert_every_state_segment_has_text(episode_strip(found, 0, 10_000, 800))
     assert [s["class"] for s in states] == ["seg s-ok", "seg s-firing", "seg s-quarantined"]
-    assert "quarantined" in states[-1]["title"] and "(derived)" in states[-1]["title"]
+    assert "quarantined" in states[-1]["title"]
+    assert "(derived)" in states[-1]["title"]
 
 
 def test_a_frozen_alert_closed_by_its_removal_ends_removed(data: Path) -> None:
@@ -327,21 +331,39 @@ def test_pending_and_resolving_draw_hatched_in_their_destinations_colour() -> No
     ]
     assert states[1]["fill"] == "url(#hatch-pending)"
     assert states[3]["fill"] == "url(#hatch-resolving)"
-    assert states[1]["text"] == "pending" and states[3]["text"] == "resolving"
+    assert states[1]["text"] == "pending"
+    assert states[3]["text"] == "resolving"
+
+
+def test_the_same_state_again_extends_its_segment_titled_by_its_first_decision() -> None:
+    """FIRING announced again at 200 decides no new state: one segment from 100
+    to the resolve, and its title is the decision that began it."""
+    found = fixture_evidence(
+        ("ok", "firing", 100), ("firing", "firing", 200), ("firing", "ok", 300)
+    )
+    spans = state_spans(found, placed(found), 0, 500)
+    assert [(s.kind, s.start, s.end) for s in spans] == [
+        ("ok", 0, 100),
+        ("firing", 100, 300),
+        ("ok", 300, 500),
+    ]
+    assert spans[1].title.startswith("ok → firing (sample) · LSN 1 · "), spans[1].title
 
 
 def test_without_pending_facts_no_pending_segment_is_drawn(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     drawn = episode_strip(explained(data), 0, 10_000, 800)
-    assert "s-pending" not in drawn and "s-resolving" not in drawn
+    assert "s-pending" not in drawn
+    assert "s-resolving" not in drawn
 
 
 def test_when_says_the_clock_or_that_there_is_none() -> None:
     assert when(None, None) == "no time of its own (no clock)"
     # The moment and its clock, never the epoch's milliseconds.
     said = when(1_765_000_000_000, "wall")
-    assert said.startswith("2025-12-06T05:46:40Z") and "wall clock" in said, said
+    assert said.startswith("2025-12-06T05:46:40Z"), said
+    assert "wall clock" in said, said
     assert "1765000000000" not in said, said
 
 
@@ -458,7 +480,7 @@ def test_a_quarantine_closed_by_a_config_of_other_checks_is_an_instant() -> None
             }
         ],
     )
-    spans, lo, hi = history_spans(found)
+    spans, _, _ = history_spans(found)
     assert [(s.kind, s.start, s.end) for s in spans] == [("quarantined", 10, 11), ("dead", 11, 21)]
 
 
@@ -529,6 +551,30 @@ def test_a_check_firing_in_two_overlapping_groups_is_one_firing_span() -> None:
     spans, _, _ = history_spans(found)
     # Closed and reopened at one LSN by the same group: one segment, not two.
     assert [(s.kind, s.start, s.end) for s in spans] == [("ok", 1, 5), ("firing", 5, 31)]
+
+
+def test_a_history_span_says_its_whole_range_and_the_groups_it_is_of() -> None:
+    """One config after another keeps the check live: one span, titled from the
+    first LSN to the last. Group b firing beside a is another span: its title
+    names both."""
+    found = _history(
+        30,
+        "live",
+        [{"from": 1, "to": 5}, {"from": 5, "to": None}],
+        [_episode({"host": "a"}, 10, None), _episode({"host": "b"}, 20, None, "1" * 16)],
+        [],
+    )
+    spans, _, _ = history_spans(found)
+    assert [(s.kind, s.start, s.end) for s in spans] == [
+        ("ok", 1, 10),
+        ("firing", 10, 20),
+        ("firing", 20, 31),
+    ]
+    assert [s.title.split(" · ")[:2] for s in spans] == [
+        ["ok: live, nothing firing", "LSN 1 to 9"],
+        ["firing: host=a", "LSN 10 to 19"],
+        ["firing: host=a, host=b", "LSN 20 to 30"],
+    ]
 
 
 def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail() -> None:
@@ -646,14 +692,17 @@ def test_a_quarantine_by_a_lagging_group_never_moves_frozen_back_along_the_axis(
     spans = state_spans(found, facts, 0, 2 * DAY)
     # OK until a opened (not cut a day early at b's sample), then FROZEN from
     # a's last data-time fact on: a's FIRING is covered, never pushed back.
-    assert spans[0].kind == "ok" and spans[0].end == DAY + 1_000
+    assert spans[0].kind == "ok"
+    assert spans[0].end == DAY + 1_000
     frozen = spans[-1]
-    assert frozen.kind == "quarantined" and frozen.start >= last_data
+    assert frozen.kind == "quarantined"
+    assert frozen.start >= last_data
     assert all(s.start >= last_data for s in spans[1:]), spans
 
     drawn = episode_strip(found, 0, 2 * DAY, 800)
     states = assert_every_state_segment_has_text(drawn)
-    assert states[0]["class"] == "seg s-ok" and states[-1]["class"] == "seg s-quarantined"
+    assert states[0]["class"] == "seg s-ok"
+    assert states[-1]["class"] == "seg s-quarantined"
     marks = re.findall(r'<g class="mark wall"[^>]*><title>([^<]*)</title>', drawn)
     [title] = [html.unescape(m) for m in marks if m.startswith("quarantined")]
     # Its failing sample, by its labels, and that sample's own (data) time.

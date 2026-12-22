@@ -47,7 +47,7 @@ class SeriesRegistry:
         # used by the write path (push routes per series, see the store).
         self._postings: dict[tuple[str, str], dict[SeriesId, None]] = {}
         # Newest sample time per series: what the out-of-order guard checks
-        # (RecordBatch). Kept apart from the samples on purpose (docs/adr/0027):
+        # (RecordScratchpad). Kept apart from the samples on purpose (docs/adr/0027):
         # after a restart from a snapshot, or once retention drops a series'
         # samples, the samples no longer say how far a series got, and a late
         # sample must still be refused. One int per series; a snapshot
@@ -144,21 +144,21 @@ class SeriesRegistry:
         return [(sid, self._by_id[sid].labels) for sid in self._matching(matcher)]
 
     def record(self, labels: Labels, sample: Sample) -> list[DomainEvent]:
-        """The events one sample produces; changes no state (see RecordBatch).
+        """The events one sample produces; changes no state (see RecordScratchpad).
 
         `[]` for an exact duplicate (a retained sample with the same time and
         value, bit for bit): accepted, and nothing to write. A refusal raises
         (OutOfOrderSample, SampleConflict), never returns `[]`.
         """
-        return self.batch().record(labels, sample)
+        return self.scratchpad().record(labels, sample)
 
-    def batch(self, oldest: int | None = None, newest: int | None = None) -> RecordBatch:
+    def scratchpad(self, oldest: int | None = None, newest: int | None = None) -> RecordScratchpad:
         """Decide the events of several samples before any of them is applied.
 
         With bounds, a sample older than `oldest` or newer than `newest` is
         refused (TooOld, TooFarInFuture): the tenant's retention window.
         """
-        return RecordBatch(self, oldest, newest)
+        return RecordScratchpad(self, self._by_labels, self._last, oldest, newest)
 
     def evict_before(self, timestamp: int) -> None:
         """Drop every sample older than `timestamp` (retention, docs/adr/0029).
@@ -232,9 +232,14 @@ class SeriesRegistry:
             if series.samples
         }
 
-    def held(self) -> int:
-        """The samples held in memory, every series' summed: what eviction bounds."""
-        return sum(len(series.samples) for series in self._by_id.values())
+    def held_samples(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
+        """Every held sample of the series whose labels include `matcher`, series in id
+        order, each in time order; a copy, so no caller reaches a `Series`."""
+        return [
+            (sid, self._by_id[sid].labels, sample)
+            for sid in self._matching(matcher)
+            for sample in self._by_id[sid].samples
+        ]
 
     def apply(self, event: DomainEvent, lsn: int) -> None:
         """Apply an event written at `lsn`: the only place state changes."""
@@ -245,7 +250,7 @@ class SeriesRegistry:
                 # Below the counter: an ID some series had, perhaps dropped
                 # since. IDs are never reused (docs/adr/0030): a Delivered,
                 # a snapshot or a reader holding the old ID would otherwise
-                # mean another series. RecordBatch never does this, so only a
+                # mean another series. RecordScratchpad never does this, so only a
                 # log that contradicts itself gets here; recovery refuses it
                 # first, as corruption (TenantLog).
                 if series_id < self._next_id:
@@ -290,14 +295,14 @@ class SeriesRegistry:
                 pass  # deliveries, configs, HA and problem facts hold no series
 
 
-class RecordBatch:
+class RecordScratchpad:
     """Decides the events of a batch of samples without changing the registry.
 
     The registry only changes in `apply`, after the events are durable. A
     batch is written as a whole before anything is applied, so deciding its
     second sample must already see what its first one would do: a new series
     defined earlier in the batch, a later timestamp for a series that already
-    got one. This keeps those effects on the side, in the batch.
+    got one. This keeps those effects on the side, in the scratchpad.
 
     `undo` takes back the last `record`, for a sample the log then refuses to
     encode (labels too long): it must not leave a definition behind that later
@@ -305,9 +310,18 @@ class RecordBatch:
     """
 
     def __init__(
-        self, registry: SeriesRegistry, oldest: int | None = None, newest: int | None = None
+        self,
+        registry: SeriesRegistry,
+        by_labels: Mapping[Labels, Series],
+        last: Mapping[SeriesId, int],
+        oldest: int | None,
+        newest: int | None,
     ) -> None:
+        # The registry's own maps, read-only here. Options were its public
+        # `get` and `last_timestamp` (a call more, twice per sample) or this.
         self._registry = registry
+        self._registry_by_labels = by_labels
+        self._registry_last = last
         self._oldest, self._newest = oldest, newest
         self._new: dict[Labels, SeriesId] = {}  # series defined in this batch
         self._last: dict[SeriesId, int] = {}  # newest timestamp per series in this batch
@@ -330,14 +344,14 @@ class RecordBatch:
             raise TooOld(f"sample at {sample.timestamp} is older than {self._oldest}")
         if self._newest is not None and sample.timestamp > self._newest:
             raise TooFarInFuture(f"sample at {sample.timestamp} is after {self._newest}")
-        series = self._registry._by_labels.get(labels)
+        series = self._registry_by_labels.get(labels)
         if series is not None or labels in self._new:
             series_id = series.id if series is not None else self._new[labels]
             # This batch's newest time, else the registry's (not its newest
             # sample: see SeriesRegistry._last). A series has one either way.
             last = self._last.get(series_id)
             if last is None:
-                last = self._registry._last[series_id]
+                last = self._registry_last[series_id]
             if sample.timestamp <= last:
                 # Defined here, not at the top: only a sample not after its
                 # series' last time pays for the closures, never one in order.

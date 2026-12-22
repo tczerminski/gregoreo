@@ -91,7 +91,7 @@ def _module_name(path: Path) -> str:
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
-def _absolute(module: str | None, level: int, importer: str, is_package: bool) -> str:
+def _absolute(module: str | None, level: int, importer: str, *, is_package: bool) -> str:
     """The absolute name of `from <dots><module> import ...` in `importer`."""
     if level == 0:
         assert module is not None
@@ -103,7 +103,7 @@ def _absolute(module: str | None, level: int, importer: str, is_package: bool) -
     return ".".join([*base, module] if module else base)
 
 
-def imports(source: str, importer: str, is_package: bool = False) -> list[str]:
+def imports(source: str, importer: str, *, is_package: bool = False) -> list[str]:
     """Every module `source` imports, absolute, in order; escapes as their name."""
     found = []
     for node in ast.walk(ast.parse(source)):
@@ -111,13 +111,13 @@ def imports(source: str, importer: str, is_package: bool = False) -> list[str]:
             case ast.Import(names=names):
                 found += [alias.name for alias in names]
             case ast.ImportFrom(module=module, level=level):
-                found.append(_absolute(module, level, importer, is_package))
+                found.append(_absolute(module, level, importer, is_package=is_package))
             case ast.Name(id=name) | ast.Attribute(attr=name) if name in ESCAPES:
                 found.append(name)
     return found
 
 
-def followed(source: str, importer: str, is_package: bool = False) -> list[str]:
+def followed(source: str, importer: str, *, is_package: bool = False) -> list[str]:
     """The modules `source` may load: what `imports` names, and X.Y for `from X import Y`.
 
     X.Y is only a candidate: Y may be a name defined in X, not a module;
@@ -129,17 +129,17 @@ def followed(source: str, importer: str, is_package: bool = False) -> list[str]:
             case ast.Import(names=names):
                 found += [alias.name for alias in names]
             case ast.ImportFrom(module=module, level=level, names=names):
-                base = _absolute(module, level, importer, is_package)
+                base = _absolute(module, level, importer, is_package=is_package)
                 found += [base, *(f"{base}.{alias.name}" for alias in names)]
             case _:
                 pass  # imports alone are followed
     return found
 
 
-def refusals(source: str, importer: str, is_package: bool = False) -> list[str]:
+def refusals(source: str, importer: str, *, is_package: bool = False) -> list[str]:
     """Why `source` breaks the check contract, one line per import; empty if it doesn't."""
     wrong = []
-    for name in imports(source, importer, is_package):
+    for name in imports(source, importer, is_package=is_package):
         if name in ESCAPES or name.split(".")[0] in ESCAPES:
             wrong.append(f"{importer}: {name!r} loads or runs code past the allowlist")
         elif name not in ALLOWED and not (
@@ -176,7 +176,7 @@ def _scanned() -> dict[str, Path]:
             continue
         seen[name] = path
         source = path.read_text(encoding="utf-8")
-        targets = followed(source, name, path.name == "__init__.py") + _ancestors(name)
+        targets = followed(source, name, is_package=path.name == "__init__.py") + _ancestors(name)
         for target in targets:
             if target.startswith("gregoreo.") and (found := _path_of(target)) is not None:
                 todo.append(found)
@@ -191,7 +191,9 @@ def test_every_check_module_imports_only_pure_modules() -> None:
     wrong = [
         line
         for name, path in sorted(scanned.items())
-        for line in refusals(path.read_text(encoding="utf-8"), name, path.name == "__init__.py")
+        for line in refusals(
+            path.read_text(encoding="utf-8"), name, is_package=path.name == "__init__.py"
+        )
     ]
     assert not wrong, "\n".join(wrong) + f"\nsee {CONTRACT}"
 
@@ -236,7 +238,8 @@ def test_an_impure_import_is_refused_naming_module_and_import(source: str) -> No
 )
 def test_a_dynamic_import_is_refused(source: str) -> None:
     lines = refusals(source, "gregoreo.facts.domain.checks.fake")
-    assert lines and all("past the allowlist" in line for line in lines)
+    assert lines
+    assert all("past the allowlist" in line for line in lines)
 
 
 @pytest.mark.parametrize(
@@ -262,7 +265,8 @@ def test_a_dynamic_import_is_refused(source: str) -> None:
 )
 def test_a_builtin_escape_is_refused(source: str) -> None:
     lines = refusals(source, "gregoreo.facts.domain.checks.fake")
-    assert lines and all("past the allowlist" in line for line in lines)
+    assert lines
+    assert all("past the allowlist" in line for line in lines)
 
 
 @pytest.mark.parametrize(

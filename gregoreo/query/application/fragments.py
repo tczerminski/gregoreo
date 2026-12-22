@@ -108,6 +108,7 @@ from gregoreo.query.domain.shard_view import ShardView
 __all__ = [
     "PAGE_ROWS",
     "Assets",
+    "checks_section",
     "delta_fragments",
     "page_model",
     "page_renderers",
@@ -115,6 +116,7 @@ __all__ = [
     "reader_event",
     "reset_fragments",
     "status_page",
+    "stream_url",
     "timeline_from",
     "timeline_page",
     "unknown",
@@ -334,7 +336,7 @@ def checks_section(rows: Sequence[CheckRow]) -> str:
 # The open alerts.
 
 
-def told_html(notified: bool) -> str:
+def told_html(*, notified: bool) -> str:
     """Whether anyone was told: sent ✓, or not sent ✗. The mark once: a check
     icon beside the ✓ read as "✓ ✓"."""
     return (
@@ -374,7 +376,7 @@ def open_alerts(alerts: Sequence[BoardAlert], newest: int | None = None) -> str:
             f'<div class="value">{esc(_value_text(opened, alert["threshold"]))}</div>'
             f'<div class="since">{time_html(opened["at"], opened["clock"])}'
             f" {firing_html(opened, None, newest)}</div>"
-            f"{told_html(alert['notified'])}</li>"
+            f"{told_html(notified=alert['notified'])}</li>"
         )
     body = (
         f'<ul class="rows alerts">{"".join(rows)}</ul>'

@@ -1,6 +1,7 @@
 # 14. Measured against a real VictoriaMetrics + vmalert, stack against stack
 
-- Status: Accepted; amended 2026-12-13: the mixed workload's 3-of-5 rules
+- Status: Accepted; amended 2026-12-20: the in-process poll's rows publish
+  outcomes and data-time delay only; amended 2026-12-13: the mixed workload's 3-of-5 rules
   became `threshold` with `Samples(3)` ([0043](0043-one-check-type.md))
 - Date: 2026-12-09
 - Supersedes: the push-vs-poll cost comparison of ADR 0012
@@ -58,8 +59,9 @@ process.
   - gregoreo: until the notifier is called.
 - vmalert runs with VictoriaMetrics' defaults (30 s latency offset and eval
   delay), plus one run tuned to 1 s.
-- The in-process poll stays as a model of *when* a poller looks (latency,
-  misses) and leaves the cost charts.
+- The in-process poll stays as a model of *when* a poller looks (outcomes and
+  data-time delay, no latency or processing time since 2026-12-20) and
+  leaves the cost charts.
 
 ## Consequences
 

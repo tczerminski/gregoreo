@@ -10,7 +10,6 @@ import fcntl
 import os
 import re
 from collections.abc import Callable
-from types import TracebackType
 
 from gregoreo.facts.infrastructure import wal
 from gregoreo.facts.infrastructure.wal import WriteAheadLog
@@ -110,7 +109,7 @@ class DiskMedium:
     def __init__(
         self,
         directory: str | os.PathLike[str],
-        base_of: Callable[[str], int] = lambda n: 0,
+        base_of: Callable[[str], int] = lambda _n: 0,
         *,
         ops: FileOps | None = None,
         read_only: bool = False,
@@ -170,12 +169,7 @@ class DiskMedium:
     def __enter__(self) -> DiskMedium:
         return self
 
-    def __exit__(
-        self,
-        kind: type[BaseException] | None,
-        error: BaseException | None,
-        trace: TracebackType | None,
-    ) -> None:
+    def __exit__(self, *_exc: object) -> None:
         self.close()
 
     def close(self) -> None:

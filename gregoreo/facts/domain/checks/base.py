@@ -3,28 +3,25 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision
-from gregoreo.facts.domain.checks.kinds import CAUSE_CODE, CODE_CAUSE, Cause
+from gregoreo.facts.domain.checks.decisions import Decision
+from gregoreo.facts.domain.checks.kinds import Cause
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.projection import Projection
 from gregoreo.facts.domain.series import SeriesId
 
 if TYPE_CHECKING:
-    # Only for DecidingProjection.batch's annotation, evaluated lazily (PEP
-    # 649): batch.py imports series_state.py, which imports this module, so
+    # Only for DecidingProjection.scratchpad's annotation, evaluated lazily (PEP
+    # 649): scratchpad.py imports series_state.py, which imports this module, so
     # a runtime import here would be a cycle.
-    from gregoreo.facts.domain.checks.batch import CheckBatch
+    from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 
 __all__ = [
-    # CAUSE_CODE, CODE_CAUSE, Cause and AlertChanged are defined in kinds.py
-    # and decisions.py, re-exported here: every module that imported them
-    # from base keeps working.
-    "CAUSE_CODE",
-    "CODE_CAUSE",
+    # Cause is defined in kinds.py and listed here too: it is the type of a
+    # Notification's `cause`, and the readers of a notification take both
+    # from this module.
     "CODE_STATE",
     "STATE_CODE",
     "Alert",
-    "AlertChanged",
     "AlertTransition",
     "Cause",
     "CheckRemoved",
@@ -200,9 +197,9 @@ class DecidingProjection(Projection, Protocol):
         to take after each record it applies: a second outbox, see Check)."""
         ...
 
-    def batch(self) -> CheckBatch:
+    def scratchpad(self) -> CheckScratchpad:
         """A batch's decisions before its samples are durable, the check left as
-        it was: `define`, `decide`, `undo` (see CheckBatch)."""
+        it was: `define`, `decide`, `undo` (see CheckScratchpad)."""
         ...
 
     def alerts(self) -> list[Alert]:

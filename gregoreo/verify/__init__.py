@@ -181,7 +181,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
             )
             return report, log.gone()
         except MalformedState as error:
-            # As the composition root reports it (_open): damage in a snapshot.
+            # As the composition root reports it (open_store_over): damage in a snapshot.
             raise WALCorrupted(f"snapshot: {error}") from error
         finally:
             log.close()

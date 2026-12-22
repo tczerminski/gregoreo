@@ -40,10 +40,26 @@ recorded. A gotcha that spans packages stays in the root
   old resends would make memory grow with the TTL again and make live and
   restart decide differently. Prometheus and vmagent resend within minutes,
   and the hot tail at 64 MiB covers hours.
-- **Where:** `SeriesRegistry.roll`, `RecordBatch.record`'s `_is_duplicate` and `Series.value_at`,
+- **Where:** `SeriesRegistry.roll`, `RecordScratchpad.record`'s `_is_duplicate` and `Series.value_at`,
   ADR [0042](../../../docs/adr/0042-local-recovery.md) ("The behaviour that changes for
   users"), [0029](../../../docs/adr/0029-retention-ttl-per-tenant.md) (amendment, local
   recovery).
+
+### `held` shows a sample past the TTL that `latest` leaves out
+
+- **You might expect:** `TimeSeriesStore.held` and `latest` agree on each
+  series' newest sample.
+- **What happens:** once a sample is older than the TTL, `latest` leaves it
+  out at once, and `held` still gives it until the next roll. A restart
+  evicts by the clock as it starts, so there `held` lacks it already: to
+  compare a live store with a restart, compare what is within the TTL.
+- **Why:** `latest` is bounded by the clock when it is read; memory is freed
+  at a roll. `held` says what memory holds, or it could not show that an
+  eviction happened. A resend of such a sample is refused as too old either
+  way, held or not.
+- **Where:** `TimeSeriesStore.held`, `SeriesRegistry.evict_before`, ADR
+  [0042](../../../docs/adr/0042-local-recovery.md) ("Memory is the hot tail"),
+  [0029](../../../docs/adr/0029-retention-ttl-per-tenant.md).
 
 ### One bad sample does not fail its batch
 
@@ -54,6 +70,42 @@ recorded. A gotcha that spans packages stays in the root
   rest of the batch is written.
 - **Where:** [docs/features.md](../../../docs/features.md#group-commit), ADR [0013](../../../docs/adr/0013-group-commit-one-record-per-batch.md),
   [0037](../../../docs/adr/0037-labels-normalized-at-ingest.md).
+
+### An integer threshold of `2**53 + 1` is refused, `2**53 + 2` loads
+
+- **You might expect:** any integer threshold up to the largest float loads.
+- **What happens:** the config refuses an integer threshold a float cannot
+  hold exactly, naming the nearest float: `9007199254740993` is refused
+  ("not exact as a float, the nearest is 9007199254740992.0"), while
+  `9007199254740994` loads. Above `2**53` only some integers have a float
+  of their own, so `10**308` is refused too, and is written `1e308`. A number
+  with a fraction or an exponent says it is a float and is not refused.
+- **Why:** the check holds its threshold as a float, the one value it
+  compares and its version hashes. Rounding silently would decide on a
+  number the file does not say.
+- **Where:** `load_config` (`_build_check`), `Check.__init__`, ADR
+  [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md)
+  (amendment 2026-12-20).
+
+### The writer thread ending ends the process
+
+- **You might expect:** a `SystemExit` or another `BaseException` raised on
+  the writer thread (in a batch, a posted item, or while it reports a log
+  failure) ends that thread only, and the server keeps answering.
+- **What happens:** the writer is crash-only. Ending any way but `stop()`
+  calls `on_fatal`, once, and the process exits (70). The first view is
+  computed by `start()` on its caller's thread before the thread exists, so
+  what it raises comes out of `start()` unchanged and no thread is started.
+  Through `serve`, the exit is not at once: `serve`'s `on_fatal` shuts the
+  server down and returns, the writer thread then closes the store, and the
+  process exits only after the handlers' `close_timeout`. The dying batch's
+  senders get no answer (no refusal is set, unlike after a log failure),
+  and a close that hangs holds the exit. A known limit of the writer thread.
+- **Why:** a server whose writer is gone would queue requests nobody writes.
+  One way out (the process ends) and one way back (recovery from the WAL).
+- **Where:** `Writer.start` in `gregoreo/ingest/infrastructure/writer.py`;
+  ADR [0033](../../../docs/adr/0033-remote-write-ingestion.md) (amendment
+  2026-12-22); `tests/test_writer.py`.
 
 ## Delivery
 

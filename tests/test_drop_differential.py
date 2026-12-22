@@ -11,8 +11,8 @@ decide nothing. Then a fresh check applies the whole log at once, as a
 replay does, and decides the same list.
 
 The phase and the window come from the check's own state before the drop:
-how samples move a series is the phase machine's to test
-(tests/test_phase_machine.py); what a drop does with it is this file's.
+how samples move a series is the series phase machine's to test
+(tests/test_series_phase_equivalence.py); what a drop does with it is this file's.
 """
 
 import math
@@ -113,6 +113,7 @@ OPS = st.lists(
 def test_a_drop_decides_the_table_s_edges_live_and_on_replay(
     debounce: Debounce | None,
     resolve_debounce: Debounce | None,
+    *,
     by_host: bool,
     ops: list[tuple[str, str, float, int] | tuple[str, set[str]]],
 ) -> None:

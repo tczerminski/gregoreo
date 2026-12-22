@@ -42,7 +42,7 @@ from tests.audit_entries import config, fold, leader
 from tests.board_tools import tree
 from tests.explain_store import TEMP, WALL, A, B, Receipts, Switch, hot, warm
 from tests.page_tools import answered, apply_swaps, shown
-from tests.stores import audit_writes, open_disk_store
+from tests.stores import audit_writes, log_of, open_disk_store
 from tests.test_deltas import rows_after
 from tests.test_fragments import folded, page_of
 from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
@@ -118,7 +118,8 @@ def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed: dict[str
                 continue
             lsn = _lsn_titled(row.attrs["title"])
             found = FACT_ID.fullmatch(row.attrs.get("id", ""))
-            assert found and int(found[1]) == lsn, (path, row.attrs.get("id"), lsn)
+            assert found, (path, row.attrs.get("id"), lsn)
+            assert int(found[1]) == lsn, (path, row.attrs.get("id"), lsn)
             by_lsn.setdefault(lsn, []).append(int(found[2]))
         for lsn, indices in by_lsn.items():
             assert len(set(indices)) == len(indices), (path, lsn, indices)
@@ -143,9 +144,10 @@ def test_the_timeline_trim_deletes_each_row_by_its_own_id(monkeypatch: pytest.Mo
         if n.attrs.get("id", "").startswith("f-")
     ]
     view, _ = folded(*entries)
-    delta = delta_fragments(view, rows_after(view, entries, 4))
+    delta = delta_fragments(view, rows_after(entries, 4))
     deleted = re.findall(r'<li hx-swap-oob="delete" id="([^"]+)">', delta)
-    assert deleted and all(FACT_ID.fullmatch(i) for i in deleted), deleted
+    assert deleted, deleted
+    assert all(FACT_ID.fullmatch(i) for i in deleted), deleted
     assert set(deleted) <= set(drawn), (deleted, drawn)
     page = apply_swaps(page_of(before), delta)
     assert shown(page) == shown(page_of(view))
@@ -195,7 +197,7 @@ def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_p
             store.append(A, 1_000 * (i + 1), value)
         store.append(A, 5_000, 0.5)
         quarantined = next(
-            r.lsn for r in store._log.replay(0) if isinstance(r.event, CheckQuarantined)
+            r.lsn for r in log_of(store).replay(0) if isinstance(r.event, CheckQuarantined)
         )
     [index] = [
         i
@@ -282,7 +284,9 @@ def test_a_delivery_banner_links_to_its_fact_when_the_fact_is_not_its_writes_fir
     data = tmp_path / "data"
     with open_disk_store(data, [hot(), warm()], Once(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-        failing = next(r.lsn for r in store._log.replay(0) if isinstance(r.event, DeliveryFailing))
+        failing = next(
+            r.lsn for r in log_of(store).replay(0) if isinstance(r.event, DeliveryFailing)
+        )
     with _walked(data) as live:
         [href] = _banner_links(live)
         assert href == f"#f-{failing}-1", href
@@ -302,7 +306,7 @@ def test_a_delivery_banner_still_lands_after_a_page_of_newer_timeline_facts(tmp_
     a removal ends the quarantine with it). This invariant holds it the
     day one can."""
     data = tmp_path / "data"
-    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+    with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         for i in range(PAGE_ROWS + 10):
             host = {"__name__": "temp", "host": f"gone{i:03}"}
@@ -341,15 +345,15 @@ def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path
     page or on the page it names. At the end the patched page is a fresh
     render."""
     data = tmp_path / "data"
-    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+    with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     options: LiveShard.Options = {"writes_per_poll": 1, "kept_deltas": 10_000, **page_renderers()}
     with open_live_shard(data, None, **options) as live:
         while live.tick():
             pass
-        position, page = live.position, page_of(live._explorer.view)
+        position, page = live.position, live.snapshot(page_of)[0]
         kinds, moved = [], set()
-        with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+        with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
             for i in range(PAGE_ROWS + 15):
                 host = f"gone{i:03}"
                 store.append({"__name__": "temp", "host": host}, 2_000 + i, 0.1)
@@ -375,9 +379,10 @@ def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path
                     if not href.startswith("#"):
                         assert _lands(live, href), (i, href)
                         moved.add(href.partition("#")[0])
-        assert kinds.count("delta") > PAGE_ROWS and "reset" not in kinds, kinds
+        assert kinds.count("delta") > PAGE_ROWS, kinds
+        assert "reset" not in kinds, kinds
         assert moved, "the banner's fact never left the live list"
-        assert shown(page) == shown(page_of(live._explorer.view))
+        assert shown(page) == shown(live.snapshot(page_of)[0])
 
 
 def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_path: Path) -> None:
@@ -387,10 +392,10 @@ def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_pa
     "who knows" card names. Every link of every open alert's cards, followed
     as a browser does, lands on an element of the page it names."""
     data = tmp_path / "data"
-    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+    with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-    _drop_many(data, Switch(False), PAGE_ROWS + 10)
-    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+    _drop_many(data, Switch(up=False), PAGE_ROWS + 10)
+    with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(B, 100_000, 0.95)
     with _walked(data) as live:
         status = tree(answered(live, "GET", "/").body.decode())
@@ -426,10 +431,12 @@ def test_a_delivery_banner_links_to_its_row_on_the_status_page_while_it_is_liste
     row on that page (`#f-<lsn>-0`, the LSN read from the WAL), not to the
     timeline's own page."""
     data = tmp_path / "data"
-    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+    with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-        failing = next(r.lsn for r in store._log.replay(0) if isinstance(r.event, DeliveryFailing))
-    _drop_many(data, Switch(False), 5)
+        failing = next(
+            r.lsn for r in log_of(store).replay(0) if isinstance(r.event, DeliveryFailing)
+        )
+    _drop_many(data, Switch(up=False), 5)
     with _walked(data) as live:
         [href] = _banner_links(live)
         assert href == f"#f-{failing}-0", href
@@ -462,11 +469,13 @@ def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(
     <lsn + 1>`, which holds it however long the timeline grows), and no
     card links to a fact through the status page (`/#f-…`)."""
     data = tmp_path / "data"
-    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+    with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-        failing = next(r.lsn for r in store._log.replay(0) if isinstance(r.event, DeliveryFailing))
-    _drop_many(data, Switch(False), 5)
-    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+        failing = next(
+            r.lsn for r in log_of(store).replay(0) if isinstance(r.event, DeliveryFailing)
+        )
+    _drop_many(data, Switch(up=False), 5)
+    with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(B, 100_000, 0.95)
     with _walked(data) as live:
         status = tree(answered(live, "GET", "/").body.decode())
@@ -479,7 +488,7 @@ def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(
         )
         assert len(alerts) == 2, alerts
         rendered = {alert: _card_links(live, alert) for alert in alerts}
-    _drop_many(data, Switch(False), PAGE_ROWS + 10, start=5)
+    _drop_many(data, Switch(up=False), PAGE_ROWS + 10, start=5)
     with _walked(data) as live:
         dangling = [
             (alert, card, href)
@@ -505,14 +514,14 @@ def test_every_reference_within_a_page_reaches_an_element_on_it(board: Board) ->
     every `href="#id"` names an element of that page. A row strip that
     fills a state with `url(#hatch-…)` and a page that never defines the
     pattern draws that state as nothing, with no error anywhere."""
-    found, seen = [], 0
+    found: list[tuple[str, str]] = []
+    seen = 0
     for path, html in board.by_path.items():
         nodes = list(tree(html).walk())
         ids = {n.attrs["id"] for n in nodes if "id" in n.attrs}
         wanted = set(URL_REF.findall(html))
         wanted |= {n.attrs["href"][1:] for n in nodes if n.attrs.get("href", "").startswith("#")}
-        for ident in sorted(wanted - ids):
-            found.append((path, ident))
+        found.extend((path, ident) for ident in sorted(wanted - ids))
         seen += len(wanted)
     assert not found, "\n".join(map(str, found[:40]))
     assert seen

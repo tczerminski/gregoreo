@@ -93,7 +93,7 @@ KINDS = [
 ]
 
 
-def _no_definition(identity: str) -> None:
+def _no_definition(_identity: str) -> None:
     return None
 
 

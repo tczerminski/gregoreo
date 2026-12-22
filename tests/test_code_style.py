@@ -61,6 +61,11 @@ Why an AST scan over mypy's references and not a linter: no linter knows
 "one caller"; names alone can't tell `self._run` from another module's
 `_run`, mypy's resolved targets can. mypy runs once per set of sources
 (the package's once per session), on a copy in a temporary directory.
+
+Also here: a private name stays in its module (`private_uses`), over
+`gregoreo/`, `bench/` and `tests/`; and the census of the private methods of
+`gregoreo/` that a class of `tests/` or `bench/` overrides
+(`private_overrides`), an exact list.
 """
 
 import ast
@@ -136,6 +141,7 @@ def _refs(sources: tuple[tuple[str, str], ...]) -> dict[str, list[dict[str, Any]
             cwd=work,
             capture_output=True,
             text=True,
+            check=False,
         )
         version = f"{sys.version_info.major}.{sys.version_info.minor}"
         found = {}
@@ -218,6 +224,7 @@ def _scan(
         node: ast.AST,
         prefix: str,
         inside: tuple[ast.AST, ...],
+        *,
         loose: bool,
         defining: bool,
         owner: str | None,
@@ -239,9 +246,16 @@ def _scan(
                 *([node.returns] if node.returns is not None else []),
             ]
             for child in outside:
-                visit(child, prefix, inside, True, False, None)
+                visit(child, prefix, inside, loose=True, defining=False, owner=None)
             for child in node.body:
-                visit(child, prefix + node.name + ".", (*inside, node), loose, False, None)
+                visit(
+                    child,
+                    prefix + node.name + ".",
+                    (*inside, node),
+                    loose=loose,
+                    defining=False,
+                    owner=None,
+                )
             return
         if isinstance(node, ast.ClassDef):
             # Named as mypy names it, so a base mypy resolves is this name:
@@ -267,15 +281,22 @@ def _scan(
                 if isinstance(child, functions):
                     found["methods"].setdefault(child.name, set()).add(_class_key(path, node))
             for child in (*node.decorator_list, *node.bases, *node.keywords):
-                visit(child, prefix, inside, loose, False, owner)
+                visit(child, prefix, inside, loose=loose, defining=False, owner=owner)
             for child in node.body:
-                visit(child, prefix + node.name + ".", inside, loose, True, qualified)
+                visit(
+                    child,
+                    prefix + node.name + ".",
+                    inside,
+                    loose=loose,
+                    defining=True,
+                    owner=qualified,
+                )
             return
         if isinstance(node, ast.AnnAssign):
-            visit(node.annotation, prefix, inside, True, False, owner)
+            visit(node.annotation, prefix, inside, loose=True, defining=False, owner=owner)
             for part in (node.target, node.value):
                 if part is not None:
-                    visit(part, prefix, inside, loose, False, owner)
+                    visit(part, prefix, inside, loose=loose, defining=False, owner=owner)
             return
         if isinstance(node, (ast.Name, ast.Attribute)):
             name = node.id if isinstance(node, ast.Name) else node.attr
@@ -289,10 +310,10 @@ def _scan(
             elif isinstance(node, ast.Attribute) and _is_candidate(name):
                 found["unresolved"].append((path, node))
         for child in ast.iter_child_nodes(node):
-            visit(child, prefix, inside, loose, False, owner)
+            visit(child, prefix, inside, loose=loose, defining=False, owner=owner)
 
     for child in tree.body:
-        visit(child, "", (), False, True, None)
+        visit(child, "", (), loose=False, defining=True, owner=None)
 
 
 def _simple(qualified: str) -> str:
@@ -395,6 +416,65 @@ def unresolved_bases(sources: dict[str, str], hooks: dict[str, str]) -> list[str
                 if not _resolves(base, classes, imported)
             ]
     return sorted(wrong)
+
+
+def private_overrides(sources: dict[str, str], hooks: dict[str, str]) -> list[str]:
+    """Each private method a class in `hooks` (tests/, bench/) defines while a
+    class of `sources` (gregoreo/) it inherits from defines it too: an override
+    of a private method, which ties a test to a name and a signature as a
+    patched private does, and which `SLF` accepts (the override and its
+    `super()._x()` belong to the subclass). Inheritance is followed through the
+    classes of both, by simple name, as the closure guard follows it
+    (`Reference(KeepingLog)`, `KeepingLog(TenantLog)`); the nearest class of
+    `sources` that defines the method is named. One row per override, a second
+    override of an already listed method a row of its own. Sorted, one line
+    each: `path Class._x (Base)`; no line number, so an edit above the class
+    moves no row."""
+
+    def classes(tree: dict[str, str]) -> Iterator[tuple[str, ast.ClassDef]]:
+        for path, source in tree.items():
+            for node in ast.walk(ast.parse(source, path)):
+                if isinstance(node, ast.ClassDef):
+                    yield path, node
+
+    def methods(node: ast.ClassDef) -> set[str]:
+        return {
+            child.name
+            for child in node.body
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef)
+        }
+
+    def bases(node: ast.ClassDef) -> list[str]:
+        return [b for b in map(_base_name, node.bases) if b is not None]
+
+    package: dict[str, list[ast.ClassDef]] = {}
+    for _, node in classes(sources):
+        package.setdefault(node.name, []).append(node)
+    tested: dict[str, list[ast.ClassDef]] = {}
+    for _, node in classes(hooks):
+        tested.setdefault(node.name, []).append(node)
+
+    def owner(node: ast.ClassDef, method: str) -> str | None:
+        """The nearest class of `sources` above `node` that defines `method`."""
+        seen: set[str] = set()
+        todo = bases(node)
+        while todo:
+            name, todo = todo[0], todo[1:]
+            if name in seen:
+                continue
+            seen.add(name)
+            if any(method in methods(found) for found in package.get(name, ())):
+                return name
+            for found in (*package.get(name, ()), *tested.get(name, ())):
+                todo += bases(found)
+        return None
+
+    return sorted(
+        f"{path} {node.name}.{method} ({base})"
+        for path, node in classes(hooks)
+        for method in sorted(methods(node))
+        if _is_candidate(method) and (base := owner(node, method)) is not None
+    )
 
 
 def _found(sources: dict[str, str]) -> dict[str, Any]:
@@ -512,7 +592,125 @@ def unresolved(sources: dict[str, str]) -> list[str]:
     )
 
 
-def _package(directory: str = "gregoreo") -> dict[str, str]:
+def private_uses(sources: Mapping[str, str]) -> list[str]:
+    """Each private name of another module that `sources`, path to text, take:
+    imported, or reached by a string. A test that takes one holds an
+    implementation, not an API; a name one module of gregoreo takes from
+    another is not private. The fix: a public name, or the public behaviour
+    behind it.
+
+    A name is private if a part of its dotted path starts with an underscore
+    and is no dunder (`_x`, `m._x`, `__x`; not `__main__`). Refused:
+
+    - an import of one or through one, wherever it stands and whatever it is
+      called there: `from m import _x as x`, `from . import _x`,
+      `from m._p import y`, `import m._p`;
+    - one given as a string, by a dotted path or as an attribute's name:
+      `getattr`, `hasattr`, `setattr` and `delattr`, the builtins or pytest's
+      `monkeypatch`; `patch`, `patch.object`, `patch.multiple` and
+      `patch.dict` of `unittest.mock`; `object.__setattr__`, but for a frozen
+      class setting its own field, whose first argument is `self`; a key
+      written on `vars(x)` or `x.__dict__`.
+
+    Refused as well, though no module's private name is taken: the scan does
+    not know whose a name is. An underscore module of the standard library or
+    of a dependency (`_typeshed`, `_thread`), a public function named so
+    (`setattr(os, "_exit", f)`), an object's own field (`setattr(self,
+    f"_{name}", v)`). None is in the tree; a list of exceptions waits for one.
+
+    Not seen, among others (examples, not the whole list): a name put together
+    at run time (of an f-string the written parts are read); a dunder called
+    directly, but for `object.__setattr__` (`m.__setattr__("_x", 1)`,
+    `object.__delattr__(other, "_x")`, `m.__getattribute__("_x")`);
+    `operator.attrgetter("_x")`; the attributes' dict through a method or a
+    variable (`vars(m).get("_x")`, `.pop`, `.update`, `m.__dict__.update(...)`,
+    `d = vars(m)`); a patcher under another name (`patch as p`); an import by a
+    string (`importlib.import_module("m._p")`, `pytest.importorskip`).
+    Following them takes the values of variables, or a list of methods with no
+    end. An attribute, `x._y`, is ruff's SLF001. Options for the imports were
+    ruff's PLC2701 (preview only, and blind to an import inside one top-level
+    package, so to every one between gregoreo's modules) or this scan, which
+    reads the strings too.
+
+    Sorted, one line each: `path:line name`."""
+
+    def private(dotted: str) -> bool:
+        return any(
+            part.startswith("_") and not (part.startswith("__") and part.endswith("__"))
+            for part in dotted.split(".")
+        )
+
+    def text(node: ast.expr) -> str:
+        """A string as written, `*` for each value an f-string fills in; empty
+        for any other expression."""
+        if isinstance(node, ast.JoinedStr):
+            return "".join(text(part) or "*" for part in node.values)
+        return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
+
+    def called(function: ast.expr) -> list[str]:
+        """The last two names of what a call calls: `mock.patch.object` ->
+        patch, object."""
+        if isinstance(function, ast.Attribute):
+            return [*called(function.value), function.attr][-2:]
+        return [function.id] if isinstance(function, ast.Name) else []
+
+    def taken(node: ast.AST) -> list[str]:
+        """The names a node imports from another module or gives as strings."""
+        match node:
+            case ast.Import():
+                return [alias.name for alias in node.names]
+            case ast.ImportFrom():
+                return [f"{node.module or ''}.{alias.name}" for alias in node.names]
+            case ast.Subscript(value=ast.Call(func=ast.Name(id="vars"))):
+                return [text(node.slice)]
+            case ast.Subscript(value=ast.Attribute(attr="__dict__")):
+                return [text(node.slice)]
+            case ast.Call(
+                func=ast.Attribute(attr="__setattr__"),
+                args=[ast.Name(id="self"), *_],
+            ):
+                return []
+            case ast.Call():
+                keywords = {k.arg: text(k.value) for k in node.keywords if k.arg is not None}
+                # The keywords that name the target; any other is a value, as
+                # the `name` that `patch` gives its Mock.
+                fields: list[str] = []
+                match called(node.func):
+                    case ["patch", "multiple"]:
+                        fields = list(keywords)
+                        named = ["target"]
+                    case ["patch", "object"]:
+                        named = ["target", "attribute"]
+                    case ["patch", "dict"]:
+                        named = ["in_dict"]
+                    case [*_, "patch"]:
+                        named = ["target"]
+                    case [*_, "setattr" | "delattr"]:
+                        named = ["target", "name"]
+                    case [*_, "getattr" | "hasattr"] | ["object", "__setattr__"]:
+                        named = []
+                    case _:
+                        return []
+                # The target is one dotted path, or its owner and then its
+                # name; what follows it is the new value, any string.
+                target = [text(argument) for argument in node.args[:2]]
+                target = target[:1] if target and target[0] else target
+                target += [keywords.get(k, "") for k in named]
+                return target + fields
+            case _:
+                return []
+
+    return sorted(
+        f"{path}:{node.lineno} {name.lstrip('.')}"
+        for path, source in sources.items()
+        for node in ast.walk(ast.parse(source, path))
+        if isinstance(node, ast.stmt | ast.expr)
+        for name in taken(node)
+        if private(name)
+    )
+
+
+def package(directory: str = "gregoreo") -> dict[str, str]:
     found = sorted((ROOT / directory).rglob("*.py"))
     return {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in found}
 
@@ -521,12 +719,12 @@ def _package(directory: str = "gregoreo") -> dict[str, str]:
 
 
 def test_a_private_helper_used_by_one_function_is_a_closure() -> None:
-    one, _ = violations(_package(), _package("tests"))
+    one, _ = violations(package(), package("tests"))
     assert one == [], f"{len(one)} to fold into their only caller:\n" + "\n".join(one)
 
 
 def test_no_private_helper_is_left_unused() -> None:
-    _, unused = violations(_package(), _package("tests"))
+    _, unused = violations(package(), package("tests"))
     assert unused == [], f"{len(unused)} unused:\n" + "\n".join(unused)
 
 
@@ -534,20 +732,50 @@ def test_every_reference_to_a_private_function_name_resolves() -> None:
     # The guard counts only what mypy resolves: an attribute it cannot (its
     # receiver `Any` or untyped) would hide a caller. The type gate types
     # every receiver; none is left.
-    found = unresolved(_package())
+    found = unresolved(package())
     assert found == [], f"{len(found)} unresolved:\n" + "\n".join(found)
+
+
+def test_no_module_takes_a_private_name_of_another() -> None:
+    sources = {**package(), **package("bench"), **package("tests")}
+    # A directory the scan skipped would pass by being unread.
+    assert {"gregoreo/__main__.py", "bench/stack.py", "tests/stores.py"} <= set(sources)
+    found = private_uses(sources)
+    assert found == [], f"{len(found)} private names taken:\n" + "\n".join(found)
 
 
 def test_every_test_class_with_a_private_method_names_its_bases() -> None:
     # Name the base as the class it is: `class Logged(Handler)`, not a base
     # held in a variable, so the guard sees what a test overrides.
-    wrong = unresolved_bases(_package(), _package("tests"))
+    wrong = unresolved_bases(package(), package("tests"))
     assert wrong == [], "\n".join(wrong)
+
+
+def test_the_private_methods_tests_override_are_listed() -> None:
+    # The census of a blind spot ADR 0070 names: an override of a private
+    # method of gregoreo's, which `SLF` accepts. Each row is a test tied to a
+    # private name; the list only shrinks. A new row is a new tie: drive the
+    # public API instead, or record why not before adding the row. The
+    # `TenantLog` rows go with the `TenantLog` split.
+    found = private_overrides(package(), {**package("tests"), **package("bench")})
+    assert found == [
+        "tests/containers/conftest.py Logged._read_body (Handler)",
+        "tests/containers/conftest.py Logged._reply (Handler)",
+        "tests/stores.py KeepingLog._expected_file (TenantLog)",
+        "tests/stores.py KeepingLog._resolve_compacted (TenantLog)",
+        "tests/test_chart_reads.py Deleting._ended (LogSeries)",
+        "tests/test_chart_reads.py Removing._ended (LogSeries)",
+        "tests/test_decisions_recorded.py BuggyOn66._decide (Check)",
+        "tests/test_phases.py SkippingMachine._step (SeriesPhaseMachine)",
+        "tests/test_retention.py Log._check_files (TenantLog)",
+        "tests/test_verify.py Interleaved._check_files (TenantLog)",
+        "tests/test_verify.py Interleaved._replay (TenantLog)",
+    ], "\n".join(found)
 
 
 def test_the_scan_reaches_every_process() -> None:
     # A package the scan skipped would pass by being unread.
-    paths = set(_package())
+    paths = set(package())
     assert {
         "gregoreo/__main__.py",
         "gregoreo/facts/domain/checks/check.py",

@@ -1,5 +1,5 @@
-"""A series read off the log, read-only, beside `ingest`: what an alert's chart
-reads through (query/application/chart.py, the `SeriesLog` port).
+"""A series read off the log, read-only, beside `ingest`: the fresh read behind
+the `SeriesLog` port (query/application/chart.py), the oracle for `SeriesCache`.
 
 Each pass is a local read, as a start makes it, over `TenantLog(read_only=True)`
 on the medium (a read-only `DiskMedium` in production: no lock, nothing
@@ -20,10 +20,10 @@ The cost of a pass is a local start's: the hot tail decoded once (two
 segments, up to 2 x 64 MiB; the charted series' samples are kept as it is
 drained, not read again), the catalog read whole, and, of the older
 segments, only those the window reaches, each stopped at by its snapshot
-(`_points`). Options were a store kept open by the reader and followed (a
-second recovery path, beside the audit's follower, to keep in step with the
-log) or a fresh local read per chart (this): the reader's memory is a
-pass's, and each chart is the log as a start would read it now.
+(`_points`). Not what a chart reads: `query` keeps a `SeriesCache` over a
+`LogFollower`, long-lived and incremental (docs/adr/0045). This fresh read,
+each pass the log as a start would read it now, is the oracle the tests
+check that cache against (AGENTS.md, "Python is the reference").
 """
 
 from gregoreo.facts.domain import SampleAppended, SeriesDefined, SeriesDropped, SeriesId

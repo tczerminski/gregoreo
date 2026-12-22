@@ -89,7 +89,7 @@ class Series:
     def value_at(self, timestamp: int) -> float | None:
         """The value of the retained sample at exactly `timestamp`, or None.
 
-        For telling a resent sample from a late one (RecordBatch). Samples are
+        For telling a resent sample from a late one (RecordScratchpad). Samples are
         in time order, so a binary search: a resent batch holds several
         timestamps per series, not only the newest. It searches what is
         held, the hot tail and the newest sample: a resend older than that

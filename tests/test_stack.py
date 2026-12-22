@@ -2,25 +2,30 @@ import subprocess
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from email.message import Message
 from pathlib import Path
-from typing import Any, NoReturn, override
+from typing import Any, ClassVar, NoReturn, override
 
 import psutil
 import pytest
 
+from bench.__main__ import main
 from bench.rules import Rule, make_rules
 from bench.stack import (
     STACK_PRESETS,
     StackConfig,
+    StackPreset,
     match_detections,
     parse_time,
     promql_rule,
     rules_yaml,
     run_plan,
+    run_stack,
+    wait_healthy,
 )
 from bench.workload import Anomaly, Workload
 from gregoreo.facts.domain.checks import Check, Duration, Samples
 from gregoreo.ingest.adapters.remote_write import http_ingest
 from gregoreo.ingest.application import TimeSeriesStore
+from tests.unclosed_answers import left_open, server_answering
 
 
 def test_threshold_rule_carries_for_and_keep_firing_for_in_seconds() -> None:
@@ -63,6 +68,19 @@ def test_rules_yaml_has_one_rule_per_check() -> None:
     text = rules_yaml(make_rules(workload, 100), interval=15)
     assert text.count("- alert:") == 100
     assert "interval: 15s" in text
+
+
+def test_rules_yaml_writes_both_waits_of_a_rule() -> None:
+    check = Check(
+        "c1", {"job": "j01"}, threshold=0.9, debounce=Duration(3), resolve_debounce=Duration(5)
+    )
+    text = rules_yaml([Rule(check, {"job": "j01"})], interval=15, scrape_s=10)
+    assert text.splitlines()[4:] == [
+        "      - alert: c1",
+        "        expr: 'bench_value{job=\"j01\"} > 0.9'",
+        "        for: 30s",
+        "        keep_firing_for: 50s",
+    ]
 
 
 def test_parse_time_accepts_go_nanoseconds() -> None:
@@ -154,7 +172,7 @@ def test_gregoreo_node_serves_with_the_compactor_as_production_does(
         ],
     )
     stack_node.main()
-    made = served["compactor"](lambda work: None)
+    made = served["compactor"](lambda _work: None)
     try:
         assert isinstance(made, Compactor)
     finally:
@@ -181,7 +199,7 @@ class _TreeProc:
     def memory_info(self) -> object:
         return type("Mem", (), {"rss": self.rss})()
 
-    def children(self, recursive: bool = False) -> list[_TreeProc]:
+    def children(self, *, recursive: bool = False) -> list[_TreeProc]:
         assert recursive
         return self._children
 
@@ -214,8 +232,8 @@ def test_the_meter_counts_a_process_and_its_children() -> None:
     # records are its platform's named tuples, which a test can't build
     # portably, and the sums read only these three methods of it.
     process: psutil.Process = tree  # type: ignore[assignment]
-    assert stack._tree_cpu(process) == 1.0 + 0.5 + 0.25 + 0.25 + 2.0 + 1.0
-    assert stack._tree_rss(process) == 140
+    assert stack.tree_cpu(process) == 1.0 + 0.5 + 0.25 + 0.25 + 2.0 + 1.0
+    assert stack.tree_rss(process) == 140
 
 
 # --- the input path: remote write into both stacks (ADR 0014, ADR 0033) ------
@@ -254,7 +272,7 @@ class _Recorder:
         recorder = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:  # noqa: N802
+            def do_POST(self) -> None:
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 with lock:
                     recorder.requests.append((self.path, self.headers, body))
@@ -277,7 +295,7 @@ class _Recorder:
 class _Proc:
     """subprocess.Popen without a process: keeps its args, is always running until stopped."""
 
-    started: list[list[str]] = []
+    started: ClassVar[list[list[str]]] = []
 
     def __init__(self, args: Iterable[object], **_: object) -> None:
         import os
@@ -293,7 +311,7 @@ class _Proc:
     def terminate(self) -> None:
         self._stopped = True
 
-    def wait(self, timeout: float | None = None) -> int:
+    def wait(self, *_: object) -> int:
         return 0
 
     def kill(self) -> None:  # pragma: no cover (wait never times out here)
@@ -318,11 +336,11 @@ def recorder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Recor
 
     rec = _Recorder()
     _Proc.started = []
-    monkeypatch.setattr(stack, "_free_port", lambda: rec.port)
-    monkeypatch.setattr(stack, "_wait_healthy", lambda url: None)
+    monkeypatch.setattr(stack, "free_port", lambda: rec.port)
+    monkeypatch.setattr(stack, "wait_healthy", lambda _url: None)
     monkeypatch.setattr(stack, "binary", lambda name: tmp_path / name)
     monkeypatch.setattr(subprocess, "Popen", _Proc)
-    monkeypatch.setattr(stack, "_Meter", _Meter)
+    monkeypatch.setattr(stack, "Meter", _Meter)
     monkeypatch.setattr(stack, "SCRAPE_S", 0.01)
     monkeypatch.setattr(stack, "WARMUP_S", 0)
     monkeypatch.setattr(stack, "LEAD_S", 0)
@@ -338,9 +356,9 @@ def _run_both(tmp_path: Path, workload: Workload, ticks: int, **cfg: Any) -> Non
         d.mkdir()
         config = StackConfig(system, workload.n, 0, **cfg)
         if system == "vm":
-            stack._run_vm(config, workload, [], d, ticks)
+            stack.run_vm(config, workload, [], d, ticks)
         else:
-            stack._run_gregoreo(config, workload, d, ticks)
+            stack.run_gregoreo(config, workload, d, ticks)
 
 
 def _decoded(request: tuple[str, Message, bytes]) -> http_ingest.Samples:
@@ -414,7 +432,8 @@ def test_ha_run_sends_two_replicas(recorder: _Recorder, tmp_path: Path) -> None:
     [relabel] = [a.split("=", 1)[1] for a in vm_args if a.startswith("-relabelConfig=")]
     text = (tmp_path / "vm" / "relabel.yml").read_text()
     assert relabel == str(tmp_path / "vm" / "relabel.yml")
-    assert "action: labeldrop" in text and "regex: __replica__" in text
+    assert "action: labeldrop" in text
+    assert "regex: __replica__" in text
     assert "--ha" in node_args
 
 
@@ -440,7 +459,8 @@ def test_text_protocol_carries_the_replica_label_too(recorder: _Recorder, tmp_pa
     assert all(b.count('gregoreo_cluster="bench"') == 5 for b in bodies)
 
 
-def test_small_segments_and_ttl_reach_gregoreo_only(recorder: _Recorder, tmp_path: Path) -> None:
+@pytest.mark.usefixtures("recorder")
+def test_small_segments_and_ttl_reach_gregoreo_only(tmp_path: Path) -> None:
     workload = Workload.generate("mixed", 5, 30, 7)
     _run_both(tmp_path, workload, ticks=1, segment_size=65536, ttl_ms=60_000)
 
@@ -459,6 +479,64 @@ def test_the_plan_gives_the_log_sizes_to_gregoreo_only() -> None:
     assert all((c.segment_size, c.ttl_ms) == (None, None) for c in run_plan(STACK_PRESETS["quick"]))
 
 
+def test_a_stack_run_gives_every_config_what_it_was_asked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # One fake per runner, so which runner got which config is seen too.
+    as_vm: list[StackConfig] = []
+    as_gregoreo: list[StackConfig] = []
+
+    def run_vm(cfg: StackConfig, *_: object) -> dict[str, Any]:
+        as_vm.append(cfg)
+        return {}
+
+    def run_gregoreo(cfg: StackConfig, *_: object) -> dict[str, Any]:
+        as_gregoreo.append(cfg)
+        return {}
+
+    def git(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, stdout="0000000\n")
+
+    monkeypatch.setattr("bench.stack.RESULTS", tmp_path / "results")  # not the checkout's
+    monkeypatch.setattr(subprocess, "run", git)  # the image has none
+    monkeypatch.setattr("bench.stack.run_vm", run_vm)
+    monkeypatch.setattr("bench.stack.run_gregoreo", run_gregoreo)
+    tiny = StackPreset("tiny", (5,), {5: ()}, (), (), ticks=30)
+    # Not the default protocol, so a run that drops it is seen.
+    out = run_stack(tiny, "text", ha=True, segment_size=65536, ttl_ms=60_000)
+    assert out.parent == tmp_path / "results"
+    assert out.name.startswith("stack-")
+    assert [(c.system, c.protocol, c.ha, c.segment_size, c.ttl_ms) for c in as_vm] == [
+        ("vm", "text", True, None, None)
+    ]
+    assert [(c.system, c.protocol, c.ha, c.segment_size, c.ttl_ms) for c in as_gregoreo] == [
+        ("gregoreo", "text", True, 65536, 60_000)
+    ]
+
+
+def test_the_stack_command_passes_its_options_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked: list[tuple[object, ...]] = []
+    rendered: list[Path] = []
+
+    def run(preset: StackPreset, protocol: str, **options: object) -> Path:
+        asked.append((preset.name, protocol, options))
+        return tmp_path
+
+    monkeypatch.setattr("bench.stack.run_stack", run)
+    monkeypatch.setattr("bench.stack_report.render", rendered.append)
+    argv = [
+        *("bench", "stack", "--preset", "quick", "--protocol", "text", "--ha"),
+        *("--segment-size=65536", "--ttl-ms=60000"),
+    ]
+    monkeypatch.setattr("sys.argv", argv)
+    main()
+    options = {"ha": True, "segment_size": 65536, "ttl_ms": 60_000}
+    assert asked == [("quick", "text", options)]
+    assert rendered == [tmp_path]
+
+
 def test_config_names_say_how_the_stack_was_fed() -> None:
     assert StackConfig("vm", 10, 0).name == "vm-n10-k0"
     assert (
@@ -468,3 +546,16 @@ def test_config_names_say_how_the_stack_was_fed() -> None:
     assert StackConfig("vm", 10, 0, protocol="text", ha=True).name == "vm-n10-k0-text-ha"
     with pytest.raises(ValueError, match="protocol"):
         StackConfig("vm", 10, 0, protocol="json")
+
+
+def test_waiting_for_a_node_outlasts_a_dropped_connection_and_closes_every_error_answer() -> None:
+    with server_answering(None, 500, 503, 200) as server:
+        url = f"http://127.0.0.1:{server.server_port}"
+        assert left_open(lambda: wait_healthy(url)) == []
+
+
+def test_a_node_not_healthy_by_the_deadline_is_an_error() -> None:
+    with server_answering(503) as server:
+        url = f"http://127.0.0.1:{server.server_port}"
+        with pytest.raises(RuntimeError, match="did not become healthy"):
+            wait_healthy(url, timeout=0.3)

@@ -131,10 +131,12 @@ def test_state_and_restore_round_trip() -> None:
     restored.restore(problems.state())
     assert restored.open() == problems.open()
     assert restored.delivery_failing()
-    assert restored.failed_lsn("hot@abc") == 10 and restored.failed_lsn("other@1") is None
+    assert restored.failed_lsn("hot@abc") == 10
+    assert restored.failed_lsn("other@1") is None
     # Replacing, not merging: what a restored projection held before is gone.
     restored.restore(())
-    assert restored.open() == () and restored.failed_lsn("hot@abc") is None
+    assert restored.open() == ()
+    assert restored.failed_lsn("hot@abc") is None
 
 
 def test_failed_lsn_is_the_open_quarantine_s() -> None:
@@ -166,7 +168,8 @@ def test_a_second_quarantine_failing_earlier_is_what_the_check_stops_at() -> Non
     assert [entry.lsn for entry in problems.state()] == [11, 20]
     restored = Problems()
     restored.restore(problems.state())
-    assert restored.open() == problems.open() and restored.state() == problems.state()
+    assert restored.open() == problems.open()
+    assert restored.state() == problems.state()
     # Earlier still replaces it; later is not in force and changes nothing.
     _feed(
         problems,
@@ -177,4 +180,5 @@ def test_a_second_quarantine_failing_earlier_is_what_the_check_stops_at() -> Non
     assert [entry.lsn for entry in problems.state()] == [11, 31]
     # A config without the identity ends both.
     _feed(problems, (40, ConfigApplied("", (), 5)))
-    assert problems.state() == () and problems.failed_lsn("hot@abc") is None
+    assert problems.state() == ()
+    assert problems.failed_lsn("hot@abc") is None

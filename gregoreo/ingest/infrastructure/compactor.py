@@ -269,7 +269,7 @@ class Compactor:
             job.timer.cancel()
             try:
                 built = job.future.result()
-            except BaseException as error:
+            except BaseException as error:  # noqa: BLE001 (gives up the build)
                 # BaseException, not Exception: what a build's future holds is the
                 # child's to raise (a KeyboardInterrupt from a Ctrl-C that
                 # reached it, a SystemExit), never the writer's, and nothing a
@@ -373,7 +373,7 @@ class Compactor:
             future = self._executor.submit(
                 self._build, self._segment_path(start), self._log_id, start
             )
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 (gives up the build)
             # The child could not even start (EAGAIN, ENOMEM, EMFILE from
             # spawning it; a pool that refuses work). Nothing ran and the
             # WAL is untouched: a failed build, not a failed log, and the

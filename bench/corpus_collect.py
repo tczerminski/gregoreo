@@ -273,7 +273,7 @@ def serve_recorder(recording: Recording, port: int = 0) -> tuple[ThreadingHTTPSe
             except CorpusError as error:
                 recording.refused.append(str(error))
                 status = 400
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 (recorded, and `collect` aborts)
                 # Anything else (a bad Content-Length, a decoder fault) would kill
                 # this thread, and Prometheus would retry the same batch for ever
                 # while `collect` saw nothing. 500 is retried by Prometheus, so the
@@ -341,6 +341,7 @@ def _host_address() -> tuple[str, dict[str, str]]:
 
 
 def _wait(url: str, what: str, deadline_s: float = 60.0) -> None:
+    import urllib.error
     import urllib.request
 
     end = time.monotonic() + deadline_s
@@ -348,7 +349,10 @@ def _wait(url: str, what: str, deadline_s: float = 60.0) -> None:
         try:
             with urllib.request.urlopen(url, timeout=3):
                 return
-        except OSError:
+        except OSError as error:
+            if isinstance(error, urllib.error.HTTPError):
+                # A 503 while it starts: the error owns the open answer.
+                error.close()
             if time.monotonic() > end:
                 raise TimeoutError(f"{what} not ready after {deadline_s}s") from None
             time.sleep(0.5)

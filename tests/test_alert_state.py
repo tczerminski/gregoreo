@@ -21,6 +21,7 @@ import struct
 import zlib
 from collections.abc import Callable
 from pathlib import Path
+from typing import override
 
 import pytest
 from hypothesis import given, settings
@@ -47,15 +48,10 @@ from gregoreo.facts.infrastructure.audit_codec import (
     encode_body,
 )
 from gregoreo.facts.infrastructure.audit_log import AUDIT
-from gregoreo.facts.infrastructure.decision_codec import _ALERT_HEAD
 from gregoreo.facts.infrastructure.event_log import (
-    _DELIVERED,
-    _DELIVERY,
     RecordType,
-    _encode_str,
     decode_delivered,
     decode_record,
-    encode_labels,
 )
 from gregoreo.facts.infrastructure.tenant_log import base_of, segment_name
 from gregoreo.facts.infrastructure.wal import (
@@ -64,6 +60,8 @@ from gregoreo.facts.infrastructure.wal import (
     encode_record,
     parse_records,
 )
+from gregoreo.facts.infrastructure.wire import encode_labels
+from gregoreo.ingest.application.delivery import Notifier
 from tests.hypothesis_profiles import examples
 from tests.stores import holds, open_disk_store
 
@@ -91,13 +89,14 @@ def test_the_state_codes_are_explicit() -> None:
 
 def test_pending_is_not_an_alert_state() -> None:
     assert not hasattr(Alert.State, "PENDING")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"'pending' is not a valid Alert\.State"):
         Alert.State("pending")
     # The three-valued type is gone, from where it was defined and from
     # every module that re-exported it; the code tables live beside Alert.
     for module in (kinds, base, checks_package):
         assert not hasattr(module, "CheckState"), module.__name__
-    assert not hasattr(kinds, "STATE_CODE") and not hasattr(kinds, "CODE_STATE")
+    assert not hasattr(kinds, "STATE_CODE")
+    assert not hasattr(kinds, "CODE_STATE")
 
 
 def test_a_series_fires_exactly_in_firing_and_resolving() -> None:
@@ -141,9 +140,10 @@ def test_whether_a_series_fires_is_its_phase_alone(state: SeriesState.Variant) -
 # --- a stored code 1 is refused, and the refusal changes nothing -------------
 
 
-class Receiving:
+class Receiving(Notifier):
     """A notifier that sends everything to one person, so a delivery is recorded."""
 
+    @override
     def notify(self, notification: Notification) -> tuple[Receipt]:
         return (ONCALL,)
 
@@ -191,8 +191,10 @@ def _set_state_byte(
     for lsn, t, payload in records:
         if lsn == hit:
             assert payload[at] in (OK_CODE, FIRING_CODE), payload[at]
-            payload = reseal(payload[:at] + bytes([PENDING_CODE]) + payload[at + 1 :])
-        image.append(encode_record(lsn, t, payload))
+            changed = reseal(payload[:at] + bytes([PENDING_CODE]) + payload[at + 1 :])
+            image.append(encode_record(lsn, t, changed))
+        else:
+            image.append(encode_record(lsn, t, payload))
     path.write_bytes(b"".join(image))
 
 
@@ -204,17 +206,22 @@ def _refused(directory: Path, reason: str) -> None:
     assert _tree(directory) == before
 
 
+def _string(text: str) -> bytes:
+    """The log's string: LENGTH u16, then UTF-8."""
+    raw = text.encode()
+    return struct.pack("<H", len(raw)) + raw
+
+
 def test_event_log_refuses_a_delivery_stored_with_code_1(tmp_path: Path) -> None:
     directory = _fired(tmp_path)
 
-    def locate(lsn: int, payload: bytes) -> int:
+    def locate(_lsn: int, payload: bytes) -> int:
         # DELIVERED: UP_TO|COUNT, then per delivery CHECK, VERSION, then
-        # KIND|LSN|STATE|AT (event_log._DELIVERY), ...
+        # KIND|LSN|STATE|AT, ...
         [delivery] = decode_delivered(payload).deliveries
         assert delivery.state is Alert.State.FIRING
-        assert _DELIVERY.format == "<BqBq"
-        strings = len(_encode_str(delivery.check)) + len(_encode_str(delivery.version))
-        return _DELIVERED.size + strings + struct.calcsize("<Bq")
+        strings = len(_string(delivery.check)) + len(_string(delivery.version))
+        return struct.calcsize("<qI") + strings + struct.calcsize("<Bq")
 
     _set_state_byte(directory / segment_name(0), RecordType.DELIVERED, locate)
     # Recovery names the segment; the rest is the decoder's own wording.
@@ -225,7 +232,7 @@ def test_decision_codec_refuses_an_alert_change_stored_with_code_1(tmp_path: Pat
     directory = _fired(tmp_path)
 
     def locate(lsn: int, payload: bytes) -> int | None:
-        # ALERT_CHANGED: TYPE, then BACK|SERIES_ID|FROM|TO (_ALERT_HEAD), ...
+        # ALERT_CHANGED: TYPE, then BACK|SERIES_ID|FROM|TO, ...
         # An entry's LSN is its TYPE byte's file offset.
         changes = [
             e for e in decode_record(lsn, RecordType.EVENTS, payload) if holds(e, AlertChanged)
@@ -234,9 +241,8 @@ def test_decision_codec_refuses_an_alert_change_stored_with_code_1(tmp_path: Pat
             return None
         [change] = changes
         assert change.event.to_state is Alert.State.FIRING
-        assert _ALERT_HEAD.format == "<HQBB"
         type_at = change.lsn - lsn - HEADER_SIZE
-        return type_at + 1 + _ALERT_HEAD.size - 1  # TO, the head's last byte
+        return type_at + 1 + struct.calcsize("<HQB")  # TO
 
     _set_state_byte(directory / segment_name(0), RecordType.EVENTS, locate)
     _refused(directory, rf"^segment 0: unknown code {PENDING_CODE} in a decision$")
@@ -247,23 +253,18 @@ def test_snapshot_codec_refuses_an_open_alert_stored_with_code_1(tmp_path: Path)
     [newest] = sorted(directory.glob("wal/*.seg"))[-1:]
     assert newest.name != segment_name(0), "the log did not roll"
 
-    def locate(lsn: int, payload: bytes) -> int:
+    def locate(_lsn: int, payload: bytes) -> int:
         # OPEN_ALERTS' decided rows: IDENTITY, GROUP, then LSN|STATE
-        # (snapshot_codec._DECIDED); found by the row the codec writes.
+        # ("<qB"); found by the row the codec writes.
         [(identity, group, at_lsn, state)] = snapshot_codec.decode([payload]).open_alerts.decided
         assert state is Alert.State.FIRING
-        assert snapshot_codec._DECIDED.format == "<qB"
-        row = (
-            _encode_str(identity)
-            + encode_labels(group)
-            + snapshot_codec._DECIDED.pack(at_lsn, FIRING_CODE)
-        )
+        row = _string(identity) + encode_labels(group) + struct.pack("<qB", at_lsn, FIRING_CODE)
         assert payload.count(row) == 1
         return payload.index(row) + len(row) - 1
 
     def reseal(payload: bytes) -> bytes:
-        # VERSION|BODY_LENGTH|BODY_CRC32 (snapshot_codec._HEAD), then the body.
-        head = snapshot_codec._HEAD
+        # VERSION|BODY_LENGTH|BODY_CRC32, then the body.
+        head = struct.Struct("<BQI")
         version, length, _ = head.unpack_from(payload)
         body = payload[head.size :]
         return head.pack(version, length, zlib.crc32(body)) + body
@@ -276,7 +277,7 @@ def test_snapshot_codec_refuses_an_open_alert_stored_with_code_1(tmp_path: Path)
 def test_audit_codec_refuses_a_transition_stored_with_code_1(tmp_path: Path) -> None:
     directory = _fired(tmp_path)
 
-    def locate(lsn: int, payload: bytes) -> int | None:
+    def locate(_lsn: int, payload: bytes) -> int | None:
         # TRANSITION: CHECK, VERSION, GROUP, then FROM|TO|CAUSE|TIMESTAMP
         # (audit_codec._TRANSITION), ...; found by the body the codec writes.
         _, chunk = decode_audit_record(payload)
@@ -287,7 +288,7 @@ def test_audit_codec_refuses_a_transition_stored_with_code_1(tmp_path: Path) -> 
         assert entry.to_state is Alert.State.FIRING
         body = encode_body(entry)
         assert payload.count(body) == 1
-        strings = len(_encode_str(entry.check)) + len(_encode_str(entry.version))
+        strings = len(_string(entry.check)) + len(_string(entry.version))
         return payload.index(body) + strings + len(encode_labels(entry.group)) + 1  # TO
 
     _set_state_byte(directory / AUDIT, RecordType.AUDIT, locate)

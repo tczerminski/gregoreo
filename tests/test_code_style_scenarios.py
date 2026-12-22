@@ -43,7 +43,7 @@ from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
 from tests.hypothesis_profiles import examples
-from tests.test_code_style import _package, violations
+from tests.test_code_style import package, violations
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -224,9 +224,8 @@ def classify(
         for node in ast.walk(ast.parse(source, path)):
             if isinstance(node, ast.ClassDef):
                 for base in node.bases:
-                    if isinstance(base, ast.Subscript):
-                        base = base.value
-                    name = getattr(base, "attr", None) or getattr(base, "id", None)
+                    named = base.value if isinstance(base, ast.Subscript) else base
+                    name = getattr(named, "attr", None) or getattr(named, "id", None)
                     if name is not None:
                         bases.setdefault(node.name, set()).add(name)
                 methods.setdefault(node.name, set()).update(
@@ -375,7 +374,7 @@ def test_the_guard_agrees_with_a_second_checker_on_the_package() -> None:
     # resolved targets. Where a name collides through a receiver other than
     # `self` or `cls`, only the guard tells them apart; once every helper is
     # folded, no such collision hides one, and the two agree exactly.
-    sources, hooks = _package(), _package("tests")
+    sources, hooks = package(), package("tests")
     _, one, unused = classify(sources, hooks)
     assert violations(sources, hooks) == (one, unused)
 
@@ -724,7 +723,7 @@ def test_a_local_base_named_before_its_class_is_refused_by_the_guard() -> None:
         "\n"
         "    return g, A\n"
     )
-    with pytest.raises(ValueError) as refused:
+    with pytest.raises(ValueError, match=r"^m\.py:6 class B: ") as refused:
         violations({"m.py": early})
     assert str(refused.value) == (
         "m.py:6 class B: its base A is the function's class of line 10, "
@@ -867,14 +866,13 @@ def test_the_exemptions_are_counted() -> None:
     # Where several exempting references hold, the first of "another
     # module", "loose", "module or class level" counts. No private method of
     # the package overrides another's, so "an override" counts none.
-    why, _, _ = classify(_package(), _package("tests"))
+    why, _, _ = classify(package(), package("tests"))
     assert why == {
         "decorated": 5,
         "overridden by a test class": 9,
-        "another module": 3,
         "loose": 2,
         "module or class level": 14,
-        "two callers": 133,
+        "two callers": 129,
     }, dict(why)
 
 
@@ -1178,10 +1176,15 @@ def test_the_guard_answers_generated_modules(shapes: list[str]) -> None:
 # (about 55 ns), accepted in ADR 0066 for the outers it lists; one built
 # before an early return is paid by the calls that return there too.
 _WRITE_PATH = {
-    ("gregoreo/ingest/domain/registry.py", "RecordBatch.record"): (0, 0),
-    # `_decides`, `_batch` and the decisions' sort key.
+    ("gregoreo/ingest/domain/registry.py", "RecordScratchpad.record"): (0, 0),
+    # Per sample in a check: the phase change and its window, by method.
+    ("gregoreo/facts/domain/checks/check.py", "Check.phase_change"): (0, 0),
+    ("gregoreo/facts/domain/checks/series_phase_machine.py", "SeriesPhaseMachine.window"): (0, 0),
+    # `_held`, built before the wait's first return.
+    ("gregoreo/facts/domain/checks/series_phase_machine.py", "SeriesPhaseMachine._wait"): (1, 1),
+    # `_decides`, `_scratchpad` and the decisions' sort key.
     ("gregoreo/ingest/application/deciding.py", "Deciding.decide"): (3, 3),
-    ("gregoreo/facts/domain/ha.py", "HABatch.decide"): (0, 0),
+    ("gregoreo/facts/domain/ha.py", "ScrapingScratchpad.decide"): (0, 0),
     ("gregoreo/ingest/application/store.py", "TimeSeriesStore._dispatch"): (3, 3),
     ("gregoreo/facts/infrastructure/decision_codec.py", "CanonicalOrder.place"): (0, 0),
     ("gregoreo/facts/infrastructure/tenant_log.py", "TenantLog.append_encoded"): (0, 0),

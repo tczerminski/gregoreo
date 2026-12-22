@@ -279,7 +279,7 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
             live.tick()
             if live.shard()["reader"]["caught_up"]:
                 break
-        board = Board(data, written, live)
+        board = Board(written, live)
         checks = [p for p in board.by_path if p.startswith("/checks/") and p.count("/") == 2]
         alerts: dict[str, str] = {}
         for p in board.by_path:
@@ -797,9 +797,11 @@ def test_the_label_lies_on_a_backing_inside_the_plot_over_no_other_text(
                 found.append((*where, "label", label, "outside its backing", backing))
             if not _within(backing, h["plot"]):
                 found.append((*where, "backing", backing, "outside the plot", h["plot"]))
-            for other in h["others"]:
-                if _crosses(backing, other["rect"]):
-                    found.append((*where, "over", repr(other["text"]), other["rect"], backing))
+            found.extend(
+                (*where, "over", repr(other["text"]), other["rect"], backing)
+                for other in h["others"]
+                if _crosses(backing, other["rect"])
+            )
             if h["dot"] is not None and _crosses(backing, h["dot"]["rect"]):
                 found.append((*where, "backing", backing, "covers its dot", h["dot"]["rect"]))
             seen += 1
@@ -874,7 +876,8 @@ def test_a_window_within_one_day_says_no_day(run: Mapping[str, Any]) -> None:
             within += one
             across += not one
     assert not found, "\n".join(map(str, found[:40]))
-    assert within and across, (within, across)
+    assert within, (within, across)
+    assert across, (within, across)
 
 
 def test_the_label_wraps_between_words_never_inside_one(run: Mapping[str, Any]) -> None:
@@ -934,7 +937,9 @@ def test_pointing_at_a_decision_keeps_its_dot_in_its_states_colour(run: Mapping[
                         found.append((*where, "on top", top, "not the dot in", h["stroke"]))
     assert not found, "\n".join(map(str, found[:40]))
     picked = sum(len(chart["picked"]) for _, chart in readouts(run))
-    assert decided and plain and picked, (decided, plain, picked)
+    assert decided, (decided, plain, picked)
+    assert plain, (decided, plain, picked)
+    assert picked, (decided, plain, picked)
 
 
 def _key(text: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -1091,7 +1096,8 @@ def test_a_wrapped_label_breaks_at_its_separators_and_keeps_its_units_whole(
                 if lines[at].rstrip(" ·").split()[-1] != value:
                     found.append((*where, "breaks the value's line after", lines[at]))
     assert not found, "\n".join(map(str, found[:40]))
-    assert units and wrapped, (units, wrapped)
+    assert units, (units, wrapped)
+    assert wrapped, (units, wrapped)
 
 
 # The readout's other ways in and out: a finger, the keyboard's edges, focus
@@ -1153,9 +1159,11 @@ def test_the_keyboard_stops_at_the_last_point_and_takes_its_keys(run: Mapping[st
         where = (m["path"], m["zone"], m["width"])
         if chart["errors"]:
             found.append((*where, "the page threw", chart["errors"][:3]))
-        for key in ("Home", "End", "ArrowLeft", "ArrowRight"):
-            if chart["prevented"].get(key) is not True:
-                found.append((*where, key, "not prevented: it scrolls the page too"))
+        found.extend(
+            (*where, key, "not prevented: it scrolls the page too")
+            for key in ("Home", "End", "ArrowLeft", "ArrowRight")
+            if chart["prevented"].get(key) is not True
+        )
     assert not found, "\n".join(map(str, found[:40]))
 
 
@@ -1224,9 +1232,11 @@ def test_every_time_of_day_shown_carries_the_zone_chosen(run: Mapping[str, Any])
         for clock in m["clocks"]:
             if clock["tick"]:
                 continue
-            for hit in CLOCK.finditer(clock["text"]):
-                if not clock["text"][hit.end() :].startswith(" " + label):
-                    found.append((m["path"], m["zone"], m["width"], clock["text"], "not", label))
+            found.extend(
+                (m["path"], m["zone"], m["width"], clock["text"], "not", label)
+                for hit in CLOCK.finditer(clock["text"])
+                if not clock["text"][hit.end() :].startswith(" " + label)
+            )
             seen += 1
     assert not found, "\n".join(map(str, sorted(set(found))[:40]))
     assert seen
@@ -1287,9 +1297,11 @@ def test_every_check_pages_lists_have_a_pager_that_fits(laid_out: list[dict[str,
             if p["scroll"] > p["client"] + 1:
                 found.append((*where, p["section"], "content wider", p["scroll"], p["client"]))
             for i, a in enumerate(p["parts"]):
-                for b in p["parts"][i + 1 :]:
-                    if _crosses(a["rect"], b["rect"]):
-                        found.append((*where, p["section"], a["text"], "over", b["text"]))
+                found.extend(
+                    (*where, p["section"], a["text"], "over", b["text"])
+                    for b in p["parts"][i + 1 :]
+                    if _crosses(a["rect"], b["rect"])
+                )
             seen += 1
     assert not found, "\n".join(map(str, found[:40]))
     assert seen
@@ -1330,7 +1342,8 @@ def test_the_last_sample_label_stays_inside_the_plot_in_any_zone(run: Mapping[st
             seen += 1
             paths.add(m["path"])
     assert not found, "\n".join(map(str, found[:40]))
-    assert seen and any("/slow/" in p for p in paths), sorted(paths)
+    assert seen, sorted(paths)
+    assert any("/slow/" in p for p in paths), sorted(paths)
 
 
 def test_the_last_sample_label_says_its_day_off_the_pages_day(run: Mapping[str, Any]) -> None:
@@ -1494,7 +1507,7 @@ def hex_colour(computed: str) -> str:
 
 
 def stacking_found(
-    m: Mapping[str, Any], column: list[str] | None = None, headed: bool = False
+    m: Mapping[str, Any], column: list[str] | None = None, *, headed: bool = False
 ) -> list[Any]:
     """What breaks a page's stacking in one measure `m` of the harness: an
     empty list when it holds.

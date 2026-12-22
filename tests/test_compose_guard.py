@@ -31,7 +31,7 @@ def _run(tmp_path: Path, *targets: str) -> subprocess.CompletedProcess[str]:
     table.write_text("".join(_mount(t) + "\n" for t in targets))
     script = _guard().replace(MOUNTINFO, str(table)) + "\necho cleared"
     return subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", script], capture_output=True, text=True
+        ["bash", "-euo", "pipefail", "-c", script], capture_output=True, text=True, check=False
     )
 
 
@@ -42,7 +42,8 @@ def test_a_mount_at_or_under_work_is_refused_before_the_clearing(
     run = _run(tmp_path, "/", "/src", target, "/uv-cache")
     assert run.returncode == 1
     assert "cleared" not in run.stdout
-    assert target in run.stderr and "refused" in run.stderr
+    assert target in run.stderr
+    assert "refused" in run.stderr
 
 
 @pytest.mark.parametrize("target", ["/src", "/workspace", "/srv/work", "/uv-cache"])

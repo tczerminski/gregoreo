@@ -15,7 +15,7 @@ import json
 import math
 import os
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, get_args, override
@@ -74,7 +74,6 @@ from gregoreo.query.application.evidence import (
 )
 from gregoreo.query.application.explorer import AuditSource, Explorer
 from gregoreo.query.application.facts import (
-    CAUSES,
     Change,
     cause_of,
     cause_of_closing,
@@ -116,6 +115,12 @@ from tests.explain_store import (
 from tests.hypothesis_profiles import examples
 from tests.page_tools import EVERY_KIND
 from tests.stores import audit_writes, open_disk_store
+
+CAUSES = ("sample", "config", "series_dropped", "removed")
+"""The one vocabulary of `cause` in an answer's facts and decisions: what
+decided a transition (Cause) and what closed an episode (ClosedBy), mapped
+into one set. Written out here, not imported: the expected words are the
+test's, never gregoreo's own output."""
 
 
 @contextmanager
@@ -416,7 +421,8 @@ def test_a_held_entrys_index_is_its_place_in_its_write_read_back_from_the_file(
             event("a held entry after a lifecycle edge in its write")
     for entry, position in delivered:
         kept = writes[position.offset][position.index]
-        assert isinstance(kept, DeliveredEntry) and kept.lsn == entry.lsn
+        assert isinstance(kept, DeliveredEntry)
+        assert kept.lsn == entry.lsn
         assert set(entry.delivered.deliveries) <= set(kept.delivered.deliveries)
 
 
@@ -585,7 +591,7 @@ def test_a_config_row_outside_an_episode_has_no_change() -> None:
     """On a check's own facts a config is the shard's statement, not a step of
     one alert: no `change`."""
     view = fold(config(1, "cpu@v1"))
-    found = check(view, "cpu", lambda identity: None)
+    found = check(view, "cpu", lambda _identity: None)
     assert found is not None
     assert "change" not in found["facts"][0]
 
@@ -740,7 +746,6 @@ def test_an_infinite_input_is_a_string(data: Path) -> None:
 def test_causes_are_one_closed_vocabulary() -> None:
     """What decided a transition (Cause) and what closed an episode (ClosedBy)
     map into one set, and nothing else is ever said."""
-    assert CAUSES == ("sample", "config", "series_dropped", "removed")
     # From the types, not a copy of them: a new Cause or ClosedBy fails here
     # until it is mapped into CAUSES.
     for cause in Cause:
@@ -748,6 +753,8 @@ def test_causes_are_one_closed_vocabulary() -> None:
     assert cause_of(removed(1)) == "removed"
     closings = {by: cause_of_closing(by) for by in get_args(ClosedBy.__value__)}
     assert closings == {"sample": "sample", "drop": "series_dropped", "removed": "removed"}
+    said = {cause.value for cause in Cause} | {"removed"} | set(closings.values())
+    assert said == set(CAUSES)  # every word said, and nothing else
     with pytest.raises(KeyError):
         cause_of_closing("config")  # type: ignore[arg-type]  # not a ClosedBy: refused
 
@@ -910,7 +917,7 @@ def test_the_earliest_failure_is_where_the_alert_froze() -> None:
         quarantined(11, failed_lsn=5),
     )
     [episode] = view.episodes("cpu")
-    found = evidence(view, "cpu", episode.group_key, 2, lambda identity: None)
+    found = evidence(view, "cpu", episode.group_key, 2, lambda _identity: None)
     assert found is not None
     assert found["quarantined_since"] == {
         "derived": True,
@@ -1024,7 +1031,8 @@ def test_a_removal_owed_behind_a_failure_is_a_blocked_decision(data: Path) -> No
     removal = _closed(found)["lsn"]
     assert [d["decision_lsn"] for d in found["deliveries"]] == [opened]
     blocked = found["blocked_by"]
-    assert blocked is not None and blocked["decisions"] == [removal]
+    assert blocked is not None
+    assert blocked["decisions"] == [removal]
 
 
 # Deliveries: at least once stays visible.
@@ -1038,7 +1046,7 @@ def test_a_repeated_delivery_lists_where_it_was_repeated() -> None:
         delivered(4, delivery(2)),
     )
     [episode] = view.episodes("cpu")
-    found = evidence(view, "cpu", episode.group_key, 2, lambda identity: None)
+    found = evidence(view, "cpu", episode.group_key, 2, lambda _identity: None)
     assert found is not None
     [row] = found["deliveries"]
     # writes(): offsets 100, 101, ... one per LSN; the repeat is LSN 4's write.
@@ -1055,7 +1063,7 @@ def test_a_repeated_delivery_lists_where_it_was_repeated() -> None:
 def test_an_unknown_episode_has_no_evidence() -> None:
     view = fold(config(1, "cpu@v1"), firing(2))
     key = group_key(WEB)
-    nothing: Definitions = lambda identity: None  # noqa: E731
+    nothing: Definitions = lambda _identity: None  # noqa: E731
     assert evidence(view, "cpu", key, 3, nothing) is None
     assert evidence(view, "cpu", "0" * 16, 2, nothing) is None
     assert evidence(view, "nope", key, 2, nothing) is None
@@ -1132,7 +1140,7 @@ def test_a_dead_check_keeps_its_definitions_by_identity_and_its_period_ends(data
 
 
 def test_an_unknown_check_has_no_answer() -> None:
-    assert check(ShardView(), "hot", lambda identity: None) is None
+    assert check(ShardView(), "hot", lambda _identity: None) is None
 
 
 def test_a_subscribed_checks_delivery_is_a_fact_of_the_check(data: Path) -> None:
@@ -1205,7 +1213,8 @@ def test_a_quarantine_that_failed_on_no_sample_has_a_null_failure() -> None:
     """A check that raised on no sample (a config's announcement): its fact row
     still has `failure`, null, one shape whatever the quarantine."""
     row = fact(quarantined(3, sampled=False), Position(0, 0))
-    assert row["kind"] == "check_quarantined" and row["failure"] is None
+    assert row["kind"] == "check_quarantined"
+    assert row["failure"] is None
     assert "cause" not in row
 
 
@@ -1273,7 +1282,8 @@ def test_the_timeline_pages_newest_first_with_a_cursor(data: Path) -> None:
     assert rest["facts"] == whole["facts"][1:]
     assert rest["next"] is None  # nothing older
     drop, delivered = whole["facts"][1], whole["facts"][0]
-    assert drop["kind"] == "operator_drop" and delivered["kind"] == "delivered"
+    assert drop["kind"] == "operator_drop"
+    assert delivered["kind"] == "delivered"
     assert {k: drop[k] for k in ("at", "clock", "note", "series")} == {
         "at": WALL,
         "clock": "wall",
@@ -1372,8 +1382,9 @@ def test_a_drop_closing_written_by_hand_reads_as_the_store_writes_it() -> None:
         resolved(3, cause=Cause.SERIES_DROPPED),
     )
     [episode] = view.episodes("cpu")
-    found = evidence(view, "cpu", episode.group_key, 2, lambda identity: None)
-    assert found is not None and found["closed"] is not None
+    found = evidence(view, "cpu", episode.group_key, 2, lambda _identity: None)
+    assert found is not None
+    assert found["closed"] is not None
     assert _closed(found)["drop"] == {
         "reason": DropReason.OPERATOR.value,
         "note": "gone",
@@ -1423,7 +1434,7 @@ def test_a_definition_is_the_configs_check_of_that_identity() -> None:
     config = tenant(hot(), warm())
 
     class Quiet(AuditSource):
-        last_offsets: list[int] = []
+        last_offsets: Sequence[int] = ()
         behind = False
         problem = None
         doubt = None
@@ -1478,7 +1489,7 @@ def test_blocked_by_reads_the_failing_fact_the_view_holds(
     view = fold(config(7, "cpu@v1"), firing(8), failing)
     [episode] = view.episodes("cpu")
 
-    def _no_lookup(before: int | None, limit: int) -> list[AuditEntry]:
+    def _no_lookup(_before: int | None, _limit: int) -> list[AuditEntry]:
         raise AssertionError("blocked_by looked the failing fact up on the timeline")
 
     monkeypatch.setattr(view, "timeline", _no_lookup)
@@ -1494,6 +1505,7 @@ def test_a_second_delivery_failing_inside_an_outage_leaves_it_the_first_s() -> N
     second = DeliveryFailingEntry(11, DeliveryFailing("cpu", "v1", WEB, 10, DOWN, 92))
     view = fold(config(7, "cpu@v1"), firing(8), first, resolved(10), second)
     [problem] = view.problems()
-    assert view.outage() == first and problem.id == first.lsn
+    assert view.outage() == first
+    assert problem.id == first.lsn
     [episode] = view.episodes("cpu")
     assert blocked_by(view, episode) == {"derived": True, "fact": 9, "decisions": [8, 10]}

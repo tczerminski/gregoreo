@@ -160,7 +160,8 @@ def link(nav: Node, rel: str) -> Node:
 
 def enabled(end: Node, rel: str, name: str) -> None:
     """A link to the list's page next door, landing on the list's section."""
-    assert end.tag == "a" and end.attrs.get("rel") == rel, (name, rel, end.tag, end.attrs)
+    assert end.tag == "a", (name, rel, end.tag, end.attrs)
+    assert end.attrs.get("rel") == rel, (name, rel, end.tag, end.attrs)
     assert "aria-disabled" not in end.attrs, (name, rel, end.attrs)
     assert end.attrs.get("href", "").endswith(f"#{name}"), (name, rel, end.attrs)
 
@@ -354,7 +355,7 @@ def test_a_page_number_of_any_length_past_the_end_is_that_404(ordered: Board, di
     400 saying "a page is a number from 1", which the number given is, and
     not an error from 4301 digits on, where Python's int() refuses a
     decimal string (its 4300-digit limit)."""
-    for _, parameter in LISTS + (("audit", FACTS_PAGE),):
+    for _, parameter in (*LISTS, ("audit", FACTS_PAGE)):
         past = get(ordered, f"/checks/hot?{parameter}=2")
         assert past.status == 404, (parameter, past.status)
         reply = get(ordered, f"/checks/hot?{parameter}={digits}")
@@ -419,7 +420,7 @@ def test_a_pagers_links_reproduce_their_page_and_keep_the_other_lists(crowded: B
 # Cost: a page draws at most PAGE_ROWS rows, whatever the list.
 
 
-@pytest.mark.parametrize("opened, closed", [(PAGE_ROWS + 10, 10), (0, PAGE_ROWS + 1)])
+@pytest.mark.parametrize(("opened", "closed"), [(PAGE_ROWS + 10, 10), (0, PAGE_ROWS + 1)])
 def test_a_page_draws_at_most_page_rows_rows_and_strips(
     opened: int,
     closed: int,
@@ -517,7 +518,8 @@ def test_a_facts_link_reproduces_its_page_and_keeps_the_other_lists(versioned: B
     href = link(pager(doc, "audit"), "next").attrs["href"]
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(href).query)
     assert query.get(FACTS_PAGE) == ["2"], href
-    assert query.get(SERIES_PAGE) == ["1"] and query.get(EPISODES_PAGE) == ["1"], href
+    assert query.get(SERIES_PAGE) == ["1"], href
+    assert query.get(EPISODES_PAGE) == ["1"], href
     then = tree(get(versioned, href).body.decode())
     assert fact_ids(then) == fact_ids(page(versioned, **{FACTS_PAGE: 2})[0])
     # And the other lists' links keep the facts' page.

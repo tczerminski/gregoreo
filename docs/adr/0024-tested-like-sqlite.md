@@ -2,7 +2,9 @@
 
 - Status: Accepted; refined by [0039](0039-the-disk-medium.md) (a
   system-call power-cut sweep, `kill -9` of real processes, LazyFS); CI on
-  Linux only, and no other platform's sync to exclude (0052)
+  Linux only, and no other platform's sync to exclude (0052); amended
+  2026-12-20: an audit of the locked packages; mutation testing by mutmut
+  tried and dropped
 - Date: 2026-12-10
 
 ## Context
@@ -67,7 +69,8 @@ What we take, adapted to a Python prototype:
 - **MC/DC.** What SQLite requires of TH3. No maintained tool measures it
   for Python. Mutation testing (`mutmut`) is the stronger check we have:
   it flips conditions and expects a test to fail. Too slow for every run,
-  so it is an occasional check, not a gate.
+  so it is not a gate. Mutants are written by hand on every change instead;
+  mutmut was tried and dropped (amendment of 2026-12-20, below).
 - **Failures injected by monkeypatching `os`.** Works against the real
   WAL, but each test fakes its own failure, and a torn write has to be
   built by hand each time. The memory medium makes both one argument.
@@ -89,7 +92,8 @@ What we take, adapted to a Python prototype:
 - The failure loop runs a scenario O(writes) times: scenarios stay small.
 - Coverage is not correctness: 100% says every branch ran, not that every
   combination of conditions was checked. Mutation testing is the
-  occasional answer to that.
+  occasional answer to that (by hand on every change: amended 2026-12-20,
+  below).
 
 ## Real senders
 
@@ -177,3 +181,57 @@ has nothing on disk) or this.
   there nor hides the day it goes.
 - What they found about the real senders goes into the ADR of the feature
   (ADR 0033, "What the real senders do").
+
+## Amended 2026-12-20: an audit of the locked packages
+
+The locked packages are audited: pip-audit 2.10.1 over an export of
+`uv.lock` (`uv export --locked`, every group and extra), against the OSV
+and PyPI advisory databases, in `ci.yml` on every pull request and every
+push to master, and in `nightly.yml` every night. Not a gate: nothing in
+the tree can make it green, since an advisory published today turns it red
+with no change here. The pull request catches a known-vulnerable version
+being locked; the night catches the advisory that arrives with no commit.
+
+pip-audit is not in `uv.lock` or in the gates' image: it is pinned where it
+runs (`uvx pip-audit==2.10.1`), so its own dependencies never enter what
+the gates test.
+
+## Amended 2026-12-20: mutmut tried and dropped
+
+Mutation testing was an occasional check, run by hand. A nightly job was
+tried: mutmut 3.10.0 in the gates' image, over the functions or files a
+change touched, with any surviving mutant failing the night.
+
+Decided: mutmut is dropped, the tool and the nightly job. It does not fit
+the way this code is written and tested:
+
+- **Inner types and closures** (ADR 0066) are the house style, and mutmut
+  3.10.0 makes no mutants for the methods of a class nested in a class
+  (`TenantLog.Leaders`), and names a closure's mutants after its outer
+  function. A nested class's methods are never mutated at all; a closure
+  is mutated, but a survivor in it is reported under the outer function's
+  name, so it does not say which closure it is in.
+- **Tests that read the source** (the import, closure, style, purity and
+  module size rules, the type gate's census) fail on mutmut's rewritten
+  copy of the tree, in which every function is a trampoline to its mutated
+  twins. They had to be excluded from its runs, by a list that each new
+  such test would have had to join.
+- **Mutation is already done by hand** on every implementer's diff before
+  review (ADR 0047, amended 2026-12-20): the test author mutates the
+  change and pins every survivor with a test, and reviewers write mutants
+  of their own.
+
+Evidence from the branch that tried it. A selection by changed file
+reached about 24,000 mutants (23,782 of 24,333 after an ordinary merge);
+at the 75 mutants a minute measured on one file, that is more than 5
+hours, against the job's 3-hour limit. No whole night was run, so the 5
+hours are that estimate, not a measurement. At mutmut's default of one
+child per CPU, the run was killed for memory on a VM with 3.7 GiB while
+generating the mutants; with two children (`--max-children 2`) the
+generation and the traced run of the fast gate finished; the traced run
+alone took about 17 minutes, and the generation another minute. The
+decision rests on the three reasons above, not on these numbers.
+
+Hand-written mutants stay, by the test author and by reviewers. What would
+reopen this: a mutation tool that mutates nested classes and closures under
+their own names and runs the tests unmodified.
