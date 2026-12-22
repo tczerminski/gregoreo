@@ -8,12 +8,13 @@ raises an `Exception` and the bracket's outcome follows, and one where that
 part raises something that is not an `Exception` (`Dies`, below, as
 `SystemExit` and `KeyboardInterrupt` are not), which must pass through the
 handler unchanged. A handler narrowed by a later cleanup fails the first;
-one widened to `BaseException` fails the second. Two handlers catch
+one widened to `BaseException` fails the second. Three handlers catch
 `BaseException` on purpose: a build's future (it holds what the child
-raised, never the writer's) and the writer's start (whatever the first
-view raised on the writer thread, start() refuses every request with it,
-closes the store and raises it again on its caller's thread). Each has a
-`BaseException` as its hostile part, and the outcome is the same.
+raised, never the writer's), and the two halves of the writer's start:
+on the writer thread, whatever the first view raised is handed to start()
+untouched; on the caller's thread, start() refuses every request with it,
+closes the store and raises it again. Each has a `BaseException` as its
+hostile part, and the outcome is the same.
 
 A waiver is known by its file, the function its handler sits in, and its
 reason, not by its line, so an edit above it moves no row.
@@ -34,7 +35,7 @@ class Dies(BaseException):
 Waiver = tuple[str, str, str]  # (path, enclosing function, reason)
 
 # One row per waiver: what the part raising an `Exception` leads to, and the
-# part raising `Dies` (or, for the two that catch it, a `BaseException`).
+# part raising `Dies` (or, for the three that catch it, a `BaseException`).
 WAIVERS: list[tuple[Waiver, tuple[str, ...]]] = [
     (
         ("gregoreo/facts/domain/events.py", "of", "a fallback name"),
@@ -118,6 +119,13 @@ WAIVERS: list[tuple[Waiver, tuple[str, ...]]] = [
         ),
         (
             "tests/test_writer.py::test_a_first_view_that_fails_fails_start",
+            "tests/test_writer.py::test_start_hears_a_writer_thread_that_dies_of_any_kind",
+        ),
+    ),
+    (
+        ("gregoreo/ingest/infrastructure/writer.py", "_run", "hands it to start, untouched"),
+        (
+            "tests/test_writer.py::test_start_raises_a_first_view_error_that_cannot_be_put_into_words",
             "tests/test_writer.py::test_start_hears_a_writer_thread_that_dies_of_any_kind",
         ),
     ),
