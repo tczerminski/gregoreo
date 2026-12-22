@@ -44,10 +44,12 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.remote_write import http_ingest
 from gregoreo.ingest.adapters.remote_write.http_ingest import PATH, WRITE_PATH, TextParser
+from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.infrastructure import compactor
 from tests.background import in_background
 from tests.ingest_process import ROOT
+from tests.rw_reference import encode_write_request
 from tests.serving import (
     WAIT,
     Exited,
@@ -292,6 +294,44 @@ def test_a_body_that_stops_halfway_is_dropped_and_writes_nothing() -> None:
         assert answer_to(stalled) == b""
         assert store.latest({"__name__": "half"}) == []
     assert gate.calls == 1
+
+
+_WRITE_REQUEST = encode_write_request([TimeSeries((("__name__", "m"),), ((1000, 1.0),), 0)])
+
+
+@pytest.mark.parametrize(
+    ("target", "body", "sent"),
+    [
+        pytest.param(PATH, b"m 1 1000", 6, id="text, cut to a valid line"),
+        pytest.param(WRITE_PATH, _WRITE_REQUEST, len(_WRITE_REQUEST) - 1, id="remote write"),
+        pytest.param(
+            f"{WRITE_PATH}?get_vm_proto_version=1", _WRITE_REQUEST, 0, id="cut to vmagent's probe"
+        ),
+    ],
+)
+def test_a_body_cut_short_is_a_client_gone_and_writes_nothing(
+    target: str, body: bytes, sent: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Cut to `m 1 10`, the first is a sample nobody sent. No answer, not a 400:
+    # Prometheus drops a batch on a 400, and resends on a lost connection.
+    # Half-closed, not closed: the client still reads, so it would see an answer.
+    medium = MemoryMedium()
+    encoding = "" if target == PATH else "Content-Encoding: snappy\r\n"
+    header = f"POST {target} HTTP/1.0\r\n{encoding}Content-Length: {len(body)}\r\n\r\n".encode()
+    with (
+        caplog.at_level(logging.INFO, logger=_LOGGER),
+        serving_store(open_memory_store(medium)) as (url, server, _),
+    ):
+        cut = connect(server, header + body[:sent])
+        cut.shutdown(socket.SHUT_WR)
+        answer = answer_to(cut)
+        gone = [r.getMessage() for r in caplog.records if r.name == _LOGGER]
+        assert post_body(url, "after 1 1") == (204, "")
+    events = [r.event for r in memory_events(medium)]
+    written = [dict(e.labels.pairs)["__name__"] for e in events if isinstance(e, SeriesDefined)]
+    assert (answer, written) == (b"", ["after"])
+    assert len(gone) == 1
+    assert "127.0.0.1" in gone[0]
 
 
 def test_a_client_gone_during_its_write_leaves_durable_samples_and_a_resend_is_a_duplicate() -> (
