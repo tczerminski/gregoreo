@@ -472,6 +472,65 @@ def test_a_first_view_that_fails_fails_start() -> None:
     writer.stop()
 
 
+class _Dies(BaseException):
+    """What ends a thread past `except Exception`: not an error of the code's,
+    as `SystemExit` and `KeyboardInterrupt` are not."""
+
+
+# How long start() may take to hear that its writer thread is gone. Not a
+# precondition: start() returns at once when it hears it; the bound only
+# turns a start() that never returns into a failure instead of a hung gate.
+_DEATH_HEARD_WITHIN = 30.0
+
+
+@pytest.mark.parametrize("death", [_Dies("the thread is gone"), SystemExit(3)])
+def test_start_hears_a_writer_thread_that_dies_of_any_kind(death: BaseException) -> None:
+    # The first view's failure is one of any kind that ends the writer thread
+    # before it publishes: start() raises it, never waits for ever.
+    closed = threading.Event()
+
+    class Store(Writer.Store):
+        @override
+        def append_batch(
+            self, samples: Iterable[tuple[Mapping[str, str], int, float]]
+        ) -> BatchResult:
+            raise AssertionError("no batch before the writer started")
+
+        @override
+        def on_durable(self, callback: Callable[[int], None]) -> None:
+            pass
+
+        @override
+        def status_view(self) -> StatusView:
+            raise death
+
+        @override
+        def close(self) -> None:
+            closed.set()
+
+    writer = Writer(Store())
+    heard: list[BaseException | None] = []
+
+    def call_start() -> None:
+        try:
+            writer.start()
+        except BaseException as error:  # noqa: BLE001 (what start() raised is the test's to read)
+            heard.append(error)
+        else:
+            heard.append(None)
+
+    caller = threading.Thread(target=call_start, daemon=True)
+    caller.start()
+    caller.join(_DEATH_HEARD_WITHIN)
+    assert not caller.is_alive(), "start() still waits for a writer thread that ended"
+    assert heard == [death]
+    # Closed before start() returned, and every request refused after.
+    assert closed.is_set()
+    with pytest.raises(Stopped):
+        writer.submit([(CPU, 1, 1.0)])
+    writer.stop()
+
+
 def test_a_view_that_fails_after_a_batch_is_fail_stop() -> None:
     store = open_memory_store(MemoryMedium())
 
