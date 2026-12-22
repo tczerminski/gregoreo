@@ -16,7 +16,7 @@ acknowledgement rule:
 What a kill cannot test: it drops the process, not the page cache, so data
 written but not synced survives it. The power cut is the system-call sweep's
 (tests/test_disk_crashes.py) and LazyFS's job. What it does test: the real
-`python -m gregoreo ingest`, its threads, its signals, and recovery from
+`python -m gregoreo ingest`, its loop, its signals, and recovery from
 whatever moment the kernel stopped it in, including mid-roll,
 mid-retention, and (the kills in STARTUP_KILLS, which land before ingest is
 bound) mid-recovery. Each phase sends to series of its own (`h{phase}-{h}`),
@@ -33,10 +33,10 @@ child's start takes as long as the machine makes it.
 `kills_with_new_col` counts the kills that found such a `.col`; a `.col` left
 over from an earlier run proves nothing.
 
-Not tested with a real process: a second ingest started while the first
-drains after a fail-stop. It needs a filesystem that fills up on command,
-which isn't portable, and the flock is held until `os._exit` anyway
-(test_main.py's lock tests cover the refusal).
+Not tested here: a second ingest started while the first runs. The first
+holds the flock until its process ends, however it ends, and a fail-stop is
+that end (`os._exit`, nothing drained first); the refusal is test_main.py's
+lock tests'.
 """
 
 import os
