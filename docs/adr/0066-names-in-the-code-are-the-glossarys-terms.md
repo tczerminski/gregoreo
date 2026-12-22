@@ -465,12 +465,14 @@ fact from the pair are the seams of about 20 test doubles); making
 `now` the arm does not read).
 
 Consequences: one more Python call per evaluation (the delegation to
-`SeriesPhaseMachine.evaluate`) and one fewer `holds` call per sample. Live,
-a sample is evaluated twice per check that observes it (the scratchpad's
-`decide`, then `apply`), so it costs 2K − 1 more calls for K checks
-(measured: 3 more with two checks); on replay it is evaluated once, K − 1
-more. No new allocation; a sample that takes an edge builds one closure and
-one tuple fewer, since the window's closure is gone. No
+`SeriesPhaseMachine.evaluate`). Live, a sample is evaluated twice per check
+that observes it (the scratchpad's `decide`, then `apply`), so 2K more calls
+a sample for K checks; on replay once, K more (measured: 2, 4, 6 and 1, 2,
+3 for K = 1, 2, 3). No new allocation; an evaluation that takes an edge
+builds one closure and one tuple fewer, since the window's closure is gone
+(live, two of each per sample and check). With the decision ledger's change
+of the same day (ADR 0068), which takes one `holds` call off every sample,
+the two together cost 2K − 1 and K − 1. No
 behaviour, byte or check identity changes; `EVALUATION_SEMANTICS` stays 1.
 `check.py` falls to about 550 lines. What would change this: a second
 builder of machines (the check language's operators), which would then

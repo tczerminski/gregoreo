@@ -1,4 +1,4 @@
-"""A Prometheus-like polling evaluator over the same check state machine."""
+"""A Prometheus-like polling evaluator over the same series phase machine."""
 
 from collections.abc import Sequence
 

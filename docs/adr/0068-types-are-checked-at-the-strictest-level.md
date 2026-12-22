@@ -178,7 +178,8 @@ take the parts, the LSN and the event, with a decision's cause as a
 keyword-only `cause`. `applied(lsn, sample, decided)`, `recorded(decision)`,
 `fact(decision, labels, *, cause)`, `inert(decision, quarantined, *,
 cause)`, `closings(lsn, drop, ...)`. The three pinned raises are gone, and
-`is_decision` with them; the census of narrowings above loses it. The
+`is_decision` with them; the census of narrowings above loses it. At run
+time that is one `holds` call fewer per sample, live and on replay. The
 ledger builds a `Recorded` again only where it makes a `Mismatch`, which
 the store's quarantine takes whole; a sample has no cause, so the entry
 rebuilt equals the one dispatched.
