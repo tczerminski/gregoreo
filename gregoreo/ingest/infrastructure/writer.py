@@ -275,7 +275,7 @@ class Writer:
         self.durable_lsn = -1
         self._watching = False
         self._started = threading.Event()
-        self._start_error: Exception | None = None
+        self._start_error: BaseException | None = None
 
     def submit(self, samples: Samples) -> Future[BatchResult]:
         """Queue one request's samples; the future gets its part of the batch result.
@@ -319,15 +319,25 @@ class Writer:
         Waits for it so that a server started after this never meets a
         writer with no view yet: `status` is set from here on. The first view
         is computed on the writer thread like every other, which owns the
-        store from here on. If computing it raises (a bug), the thread
-        closes the store and ends, every request is refused, and so is this
-        call: a process that cannot say its status does not start serving."""
+        store from here on. If computing it raises anything (a bug, even a
+        SystemExit), the thread closes the store and ends, every request is
+        refused, and this call raises what it raised: a process that cannot
+        say its status does not start serving."""
 
         def _run() -> None:
             try:
                 self._watch()
                 self._publish()
-            except Exception as error:  # noqa: BLE001 (refuses every request, closes the store)
+            # BaseException, not Exception: whatever ends this thread before
+            # the first view (a bug, or a SystemExit raised in a view) must
+            # reach start(), which otherwise waits for ever on `_started`.
+            # Caught here and raised again by start() on the caller's thread,
+            # the same object, so a SystemExit still ends the process from
+            # there. The other option, setting `_started` in a `finally` and
+            # letting the death end the thread, leaves start() a None to
+            # raise and the death to threading.excepthook, a traceback on
+            # stderr instead of an answer to the caller.
+            except BaseException as error:  # noqa: BLE001 (refuses every request, closes the store)
                 self._refuse(Stopped, f"the writer could not start ({error!r})")
                 self._start_error = error
                 # Closed before start() hears of it: it must not return while
