@@ -433,150 +433,12 @@ def test_start_publishes_a_view_before_it_returns() -> None:
     writer = Writer(open_memory_store(medium.crash()))
     writer.start()
     try:
-        # On the writer thread, and before start() returns: a server started
-        # after it never finds no view to answer /status with.
+        # Before start() returns: a server started after it never finds no
+        # view to answer /status with.
         assert writer.status is not None
         assert writer.status.as_of_lsn >= lsn
     finally:
         writer.stop()
-
-
-def test_a_first_view_that_fails_fails_start() -> None:
-    closed = threading.Event()
-
-    class Store(Writer.Store):
-        @override
-        def append_batch(
-            self, samples: Iterable[tuple[Mapping[str, str], int, float]]
-        ) -> BatchResult:
-            raise AssertionError("no batch before the writer started")
-
-        @override
-        def on_durable(self, callback: Callable[[int], None]) -> None:
-            pass
-
-        @override
-        def status_view(self) -> StatusView:
-            raise RuntimeError("a bug in the view")
-
-        @override
-        def close(self) -> None:
-            closed.set()
-
-    writer = Writer(Store())
-    with pytest.raises(RuntimeError, match="a bug in the view"):
-        writer.start()
-    # Closed before start() returned, not some time after: no wait here.
-    assert closed.is_set()
-    with pytest.raises(Stopped):
-        writer.submit([(CPU, 1, 1.0)])
-    writer.stop()
-
-
-# How long start() may take to hear that its writer thread is gone. Not a
-# precondition: start() returns at once when it hears it; the bound only
-# turns a start() that never returns into a failure instead of a hung gate.
-_DEATH_HEARD_WITHIN = 30.0
-
-
-def _start_failed(writer: Writer) -> tuple[list[BaseException | None], threading.Thread]:
-    """What `writer.start()` raised (None if nothing), called on a thread of
-    the test's own, and that thread; a start() still waiting after
-    `_DEATH_HEARD_WITHIN` fails the test."""
-    heard: list[BaseException | None] = []
-
-    def call_start() -> None:
-        try:
-            writer.start()
-        except BaseException as error:  # noqa: BLE001 (what start() raised is the test's to read)
-            heard.append(error)
-        else:
-            heard.append(None)
-
-    caller = threading.Thread(target=call_start, daemon=True)
-    caller.start()
-    caller.join(_DEATH_HEARD_WITHIN)
-    assert not caller.is_alive(), "start() still waits for a writer thread that ended"
-    return heard, caller
-
-
-@pytest.mark.parametrize("death", [Dies("the thread is gone"), SystemExit(3)])
-def test_start_hears_a_writer_thread_that_dies_of_any_kind(death: BaseException) -> None:
-    # The first view's failure is one of any kind that ends the writer thread
-    # before it publishes: start() raises it, never waits for ever.
-    closed = threading.Event()
-
-    class Store(Writer.Store):
-        @override
-        def append_batch(
-            self, samples: Iterable[tuple[Mapping[str, str], int, float]]
-        ) -> BatchResult:
-            raise AssertionError("no batch before the writer started")
-
-        @override
-        def on_durable(self, callback: Callable[[int], None]) -> None:
-            pass
-
-        @override
-        def status_view(self) -> StatusView:
-            raise death
-
-        @override
-        def close(self) -> None:
-            closed.set()
-
-    writer = Writer(Store())
-    heard, _ = _start_failed(writer)
-    assert heard == [death]
-    # Closed before start() returned, and every request refused after.
-    assert closed.is_set()
-    with pytest.raises(Stopped):
-        writer.submit([(CPU, 1, 1.0)])
-    writer.stop()
-
-
-def test_a_failed_start_closes_the_store_once_on_its_caller_and_keeps_a_failed_close() -> None:
-    # The first view raises, and closing the store raises too. start() raises
-    # the first view's error, the very object, with the close's failure kept
-    # as its context rather than raised instead or dropped. The store is
-    # closed once, on the thread that called start(), and a stop() after,
-    # twice, closes nothing more.
-    bug = RuntimeError("a bug in the view")
-    close_failed = OSError("the close failed too")
-    closes: list[threading.Thread] = []
-
-    class Store(Writer.Store):
-        @override
-        def append_batch(
-            self, samples: Iterable[tuple[Mapping[str, str], int, float]]
-        ) -> BatchResult:
-            raise AssertionError("no batch before the writer started")
-
-        @override
-        def on_durable(self, callback: Callable[[int], None]) -> None:
-            pass
-
-        @override
-        def status_view(self) -> StatusView:
-            raise bug
-
-        @override
-        def close(self) -> None:
-            closes.append(threading.current_thread())
-            raise close_failed
-
-    writer = Writer(Store())
-    heard, caller = _start_failed(writer)
-    assert heard == [bug]
-    assert bug.__context__ is close_failed
-    assert not bug.__suppress_context__
-    assert closes == [caller]
-    # Refused all the same, though the close failed.
-    with pytest.raises(Stopped):
-        writer.submit([(CPU, 1, 1.0)])
-    writer.stop()
-    writer.stop()
-    assert closes == [caller]
 
 
 class _Unprintable(Exception):
@@ -591,11 +453,19 @@ class _Unprintable(Exception):
         raise RuntimeError("a __str__ that raises")
 
 
-def test_start_raises_a_first_view_error_that_cannot_be_put_into_words() -> None:
-    # Whatever start() does with the first view's error to refuse the
-    # requests, the error itself reaches start()'s caller, the very object,
-    # and the store is closed once.
-    bug = _Unprintable()
+@pytest.mark.parametrize(
+    "bug",
+    [RuntimeError("a bug in the view"), SystemExit(3), Dies("ends the process"), _Unprintable()],
+    ids=["exception", "system-exit", "base-exception", "unprintable"],
+)
+def test_a_first_view_that_fails_fails_start_before_any_writer_thread(
+    bug: BaseException,
+) -> None:
+    # The first view is computed on start()'s caller, before the writer
+    # thread exists: what it raises, whatever it is, reaches the caller as
+    # it is, and there is no thread to tell or to stop. The store is still
+    # the caller's, and stop() closes it, once.
+    threads_at_the_view: list[set[str]] = []
     closes: list[threading.Thread] = []
 
     class Store(Writer.Store):
@@ -611,6 +481,7 @@ def test_start_raises_a_first_view_error_that_cannot_be_put_into_words() -> None
 
         @override
         def status_view(self) -> StatusView:
+            threads_at_the_view.append({t.name for t in threading.enumerate()})
             raise bug
 
         @override
@@ -618,14 +489,89 @@ def test_start_raises_a_first_view_error_that_cannot_be_put_into_words() -> None
             closes.append(threading.current_thread())
 
     writer = Writer(Store())
-    heard, _ = _start_failed(writer)
-    assert len(heard) == 1
-    assert heard[0] is bug
-    assert len(closes) == 1
-    # The refusal names what failed by its type, which needs nothing of it.
-    with pytest.raises(Stopped, match=r"\(_Unprintable\)"):
-        writer.submit([(CPU, 1, 1.0)])
+    with pytest.raises(type(bug)) as raised:
+        writer.start()
+    assert raised.value is bug
+    assert len(threads_at_the_view) == 1
+    assert "gregoreo-writer" not in threads_at_the_view[0]
+    assert "gregoreo-writer" not in {t.name for t in threading.enumerate()}
     writer.stop()
+    writer.stop()
+    assert closes == [threading.current_thread()]
+
+
+# How long a test waits for the writer thread's end to be heard. Not a
+# precondition: the recorder is called at once when the thread ends; the
+# bound only turns an end nobody hears into a failure instead of a hung gate.
+_DEATH_HEARD_WITHIN = 30.0
+
+
+class _Failing(Writer.Store):
+    """A real store, but its batches raise `error`."""
+
+    def __init__(self, error: BaseException) -> None:
+        self.store = open_memory_store(MemoryMedium())
+        self.error = error
+
+    @override
+    def append_batch(self, samples: Iterable[tuple[Mapping[str, str], int, float]]) -> BatchResult:
+        raise self.error
+
+    @override
+    def on_durable(self, callback: Callable[[int], None]) -> None:
+        self.store.on_durable(callback)
+
+    @override
+    def status_view(self) -> StatusView:
+        return self.store.status_view()
+
+    @override
+    def close(self) -> None:
+        self.store.close()
+
+
+def _raise(error: BaseException) -> None:
+    raise error
+
+
+# The writer thread ending for any reason but stop() is the process ending
+# (crash-only): `on_fatal` is called, once, whatever ended it. A
+# BaseException ends it past every handler; an error whose `repr` raises
+# would end it in the middle of reporting a log failure.
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+@pytest.mark.parametrize(
+    "end",
+    ["batch raises Dies", "posted item raises Dies", "batch raises unprintable"],
+)
+def test_a_writer_thread_that_ends_ends_the_process(end: str) -> None:
+    # Whether the thread's own exception also reaches threading's hook is
+    # left open (the warning is ignored): what is pinned is the exit.
+    fatal: list[bool] = []
+    heard = threading.Event()
+
+    def on_fatal() -> None:
+        fatal.append(True)
+        heard.set()
+
+    error: BaseException = _Unprintable() if end == "batch raises unprintable" else Dies(end)
+    writer = Writer(_Failing(error), on_fatal=on_fatal)
+    writer.start()
+    if end == "posted item raises Dies":
+        writer.post(functools.partial(_raise, error))
+    else:
+        writer.submit([(CPU, 1, 1.0)])
+    assert heard.wait(_DEATH_HEARD_WITHIN), "the writer thread ended and nothing exited"
+    writer.stop()
+    assert len(fatal) == 1
+
+
+def test_a_writer_stopped_cleanly_does_not_end_the_process() -> None:
+    fatal: list[bool] = []
+    writer = Writer(open_memory_store(MemoryMedium()), on_fatal=lambda: fatal.append(True))
+    writer.start()
+    writer.submit([(CPU, 1, 1.0)]).result(timeout=WAIT)
+    writer.stop()
+    assert fatal == []
 
 
 def test_a_view_that_fails_after_a_batch_is_fail_stop() -> None:
@@ -1133,7 +1079,10 @@ def test_stop_twice_is_once() -> None:
     assert closed == [True]
 
 
-def test_no_store_call_off_the_writer_thread() -> None:
+def test_the_store_has_one_owner_at_a_time() -> None:
+    # Store calls are made by one owner at a time: before the writer thread
+    # starts, by start()'s caller (the first view); from then on only by the
+    # writer thread, never by both and never by an HTTP handler.
     store = open_memory_store(MemoryMedium(), _checks(), _Recorder())
     calls: list[tuple[str, threading.Thread]] = []
 
@@ -1147,7 +1096,7 @@ def test_no_store_call_off_the_writer_thread() -> None:
 
             return called
 
-    with serving_store(Spy()) as (url, _, _):
+    with serving_store(Spy()) as (url, _, serving):
         answers = [_in_thread(post_body, url, f'cpu{{host="h{i}"}} 99 {i + 1}') for i in range(8)]
         for thread, _ in answers:
             _join(thread)
@@ -1155,11 +1104,12 @@ def test_no_store_call_off_the_writer_thread() -> None:
         with urllib.request.urlopen(url + "/status", timeout=WAIT) as r:
             assert r.status == 200
     assert [answer[0][0] for _, answer in answers] == [204] * 8
-    # status_view and on_durable too: /status's view and durable LSN, both
-    # on the writer's thread.
+    # status_view and on_durable too: /status's view and durable LSN.
     assert {name for name, _ in calls} == {"append_batch", "on_durable", "status_view", "close"}
-    assert {thread.name for _, thread in calls} == {"gregoreo-writer"}
-    assert all(thread is not threading.main_thread() for _, thread in calls)
+    owners = [thread for _, thread in calls]
+    handed = next(i for i, thread in enumerate(owners) if thread.name == "gregoreo-writer")
+    assert all(thread is serving for thread in owners[:handed])
+    assert all(thread.name == "gregoreo-writer" for thread in owners[handed:])
 
 
 @pytest.mark.parametrize(
