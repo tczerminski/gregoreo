@@ -540,10 +540,23 @@ def _raise(error: BaseException) -> None:
 # would end it in the middle of reporting a log failure.
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
 @pytest.mark.parametrize(
-    "end",
-    ["batch raises Dies", "posted item raises Dies", "batch raises unprintable"],
+    ("end", "error"),
+    [
+        ("batch", Dies("a batch ends the thread")),
+        ("posted item", Dies("a posted item ends the thread")),
+        ("batch", _Unprintable()),
+        # A log failure: `_fail` calls on_fatal itself, and the thread's
+        # end must not call it again.
+        ("batch", OSError("the log failed")),
+    ],
+    ids=[
+        "batch raises Dies",
+        "posted item raises Dies",
+        "batch raises unprintable",
+        "batch fails the log",
+    ],
 )
-def test_a_writer_thread_that_ends_ends_the_process(end: str) -> None:
+def test_a_writer_thread_that_ends_ends_the_process(end: str, error: BaseException) -> None:
     # Whether the thread's own exception also reaches threading's hook is
     # left open (the warning is ignored): what is pinned is the exit.
     fatal: list[bool] = []
@@ -553,16 +566,41 @@ def test_a_writer_thread_that_ends_ends_the_process(end: str) -> None:
         fatal.append(True)
         heard.set()
 
-    error: BaseException = _Unprintable() if end == "batch raises unprintable" else Dies(end)
     writer = Writer(_Failing(error), on_fatal=on_fatal)
     writer.start()
-    if end == "posted item raises Dies":
+    if end == "posted item":
         writer.post(functools.partial(_raise, error))
     else:
         writer.submit([(CPU, 1, 1.0)])
     assert heard.wait(_DEATH_HEARD_WITHIN), "the writer thread ended and nothing exited"
     writer.stop()
     assert len(fatal) == 1
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_writer_thread_that_ends_exits_before_it_closes_the_store() -> None:
+    # The exit comes first and the close after it, so a close that fails
+    # (here) or never returns cannot keep the process from exiting.
+    events: list[str] = []
+    heard = threading.Event()
+
+    class Store(_Failing):
+        @override
+        def close(self) -> None:
+            events.append("close")
+            super().close()
+            raise OSError("the close failed too")
+
+    def on_fatal() -> None:
+        events.append("exit")
+        heard.set()
+
+    writer = Writer(Store(Dies("a batch ends the thread")), on_fatal=on_fatal)
+    writer.start()
+    writer.submit([(CPU, 1, 1.0)])
+    assert heard.wait(_DEATH_HEARD_WITHIN), "the writer thread ended and nothing exited"
+    writer.stop()
+    assert events == ["exit", "close"]
 
 
 def test_a_writer_stopped_cleanly_does_not_end_the_process() -> None:
