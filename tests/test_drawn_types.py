@@ -9,6 +9,7 @@ in tests/test_drawn_types_canaries.py.
 """
 
 import ast
+from collections import OrderedDict, deque
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, LiteralString, Never, Optional, TypeVar
@@ -468,10 +469,15 @@ def test_the_scan_reads_every_python_file_under_its_root(tmp_path: Path) -> None
     (tmp_path / "containers" / "test_nested.py").write_text(
         "from hypothesis.stateful import rule\n"
     )
+    # Only the root's drawn_types.py is exempt, not one of that name below it.
+    (tmp_path / "containers" / "drawn_types.py").write_text(
+        "from hypothesis.stateful import rule\n"
+    )
     (tmp_path / "helpers.py").write_text("\nfrom hypothesis.stateful import initialize\n")
     (tmp_path / "drawn_types.py").write_text("from hypothesis.stateful import rule\n")
     (tmp_path / "test_clean.py").write_text("from tests.drawn_types import rule\n")
     assert unchecked_in(tmp_path) == [
+        "containers/drawn_types.py:1: rule",
         "containers/test_nested.py:1: rule",
         "helpers.py:2: initialize",
     ]
@@ -592,6 +598,13 @@ def test_a_lying_canary_fails(n: int) -> None:
         (PairList([("a", 1)]), PairList[str, int], True),
         ([("a", 1)], PairList[str, int], False),
         (TwinList([(1, 2)]), TwinList[int], True),
+        # the annotation's origin decides, not the value's class
+        (PairList([(1, "a")]), list[tuple[str, int]], False),
+        # collections' generic classes hold their arguments as elements
+        (OrderedDict({"a": 1}), OrderedDict[str, int], True),
+        (OrderedDict({"a": "x"}), OrderedDict[str, int], False),
+        (deque([1, 2]), deque[int], True),
+        (deque([1, "2"]), deque[int], False),
         (Index({"a": 1}), Index[int, str], True),
         (len, Callable[[int], str], True),
         (1, Callable[[int], str], False),
