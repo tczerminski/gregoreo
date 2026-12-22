@@ -218,6 +218,36 @@ def test_a_child_whose_parent_is_already_gone_builds_nothing(tmp_path: Path) -> 
     assert (child.returncode, child.stdout, child.stderr) == (1, b"", b"")
 
 
+def test_the_child_asks_to_die_with_its_parent_before_it_looks_for_it(tmp_path: Path) -> None:
+    # The other way round, a parent that dies between the two leaves a child
+    # that saw it alive and gets no signal. The child here is a script that
+    # answers `os.getppid` itself: it asks the kernel which signal is set
+    # at that moment, says so on stderr, and answers the truth.
+    from gregoreo.ingest.infrastructure.build_child import command
+
+    script = textwrap.dedent(
+        """
+        import ctypes, os, sys
+        from gregoreo.ingest.infrastructure import build_child
+
+        PR_GET_PDEATHSIG = 2  # linux/prctl.h
+        getppid = os.getppid
+
+        def asked():
+            death_signal = ctypes.c_int(-1)
+            assert ctypes.CDLL(None).prctl(PR_GET_PDEATHSIG, ctypes.byref(death_signal)) == 0
+            print("death signal", death_signal.value, file=sys.stderr)
+            return getppid()
+
+        os.getppid = asked
+        sys.exit(build_child.main(sys.argv[1:]))
+        """
+    )
+    python, _, _, *arguments = command(*_segment(tmp_path))
+    child = _run([python, "-c", script, *arguments])
+    assert (child.returncode, child.stderr) == (0, b"death signal 9\n")
+
+
 def test_the_child_ignores_sigint(tmp_path: Path) -> None:
     # Ctrl-C reaches the whole foreground process group. The signal is sent
     # while the child waits for its segment, so it is there before the bytes
