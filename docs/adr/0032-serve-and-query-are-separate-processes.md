@@ -413,3 +413,23 @@ The rest of this ADR's direction (the writer's RAM without samples,
 and still planned.
 
 Amended 2026-12-21: `RecordBatch` is `RecordScratchpad`, ADR 0066.
+
+## Amendment (2026-12-22): the single writer is a permanent invariant
+
+"`ingest` stays the only process that writes the WAL" was written as the
+direction of 2026-12-13. Decided: it is an invariant of gregoreo, not a
+stage of its design. No second writer is added for any process, plugin,
+tool or cluster mode; whatever needs a fact in the WAL submits it through
+the ingest port.
+
+Why now: replication of the WAL per shard is next, and it tempts a second
+writer (a follower appending what a leader sent, a repair tool patching a
+segment). Two writers of one log need an agreement on order between them,
+and every reader would then have to trust that agreement as well as the
+log. With one writer the order is the WAL's own, and a reader trusts only
+the log.
+
+What it means under replication: each replica runs its own `ingest`, which
+writes its own WAL; the replicas agree on what to write before it is
+written, and none writes another's log. A tool that repairs damage reports
+it as a fact through the port, as the scrubber's findings will be.
