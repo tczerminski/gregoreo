@@ -345,6 +345,11 @@ class Writer:
                     self._handle(item)
                 ended = True
             finally:
+                # on_fatal before the close: in production it is os._exit, so a
+                # close that raises or hangs cannot keep a dead writer's process
+                # alive, and nothing touches a store whose memory is no longer
+                # trusted (exit_process). The close follows only an injected
+                # on_fatal that returns, as in tests.
                 try:
                     if not ended:
                         self._on_fatal()
