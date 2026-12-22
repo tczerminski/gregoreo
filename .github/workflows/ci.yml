@@ -67,14 +67,18 @@ jobs:
     # (tests/conftest.py): the same examples, and so the same coverage, on
     # every run.
     runs-on: ubuntu-latest
-    # Not yet measured in the image on a runner. Estimated from the job it
-    # replaces: one pytest run and `-m process` took 6:30 and 9:37 on the
-    # runner (master runs 49771956661, 50040076323); the gates run pytest
-    # twice, plus ruff and the image build, so about 22 minutes; twice that
-    # is 45. A job timeout stops a hang from
-    # holding the runner for GitHub's default of 6 hours; the first runs set
-    # the measured figure.
-    timeout-minutes: 45
+    # Measured in the image on a runner: 26:20 for the job, its two pytest
+    # runs 12:32 and 12:11 (master run 50630705192). A pull request's run
+    # (51048604030) was much slower: its first pytest run took 23:25, and a
+    # timeout of 45 minutes cancelled its second at 94%, about 21 minutes in,
+    # with nothing hung. At that pace the whole job takes about 50 minutes (an
+    # extrapolation). That branch had about 12% more tests, and the same run
+    # was about 19% slower on one laptop, so most of the difference is put
+    # down to a slower runner: inferred from the times, not measured.
+    # Decided: 75, one and a half times those 50 minutes. A job timeout stops
+    # a hang from holding the runner for GitHub's default of 6 hours. Cost: a
+    # real hang holds it 30 minutes longer than 45 did.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Gates in the container (100% branch coverage)
