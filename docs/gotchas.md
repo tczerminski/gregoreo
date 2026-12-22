@@ -857,6 +857,34 @@ test here, and to the Rust port, which is tested against this version.
   [0068](adr/0068-types-are-checked-at-the-strictest-level.md) (amended
   2026-12-20), [0052](adr/0052-linux-only.md).
 
+### Drawn arguments are type-checked at run time, but a `NewType` only by its supertype
+
+- **You might expect:** mypy to catch a strategy that draws a value its
+  parameter's annotation does not describe.
+- **What happens instead:** mypy never compares a strategy with an
+  annotation, so it passes one that lies. The tests check at run time:
+  `tests/conftest.py` wraps every collected `@given` test, and every state
+  machine imports `rule` and `initialize` from `tests/drawn_types.py`, so
+  such a draw fails the test with `DrawnTypeMismatch`. At run time a
+  `NewType` is its supertype: `@given(st.integers())` for `series:
+  SeriesId` passes, and only a value of another class (a `str`) is caught.
+- **Watch out:**
+  - a new state machine imports `rule` and `initialize` from
+    `tests/drawn_types.py`, not from `hypothesis.stateful`;
+    `test_no_test_file_draws_through_hypothesis_own_rule_or_initialize`
+    refuses a test file that does not;
+  - a `@given` test defined inside another test is not collected, so it is
+    not checked;
+  - an annotation that cannot be resolved at run time (a type imported
+    only under `TYPE_CHECKING`) fails its own test with a `NameError`;
+  - an annotation form the check does not know (`Never`, `LiteralString`,
+    a type variable) fails with `TypeError: cannot check a drawn argument
+    against …`: add it to `matches` and to its table in
+    `tests/test_drawn_types.py`.
+- **Where:** `tests/drawn_types.py` (what `matches` checks, and what is not
+  checked), `tests/conftest.py`, ADR
+  [0068](adr/0068-types-are-checked-at-the-strictest-level.md).
+
 ### The dead-code gate calls a method the standard library calls dead
 
 - **You might expect:** vulture reports only code nothing runs.
