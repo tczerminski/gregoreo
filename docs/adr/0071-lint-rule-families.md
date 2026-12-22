@@ -82,13 +82,13 @@ the process down. Each such line carries `# noqa: BLE001 (<outcome>)`, the
 bracket saying what becomes of the error: `(quarantines the projection)`,
 `(ends the round, tried again)`. A file or a directory is never switched
 off, because the next handler there would come in unread. A handler catches
-`Exception` unless it must hear what ends a thread (`SystemExit`, or any
-other `BaseException`) and hand it on: the writer's start and a build's
-future do that, and say why beside the handler.
+`Exception` unless it must hear what ends another process or thread
+(`SystemExit`, or any other `BaseException`) and hand it on: a build's
+future does that, and says why beside the handler.
 
 ## Consequences
 
-- 14 broad handlers in `gregoreo/` carry a waiver with an outcome. Each is
+- 13 broad handlers in `gregoreo/` carry a waiver with an outcome. Each is
   held by two tests: the guarded part raises an `Exception` and the outcome
   follows, and the part raises something that is not an `Exception`, which
   passes through unless the handler catches it on purpose
