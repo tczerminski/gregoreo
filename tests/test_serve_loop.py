@@ -107,6 +107,24 @@ class _Compaction:
         self.closes += 1
 
 
+def _held_loop() -> tuple[_Compaction, threading.Event, threading.Event]:
+    """A compaction whose first step holds the loop: it, `held` and `release`.
+
+    What clients send meanwhile is in the kernel before the loop can reach
+    their connections, so a short request timeout never meets a good client
+    that a slow machine kept from sending."""
+    held, release = threading.Event(), threading.Event()
+
+    def step() -> None:
+        compaction.state = compactor.Compactor.State.IDLE
+        held.set()
+        assert release.wait(WAIT), "the test never released the loop"
+
+    compaction = _Compaction(step)
+    compaction.state = compactor.Compactor.State.WRITING  # a step is due at once
+    return compaction, held, release
+
+
 # --- the values ----------------------------------------------------------------------
 
 
@@ -279,9 +297,13 @@ def test_every_call_of_the_store_is_on_the_thread_that_serves(
 )
 def test_a_silent_connection_is_dropped_and_the_next_request_served(sent: bytes) -> None:
     store = open_memory_store(MemoryMedium())
-    with serving_store(store, timeout=0.2) as (url, server, _):
+    compaction, held, release = _held_loop()
+    with serving_store(store, timeout=0.2, compactor=compaction) as (_, server, _):
+        assert held.wait(WAIT)
         silent = connect(server, sent)
-        assert post_body(url, "after 1 1") == (204, "")
+        after = connect(server, request("after 1 1\n"))
+        release.set()
+        assert b" 204 " in answer_to(after)
         assert answer_to(silent) == b""
 
 
@@ -290,9 +312,13 @@ def test_a_body_that_stops_halfway_is_dropped_and_writes_nothing() -> None:
     store = open_memory_store(MemoryMedium())
     gate = Gate(store)
     gate.release.set()
-    with serving_store(store, timeout=0.2) as (url, server, _):
+    compaction, held, release = _held_loop()
+    with serving_store(store, timeout=0.2, compactor=compaction) as (_, server, _):
+        assert held.wait(WAIT)
         stalled = connect(server, request("half 1 1\nhalf 2 2\n", declared=100))
-        assert post_body(url, "after 1 1") == (204, "")
+        after = connect(server, request("after 1 1\n"))
+        release.set()
+        assert b" 204 " in answer_to(after)
         assert answer_to(stalled) == b""
         assert store.latest({"__name__": "half"}) == []
     assert gate.calls == 1
@@ -628,6 +654,16 @@ def test_a_port_in_use_closes_the_store_and_raises() -> None:
         port = taken.getsockname()[1]
         with pytest.raises(OSError, match="in use"):
             in_background(http_ingest.serve, store, port=port, fail_stop=exited).result(WAIT)
+    assert closes == [0]
+
+
+def test_a_bind_that_fails_with_no_os_error_closes_the_store_and_raises() -> None:
+    # A port no socket can have is an OverflowError. The store is `serve`'s by
+    # then, whatever the error: nobody else would close it.
+    store = open_memory_store(MemoryMedium())
+    closes = closes_of(store)
+    with pytest.raises(OverflowError):
+        in_background(http_ingest.serve, store, port=70_000, fail_stop=exited).result(WAIT)
     assert closes == [0]
 
 
