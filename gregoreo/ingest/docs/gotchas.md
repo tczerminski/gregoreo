@@ -248,6 +248,11 @@ recorded. A gotcha that spans packages stays in the root
   again once 60 s have passed, in an idle tenant too. If retention deleted the
   segment meanwhile, there is nothing to retry: the next segment starts at
   once, with no delay.
+- **The WARNING is one line:** of what a failed child wrote on its standard
+  error it quotes the last line that is not blank, and the end of that line
+  when it is longer than 512 bytes. A traceback's last line is the error
+  itself; the rest of the traceback is not kept. With `PYTHONVERBOSE` set the
+  last line is the interpreter's clean-up, not the reason: unset it to see why.
 - **A segment that fails every time holds up all the others:** compaction
   goes oldest first, so every newer segment waits behind it and stays a
   `.seg`. The cost is the whole backlog's disk, not one segment's, until

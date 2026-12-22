@@ -86,11 +86,14 @@ SLICE_BYTES = 256 << 10
 # (pipe(7)), so a larger read would find no more.
 _PIPE_BYTES = 64 << 10
 
-# How much of a failed child's standard error its WARNING quotes: the end of
-# it, as the reason is the last line the child writes. Room for a line or two;
-# more would bury the segment and the backlog in a line a person reads. With
-# PYTHONVERBOSE set the interpreter writes its clean-up after the reason, and
-# the WARNING quotes that: accepted, for a debugging switch.
+# How much of a failed child's standard error is read for its WARNING, from the
+# end. The WARNING quotes the last line there that is not blank: the reason is
+# the last line the child writes, and a traceback's last line too. The whole
+# end would spread a traceback over several log lines, and a monitor counts
+# lines. A longer line keeps its end; more of it would bury the segment and the
+# backlog. With PYTHONVERBOSE set the interpreter writes its clean-up after the
+# reason, and the WARNING quotes the last line of that: accepted, for a
+# debugging switch.
 _REASON_BYTES = 512
 
 
@@ -165,10 +168,11 @@ def child_build(path: str, log_id: bytes, start: int) -> Build:
                 return None
             with process, errors:  # closes the pipe and the file
                 errors.seek(max(0, errors.seek(0, os.SEEK_END) - _REASON_BYTES))
-                reason = errors.read().decode(errors="replace").strip()
+                lines = errors.read().decode(errors="replace").strip().splitlines()
             # The status before the bytes: whatever a failed child left on its
             # standard output, a whole frame included, is no build.
             if process.returncode != 0:
+                reason = "".join(lines[-1:])  # empty if the child wrote none
                 raise BuildFailed(f"its child exited with {process.returncode}: {reason}")
             try:
                 return decode(b"".join(chunks))
