@@ -208,6 +208,10 @@ def eventually[T](
             if value:
                 return value
         except (OSError, http.client.HTTPException) as error:
+            if isinstance(error, urllib.error.HTTPError):
+                # It owns the open answer, and `last` and its traceback keep
+                # each other alive: unclosed, it would wait for the collector.
+                error.close()
             last = error
         if time.monotonic() > deadline:
             raise AssertionError(f"{what} did not hold within {timeout_s} s") from last
