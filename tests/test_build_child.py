@@ -276,6 +276,16 @@ def test_a_child_whose_parent_is_already_gone_builds_nothing(tmp_path: Path) -> 
     assert (child.returncode, child.stdout, child.stderr) == (1, b"", b"")
 
 
+def test_no_parent_is_not_any_parent(tmp_path: Path) -> None:
+    # 0 is what `getppid` answers for a parent outside the child's pid
+    # namespace: a number to compare like any other, never a wildcard.
+    from gregoreo.ingest.infrastructure.build_child import command
+
+    *arguments, _ = command(_fifo(tmp_path), LOG, 0)
+    child = _run([*arguments, "0"])
+    assert (child.returncode, child.stdout, child.stderr) == (1, b"", b"")
+
+
 def test_the_child_asks_to_die_with_its_parent_before_it_looks_for_it(tmp_path: Path) -> None:
     # The other way round, a parent that dies between the two leaves a child
     # that saw it alive and gets no signal. The child here is a script that
@@ -371,6 +381,25 @@ def test_the_child_ignores_sigint(tmp_path: Path) -> None:
             child.kill()
     assert (child.returncode, err) == (0, b"")
     assert decode(out) == build_from_path(path, log_id, start)
+
+
+def test_the_child_ends_by_sigterm(tmp_path: Path) -> None:
+    # Only SIGINT is ignored. A SIGTERM is for the child alone (an operator's,
+    # a container's stop), and one in the middle of a build ends it: the
+    # segment never comes, so nothing else would.
+    from gregoreo.ingest.infrastructure.build_child import command
+
+    fifo = _fifo(tmp_path)
+    with subprocess.Popen(
+        command(fifo, LOG, 0), cwd=ROOT, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    ) as child:
+        try:
+            with open(_write_end(fifo), "wb"):
+                child.send_signal(signal.SIGTERM)
+                out, err = child.communicate(timeout=WAIT)
+        finally:
+            child.kill()
+    assert (child.returncode, out, err) == (-signal.SIGTERM, b"", b"")
 
 
 @pytest.mark.process
