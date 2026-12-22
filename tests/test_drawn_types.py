@@ -9,7 +9,7 @@ in tests/test_drawn_types_canaries.py.
 """
 
 import ast
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, defaultdict, deque
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, LiteralString, Never, Optional, TypeVar
@@ -605,6 +605,11 @@ def test_a_lying_canary_fails(n: int) -> None:
         (OrderedDict({"a": "x"}), OrderedDict[str, int], False),
         (deque([1, 2]), deque[int], True),
         (deque([1, "2"]), deque[int], False),
+        (defaultdict(int, {"a": 1}), defaultdict[str, int], True),
+        (defaultdict(str, {"a": "x"}), defaultdict[str, int], False),
+        # a one-argument generic over a dict: what iterating it yields, the keys
+        (Counter({"a": 1}), Counter[str], True),
+        (Counter({1: 1}), Counter[str], False),
         (Index({"a": 1}), Index[int, str], True),
         (len, Callable[[int], str], True),
         (1, Callable[[int], str], False),
