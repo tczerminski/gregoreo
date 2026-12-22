@@ -25,7 +25,7 @@ import pytest
 from hypothesis import event, settings
 from hypothesis import strategies as st
 from hypothesis.control import currently_in_test_context
-from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
+from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 
 from gregoreo.facts.domain import Labels, Projection, Recorded, Sample, SeriesDefined
 from gregoreo.facts.domain.checks import Check, Duration
@@ -53,6 +53,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.verify import verify_log
 from tests import medium_tools, restart_tools
+from tests.drawn_types import rule
 from tests.stores import (
     compact_inline,
     copied,

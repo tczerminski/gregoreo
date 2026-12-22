@@ -10,7 +10,7 @@ import pytest
 from hypothesis import event, settings
 from hypothesis import strategies as st
 from hypothesis.control import currently_in_test_context
-from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
+from hypothesis.stateful import RuleBasedStateMachine, invariant
 
 from bench.memlog import MemoryEventLog
 from gregoreo.facts.domain import (
@@ -52,6 +52,7 @@ from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests import restart_tools
+from tests.drawn_types import rule
 from tests.faults import for_each_failure
 from tests.stores import (
     forge_snapshots,

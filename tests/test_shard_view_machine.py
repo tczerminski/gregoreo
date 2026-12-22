@@ -46,7 +46,7 @@ from typing import Any, override
 import pytest
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
+from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 
 from gregoreo.facts.domain import Delivered, Recorded
 from gregoreo.facts.domain.audit import HALeaderEntry, TransitionEntry
@@ -64,6 +64,7 @@ from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.domain.shard_view import ShardView
 from gregoreo.query.infrastructure.series_follower import LogFollower
+from tests.drawn_types import initialize, rule
 from tests.explain_store import TEMP, WALL, NanBuggy, Switch, hot, warm
 from tests.hypothesis_profiles import examples
 from tests.restart_tools import snapshot_now

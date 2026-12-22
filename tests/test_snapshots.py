@@ -16,7 +16,7 @@ from typing import Any, ClassVar, override
 import pytest
 from hypothesis import settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
+from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 
 from bench.memlog import MemoryEventLog
 from gregoreo.facts.domain import (
@@ -67,6 +67,7 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
 from tests import medium_tools, restart_tools
+from tests.drawn_types import rule
 from tests.faults import for_each_failure
 from tests.restart_tools import CPU, LOG_A, LOG_B, Notifier
 from tests.stores import (

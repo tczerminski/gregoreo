@@ -18,7 +18,7 @@ from typing import override
 import pytest
 from hypothesis import settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
+from hypothesis.stateful import RuleBasedStateMachine, invariant
 
 from gregoreo.facts.domain import RetentionForced, SegmentCompacted, SeriesId
 from gregoreo.facts.domain.audit import RetentionEntry
@@ -46,6 +46,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.store import Log
 from tests import medium_tools
+from tests.drawn_types import rule
 from tests.stores import (
     compact_inline,
     events_from,

@@ -40,7 +40,7 @@ from typing import Any
 
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, initialize, rule
+from hypothesis.stateful import RuleBasedStateMachine
 
 from gregoreo.facts.domain import (
     DomainEvent,
@@ -68,6 +68,7 @@ from gregoreo.facts.domain.checks import (
     SeriesState,
 )
 from gregoreo.facts.domain.checks.phases import Window
+from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 
 P = SeriesPhase

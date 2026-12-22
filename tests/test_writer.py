@@ -32,7 +32,7 @@ from typing import Any, override
 import pytest
 from hypothesis import settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
+from hypothesis.stateful import RuleBasedStateMachine, invariant
 
 import gregoreo.facts.infrastructure.wal as wal_module
 from gregoreo.facts.domain import HAConfigApplied, HALeaderChanged, SampleAppended, SeriesDefined
@@ -60,6 +60,7 @@ from gregoreo.ingest.infrastructure.writer import (
     Writer,
 )
 from tests import medium_tools
+from tests.drawn_types import rule
 from tests.stores import disk_events, fd_path, open_disk_store, open_test_store, tenant_log
 
 

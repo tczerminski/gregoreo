@@ -16,7 +16,7 @@ from typing import Any, ClassVar, override
 import pytest
 from hypothesis import reject, settings
 from hypothesis import strategies as st
-from hypothesis.stateful import invariant, rule
+from hypothesis.stateful import invariant
 
 from gregoreo.facts.domain import (
     DropReason,
@@ -51,6 +51,7 @@ from gregoreo.ingest.application.store import EventLog
 from gregoreo.ingest.domain.registry import SeriesRegistry
 from tests import medium_tools, restart_tools
 from tests import test_snapshots as snap
+from tests.drawn_types import rule
 from tests.faults import for_each_failure
 from tests.stores import (
     FullReplay,

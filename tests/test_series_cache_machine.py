@@ -27,13 +27,7 @@ from typing import override
 
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
-from hypothesis.stateful import (
-    RuleBasedStateMachine,
-    initialize,
-    invariant,
-    precondition,
-    rule,
-)
+from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -45,6 +39,7 @@ from gregoreo.query.application.chart import Selector, series_window
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.application.series_feed import Change, Columns, Reset
 from gregoreo.query.infrastructure.series_follower import LogFollower
+from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 from tests.stores import after_each_roll, compact_inline, log_of, open_disk_store, tenant_log
 from tests.test_retention import Clock

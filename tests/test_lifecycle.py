@@ -30,7 +30,7 @@ from unittest import mock
 import pytest
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
+from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 
 from gregoreo.deliver.adapters.journal.journal import Journal
 from gregoreo.deliver.application.deliverer import AuditDamaged, Deliverer
@@ -48,6 +48,7 @@ from tests.deliver_fakes import (
     transition,
     unowed,
 )
+from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 from tests.test_journal import UNICODE, line_of
 
