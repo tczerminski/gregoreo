@@ -21,7 +21,8 @@ two other packages (ADR 0040, "Who builds, who writes, who commits"):
 `ingest`'s loop calls `Compactor.step()` after every request, and at least
 twice a second without one. A step takes one row at most, so a request
 waits behind one slice, never a whole `.col`. The table is
-`Compactor.TRANSITIONS`; an event a state has no row for is refused.
+`Compactor.TRANSITIONS`; an event a state has no row for is refused (ADR
+[0072](../../../docs/adr/0072-ingest-has-one-thread.md)).
 
 | From | On | To |
 |---|---|---|

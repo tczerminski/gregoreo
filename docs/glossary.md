@@ -498,7 +498,7 @@ write the slices and commit. Enforces `TIMEOUT_S` and `RETRY_AFTER_S`. A
 job is *given up* (`Compactor.Event.GIVEN_UP`) when its build cannot start,
 fails or runs past its timeout, or when it is cancelled: a WARNING says
 which, and when the next try comes. Not the builder.
-→ [compaction.md](../gregoreo/compact/docs/compaction.md), [ADR 0040](adr/0040-compacted-segments.md), [`compactor.py`](../gregoreo/ingest/infrastructure/compactor.py)
+→ [compaction.md](../gregoreo/compact/docs/compaction.md), [ADR 0040](adr/0040-compacted-segments.md), [ADR 0072](adr/0072-ingest-has-one-thread.md), [`compactor.py`](../gregoreo/ingest/infrastructure/compactor.py)
 
 **Composition root (`gregoreo/__main__.py`, `gregoreo/deliver/compose.py`).**
 The one module of a process that builds its adapters and hands them to
@@ -938,7 +938,7 @@ config row is `EpisodeConfigRow` (evidence.py), which always has its `change`. B
 write or sync): it logs one critical line and exits 70 at once, with no
 answer and no close, so a supervisor restarts it and recovery replays the
 log. Not retried in place: a failed fsync can't be trusted (fsyncgate). Not used for a
-failed compaction build, which loses nothing. → [ADR 0039](adr/0039-the-disk-medium.md)
+failed compaction build, which loses nothing. → [ADR 0039](adr/0039-the-disk-medium.md), [ADR 0072](adr/0072-ingest-has-one-thread.md)
 
 **`finish_recovery`.** The step after every recovered event was read: the
 repairs (torn tails cut, superseded catalog generations and a settled
@@ -980,8 +980,9 @@ warms up. Its opposite is a *local start*. → [ADR 0042](adr/0042-local-recover
 
 **Group commit.** Writing a whole batch (a scrape, a remote-write request)
 as one WAL record with one sync; a batch over 64 KiB is cut into several
-records. Each sample still has its own LSN.
-→ [ADR 0013](adr/0013-group-commit-one-record-per-batch.md)
+records. Each sample still has its own LSN. Not across requests: each is a
+batch of its own.
+→ [ADR 0013](adr/0013-group-commit-one-record-per-batch.md), [ADR 0072](adr/0072-ingest-has-one-thread.md)
 
 **History strip (`row_strips.row_strip`, `row_strips.shared_axis`, `strips.history_spans`).** A check's
 state by LSN (audit order, no clock): quarantined where a quarantine held
@@ -1812,7 +1813,7 @@ started, on its one thread: one request, read, written, checked and
 answered, then one step of the *Compactor*, and again. A signal ends it
 after the request in hand; a log failure ends the process there
 (*fail-stop*).
-→ [`http_ingest.py`](../gregoreo/ingest/adapters/remote_write/http_ingest.py)
+→ [ADR 0072](adr/0072-ingest-has-one-thread.md), [`http_ingest.py`](../gregoreo/ingest/adapters/remote_write/http_ingest.py)
 
 **Shard.** One WAL and its one writer, `ingest`: the unit that orders
 facts. Every page of the shard explorer is one shard's. Today a shard is

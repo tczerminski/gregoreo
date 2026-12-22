@@ -82,7 +82,7 @@ entry that spans packages stays here.
   medium as found"; damage older than the hot tail is `gregoreo verify`'s
   to find. The catalog guard holds by construction (WAL first, then the
   catalog, reconciled at every start). Not decoding blocks: retention runs
-  on the writer thread, and an 8 MiB segment's blocks took 1.66 s there
+  on `ingest`'s one thread, and an 8 MiB segment's blocks took 1.66 s there
   (0.12 s skimmed).
 - **Where:** `TenantLog.delete_segment`, `TimeSeriesStore._delete_segment`,
   `compacted.skim`; ADR [0042](adr/0042-local-recovery.md) ("Retention

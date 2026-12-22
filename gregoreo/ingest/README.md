@@ -61,8 +61,12 @@ it is split into a reader and a writer, and `compactor.py` and
 
 An acknowledged write is never lost: it is synced, with its decisions,
 before the answer. Checks decide before the acknowledgement, so a heavy read
-elsewhere can never delay an alert. A log failure is fail-stop (exit 70,
-the supervisor restarts it and recovery replays the log); a corrupted log
+elsewhere can never delay an alert. One request does hold up the next, and
+`/health` with it: `ingest` has one thread
+([ADR 0072](../../docs/adr/0072-ingest-has-one-thread.md), and what that means
+for a probe in the [gotchas](docs/gotchas.md#one-client-holds-up-everyone)).
+A log failure is fail-stop (exit 70 with no answer, the supervisor restarts it
+and recovery replays the log); a corrupted log
 exits 65 and is never repaired by a restart. The exit codes and output:
 [Running `ingest`](../../docs/features.md#running-ingest).
 

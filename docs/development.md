@@ -313,3 +313,16 @@ uv run python -m bench.recovery --closed 40 --series 200 --repeat 5
 It prints one JSON line: start time, time to the first acknowledged write,
 peak RSS and bytes read, median and spread, and the `gregoreo` it imported
 (the working directory decides which checkout that is).
+
+### Syncs per request
+
+What a sync per request costs, by senders and samples per request (the
+numbers in ADR [0072](adr/0072-ingest-has-one-thread.md), "Costs"):
+
+```sh
+uv run python -m bench.ingest_syncs   # about 15 seconds
+```
+
+It counts the WAL's syncs and bytes where the store makes them, each request
+a batch of its own beside every sender's request merged into one. No clock is
+read, so a run prints the same JSON on any machine.

@@ -101,7 +101,58 @@ recorded. A gotcha that spans packages stays in the root
   It is a traceback on stderr and a dropped connection, and `ingest` goes on.
 - **Where:** `log_failure_exits` in
   `gregoreo/ingest/adapters/remote_write/http_ingest.py`;
+  ADR [0072](../../../docs/adr/0072-ingest-has-one-thread.md);
   `tests/test_serve_loop.py`, `tests/test_one_thread.py`.
+
+### One client holds up everyone
+
+- **You might expect:** a client that is slow, or connects and says nothing,
+  costs only itself.
+- **What happens:** `ingest` serves one request at a time. A silent
+  connection is dropped after 5 s (`REQUEST_TIMEOUT`), and nobody else is
+  served until then; ten in a row cost 50 s. A client that keeps sending,
+  however slowly, is not dropped: every other request, the alerts and
+  `/health` wait until it is done.
+- **A stop waits too.** SIGTERM lets the request in hand finish. If that
+  takes longer than the supervisor's grace period (10 s in Docker), the stop
+  becomes a kill, which recovery handles.
+- **What to do:** keep `ingest` on localhost, its default, or put something in
+  front of it that reads whole requests before it passes them on.
+- **Why:** the timeout bounds a silence, not a request. A limit on a whole
+  request would have to admit 32 MiB on the slowest link.
+- **Where:** `REQUEST_TIMEOUT` in
+  `gregoreo/ingest/adapters/remote_write/http_ingest.py`, ADR
+  [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("One request holds
+  up everyone").
+
+### `/health` does not answer while a request is served
+
+- **You might expect:** `/health` answers at once as long as the process is
+  up.
+- **What happens:** it waits for the request in hand like any other. With the
+  2000 samples Prometheus sends at most by default that is well under 0.1 s. A
+  32 MiB text body took about 8 s, a remote write of 1.4 million samples about
+  half a minute (one internal run, orders of magnitude only).
+- **What to do:** give a probe a timeout longer than the longest request your
+  senders make, or it restarts a healthy `ingest` in the middle of a write.
+- **What it tells you:** no answer for longer than that means `ingest` is
+  stuck, on a disk that hangs for example.
+- **Where:** ADR [0072](../../../docs/adr/0072-ingest-has-one-thread.md)
+  ("`/health` is silent while a request is written").
+
+### A request within the limits can need more memory than the machine has
+
+- **You might expect:** a body under `MAX_BODY` and `MAX_DECOMPRESSED` is safe
+  to accept.
+- **What happens:** the limits bound bytes, not samples. A remote write of
+  3.25 million samples in a 30 MB body needed over 3 GB, and the kernel
+  killed `ingest` on a machine of 3.7 GB. The sender resends the request after
+  the restart, and it happens again.
+- **What to do:** keep the senders' batches small. Prometheus' default, 2000
+  samples, is far below this.
+- **Where:** `MAX_BODY` and `MAX_DECOMPRESSED` in
+  `gregoreo/ingest/adapters/remote_write/http_ingest.py`, ADR
+  [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("Known limit").
 
 ## Delivery
 
@@ -228,7 +279,9 @@ recorded. A gotcha that spans packages stays in the root
   a `.col`'s, bounded by the TTL. Choosing a younger segment would leave a
   `.seg` among the `.col`s.
 - **Where:** `TenantLog.compactable`, `Compactor.step`; `tests/test_kill9.py`
-  pauses its sender for this reason.
+  pauses its sender for this reason; ADR
+  [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("Compaction under a
+  sustained overload").
 
 ### `ingest` runs a second Python process while it compacts
 
