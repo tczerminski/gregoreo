@@ -15,6 +15,8 @@ What is pinned:
   | WRITING | a slice written, more left | WRITING |
   | WRITING | the commit | IDLE |
   | WRITING | cancelled | IDLE, a WARNING |
+  | BUILDING | closed | IDLE, the build killed |
+  | WRITING | closed | IDLE, nothing killed |
 
 - a step takes one of them at most, so a request never waits for a whole `.col`;
 - a build that fails, hangs, dies or cannot start is never fail-stop: a
@@ -995,6 +997,17 @@ class CompactorFollowsItsTable(RuleBasedStateMachine):
         event(f"{was} -> {self.state}")
 
     @rule()
+    def close(self) -> None:
+        # A `.col` closed half written stays open in the store, which gives no
+        # segment to compact until retention deletes that one.
+        killed = sum(build.killed for build in self.builds.made)
+        self.job.close()
+        event(f"{self.state} closed")
+        killed = sum(build.killed for build in self.builds.made) - killed
+        assert killed == (self.state == "BUILDING")
+        self.state = "IDLE"
+
+    @rule()
     def many_steps(self) -> None:
         for _ in range(8):
             self.step()
@@ -1056,8 +1069,11 @@ class CompactorFollowsItsTable(RuleBasedStateMachine):
 
 
 test_the_compactor_follows_its_table = CompactorFollowsItsTable.TestCase
+# As many as make a close while WRITING, the rarest move, sure to come up:
+# measured in 1.7% to 3.1% of the examples over three seeds, none in one of
+# them with 100 examples. 500 take about 2 s.
 test_the_compactor_follows_its_table.settings = settings(
-    max_examples=100, stateful_step_count=40, deadline=None
+    max_examples=500, stateful_step_count=40, deadline=None
 )
 
 
@@ -1072,6 +1088,7 @@ def test_close_kills_a_build_in_flight() -> None:
     job.step()
     job.close()
     assert [build.killed for build in builds.made] == [1]
+    assert job.state.name == "IDLE"
     assert job.waits_on() is None
     job.close()  # twice is once
     assert [build.killed for build in builds.made] == [1]
@@ -1079,7 +1096,10 @@ def test_close_kills_a_build_in_flight() -> None:
 
 
 @pytest.mark.parametrize("state", ["IDLE", "WRITING"])
-def test_close_with_no_build_in_flight_kills_nothing(state: str) -> None:
+def test_close_with_no_build_in_flight_kills_nothing(
+    caplog: pytest.LogCaptureFixture, state: str
+) -> None:
+    caplog.set_level(logging.WARNING, _COMPACTOR)
     store = store_on(MemoryMedium())
     job, builds = _wired(store, slice_bytes=1)
     _roll(store)
@@ -1092,6 +1112,8 @@ def test_close_with_no_build_in_flight_kills_nothing(state: str) -> None:
     assert len(builds.made) >= 1
     job.close()
     assert not any(build.killed for build in builds.made)
+    assert job.state.name == "IDLE"
+    assert _warnings(caplog) == []
     store.close()
 
 
@@ -1263,11 +1285,22 @@ def test_a_failed_child_that_gives_no_reason_is_a_warning(
             "yes 'import noise' | head -c 200000; echo; echo the reason", "the reason", id="noise"
         ),
         pytest.param("yes | tr -d '\\n' | head -c 200000", "yyy", id="one long line"),
+        pytest.param(
+            """printf 'Traceback (most recent call last):\\n  File "x.py", line 1\\n'
+            printf 'OSError: the reason\\n \\n\\n'""",
+            "exited with 1: OSError: the reason)",
+            id="traceback",
+        ),
+        pytest.param(
+            "echo the start; yes | tr -d '\\n' | head -c 2000; echo the end",
+            "yyythe end)",
+            id="long",
+        ),
         # An error that names a long path is one line of this length, quoted whole.
         pytest.param("printf 'noise%0200000d\\nno %0300d.seg' 0 7", f"no {7:0300}.seg", id="path"),
     ],
 )
-def test_a_child_that_writes_more_errors_than_a_pipe_holds_fails_at_once(
+def test_the_warning_of_a_failed_child_is_the_last_line_it_wrote(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -1275,13 +1308,15 @@ def test_a_child_that_writes_more_errors_than_a_pipe_holds_fails_at_once(
     reason: str,
 ) -> None:
     # An interpreter told to be verbose (PYTHONVERBOSE, -X importtime) writes
-    # this much before the build starts. A child blocked on a full pipe would
-    # end only at its timeout, ten minutes, with its reason lost. The build's
-    # own line comes last, so the end of what was written is what is kept.
+    # more than a pipe holds before the build starts. A child blocked on a full
+    # pipe would end only at its timeout, ten minutes, with its reason lost.
+    # The build's own line comes last, and so does a traceback's: that line is
+    # the reason, and the WARNING stays one line.
     _child_that(tmp_path, monkeypatch, f"{{ {written}; }} >&2\nexit 1")
     warning = _given_up(tmp_path, caplog)
     assert "exited with 1: " in warning
     assert reason in warning
+    assert "\n" not in warning
     assert len(warning) < WARNING_LIMIT
 
 
