@@ -579,8 +579,8 @@ def test_a_writer_thread_that_ends_ends_the_process(end: str, error: BaseExcepti
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
 def test_a_writer_thread_that_ends_exits_before_it_closes_the_store() -> None:
-    # The exit comes first and the close after it, so a close that fails
-    # (here) or never returns cannot keep the process from exiting.
+    # The exit comes first and the close after it, so a close that raises
+    # (here) cannot skip the exit.
     events: list[str] = []
     heard = threading.Event()
 
