@@ -10,8 +10,16 @@ from typing import override
 
 import pytest
 
-from gregoreo.facts.domain import CheckQuarantined, Sample, checks
-from gregoreo.facts.domain.checks import Cause, Check, SeriesPhase, SeriesState, phases
+from gregoreo.facts.domain import CheckQuarantined, Sample
+from gregoreo.facts.domain.checks import (
+    Cause,
+    Check,
+    SeriesPhase,
+    SeriesPhaseChanged,
+    SeriesPhaseMachine,
+    SeriesState,
+    phases,
+)
 from gregoreo.facts.domain.checks.phases import PhaseEdge, Window
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
@@ -97,12 +105,11 @@ def test_the_named_illegal_moves_are_refused_for_a_sample(
         phases.edge_of(before, after)
 
 
-def _skipping(threshold: float) -> checks.SeriesPhaseMachine:
+def _skipping(threshold: float) -> SeriesPhaseMachine:
     """A series phase machine whose step has a bug: a sample above moves OK
-    straight to RESOLVING, a move the table lacks. Made when asked, so this
-    module imports without the name."""
+    straight to RESOLVING, a move the table lacks."""
 
-    class SkippingMachine(checks.SeriesPhaseMachine):
+    class SkippingMachine(SeriesPhaseMachine):
         @override
         def _step(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
             if current.phase is P.OK and sample.value > self.threshold:
@@ -141,6 +148,37 @@ def test_a_check_making_a_move_the_table_lacks_is_quarantined_as_a_fact() -> Non
     assert fact.error.type == "IllegalTransition"
     assert "OK" in fact.error.message
     assert "RESOLVING" in fact.error.message
+
+
+class JumpsToResolving(Check):
+    """A check whose public `evaluate` decides otherwise than its machine: a
+    sample above moves OK straight to RESOLVING, a move the table lacks. No
+    machine refuses it first, so only the check's own reading of the edge
+    stands between it and a phase nobody drew."""
+
+    def __init__(self) -> None:
+        super().__init__("jumps", {"__name__": "cpu"}, threshold=0.5)
+
+    @override
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
+        if current.phase is P.OK and sample.value > 0.5:
+            return SeriesState.Resolving(Window(sample.timestamp, 1), sample.timestamp)
+        return super().evaluate(current, sample)
+
+
+def test_a_check_whose_evaluate_makes_a_move_the_table_lacks_is_quarantined() -> None:
+    medium, check = MemoryMedium(), JumpsToResolving()
+    store = open_memory_store(medium, [check], None, lambda: 1_234)
+    store.append({"__name__": "cpu"}, timestamp=1, value=0.1)
+    failed = store.append({"__name__": "cpu"}, timestamp=2, value=1.0)
+    events = [r.event for r in memory_events(medium)]
+    [fact] = [e for e in events if isinstance(e, CheckQuarantined)]
+    assert (fact.identity, fact.failed_lsn) == (check.identity, failed)
+    assert fact.error.type == "IllegalTransition"
+    assert "OK" in fact.error.message
+    assert "RESOLVING" in fact.error.message
+    # Refused, not ignored: no phase change was recorded for the move.
+    assert not [e for e in events if isinstance(e, SeriesPhaseChanged)]
 
 
 def test_a_window_holds_at_least_one_sample() -> None:

@@ -5,26 +5,23 @@ four guards (the threshold, the two debounces, `max_gap`), fixed when it is
 built, and a pure step over `SeriesState`. A check runs one over each of its
 series. Here it is stepped directly: its moves by the hand-written rows of
 tests/test_checks.py, the edge of a pair of states, the window each sample
-edge records, a move the table lacks refused, and the same answers as a
-`Check` built with the same guards. Then the type of a sample's edge
+edge records, and the same answers as a `Check` built with the same guards.
+A step that makes a move the table lacks is refused in tests/test_phases.py,
+by the machine and by the check. Then the type of a sample's edge
 (`SampleEdge`) against the transition table, and a check's guards, which
 are read through the machine and cannot be assigned.
-
-The new names are reached as attributes (`checks.SeriesPhaseMachine`,
-`phases.SampleEdge`), not imported at the top: each test then fails on its
-own when a name is missing, instead of the whole module at collection.
 """
 
 import dataclasses
 import math
 import typing
-from typing import Any, assert_type, override
+from typing import Any, assert_type
 
 import pytest
 from hypothesis import event, given
 from hypothesis import strategies as st
 
-from gregoreo.facts.domain import Sample, SeriesId, checks
+from gregoreo.facts.domain import Sample, SeriesId
 from gregoreo.facts.domain.checks import (
     MAX_SAMPLES,
     Cause,
@@ -33,10 +30,11 @@ from gregoreo.facts.domain.checks import (
     Samples,
     SeriesPhase,
     SeriesPhaseChanged,
+    SeriesPhaseMachine,
     SeriesState,
     phases,
 )
-from gregoreo.facts.domain.checks.phases import IllegalTransition, PhaseEdge, Window
+from gregoreo.facts.domain.checks.phases import IllegalTransition, PhaseEdge, SampleEdge, Window
 from tests.test_checks import CPU, EDGES, state_of
 
 P = SeriesPhase
@@ -47,7 +45,7 @@ E = PhaseEdge
 
 
 def test_a_machine_is_a_value_of_its_four_guards() -> None:
-    machine = checks.SeriesPhaseMachine(0.5)
+    machine = SeriesPhaseMachine(0.5)
     assert (machine.threshold, machine.debounce, machine.resolve_debounce, machine.max_gap) == (
         0.5,
         None,
@@ -55,16 +53,16 @@ def test_a_machine_is_a_value_of_its_four_guards() -> None:
         None,
     )
     # In the order a check passes them: threshold, debounce, resolve debounce, max_gap.
-    guarded = checks.SeriesPhaseMachine(0.5, Samples(2), Duration(10), 30)
+    guarded = SeriesPhaseMachine(0.5, Samples(2), Duration(10), 30)
     assert (guarded.debounce, guarded.resolve_debounce, guarded.max_gap) == (
         Samples(2),
         Duration(10),
         30,
     )
     # Equal guards, equal machines; one guard apart, two machines.
-    assert guarded == checks.SeriesPhaseMachine(0.5, Samples(2), Duration(10), 30)
-    assert guarded != checks.SeriesPhaseMachine(0.5, Duration(10), Samples(2), 30)
-    assert guarded != checks.SeriesPhaseMachine(0.5, Samples(2), Duration(10), 31)
+    assert guarded == SeriesPhaseMachine(0.5, Samples(2), Duration(10), 30)
+    assert guarded != SeriesPhaseMachine(0.5, Duration(10), Samples(2), 30)
+    assert guarded != SeriesPhaseMachine(0.5, Samples(2), Duration(10), 31)
     with pytest.raises(dataclasses.FrozenInstanceError):
         machine.threshold = 1.0  # type: ignore[misc]  # frozen: refused at run time too
     assert machine.threshold == 0.5
@@ -106,7 +104,7 @@ def test_the_machine_moves_as_each_row_says(
         "resolve_debounce": Duration(20),
         "max_gap": 60,
     } | overrides
-    machine = checks.SeriesPhaseMachine(**params)
+    machine = SeriesPhaseMachine(**params)
     before = state_of(from_phase, since, count, last_seen=100)
     assert machine.evaluate(before, Sample(ts, value)) == state_of(to_phase, to_since, to_count, ts)
 
@@ -115,7 +113,7 @@ def test_the_machine_moves_as_each_row_says(
 
 
 def test_edge_of_a_state_pair() -> None:
-    edge = checks.SeriesPhaseMachine.edge
+    edge = SeriesPhaseMachine.edge
     ok, firing = SeriesState.OK(10), SeriesState.Firing(10)
     # No phase change and no window restarted: no fact.
     assert edge(ok, SeriesState.OK(20)) is None
@@ -151,7 +149,7 @@ _RESOLVING = SeriesState.Resolving(Window(5, 2), 7)
 
 
 # fmt: off
-_WINDOWS: list[tuple[phases.SampleEdge, SeriesState.Variant, SeriesState.Variant, int, Window, str]] = [
+_WINDOWS: list[tuple[SampleEdge, SeriesState.Variant, SeriesState.Variant, int, Window, str]] = [
     # edge                   before                               after                                  now  window             why
     (E.PENDING_CANCELLED,   _PENDING,                            SeriesState.OK(9),                     9,   Window(5, 2),      "the window before the sample"),
     (E.RESOLVING_CANCELLED, _RESOLVING,                          SeriesState.Firing(9),                 9,   Window(5, 2),      "the window before the sample"),
@@ -178,35 +176,14 @@ _WINDOWS: list[tuple[phases.SampleEdge, SeriesState.Variant, SeriesState.Variant
     ids=[f"{row[0].name} out of {row[1].phase.name} at {row[3]}: {row[5]}" for row in _WINDOWS],
 )
 def test_each_sample_edge_records_its_window(
-    edge: phases.SampleEdge,
+    edge: SampleEdge,
     before: SeriesState.Variant,
     after: SeriesState.Variant,
     now: int,
     window: Window,
 ) -> None:
-    machine = checks.SeriesPhaseMachine(*_GAPPED)
+    machine = SeriesPhaseMachine(*_GAPPED)
     assert machine.window(edge, before, after, now) == window
-
-
-# --- a move the table lacks -----------------------------------------------------
-
-
-def test_evaluate_refuses_a_move_its_step_makes_that_the_table_lacks() -> None:
-    class SkipsToResolving(checks.SeriesPhaseMachine):
-        """A step with a bug: a sample above moves OK straight to RESOLVING,
-        a move the table lacks."""
-
-        @override
-        def _step(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
-            if current.phase is P.OK and sample.value > self.threshold:
-                return SeriesState.Resolving(Window(sample.timestamp, 1), sample.timestamp)
-            return super()._step(current, sample)
-
-    machine = SkipsToResolving(0.5)
-    # A legal move still goes through: the table is asked, not a blanket refusal.
-    assert machine.evaluate(SeriesState.OK(), Sample(1, 0.1)) == SeriesState.OK(1)
-    with pytest.raises(IllegalTransition):
-        machine.evaluate(SeriesState.OK(), Sample(2, 1.0))
 
 
 # --- a check decides as its machine does ----------------------------------------------
@@ -249,10 +226,10 @@ def test_a_check_decides_as_the_machine_with_its_guards(
 ) -> None:
     guards, before, sample = case
     check = Check("cpu_high", CPU, *guards)
-    machine = checks.SeriesPhaseMachine(*guards)
+    machine = SeriesPhaseMachine(*guards)
     after = machine.evaluate(before, sample)
     assert check.evaluate(before, sample) == after
-    edge = checks.SeriesPhaseMachine.edge(before, after)
+    edge = SeriesPhaseMachine.edge(before, after)
     event(f"edge: {None if edge is None else edge.name}")
     expected = (
         None
@@ -279,7 +256,7 @@ def test_the_sample_edges_are_the_edges_of_the_sample_rows() -> None:
     by_cause: dict[Cause, set[PhaseEdge]] = {}
     for (_, _, cause), edge in phases.TRANSITIONS.items():
         by_cause.setdefault(cause, set()).add(edge)
-    sample_edges = set(typing.get_args(phases.SampleEdge.__value__))
+    sample_edges = set(typing.get_args(SampleEdge.__value__))
     assert sample_edges == by_cause[Cause.SAMPLE]
     assert sample_edges == {
         E.PENDING_ENTERED,
@@ -296,7 +273,7 @@ def test_the_sample_edges_are_the_edges_of_the_sample_rows() -> None:
 def test_edge_of_tells_the_type_checker_a_sample_edge_by_default() -> None:
     # The type gate (mypy) checks the two assert_type lines; at run time
     # they return their value.
-    entered = assert_type(phases.edge_of(P.OK, P.PENDING), phases.SampleEdge)
+    entered = assert_type(phases.edge_of(P.OK, P.PENDING), SampleEdge)
     dropped = assert_type(phases.edge_of(P.PENDING, P.OK, Cause.SERIES_DROPPED), PhaseEdge)
     assert (entered, dropped) == (E.PENDING_ENTERED, E.DROPPED)
 
