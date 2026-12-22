@@ -1,30 +1,39 @@
 """Drawn arguments match their annotations (tests/drawn_types.py).
 
 Each scenario builds a `@given` test, hands it to `check_drawn_types` as
-tests/conftest.py does with every collected test, and runs it. The inner
-tests keep no example database: their failures are the expected outcome,
-not inputs to replay.
+tests/conftest.py does with every collected test, and runs it; or builds a
+state machine with the module's `rule` and `initialize`. The inner tests keep
+no example database: their failures are the expected outcome, not inputs to
+replay. The wiring in tests/conftest.py is pinned by lying canaries, here and
+in tests/test_drawn_types_canaries.py.
 """
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal, LiteralString, Never, Optional, Protocol, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, Literal, LiteralString, Never, Optional, TypeVar
 
 import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
+from hypothesis.stateful import Bundle, RuleBasedStateMachine, run_state_machine_as_test
 
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.series import SeriesId
-from tests.drawn_types import DrawnTypeMismatch, check_drawn_types, matches
+from tests.drawn_types import DrawnTypeMismatch, check_drawn_types, initialize, matches, rule
+
+if TYPE_CHECKING:
+    # Imported for the type checker only: at run time the name is missing, as
+    # in a module that imports a type under TYPE_CHECKING to break a cycle.
+    from decimal import Decimal
 
 T = TypeVar("T")
 
 type Pairs = tuple[tuple[str, str], ...]
 
 
-class Sized(Protocol):
-    def __len__(self) -> int: ...
+class Outer:
+    class Inner:
+        pass
 
 
 quiet = settings(database=None, max_examples=5)
@@ -118,6 +127,78 @@ def test_a_union_refuses_a_type_outside_it() -> None:
         draws()
 
 
+def test_every_drawn_parameter_is_checked_not_only_the_first() -> None:
+    @checked
+    @quiet
+    @given(m=st.integers(), n=st.text())
+    def draws(m: int, n: int) -> None:
+        pass
+
+    with pytest.raises(DrawnTypeMismatch, match="drawn n="):
+        draws()
+
+
+def test_a_string_annotation_is_resolved_before_the_check() -> None:
+    @checked
+    @quiet
+    @given(n=st.text())
+    def draws(n: "int") -> None:  # noqa: UP037 - the spelling under test
+        pass
+
+    with pytest.raises(DrawnTypeMismatch, match="drawn n="):
+        draws()
+
+
+def test_annotated_is_checked_by_the_type_it_annotates() -> None:
+    @checked
+    @quiet
+    @given(n=st.text())
+    def draws(n: Annotated[int, "a count"]) -> None:
+        pass
+
+    with pytest.raises(DrawnTypeMismatch, match="annotated <class 'int'>"):
+        draws()
+
+
+def test_an_annotation_that_cannot_be_resolved_fails_its_own_test_not_the_collection() -> None:
+    @quiet
+    @given(n=st.integers())
+    def draws(n: Decimal) -> None:
+        pass
+
+    check_drawn_types(draws)  # as at collection: nothing raised yet
+    with pytest.raises(NameError, match="Decimal"):
+        draws()
+
+
+def test_a_large_value_is_shortened_in_the_message() -> None:
+    @checked
+    @quiet
+    @given(n=st.just(list(range(1000))))
+    def draws(n: int) -> None:
+        pass
+
+    with pytest.raises(DrawnTypeMismatch) as raised:
+        draws()
+    assert "..." in str(raised.value)
+    assert len(str(raised.value)) < 200
+
+
+def test_a_nested_class_is_named_with_its_outer_class() -> None:
+    @checked
+    @quiet
+    @given(n=st.just(Outer.Inner()))
+    def draws(n: int) -> None:
+        pass
+
+    with pytest.raises(DrawnTypeMismatch, match=r"is Outer\.Inner,"):
+        draws()
+
+
+def test_a_mismatch_is_a_type_error() -> None:
+    assert issubclass(DrawnTypeMismatch, TypeError)
+
+
 def test_a_parameter_without_an_annotation_is_not_checked() -> None:
     # mypy's strict mode refuses an unannotated parameter; the hook must
     # still pass it rather than fail on a missing hint.
@@ -194,19 +275,78 @@ def test_anything_but_a_given_test_is_left_alone() -> None:
     assert plain(3) == 3
 
 
+# --- State machines: the module's rule and initialize ------------------------
+
+
+class Lying(RuleBasedStateMachine):
+    @rule(n=st.text())
+    def step(self, n: int) -> None:
+        pass
+
+
+class LyingAtStart(RuleBasedStateMachine):
+    @initialize(n=st.text())
+    def start(self, n: int) -> None:
+        pass
+
+    @rule()
+    def step(self) -> None:
+        pass
+
+
+class Honest(RuleBasedStateMachine):
+    """A value a rule returns reaches its bundle, and the rule that draws it
+    from the bundle is checked too: a lost return value would be None."""
+
+    numbers = Bundle("numbers")
+
+    @initialize(target=numbers, n=st.integers())
+    def first(self, n: int) -> int:
+        return n
+
+    @rule(target=numbers, n=numbers)
+    def again(self, n: int) -> int:
+        return n + 1
+
+    @rule(n=numbers)
+    def use(self, n: int) -> None:
+        pass
+
+
+def test_a_rule_that_draws_the_wrong_type_fails() -> None:
+    with pytest.raises(DrawnTypeMismatch, match=r"Lying\.step: drawn n="):
+        run_state_machine_as_test(Lying, settings=quiet)
+
+
+def test_an_initialize_rule_that_draws_the_wrong_type_fails() -> None:
+    with pytest.raises(DrawnTypeMismatch, match=r"LyingAtStart\.start: drawn n="):
+        run_state_machine_as_test(LyingAtStart, settings=quiet)
+
+
+def test_rules_that_draw_what_they_declare_pass_and_keep_their_results() -> None:
+    run_state_machine_as_test(Honest, settings=quiet)
+
+
+def test_a_rule_called_directly_is_checked_by_position_and_by_keyword() -> None:
+    machine = Honest()
+    assert machine.again(1) == 2
+    assert machine.again(n=2) == 3
+    with pytest.raises(DrawnTypeMismatch, match="drawn n='1'"):
+        machine.again("1")
+    with pytest.raises(DrawnTypeMismatch, match="drawn n='1'"):
+        machine.again(n="1")
+
+
 # --- The suite: tests/conftest.py checks every collected @given test ---------
 
 
-@given(n=st.integers())
-def test_collected_given_test(n: int) -> None:
-    assert isinstance(n, int)
-
-
-def test_the_suite_checks_every_collected_given_test() -> None:
-    handle = getattr(test_collected_given_test, "hypothesis", None)
-    assert handle is not None
-    with pytest.raises(DrawnTypeMismatch, match="drawn n="):
-        handle.inner_test(n="not an int")
+@pytest.mark.xfail(
+    raises=DrawnTypeMismatch, strict=True, reason="a lying strategy: the hook fails it"
+)
+@quiet
+@given(n=st.text())
+def test_a_lying_canary_fails(n: int) -> None:
+    pass
 
 
 # --- matches: each form of annotation ----------------------------------------
@@ -215,23 +355,27 @@ def test_the_suite_checks_every_collected_given_test() -> None:
 @pytest.mark.parametrize(
     ("value", "annotation", "expected"),
     [
-        # classes, and PEP 484's numeric promotions
+        # classes, and PEP 484's int for float
         (1, int, True),
         ("1", int, False),
         (True, int, True),
         (1, float, True),
         (1.5, float, True),
         ("1.5", float, False),
-        (1, complex, True),
-        (1.5, complex, True),
-        (1j, complex, True),
         (1.5, int, False),
         (Labels.of({"a": "b"}), Labels, True),
         ((("a", "b"),), Labels, False),
-        # None: typing.get_type_hints and get_args hand over its class,
-        # NoneType, never None itself
+        # None: as its class from typing.get_type_hints and a union, as
+        # itself inside a builtin generic (list[None] keeps it)
         (None, type(None), True),
         (0, type(None), False),
+        (None, None, True),
+        (0, None, False),
+        ([None], list[None], True),
+        ([1], list[None], False),
+        ({"a": None}, dict[str, None], True),
+        ((1, None), tuple[int, None], True),
+        ((1, 2), tuple[int, None], False),
         # unions
         (None, int | None, True),
         (1, int | None, True),
@@ -271,32 +415,43 @@ def test_the_suite_checks_every_collected_given_test() -> None:
         ({"a": 1}, dict[str, int], True),
         ({1: 1}, dict[str, int], False),
         ({"a": "1"}, dict[str, int], False),
+        ({"a": 1, "b": "2"}, dict[str, int], False),
+        ({"a": 1, 2: 3}, dict[str, int], False),
         ([[1], [2]], list[list[int]], True),
         ([[1], ["2"]], list[list[int]], False),
         # bare containers: any elements
         ([1, "2"], list, True),
         ((1, "2"), tuple, True),
-        # other generics by origin only
+        # an abstract origin: the elements by the value's kind, when it is a
+        # list, tuple, set, frozenset or dict
         ([1, 2], Sequence[int], True),
-        (["1"], Sequence[int], True),
+        (["1"], Sequence[int], False),
+        ((1, 2), Sequence[int], True),
+        (("1",), Sequence[int], False),
+        ((1, 2, 3), Sequence[int], True),
         ({1}, Sequence[int], False),
+        ({1}, Collection[int], True),
+        ({"a"}, Collection[int], False),
+        (frozenset({"a"}), Collection[int], False),
         ({"a": 1}, Mapping[str, int], True),
+        ({"a": "x"}, Mapping[str, int], False),
+        ({1: 1}, Mapping[str, int], False),
         ([("a", 1)], Mapping[str, int], False),
+        # any other value under a generic: by its origin only
+        ("ab", Sequence[int], True),
         (len, Callable[[int], str], True),
         (1, Callable[[int], str], False),
         (int, type[str], True),
         (1, type[int], False),
-        # not checked: Any, type variables, protocols
+        # not checked
         (object(), Any, True),
-        (object(), T, True),
-        (object(), Sized, True),
     ],
 )
 def test_matches(value: object, annotation: object, expected: bool) -> None:  # noqa: FBT001
     assert matches(value, annotation) is expected
 
 
-@pytest.mark.parametrize("annotation", [Never, LiteralString])
+@pytest.mark.parametrize("annotation", [Never, LiteralString, T])
 def test_an_annotation_the_hook_cannot_check_is_refused_by_name(annotation: object) -> None:
     with pytest.raises(TypeError, match=f"cannot check a drawn argument against {annotation!r}"):
         matches("a", annotation)

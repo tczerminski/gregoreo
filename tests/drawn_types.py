@@ -61,6 +61,8 @@ import typing
 from collections.abc import Callable
 from typing import Any, Literal, NewType, ParamSpec, TypeAliasType, TypeVar, Union
 
+import hypothesis.stateful
+
 
 class DrawnTypeMismatch(TypeError):
     """A drawn argument that does not match its parameter's annotation."""
@@ -140,3 +142,8 @@ def check_drawn_types(test: Callable[..., object]) -> None:
         return inner(*arguments, **drawn_and_supplied)
 
     handle.inner_test = checked
+
+
+# The interface of the checked state machine decorators, not checking yet.
+rule = hypothesis.stateful.rule
+initialize = hypothesis.stateful.initialize
