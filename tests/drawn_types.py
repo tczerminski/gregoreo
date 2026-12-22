@@ -177,7 +177,8 @@ def check_drawn_types(test: Callable[..., object]) -> None:
 
 def rule(**arguments: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Hypothesis' `rule`, its function checked: the strategies' names are
-    the drawn parameters (`target` and `targets` name bundles)."""
+    the drawn parameters (`target` and `targets`, which name bundles, are no
+    parameter's)."""
 
     def decorate(function: Callable[..., Any]) -> Callable[..., Any]:
         # Typed here: Hypothesis' overloads give a call with a keyword
@@ -185,7 +186,7 @@ def rule(**arguments: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]
         hypothesis_rule: Callable[[Callable[..., Any]], Callable[..., Any]] = stateful.rule(
             **arguments
         )
-        return hypothesis_rule(checking(function, arguments.keys() - {"target", "targets"}))
+        return hypothesis_rule(checking(function, arguments))
 
     return decorate
 
@@ -197,6 +198,6 @@ def initialize(**arguments: Any) -> Callable[[Callable[..., Any]], Callable[...,
         hypothesis_initialize: Callable[[Callable[..., Any]], Callable[..., Any]] = (
             stateful.initialize(**arguments)
         )
-        return hypothesis_initialize(checking(function, arguments.keys() - {"target", "targets"}))
+        return hypothesis_initialize(checking(function, arguments))
 
     return decorate
