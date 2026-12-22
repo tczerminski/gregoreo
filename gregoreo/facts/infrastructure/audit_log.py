@@ -238,7 +238,7 @@ AUDITED: Mapping[type, _Encoder] = _from_rows(
     _row(DeliveryRestored, _delivery_restored),
 )
 
-__all__ = ["AUDIT", "AUDITED", "DATA_EVENTS", "AuditLog"]
+__all__ = ["AUDIT", "AUDITED", "DATA_EVENTS", "AuditLog", "encode_entry"]
 
 
 def encode_entry(audited: Audited) -> AuditEntry:

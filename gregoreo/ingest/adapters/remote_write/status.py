@@ -15,7 +15,7 @@ import json
 from gregoreo.facts.domain.problems import Problem, StatusView
 from gregoreo.facts.domain.status_json import problem_object, series_text
 
-__all__ = ["StatusView", "render_status", "series_text"]
+__all__ = ["CONTENT_TYPE", "StatusView", "render_status", "series_text"]
 
 CONTENT_TYPE = "application/json"
 

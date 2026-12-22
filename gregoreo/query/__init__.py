@@ -95,6 +95,7 @@ def open_live_shard(
 
 __all__ = [
     "open_explorer",
+    "open_live_shard",
     "open_series_cache",
     "open_series_log",
 ]
