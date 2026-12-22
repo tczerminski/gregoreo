@@ -17,13 +17,18 @@ from typing import override
 
 
 @contextmanager
-def server_answering(*codes: int) -> Iterator[HTTPServer]:
-    """A local server that answers each GET with the next of `codes`, the last one for ever."""
+def server_answering(*codes: int | None) -> Iterator[HTTPServer]:
+    """A local server that answers each GET with the next of `codes`, the last one for ever.
+
+    None closes the connection without an answer, as a server still starting may."""
     left = list(codes)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            self.send_response(left.pop(0) if len(left) > 1 else left[0])
+            code = left.pop(0) if len(left) > 1 else left[0]
+            if code is None:
+                return
+            self.send_response(code)
             self.send_header("Content-Length", "2")
             self.end_headers()
             self.wfile.write(b"ok")

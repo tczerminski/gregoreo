@@ -548,7 +548,14 @@ def test_config_names_say_how_the_stack_was_fed() -> None:
         StackConfig("vm", 10, 0, protocol="json")
 
 
-def test_a_503_while_a_node_starts_is_closed() -> None:
-    with server_answering(503, 200) as server:
+def test_waiting_for_a_node_outlasts_a_dropped_connection_and_closes_every_error_answer() -> None:
+    with server_answering(None, 500, 503, 200) as server:
         url = f"http://127.0.0.1:{server.server_port}"
         assert left_open(lambda: wait_healthy(url)) == []
+
+
+def test_a_node_not_healthy_by_the_deadline_is_an_error() -> None:
+    with server_answering(503) as server:
+        url = f"http://127.0.0.1:{server.server_port}"
+        with pytest.raises(RuntimeError, match="did not become healthy"):
+            wait_healthy(url, timeout=0.3)

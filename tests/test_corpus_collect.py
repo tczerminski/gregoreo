@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Self, override
 
 import cramjam
@@ -534,29 +534,50 @@ def test_a_refusal_partway_through_aborts_at_the_next_check(
     assert nothing_written(tmp_path)
 
 
-def test_a_503_while_a_container_starts_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The real runtime over a stand-in for testcontainers' class: the default
-    # suite needs no container package, and the poll under test is the real one.
-    with server_answering(503, 200) as server:
+def started_at(port: int, monkeypatch: pytest.MonkeyPatch) -> Started:
+    """A container the real runtime started, its port mapped to the local `port`.
 
-        class StandIn:
-            def __init__(self, image: str, command: str | None = None) -> None:
-                pass
+    A stand-in replaces testcontainers' class: the default suite starts no
+    container, and the poll under test is the real one."""
 
-            def with_exposed_ports(self, *_ports: int) -> Self:
-                return self
+    class StandIn:
+        def __init__(self, image: str, command: str | None = None) -> None:
+            pass
 
-            def start(self) -> Self:
-                return self
+        def with_exposed_ports(self, *_ports: int) -> Self:
+            return self
 
-            def get_container_host_ip(self) -> str:
-                return "127.0.0.1"
+        def start(self) -> Self:
+            return self
 
-            def get_exposed_port(self, _port: int) -> int:
-                return server.server_port
+        def get_container_host_ip(self) -> str:
+            return "127.0.0.1"
 
-        module = ModuleType("testcontainers.core.container")
-        monkeypatch.setattr(module, "DockerContainer", StandIn, raising=False)
-        monkeypatch.setitem(sys.modules, module.__name__, module)
-        started = PodmanOrDockerRuntime().start("image", 9090, {})
+        def get_exposed_port(self, _port: int) -> int:
+            return port
+
+    module = ModuleType("testcontainers.core.container")
+    monkeypatch.setattr(module, "DockerContainer", StandIn, raising=False)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    return PodmanOrDockerRuntime().start("image", 9090, {})
+
+
+def test_waiting_for_a_container_outlasts_a_dropped_connection_and_closes_every_error_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with server_answering(None, 500, 503, 200) as server:
+        started = started_at(server.server_port, monkeypatch)
         assert left_open(lambda: started.wait_ready(9090, "/-/ready", "Prometheus")) == []
+
+
+def test_a_container_not_ready_by_the_deadline_is_a_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The module's clock is replaced, so the deadline of a minute takes no time.
+    clock = FakeClock()
+    fake_time = SimpleNamespace(monotonic=clock, sleep=clock.sleep)
+    monkeypatch.setattr("bench.corpus_collect.time", fake_time)
+    with server_answering(503) as server:
+        started = started_at(server.server_port, monkeypatch)
+        with pytest.raises(TimeoutError, match="Prometheus not ready"):
+            started.wait_ready(9090, "/-/ready", "Prometheus")
