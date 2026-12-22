@@ -57,7 +57,6 @@ import csv
 import json
 import os
 import platform
-import re
 import socket
 import statistics
 import subprocess
@@ -233,12 +232,12 @@ def rules_yaml(rules: list[Rule], interval: int, scrape_s: int = SCRAPE_S) -> st
 
 # --- detection ----------------------------------------------------------------
 
-_FRACTION = re.compile(r"(\.\d{6})\d+")
-
 
 def parse_time(value: str) -> float:
     """RFC 3339 with up to nanoseconds (Go's format) -> epoch seconds."""
-    return datetime.fromisoformat(_FRACTION.sub(r"\1", value)).timestamp()
+    # fromisoformat takes more than six fraction digits on Python 3.14 (it
+    # drops what a microsecond cannot hold), so Go's nanoseconds need no trim.
+    return datetime.fromisoformat(value).timestamp()
 
 
 def match_detections(
