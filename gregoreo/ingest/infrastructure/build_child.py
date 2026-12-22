@@ -144,8 +144,14 @@ def main(argv: Sequence[str]) -> int:  # pragma: no cover (runs in the child onl
         # that died of it first would look like a failed build.
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         frame = encode(build_from_path(path, bytes.fromhex(log_id), int(start)))
-        sys.stdout.buffer.write(frame)
-        sys.stdout.buffer.flush()  # here, so a write that fails is reported below
+        # Not through `sys.stdout.buffer`: a frame small enough to fit in it
+        # stays there when its flush fails, and the interpreter flushes it once
+        # more at its exit, fails again, and ends with 120 and lines of its own
+        # on standard error. This file's buffer goes with it, so a write that
+        # fails does so once, here. Options were `os.write` (it may write a
+        # part, so it needs a loop) or a second file object (this).
+        with open(sys.stdout.fileno(), "wb", closefd=False) as out:
+            out.write(frame)
     except Exception as error:  # noqa: BLE001 (reported to the parent, as a failed build)
         # The repr, not a traceback: it is one line whatever the message holds,
         # and the parent logs it beside the segment it asked for.

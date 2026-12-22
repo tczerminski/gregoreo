@@ -244,6 +244,20 @@ recorded. A gotcha that spans packages stays in the root
 
 ## Testing
 
+### A failed write to standard output fails again at the interpreter's exit
+
+- **What happened:** the build child wrote its frame to `sys.stdout.buffer`,
+  flushed it, and reported a failed flush with one line and status 1. For a
+  frame that fits in the buffer it ended with 120 and three lines: the bytes
+  stay in the buffer after the failed flush, and the interpreter flushes
+  `sys.stdout` once more at its exit. A large frame bypasses the buffer, so
+  a test with a large frame alone passed.
+- **Rule:** a process whose exit status is a contract writes its output
+  through a file object of its own on the same descriptor. A test of a write
+  that fails (`/dev/full`) covers a size below the buffer's and one above.
+- **Where:** `gregoreo/ingest/infrastructure/build_child.py` (`main`),
+  `tests/test_build_child.py` (`test_a_build_that_cannot_be_written_is_a_failed_build`).
+
 ### A process pool's worker outlives a parent that was killed
 
 - **What happened:** with a plain `ProcessPoolExecutor`, a `kill -9` of the
