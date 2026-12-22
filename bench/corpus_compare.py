@@ -20,7 +20,7 @@ The replay, per swept target of samples per series per segment:
    disk, the last (active) one included, and sums what they hold.
 
 Why in-process and not `python -m gregoreo serve` in a subprocess: the store,
-the writer, the HTTP server and the builder are the same code either way,
+the HTTP server and the builder are the same code either way,
 and in-process needs no port wait, no config directory and no process to
 reap. What the process adds (signals, the exit codes, the compactor's child)
 has its own end-to-end test and is not what is measured. The Compactor is
@@ -55,10 +55,9 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from heapq import merge
-from http.server import HTTPServer
 from itertools import repeat
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NoReturn, Protocol
 
 from bench.corpus import Corpus, bits_of, corpus_digest, read_corpus, value_of
 from bench.corpus_anonymize import WALL_CLOCK_SECONDS
@@ -71,7 +70,7 @@ from gregoreo.facts.infrastructure.event_log import RecordType, decode_segment_h
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, parse_records
 from gregoreo.ingest import open_tenant_store
-from gregoreo.ingest.adapters.remote_write.http_ingest import WRITE_PATH, serve
+from gregoreo.ingest.adapters.remote_write.http_ingest import WRITE_PATH, IngestServer, serve
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.delivery import Refusing
@@ -328,11 +327,15 @@ def _replay(corpus: Corpus, segment_size: int, data: Path) -> None:
     config = Config(Retention(ttl_ms=2 * (last - first) + _DAY_MS), segment_size, ())
     failed = threading.Event()
     started = threading.Event()
-    servers: list[HTTPServer] = []
+    servers: list[IngestServer] = []
 
-    def ready(server: HTTPServer) -> None:
+    def ready(server: IngestServer) -> None:
         servers.append(server)
         started.set()
+
+    def fail_stop() -> NoReturn:
+        failed.set()
+        raise SystemExit(70)  # ends serve's thread, not the benchmark
 
     with DiskMedium(data, base_of) as medium:
         store = open_tenant_store(medium, config, Refusing())
@@ -340,7 +343,7 @@ def _replay(corpus: Corpus, segment_size: int, data: Path) -> None:
         thread = threading.Thread(
             target=serve,
             args=(store,),
-            kwargs={"port": 0, "ready": ready, "on_fatal": failed.set, "compactor": None},
+            kwargs={"port": 0, "ready": ready, "fail_stop": fail_stop, "compactor": None},
             daemon=True,
         )
         thread.start()
@@ -358,7 +361,7 @@ def _replay(corpus: Corpus, segment_size: int, data: Path) -> None:
                     if answer.status != 204:
                         raise AssertionError(f"gregoreo answered {answer.status}")
         finally:
-            server.shutdown()
+            server.stop()
             thread.join(60)
         if thread.is_alive():
             raise AssertionError("serve did not return")

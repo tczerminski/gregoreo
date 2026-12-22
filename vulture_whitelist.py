@@ -15,11 +15,9 @@ ADR 0069 says what qualifies and why.
 do_HEAD  # http.server dispatches a HEAD request to do_HEAD by name
 do_POST  # http.server dispatches a POST request to do_POST by name
 daemon_threads  # socketserver.ThreadingMixIn reads it when it starts a handler thread
-block_on_close  # socketserver.ThreadingMixIn reads it in server_close
 request_queue_size  # socketserver.TCPServer passes it to listen()
 close_connection  # BaseHTTPRequestHandler.handle reads it to end a keep-alive connection
 request_version  # BaseHTTPRequestHandler.send_response reads it to choose the status line
-__cause__  # the exception machinery reads it: the chained cause a traceback prints
 
 # Keys of TypedDict answers: typing reads the class body as the dict's keys,
 # and the code writes and reads them as string keys, which vulture does not
@@ -44,7 +42,6 @@ tear  # MemoryMedium.tear: a torn record, as a power cut mid-write leaves
 fail_after  # MemoryMedium.fail_after: the n-th next write crashes, clean or torn
 failure_pending  # MemoryMedium.failure_pending: whether an armed failure has not fired
 content  # MemoryMedium.content: a file's records, which damage tests read and change
-pump_once  # Writer.pump_once: one batch on the calling thread, to step a writer
 followers  # LiveShard.followers: streams connected; the stream tests wait on it, never sleep
 parked  # LiveShard.parked: streams waiting for a change; the stream tests write only then
 hot_bytes  # SeriesCache.hot_bytes: the hot tail's memory (ADR 0045); tests observe its bound

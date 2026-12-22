@@ -30,7 +30,7 @@ from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.ingest import open_tenant_store
-from gregoreo.ingest.adapters.remote_write.http_ingest import serve
+from gregoreo.ingest.adapters.remote_write.http_ingest import IngestServer, serve
 from gregoreo.ingest.application.config import (
     DEFAULT_SEGMENT_SIZE,
     DEFAULT_TTL_MS,
@@ -80,10 +80,6 @@ def scaled(rule: Rule, ms_per_scrape: int) -> Check:
     )
 
 
-def _stop(_signum: int, _frame: object) -> None:
-    raise SystemExit(0)
-
-
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--n", type=int, required=True)
@@ -102,7 +98,10 @@ def main() -> None:
     workload = Workload.generate("mixed", args.n, args.duration, args.seed)
     rules = make_rules(workload, args.k) if args.k else []
     notifier = _Fired()
-    signal.signal(signal.SIGTERM, _stop)
+
+    def ready(server: IngestServer) -> None:
+        signal.signal(signal.SIGTERM, lambda _number, _frame: server.stop())
+
     try:
         # The one write path, as `ingest` runs it: TenantLog on a DiskMedium in
         # --wal, with the default segment size and TTL unless --segment-size
@@ -110,8 +109,8 @@ def main() -> None:
         # The bench's own notifier, not Refusing: it records FIRING times,
         # which is what the stack run measures. With the compactor, as
         # `python -m gregoreo ingest` passes it (ADR 0040): the stack compares
-        # the whole process with VictoriaMetrics + vmalert, so its spawned
-        # builder's CPU and memory, the writer's `.col` syncs and the disk
+        # the whole process with VictoriaMetrics + vmalert, so its
+        # build child's CPU and memory, the `.col` syncs and the disk
         # compaction saves are all part of what is measured (ADR 0014,
         # "Compacted segments"). A run too short to close two segments
         # compacts nothing, as production wouldn't either.
@@ -124,7 +123,7 @@ def main() -> None:
         with DiskMedium(args.wal, base_of) as medium:
             store = open_tenant_store(medium, config, notifier)
             # serve closes the store when it returns, and the compactor's child.
-            serve(store, port=args.port, compactor=disk_compactor(store, args.wal))
+            serve(store, port=args.port, ready=ready, compactor=disk_compactor(store, args.wal))
     finally:
         with open(args.out, "w") as f:
             json.dump(notifier.fired, f)
