@@ -66,6 +66,7 @@ from tests.stores import (
     with_log,
     written,
 )
+from tests.test_broad_handlers import Dies
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 CPU = {"__name__": "cpu"}
@@ -224,6 +225,65 @@ def test_a_projection_failing_on_a_delivery_round_is_quarantined() -> None:
     [q] = store.quarantined
     assert (q.projection, q.error.type) == (buggy, "RuntimeError")
     store.append(CPU, timestamp=2, value=0.1)  # and the store goes on
+
+
+# What is not an error of a part's own (`Dies`, as SystemExit and
+# KeyboardInterrupt) passes every quarantine and every delivery round: the
+# store's caller hears it, and nothing is quarantined for it.
+
+
+def test_a_check_that_ends_the_process_is_not_quarantined() -> None:
+    class Ending(Check):
+        @override
+        def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
+            if sample.value == POISON:
+                raise Dies("a check that ends the process")
+            return super().evaluate(current, sample)
+
+    store = _memory_store([Ending("ending", CPU, threshold=0.9)])
+    store.append(CPU, timestamp=1, value=0.5)
+    with pytest.raises(Dies):
+        store.append(CPU, timestamp=2, value=POISON)
+    assert store.quarantined == ()
+
+
+def test_a_notifier_that_ends_the_process_ends_the_round_unanswered() -> None:
+    class Ending(Notifier):
+        @override
+        def notify(self, notification: Notification) -> tuple[()]:
+            raise Dies("a notifier that ends the process")
+
+    store = _memory_store([Check("cpu_high", CPU, threshold=0.9)], Ending())
+    with pytest.raises(Dies):
+        store.append(CPU, timestamp=1, value=1.0)  # fires: a round to deliver
+    assert [p.subject for p in store.problems()] == []  # no DeliveryFailing for it
+
+
+def test_a_projection_that_ends_the_process_in_warm_up_is_not_quarantined() -> None:
+    store = _memory_store([])
+    store.append(CPU, timestamp=1, value=POISON)
+    with pytest.raises(Dies):
+        store.subscribe(_EndsOn(SampleAppended))
+    assert store.quarantined == ()
+
+
+class _EndsOn:
+    """A plain projection that ends the process at the first fact of a kind."""
+
+    def __init__(self, kind: type) -> None:
+        self.kind = kind
+
+    def apply(self, entry: Recorded) -> None:
+        if isinstance(entry.event, self.kind):
+            raise Dies(f"a projection that ends the process on {self.kind.__name__}")
+
+
+@pytest.mark.parametrize("kind", [SeriesDefined, SampleAppended, Delivered])
+def test_a_projection_that_ends_the_process_is_not_quarantined(kind: type) -> None:
+    store = _memory_store([_EndsOn(kind), Check("cpu_high", CPU, 0.9)], RecordingNotifier())
+    with pytest.raises(Dies):
+        store.append(CPU, timestamp=1, value=1.0)  # defined, appended, fired and delivered
+    assert store.quarantined == ()
 
 
 def test_a_quarantined_check_whose_drain_fails_too_is_logged_and_dropped(

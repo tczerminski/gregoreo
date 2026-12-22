@@ -10,7 +10,7 @@ import dataclasses
 import os
 import struct
 from collections.abc import Sequence
-from typing import Any, override
+from typing import Any, ClassVar, override
 
 import pytest
 
@@ -61,6 +61,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.facts.infrastructure.wire import EntryType
+from tests.test_broad_handlers import Dies
 
 SAMPLE, DEFINITION = b"\x00", b"\x01"
 
@@ -666,6 +667,37 @@ def test_an_error_value_is_made_from_any_exception_type(
     assert value.type == expected
     [(_, payload, _)] = pack_fact(CheckQuarantined("c@1", 0, None, value, 0))
     assert decode_check_quarantined(payload).error == value
+
+
+class _EndingName(type):
+    """A `__name__` that ends the process the first time it is read, and is
+    "E" after: what reports a failure here reads the name too."""
+
+    read: ClassVar[list[bool]] = []
+
+    @override
+    @property
+    def __name__(cls) -> str:  # type: ignore[override]
+        if not _EndingName.read:
+            _EndingName.read.append(True)
+            raise Dies("a __name__ that ends the process")
+        return "E"
+
+
+class _EndingMessage(Exception):
+    @override
+    def __str__(self) -> str:
+        raise Dies("a __str__ that ends the process")
+
+
+@pytest.mark.parametrize(
+    "error", [_EndingName("E", (Exception,), {})(), _EndingMessage()], ids=["name", "message"]
+)
+def test_an_error_value_lets_what_is_not_an_exception_pass(error: BaseException) -> None:
+    # The fallbacks stand in for an error of the exception's own, never for
+    # a process that is ending.
+    with pytest.raises(Dies):
+        ErrorValue.of(error)
 
 
 def test_an_error_value_is_cut_after_escaping() -> None:

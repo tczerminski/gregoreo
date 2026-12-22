@@ -62,6 +62,7 @@ from gregoreo.ingest.infrastructure.writer import (
 from tests import medium_tools
 from tests.drawn_types import rule
 from tests.stores import disk_events, fd_path, open_disk_store, open_test_store, tenant_log
+from tests.test_broad_handlers import Dies
 
 
 def published(writer: Writer) -> StatusView | None:
@@ -1243,6 +1244,47 @@ def test_a_posted_item_that_raises_is_fail_stop() -> None:
     with pytest.raises(LogFailed):
         writer.submit([(CPU, 2, 1.0)])
     assert store.latest(CPU) == []
+    writer.stop()
+
+
+@pytest.mark.parametrize("where", ["posted item", "batch"])
+def test_what_ends_the_process_is_no_log_failure(where: str) -> None:
+    # A log failure is an Exception of the write's; what is not one (Dies, as
+    # SystemExit and KeyboardInterrupt) passes through the writer's step to
+    # whoever runs it, and is not taken for a failed log.
+    store = open_memory_store(MemoryMedium())
+
+    class Store(Writer.Store):
+        @override
+        def append_batch(
+            self, samples: Iterable[tuple[Mapping[str, str], int, float]]
+        ) -> BatchResult:
+            raise Dies("a write that ends the process")
+
+        @override
+        def on_durable(self, callback: Callable[[int], None]) -> None:
+            store.on_durable(callback)
+
+        @override
+        def status_view(self) -> StatusView:
+            return store.status_view()
+
+        @override
+        def close(self) -> None:
+            store.close()
+
+    def ending() -> None:
+        raise Dies("an item that ends the process")
+
+    fatal = []
+    writer = Writer(Store(), on_fatal=lambda: fatal.append(True))
+    if where == "posted item":
+        writer.post(ending)
+    else:
+        writer.submit([(CPU, 1, 1.0)])
+    with pytest.raises(Dies):
+        writer.pump_once()
+    assert fatal == []  # no log failure declared for it
     writer.stop()
 
 

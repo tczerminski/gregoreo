@@ -75,6 +75,7 @@ from tests.stores import (
     read_segment,
     with_log,
 )
+from tests.test_broad_handlers import Dies
 from tests.test_compaction_store import (
     DEBOUNCES,
     HOT_DEBOUNCES,
@@ -578,6 +579,71 @@ def test_a_build_that_comes_back_as_a_base_exception_is_a_warning(
     assert not fatal
     assert writer.submit(batch_at(t)).done() is False
     _pump(writer)
+    writer.stop()
+    compactor.close()
+
+
+@pytest.mark.parametrize(
+    "raised", [RuntimeError("a bug in the build"), Dies("the child ended")], ids=type
+)
+def test_a_failed_build_is_given_up_whatever_it_raised(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, raised: BaseException
+) -> None:
+    # What a build's future holds is the child's, an Exception or not: the
+    # build is given up and the writer thread lives.
+    class Failed(BlockingExecutor):
+        @override
+        def submit[**P, T](
+            self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+        ) -> Future[T]:
+            future: Future[T] = Future()
+            future.set_exception(raised)
+            return future
+
+    caplog.set_level(logging.WARNING, _COMPACTOR)
+    fatal = []
+    store = _disk(tmp_path)
+    writer, compactor = _wired(
+        store,
+        _on_disk(tmp_path),
+        executor_factory=Failed,
+        retry_after_s=3600,
+        writer_options={"on_fatal": lambda: fatal.append(True)},
+    )
+    t = _roll(writer, store)
+    _pump(writer)
+    [warning] = _warnings(caplog)
+    assert "failed in its build" in warning
+    assert type(raised).__name__ in warning
+    assert not fatal
+    answered = writer.submit(batch_at(t))
+    _pump(writer)
+    assert answered.result().lsns[0] is not None
+    writer.stop()
+    compactor.close()
+
+
+def test_a_pool_that_ends_the_process_is_not_given_up(tmp_path: Path) -> None:
+    # A pool that cannot start a build for an error of its own gives the build
+    # up (OSError, above); one that ends the process passes through.
+    class Ending(BlockingExecutor):
+        @override
+        def submit[**P, T](
+            self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+        ) -> Future[T]:
+            raise Dies("the pool ended the process")
+
+    store = _disk(tmp_path)
+    writer, compactor = _wired(store, _on_disk(tmp_path), executor_factory=Ending)
+    t = 1
+    while store.compactable() is None:  # straight to the store: no batch starts a build
+        for labels, timestamp, value in batch_at(t):
+            store.append(labels, timestamp, value)
+        t += 1
+        assert t < 20, "no segment became compactable"
+    writer.submit(batch_at(t))  # its batch starts the build
+    with pytest.raises(Dies):
+        writer.pump_once()
     writer.stop()
     compactor.close()
 

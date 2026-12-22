@@ -51,6 +51,7 @@ from gregoreo.query.application.series_feed import (
 )
 from gregoreo.query.application.single_flight import Flights
 from tests.background import in_background
+from tests.test_broad_handlers import Dies
 
 CPU = {"__name__": "cpu"}
 A = {**CPU, "host": "a"}
@@ -688,7 +689,7 @@ def test_two_pollers_at_once_apply_each_change_once() -> None:
     ]
 
 
-def _raised_by_both(error: Exception) -> tuple[BaseException, BaseException]:
+def _raised_by_both(error: BaseException) -> tuple[BaseException, BaseException]:
     """What the leader and a waiter raise when the load both want fails with
     `error`, the waiter surely waiting on the leader's flight by then."""
     looked = threading.Event()
@@ -719,7 +720,7 @@ def _raised_by_both(error: Exception) -> tuple[BaseException, BaseException]:
     def once(raised: list[BaseException]) -> None:
         try:
             flights.once(key, load)
-        except (type(error), LogRefused) as caught:
+        except BaseException as caught:  # noqa: BLE001 (what each raised is the test's to read)
             raised.append(caught)
 
     leaders: list[BaseException] = []
@@ -782,6 +783,27 @@ def test_a_waiter_still_fails_when_the_leaders_error_cannot_be_copied() -> None:
     assert type(own) is LogRefused
     assert str(own) == "segment 0 (7)"
     assert own.__cause__ is leaders
+
+
+class _EndsWhenCopied(Exception):
+    """An error whose copy ends the process: made once by the leader's load,
+    the second time by a waiter's copy."""
+
+    made = 0
+
+    def __init__(self, *args: object) -> None:
+        type(self).made += 1
+        if type(self).made > 1:
+            raise Dies("a copy that ends the process")
+        super().__init__(*args)
+
+
+def test_a_copy_that_ends_the_process_reaches_the_waiter() -> None:
+    # LogRefused stands in for an error that cannot be copied, never for a
+    # process that is ending.
+    leaders, own = _raised_by_both(_EndsWhenCopied("segment 0"))
+    assert type(leaders) is _EndsWhenCopied
+    assert type(own) is Dies
 
 
 def test_a_retention_of_the_active_segment_is_refused_and_changes_nothing() -> None:
