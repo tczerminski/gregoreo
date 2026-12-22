@@ -9,18 +9,21 @@ import ast
 import json
 import socket
 import struct
+import sys
 import threading
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import override
+from types import ModuleType
+from typing import Self, override
 
 import cramjam
 import pytest
 
 from bench.corpus import Corpus, CorpusError, CorpusSeries, bits_of, read_corpus, write_corpus
 from bench.corpus_collect import (
+    PodmanOrDockerRuntime,
     Recording,
     Runtime,
     Started,
@@ -32,6 +35,7 @@ from bench.corpus_collect import (
 from bench.images import NODE_EXPORTER_IMAGE, PROMETHEUS_IMAGE, VICTORIA_METRICS_IMAGE
 from bench.remote_write_client import HEADERS, encode_write_request
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
+from tests.unclosed_answers import left_open, server_answering
 
 UP = (("__name__", "up"), ("job", "t"))
 LOAD = (("__name__", "load"), ("job", "t"))
@@ -528,3 +532,31 @@ def test_a_refusal_partway_through_aborts_at_the_next_check(
     assert len(clock.sleeps) == 2  # of 34: the run did not go on to the end
     assert "stop prometheus 60" not in log
     assert nothing_written(tmp_path)
+
+
+def test_a_503_while_a_container_starts_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The real runtime over a stand-in for testcontainers' class: the default
+    # suite needs no container package, and the poll under test is the real one.
+    with server_answering(503, 200) as server:
+
+        class StandIn:
+            def __init__(self, image: str, command: str | None = None) -> None:
+                pass
+
+            def with_exposed_ports(self, *_ports: int) -> Self:
+                return self
+
+            def start(self) -> Self:
+                return self
+
+            def get_container_host_ip(self) -> str:
+                return "127.0.0.1"
+
+            def get_exposed_port(self, _port: int) -> int:
+                return server.server_port
+
+        module = ModuleType("testcontainers.core.container")
+        monkeypatch.setattr(module, "DockerContainer", StandIn, raising=False)
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+        started = PodmanOrDockerRuntime().start("image", 9090, {})
+        assert left_open(lambda: started.wait_ready(9090, "/-/ready", "Prometheus")) == []

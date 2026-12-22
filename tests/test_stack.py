@@ -19,11 +19,13 @@ from bench.stack import (
     rules_yaml,
     run_plan,
     run_stack,
+    wait_healthy,
 )
 from bench.workload import Anomaly, Workload
 from gregoreo.facts.domain.checks import Check, Duration, Samples
 from gregoreo.ingest.adapters.remote_write import http_ingest
 from gregoreo.ingest.application import TimeSeriesStore
+from tests.unclosed_answers import left_open, server_answering
 
 
 def test_threshold_rule_carries_for_and_keep_firing_for_in_seconds() -> None:
@@ -544,3 +546,9 @@ def test_config_names_say_how_the_stack_was_fed() -> None:
     assert StackConfig("vm", 10, 0, protocol="text", ha=True).name == "vm-n10-k0-text-ha"
     with pytest.raises(ValueError, match="protocol"):
         StackConfig("vm", 10, 0, protocol="json")
+
+
+def test_a_503_while_a_node_starts_is_closed() -> None:
+    with server_answering(503, 200) as server:
+        url = f"http://127.0.0.1:{server.server_port}"
+        assert left_open(lambda: wait_healthy(url)) == []
