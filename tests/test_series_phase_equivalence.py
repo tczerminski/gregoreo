@@ -1,4 +1,4 @@
-"""The threshold check's series lifecycle against the diagram, edge by edge.
+"""The series phase machine against the diagram, edge by edge: its equivalence machine.
 
 The model below is the diagram of gregoreo/facts/docs/checks.md written out again by hand:
 a phase and its window (`since`, `count`), and the rule for each sample. It

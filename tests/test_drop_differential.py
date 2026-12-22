@@ -12,7 +12,7 @@ replay does, and decides the same list.
 
 The phase and the window come from the check's own state before the drop:
 how samples move a series is the series phase machine's to test
-(tests/test_phase_machine.py); what a drop does with it is this file's.
+(tests/test_series_phase_equivalence.py); what a drop does with it is this file's.
 """
 
 import math
