@@ -34,12 +34,13 @@ and the loop ends the process (http_ingest.py, `serve`).
 import logging
 import os
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
-from typing import IO, Protocol
+from typing import Protocol
 
 from gregoreo.facts.infrastructure.compacted import Built
 from gregoreo.facts.infrastructure.tenant_log import segment_name
@@ -85,6 +86,11 @@ SLICE_BYTES = 256 << 10
 # (pipe(7)), so a larger read would find no more.
 _PIPE_BYTES = 64 << 10
 
+# How much of a failed child's standard error its WARNING quotes: the end of
+# it, as the reason is the last line. Room for a line or two; more would bury
+# the segment and the backlog in a line a person reads.
+_REASON_BYTES = 512
+
 
 class BuildFailed(Exception):
     """A build gives nothing, and says why."""
@@ -112,31 +118,34 @@ def child_build(path: str, log_id: bytes, start: int) -> Build:
 
     OSError if the child cannot be started."""
 
-    def _pipe(stream: IO[bytes] | None) -> IO[bytes]:
-        if stream is None:  # pragma: no cover (both are asked for as pipes)
-            raise RuntimeError("a child without its pipe")
-        return stream
-
-    # Standard error is a pipe of its own, read once the child ended: the
-    # WARNING then says why beside the segment. Options were leaving it to
-    # `ingest`'s own standard error (the reason on a line that names no
-    # segment) or joining it to standard output (one warning of the
-    # interpreter's would damage a good frame). A child that wrote more there
-    # than a pipe holds would hang until its timeout; it writes one line.
-    process = subprocess.Popen(  # noqa: S603 (this interpreter, a module of gregoreo's)
-        command(path, log_id, start), stdout=subprocess.PIPE, stderr=subprocess.PIPE
-    )
-    output, errors = _pipe(process.stdout), _pipe(process.stderr)
-    os.set_blocking(output.fileno(), False)
+    # Standard error is a file, read once the child ended: the WARNING then
+    # says why beside the segment. Options were leaving it to `ingest`'s own
+    # standard error (the reason on a line that names no segment), joining it
+    # to standard output (one warning of the interpreter's would damage a good
+    # frame) or a second pipe: nobody reads it before the exit, so a child that
+    # writes more than it holds (PYTHONVERBOSE is enough) hangs until its
+    # timeout, its reason lost. A write to a file waits for no reader.
+    errors = tempfile.TemporaryFile()  # noqa: SIM115 (open until the child ended, not a with)
+    try:
+        process = subprocess.Popen(  # noqa: S603 (this interpreter, a module of gregoreo's)
+            command(path, log_id, start), stdout=subprocess.PIPE, stderr=errors
+        )
+    except OSError:
+        errors.close()
+        raise
+    if process.stdout is None:  # pragma: no cover (asked for as a pipe)
+        raise RuntimeError("a child without its pipe")
+    output = process.stdout.fileno()
+    os.set_blocking(output, False)
     chunks: list[bytes] = []
 
     class Child:
         def fileno(self) -> int:
-            return output.fileno()
+            return output
 
         def poll(self) -> Built | None:
             try:
-                read = os.read(output.fileno(), _PIPE_BYTES)
+                read = os.read(output, _PIPE_BYTES)
             except BlockingIOError:
                 return None  # nothing to read yet
             if read:
@@ -150,7 +159,8 @@ def child_build(path: str, log_id: bytes, start: int) -> Build:
             # behind such a child.
             if process.poll() is None:
                 return None
-            with process:  # closes the pipes
+            with process, errors:  # closes the pipe and the file
+                errors.seek(max(0, errors.seek(0, os.SEEK_END) - _REASON_BYTES))
                 reason = errors.read().decode(errors="replace").strip()
             # The status before the bytes: whatever a failed child left on its
             # standard output, a whole frame included, is no build.
@@ -165,7 +175,7 @@ def child_build(path: str, log_id: bytes, start: int) -> Build:
             # Waits for the exit, so no zombie stays. SIGKILL ends a child at
             # once, unless the kernel holds it in a disk read that hangs; the
             # log is on that disk, so its next write would hang as well.
-            with process:
+            with process, errors:
                 process.kill()
 
     return Child()

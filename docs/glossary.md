@@ -494,8 +494,10 @@ and the `.seg` stays. → [ADR 0040](adr/0040-compacted-segments.md)
 (`Compactor.State`: `IDLE`, `BUILDING`, `WRITING`) that the *serve loop*
 moves by `step()` between two requests. It asks the store for a
 `compactable` segment, starts a *build child* for it, and has the store
-write the slices and commit. Enforces `TIMEOUT_S` and `RETRY_AFTER_S`. Not
-the builder.
+write the slices and commit. Enforces `TIMEOUT_S` and `RETRY_AFTER_S`. A
+job is *given up* (`Compactor.Event.GIVEN_UP`) when its build cannot start,
+fails or runs past its timeout, or when it is cancelled: a WARNING says
+which, and when the next try comes. Not the builder.
 → [compaction.md](../gregoreo/compact/docs/compaction.md), [ADR 0040](adr/0040-compacted-segments.md), [`compactor.py`](../gregoreo/ingest/infrastructure/compactor.py)
 
 **Composition root (`gregoreo/__main__.py`, `gregoreo/deliver/compose.py`).**
