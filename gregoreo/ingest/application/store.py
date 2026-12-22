@@ -214,10 +214,10 @@ class Log(Protocol):
         anything left (docs/adr/0030)."""
         ...
 
-    # Segment compaction (docs/adr/0040), asked only of a log with segments,
-    # from the writer thread: a closed segment rewritten as a `.col` beside its
-    # `.seg` (begin, write in slices, seal), committed by the store's
-    # SegmentCompacted fact, then its `.seg` retired.
+    # Segment compaction (docs/adr/0040), asked only of a log with segments:
+    # a closed segment rewritten as a `.col` beside its `.seg` (begin, write in
+    # slices, seal), committed by the store's SegmentCompacted fact, then its
+    # `.seg` retired.
     @property
     def log_id(self) -> bytes:
         """Which log this is: what a `.col` is built with (and checked against)."""
@@ -410,9 +410,6 @@ class TimeSeriesStore:
         # infers a field from its first assignment); the replay (`for entry in entries`);
         # the checks end ("Nothing can refuse the log any more") and the repairs run;
         # then the writes a live store makes too ("The replay loop is over").
-        def _ignore(lsn: int) -> None:
-            """on_durable's default: nobody is told."""
-
         # The log's encoding is the log's own (bytes for a TenantLog, an int
         # for bench's memory log): the store only hands what `encode` made
         # back to `append_encoded`. So it is bound here, once, in one closure
@@ -506,12 +503,6 @@ class TimeSeriesStore:
         # and the end it knows counts records the store never applies, a
         # snapshot's) or this: what the store itself has seen, for free.
         self._durable_lsn = -1
-        # Told _durable_lsn once a batch's records are synced, before its
-        # delivery round, and at every roll, whose snapshot record is synced
-        # (deliver, which batches, drops and starts end in): how /status's
-        # durable_lsn runs ahead of a view a stuck notify() keeps from being
-        # published (on_durable).
-        self._durable: Callable[[int], None] = _ignore
         # The segment whose compaction is open (compaction_begin to its commit
         # or abort), None if none: the store's own note of the job, so a
         # call for a job retention cancelled answers False. Options were
@@ -1383,12 +1374,6 @@ class TimeSeriesStore:
                             self._quarantine(check, Recorded(lsn, event), error)
                     self._dispatch(Recorded(lsn, event, event_lsns[at] if i > at else None))
             mismatched(self._ledger.close(), self._checks_by_id.values(), self._quarantine)
-            # The batch's facts (a check raised) to the projections, after
-            # every record of it: the LSN below then counts them too.
-            self._flush()
-            # Durable and applied: say so now, before the round, whose
-            # notify() may take as long as the notifier likes.
-            self._durable(self._durable_lsn)
             self._audit(facts, self._decided())
             self.deliver()
         return BatchResult(
@@ -1548,16 +1533,11 @@ class TimeSeriesStore:
             # Live equals restart (ADR 0029, amendment): the new segment's
             # snapshot record is synced at its start, so it is the newest
             # durable thing, live as after a restart, which counts it
-            # (_restore). Told to the writer too, at once: its
-            # on_durable call in append_batch came before this round, and
-            # /status would otherwise publish the snapshot only at the next
-            # view (Writer._publish takes the view's max). Options were
-            # leaving the live store behind a restart (what /status showed
-            # differed by whether the process had restarted since the roll)
-            # or this.
+            # (_restore). Options were leaving the live store behind a
+            # restart (what /status showed differed by whether the process
+            # had restarted since the roll) or this.
             start = self._log.segments()[-1].start
             self._durable_lsn = max(self._durable_lsn, start)
-            self._durable(self._durable_lsn)
             # Eviction by position (docs/adr/0042, "Memory is the hot tail"):
             # memory is the hot tail, which this roll moved. Before
             # retention, as replay does it before the facts this segment
@@ -1577,7 +1557,7 @@ class TimeSeriesStore:
 
     def snapshot(self, lsn: int) -> Snapshot:
         """The state now, for a segment starting at `lsn` (see EventLog.roll).
-        A read, writer thread only: it changes nothing."""
+        A read: it changes nothing."""
         # Public, not deliver's closure: the tests holding a restart to live read it too.
         # Pending notifications are in it, so a notifier that is down never
         # keeps old segments alive (docs/adr/0027). OpenAlerts goes in as it
@@ -1748,15 +1728,15 @@ class TimeSeriesStore:
 
     # --- Segment compaction --------------------------------------------------
     #
-    # docs/adr/0040, "Who builds, who writes, who commits". A builder outside
-    # the writer thread (the Compactor's child process, compactor.py; tests
-    # build in-process) turns a closed `.seg` into `.col` records; the writer
-    # thread, between batches, calls these to begin the job, write the records
-    # in slices, and commit. Each is a step of its own, not one call: so no
-    # batch waits behind a whole segment's writes (bounded slices), and so the
-    # medium tests and the sweeps drive every step deterministically.
+    # docs/adr/0040, "Who builds, who writes, who commits". A builder (the
+    # Compactor's child process, compactor.py; tests build in-process) turns a
+    # closed `.seg` into `.col` records; the Compactor, between two requests,
+    # calls these to begin the job, write the records in slices, and commit.
+    # Each is a step of its own, not one call: so no request waits behind a
+    # whole segment's writes (bounded slices), and so the medium tests and the
+    # sweeps drive every step deterministically.
     #
-    # Writer thread only, like every write. A job is cancelled (False, and
+    # A job is cancelled (False, and
     # the caller drops it) when its segment is gone (retention deleted it,
     # which deletes its partial `.col` too) or when another job is open.
     # Options for the cancelled answer were raising (the caller would tell
@@ -1767,9 +1747,7 @@ class TimeSeriesStore:
     def log_id(self) -> bytes:
         """Which log this store writes: what its builder builds a `.col` with.
 
-        Fixed once the log is recovered (the store's constructor does that),
-        so any thread may read it: `ingest` hands it to the Compactor before
-        the writer thread owns the store."""
+        Fixed once the log is recovered (the store's constructor does that)."""
         return self._log.log_id
 
     def compaction_backlog(self) -> tuple[int, int]:
@@ -1809,8 +1787,8 @@ class TimeSeriesStore:
 
         A record after the `.col`'s end is the caller's bug (ValueError, as
         the log raises it, nothing of the slice written): the records are
-        the builder's, in its order. Under `ingest` the slice is a posted
-        item, and what an item raises is a log failure: the writer
+        the builder's, in its order. Under `ingest` what a step of the
+        compaction raises is a log failure: the process
         fail-stops (exit 70) and the restart deletes the partial `.col`.
         Damage in them that the log can't see here is caught by the seal, at
         the commit.
@@ -1840,7 +1818,7 @@ class TimeSeriesStore:
         # Two hashes agree or nothing is committed: the one the builder
         # computed over the records it made, and the one the log computed over
         # what it wrote. Options were trusting the log's alone (a record lost
-        # or reordered between the builder and the writer would be committed as
+        # or reordered between the builder and the store would be committed as
         # the segment, and only a restart's expand would find it) or both
         # (this).
         try:
@@ -1996,8 +1974,7 @@ class TimeSeriesStore:
         # one place that sees every write end. Options were a flush at each
         # end of a write (the batch, the start's config, a round, subscribe,
         # a drop, a forced delete: one forgotten leaves a fact undispatched
-        # until the next write) or this; append_batch flushes once more,
-        # earlier, so the LSN it passes on_durable counts the fact.
+        # until the next write) or this.
         self._flush()
         # And the entries its dispatches made (recorded decisions, a drop's
         # phase closings: see _dispatch), in the audit's order (audit_order).
@@ -2039,7 +2016,7 @@ class TimeSeriesStore:
 
     def held(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
         """Read-only: every sample in memory of the series whose labels include `matcher`,
-        a copy, series in ID order, each in time order. Writer thread only.
+        a copy, series in ID order, each in time order.
 
         It exists to show that memory is the hot tail (docs/adr/0042): live holds
         exactly what a restart holds. `latest` and `read_series` can't: one gives
@@ -2098,24 +2075,10 @@ class TimeSeriesStore:
         """Read-only: the open problems, oldest first, as the log's facts say them."""
         return self._problems.open()
 
-    def on_durable(self, callback: Callable[[int], None]) -> None:
-        """Call `callback` with the newest durable LSN once each batch's records are
-        synced and applied, before its delivery round, and again whenever a
-        roll's snapshot record is synced (in deliver, which a batch and a
-        drop_series end in); replaces any earlier one.
-
-        Called on the thread that writes, inside append_batch or deliver: it
-        must be quick and must not call back into the store. The writer passes one
-        that stores the int (Writer.durable_lsn), so /status can say the log
-        moved on while the round is stuck in notify()."""
-        self._durable = callback
-
     def status_view(self) -> StatusView:
         """Read-only: the open problems and what their impact is computed from, now.
 
-        Called by the writer, on its thread, after each batch (whose delivery
-        round runs inside it) and once at start; see Writer.status. Nothing
-        here is stored: a quarantine's quarantined alerts are read from OpenAlerts,
+        Nothing here is stored: a quarantine's quarantined alerts are read from OpenAlerts,
         delivery's backlog from what is pending, at the moment of the call.
         """
         problems = self._problems.open()

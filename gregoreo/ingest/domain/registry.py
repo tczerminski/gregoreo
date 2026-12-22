@@ -180,7 +180,7 @@ class SeriesRegistry:
     # (`_is_duplicate` searches what is held). Options for evicting a segment's
     # samples were time (a sample's time says nothing about its segment, and
     # a restart would hold other samples than live), the segment's own read
-    # when it leaves (writer-thread I/O, remote once segments are cold), or
+    # when it leaves (I/O on `ingest`'s one thread, remote once segments are cold), or
     # marks set at each roll (this): O(series) per roll, from memory.
 
     def roll(self, at: int) -> None:
