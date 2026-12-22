@@ -14,11 +14,17 @@ starts, no check decides, and no segment rolls.
 """
 
 import json
-from typing import Any
+import runpy
+import sys
+from collections.abc import Iterator, Sequence
+from typing import Any, NoReturn
 
 import pytest
 
 from bench import ingest_syncs
+from gregoreo import ingest
+from gregoreo.facts.infrastructure import event_log, tenant_log
+from gregoreo.facts.infrastructure.event_log import Encoded, pack_events
 
 SAMPLE = 1 + 8 + 8 + 8
 RECORD = 4 + 4 + 8 + 1
@@ -40,12 +46,12 @@ CASES = [
 
 def _figures(syncs: int, samples: int) -> dict[str, Any]:
     wal_bytes = samples * SAMPLE + syncs * RECORD
-    # The ratios as published: rounded, but to three figures at least.
+    # The ratios as published: rounded to four significant figures.
     return {
         "syncs": syncs,
         "wal_bytes": wal_bytes,
-        "syncs_per_sample": pytest.approx(syncs / samples, rel=0.01),
-        "wal_bytes_per_sample": pytest.approx(wal_bytes / samples, rel=0.001),
+        "syncs_per_sample": pytest.approx(syncs / samples, rel=0.0005),
+        "wal_bytes_per_sample": pytest.approx(wal_bytes / samples, rel=0.0005),
     }
 
 
@@ -71,6 +77,51 @@ def test_the_figures_are_the_codecs(senders: int, per_request: int, merged_recor
 def test_a_request_larger_than_a_record_is_more_than_one_sync() -> None:
     row = ingest_syncs.measure(1, PER_RECORD + 1)
     assert row["one_by_one"]["syncs"] == 2 * row["requests"]
+
+
+def test_the_figures_are_counted_not_computed(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A log that writes otherwise, records of 40 samples with 8 bytes more in
+    # each, shows in the figures. A script that knows the layout, as this file
+    # does, and works them out would print what the codec no longer writes.
+    def padded(batch: Sequence[Encoded]) -> Iterator[tuple[range, bytes]]:
+        for indexes, payload in pack_events(batch):
+            yield indexes, payload + bytes(8)
+
+    monkeypatch.setattr(event_log, "MAX_PAYLOAD_SIZE", 40 * SAMPLE)
+    monkeypatch.setattr(tenant_log, "pack_events", padded)
+    row = ingest_syncs.measure(2, 100)
+    requests, samples = row["requests"], row["samples"]
+    syncs = 3 * requests  # of 40, 40 and 20 samples
+    assert row["one_by_one"]["syncs"] == syncs
+    assert row["one_by_one"]["wal_bytes"] == samples * SAMPLE + syncs * (RECORD + 8)
+    merged = 5 * requests // 2  # 200 samples of a round, 40 a record
+    assert row["merged"]["syncs"] == merged
+    assert row["merged"]["wal_bytes"] == samples * SAMPLE + merged * (RECORD + 8)
+
+
+def test_no_segment_rolls_in_the_largest_cell() -> None:
+    # A roll writes a snapshot, which is no request's: its syncs and bytes
+    # would be in the figures. This cell writes the most.
+    row = ingest_syncs.measure(ingest_syncs.SENDERS[-1], ingest_syncs.SAMPLES_PER_REQUEST[-1])
+    requests, samples = row["requests"], row["samples"]
+    assert row["one_by_one"] == _figures(requests, samples)
+    assert row["merged"] == _figures(49 * requests // 64, samples)  # 128,000 of 2621 a record
+
+
+def test_the_module_runs_as_a_program(monkeypatch: pytest.MonkeyPatch) -> None:
+    # `python -m bench.ingest_syncs`, stopped at its first store: the whole
+    # grid takes a quarter of a minute. Afresh, as runpy warns of a module
+    # that is already loaded.
+    class Measured(Exception):
+        pass
+
+    def opened(*_args: object) -> NoReturn:
+        raise Measured
+
+    monkeypatch.setattr(ingest, "open_tenant_store", opened)
+    monkeypatch.delitem(sys.modules, "bench.ingest_syncs")
+    with pytest.raises(Measured):
+        runpy.run_module("bench.ingest_syncs", run_name="__main__")
 
 
 def test_the_grid_is_the_published_one() -> None:
