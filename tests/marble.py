@@ -1,4 +1,4 @@
-"""Marble diagrams: a check's phase machine as a picture a test can run.
+"""Marble diagrams: a check's series phase machine as a picture a test can run.
 
 A diagram is a fenced block with the language `marble`, in a Markdown file:
 

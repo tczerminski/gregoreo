@@ -10,7 +10,7 @@ glance, and every picture tells the truth about the model.
   them collapsed with every one still reachable;
 - an alert page: why did it happen, and who knows? A chart fitted to the
   episode with round ticks, a why / since / who-knows card each with its
-  clock, and a marble diagram whose rows are the check's own phase machine;
+  clock, and a marble diagram whose rows are the check's own series phase machine;
 - everywhere: every time labelled with its clock, no sentences on screen
   outside tooltips and empty states, no full hashes, the page's font in
   the SVGs, icons from the vendored sprite with a text beside them, no
@@ -1410,7 +1410,7 @@ def test_the_alert_page_runs_only_the_chart_script_and_the_check_page_none(board
         assert found == [f'<script src="{getattr(ASSETS, "zone", None)}" defer>'], found
 
 
-# The marble diagram: the check's phase machine around each edge.
+# The marble diagram: the check's series phase machine around each edge.
 
 
 def edges_of(evidence: Mapping[str, Any]) -> list[str]:
