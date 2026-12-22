@@ -1296,6 +1296,10 @@ def test_a_failed_child_that_gives_no_reason_is_a_warning(
             "yyythe end)",
             id="long",
         ),
+        # A line drawn over by the next one is a line of its own.
+        pytest.param(
+            "printf 'progress\\rthe reason\\n'", "exited with 1: the reason)", id="carriage return"
+        ),
         # An error that names a long path is one line of this length, quoted whole.
         pytest.param("printf 'noise%0200000d\\nno %0300d.seg' 0 7", f"no {7:0300}.seg", id="path"),
     ],
@@ -1317,6 +1321,7 @@ def test_the_warning_of_a_failed_child_is_the_last_line_it_wrote(
     assert "exited with 1: " in warning
     assert reason in warning
     assert "\n" not in warning
+    assert "\r" not in warning
     assert len(warning) < WARNING_LIMIT
 
 
