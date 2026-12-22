@@ -34,6 +34,7 @@ waits behind one slice, never a whole `.col`. The table is
 | `WRITING` | a slice written | `WRITING` |
 | `WRITING` | nothing left to write: the commit | `IDLE` |
 | `WRITING` | the store cancelled the job (retention, or a hash that is not the builder's) | `IDLE`, a WARNING |
+| `WRITING` | `ingest` stops: the `.col` stays half written, and the next start's recovery deletes it | `IDLE` |
 
 ```mermaid
 stateDiagram-v2
@@ -46,6 +47,7 @@ stateDiagram-v2
     WRITING --> WRITING: slice_written
     WRITING --> IDLE: committed
     WRITING --> IDLE: given_up (cancelled)
+    WRITING --> IDLE: closed
 ```
 
 What the store raises in a step is no row: the log failed, and `ingest`

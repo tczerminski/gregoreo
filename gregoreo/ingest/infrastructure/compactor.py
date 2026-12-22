@@ -16,6 +16,7 @@ One job at a time, for the segment `store.compactable()` names. The
 | WRITING | a slice written | WRITING |
 | WRITING | nothing left to write: committed | IDLE |
 | WRITING | the store cancelled the job | IDLE, a WARNING |
+| WRITING | closed: the `.col` stays half written | IDLE |
 
 The build is a child process (build_child.py), so `ingest` serves requests
 while it runs. The store's calls are made here, on `ingest`'s one thread.
@@ -222,6 +223,7 @@ class Compactor:
             (State.WRITING, Event.SLICE_WRITTEN): State.WRITING,
             (State.WRITING, Event.COMMITTED): State.IDLE,
             (State.WRITING, Event.GIVEN_UP): State.IDLE,
+            (State.WRITING, Event.CLOSED): State.IDLE,
         }
     )
 
@@ -363,12 +365,14 @@ class Compactor:
             _write()
 
     def close(self) -> None:
-        """Kill a build in flight: `ingest` must not wait minutes for it to exit.
+        """Drop the job in flight, if any. A build is killed: `ingest` must not wait
+        minutes for it to exit.
 
         A `.col` half written stays: the next start's recovery deletes it
         (finish_recovery), as after a crash."""
         if self._state is Compactor.State.BUILDING:
             self._job.build.kill()
+        if self._state is not Compactor.State.IDLE:
             self._move(Compactor.Event.CLOSED)
 
     def _move(self, event: Compactor.Event) -> None:
