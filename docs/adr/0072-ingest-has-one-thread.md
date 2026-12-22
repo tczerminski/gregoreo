@@ -10,7 +10,9 @@
   [0036](0036-target-language-rust.md) (where the shape with a writer
   thread is found now), [0038](0038-problems-are-facts.md) (`/status`),
   [0039](0039-the-disk-medium.md) (the stop and the fail-stop),
-  [0040](0040-compacted-segments.md) (how a compaction is driven)
+  [0040](0040-compacted-segments.md) (how a compaction is driven),
+  [0065](0065-one-directory-per-process.md) (a plain child builds; a third
+  module that may import the `.col` codec)
 - Builds on: [0022](0022-python-prototype-correctness-first-rust-later.md)
   (the Python version is correct and readable, not fast)
 
@@ -150,6 +152,11 @@ request waits behind one slice of at most 256 KiB, never a whole `.col`.
 - **The child dies with its parent** through `PR_SET_PDEATHSIG`, a request to
   the kernel, in place of a watching thread. The child then checks that its
   parent is still there, as it may have died before the request.
+- **The child's standard error is a temporary file**, read once it ended, so
+  a child that writes a lot there never blocks on a full pipe. The cost:
+  without a writable temporary directory no build starts, a WARNING per try,
+  and the segments stay `.seg`. The option was `os.memfd_create`, a file with
+  no directory, which holds in memory whatever the child writes.
 - **The timeout is a deadline** that `step()` checks. No timer.
 - **A failed build is tried again after its delay in an idle store too**, as
   the loop turns without traffic.
@@ -210,6 +217,15 @@ so a shorter limit refuses honest senders and a longer one protects little.
 `ingest` listens on localhost by default and has no authentication, so
 keeping such clients away is already the job of what stands in front of it.
 
+Nothing is shed either. The 503 of a full queue was the only answer that
+turned load away, and it is gone. A request whose sender gave up is still in
+the backlog and is written when its turn comes: in a probe, 60 requests sent
+whole and closed before the answer were all written. So under an overload
+that outlasts the senders' timeout (30 s in Prometheus), `ingest` works
+through up to 128 requests nobody waits for, while the same senders resend
+them. The resends are duplicates, so nothing is wrong in the log, but the
+backlog drains more slowly than its length suggests.
+
 ### `/health` is silent while a request is written
 
 An internal run in a container gave 20 to 35 µs a sample. These are orders of
@@ -235,6 +251,10 @@ needed over 3 GB, and the kernel killed `ingest` on a machine of 3.7 GB. A
 sender that resends the request kills it again. The limits are older than
 this decision and stay as they are. It was not measured before the change,
 so whether the old design needed less is not known.
+
+A text body of 17 MiB that is one label value also ended `ingest` by SIGKILL,
+in a VM of 3.7 GB. The cause was not established; memory in the text parser is
+likely. This decision does not change the parser.
 
 ### Compaction under a sustained overload
 

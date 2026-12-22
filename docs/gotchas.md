@@ -419,8 +419,8 @@ test here, and to the Rust port, which is tested against this version.
   written but never fsynced survives. A missing fsync passes every kill test.
 - **Rule:** power cuts are tested by the system-call sweep
   (`tests/test_disk_crashes.py`), which drops what wasn't synced, and by
-  LazyFS. Kill tests cover the real process: its threads, signals and
-  recovery.
+  LazyFS. Kill tests cover the real process: its signals, its build child
+  and recovery.
 - **Where:** `tests/test_kill9.py`, ADR [0039](adr/0039-the-disk-medium.md).
 
 ### A fuzz test that fails in its own setup tests nothing

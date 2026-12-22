@@ -113,6 +113,10 @@ recorded. A gotcha that spans packages stays in the root
   served until then; ten in a row cost 50 s. A client that keeps sending,
   however slowly, is not dropped: every other request, the alerts and
   `/health` wait until it is done.
+- **A sender that gave up is still served.** Its request waits in the backlog
+  and is written like any other, and its resend is a duplicate. No request is
+  turned away with a 503, so an overloaded `ingest` spends time on requests
+  nobody waits for.
 - **A stop waits too.** SIGTERM lets the request in hand finish. If that
   takes longer than the supervisor's grace period (10 s in Docker), the stop
   becomes a kill, which recovery handles.
@@ -147,7 +151,9 @@ recorded. A gotcha that spans packages stays in the root
 - **What happens:** the limits bound bytes, not samples. A remote write of
   3.25 million samples in a 30 MB body needed over 3 GB, and the kernel
   killed `ingest` on a machine of 3.7 GB. The sender resends the request after
-  the restart, and it happens again.
+  the restart, and it happens again. A 17 MiB text body that is one label
+  value also ended `ingest` by SIGKILL, in a VM of 3.7 GB; the cause was not
+  established, memory in the text parser is likely.
 - **What to do:** keep the senders' batches small. Prometheus' default, 2000
   samples, is far below this.
 - **Where:** `MAX_BODY` and `MAX_DECOMPRESSED` in
@@ -314,6 +320,20 @@ recorded. A gotcha that spans packages stays in the root
   thread, so it is the same moment. A program that starts a build from a
   short-lived thread loses the child when that thread ends.
 - **Where:** `main` in `gregoreo/ingest/infrastructure/build_child.py`.
+
+### Without a writable temporary directory, nothing is ever compacted
+
+- **You might expect:** `ingest` needs to write only in `--data`.
+- **What happens:** each build's standard error goes to a temporary file. In a
+  container with a read-only root and no `/tmp` no build starts: a WARNING
+  every 60 s, `compaction of segment N could not start its build
+  (FileNotFoundError(2, "No usable temporary directory found in [...]"))`, and
+  every closed segment stays a `.seg`. No data is at risk; the cost is disk.
+- **When the directory is full** a failing build cannot write its reason: the
+  WARNING says the child exited with 120, and gives none.
+- **What to do:** mount a small writable `/tmp`, or set `TMPDIR`.
+- **Where:** `child_build` in `gregoreo/ingest/infrastructure/compactor.py`,
+  ADR [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("Compaction").
 
 ### The newest closed segment is never compacted
 
