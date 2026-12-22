@@ -207,9 +207,9 @@ at `_dispatch`.
 mypy checks a `@given` test's body against its parameters' annotations,
 and nothing checks the strategies against them: `@given(st.integers())`
 feeding a parameter annotated `Labels` type-checks, runs, and every line
-after it reasons about a value of the wrong type. No mypy hook sees
-`given`'s keywords against the decorated signature, so the strict gate
-above does not reach what the strategies produce. The same holds for a
+after it reasons about a value of the wrong type. mypy does not compare
+`given`'s keywords with the decorated signature, so the strict gate above
+does not reach what the strategies produce. The same holds for a
 state machine's rules, which draw through `rule` and `initialize`.
 
 Options:
@@ -217,8 +217,15 @@ Options:
 1. **Leave it to review**: a lying annotation is found only by a reader.
 2. **typeguard's `check_type`**: a dependency for the tests, for the few
    annotation forms the suite does not use.
-3. **A mypy plugin** reading the strategies' inferred types: no hook sees
-   the keywords against the signature.
+3. **A mypy plugin**: a function hook on `given` sees the keywords and
+   the strategies' inferred types and can type the decorator from them
+   (probed: it catches `st.text()` for `n: int`). Not chosen: it must
+   rebuild the wanted signature for `self`, fixtures, `parametrize`
+   arguments and positional strategies; a lie inside a container reaches
+   it as `SearchStrategy[list[Any]]` (`given` takes `SearchStrategy[Any]`,
+   so the element type is lost) and passes, as any strategy typed `Any`
+   does; a machine's rules need a second hook; and it binds the suite to
+   mypy's plugin API.
 4. **A run-time check in the standard library** (chosen), under a hundred
    lines, for the forms the suite's annotations use.
 
@@ -250,15 +257,19 @@ Decided:
 
 Limits, accepted: a `NewType` is checked by its supertype (at run time a
 `SeriesId` is an `int`, so only a value of another class is caught); a
-generic class of the suite's own, or of any module but `builtins` and
-`collections.abc`, is checked by its origin only, since its arguments need
-not be its elements; a `@given` test defined inside another test is not
+generic class of the suite's own, or of any module but `builtins`,
+`collections.abc` and `collections`, is checked by its origin only, since
+its arguments need not be its elements; a `@given` test defined inside another test is not
 collected, so it is not checked; fixtures and `parametrize` arguments are
 not compared, since pytest, not a strategy, supplies them.
 
-Measured when built: the 145 `@given` tests' 267 annotated drawn
-parameters and the ten machines' 98 rule parameters all matched, so no
-test changed. The cost is about 1 % on the ten machine files under `CI=1`
+Measured at this amendment: the suite's 141 collected `@given` tests draw
+261 parameters and the ten machine files' rules 98, all annotated (the
+check's own scenarios and canaries aside), and all matched, so no strategy
+and no annotation changed. A call costs 7.6 to 7.8 µs for `get_type_hints`
+and 16.4 to 16.6 µs for the whole check (dev container, Python 3.14.11,
+three annotated parameters, 200,000 calls, three runs); an example takes
+milliseconds. The cost is about 1 % on the ten machine files under `CI=1`
 (101.8 s against 100.8 s), and within noise on the fuzz-heavy
 `tests/test_fuzz_decoders.py` (10.70 s and 10.98 s on, 10.82 s and
 10.84 s off). What would change this: a type checker that compares
