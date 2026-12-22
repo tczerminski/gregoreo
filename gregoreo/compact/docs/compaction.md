@@ -15,10 +15,11 @@ two other packages (ADR 0040, "Who builds, who writes, who commits"):
   batches: the records appended in slices, then the `SegmentCompacted`
   fact (synced and audited), then the `.seg` deleted.
 
-`ingest` knowing the build is one of the two allow-listed exceptions to
-"`ingest` does not know the `.col` format" (ADR 0065). When `compact` is its
-own process, the build and its scheduling move here, and the commit
-reaches `ingest` as a reported fact through the ingest port.
+`ingest` knowing the build, in `compactor.py` and `build_child.py`, is two of
+the three allow-listed exceptions to "`ingest` does not know the `.col`
+format" (ADR 0065). When `compact` is its own process, the build and its
+scheduling move here, and the commit reaches `ingest` as a reported fact
+through the ingest port.
 
 The gotchas of compaction as it runs today (a damaged `.seg` holds it up,
 a failed build is retried quietly, the newest closed segment is never

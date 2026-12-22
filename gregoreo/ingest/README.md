@@ -18,6 +18,8 @@ tenant per process, one `ingest` per data directory.
   commits and fails stop on a log failure (`writer.py`), and the
   scheduling of segment compaction in a spawned child
   (`compactor.py`; the build itself is in `gregoreo/facts`).
+  `build_child.py` runs that build in a plain child process and frames it
+  on standard output; nothing starts it yet.
 - `adapters/remote_write/`: the HTTP entry (`http_ingest.py`, `serve`):
   Prometheus remote write at `/api/v1/write`, decoded by hand
   (`remote_write.py`, `snappy.py`), the text import at
@@ -39,10 +41,10 @@ catalog, a snapshot at each segment's start, and `audit.log`, written
 after each WAL write and before the write is acknowledged. It reads its
 config from `--config`. Every other process reads what it writes, read-only.
 
-`ingest` does not know the `.col` format (ADR 0065), with two allow-listed
-exceptions: `TenantLog` still reads `.col` on a full read, until it is split
-into a reader and a writer, and `compactor.py` imports the build until
-`compact` runs as its own process.
+`ingest` does not know the `.col` format (ADR 0065), with three
+allow-listed exceptions: `TenantLog` still reads `.col` on a full read, until
+it is split into a reader and a writer, and `compactor.py` and
+`build_child.py` import the build until `compact` runs as its own process.
 
 ## Ports and adapters
 

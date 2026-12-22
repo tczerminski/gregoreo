@@ -177,17 +177,19 @@ process, and everything on one host for an end-to-end test.
       (`gregoreo.facts.infrastructure.column_codec` or
       `gregoreo.facts.infrastructure.compacted`), directly or through
       another `gregoreo` module (the transitive import graph), except the
-      modules allow-listed in `COL_ALLOWED`. It holds two exceptions,
+      modules allow-listed in `COL_ALLOWED`. It holds three exceptions,
       each with its reason string:
       `gregoreo/facts/infrastructure/tenant_log.py`, "ADR 0065: TenantLog
-      still reads .col on a full read until its reader/writer split", and
+      still reads .col on a full read until its reader/writer split",
       `gregoreo/ingest/infrastructure/compactor.py`, "ADR 0065: compaction
-      is scheduled inside ingest until compact is its own process"; a
-      path through an entry is not reported. An entry is stale, and the
-      test fails, once its module imports neither `column_codec` nor
-      `compacted`. The walk also enters the `__init__.py` of every
-      ancestor package of each module it visits, since Python runs them
-      on import.
+      is scheduled inside ingest until compact is its own process", and
+      `gregoreo/ingest/infrastructure/build_child.py`, "ADR 0065: ingest
+      starts the child that builds a .col until compact is its own
+      process"; a path through an entry is not reported. An entry is
+      stale, and the test fails, once its module imports neither
+      `column_codec` nor `compacted`. The walk also enters the
+      `__init__.py` of every ancestor package of each module it visits,
+      since Python runs them on import.
 
 - **Adapters live beside their process**, at
   `gregoreo/<process>/adapters/<name>/`. This amends ADR 0044 Decision 7
@@ -293,7 +295,7 @@ process, and everything on one host for an end-to-end test.
 
 - **`ingest` does not know the `.col` format**, checked by rule 12. No
   module under `gregoreo/ingest/` imports the `.col` codec, except the
-  modules allow-listed in `COL_ALLOWED`. There are two named exceptions,
+  modules allow-listed in `COL_ALLOWED`. There are three named exceptions,
   each with this ADR as its reason:
   - `gregoreo/facts/infrastructure/tenant_log.py`: `TenantLog` still
     reads `.col` on a full read, and `ingest` reaches it through
@@ -302,6 +304,10 @@ process, and everything on one host for an end-to-end test.
   - `gregoreo/ingest/infrastructure/compactor.py`: the compaction
     scheduler in `ingest` hands the build to a spawn child and commits
     its result, so it imports the build directly. Removed once `compact`
+    runs as its own process.
+  - `gregoreo/ingest/infrastructure/build_child.py`: the plain child
+    process that builds a `.col` and frames it on its standard output. It
+    runs the build, so it imports it. Moves with the build once `compact`
     runs as its own process.
 
 - **`verify` is a leaf package**, `gregoreo/verify/`, as chosen above.

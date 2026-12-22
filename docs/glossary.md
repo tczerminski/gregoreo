@@ -247,6 +247,14 @@ the writer thread; it only reads.
 → [ADR 0040](adr/0040-compacted-segments.md),
 [`compacted.py`](../gregoreo/facts/infrastructure/compacted.py)
 
+**Build child (`build_child.py`).** A plain child process that builds one
+segment's `.col` and writes it to its standard output as a *build frame*:
+the record count, each record's type, length and payload, and the physical
+hash. Anything that is not one whole frame is refused (`BadBuild`). It dies
+with its parent and writes nothing on disk. Not the *spawn pool*'s worker,
+which answers with a pickle; nothing in `ingest` starts it yet.
+→ [`build_child.py`](../gregoreo/ingest/infrastructure/build_child.py)
+
 **Builder.** What builds a `.col`: `compacted.build`, run by `ingest`'s
 child process over a closed `.seg` read by path (`build_from_path`); in
 tests, in the test's own process (`compact_inline`). See *Build*.
