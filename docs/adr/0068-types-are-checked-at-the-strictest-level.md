@@ -201,3 +201,66 @@ cause fails
 at either site, and
 `test_a_live_mismatch_s_recorded_decisions_survive_a_crash_before_the_audit`
 at `_dispatch`.
+
+## Amended 2026-12-22: drawn arguments are checked against their annotations at run time
+
+mypy checks a `@given` test's body against its parameters' annotations,
+and nothing checks the strategies against them: `@given(st.integers())`
+feeding a parameter annotated `Labels` type-checks, runs, and every line
+after it reasons about a value of the wrong type. No mypy hook sees
+`given`'s keywords against the decorated signature, so the strict gate
+above does not reach what the strategies produce. The same holds for a
+state machine's rules, which draw through `rule` and `initialize`.
+
+Options:
+
+1. **Leave it to review**: a lying annotation is found only by a reader.
+2. **typeguard's `check_type`**: a dependency for the tests, for the few
+   annotation forms the suite does not use.
+3. **A mypy plugin** reading the strategies' inferred types: no hook sees
+   the keywords against the signature.
+4. **A run-time check in the standard library** (chosen), under a hundred
+   lines, for the forms the suite's annotations use.
+
+For state machines, Hypothesis has no public place to wrap a rule once it
+is made. Leaving the rules unchecked was weighed against exporting checked
+decorators; the decorators were chosen: about ten import lines.
+
+Decided:
+
+- `tests/drawn_types.py` compares each drawn argument with its parameter's
+  annotation before the test or the rule runs, and a mismatch fails it
+  with `DrawnTypeMismatch`, naming the function, the parameter, the
+  annotation and the drawn value's type.
+- `tests/conftest.py` hands every collected test to `check_drawn_types`,
+  which wraps a `@given` test's `hypothesis.inner_test` (Hypothesis reads
+  it on every run, so explicit `@example`s are checked too).
+- Every `RuleBasedStateMachine` in `tests/` imports `rule` and `initialize`
+  from `tests/drawn_types.py`, which wrap the function with the same check
+  and hand it to Hypothesis' own. A source scan,
+  `test_no_test_file_draws_through_hypothesis_own_rule_or_initialize`,
+  refuses a test file that reaches Hypothesis' own through any import of
+  `hypothesis`, so a new machine cannot go unchecked unseen.
+- Annotations are read on every call, not at collection: an annotation
+  that cannot be resolved (a type imported only under `TYPE_CHECKING`)
+  fails its own test with a `NameError` instead of stopping the session.
+- An annotation form the check does not know (`Never`, `LiteralString`, a
+  type variable) is refused with a `TypeError` that names it, so a new form
+  is added on purpose, never passed silently.
+
+Limits, accepted: a `NewType` is checked by its supertype (at run time a
+`SeriesId` is an `int`, so only a value of another class is caught); a
+generic class of the suite's own, or of any module but `builtins` and
+`collections.abc`, is checked by its origin only, since its arguments need
+not be its elements; a `@given` test defined inside another test is not
+collected, so it is not checked; fixtures and `parametrize` arguments are
+not compared, since pytest, not a strategy, supplies them.
+
+Measured when built: the 145 `@given` tests' 267 annotated drawn
+parameters and the ten machines' 98 rule parameters all matched, so no
+test changed. The cost is about 1 % on the ten machine files under `CI=1`
+(101.8 s against 100.8 s), and within noise on the fuzz-heavy
+`tests/test_fuzz_decoders.py` (10.70 s and 10.98 s on, 10.82 s and
+10.84 s off). What would change this: a type checker that compares
+strategies with annotations, which would make the run-time check
+redundant.

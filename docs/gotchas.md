@@ -876,14 +876,20 @@ test here, and to the Rust port, which is tested against this version.
   - a `@given` test defined inside another test is not collected, so it is
     not checked;
   - an annotation that cannot be resolved at run time (a type imported
-    only under `TYPE_CHECKING`) fails its own test with a `NameError`;
+    only under `TYPE_CHECKING`) fails its own test with a `NameError`,
+    whichever parameter it annotates: a fixture's or a `parametrize`
+    argument's too, since every annotation is evaluated;
+  - a generic class of the suite's own (or of any module but `builtins`
+    and `collections.abc`) is checked by its origin only: its arguments
+    need not be its elements (`class TwinList[T](list[tuple[T, T]])`);
   - an annotation form the check does not know (`Never`, `LiteralString`,
     a type variable) fails with `TypeError: cannot check a drawn argument
     against …`: add it to `matches` and to its table in
     `tests/test_drawn_types.py`.
 - **Where:** `tests/drawn_types.py` (what `matches` checks, and what is not
   checked), `tests/conftest.py`, ADR
-  [0068](adr/0068-types-are-checked-at-the-strictest-level.md).
+  [0068](adr/0068-types-are-checked-at-the-strictest-level.md) (amended
+  2026-12-22).
 
 ### The dead-code gate calls a method the standard library calls dead
 
