@@ -335,9 +335,8 @@ def tree_cpu(process: psutil.Process) -> float:
     """CPU seconds, user and system, of a process and its descendants.
 
     The whole tree, not the process alone: gregoreo's compaction builds in
-    a spawned child (ADR 0040), multiprocessing's resource tracker is one
-    more, and the benchmark compares the whole footprint with
-    VictoriaMetrics + vmalert ("performance = total footprint"). Live
+    a child process (ADR 0040), and the benchmark compares the whole
+    footprint with VictoriaMetrics + vmalert ("performance = total footprint"). Live
     descendants by their own times; those already reaped by the parent's
     children_* times. Options were the process alone (what this was: a
     builder's CPU then went unmeasured) or this. psutil reports children_*
@@ -356,7 +355,7 @@ def tree_cpu(process: psutil.Process) -> float:
 
 def tree_rss(process: psutil.Process) -> int:
     """RSS of a process and its live descendants, summed (see tree_cpu for why
-    the tree). Pages they share (a spawned child shares few: spawn starts a
+    the tree). Pages they share (a build child shares few: it is a
     fresh interpreter) count once per process: an overcount, kept for being
     what `ps` shows."""
     total: int = process.memory_info().rss
