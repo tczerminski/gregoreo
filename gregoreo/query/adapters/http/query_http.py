@@ -514,8 +514,6 @@ def handler(
                 return lambda: self.answer(name.removeprefix("do_"))
             raise AttributeError(name)
 
-        # `explain` is unused, and keeps http.server's name: a caller may pass
-        # it by name, and a renamed parameter would answer with a TypeError.
         @override
         def send_error(
             self, code: int, message: str | None = None, explain: str | None = None
@@ -524,6 +522,14 @@ def handler(
             route (a target past 64 KiB: 414; too many or too long headers:
             431; a bad request line or version: 400; a version from 2.0 up:
             505), as JSON `{"error"}` like every other answer, not its HTML."""
+            # `explain` (http.server's longer text for its HTML page) is not
+            # used: the JSON answer carries `message` only. It keeps the
+            # base's name, since a caller may pass it by keyword and a renamed
+            # parameter answers that with a TypeError, so the leading
+            # underscore that marks an unused parameter elsewhere cannot mark
+            # it. Deleted instead, which says "unused on purpose" to a reader
+            # and to the dead-code gate alike.
+            del explain
             self.close_connection = True
             # Every refusal goes out with a status line. Only a real HTTP/0.9
             # request, a GET, keeps HTTP/0.9's bare body: its route answers
