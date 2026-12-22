@@ -549,12 +549,14 @@ _USAGE = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.EPERM, errn
 def ready(
     server: HTTPServer, on_signal: Callable[[int, Any], object], stop: Callable[[], None]
 ) -> None:
-    """Bound: say where, and from now on call `stop` on SIGTERM and SIGINT.
+    """Bound: from now on call `stop` on SIGTERM and SIGINT, and say where it listens.
 
     The handlers are installed here, once there is a server to stop, and
     not before: until then the defaults apply (SIGTERM ends the process,
     SIGINT raises KeyboardInterrupt), and a store still recovering is left
-    as a kill -9 would leave it, which recovery handles anyway.
+    as a kill -9 would leave it, which recovery handles anyway. And they are
+    installed before the line is printed: whoever reads it (a supervisor, a
+    test) may send a signal at once, which must be a graceful stop.
 
     `stop` asks the server to stop and returns, and the server's own call then
     returns the ordinary way, its store closed. The other option, raising
@@ -562,16 +564,16 @@ def ready(
     which may be a write or the cleanup itself, cut short. A second signal
     asks again, which is harmless.
     """
-    # !s: typeshed allows a bytes host; an AF_INET server's is a str, as
-    # the servers' own server_bind reads it.
-    host, port = server.server_address[:2]
-    print(f"gregoreo listening on {host!s}:{port}", file=sys.stderr, flush=True)
 
     def handle(_number: int, _frame: object) -> None:
         stop()
 
     for number in (signal.SIGTERM, signal.SIGINT):
         on_signal(number, handle)
+    # !s: typeshed allows a bytes host; an AF_INET server's is a str, as
+    # the servers' own server_bind reads it.
+    host, port = server.server_address[:2]
+    print(f"gregoreo listening on {host!s}:{port}", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
