@@ -440,8 +440,11 @@ Decided:
 - **The guards are stored once.** `Check.threshold`, `debounce`,
   `resolve_debounce` and `max_gap` are read-only properties over the
   machine. Two copies could disagree; assigning one now raises
-  `AttributeError`, which is no loss: it never worked (the version is
-  cached at the first read).
+  `AttributeError`. That closes a hole rather than losing a feature:
+  before, `check.threshold = 0.9` changed what the check decided and what
+  `definition()` said, while the version, cached at the first read, kept
+  naming the old definition, so two definitions ran under one identity
+  (ADR 0026).
 - **The guards are validated by `Check`, as before**, in the same order
   and with the same messages (`max_gap`, then `independent_by`, then the
   threshold). The machine takes its guards as given; moving the checks
@@ -461,8 +464,13 @@ fact from the pair are the seams of about 20 test doubles); making
 `DROPPED` reach `window` (the drop would have to invent an `after` and a
 `now` the arm does not read).
 
-Consequences: per sample, one more Python call in the check (the
-delegation) and the window's closure object gone; no new allocation. No
+Consequences: one more Python call per evaluation (the delegation to
+`SeriesPhaseMachine.evaluate`) and one fewer `holds` call per sample. Live,
+a sample is evaluated twice per check that observes it (the scratchpad's
+`decide`, then `apply`), so it costs 2K − 1 more calls for K checks
+(measured: 3 more with two checks); on replay it is evaluated once, K − 1
+more. No new allocation; a sample that takes an edge builds one closure and
+one tuple fewer, since the window's closure is gone. No
 behaviour, byte or check identity changes; `EVALUATION_SEMANTICS` stays 1.
 `check.py` falls to about 550 lines. What would change this: a second
 builder of machines (the check language's operators), which would then

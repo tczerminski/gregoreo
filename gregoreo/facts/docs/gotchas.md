@@ -329,10 +329,12 @@ root [gotchas](../../../docs/gotchas.md).
   properties over the check's series phase machine (`SeriesPhaseMachine`, a
   frozen value). To change a guard, build a new check: a changed
   definition is a new identity anyway.
-- **Why:** the guards are stored once, in the machine. As plain attributes
-  beside it, an assignment would have changed the definition the check
-  reports but not what it decides, and its version, cached at the first
-  read, would have said neither.
+- **Why:** a check's identity is its name and a hash of its definition
+  (ADR 0026). Before the guards were read-only, an assignment changed what
+  the check decided and what `definition()` said, while the version, cached
+  at the first read, kept naming the old definition: two definitions under
+  one identity. The guards are now stored once, in the machine, with no
+  setter.
 - **Where:** `Check` in `gregoreo/facts/domain/checks/check.py`,
   `gregoreo/facts/domain/checks/series_phase_machine.py`, ADR
   [0066](../../../docs/adr/0066-names-in-the-code-are-the-glossarys-terms.md)

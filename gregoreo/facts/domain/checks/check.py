@@ -179,8 +179,10 @@ class Check:
     # decides another. Options were four attributes beside the machine (two
     # copies, and an assignment that changed the definition but not the
     # decisions) or these properties (chosen). The cost: a built check's
-    # guards can no longer be assigned, which never worked anyway (the
-    # version is cached at the first read).
+    # guards can no longer be assigned. Before, an assignment changed what the
+    # check decided and what definition() said, while the version, cached at
+    # the first read, kept naming the old definition: two definitions under
+    # one identity (ADR 0026).
     @property
     def threshold(self) -> float:
         return self._machine.threshold
