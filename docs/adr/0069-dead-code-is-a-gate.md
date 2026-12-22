@@ -155,11 +155,20 @@ purpose, rather than entered: an entry `explain` would also hide a dead
 function called `explain`. Where none of the arguments is used, they are
 one `*_exc: object`.
 
+Amended 2026-12-22: not for an override of a standard-library method. Its
+callers may pass an argument by keyword (`send_error(code, message,
+explain=...)` is how http.server documents it), and a parameter renamed
+`_explain` answers that call with a `TypeError`, a traceback where a 4xx
+answer was due. Such a parameter keeps the base's name and is deleted at
+the top of the body, `del explain`, with its reason beside it: the reader
+and vulture both see it unused on purpose, and no entry hides another name.
+
 Decided per name, at the gate's start (55 findings in 49 names; 15 names
 removed, 34 kept):
 
 - removed: `CAPTION`, `Vendored.package` (the URL already names the npm
-  package); `trace`, `*exc` and `explain` named with an underscore;
+  package); `trace`, `*exc` and `explain` named with an underscore
+  (`explain` deleted instead since 2026-12-22, above);
 - removed, as read only by tests: `time_text`, `CAUSES` (its rationale
   stays as a comment by `cause_of`'s maps), the five palette tokens
   (shard.css's `:root` now holds every token; ADR 0061 amended),
@@ -179,11 +188,15 @@ Behind `__all__`, which the first count did not look past, four names more
 (five findings): `Observer`, `open_memory_store`, `open_series_log` and
 `contrast`. Decided:
 
-- `Observer` wired: it is the glossary's term for the `observes` contract,
-  and `is_observer` now returns `TypeIs[Observer]`; the runtime check stays
-  `getattr`, without the per-call cost of `isinstance` against a protocol;
-- `open_memory_store` kept as a test seam: the crash sweeps and most store
-  tests open a store over a `MemoryMedium` with it;
+- `Observer` wired: it is the protocol that states the `observes`
+  contract (`gregoreo/facts/domain/projection.py`), and `is_observer` now
+  returns `TypeIs[Observer]`, so the type checker narrows a projection
+  that passes to one; the runtime check stays `getattr`, without the
+  per-call cost of `isinstance` against a protocol;
+- `open_memory_store` kept as a test seam: tests that need only the store
+  open one over a `MemoryMedium` with it, some crash sweeps among them;
+  most store tests use the tests' own openers, which also keep the store's
+  log for the test to read;
 - `open_series_log` kept as a test seam: the shard's series read fresh, the
   oracle the series cache's tests check it against; it computes from the
   log and holds no expected value;
