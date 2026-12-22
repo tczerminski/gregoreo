@@ -41,6 +41,14 @@ class PairList[K, V](list[tuple[K, V]]):
     """A generic of two arguments whose values are lists."""
 
 
+class TwinList[T](list[tuple[T, T]]):
+    """A generic of one argument whose elements are not that argument."""
+
+
+class Index[T, U](dict[str, T]):
+    """A generic of two arguments whose keys and values are not those arguments."""
+
+
 quiet = settings(database=None, max_examples=5)
 
 
@@ -299,6 +307,22 @@ class LyingAtStart(RuleBasedStateMachine):
         pass
 
 
+class SetUpFirst(RuleBasedStateMachine):
+    """`initialize` runs before every rule: a plain rule would not."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ready = False
+
+    @initialize(n=st.integers())
+    def start(self, n: int) -> None:
+        self.ready = isinstance(n, int)
+
+    @rule()
+    def step(self) -> None:
+        assert self.ready
+
+
 class Honest(RuleBasedStateMachine):
     """A value a rule returns reaches its bundle, and the rule that draws it
     from the bundle is checked too: a lost return value would be None."""
@@ -326,6 +350,10 @@ def test_a_rule_that_draws_the_wrong_type_fails() -> None:
 def test_an_initialize_rule_that_draws_the_wrong_type_fails() -> None:
     with pytest.raises(DrawnTypeMismatch, match=r"LyingAtStart\.start: drawn n="):
         run_state_machine_as_test(LyingAtStart, settings=quiet)
+
+
+def test_a_checked_initialize_runs_before_every_rule() -> None:
+    run_state_machine_as_test(SetUpFirst, settings=quiet)
 
 
 def test_rules_that_draw_what_they_declare_pass_and_keep_their_results() -> None:
@@ -391,6 +419,10 @@ def unchecked_decorators(source: str) -> list[str]:
         "import hypothesis.stateful\nx = hypothesis.stateful.initialize\n",
         "import hypothesis\nx = hypothesis.stateful.rule\n",
         "import hypothesis as h\nx = h.stateful.rule\n",
+        # any `import hypothesis.<x>` binds `hypothesis`, and hypothesis.stateful
+        # is loaded once tests/drawn_types.py is
+        "import hypothesis.strategies\n@hypothesis.stateful.rule()\ndef f(): pass\n",
+        "def f():\n    from hypothesis.stateful import rule\n",
         "from hypothesis import stateful\nx = stateful.rule\n",
         "from hypothesis import stateful as machines\nx = machines.initialize\n",
     ],
@@ -412,16 +444,35 @@ def test_the_checked_decorators_and_hypothesis_other_names_are_not(source: str) 
     assert unchecked_decorators(source) == []
 
 
+def unchecked_in(root: Path) -> list[str]:
+    """`unchecked_decorators` over every `*.py` under `root`, subdirectories
+    too, but `root/drawn_types.py`, which wraps Hypothesis' own: `path:line: use`."""
+    return [
+        f"{path.relative_to(root).as_posix()}:{line}"
+        for path in sorted(root.rglob("*.py"))
+        if path != root / "drawn_types.py"
+        for line in unchecked_decorators(path.read_text(encoding="utf-8"))
+    ]
+
+
+def test_the_scan_reads_every_python_file_under_its_root(tmp_path: Path) -> None:
+    (tmp_path / "containers").mkdir()
+    (tmp_path / "containers" / "test_nested.py").write_text(
+        "from hypothesis.stateful import rule\n"
+    )
+    (tmp_path / "helpers.py").write_text("\nfrom hypothesis.stateful import initialize\n")
+    (tmp_path / "drawn_types.py").write_text("from hypothesis.stateful import rule\n")
+    (tmp_path / "test_clean.py").write_text("from tests.drawn_types import rule\n")
+    assert unchecked_in(tmp_path) == [
+        "containers/test_nested.py:1: rule",
+        "helpers.py:2: initialize",
+    ]
+
+
 def test_no_test_file_draws_through_hypothesis_own_rule_or_initialize() -> None:
     # A machine that imports Hypothesis' own decorators has its rules'
     # drawn arguments unchecked, silently; tests/drawn_types.py wraps them.
-    found = [
-        f"{path.relative_to(TESTS.parent)}:{line}"
-        for path in sorted(TESTS.rglob("*.py"))
-        if path != TESTS / "drawn_types.py"
-        for line in unchecked_decorators(path.read_text(encoding="utf-8"))
-    ]
-    assert found == []
+    assert unchecked_in(TESTS) == []
 
 
 # --- The suite: tests/conftest.py checks every collected @given test ---------
@@ -521,14 +572,19 @@ def test_a_lying_canary_fails(n: int) -> None:
         ({1}, Collection[int], True),
         ({"a"}, Collection[int], False),
         (frozenset({"a"}), Collection[int], False),
+        ({"a": 1}, Collection[str], True),
         ({"a": 1}, Mapping[str, int], True),
         ({"a": "x"}, Mapping[str, int], False),
         ({1: 1}, Mapping[str, int], False),
         ([("a", 1)], Mapping[str, int], False),
         # any other value under a generic: by its origin only
         ("ab", Sequence[int], True),
+        # a generic class of the suite's own: by its origin only, whatever
+        # its arguments say of its contents
         (PairList([("a", 1)]), PairList[str, int], True),
         ([("a", 1)], PairList[str, int], False),
+        (TwinList([(1, 2)]), TwinList[int], True),
+        (Index({"a": 1}), Index[int, str], True),
         (len, Callable[[int], str], True),
         (1, Callable[[int], str], False),
         (int, type[str], True),

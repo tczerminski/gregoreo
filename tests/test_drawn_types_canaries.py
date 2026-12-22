@@ -30,6 +30,17 @@ class TestCanary:
     def test_a_lying_method_fails(self, n: int) -> None:
         pass
 
+    @pytest.mark.parametrize("case", [1, 2])
+    @quiet
+    @given(n=st.integers())
+    def test_a_parametrized_method_is_wrapped_once(self, case: int, n: int) -> None:
+        # Each item has its own bound method; the function is one.
+        handle = getattr(TestCanary.test_a_parametrized_method_is_wrapped_once, "hypothesis", None)
+        assert handle is not None
+        assert not hasattr(handle.inner_test.__wrapped__, "__wrapped__")
+        assert case in {1, 2}
+        assert isinstance(n, int)
+
 
 @lying
 @pytest.mark.parametrize("case", [1, 2])
