@@ -87,8 +87,10 @@ SLICE_BYTES = 256 << 10
 _PIPE_BYTES = 64 << 10
 
 # How much of a failed child's standard error its WARNING quotes: the end of
-# it, as the reason is the last line. Room for a line or two; more would bury
-# the segment and the backlog in a line a person reads.
+# it, as the reason is the last line the child writes. Room for a line or two;
+# more would bury the segment and the backlog in a line a person reads. With
+# PYTHONVERBOSE set the interpreter writes its clean-up after the reason, and
+# the WARNING quotes that: accepted, for a debugging switch.
 _REASON_BYTES = 512
 
 
