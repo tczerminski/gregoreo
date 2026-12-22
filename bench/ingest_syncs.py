@@ -55,7 +55,7 @@ SAMPLES_PER_REQUEST = (10, 100, 2000)
 _EPOCH = 1_800_000_000_000  # an ordinary wall time in ms
 _SCRAPE = 15_000
 _TTL_MS = 24 * 3_600_000
-# Larger than any run here: the largest cell writes some 20 MiB, its series'
+# Larger than any run here: the largest cell writes some 14 MiB, its series'
 # definitions included, and a roll would count a new segment's snapshot.
 _SEGMENT_SIZE = 1 << 30
 

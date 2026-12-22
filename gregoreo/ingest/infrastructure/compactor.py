@@ -126,7 +126,9 @@ def child_build(path: str, log_id: bytes, start: int) -> Build:
     # to standard output (one warning of the interpreter's would damage a good
     # frame) or a second pipe: nobody reads it before the exit, so a child that
     # writes more than it holds (PYTHONVERBOSE is enough) hangs until its
-    # timeout, its reason lost. A write to a file waits for no reader.
+    # timeout, its reason lost. A write to a file waits for no reader. It needs
+    # a writable temporary directory; `os.memfd_create` would need none, and
+    # would hold in memory whatever the child writes.
     errors = tempfile.TemporaryFile()  # noqa: SIM115 (open until the child ended, not a with)
     try:
         process = subprocess.Popen(  # noqa: S603 (this interpreter, a module of gregoreo's)

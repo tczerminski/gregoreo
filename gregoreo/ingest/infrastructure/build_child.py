@@ -37,7 +37,9 @@ halfway through its write, so a frame that is not whole is refused
 
 The exit status is 0 with the frame on standard output; 1 with one line on
 standard error when the build failed; 1 with nothing written when the parent
-was gone at the start. Standard output counts only with status 0.
+was gone at the start; 120, the interpreter's own, when that one line cannot
+be written (standard error on a full device). Standard output counts only with
+status 0.
 """
 
 import ctypes

@@ -513,7 +513,9 @@ def log_failure_exits(fail_stop: Callable[[], NoReturn]) -> Iterator[None]:
         finally:
             # The line may not get out: a log handler of someone's own may
             # raise, or an interrupt come while it is written. Without the
-            # exit the loop would go on from half-applied memory.
+            # exit the loop would go on from half-applied memory. A line that
+            # hangs does hold the exit, as one may when standard error is a
+            # file on the disk that failed.
             fail_stop()
 
 
