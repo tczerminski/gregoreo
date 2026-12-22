@@ -1189,7 +1189,9 @@ def test_the_warning_of_a_failed_child_says_its_reason(
 @pytest.mark.parametrize(
     ("written", "reason"),
     [
-        pytest.param("yes 'import noise' | head -c 200000; echo; echo the reason", "the reason", id="noise"),
+        pytest.param(
+            "yes 'import noise' | head -c 200000; echo; echo the reason", "the reason", id="noise"
+        ),
         pytest.param("yes | tr -d '\\n' | head -c 200000", "yyy", id="one long line"),
     ],
 )
