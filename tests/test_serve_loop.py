@@ -17,6 +17,7 @@ The modules under test are imported as modules, so a member one of them lacks
 fails the tests that use it, by name, and this file still collects.
 """
 
+import contextlib
 import inspect
 import logging
 import os
@@ -690,7 +691,9 @@ def waits(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
 
 def _woken_and_stopped(server: http_ingest.IngestServer) -> None:
     server.stop()
-    connect(server, b"").close()
+    # Refused if the loop saw the stop first, at the end of a round.
+    with contextlib.suppress(ConnectionError):
+        socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=WAIT).close()
 
 
 def test_one_step_is_done_between_two_requests() -> None:
@@ -737,6 +740,33 @@ def test_a_request_that_came_during_a_step_goes_before_the_next_step() -> None:
         release.set()
         assert b" 204 " in answer_to(client)
     assert done[:2] == ["step", "request"]
+
+
+def test_a_request_that_wakes_the_loop_goes_before_a_step(waits: list[float | None]) -> None:
+    # A step may be a slice of a `.col`, four syncs: whoever comes to an idle
+    # loop does not wait behind one.
+    done: list[str] = []
+    store = open_memory_store(MemoryMedium())
+    Gate(store, then=lambda: done.append("request")).release.set()
+    compaction = _Compaction(lambda: done.append("step"))
+    with serving_store(store, compactor=compaction) as (url, server, _):
+        assert post_body(url, "m 1 1") == (204, "")
+        _woken_and_stopped(server)
+    assert done[:2] == ["request", "step"]
+    assert set(waits) == {0.5}
+
+
+def test_a_request_is_served_while_a_build_says_nothing() -> None:
+    output, child = os.pipe()
+    compaction = _Compaction(lambda: None)
+    compaction.output = output
+    compaction.state = compactor.Compactor.State.BUILDING
+    try:
+        with serving_store(open_memory_store(MemoryMedium()), compactor=compaction) as (url, _, _):
+            assert post_body(url, "m 1 1") == (204, "")
+    finally:
+        os.close(output)
+        os.close(child)
 
 
 def test_the_loop_wakes_on_the_output_of_each_build(waits: list[float | None]) -> None:
