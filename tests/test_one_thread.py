@@ -168,14 +168,19 @@ def test_a_signal_in_the_middle_of_a_body_lets_the_request_finish_and_exits_0(
 ) -> None:
     assert ingest.url is not None
     host, port = ingest.url.removeprefix("http://").split(":")
-    idle = _sockets(ingest)
+    pid, idle = ingest.proc.pid, _sockets(ingest)
     body = b'load{i="1"} 1\nload{i="2"} 2\n'  # stamped by ingest: now
     with socket.create_connection((host, int(port)), timeout=WAIT) as client:
         client.sendall(
             f"POST {PATH} HTTP/1.0\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body[:20]
         )
         _until(lambda: _sockets(ingest) > idle, "the request accepted")
+        _until(lambda: _status(pid, "State") == "S", "ingest waiting for the rest")
+        waits = int(_status(pid, "voluntary_ctxt_switches"))
         ingest.proc.send_signal(number)
+        # It waits again: the signal's handler has run, and the request holds the stop.
+        _until(lambda: int(_status(pid, "voluntary_ctxt_switches")) > waits, "the signal handled")
+        assert _threads(ingest) == 1  # a stop starts no thread either
         client.sendall(body[20:])
         assert b" 204 " in b"".join(iter(lambda: client.recv(4096), b""))
     assert ingest.proc.wait(WAIT) == 0
