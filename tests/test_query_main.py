@@ -21,7 +21,7 @@ import pytest
 from gregoreo.__main__ import main
 from tests.background import in_background
 from tests.explain_store import hot
-from tests.ingest_process import ROOT, IngestProcess, series
+from tests.ingest_process import ROOT, IngestProcess, line_said, series
 from tests.test_live_shard import fired, wait_until
 from tests.test_query_http import get_json, tree
 
@@ -71,7 +71,7 @@ def test_query_serves_until_a_signal_and_returns_0(
     )
     thread.start()
     assert signals.installed.wait(10)
-    err = capsys.readouterr().err
+    err = line_said(lambda: capsys.readouterr().err)
     assert err.startswith("gregoreo listening on 127.0.0.1:")
     assert err.count("\n") == 1
     url = "http://" + err.removeprefix("gregoreo listening on ").strip()
@@ -94,6 +94,24 @@ def test_query_stops_on_a_signal_its_own_thread_handles(tmp_path: Path) -> None:
     argv = ["query", "--data", str(data), "--port", "0"]
     serving = in_background(main, argv, on_signal=lambda number, handler: handler(number, None))
     assert serving.result(10) == 0
+
+
+def test_query_says_it_listens_once_its_signal_handlers_are_there(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    # As for `ingest` (tests/test_main.py): a SIGTERM sent on reading the line stops it.
+    data = tmp_path / "data"
+    fired(data)
+    said_before: list[str] = []
+
+    def on_signal(number: int, handler: Callable[[int, object], object]) -> None:
+        said_before.append(capsys.readouterr().err)
+        handler(number, None)
+
+    argv = ["query", "--data", str(data), "--port", "0"]
+    assert in_background(main, argv, on_signal=on_signal).result(10) == 0
+    assert said_before == ["", ""]
+    assert capsys.readouterr().err.startswith("gregoreo listening on 127.0.0.1:")
 
 
 def refused(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str]:

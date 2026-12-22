@@ -93,6 +93,9 @@ from tests.test_retention import Clock
 WAIT = 30  # seconds: only ever reached when a test is already failing
 PIPE_BUFFER = 64 << 10  # what a Linux pipe holds before its writer blocks (pipe(7))
 _COMPACTOR = "gregoreo.ingest.infrastructure.compactor"
+# A WARNING is read by a person: under this many characters, whatever the child
+# wrote. Its own words take about 200, the rest is the reason's.
+WARNING_LIMIT = 1_000
 # The most steps a test takes before it calls the Compactor busy for good: one
 # that retries a failing build at once would otherwise spin a test for ever.
 # Far above any test's own count.
@@ -1156,10 +1159,13 @@ def _given_up(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> str:
         job.step()
         return bool(_warnings(caplog))
 
-    _until(step, "the warning")
-    [warning] = _warnings(caplog)
-    assert f"segment {start} " in warning
-    assert job.state is compactor.Compactor.State.IDLE
+    try:
+        _until(step, "the warning")
+        [warning] = _warnings(caplog)
+        assert f"segment {start} " in warning
+        assert job.state is compactor.Compactor.State.IDLE
+    finally:
+        job.close()  # a child that hangs is not left to the next test
     assert not [n for n in _wal(tmp_path) if n.endswith(".col")]
     store.close()
     return warning
@@ -1178,6 +1184,31 @@ def test_the_warning_of_a_failed_child_says_its_reason(
     # Whatever bytes it wrote: a name on Linux need not be UTF-8.
     _child_that(tmp_path, monkeypatch, "printf 'no \\377.seg\\n' >&2\nexit 3")
     assert "exited with 3: no \ufffd.seg)" in _given_up(tmp_path, caplog)
+
+
+@pytest.mark.parametrize(
+    ("written", "reason"),
+    [
+        pytest.param("yes 'import noise' | head -c 200000; echo; echo the reason", "the reason", id="noise"),
+        pytest.param("yes | tr -d '\\n' | head -c 200000", "yyy", id="one long line"),
+    ],
+)
+def test_a_child_that_writes_more_errors_than_a_pipe_holds_fails_at_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    written: str,
+    reason: str,
+) -> None:
+    # An interpreter told to be verbose (PYTHONVERBOSE, -X importtime) writes
+    # this much before the build starts. A child blocked on a full pipe would
+    # end only at its timeout, ten minutes, with its reason lost. The build's
+    # own line comes last, so the end of what was written is what is kept.
+    _child_that(tmp_path, monkeypatch, f"{{ {written}; }} >&2\nexit 1")
+    warning = _given_up(tmp_path, caplog)
+    assert "exited with 1: " in warning
+    assert reason in warning
+    assert len(warning) < WARNING_LIMIT
 
 
 def test_a_child_that_cannot_start_is_a_warning(

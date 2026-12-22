@@ -13,8 +13,10 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +26,17 @@ from tests.rw_reference import encode_write_request
 
 ROOT = Path(__file__).resolve().parent.parent
 _LISTENING = re.compile(r"gregoreo listening on (\S+):(\d+)\n")
+
+
+def line_said(read: Callable[[], str], timeout: float = 10.0) -> str:
+    """What `read` gives, call after call, up to the end of a line: for a `main` on
+    a thread of the test's process, whose line may come after its signal handlers."""
+    said, deadline = read(), time.monotonic() + timeout
+    while not said.endswith("\n"):
+        assert time.monotonic() < deadline, f"no line, only {said!r}"
+        time.sleep(0.005)
+        said += read()
+    return said
 
 
 class IngestProcess:
