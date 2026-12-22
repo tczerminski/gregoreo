@@ -30,7 +30,7 @@ filterwarnings = ["error"]
 # A test that hangs prints every thread's stack once it has run this long
 # (pytest's own faulthandler, no dependency), so a hung gate says where it
 # waits. It does not stop the test. Above the longest single test, a
-# time-lapse (the four of `-m timelapse` take about 28 minutes together).
+# time-lapse (the five of `-m timelapse` take about 28 minutes together).
 faulthandler_timeout = 1800
 markers = [
     "containers: real Prometheus and vmagent in containers (docs/adr/0024, Real senders)",

@@ -473,18 +473,34 @@ def test_a_first_view_that_fails_fails_start() -> None:
     writer.stop()
 
 
-class _Dies(BaseException):
-    """What ends a thread past `except Exception`: not an error of the code's,
-    as `SystemExit` and `KeyboardInterrupt` are not."""
-
-
 # How long start() may take to hear that its writer thread is gone. Not a
 # precondition: start() returns at once when it hears it; the bound only
 # turns a start() that never returns into a failure instead of a hung gate.
 _DEATH_HEARD_WITHIN = 30.0
 
 
-@pytest.mark.parametrize("death", [_Dies("the thread is gone"), SystemExit(3)])
+def _start_failed(writer: Writer) -> tuple[list[BaseException | None], threading.Thread]:
+    """What `writer.start()` raised (None if nothing), called on a thread of
+    the test's own, and that thread; a start() still waiting after
+    `_DEATH_HEARD_WITHIN` fails the test."""
+    heard: list[BaseException | None] = []
+
+    def call_start() -> None:
+        try:
+            writer.start()
+        except BaseException as error:  # noqa: BLE001 (what start() raised is the test's to read)
+            heard.append(error)
+        else:
+            heard.append(None)
+
+    caller = threading.Thread(target=call_start, daemon=True)
+    caller.start()
+    caller.join(_DEATH_HEARD_WITHIN)
+    assert not caller.is_alive(), "start() still waits for a writer thread that ended"
+    return heard, caller
+
+
+@pytest.mark.parametrize("death", [Dies("the thread is gone"), SystemExit(3)])
 def test_start_hears_a_writer_thread_that_dies_of_any_kind(death: BaseException) -> None:
     # The first view's failure is one of any kind that ends the writer thread
     # before it publishes: start() raises it, never waits for ever.
@@ -510,26 +526,54 @@ def test_start_hears_a_writer_thread_that_dies_of_any_kind(death: BaseException)
             closed.set()
 
     writer = Writer(Store())
-    heard: list[BaseException | None] = []
-
-    def call_start() -> None:
-        try:
-            writer.start()
-        except BaseException as error:  # noqa: BLE001 (what start() raised is the test's to read)
-            heard.append(error)
-        else:
-            heard.append(None)
-
-    caller = threading.Thread(target=call_start, daemon=True)
-    caller.start()
-    caller.join(_DEATH_HEARD_WITHIN)
-    assert not caller.is_alive(), "start() still waits for a writer thread that ended"
+    heard, _ = _start_failed(writer)
     assert heard == [death]
     # Closed before start() returned, and every request refused after.
     assert closed.is_set()
     with pytest.raises(Stopped):
         writer.submit([(CPU, 1, 1.0)])
     writer.stop()
+
+
+def test_a_failed_start_closes_the_store_once_on_its_caller_and_keeps_a_failed_close() -> None:
+    # The first view raises, and closing the store raises too. start() raises
+    # the first view's error, the very object, with the close's failure kept
+    # as its context rather than raised instead or dropped. The store is
+    # closed once, on the thread that called start(), and a stop() after,
+    # twice, closes nothing more.
+    bug = RuntimeError("a bug in the view")
+    close_failed = OSError("the close failed too")
+    closes: list[threading.Thread] = []
+
+    class Store(Writer.Store):
+        @override
+        def append_batch(
+            self, samples: Iterable[tuple[Mapping[str, str], int, float]]
+        ) -> BatchResult:
+            raise AssertionError("no batch before the writer started")
+
+        @override
+        def on_durable(self, callback: Callable[[int], None]) -> None:
+            pass
+
+        @override
+        def status_view(self) -> StatusView:
+            raise bug
+
+        @override
+        def close(self) -> None:
+            closes.append(threading.current_thread())
+            raise close_failed
+
+    writer = Writer(Store())
+    heard, caller = _start_failed(writer)
+    assert heard == [bug]
+    assert bug.__context__ is close_failed
+    assert not bug.__suppress_context__
+    assert closes == [caller]
+    writer.stop()
+    writer.stop()
+    assert closes == [caller]
 
 
 def test_a_view_that_fails_after_a_batch_is_fail_stop() -> None:
