@@ -240,6 +240,31 @@ def test_a_failed_build_exits_1_and_says_why(tmp_path: Path, why: str) -> None:
     assert why in line
 
 
+@pytest.mark.parametrize("series", [None, 6000], ids=["a small build", "a large build"])
+def test_a_build_that_cannot_be_written_is_a_failed_build(
+    tmp_path: Path, series: int | None
+) -> None:
+    # /dev/full refuses every write with ENOSPC. A small frame fits in a
+    # buffer whole, so its write fails only when the buffer is flushed: at
+    # the interpreter's exit at the latest, which would end the child with
+    # 120 and lines of its own on stderr.
+    from gregoreo.ingest.infrastructure.build_child import command
+
+    with open("/dev/full", "wb") as full:
+        child = subprocess.run(
+            command(*_segment(tmp_path, series=series)),
+            cwd=ROOT,
+            env=ENV,
+            stdout=full,
+            stderr=subprocess.PIPE,
+            timeout=WAIT,
+            check=False,
+        )
+    assert child.returncode == 1
+    [line] = child.stderr.decode().splitlines()
+    assert "No space left on device" in line
+
+
 def test_a_child_whose_parent_is_already_gone_builds_nothing(tmp_path: Path) -> None:
     # The segment is a FIFO nobody writes to: a child that began its build
     # before it looked at its parent would block there, and never exit.
