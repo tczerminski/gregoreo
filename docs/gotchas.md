@@ -969,10 +969,11 @@ test here, and to the Rust port, which is tested against this version.
   clean up: the call raised, so there is no answer to close.
 - **What happens instead:** an `HTTPError` is both the exception and the open
   answer, with its socket and its body. One that is caught and dropped warns
-  at once (a `ResourceWarning`). One kept in a variable sits in a reference
-  cycle (the error, its traceback, the frame that holds the error), so only
-  the garbage collector frees it. pytest may then report it only at the end
-  of the session: every test passed, and the exit code is 1.
+  at once (a `ResourceWarning`). One kept in a local of the function that
+  caught it sits in a reference cycle (the error, its traceback, the frame
+  that holds the error), so only the garbage collector frees it. pytest may
+  then report it only at the end of the session: every test passed, and the
+  exit code is 1.
 - **Rule:** a poll that catches an `HTTPError` calls its `close()` before it
   polls again. The status and the message stay readable after that.
 - **Where:** `eventually` in `tests/containers/conftest.py`, `_wait` in
