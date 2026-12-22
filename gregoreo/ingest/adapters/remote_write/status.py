@@ -64,7 +64,6 @@ def render_status(view: StatusView) -> tuple[int, bytes]:
     body = {
         "status": "degraded" if view.problems else "ok",
         "durable_lsn": view.durable_lsn,
-        "as_of_lsn": view.as_of_lsn,
         "problems": [_problem(p) for p in view.problems],
     }
     # allow_nan=False: json.dumps writes NaN and Infinity by default, which no

@@ -2089,8 +2089,6 @@ class TimeSeriesStore:
         }
         return StatusView(
             self._durable_lsn,
-            # The same: see StatusView for why both, and when they would differ.
-            self._durable_lsn,
             problems,
             MappingProxyType(quarantined),
             len(self._pending),
