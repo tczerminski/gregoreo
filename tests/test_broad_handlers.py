@@ -8,10 +8,12 @@ raises an `Exception` and the bracket's outcome follows, and one where that
 part raises something that is not an `Exception` (`Dies`, below, as
 `SystemExit` and `KeyboardInterrupt` are not), which must pass through the
 handler unchanged. A handler narrowed by a later cleanup fails the first;
-one widened to `BaseException` fails the second. The one handler that
-catches `BaseException` on purpose (a build's future holds what the child
-raised, never the writer's) has a `BaseException` as its hostile part, and
-the outcome is the same.
+one widened to `BaseException` fails the second. Two handlers catch
+`BaseException` on purpose: a build's future (it holds what the child
+raised, never the writer's) and the writer's start (whatever ends the
+writer thread before its first view goes to start(), which raises it
+again). Each has a `BaseException` as its hostile part, and the outcome is
+the same.
 
 A waiver is known by its file, the function its handler sits in, and its
 reason, not by its line, so an edit above it moves no row.
@@ -32,7 +34,7 @@ class Dies(BaseException):
 Waiver = tuple[str, str, str]  # (path, enclosing function, reason)
 
 # One row per waiver: what the part raising an `Exception` leads to, and the
-# part raising `Dies` (or, for the one that catches it, a `BaseException`).
+# part raising `Dies` (or, for the two that catch it, a `BaseException`).
 WAIVERS: list[tuple[Waiver, tuple[str, ...]]] = [
     (
         ("gregoreo/facts/domain/events.py", "of", "a fallback name"),
