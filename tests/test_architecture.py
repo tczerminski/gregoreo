@@ -147,6 +147,9 @@ COL_ALLOWED = {
     "gregoreo/ingest/infrastructure/compactor.py": (
         "ADR 0065: compaction is scheduled inside ingest until compact is its own process"
     ),
+    "gregoreo/ingest/infrastructure/build_child.py": (
+        "ADR 0065: ingest starts the child that builds a .col until compact is its own process"
+    ),
 }
 
 
@@ -438,6 +441,9 @@ CLEAN = {
     "gregoreo/facts/infrastructure/compacted.py": "",
     "gregoreo/facts/infrastructure/column_codec.py": "",
     "gregoreo/ingest/infrastructure/compactor.py": (
+        "from gregoreo.facts.infrastructure.compacted import Built, build_from_path\n"
+    ),
+    "gregoreo/ingest/infrastructure/build_child.py": (
         "from gregoreo.facts.infrastructure.compacted import Built, build_from_path\n"
     ),
     **{f"gregoreo/{package}/README.md": f"# {package}\n" for package in PACKAGES},
