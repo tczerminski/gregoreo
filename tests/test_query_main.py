@@ -19,6 +19,7 @@ from typing import Any, NoReturn
 import pytest
 
 from gregoreo.__main__ import main
+from tests.background import in_background
 from tests.explain_store import hot
 from tests.ingest_process import ROOT, IngestProcess, series
 from tests.test_live_shard import fired, wait_until
@@ -82,6 +83,17 @@ def test_query_serves_until_a_signal_and_returns_0(
     thread.join(10)
     assert result == [0]
     assert tree(data) == tree_before
+
+
+def test_query_stops_on_a_signal_its_own_thread_handles(tmp_path: Path) -> None:
+    # As Python runs a handler: on the main thread, which is the one that
+    # serves. `shutdown` waits for that thread, so called from it, it would
+    # wait for itself. Here the signal comes as soon as its handler is there.
+    data = tmp_path / "data"
+    fired(data)
+    argv = ["query", "--data", str(data), "--port", "0"]
+    serving = in_background(main, argv, on_signal=lambda number, handler: handler(number, None))
+    assert serving.result(10) == 0
 
 
 def refused(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str]:

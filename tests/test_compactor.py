@@ -43,9 +43,10 @@ import re
 import select
 import sys
 import time
+import weakref
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, override
+from typing import Any, NoReturn, override
 
 import pytest
 from hypothesis import HealthCheck, event, example, given, settings
@@ -582,7 +583,7 @@ def test_a_build_past_its_timeout_is_killed(caplog: pytest.LogCaptureFixture) ->
     job.step()
     [build] = builds.made
     assert (job.state, build.killed) == (compactor.Compactor.State.BUILDING, 0)
-    now[0] += 2
+    now[0] += 1
     job.step()
     assert (job.state, build.killed) == (compactor.Compactor.State.IDLE, 1)
     assert job.waits_on() is None
@@ -615,6 +616,67 @@ def test_a_build_that_answered_before_a_late_step_is_taken(
     assert job.state is compactor.Compactor.State.WRITING
     assert builds.made[0].killed == 0
     assert _warnings(caplog) == []
+    store.close()
+
+
+@pytest.mark.parametrize("where", ["start", "poll"])
+def test_an_error_that_is_no_failed_build_leaves_the_step(
+    where: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A bug, not a build that gave nothing: retried once a minute behind a
+    # WARNING, it would be hidden. The loop ends the process on it.
+    store = store_on(MemoryMedium())
+    builds = _Builds(store)
+
+    def broken(_start: int) -> NoReturn:
+        raise ZeroDivisionError("a bug")
+
+    builds.answer = broken
+    job = compactor.Compactor(store, start_build=broken if where == "start" else builds)
+    _roll(store)
+    if where == "poll":
+        job.step()
+    with pytest.raises(ZeroDivisionError):
+        job.step()
+    assert _warnings(caplog) == []
+    store.close()
+
+
+def test_an_event_the_state_has_no_row_for_is_refused() -> None:
+    # A Compactor closed from inside its own build's `poll` is IDLE when the
+    # build it no longer has answers: refused, never ignored.
+    store = store_on(MemoryMedium())
+    job, builds = _wired(store)
+
+    def closes(start: int) -> Built:
+        job.close()
+        return _built(store, start)
+
+    _roll(store)
+    job.step()
+    builds.answer = closes
+    with pytest.raises(KeyError, match="BUILT"):
+        job.step()
+    store.close()
+
+
+def test_a_finished_job_keeps_nothing_of_its_build() -> None:
+    # A build is a whole `.col` in memory: held on, it would stay until the next
+    # job, which an idle tenant may not have for days.
+    store = store_on(MemoryMedium())
+    job, builds = _wired(store)
+    built: list[weakref.ref[Built]] = []
+
+    def answer(start: int) -> Built:
+        made = _built(store, start)
+        built.append(weakref.ref(made))
+        return made
+
+    builds.answer = answer
+    _roll(store)
+    _drain(store, job)
+    assert built
+    assert [ref() for ref in built] == [None] * len(built)
     store.close()
 
 
@@ -670,6 +732,18 @@ def test_a_slice_holds_what_fits_in_slice_bytes_and_at_least_one_record(
             assert len(sizes) == 1 or sum(sizes) <= slice_bytes
             if i + 1 < len(slices):  # full: the next record would not have fit
                 assert sum(sizes) + slices[i + 1][0] > slice_bytes
+    store.close()
+
+
+def test_a_slice_may_be_slice_bytes_to_the_byte() -> None:
+    store = store_on(MemoryMedium())
+    _roll(store)
+    sizes = [HEADER_SIZE + len(p) for _, p in _built(store, _compactable(store)).records]
+    assert len(sizes) > 2
+    written = _spied(store)
+    job, _ = _wired(store, slice_bytes=sum(sizes[:2]))
+    _steps_until(job, lambda: written, "the first slice")
+    assert written[0][1] == sizes[:2]
     store.close()
 
 
@@ -1032,10 +1106,11 @@ def test_a_child_that_ended_its_output_but_not_itself_blocks_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Its exit status decides whether the output counts, so there is no answer
-    # yet; waiting for it in `poll` would hold up every request.
+    # yet; waiting for it in `poll` would hold up every request. It ignores
+    # SIGTERM, too: only a SIGKILL surely ends a child that is stuck.
     held = tmp_path / "held"
     os.mkfifo(held)
-    _child_that(tmp_path, monkeypatch, f"exec 1>&-\nread line < '{held}'")
+    _child_that(tmp_path, monkeypatch, f"trap '' TERM\nexec 1>&-\nread line < '{held}'")
     build = compactor.child_build("unused", LOG, 0)
     try:
         _ready(build)
@@ -1095,6 +1170,14 @@ def test_a_child_with_a_bad_frame_is_a_warning(
 ) -> None:
     _child_that(tmp_path, monkeypatch, "printf 'not a frame'")
     assert "failed in its build" in _given_up(tmp_path, caplog)
+
+
+def test_the_warning_of_a_failed_child_says_its_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Whatever bytes it wrote: a name on Linux need not be UTF-8.
+    _child_that(tmp_path, monkeypatch, "printf 'no \\377.seg\\n' >&2\nexit 3")
+    assert "exited with 3: no \ufffd.seg)" in _given_up(tmp_path, caplog)
 
 
 def test_a_child_that_cannot_start_is_a_warning(

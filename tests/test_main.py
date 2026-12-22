@@ -36,6 +36,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import load_config
 from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.verify import LogKeptMoving
+from tests.background import in_background
 from tests.ingest_process import IngestProcess, run_ingest, series, status, write
 from tests.stores import log_of, open_disk_store
 
@@ -769,6 +770,28 @@ def test_sigterm_closes_store_and_medium_and_returns_0(
         assert [
             (dict(labels.pairs), sample.timestamp) for _, labels, sample in store.latest({})
         ] == [({"__name__": "temp", "host": "a"}, now)]
+
+
+def test_ingest_compacts_what_the_last_run_left(config: Path, data: Path) -> None:
+    # No request comes: the closed segments of the run before are enough.
+    (config / "tenant.json").write_text(json.dumps({"segment_size": 1024}))
+    with (
+        DiskMedium(data, base_of) as medium,
+        open_tenant_store(medium, load_config(config), Refusing()) as store,
+    ):
+        now = int(time.time() * 1000)
+        for t in range(100):
+            store.append_batch([({"__name__": "temp", "host": "a"}, now + t, 0.5)])
+        assert store.compactable() is not None
+    signals = Signals()
+    serving = in_background(main, ingest_argv(config, data), on_signal=signals)
+    assert signals.installed.wait(10), "ingest did not bind within 10 s"
+    deadline = time.monotonic() + 30  # only ever reached when the test fails
+    while not list((data / "wal").glob("*.col")):
+        assert time.monotonic() < deadline, "no segment was compacted"
+        time.sleep(0.01)
+    signals.handlers[signal.SIGTERM](signal.SIGTERM, None)
+    assert serving.result(10) == 0
 
 
 # --- A real process -------------------------------------------------------------

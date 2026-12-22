@@ -123,6 +123,8 @@ def test_the_defaults() -> None:
     assert defaults["timeout"] == 5.0
     assert defaults["fail_stop"] is http_ingest.exit_process
     assert defaults["compactor"] is None
+    # And the timeout given is the one each connection has.
+    assert http_ingest.handler(open_memory_store(MemoryMedium()), 1.5, exited).timeout == 1.5
 
 
 def test_exit_process_ends_the_process_at_once_with_70() -> None:
@@ -444,6 +446,28 @@ def test_an_append_that_raises_is_fail_stop(
         assert "Input/output error" in caplog.text
 
 
+def test_a_log_line_that_cannot_be_written_does_not_cost_the_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # What the handler raises in place of the exit would be one more error of
+    # one request to socketserver, and the loop would serve on from memory
+    # that is half applied.
+    class Broken(logging.Handler):
+        @override
+        def emit(self, record: logging.LogRecord) -> None:
+            raise RuntimeError("a log handler that raises")
+
+    monkeypatch.setattr(logging.getLogger(_LOGGER), "handlers", [Broken()])
+    store = open_memory_store(MemoryMedium())
+    Gate(store, then=raising(OSError(5, "Input/output error"))).release.set()
+    server, serving = start_serving(store)
+    failing = connect(server, request("m 1 1\n"))
+    with pytest.raises(Exited):
+        serving.result(WAIT)
+    server.server_close()
+    assert answer_to(failing) == b""
+
+
 def test_a_compaction_step_that_raises_is_fail_stop(caplog: pytest.LogCaptureFixture) -> None:
     # On an idle store, right from the start: a disk error creating the
     # `.col` of a backlog the last run left.
@@ -560,13 +584,40 @@ def test_stop_finishes_the_request_in_hand_then_closes_the_store() -> None:
     assert [r.event.sample.value for r in after if isinstance(r.event, SampleAppended)] == [1.0]
 
 
-def test_stop_before_the_loop_starts_stops_it() -> None:
-    # A signal between the bind and the loop: `ready` installs the handlers.
+def test_a_log_failure_in_the_last_request_is_fail_stop_all_the_same() -> None:
+    # A stop asked for meanwhile does not make a tidy end of it: the store is not
+    # closed from memory that is half applied, and the exit says 70, not 0.
     store = open_memory_store(MemoryMedium())
     closes = closes_of(store)
+    gate = Gate(store, then=raising(OSError(5, "Input/output error")))
+    server, serving = start_serving(store)
+    failing = connect(server, request("m 1 1\n"))
+    assert gate.entered.wait(WAIT)
+    server.stop()
+    gate.release.set()
+    with pytest.raises(Exited):
+        serving.result(WAIT)
+    server.server_close()
+    assert answer_to(failing) == b""
+    assert closes == []
+
+
+def test_stop_before_the_loop_starts_stops_it() -> None:
+    # A signal between the bind and the loop: `ready` installs the handlers.
+    # Not one round is taken: it would start a build only to kill it.
+    store = open_memory_store(MemoryMedium())
+    closes = closes_of(store)
+    steps: list[str] = []
+    options: dict[str, Any] = {"compactor": _Compaction(lambda: steps.append("step"))}
     in_background(
-        http_ingest.serve, store, port=0, ready=lambda server: server.stop(), fail_stop=exited
+        http_ingest.serve,
+        store,
+        port=0,
+        ready=lambda server: server.stop(),
+        fail_stop=exited,
+        **options,
     ).result(WAIT)
+    assert steps == []
     assert closes == [0]
 
 
@@ -629,6 +680,27 @@ def test_one_step_is_done_between_two_requests() -> None:
     first = done.index("request")
     assert done[first : first + 5] == ["request", "step", "request", "step", "request"]
     assert compaction.closes == 1
+
+
+def test_a_request_that_came_during_a_step_goes_before_the_next_step() -> None:
+    done: list[str] = []
+    entered, release = threading.Event(), threading.Event()
+
+    def step() -> None:
+        done.append("step")
+        entered.set()
+        assert release.wait(WAIT), "the test never released the step"
+
+    store = open_memory_store(MemoryMedium())
+    Gate(store, then=lambda: done.append("request")).release.set()
+    compaction = _Compaction(step)
+    compaction.state = compactor.Compactor.State.WRITING  # a step is due at once
+    with serving_store(store, compactor=compaction) as (_, server, _):
+        assert entered.wait(WAIT)
+        client = connect(server, request("m 1 1\n"))
+        release.set()
+        assert b" 204 " in answer_to(client)
+    assert done[:2] == ["step", "request"]
 
 
 def test_the_loop_wakes_on_the_output_of_each_build(waits: list[float | None]) -> None:
