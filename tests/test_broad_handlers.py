@@ -93,6 +93,18 @@ WAIVERS: list[tuple[Waiver, tuple[str, ...]]] = [
     ),
     (
         (
+            "gregoreo/ingest/adapters/remote_write/http_ingest.py",
+            "log_failure_exits",
+            "a failed log: exits",
+        ),
+        (
+            "tests/test_serve_loop.py::test_an_append_that_raises_is_fail_stop",
+            "tests/test_serve_loop.py::test_a_compaction_step_that_raises_is_fail_stop",
+            "tests/test_serve_loop.py::test_what_ends_the_process_is_no_log_failure",
+        ),
+    ),
+    (
+        (
             "gregoreo/ingest/infrastructure/build_child.py",
             "main",
             "reported to the parent, as a failed build",

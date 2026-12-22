@@ -168,11 +168,13 @@ PRAGMAS = [
     "gregoreo/facts/infrastructure/column_codec.py: if not isinstance(exponent, int):  # pragma: no cover (finite: refused above)",
     "gregoreo/facts/infrastructure/tenant_log.py: if reader is None:  # pragma: no cover (`starts` holds the active segment at least)",
     "gregoreo/facts/infrastructure/wal.py: if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)",
+    "gregoreo/ingest/adapters/remote_write/http_ingest.py: def exit_process() -> NoReturn:  # pragma: no cover (it would end the test run)",
     "gregoreo/ingest/application/store.py: ):  # pragma: no branch (the fourteen kinds are every event)",
     "gregoreo/ingest/application/store.py: case None:  # pragma: no branch (a fact of either kind, or none)",
     "gregoreo/ingest/domain/registry.py: case None:  # pragma: no branch (the two shapes and None are every case)",
     "gregoreo/ingest/infrastructure/build_child.py: def main(argv: Sequence[str]) -> int:  # pragma: no cover (runs in the child only)",
     'gregoreo/ingest/infrastructure/build_child.py: if __name__ == "__main__":  # pragma: no cover (runs in the child only)',
+    "gregoreo/ingest/infrastructure/compactor.py: if stream is None:  # pragma: no cover (both are asked for as pipes)",
     'gregoreo/query/application/fact_text.py: case "delivery":  # pragma: no branch (every kind is a case)',
     "gregoreo/query/application/facts.py: case PhaseEntry():  # pragma: no branch (every entry kind is a case)",
     "gregoreo/query/application/fragments.py: case (  # pragma: no branch (every entry kind is a case)",
@@ -376,7 +378,7 @@ ANYS = [
     # signal.signal's handler type is typeshed's private `_HANDLER`: the
     # frame argument is passed through, never read.
     "gregoreo/__main__.py: on_signal: Callable[[int, Any], object] = signal.signal,",
-    "gregoreo/__main__.py: def ready(server: HTTPServer, on_signal: Callable[[int, Any], object]) -> None:",
+    "gregoreo/__main__.py: server: HTTPServer, on_signal: Callable[[int, Any], object], stop: Callable[[], None]",
     "gregoreo/deliver/compose.py: def run(data: Path, journal: Path, on_signal: Callable[[int, Any], object]) -> int:",
     # struct.unpack's own return type: the layout, not the checker, says
     # what each field is.
@@ -440,6 +442,7 @@ NOQAS = [
     'gregoreo/deliver/adapters/journal/journal.py: self._file = open(path, "a+b")  # noqa: SIM115 (open until close, not a with)',
     "gregoreo/facts/domain/events.py: except Exception:  # noqa: BLE001 (a fallback name)",
     "gregoreo/facts/domain/events.py: except Exception:  # noqa: BLE001 (a fallback text)",
+    "gregoreo/ingest/adapters/remote_write/http_ingest.py: except Exception as error:  # noqa: BLE001 (a failed log: exits)",
     "gregoreo/ingest/application/deciding.py: except Exception as error:  # noqa: BLE001 (the store quarantines the check)",
     "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (ends the round, tried again)",
     "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
@@ -447,6 +450,7 @@ NOQAS = [
     "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
     "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
     "gregoreo/ingest/infrastructure/build_child.py: except Exception as error:  # noqa: BLE001 (reported to the parent, as a failed build)",
+    "gregoreo/ingest/infrastructure/compactor.py: process = subprocess.Popen(  # noqa: S603 (this interpreter, a module of gregoreo's)",
     "gregoreo/query/application/single_flight.py: except Exception:  # noqa: BLE001 (raises it as LogRefused, by its text)",
 ]
 
