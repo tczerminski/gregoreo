@@ -8,6 +8,7 @@ replay. The wiring in tests/conftest.py is pinned by lying canaries, here and
 in tests/test_drawn_types_canaries.py.
 """
 
+import ast
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, LiteralString, Never, Optional, TypeVar
@@ -339,6 +340,88 @@ def test_a_rule_called_directly_is_checked_by_position_and_by_keyword() -> None:
         machine.again("1")
     with pytest.raises(DrawnTypeMismatch, match="drawn n='1'"):
         machine.again(n="1")
+
+
+# --- Every state machine draws through the checked decorators ---------------
+
+TESTS = Path(__file__).resolve().parent
+UNCHECKED = {"rule", "initialize"}
+
+
+def unchecked_decorators(source: str) -> list[str]:
+    """Each use of Hypothesis' own `rule` or `initialize` in `source`, by line:
+    imported by name (aliased or not), or reached through the module
+    (`hypothesis.stateful.rule`, `hs.rule` after `import hypothesis.stateful
+    as hs`, `stateful.rule` after `from hypothesis import stateful`)."""
+    tree = ast.parse(source)
+    modules: set[str] = set()  # the names the module hypothesis.stateful is bound to
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "hypothesis.stateful":
+            found += [
+                f"{node.lineno}: {alias.name}" for alias in node.names if alias.name in UNCHECKED
+            ]
+        elif isinstance(node, ast.ImportFrom) and node.module == "hypothesis":
+            modules |= {
+                alias.asname or alias.name for alias in node.names if alias.name == "stateful"
+            }
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "hypothesis.stateful":
+                    modules.add(alias.asname or "hypothesis.stateful")
+                elif alias.name == "hypothesis":
+                    modules.add(f"{alias.asname or 'hypothesis'}.stateful")
+    found += [
+        f"{node.lineno}: {ast.unparse(node)}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute)
+        and node.attr in UNCHECKED
+        and ast.unparse(node.value) in modules
+    ]
+    return found
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from hypothesis.stateful import rule\n",
+        "from hypothesis.stateful import RuleBasedStateMachine, initialize\n",
+        "from hypothesis.stateful import rule as step\n",
+        "import hypothesis.stateful as hs\n@hs.rule()\ndef f(): pass\n",
+        "import hypothesis.stateful\nx = hypothesis.stateful.initialize\n",
+        "import hypothesis\nx = hypothesis.stateful.rule\n",
+        "import hypothesis as h\nx = h.stateful.rule\n",
+        "from hypothesis import stateful\nx = stateful.rule\n",
+        "from hypothesis import stateful as machines\nx = machines.initialize\n",
+    ],
+)
+def test_an_unchecked_decorator_is_found_in_every_import_form(source: str) -> None:
+    assert unchecked_decorators(source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from tests.drawn_types import initialize, rule\n",
+        "from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition\n",
+        "import hypothesis.stateful as hs\nx = hs.invariant\n",
+        "from other import stateful\nx = stateful.rule\n",
+    ],
+)
+def test_the_checked_decorators_and_hypothesis_other_names_are_not(source: str) -> None:
+    assert unchecked_decorators(source) == []
+
+
+def test_no_test_file_draws_through_hypothesis_own_rule_or_initialize() -> None:
+    # A machine that imports Hypothesis' own decorators has its rules'
+    # drawn arguments unchecked, silently; tests/drawn_types.py wraps them.
+    found = [
+        f"{path.relative_to(TESTS.parent)}:{line}"
+        for path in sorted(TESTS.rglob("*.py"))
+        if path != TESTS / "drawn_types.py"
+        for line in unchecked_decorators(path.read_text(encoding="utf-8"))
+    ]
+    assert found == []
 
 
 # --- The suite: tests/conftest.py checks every collected @given test ---------
