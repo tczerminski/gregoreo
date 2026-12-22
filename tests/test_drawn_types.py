@@ -380,7 +380,9 @@ def unchecked_decorators(source: str) -> list[str]:
     """Each use of Hypothesis' own `rule` or `initialize` in `source`, by line:
     imported by name (aliased or not), or reached through the module
     (`hypothesis.stateful.rule`, `hs.rule` after `import hypothesis.stateful
-    as hs`, `stateful.rule` after `from hypothesis import stateful`)."""
+    as hs`, `stateful.rule` after `from hypothesis import stateful`), at any
+    depth. Not seen: a module bound by assignment (`m = hs`), `getattr`,
+    `importlib`; `from hypothesis.stateful import *` is ruff's to refuse."""
     tree = ast.parse(source)
     modules: set[str] = set()  # the names the module hypothesis.stateful is bound to
     found: list[str] = []
@@ -395,10 +397,16 @@ def unchecked_decorators(source: str) -> list[str]:
             }
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "hypothesis.stateful":
-                    modules.add(alias.asname or "hypothesis.stateful")
+                if alias.name.partition(".")[0] != "hypothesis":
+                    continue
+                # Without `as`, `import hypothesis.<x>` binds `hypothesis`,
+                # and hypothesis.stateful is loaded wherever tests/drawn_types.py is.
+                if alias.asname is None:
+                    modules.add("hypothesis.stateful")
+                elif alias.name == "hypothesis.stateful":
+                    modules.add(alias.asname)
                 elif alias.name == "hypothesis":
-                    modules.add(f"{alias.asname or 'hypothesis'}.stateful")
+                    modules.add(f"{alias.asname}.stateful")
     found += [
         f"{node.lineno}: {ast.unparse(node)}"
         for node in ast.walk(tree)
