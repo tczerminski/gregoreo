@@ -22,7 +22,8 @@ docs/adr/0033, "Writer thread"):
 Every store call is made on the writer thread, including `deliver()`,
 retention and the roll, which run inside `append_batch`, the view `/status`
 reads (`status`), the steps of a segment compaction (posted items, below),
-and the final `close()`.
+and the final `close()`. The one exception: when the first view fails, the
+thread ends without touching the store again, and `start()` closes it.
 
 Posted items (`post`; docs/adr/0040, "Work reaches the writer as posted items,
 never a timer"): a callable the writer thread runs in order with batches, from
@@ -274,8 +275,6 @@ class Writer:
         # view's: see the module docstring. -1 until then.
         self.durable_lsn = -1
         self._watching = False
-        self._started = threading.Event()
-        self._start_error: BaseException | None = None
 
     def submit(self, samples: Samples) -> Future[BatchResult]:
         """Queue one request's samples; the future gets its part of the batch result.
@@ -313,43 +312,29 @@ class Writer:
                 self._queue.put_nowait(Writer.Posted(work))
 
     def start(self) -> None:
-        """Start the writer thread; returns once it has published the first view
-        (or, if that failed, raises once this call has closed the store).
+        """Start the writer thread; returns once it has published the first view.
 
         Waits for it so that a server started after this never meets a
         writer with no view yet: `status` is set from here on. The first view
         is computed on the writer thread like every other, which owns the
         store from here on. If computing it raises anything (a bug, even a
-        SystemExit), the thread refuses every request and ends, and this call
-        closes the store and raises what it raised: a process that cannot
-        say its status does not start serving."""
+        SystemExit), the thread ends, and this call refuses every request,
+        closes the store and raises what it raised: a process that cannot say
+        its status does not start serving."""
+        first_view: Future[None] = Future()
 
         def _run() -> None:
             try:
                 self._watch()
                 self._publish()
-            # BaseException, not Exception: whatever ends this thread before
-            # the first view (a bug, or a SystemExit raised in a view) must
-            # reach start(), which otherwise waits for ever on `_started`.
-            # Caught here and raised again by start() on the caller's thread,
-            # the same object, so a SystemExit still ends the process from
-            # there. The other option, setting `_started` in a `finally` and
-            # letting the death end the thread, leaves start() a None to
-            # raise and the death to threading.excepthook, a traceback on
-            # stderr instead of an answer to the caller.
-            except BaseException as error:  # noqa: BLE001 (refuses every request, closes the store)
-                self._refuse(Stopped, f"the writer could not start ({error!r})")
-                self._start_error = error
-                # The thread gives the store up here and never touches it
-                # again; start() closes it on the caller's thread. Closing it
-                # here before setting `_started` was the other order, and it
-                # rests on that order alone: set first, start() could return
-                # while this thread still held the store, a race no test sees
-                # without a sleep. With the close on the caller's path, start()
-                # cannot return before it.
-                self._started.set()
+            # Anything, a SystemExit too, goes to start() as it is: the thread
+            # does nothing more with it, so nothing here can fail on it (a
+            # hostile `__repr__`) and leave start() waiting. The thread gives
+            # the store up here; start() closes it on its own thread.
+            except BaseException as error:  # noqa: BLE001 (hands it to start, untouched)
+                first_view.set_exception(error)
                 return
-            self._started.set()
+            first_view.set_result(None)
             try:
                 # Checked before each wait, so a stop() or a failure during a batch
                 # ends the loop after it; a stop() while waiting wakes it up.
@@ -367,18 +352,23 @@ class Writer:
         # as from any crash.
         self._thread = threading.Thread(target=_run, name="gregoreo-writer", daemon=True)
         self._thread.start()
-        self._started.wait()
-        if self._start_error is not None:
-            # The thread has given the store up (above). A close that fails
-            # too is kept as the start error's context, not raised instead.
+        try:
+            first_view.result()
+        # The same object raised on the caller's thread, so a SystemExit still
+        # ends the process. The reason names the error's type only, which
+        # calls nothing of the error's. A close that fails too is kept as the
+        # error's context, not raised instead.
+        except BaseException as error:  # noqa: BLE001 (refuses every request, closes the store, raises it)
+            self._refuse(Stopped, f"the writer could not start ({type(error).__name__})")
             try:
                 self._store.close()
             finally:
-                raise self._start_error
+                raise error
 
     def stop(self) -> None:
         """Answer 503 to whatever waits, let the batch being written finish, then
-        close the store (on the writer thread, if it was started)."""
+        close the store (on the writer thread, if it was started; after a
+        failed start, start() has closed it already)."""
         if self._stopped:
             return
         self._stopped = True
