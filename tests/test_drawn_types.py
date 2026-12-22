@@ -36,6 +36,10 @@ class Outer:
         pass
 
 
+class PairList[K, V](list[tuple[K, V]]):
+    """A generic of two arguments whose values are lists."""
+
+
 quiet = settings(database=None, max_examples=5)
 
 
@@ -130,8 +134,8 @@ def test_a_union_refuses_a_type_outside_it() -> None:
 def test_every_drawn_parameter_is_checked_not_only_the_first() -> None:
     @checked
     @quiet
-    @given(m=st.integers(), n=st.text())
-    def draws(m: int, n: int) -> None:
+    @given(m=st.integers(), k=st.integers(), n=st.text())
+    def draws(m: int, k: int, n: int) -> None:
         pass
 
     with pytest.raises(DrawnTypeMismatch, match="drawn n="):
@@ -422,6 +426,7 @@ def test_a_lying_canary_fails(n: int) -> None:
         # bare containers: any elements
         ([1, "2"], list, True),
         ((1, "2"), tuple, True),
+        ({1: "2"}, dict, True),
         # an abstract origin: the elements by the value's kind, when it is a
         # list, tuple, set, frozenset or dict
         ([1, 2], Sequence[int], True),
@@ -439,6 +444,8 @@ def test_a_lying_canary_fails(n: int) -> None:
         ([("a", 1)], Mapping[str, int], False),
         # any other value under a generic: by its origin only
         ("ab", Sequence[int], True),
+        (PairList([("a", 1)]), PairList[str, int], True),
+        ([("a", 1)], PairList[str, int], False),
         (len, Callable[[int], str], True),
         (1, Callable[[int], str], False),
         (int, type[str], True),
