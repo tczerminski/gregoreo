@@ -593,7 +593,9 @@ def test_torn_failure_leaves_a_torn_tail_that_recovery_cuts() -> None:
     with pytest.raises(SimulatedCrash):
         f.append(1, b"b")
     after = m.crash()
-    assert after.size("x") > HEADER_SIZE + 1  # the torn bytes are there
+    # The torn bytes are there, fewer than a header: some of a record, never
+    # enough to read as one.
+    assert HEADER_SIZE + 1 < after.size("x") < 2 * HEADER_SIZE + 1
     g = after.open("x")
     assert [lsn for lsn, _, _ in g.recover()] == [first]
     assert after.size("x") == HEADER_SIZE + 1
