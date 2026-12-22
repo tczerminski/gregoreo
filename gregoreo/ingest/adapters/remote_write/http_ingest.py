@@ -630,7 +630,7 @@ def handler(
                 self.wfile.write(body)
 
         @override
-        def log_message(self, *args: object) -> None:
+        def log_message(self, format: str, *args: object) -> None:
             pass
 
     return Handler

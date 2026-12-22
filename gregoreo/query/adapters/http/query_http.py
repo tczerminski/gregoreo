@@ -514,9 +514,11 @@ def handler(
                 return lambda: self.answer(name.removeprefix("do_"))
             raise AttributeError(name)
 
+        # `explain` is unused, and keeps http.server's name: a caller may pass
+        # it by name, and a renamed parameter would answer with a TypeError.
         @override
         def send_error(
-            self, code: int, message: str | None = None, _explain: str | None = None
+            self, code: int, message: str | None = None, explain: str | None = None
         ) -> None:
             """The standard library's own refusals, before a request reaches a
             route (a target past 64 KiB: 414; too many or too long headers:
@@ -548,7 +550,7 @@ def handler(
                 self.wfile.write(body)
 
         @override
-        def log_message(self, *args: object) -> None:
+        def log_message(self, format: str, *args: object) -> None:
             pass  # a line per request is noise; the answers say what went wrong
 
     Handler.timeout = timeout
