@@ -38,7 +38,7 @@ from gregoreo.facts.domain.audit import (
     TransitionEntry,
 )
 from gregoreo.facts.domain.checks import AlertChanged, Cause, SeriesPhaseChanged
-from gregoreo.facts.domain.checks.base import CAUSE_CODE, CODE_CAUSE
+from gregoreo.facts.domain.checks.kinds import CAUSE_CODE, CODE_CAUSE
 from gregoreo.facts.domain.checks.phases import CODE_PHASE, PHASE_CODE, Window
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.infrastructure.decision_codec import from_code
