@@ -587,6 +587,7 @@ def test_a_lying_canary_fails(n: int) -> None:
         ({"a"}, Collection[int], False),
         (frozenset({"a"}), Collection[int], False),
         ({"a": 1}, Collection[str], True),
+        ({1: "a"}, Collection[str], False),
         ({"a": 1}, Mapping[str, int], True),
         ({"a": "x"}, Mapping[str, int], False),
         ({1: 1}, Mapping[str, int], False),

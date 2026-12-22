@@ -38,7 +38,7 @@ The annotations are read with `typing.get_type_hints` on every call (Python
 3.14 evaluates them lazily, closures included). Measured in the dev container
 (Python 3.14.11) on a function of three annotated parameters (`int`, a
 one-element `list[tuple[int, float]]`, `Labels | None`): 7.6 to 7.8 µs for
-`get_type_hints`, 16.4 to 16.6 µs for the whole check, a call; an example
+`get_type_hints`, under 20 µs for the whole check, a call; an example
 takes milliseconds. Every annotation of the function is
 evaluated, a fixture's or a `parametrize` argument's too, though only the
 drawn ones are compared: a name it cannot resolve, such as a type imported
