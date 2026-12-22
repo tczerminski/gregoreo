@@ -818,3 +818,16 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   facts. The series-phase fold shows them as lanes, on the read side, later.
 - **Where:** `NOT_FACT_ROWS` in `gregoreo/query/application/facts.py`;
   `delta_text` in `gregoreo/query/application/live_shard.py`.
+
+### `send_error` deletes a parameter it never uses
+
+- **What happens:** the query server's `send_error` takes `explain` and
+  starts with `del explain`, where other unused parameters in gregoreo are
+  named with a leading underscore.
+- **Why:** `send_error` overrides http.server's, whose callers may pass
+  `explain` by keyword. Renamed `_explain`, the override would answer that
+  call with a `TypeError` instead of a 4xx. The `del` tells the reader and
+  the dead-code gate that it is unused on purpose.
+- **Where:** `gregoreo/query/adapters/http/query_http.py`; ADR
+  [0069](../../../docs/adr/0069-dead-code-is-a-gate.md) (amendment
+  2026-12-22); `tests/test_stdlib_overrides.py`.

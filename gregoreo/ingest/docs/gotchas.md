@@ -87,6 +87,24 @@ recorded. A gotcha that spans packages stays in the root
   [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md)
   (amendment 2026-12-20).
 
+### A `SystemExit` while the writer starts is raised by `start()`
+
+- **You might expect:** `Writer.start()` raises only the errors of a bug,
+  and anything else that ends the writer thread stays on that thread.
+- **What happens:** whatever ends the writer thread before it publishes the
+  first view, a `SystemExit` or a `KeyboardInterrupt` included, is caught
+  there: the thread refuses every request and closes the store, and
+  `start()` raises the same object on the caller's thread. The other broad
+  handlers of gregoreo let such an exception pass, but for a compaction's
+  build, whose future holds what the child raised (ADR
+  [0071](../../../docs/adr/0071-lint-rule-families.md)).
+- **Why:** `start()` waits for the thread's first view. A death the thread
+  did not catch would leave it waiting for ever, and the exception would
+  go to `threading.excepthook`, a traceback on stderr that nobody answers.
+  Raised again by `start()`, a `SystemExit` still ends the process.
+- **Where:** `Writer.start` in `gregoreo/ingest/infrastructure/writer.py`;
+  `tests/test_writer.py`.
+
 ## Delivery
 
 ### A notification can arrive twice

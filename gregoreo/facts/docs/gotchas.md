@@ -682,3 +682,21 @@ root [gotchas](../../../docs/gotchas.md).
   `gregoreo/facts/infrastructure/medium.py`,
   ADR [0023](../../../docs/adr/0023-core-first-over-a-storage-medium.md),
   [0024](../../../docs/adr/0024-tested-like-sqlite.md).
+
+### A damaged record on the model keeps its size, a torn write does not
+
+- **You might expect:** `TORN` stands for any bytes that are not a valid
+  record, wherever they are.
+- **What happens:** `TORN` is a torn write at the tail, fewer bytes than a
+  header, and a file's size counts it so. A record damaged where it stands
+  (a flipped byte) is a `Torn` of the record's own size,
+  `Torn(HEADER_SIZE + len(payload))`. Put `TORN` in the middle of a closed
+  segment instead and a start refuses at once: the manifest lists the
+  segment's old size, which the model no longer holds. On disk the same
+  damage keeps the size, the start goes through, and only a full read
+  refuses.
+- **Why:** the model medium is the oracle the crash sweeps trust, and it
+  must see recovery as the disk does; the size is one of the things a start
+  checks.
+- **Where:** `Torn` in `gregoreo/facts/infrastructure/medium.py`;
+  `tests/test_damage_agreement.py`.
