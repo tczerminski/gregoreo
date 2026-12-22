@@ -571,6 +571,9 @@ def test_a_failed_start_closes_the_store_once_on_its_caller_and_keeps_a_failed_c
     assert bug.__context__ is close_failed
     assert not bug.__suppress_context__
     assert closes == [caller]
+    # Refused all the same, though the close failed.
+    with pytest.raises(Stopped):
+        writer.submit([(CPU, 1, 1.0)])
     writer.stop()
     writer.stop()
     assert closes == [caller]
@@ -619,7 +622,8 @@ def test_start_raises_a_first_view_error_that_cannot_be_put_into_words() -> None
     assert len(heard) == 1
     assert heard[0] is bug
     assert len(closes) == 1
-    with pytest.raises(Stopped):
+    # The refusal names what failed by its type, which needs nothing of it.
+    with pytest.raises(Stopped, match=r"\(_Unprintable\)"):
         writer.submit([(CPU, 1, 1.0)])
     writer.stop()
 
