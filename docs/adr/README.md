@@ -72,4 +72,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0069 | [Dead code is a gate: vulture over gregoreo/, with a pinned whitelist](0069-dead-code-is-a-gate.md) | Accepted; amends 0061; amended 2026-12-22 (an unused parameter of a standard-library override keeps its name and is deleted) |
 | 0070 | [Tests drive and observe public API only: ruff's SLF for members, a syntax check for imports and names given as strings](0070-tests-use-public-api-only.md) | Accepted; refines 0024, 0047; amended 2026-12-22 (the overrides of private methods are a census by inheritance; the nine methods and what removes each) |
 | 0071 | [The lint rule families: what ruff holds, what it does not, and the per-line waiver](0071-lint-rule-families.md) | Accepted |
-| 0072 | [`ingest` has one thread](0072-ingest-has-one-thread.md) | Accepted; supersedes "Writer thread" in 0033; amends 0024, 0036, 0038, 0039, 0040 |
+| 0072 | [`ingest` has one thread](0072-ingest-has-one-thread.md) | Accepted; supersedes "Writer thread" in 0033; amends 0024, 0032, 0036, 0038, 0039, 0040 |

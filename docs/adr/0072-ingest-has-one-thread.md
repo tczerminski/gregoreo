@@ -5,6 +5,8 @@
 - Supersedes: "Writer thread" and "Amended 2026-12-22: the writer is
   crash-only" in [0033](0033-remote-write-ingestion.md)
 - Amends: [0024](0024-tested-like-sqlite.md) (the container tests' hooks),
+  [0032](0032-serve-and-query-are-separate-processes.md) (requests in
+  flight, in its table of `ingest`'s memory),
   [0036](0036-target-language-rust.md) (where the shape with a writer
   thread is found now), [0038](0038-problems-are-facts.md) (`/status`),
   [0039](0039-the-disk-medium.md) (the stop and the fail-stop),
