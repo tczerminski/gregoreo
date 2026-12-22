@@ -13,8 +13,9 @@ parameter, the annotation and the drawn value's type.
 Two ways in:
 
 - `@given` tests: tests/conftest.py hands every collected test function to
-  `check_drawn_types`, once (the items of a parametrized test share one). It wraps the test's `hypothesis.inner_test`, which Hypothesis reads on
-  every run, so explicit `@example`s are checked too. The `HypothesisHandle`
+  `check_drawn_types`, once (the items of a parametrized test share one). It
+  wraps the test's `hypothesis.inner_test`, which Hypothesis reads on every
+  run, so explicit `@example`s are checked too. The `HypothesisHandle`
   docstring says "Downstream users can reassign its attributes to insert
   custom logic into the execution of each case"; the reference ("Custom
   function execution") offers it to authors of test runner extensions and
@@ -34,8 +35,11 @@ Two ways in:
   arguments bound by the signature.
 
 The annotations are read with `typing.get_type_hints` on every call (Python
-3.14 evaluates them lazily, closures included; about 8 µs a call, next to
-examples that take milliseconds). Every annotation of the function is
+3.14 evaluates them lazily, closures included). Measured in the dev container
+(Python 3.14.11) on a function of three annotated parameters (`int`, a
+one-element `list[tuple[int, float]]`, `Labels | None`): 7.6 to 7.8 µs for
+`get_type_hints`, 16.4 to 16.6 µs for the whole check, a call; an example
+takes milliseconds. Every annotation of the function is
 evaluated, a fixture's or a `parametrize` argument's too, though only the
 drawn ones are compared: a name it cannot resolve, such as a type imported
 only under `TYPE_CHECKING`, fails that test with a `NameError`, whichever
@@ -44,10 +48,16 @@ named no test; reading only the drawn names would take an evaluation per
 name, more code than the case is worth.
 
 Options were typeguard's `check_type` (a dependency, for the few forms below
-it would add), a mypy plugin reading strategies' inferred types (no mypy hook
-sees `given`'s keywords against the decorated signature), or this: under a
-hundred lines of the standard library, and the forms the suite's annotations
-use.
+it would add); a mypy plugin; or this: under a hundred lines of the standard
+library, and the forms the suite's annotations use. A function hook on
+`given` sees the keywords and the strategies' inferred types and can type the
+decorator from them (probed: it catches `st.text()` for `n: int`). Not
+chosen: it must rebuild the wanted signature for `self`, fixtures,
+`parametrize` arguments and positional strategies; a lie inside a container
+reaches it as `SearchStrategy[list[Any]]` (`given` takes `SearchStrategy[Any]`,
+so the element type is lost) and passes, as any strategy typed `Any` does; a
+machine's rules need a second hook; and it binds the suite to mypy's plugin
+API.
 
 What `matches` checks, exactly:
 
@@ -60,16 +70,18 @@ What `matches` checks, exactly:
 - a `NewType` by its supertype: at run time a `SeriesId` is an `int`, so a
   plain `int` drawn for it passes (what is caught is `str` for `SeriesId`);
 - a `type` alias statement by its value;
-- the elements under a builtin container or a `collections.abc` generic,
-  whose arguments are its elements, by the value's kind: `tuple[X, Y]`
-  by length and position, `tuple[X, ...]` each element; a list, tuple, set or
-  frozenset value under a one-argument generic (`list[int]`,
-  `Sequence[int]`, `Collection[int]`) each element; a dict value under a
+- the elements under a generic of `builtins`, `collections.abc` or
+  `collections` (`OrderedDict`, `defaultdict`, `deque`, `Counter`), whose
+  arguments are its elements, by the value's kind: `tuple[X, Y]` by length
+  and position, `tuple[X, ...]` each element; a list, tuple, set, frozenset,
+  deque or dict value under a one-argument generic (`list[int]`,
+  `Sequence[int]`, `Collection[int]`, `Counter[str]`) each element, which for
+  a dict is each key, what iterating it yields; a dict value under a
   two-argument one (`dict[str, int]`, `Mapping[str, int]`) each key and value;
 - any other value under a generic by the origin only: a `str` under
   `Sequence[int]`, any callable under `Callable[[int], str]`, any class under
-  `type[X]`; and any generic class of another module (the suite's own, or
-  `collections.deque`) by its origin only, since its arguments need not be
+  `type[X]`; and any generic class of another module (the suite's own) by
+  its origin only, since its arguments need not be
   its elements (`class TwinList[T](list[tuple[T, T]])`).
 
 `Any` passes. Any other form (`Never`, `LiteralString`, a type variable) is
@@ -92,6 +104,7 @@ import inspect
 import reprlib
 import typing
 from annotationlib import Format
+from collections import deque
 from collections.abc import Callable, Collection
 from typing import Any, Literal, NewType, TypeAliasType, Union
 
@@ -128,7 +141,7 @@ def matches(value: object, annotation: object) -> bool:
     # class of another module may mean anything by them, and refusing an
     # honest draw is as wrong as passing a lie. `isinstance(value, tuple)`
     # beside `cls is tuple` is implied by the check above; it is there for mypy.
-    if cls.__module__ not in {"builtins", "collections.abc"}:
+    if cls.__module__ not in {"builtins", "collections.abc", "collections"}:
         return True
     if cls is tuple and isinstance(value, tuple) and arguments:
         if arguments[-1] is Ellipsis:
@@ -136,7 +149,7 @@ def matches(value: object, annotation: object) -> bool:
         return len(value) == len(arguments) and all(
             matches(value[at], argument) for at, argument in enumerate(arguments)
         )
-    if isinstance(value, list | tuple | set | frozenset) and len(arguments) == 1:
+    if isinstance(value, list | tuple | set | frozenset | deque | dict) and len(arguments) == 1:
         return all(matches(element, arguments[0]) for element in value)
     if isinstance(value, dict) and len(arguments) == 2:
         return all(
