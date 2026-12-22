@@ -92,9 +92,9 @@ class IngestProcess:
         assert self.proc.wait(10) == -signal.SIGKILL
         self._drain.join(10)
 
-    def terminate(self) -> int:
-        """SIGTERM, then the exit code (what it wrote to stderr is in `lines`)."""
-        self.proc.send_signal(signal.SIGTERM)
+    def terminate(self, number: signal.Signals = signal.SIGTERM) -> int:
+        """SIGTERM (or `number`), then the exit code (what it wrote to stderr is in `lines`)."""
+        self.proc.send_signal(number)
         code = self.proc.wait(20)
         self._drain.join(10)
         return code

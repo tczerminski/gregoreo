@@ -29,9 +29,9 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, catalog_name
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
-from gregoreo.ingest.infrastructure.writer import LogFailed, Writer
 from tests.disk_faults import ALLOCATING, CachingOps, for_each_syscall_failure
 from tests.explain_store import Receipts
+from tests.serving import Exited, post_body, start_serving
 from tests.stores import log_of, open_test_store, with_log
 from tests.test_retention import Clock
 
@@ -408,29 +408,37 @@ def test_enospc_fails_the_store_and_recovers(tmp_path: Path, *, partly: bool) ->
     assert bool(cuts) == partly
 
 
-def _through_writer(journal: Journal, ops: CachingOps, fatal: list[bool]) -> LogFailed | None:
-    """Batches 1.. through a Writer, as ingest sends them; the LogFailed that stopped
-    them, if one did. `journal.opened` is the calls made opening the store."""
+def _through_ingest(journal: Journal, ops: CachingOps) -> BaseException | None:
+    """Batches 1.. as requests, as a sender's; what ended `serve`, if the log failed.
+    `journal.opened` is the calls made opening the store."""
     journal.reset()
     clock = Clock(1)
     with DiskMedium(ops.root, base_of, ops=ops) as m:
         store = _store(m, clock, Retention(ttl_ms=_TTL))
         journal.opened = len(ops.calls)
-        writer = Writer(store, on_fatal=lambda: fatal.append(True))
-        try:
-            for t in range(1, _LAST + 1):
-                clock.now = t
-                journal.start(("batch", t))
-                future = writer.submit(_batch(t))
-                writer.pump_once()
-                try:
-                    assert not future.result().rejected
-                except LogFailed as failed:
-                    return failed
-                journal.done()
-            return None
-        finally:
-            writer.stop()
+        server, serving = start_serving(store)
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        for t in range(1, _LAST + 1):
+            clock.now = t
+            journal.start(("batch", t))
+            try:
+                assert post_body(url, _text(_batch(t))) == (204, "")
+            except OSError:  # no answer: the process is gone
+                server.server_close()
+                return serving.exception(10)
+            journal.done()
+        server.stop()
+        serving.result(10)
+        return None
+
+
+def _text(batch: list[tuple[dict[str, str], int, float]]) -> str:
+    """The batch in the text format of http_ingest.PATH."""
+    lines = []
+    for labels, timestamp, value in batch:
+        pairs = ",".join(f'{k}="{v}"' for k, v in labels.items() if k != "__name__")
+        lines.append(f"{labels['__name__']}{{{pairs}}} {value} {timestamp}\n")
+    return "".join(lines)
 
 
 @pytest.mark.parametrize(
@@ -438,39 +446,32 @@ def _through_writer(journal: Journal, ops: CachingOps, fatal: list[bool]) -> Log
     [("write", False), ("write", True), ("fsync", False), ("fsync", True)],
     ids=["enospc", "short-write", "fsync-eio", "fsync-eio-after-sync"],
 )
-def test_a_log_failure_fail_stops_the_writer_and_recovers(
-    tmp_path: Path, call: str, *, partly: bool
+def test_a_log_failure_fail_stops_ingest_and_recovers(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, call: str, *, partly: bool
 ) -> None:
-    # Fail-stop is the Writer's, not the store's (writer.py): the store
-    # raises and would take the next batch, e.g. after a refused write,
+    # Fail-stop is the serve loop's, not the store's (http_ingest.py): the
+    # store raises and would take the next batch, e.g. after a refused write,
     # where nothing is wrong with the file, or after a failed sync of the
     # audit log, whose poisoned handle refuses only its own appends. Its
-    # memory may be half applied, which only the Writer knows to distrust:
-    # it refuses everything after, and exits (ingest's exit 70, docs/adr/0039).
+    # memory may be half applied, which only the loop knows to distrust: it
+    # answers nobody and exits (ingest's exit 70, docs/adr/0039).
     # At every write (ENOSPC, refused or short) and every fsync (EIO, the
-    # bytes durable or not) once the store is open: the failed batch gets
-    # LogFailed, a later one is refused at once, on_fatal runs, and a
-    # restart, on the cache as it stands and after a power cut, recovers
-    # every acknowledged batch.
+    # bytes durable or not) once the store is open: the failed batch gets no
+    # answer, the process ends, and a restart, on the cache as it stands and
+    # after a power cut, recovers every acknowledged batch.
     journal = Journal()
-    _through_writer(journal, probe := CachingOps(tmp_path / "probe"), [])
+    probe = CachingOps(tmp_path / "probe")
+    assert _through_ingest(journal, probe) is None
     targets = [i for i, c in enumerate(probe.calls, 1) if c == call and i > journal.opened]
     assert len(targets) > _LAST
     for n in targets:
         ops = CachingOps(tmp_path / f"run-{n}")
         ops.fail_after(n, torn=partly, dies=False)
-        fatal: list[bool] = []
-        failed = _through_writer(journal, ops, fatal)
-        assert failed is not None, f"no fail-stop at {call} {n}"
-        assert fatal == [True], f"no fail-stop at {call} {n}"
-        cause = failed.__cause__
-        assert isinstance(cause, OSError)
-        if call == "fsync":
-            assert cause.errno == errno.EIO
-        elif partly:
-            assert "short write" in str(cause)
-        else:
-            assert cause.errno == errno.ENOSPC
+        caplog.clear()
+        ended = _through_ingest(journal, ops)
+        assert isinstance(ended, Exited), f"no fail-stop at {call} {n}: {ended!r}"
+        cause = "Input/output error" if call == "fsync" else "No space left on device"
+        assert ("short write" if partly and call == "write" else cause) in caplog.text
         # "fsync-eio" passes partly because CachingOps is optimistic about a
         # failed fsync: the bytes stay in its cache, still dirty, and the
         # restart's recover() syncs them for real. Linux may instead mark
@@ -484,10 +485,9 @@ def test_a_log_failure_fail_stops_the_writer_and_recovers(
         _check(journal)(ops.crash())
 
 
-def test_a_writer_refuses_every_batch_after_a_log_failure(tmp_path: Path) -> None:
-    # The direct case: the store raises ENOSPC at the batch's own write,
-    # and the Writer takes nothing more. The store alone would: the probe
-    # fails the same write on a bare store, whose next batch goes through.
+def test_a_store_alone_takes_the_next_batch_after_a_refused_write(tmp_path: Path) -> None:
+    # Why the serve loop ends the process: the store raises ENOSPC at the
+    # batch's own write, and nothing in it refuses the next one.
     probe = CachingOps(tmp_path / "probe")
     with DiskMedium(probe.root, base_of, ops=probe) as m, _store(m, Clock(1)) as s:
         opened = len(probe.calls)
@@ -500,22 +500,6 @@ def test_a_writer_refuses_every_batch_after_a_log_failure(tmp_path: Path) -> Non
             s.append_batch(_batch(1))
         assert refused.value.errno == errno.ENOSPC
         assert s.append_batch(_batch(2)).lsns[0] is not None
-    ops = CachingOps(tmp_path / "data")
-    fatal: list[bool] = []
-    with DiskMedium(ops.root, base_of, ops=ops) as m:
-        writer = Writer(_store(m, Clock(1)), on_fatal=lambda: fatal.append(True))
-        ops.fail_after(write, dies=False)
-        first = writer.submit(_batch(1))
-        writer.pump_once()
-        with pytest.raises(LogFailed) as failed:
-            first.result()
-        cause = failed.value.__cause__
-        assert isinstance(cause, OSError)
-        assert cause.errno == errno.ENOSPC
-        assert fatal == [True]
-        with pytest.raises(LogFailed):
-            writer.submit(_batch(2))
-        writer.stop()
 
 
 # --- a power cut inside the restart: the two-phase sweep ---------------------------
@@ -1031,8 +1015,8 @@ _SWEEP_SEGMENT_SIZE = 600
 def _sweep_history(root: Path, ops: FileOps) -> None:
     """Two runs of the store (a restart between), each appending _SWEEP_VALUES
     one by one and dropping b once, the notifier up. Raises what the store
-    raises, and makes no call after it: fail-stop is the Writer's, which
-    refuses every batch after a log failure (writer.py). A close after a
+    raises, and makes no call after it: fail-stop is the serve loop's,
+    which ends the process at a log failure (http_ingest.py). A close after a
     failure is allowed to fail too, and says nothing more."""
     t = 0
     for _ in range(2):

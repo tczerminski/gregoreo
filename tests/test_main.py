@@ -701,6 +701,9 @@ def test_an_os_error_after_binding_is_not_a_usage_error(
     class Bound:
         server_address = ("127.0.0.1", 1)
 
+        def stop(self) -> None:
+            pass
+
     def serve(
         store: TimeSeriesStore,
         _host: str,

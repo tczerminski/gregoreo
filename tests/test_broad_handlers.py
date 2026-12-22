@@ -8,10 +8,7 @@ raises an `Exception` and the bracket's outcome follows, and one where that
 part raises something that is not an `Exception` (`Dies`, below, as
 `SystemExit` and `KeyboardInterrupt` are not), which must pass through the
 handler unchanged. A handler narrowed by a later cleanup fails the first;
-one widened to `BaseException` fails the second. The one handler that
-catches `BaseException` on purpose (a build's future holds what the child
-raised, never the writer's) has a `BaseException` as its hostile part, and
-the outcome is the same.
+one widened to `BaseException` fails the second.
 
 A waiver is known by its file, the function its handler sits in, and its
 reason, not by its line, so an edit above it moves no row.
@@ -32,7 +29,7 @@ class Dies(BaseException):
 Waiver = tuple[str, str, str]  # (path, enclosing function, reason)
 
 # One row per waiver: what the part raising an `Exception` leads to, and the
-# part raising `Dies` (or, for the one that catches it, a `BaseException`).
+# part raising `Dies`.
 WAIVERS: list[tuple[Waiver, tuple[str, ...]]] = [
     (
         ("gregoreo/facts/domain/events.py", "of", "a fallback name"),
@@ -103,38 +100,6 @@ WAIVERS: list[tuple[Waiver, tuple[str, ...]]] = [
         (
             "tests/test_build_child.py::test_a_failed_build_exits_1_and_says_why",
             "tests/test_build_child.py::test_what_ends_the_child_is_no_failed_build",
-        ),
-    ),
-    (
-        ("gregoreo/ingest/infrastructure/compactor.py", "_built", "gives up the build"),
-        (
-            "tests/test_compactor.py::test_a_build_that_comes_back_as_a_base_exception_is_a_warning",
-            "tests/test_compactor.py::test_a_failed_build_is_given_up_whatever_it_raised",
-        ),
-    ),
-    (
-        ("gregoreo/ingest/infrastructure/compactor.py", "maybe_start", "gives up the build"),
-        (
-            "tests/test_compactor.py::test_a_build_that_keeps_failing_with_no_delay_never_recurses",
-            "tests/test_compactor.py::test_a_pool_that_ends_the_process_is_not_given_up",
-        ),
-    ),
-    (
-        (
-            "gregoreo/ingest/infrastructure/writer.py",
-            "_run_posted",
-            "a failed log: refuses, and exits",
-        ),
-        (
-            "tests/test_writer.py::test_a_posted_item_that_raises_is_fail_stop",
-            "tests/test_writer.py::test_what_ends_the_process_is_no_log_failure",
-        ),
-    ),
-    (
-        ("gregoreo/ingest/infrastructure/writer.py", "_handle", "a failed log: refuses, and exits"),
-        (
-            "tests/test_writer.py::test_after_a_log_failure_nothing_more_is_taken",
-            "tests/test_writer.py::test_what_ends_the_process_is_no_log_failure",
         ),
     ),
     (

@@ -604,7 +604,7 @@ def compact_inline(store: TimeSeriesStore, start: int | None = None, slices: int
 
     What the Compactor's child process does (compactor.py), without one: read
     the closed `.seg` by name, `compacted.build` it, then drive the store's
-    begin, `slices` writes and commit, as the writer thread does between
+    begin, `slices` writes and commit, as the serve loop does between
     batches. `start`: which segment (by default the store's compactable
     one); a reference log that ignores deletes (tests/test_retention.py's
     KeepAll) is told the subject's. Each step must succeed: a test that

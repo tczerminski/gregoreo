@@ -172,7 +172,7 @@ def test_gregoreo_node_serves_with_the_compactor_as_production_does(
         ],
     )
     stack_node.main()
-    made = served["compactor"](lambda _work: None)
+    made = served["compactor"]
     try:
         assert isinstance(made, Compactor)
     finally:
@@ -205,8 +205,7 @@ class _TreeProc:
 
 
 def test_the_meter_counts_a_process_and_its_children() -> None:
-    # gregoreo's compaction builds in a spawned child (and multiprocessing's
-    # resource tracker is one more): the footprint compared with
+    # gregoreo's compaction builds in a child process: the footprint compared with
     # VictoriaMetrics + vmalert is the whole process tree's. Live children
     # by their own times and RSS; reaped ones by the parent's children_*
     # times.

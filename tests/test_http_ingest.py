@@ -7,7 +7,6 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterable, Iterator, Mapping
 from email.message import Message
-from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +23,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import segment_name
 from gregoreo.facts.infrastructure.wal import WriteAheadLog
 from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.adapters.remote_write import http_ingest
 from gregoreo.ingest.adapters.remote_write.http_ingest import (
     MAX_BODY,
     MAX_DECOMPRESSED,
@@ -38,8 +38,9 @@ from gregoreo.ingest.adapters.remote_write.http_ingest import (
 )
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application.store import TimeSeriesStore
-from gregoreo.ingest.infrastructure.writer import Writer
+from tests.background import in_background
 from tests.rw_reference import encode_write_request
+from tests.serving import serving_store
 from tests.stores import log_of, open_disk_store
 
 
@@ -104,24 +105,8 @@ def server(tmp_path: Path) -> Iterator[tuple[str, TimeSeriesStore, _Recorder]]:
     recorder = _Recorder()
     check = Check("hot", {"job": "api"}, threshold=0.9)
     store = open_disk_store(tmp_path / "data", [check], recorder)
-    started = threading.Event()
-    box: dict[str, HTTPServer] = {}
-
-    def ready(s: HTTPServer) -> None:
-        box["server"] = s
-        started.set()
-
-    # daemon: if the server never starts, a failed test must not keep pytest from exiting.
-    thread = threading.Thread(
-        target=serve, args=(store,), kwargs={"port": 0, "ready": ready}, daemon=True
-    )
-    thread.start()
-    assert started.wait(5), "server did not start within 5 s"
-    http = box["server"]
-    yield f"http://127.0.0.1:{http.server_address[1]}", store, recorder
-    http.shutdown()
-    thread.join(5)  # serve closes the store as it returns
-    assert not thread.is_alive()
+    with serving_store(store) as (url, _, _):
+        yield url, store, recorder
 
 
 def _post(url: str, body: str) -> tuple[int, str]:
@@ -204,14 +189,26 @@ def test_posting_to_another_path_is_not_found(
 
 
 def test_serve_without_a_ready_callback_just_serves(monkeypatch: pytest.MonkeyPatch) -> None:
-    served = []
-    monkeypatch.setattr(
-        HTTPServer, "serve_forever", lambda self: served.append(self.server_address)
-    )
-    serve(open_memory_store(MemoryMedium()), port=0)
-    [(host, port)] = served
+    # Nobody is told the server, so the test takes it as it starts to listen.
+    servers: list[http_ingest.IngestServer] = []
+    listening = threading.Event()
+    activate = http_ingest.IngestServer.server_activate
+
+    def activated(server: http_ingest.IngestServer) -> None:
+        activate(server)
+        servers.append(server)
+        listening.set()
+
+    monkeypatch.setattr(http_ingest.IngestServer, "server_activate", activated)
+    serving = in_background(serve, open_memory_store(MemoryMedium()), port=0)
+    assert listening.wait(5), "serve did not listen within 5 s"
+    [server] = servers
+    host, port = server.server_address[:2]
     assert host == "127.0.0.1"
-    assert port > 0
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as r:
+        assert r.read() == b"OK"
+    server.stop()
+    serving.result(5)
 
 
 # --- Prometheus remote write 1.0 at /api/v1/write (docs/adr/0033) ---------------
@@ -439,8 +436,8 @@ def test_a_text_content_length_that_is_not_a_size_is_400(
 def test_a_text_body_over_limit_is_413_unread(
     server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
 ) -> None:
-    # The same limit as remote write, on the header: the writer's queue bounds
-    # memory only if each request in it is bounded (writer.MAX_QUEUE).
+    # The same limit as remote write, on the header: one request is in memory
+    # at a time, and this bounds it.
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     status, text = _raw_post(url, PATH, {"Content-Length": str(MAX_BODY + 1)})
@@ -1133,11 +1130,7 @@ def test_an_empty_label_value_from_any_path_is_a_400_naming_it() -> None:
     # No decoder sends one (they normalize), but a path that forgot to would
     # get the store's guard: the sample named in the 400, the rest written.
     store = open_memory_store(MemoryMedium())
-    writer = Writer(store)
-    future = writer.submit([({"__name__": "m"}, 1, 1.0), ({"__name__": "m", "b": ""}, 2, 1.0)])
-    assert writer.pump_once()
-    result = future.result(10)
-    writer.stop()
+    result = store.append_batch([({"__name__": "m"}, 1, 1.0), ({"__name__": "m", "b": ""}, 2, 1.0)])
     assert answer(result, []) == (400, b"sample 1: label 'b' has an empty value\n")
     assert result.lsns[0] is not None
     assert [dict(labels.pairs) for _, labels, _ in store.latest({})] == [{"__name__": "m"}]

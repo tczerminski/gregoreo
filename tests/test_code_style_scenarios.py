@@ -1190,7 +1190,6 @@ _WRITE_PATH = {
     ("gregoreo/facts/infrastructure/tenant_log.py", "TenantLog.append_encoded"): (0, 0),
     # Five below its early returns, the build's done callback, and the
     # folded `_step` with its inner `run`.
-    ("gregoreo/ingest/infrastructure/compactor.py", "Compactor.maybe_start"): (0, 8),
 }
 
 

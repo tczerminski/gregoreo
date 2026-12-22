@@ -130,18 +130,17 @@ IGNORES = [
     # A parameter with no annotation, which strict mode refuses: the drawn-type
     # check must pass it rather than fail on a missing hint.
     "tests/test_drawn_types.py: def draws(n, m: int) -> None:  # type: ignore[no-untyped-def]",
+    # A write to a read-only property, which must fail when it runs too.
+    "tests/test_compactor.py: job.state = compactor.Compactor.State.WRITING  # type: ignore[misc]",
     # Stand-ins a type cannot describe.
     # A subclass of a class made at run time.
     "tests/containers/conftest.py: class Logged(Handler):  # type: ignore[misc]",
-    # A proxy in a store's place.
-    "tests/test_compactor.py: self.stores[0] = self.through  # type: ignore[call-overload]",
     # psutil's Process, whose tuples can't be built.
     "tests/test_stack.py: process: psutil.Process = tree  # type: ignore[assignment]",
-    # A duck BatchResult, which is frozen.
-    "tests/test_writer.py: return Broken(store.append_batch(samples))  # type: ignore[return-value]",
     # Nothing behind an HTTP handler's factory: the class reads what it is
     # given only when a request comes, and the test makes none.
-    'tests/test_stdlib_overrides.py: "ingest": http_ingest.handler(cast(Any, None), 1.0),',
+    'tests/test_stdlib_overrides.py: "ingest": http_ingest.handler(cast(Any, None), 1.0, cast(Any, None)),',
+    'tests/test_stdlib_overrides.py: "ingest": http_ingest.handler(cast(Any, None), 1.0, cast(Any, None)),',
     'tests/test_stdlib_overrides.py: "query": query_http.handler(cast(Any, None), 0.0, 0.0, 1.0),',
 ]
 
@@ -174,8 +173,6 @@ PRAGMAS = [
     "gregoreo/ingest/domain/registry.py: case None:  # pragma: no branch (the two shapes and None are every case)",
     "gregoreo/ingest/infrastructure/build_child.py: def main(argv: Sequence[str]) -> int:  # pragma: no cover (runs in the child only)",
     'gregoreo/ingest/infrastructure/build_child.py: if __name__ == "__main__":  # pragma: no cover (runs in the child only)',
-    "gregoreo/ingest/infrastructure/compactor.py: def exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child only)",
-    "gregoreo/ingest/infrastructure/writer.py: def exit_process() -> None:  # pragma: no cover (it would end the test run)",
     'gregoreo/query/application/fact_text.py: case "delivery":  # pragma: no branch (every kind is a case)',
     "gregoreo/query/application/facts.py: case PhaseEntry():  # pragma: no branch (every entry kind is a case)",
     "gregoreo/query/application/fragments.py: case (  # pragma: no branch (every entry kind is a case)",
@@ -396,10 +393,6 @@ ANYS = [
     # value's parameter, so each row is checked where it is made (`_row`),
     # and the table holds the checked encoders under this one alias.
     "gregoreo/facts/infrastructure/audit_log.py: type _Encoder = Callable[[Audited, Any], AuditEntry]",
-    # `Callable[..., X]`: any arguments, unchecked. threading.Timer's own
-    # signature (interval, function, args, kwargs), which a test replaces
-    # with a timer it fires by hand.
-    "gregoreo/ingest/infrastructure/compactor.py: timer: Callable[..., threading.Timer] = threading.Timer,",
 ]
 
 
@@ -454,10 +447,6 @@ NOQAS = [
     "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
     "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
     "gregoreo/ingest/infrastructure/build_child.py: except Exception as error:  # noqa: BLE001 (reported to the parent, as a failed build)",
-    "gregoreo/ingest/infrastructure/compactor.py: except BaseException as error:  # noqa: BLE001 (gives up the build)",
-    "gregoreo/ingest/infrastructure/compactor.py: except Exception as error:  # noqa: BLE001 (gives up the build)",
-    "gregoreo/ingest/infrastructure/writer.py: except Exception as error:  # noqa: BLE001 (a failed log: refuses, and exits)",
-    "gregoreo/ingest/infrastructure/writer.py: except Exception as error:  # noqa: BLE001 (a failed log: refuses, and exits)",
     "gregoreo/query/application/single_flight.py: except Exception:  # noqa: BLE001 (raises it as LogRefused, by its text)",
 ]
 

@@ -161,8 +161,8 @@ select = [
 ]
 ignore = [
     # A lambda around a call looks needless, but it reads the name when it is
-    # called, not when it is made: `compactor(lambda work: writer.post(work))`
-    # stands before the line that makes `writer`. The fix reads the name at once,
+    # called, not when it is made: `page_renderers(…, lambda: live.newest())`
+    # stands before the line that makes `live`. The fix reads the name at once,
     # an unbound name or the wrong object. The rule cannot tell the two apart,
     # and each lambda it finds here is of that kind.
     "PLW0108",  # unnecessary-lambda

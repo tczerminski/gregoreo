@@ -38,7 +38,7 @@ def _renamed(cls: type) -> list[str]:
 # Made with nothing behind them: a handler class reads its closure only when a
 # request comes, never when it is made.
 _HANDLERS = {
-    "ingest": http_ingest.handler(cast(Any, None), 1.0),
+    "ingest": http_ingest.handler(cast(Any, None), 1.0, cast(Any, None)),
     "query": query_http.handler(cast(Any, None), 0.0, 0.0, 1.0),
 }
 
