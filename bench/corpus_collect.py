@@ -341,6 +341,7 @@ def _host_address() -> tuple[str, dict[str, str]]:
 
 
 def _wait(url: str, what: str, deadline_s: float = 60.0) -> None:
+    import urllib.error
     import urllib.request
 
     end = time.monotonic() + deadline_s
@@ -348,7 +349,10 @@ def _wait(url: str, what: str, deadline_s: float = 60.0) -> None:
         try:
             with urllib.request.urlopen(url, timeout=3):
                 return
-        except OSError:
+        except OSError as error:
+            if isinstance(error, urllib.error.HTTPError):
+                # A 503 while it starts: the error owns the open answer.
+                error.close()
             if time.monotonic() > end:
                 raise TimeoutError(f"{what} not ready after {deadline_s}s") from None
             time.sleep(0.5)

@@ -962,3 +962,20 @@ test here, and to the Rust port, which is tested against this version.
   gone; any other one is a review's to catch.
 - **Where:** ADR [0069](adr/0069-dead-code-is-a-gate.md),
   ADR [0070](adr/0070-tests-use-public-api-only.md).
+
+### A caught `HTTPError` is an open answer, and whoever catches it closes it
+
+- **You might expect:** `except OSError` around `urlopen` leaves nothing to
+  clean up: the call raised, so there is no answer to close.
+- **What happens instead:** an `HTTPError` is both the exception and the open
+  answer, with its socket and its body. One that is caught and dropped warns
+  at once (a `ResourceWarning`). One kept in a variable sits in a reference
+  cycle (the error, its traceback, the frame that holds the error), so only
+  the garbage collector frees it. pytest may then report it only at the end
+  of the session: every test passed, and the exit code is 1.
+- **Rule:** a poll that catches an `HTTPError` calls its `close()` before it
+  polls again. The status and the message stay readable after that.
+- **Where:** `eventually` in `tests/containers/conftest.py`, `_wait` in
+  `bench/corpus_collect.py`, `wait_healthy` in `bench/stack.py`,
+  `measure_vm` in `bench/corpus_compare.py`;
+  `tests/unclosed_answers.py` finds what a poll left open.

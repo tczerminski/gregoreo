@@ -64,6 +64,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -322,8 +323,10 @@ def wait_healthy(url: str, timeout: float = 30) -> None:
             with urllib.request.urlopen(f"{url}/health", timeout=1) as r:
                 if r.status == 200:
                     return
-        except OSError:
-            pass
+        except OSError as error:
+            if isinstance(error, urllib.error.HTTPError):
+                # A 503 while it starts: the error owns the open answer.
+                error.close()
         time.sleep(0.2)
     raise RuntimeError(f"{url} did not become healthy")
 
