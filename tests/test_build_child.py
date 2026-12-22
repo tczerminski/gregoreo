@@ -33,7 +33,7 @@ import pytest
 from gregoreo.facts.infrastructure.compacted import Built, build_from_path
 from gregoreo.facts.infrastructure.tenant_log import segment_name
 from tests.ingest_process import ROOT
-from tests.stores import open_disk_store
+from tests.stores import compact_inline, open_disk_store
 from tests.test_compaction_store import LOG, SEGMENT_SIZE, batch_at
 
 WAIT = 30  # seconds: only ever reached when a test is already failing
@@ -45,13 +45,17 @@ ENV = {**os.environ, "PYTHONPATH": str(ROOT)}
 def _segment(data: Path, *, series: int | None = None) -> tuple[str, bytes, int]:
     """A closed segment a real store wrote: its path, its log's id and its start.
 
+    Never the log's first: its start is 0, which a lost start would match.
     `series`: that many of them a batch, with values that do not compress,
     for a build of a chosen size; None for a few hundred bytes."""
     noise = random.Random(7)
     store = open_disk_store(data, segment_size=SEGMENT_SIZE)
     try:
         t = 0
-        while (start := store.compactable()) is None:
+        while not (start := store.compactable()):
+            if start == 0:
+                compact_inline(store)
+                continue
             t += 1
             assert t < 20, "no segment became compactable"
             store.append_batch(
@@ -68,6 +72,18 @@ def _run(command: list[str]) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
         command, cwd=ROOT, env=ENV, capture_output=True, timeout=WAIT, check=False
     )
+
+
+def _run_altered(change: str, command: list[str]) -> subprocess.CompletedProcess[bytes]:
+    """Run `main` as `command` would, in a child whose surroundings `change` altered first."""
+    script = (
+        "import ctypes, errno, os, sys\n"
+        "from gregoreo.ingest.infrastructure import build_child\n"
+        f"{textwrap.dedent(change)}\n"
+        "sys.exit(build_child.main(sys.argv[1:]))\n"
+    )
+    python, _, _, *arguments = command
+    return _run([python, "-c", script, *arguments])
 
 
 def _fifo(directory: Path) -> str:
@@ -137,6 +153,23 @@ def test_a_frame_cut_anywhere_is_refused(tmp_path: Path) -> None:
                 decode(frame[:cut])
         with pytest.raises(BadBuild):
             decode(frame + b"\x00")
+
+
+@pytest.mark.parametrize(
+    ("end", "why"),
+    [
+        (b"\x07\x02\x00\x00\x00a", "2 bytes expected at 9, 1 left"),
+        (b"\x07\x02\x00\x00\x00ab" + HASH + b"\x00\x00", "2 bytes after the frame"),
+        # Read as signed, this length is -1: a step back, onto 32 bytes left for the hash.
+        (b"\x07\xff\xff\xff\xff" + HASH[1:], "4294967295 bytes expected at 9, 31 left"),
+    ],
+    ids=["cut", "too long", "a length over 2 GiB"],
+)
+def test_a_refused_frame_says_where_it_went_wrong(end: bytes, why: str) -> None:
+    from gregoreo.ingest.infrastructure.build_child import BadBuild, decode
+
+    with pytest.raises(BadBuild, match=f"^{why}$"):
+        decode(b"\x01\x00\x00\x00" + end)
 
 
 @pytest.mark.parametrize(
@@ -225,11 +258,8 @@ def test_the_child_asks_to_die_with_its_parent_before_it_looks_for_it(tmp_path: 
     # at that moment, says so on stderr, and answers the truth.
     from gregoreo.ingest.infrastructure.build_child import command
 
-    script = textwrap.dedent(
+    child = _run_altered(
         """
-        import ctypes, os, sys
-        from gregoreo.ingest.infrastructure import build_child
-
         PR_GET_PDEATHSIG = 2  # linux/prctl.h
         getppid = os.getppid
 
@@ -240,12 +270,56 @@ def test_the_child_asks_to_die_with_its_parent_before_it_looks_for_it(tmp_path: 
             return getppid()
 
         os.getppid = asked
-        sys.exit(build_child.main(sys.argv[1:]))
-        """
+        """,
+        command(*_segment(tmp_path)),
     )
-    python, _, _, *arguments = command(*_segment(tmp_path))
-    child = _run([python, "-c", script, *arguments])
     assert (child.returncode, child.stderr) == (0, b"death signal 9\n")
+
+
+def test_a_child_that_cannot_ask_to_die_with_its_parent_builds_nothing(tmp_path: Path) -> None:
+    # An option prctl does not know: EINVAL. The segment is a FIFO nobody
+    # writes to, so a child that built all the same would never exit.
+    from gregoreo.ingest.infrastructure.build_child import command
+
+    child = _run_altered("build_child.PR_SET_PDEATHSIG = -1", command(_fifo(tmp_path), LOG, 0))
+    assert (child.returncode, child.stdout) == (1, b"")
+    [line] = child.stderr.decode().splitlines()
+    assert "prctl" in line
+    assert str(errno.EINVAL) in line
+
+
+def test_a_failure_with_a_message_of_many_lines_is_still_one_line(tmp_path: Path) -> None:
+    from gregoreo.ingest.infrastructure.build_child import command
+
+    child = _run_altered(
+        """
+        def fails():
+            raise ValueError("one\\ntwo")
+
+        os.getppid = fails
+        """,
+        command(*_segment(tmp_path)),
+    )
+    assert (child.returncode, child.stdout) == (1, b"")
+    [line] = child.stderr.decode().splitlines()
+    assert "one" in line
+    assert "two" in line
+
+
+def test_what_ends_the_child_is_no_failed_build(tmp_path: Path) -> None:
+    # Not an `Exception`: it passes through `main`, which reports nothing.
+    from gregoreo.ingest.infrastructure.build_child import command
+
+    child = _run_altered(
+        """
+        def ends():
+            raise SystemExit(7)
+
+        os.getppid = ends
+        """,
+        command(*_segment(tmp_path)),
+    )
+    assert (child.returncode, child.stdout, child.stderr) == (7, b"", b"")
 
 
 def test_the_child_ignores_sigint(tmp_path: Path) -> None:

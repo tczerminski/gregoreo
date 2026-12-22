@@ -95,6 +95,17 @@ WAIVERS: list[tuple[Waiver, tuple[str, ...]]] = [
         ),
     ),
     (
+        (
+            "gregoreo/ingest/infrastructure/build_child.py",
+            "main",
+            "reported to the parent, as a failed build",
+        ),
+        (
+            "tests/test_build_child.py::test_a_failed_build_exits_1_and_says_why",
+            "tests/test_build_child.py::test_what_ends_the_child_is_no_failed_build",
+        ),
+    ),
+    (
         ("gregoreo/ingest/infrastructure/compactor.py", "_built", "gives up the build"),
         (
             "tests/test_compactor.py::test_a_build_that_comes_back_as_a_base_exception_is_a_warning",
