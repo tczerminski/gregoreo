@@ -174,7 +174,7 @@ PRAGMAS = [
     "gregoreo/ingest/domain/registry.py: case None:  # pragma: no branch (the two shapes and None are every case)",
     "gregoreo/ingest/infrastructure/build_child.py: def main(argv: Sequence[str]) -> int:  # pragma: no cover (runs in the child only)",
     'gregoreo/ingest/infrastructure/build_child.py: if __name__ == "__main__":  # pragma: no cover (runs in the child only)',
-    "gregoreo/ingest/infrastructure/compactor.py: if stream is None:  # pragma: no cover (both are asked for as pipes)",
+    "gregoreo/ingest/infrastructure/compactor.py: if process.stdout is None:  # pragma: no cover (asked for as a pipe)",
     'gregoreo/query/application/fact_text.py: case "delivery":  # pragma: no branch (every kind is a case)',
     "gregoreo/query/application/facts.py: case PhaseEntry():  # pragma: no branch (every entry kind is a case)",
     "gregoreo/query/application/fragments.py: case (  # pragma: no branch (every entry kind is a case)",
@@ -450,6 +450,7 @@ NOQAS = [
     "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
     "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
     "gregoreo/ingest/infrastructure/build_child.py: except Exception as error:  # noqa: BLE001 (reported to the parent, as a failed build)",
+    "gregoreo/ingest/infrastructure/compactor.py: errors = tempfile.TemporaryFile()  # noqa: SIM115 (open until the child ended, not a with)",
     "gregoreo/ingest/infrastructure/compactor.py: process = subprocess.Popen(  # noqa: S603 (this interpreter, a module of gregoreo's)",
     "gregoreo/query/application/single_flight.py: except Exception:  # noqa: BLE001 (raises it as LogRefused, by its text)",
 ]
