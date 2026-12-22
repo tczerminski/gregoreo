@@ -44,7 +44,7 @@ def main() -> None:
     )
     publish_p.add_argument("results", type=Path)
     compaction_p = sub.add_parser(
-        "compaction", help="the writer's fsyncs per roll for each segment of a data directory"
+        "compaction", help="ingest's fsyncs per roll for each segment of a data directory"
     )
     compaction_p.add_argument("data", type=Path, help="a data directory with segments in wal/")
     compaction_p.add_argument(

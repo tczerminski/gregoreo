@@ -242,17 +242,23 @@ row is at most 64 segments however long its history.
 
 **Build (compaction).** Making a `.col`'s records from a closed `.seg`, and
 proving them lossless by expanding them back and comparing byte for byte.
-Done by a child process of `ingest` (`compacted.build_from_path`), never by
-the writer thread; it only reads.
+Done by a child process of `ingest` (`compacted.build_from_path`), never on
+`ingest`'s own thread; it only reads.
 → [ADR 0040](adr/0040-compacted-segments.md),
 [`compacted.py`](../gregoreo/facts/infrastructure/compacted.py)
 
 **Build child (`build_child.py`).** A plain child process that builds one
-segment's `.col` and writes it to its standard output as a *build frame*:
-the record count, each record's type, length and payload, and the physical
-hash. Anything that is not one whole frame is refused (`BadBuild`). It dies
-with its parent and writes nothing on disk. Not the *spawn pool*'s worker,
-which answers with a pickle; nothing in `ingest` starts it yet.
+segment's `.col` and writes it to its standard output as a *build frame*.
+The `Compactor` starts one per build. It dies with its parent and writes
+nothing on disk.
+→ [`build_child.py`](../gregoreo/ingest/infrastructure/build_child.py)
+
+**Build frame (`build_child.encode`, `decode`).** A whole build as bytes, on
+the pipe between a *build child* and `ingest`: the record count, each
+record's type, length and payload, and the `.col`'s physical hash. Anything
+that is not one whole frame is refused (`BadBuild`). It is never on disk:
+not a record's own framing in a `.col` (a header with a CRC), nor
+`COL_FRAME`, a record inside the `.col`.
 → [`build_child.py`](../gregoreo/ingest/infrastructure/build_child.py)
 
 **Builder.** What builds a `.col`: `compacted.build`, run by `ingest`'s
@@ -439,7 +445,7 @@ it replaces it. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **`COL_RECORD_TARGET`.** How large a `.col` record gets (64 KiB): blocks are
 packed into records, and streams cut into records, up to it. Every record
-is one fsync on the writer thread, so this sets how many fsyncs a
+is one fsync on `ingest`'s one thread, so this sets how many fsyncs a
 compaction costs. Not the block size (`MAX_BLOCK_SAMPLES`).
 → [ADR 0040](adr/0040-compacted-segments.md), "Packed records"
 
@@ -484,11 +490,13 @@ expand to the segment, or does not seal. A bug in the builder or the
 slices, never damage on disk (that is `WALCorrupted`). The job is cancelled
 and the `.seg` stays. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**`Compactor`.** What drives compaction in `ingest`: after each batch it asks
-the store for a `compactable` segment, sends the build to its spawn pool,
-and posts the slices and the commit to the writer thread. Enforces
-`TIMEOUT_S` and `RETRY_AFTER_S`. Not the builder; it writes nothing itself.
-→ [ADR 0040](adr/0040-compacted-segments.md), [`compactor.py`](../gregoreo/ingest/infrastructure/compactor.py)
+**`Compactor`.** What drives compaction in `ingest`: a finite state machine
+(`Compactor.State`: `IDLE`, `BUILDING`, `WRITING`) that the *serve loop*
+moves by `step()` between two requests. It asks the store for a
+`compactable` segment, starts a *build child* for it, and has the store
+write the slices and commit. Enforces `TIMEOUT_S` and `RETRY_AFTER_S`. Not
+the builder.
+→ [compaction.md](../gregoreo/compact/docs/compaction.md), [ADR 0040](adr/0040-compacted-segments.md), [`compactor.py`](../gregoreo/ingest/infrastructure/compactor.py)
 
 **Composition root (`gregoreo/__main__.py`, `gregoreo/deliver/compose.py`).**
 The one module of a process that builds its adapters and hands them to
@@ -554,15 +562,6 @@ a node_exporter, with one series repaired after anonymizing
 decimals its exporter wrote, refused beyond 2 ulp, recorded in
 `meta.rounded`). → [ADR 0041](adr/0041-codec-corpus.md),
 [`bench/corpus/README.md`](../bench/corpus/README.md)
-
-**Crash-only.** The rule that whatever ends the writer thread other than
-`Writer.stop` ends `ingest`'s process too: `on_fatal` is called once and the
-process exits (70), and the way back is recovery from the WAL. **Fail-stop**
-is its orderly case, a log failure; crash-only also covers anything else
-that escapes the writer thread's loop.
-→ [ADR 0033](adr/0033-remote-write-ingestion.md),
-"Amended 2026-12-22: the writer is crash-only",
-[`writer.py`](../gregoreo/ingest/infrastructure/writer.py)
 
 **Crash sweep.** A test that cuts a scenario at every write (or every
 system call) it makes, one cut per run, and checks what recovery makes of
@@ -805,8 +804,7 @@ cause `series_dropped`. Its samples stay in their segments until those are
 deleted. Its ID is never reused. → [ADR 0030](adr/0030-dropping-series.md)
 
 **Durable LSN (`durable_lsn`).** The LSN of the newest synced record the
-store has applied, shown at `/status`. Ahead of `as_of_lsn` means the
-writer is stuck (a notifier blocking a delivery round).
+store has applied, shown at `/status`.
 → [ADR 0038](adr/0038-problems-are-facts.md),
 [`problems.py`](../gregoreo/facts/domain/problems.py)
 
@@ -935,11 +933,10 @@ config row is `EpisodeConfigRow` (evidence.py), which always has its `change`. B
 → `query/application/facts.py`, [ADR 0068](adr/0068-types-are-checked-at-the-strictest-level.md)
 
 **Fail-stop.** What `ingest` does when the log fails at runtime (a failed
-write or sync): it stops accepting, answers what waits with 503, and exits
-70, so a supervisor restarts it and recovery replays the log. Not retried
-in place: a failed fsync can't be trusted (fsyncgate). Not used for a
-failed compaction build, which loses nothing. The orderly case of the
-**Crash-only** rule. → [ADR 0039](adr/0039-the-disk-medium.md)
+write or sync): it logs one critical line and exits 70 at once, with no
+answer and no close, so a supervisor restarts it and recovery replays the
+log. Not retried in place: a failed fsync can't be trusted (fsyncgate). Not used for a
+failed compaction build, which loses nothing. → [ADR 0039](adr/0039-the-disk-medium.md)
 
 **`finish_recovery`.** The step after every recovered event was read: the
 repairs (torn tails cut, superseded catalog generations and a settled
@@ -1077,7 +1074,7 @@ disk.
 **Injected option.** An argument of a constructor or an opener through
 which a test gives its own part, to place events without a real clock,
 thread or process: `LiveShard`'s `coalescing_wait`, a store's `clock`, the
-compactor's `executor_factory`, the series cache's `feed`. gregoreo runs
+Compactor's `start_build`, the series cache's `feed`. gregoreo runs
 with the default or, where there is none (`feed`), with what its
 composition root passes. Not a *test seam*, which nothing in `gregoreo/`
 calls. → [ADR 0070](adr/0070-tests-use-public-api-only.md)
@@ -1449,11 +1446,6 @@ plot and off the dot, saying its series
 sample its transition, cause and LSN (the marker's `data-decision`).
 → [ADR 0045](adr/0045-query-process-and-explain.md), "The chart's point readout"
 
-**Posted item (`Writer.post`).** Work queued to the writer thread from any
-thread, run in order between batches. How compaction's slices and commit
-reach the log without a lock. Never refused for a full queue; dropped once
-the writer stopped. → [ADR 0040](adr/0040-compacted-segments.md), [`writer.py`](../gregoreo/ingest/infrastructure/writer.py)
-
 **Predecessor check (`_predecessor`).** The first replayed segment's
 `PREV_HASH` must equal the chain hash its own snapshot's manifest lists
 last (no hash for the log's first segment): the oldest link of the chain,
@@ -1637,7 +1629,7 @@ deletions. → [ADR 0029](adr/0029-retention-ttl-per-tenant.md), [ADR 0042](adr/
 deleted. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **`RETRY_AFTER_S`.** How long (60 s) after a failed build the same segment
-may be tried again, checked at the next trigger. Compaction goes oldest
+may be tried again, traffic or not. Compaction goes oldest
 first, so newer segments wait behind it (head-of-line blocking).
 → [ADR 0040](adr/0040-compacted-segments.md)
 
@@ -1813,6 +1805,13 @@ check's snapshot section holds per series, in its own 23-byte codec
 (`SeriesState.encode`, `SeriesState.decode`).
 → [`checks/series_state.py`](../gregoreo/facts/domain/checks/series_state.py)
 
+**Serve loop (`serve`, `IngestServer`).** The whole of `ingest` once it has
+started, on its one thread: one request, read, written, checked and
+answered, then one step of the *Compactor*, and again. A signal ends it
+after the request in hand; a log failure ends the process there
+(*fail-stop*).
+→ [`http_ingest.py`](../gregoreo/ingest/adapters/remote_write/http_ingest.py)
+
 **Shard.** One WAL and its one writer, `ingest`: the unit that orders
 facts. Every page of the shard explorer is one shard's. Today a shard is
 one *tenant*, one to one; the two words stay apart because a tenant is the
@@ -1881,9 +1880,9 @@ the chain hash. Not `expand`, which rebuilds every record.
 → [ADR 0040](adr/0040-compacted-segments.md), "Retention deletes a `.col`
 without decoding a block"
 
-**Slice (compaction).** One posted item's share of a `.col`'s records (at
-most 256 KiB), appended by the writer between two batches, so no batch
-waits behind a whole segment's writes. → [ADR 0040](adr/0040-compacted-segments.md)
+**Slice (compaction).** One step's share of a `.col`'s records (at most
+256 KiB), appended between two requests, so none waits behind a whole
+segment's writes. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **Snapshot.** The store's derived state, written at the start of every
 segment: check states, pending notifications, the delivery position, each
@@ -1907,11 +1906,6 @@ only (whitespace, the order of members, the token of a float, string
 escapes) to make the canonical bytes; it never repairs a value.
 → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 7.6;
 [ADR 0057](adr/0057-the-check-language-standard.md)
-
-**Spawn pool (`spawn_pool`).** The compactor's default executor: one worker
-process, started by spawn (a fresh Python interpreter, not a fork of
-`ingest`), so the build's CPU work doesn't hold the GIL against the writer.
-It exits with `ingest`. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **Staleness (`stale_after`, planned).** In continuous aggregation across
 series, the data-time silence after which a series drops out of an
@@ -1994,8 +1988,7 @@ discarded scratchpad leaves nothing behind. *Deciding* asks each check for them.
 a test needs to drive or observe behaviour deterministically, since tests
 use public names only:
 `MemoryMedium.crash`, `tear`, `fail_after`, `failure_pending`, `content`
-and `replace` (with `TORN`, a torn record) and `Writer.pump_once` (the
-crash model's), `LiveShard.followers`, `LiveShard.parked`,
+and `replace` (with `TORN`, a torn record; the crash model's), `LiveShard.followers`, `LiveShard.parked`,
 `SeriesCache.hot_bytes`, `TimeSeriesStore.held`. Documented where it is
 defined, and kept by an entry in the *dead-code whitelist* unless
 `gregoreo/` uses the same name elsewhere. Not a value a test reads as its
@@ -2030,8 +2023,8 @@ narrower segment, and every row strip's column, says its state in its title
 simulated days on a fake clock (scrapes, rolls, compactions, retention,
 drops, restarts), checking it at every simulated hour against a trivially
 simple model and against a twin that keeps every `.seg`. `TimeLapse`, with
-fixed scripts and drawn ones; `_WriterLapse` runs the same through a
-`Writer` and a `Compactor`. Every restart is a local start, compared at
+fixed scripts and drawn ones; `_CompactorLapse` runs the same with its
+compactions stepped by a `Compactor`. Every restart is a local start, compared at
 once with a full-read start on a copy of the medium, and the held samples are
 checked against their bound every hour; `verify_log` runs at the end.
 → [ADR 0024](adr/0024-tested-like-sqlite.md), [ADR 0042](adr/0042-local-recovery.md),
@@ -2169,16 +2162,6 @@ UTF-8: `encode_str`, `decode_str`), its one labels format (`encode_labels`,
 decision codec do not import each other; every codec imports them from
 here.
 → [`facts/infrastructure/wire.py`](../gregoreo/facts/infrastructure/wire.py)
-
-**Writer thread.** The thread that owns the store once `Writer.start` has
-computed the first view on its caller's thread: from then on it alone calls
-the store. It merges waiting
-HTTP requests into batches and runs posted items (compaction steps) between
-them. Only it changes the medium. It reads the store through `Writer.Store`,
-the port of the four members it calls (`append_batch`, `close`,
-`on_durable`, `status_view`), which `TimeSeriesStore` satisfies
-structurally. → [ADR 0033](adr/0033-remote-write-ingestion.md),
-[`writer.py`](../gregoreo/ingest/infrastructure/writer.py)
 
 **Zone toggle (`page_parts.ZONE_TOGGLE`, `static/zone.js`).** The `local |
 UTC` pair of buttons at the end of every page's header bar: which zone the

@@ -87,25 +87,21 @@ recorded. A gotcha that spans packages stays in the root
   [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md)
   (amendment 2026-12-20).
 
-### The writer thread ending ends the process
+### A log failure ends the process with no answer to anyone
 
-- **You might expect:** a `SystemExit` or another `BaseException` raised on
-  the writer thread (in a batch, a posted item, or while it reports a log
-  failure) ends that thread only, and the server keeps answering.
-- **What happens:** the writer is crash-only. Ending any way but `stop()`
-  calls `on_fatal`, once, and the process exits (70). The first view is
-  computed by `start()` on its caller's thread before the thread exists, so
-  what it raises comes out of `start()` unchanged and no thread is started.
-  Through `serve`, the exit is not at once: `serve`'s `on_fatal` shuts the
-  server down and returns, the writer thread then closes the store, and the
-  process exits only after the handlers' `close_timeout`. The dying batch's
-  senders get no answer (no refusal is set, unlike after a log failure),
-  and a close that hangs holds the exit. A known limit of the writer thread.
-- **Why:** a server whose writer is gone would queue requests nobody writes.
-  One way out (the process ends) and one way back (recovery from the WAL).
-- **Where:** `Writer.start` in `gregoreo/ingest/infrastructure/writer.py`;
-  ADR [0033](../../../docs/adr/0033-remote-write-ingestion.md) (amendment
-  2026-12-22); `tests/test_writer.py`.
+- **You might expect:** the request whose write failed hears a 503, and
+  `ingest` closes its store before it exits.
+- **What happens:** what `append_batch` or a compaction step raises is one
+  critical line, then `os._exit(70)`. The sender in hand and those that wait
+  see a dropped connection, and nothing is closed. They resend; what was
+  durable already is a duplicate.
+- **Why:** an answer and a `close()` can each hang on the disk that failed,
+  and a process that hangs in its exit looks alive to its supervisor.
+- **An error while decoding is not one:** it cannot have touched the store.
+  It is a traceback on stderr and a dropped connection, and `ingest` goes on.
+- **Where:** `log_failure_exits` in
+  `gregoreo/ingest/adapters/remote_write/http_ingest.py`;
+  `tests/test_serve_loop.py`, `tests/test_one_thread.py`.
 
 ## Delivery
 
@@ -183,19 +179,18 @@ recorded. A gotcha that spans packages stays in the root
   ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("Who builds, who writes, who
   commits").
 
-### A failed compaction is retried quietly, and an idle tenant retries only when it writes
+### A failed compaction is retried quietly
 
-- **You might expect:** a compaction that fails stops `ingest`, shows on
-  `/status`, or is retried on a timer until it works.
-- **What happens:** a build that raises, a child that dies, a build past the
-  10-minute timeout (its child is killed), a pool that can't be started, or
-  a job cancelled by retention: each logs one WARNING (logger
+- **You might expect:** a compaction that fails stops `ingest` or shows on
+  `/status`.
+- **What happens:** a build that raises, a child that dies or cannot start, a
+  build past the 10-minute timeout (its child is killed), or a job cancelled by
+  retention: each logs one WARNING (logger
   `gregoreo.ingest.infrastructure.compactor`) and nothing else. No fact in the log,
   no `/status` problem, no fail-stop. The `.seg` stays, valid, and is tried
-  again once 60 s have passed, at the next trigger: a batch, or another
-  job's end. No timer retries it, so a tenant that went idle retries when it
-  writes again. If retention deleted the segment meanwhile, there is
-  nothing to retry: the next segment starts at once, with no delay.
+  again once 60 s have passed, in an idle tenant too. If retention deleted the
+  segment meanwhile, there is nothing to retry: the next segment starts at
+  once, with no delay.
 - **A segment that fails every time holds up all the others:** compaction
   goes oldest first, so every newer segment waits behind it and stays a
   `.seg`. The cost is the whole backlog's disk, not one segment's, until
@@ -207,34 +202,65 @@ recorded. A gotcha that spans packages stays in the root
   `.col`, and a `.seg` left among them would break that rule (ADR [0040](../../../docs/adr/0040-compacted-segments.md),
   head-of-line blocking).
 - **Why:** the `.seg` is whole, so a failed compaction loses nothing; a
-  fail-stop would turn a disk-saving chore into an outage. The writer does
-  only what an item on its queue asks (no timer), and the delay keeps a
-  segment that fails every time from a hot loop of spawns. A failure of the
-  writer's own appends or sync to the `.col` is different: that is the log's
+  fail-stop would turn a disk-saving chore into an outage. The delay keeps a
+  segment that fails every time from a hot loop of children. A failure of
+  `ingest`'s own appends or sync to the `.col` is different: that is the log's
   disk failing, and it is fail-stop (exit 70) like any other.
 - **Where:** `gregoreo/ingest/infrastructure/compactor.py` (`TIMEOUT_S`,
-  `RETRY_AFTER_S`, `maybe_start` and its `_given_up`), ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("Who builds, who
-  writes, who commits": the protocol, and work reaching the writer as
-  posted items, never a timer);
+  `RETRY_AFTER_S`, `step` and its `_given_up`), ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("Who builds, who
+  writes, who commits");
   `test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_delay`.
 
-### `ingest` runs a second Python process
+### Compaction can make no progress on an overloaded machine
 
-- **What happens:** from its first compaction on, `ingest` has a child process
-  (`python -c "from multiprocessing.spawn import spawn_main; ..."`, beside
-  multiprocessing's resource tracker). It reads closed segments and builds
-  their `.col`; it never writes. It stays for the next job, and exits with
-  `ingest`: on SIGTERM, after a fail-stop, and after a `kill -9` too (it waits
-  on its parent and exits once it's gone). A build stuck past the timeout is
-  killed, and a new child is spawned for the next job. The child ignores
-  Ctrl-C (SIGINT reaches the whole foreground process group): `ingest` stops
-  on it and kills the child as it closes, so a build in flight never turns
-  into an error on the writer's side.
-- **Why:** building a `.col` is CPU work in Python; on a thread of `ingest` it
-  would hold the GIL against the writer, which would make alerts late. A
-  fork would copy `ingest` mid-flight; spawn starts a clean interpreter.
-- **Where:** `gregoreo/ingest/infrastructure/compactor.py` (`spawn_pool`), ADR
+- **You might expect:** a slow machine compacts late, but compacts.
+- **What happens:** the oldest closed segment is always the next one. When
+  children start more slowly than segments fill, the backlog grows to the
+  TTL, and retention then deletes each segment before its child opens it: a
+  WARNING per build, and no `.col` at all.
+- **Measured** with 1 KiB segments, a 2 s TTL and 6 CPUs under 12 busy loops:
+  1 run of 3 gave up 56 builds in a row and made no `.col` in 30 s; with the
+  sender paused, 0 of 4. Few runs, so only an indication, and far from real
+  sizes: a 64 MiB segment under a TTL of days leaves a child's start, a
+  fraction of a second, no part to play.
+- **Why it is accepted:** a segment lost this way was due for deletion, so no
+  sample anyone wanted is lost. The cost is disk, a `.seg`'s size instead of
+  a `.col`'s, bounded by the TTL. Choosing a younger segment would leave a
+  `.seg` among the `.col`s.
+- **Where:** `TenantLog.compactable`, `Compactor.step`; `tests/test_kill9.py`
+  pauses its sender for this reason.
+
+### `ingest` runs a second Python process while it compacts
+
+- **What happens:** each build is a child process
+  (`python -m gregoreo.ingest.infrastructure.build_child ...`), one at a time.
+  It reads one closed segment, writes its `.col` to its standard output, and
+  exits; it writes nothing on disk. It ends with `ingest`: killed on SIGTERM
+  and past its timeout, and by the kernel after a fail-stop or a `kill -9`.
+  It ignores Ctrl-C (SIGINT reaches the whole foreground process group), so
+  a build in flight never looks like a failed one while `ingest` stops.
+- **Why:** building a `.col` is CPU work in Python; on `ingest`'s one thread
+  it would hold up every request, which would make alerts late.
+- **Where:** `gregoreo/ingest/infrastructure/build_child.py`, `child_build` in
+  `gregoreo/ingest/infrastructure/compactor.py`, ADR
   [0040](../../../docs/adr/0040-compacted-segments.md) ("Who builds, who writes, who commits").
+
+### Where `prctl` is forbidden, nothing is ever compacted
+
+- **You might expect:** a sandbox that forbids `prctl` (a seccomp profile)
+  costs only the child's tie to its parent.
+- **What happens:** the child asks the kernel to die with its parent
+  (`PR_SET_PDEATHSIG`) before it builds. If that fails, so does the build,
+  every time: a WARNING per retry delay that names `prctl`, and every closed
+  segment stays a `.seg` until retention deletes it.
+- **Why:** the `.seg` is whole, so nothing is lost and the WARNING says why. A
+  child without the tie could be left behind by a `kill -9`, one per restart,
+  with nothing to show for it.
+- **The tie is to a thread, not to the process:** the kernel sends the signal
+  when the parent's *thread* that started the child ends. `ingest` has one
+  thread, so it is the same moment. A program that starts a build from a
+  short-lived thread loses the child when that thread ends.
+- **Where:** `main` in `gregoreo/ingest/infrastructure/build_child.py`.
 
 ### The newest closed segment is never compacted
 
@@ -257,18 +283,3 @@ recorded. A gotcha that spans packages stays in the root
   that fails (`/dev/full`) covers a size below the buffer's and one above.
 - **Where:** `gregoreo/ingest/infrastructure/build_child.py` (`main`),
   `tests/test_build_child.py` (`test_a_build_that_cannot_be_written_is_a_failed_build`).
-
-### A process pool's worker outlives a parent that was killed
-
-- **What happened:** with a plain `ProcessPoolExecutor`, a `kill -9` of the
-  parent (or `os._exit`, which fail-stop uses) left the worker and
-  multiprocessing's resource tracker running, orphaned, waiting for work
-  for ever. The worker holds its own end of the call queue, so it never
-  sees EOF. Every restart of `ingest` would have leaked one. It was found by
-  hand while writing the Compactor; no test had killed a parent with a
-  live pool.
-- **Rule:** a test that kills a process with children checks that the
-  children go too. The pool's initializer waits on the parent's sentinel
-  and exits with it.
-- **Where:** `gregoreo/ingest/infrastructure/compactor.py` (`exit_with_parent`),
-  `tests/test_compactor.py` (`test_a_worker_dies_with_its_parent`, `-m process`).
