@@ -314,14 +314,14 @@ class Writer:
 
     def start(self) -> None:
         """Start the writer thread; returns once it has published the first view
-        (or, if that failed, once the thread has closed the store).
+        (or, if that failed, raises once this call has closed the store).
 
         Waits for it so that a server started after this never meets a
         writer with no view yet: `status` is set from here on. The first view
         is computed on the writer thread like every other, which owns the
         store from here on. If computing it raises anything (a bug, even a
-        SystemExit), the thread closes the store and ends, every request is
-        refused, and this call raises what it raised: a process that cannot
+        SystemExit), the thread refuses every request and ends, and this call
+        closes the store and raises what it raised: a process that cannot
         say its status does not start serving."""
 
         def _run() -> None:
@@ -340,12 +340,14 @@ class Writer:
             except BaseException as error:  # noqa: BLE001 (refuses every request, closes the store)
                 self._refuse(Stopped, f"the writer could not start ({error!r})")
                 self._start_error = error
-                # Closed before start() hears of it: it must not return while
-                # this thread still holds the store.
-                try:
-                    self._store.close()
-                finally:
-                    self._started.set()
+                # The thread gives the store up here and never touches it
+                # again; start() closes it on the caller's thread. Closing it
+                # here before setting `_started` was the other order, and it
+                # rests on that order alone: set first, start() could return
+                # while this thread still held the store, a race no test sees
+                # without a sleep. With the close on the caller's path, start()
+                # cannot return before it.
+                self._started.set()
                 return
             self._started.set()
             try:
@@ -367,7 +369,12 @@ class Writer:
         self._thread.start()
         self._started.wait()
         if self._start_error is not None:
-            raise self._start_error
+            # The thread has given the store up (above). A close that fails
+            # too is kept as the start error's context, not raised instead.
+            try:
+                self._store.close()
+            finally:
+                raise self._start_error
 
     def stop(self) -> None:
         """Answer 503 to whatever waits, let the batch being written finish, then

@@ -93,11 +93,11 @@ recorded. A gotcha that spans packages stays in the root
   and anything else that ends the writer thread stays on that thread.
 - **What happens:** whatever ends the writer thread before it publishes the
   first view, a `SystemExit` or a `KeyboardInterrupt` included, is caught
-  there: the thread refuses every request and closes the store, and
-  `start()` raises the same object on the caller's thread. The other broad
-  handlers of gregoreo let such an exception pass, but for a compaction's
-  build, whose future holds what the child raised (ADR
-  [0071](../../../docs/adr/0071-lint-rule-families.md)).
+  there: the thread refuses every request and gives the store up, and
+  `start()` closes the store and raises the same object on the caller's
+  thread. The other broad handlers of gregoreo let such an exception pass,
+  but for a compaction's build, whose future holds what the child raised
+  (ADR [0071](../../../docs/adr/0071-lint-rule-families.md)).
 - **Why:** `start()` waits for the thread's first view. A death the thread
   did not catch would leave it waiting for ever, and the exception would
   go to `threading.excepthook`, a traceback on stderr that nobody answers.
