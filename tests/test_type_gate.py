@@ -94,7 +94,7 @@ def _sources() -> dict[str, str]:
 
 # The ignores the type checker is told, each where a test does on purpose
 # what the types rule out, and each with its why-comment at the line. All in
-# tests/: gregoreo/ and bench/ have none, and no file has a cast.
+# tests/: gregoreo/ and bench/ have none, and only one file has casts.
 IGNORES = [
     # A value of the wrong type, passed on purpose: the run-time refusal of
     # what the annotations already rule out is what the test checks.
@@ -123,6 +123,7 @@ IGNORES = [
     # their own types rule out; the error value must survive each.
     "tests/test_event_log.py: def __name__(cls) -> str:  # type: ignore[override]",
     "tests/test_event_log.py: def __name__(cls) -> str:  # type: ignore[override]",
+    "tests/test_event_log.py: def __name__(cls) -> str:  # type: ignore[override]",
     "tests/test_event_log.py: def __name__(cls) -> int:  # type: ignore[override]",
     "tests/test_event_log.py: def __name__(cls) -> _Sly:  # type: ignore[override]",
     "tests/test_event_log.py: return 42  # type: ignore[return-value]",
@@ -138,6 +139,10 @@ IGNORES = [
     "tests/test_stack.py: process: psutil.Process = tree  # type: ignore[assignment]",
     # A duck BatchResult, which is frozen.
     "tests/test_writer.py: return Broken(store.append_batch(samples))  # type: ignore[return-value]",
+    # Nothing behind an HTTP handler's factory: the class reads what it is
+    # given only when a request comes, and the test makes none.
+    'tests/test_stdlib_overrides.py: "ingest": http_ingest.handler(cast(Any, None), 1.0),',
+    'tests/test_stdlib_overrides.py: "query": query_http.handler(cast(Any, None), 0.0, 0.0, 1.0),',
 ]
 
 
