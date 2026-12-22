@@ -35,9 +35,13 @@ Two ways in:
 
 The annotations are read with `typing.get_type_hints` on every call (Python
 3.14 evaluates them lazily, closures included; about 8 µs a call, next to
-examples that take milliseconds). A name it cannot resolve, such as a type
-imported only under `TYPE_CHECKING`, fails that test with a `NameError`; read
-at collection, it stopped the whole session and named no test.
+examples that take milliseconds). Every annotation of the function is
+evaluated, a fixture's or a `parametrize` argument's too, though only the
+drawn ones are compared: a name it cannot resolve, such as a type imported
+only under `TYPE_CHECKING`, fails that test with a `NameError`, whichever
+parameter it annotates. Read at collection, it stopped the whole session and
+named no test; reading only the drawn names would take an evaluation per
+name, more code than the case is worth.
 
 Options were typeguard's `check_type` (a dependency, for the few forms below
 it would add), a mypy plugin reading strategies' inferred types (no mypy hook
@@ -56,14 +60,17 @@ What `matches` checks, exactly:
 - a `NewType` by its supertype: at run time a `SeriesId` is an `int`, so a
   plain `int` drawn for it passes (what is caught is `str` for `SeriesId`);
 - a `type` alias statement by its value;
-- the elements of a parameterized generic, by the value's kind: `tuple[X, Y]`
+- the elements under a builtin container or a `collections.abc` generic,
+  whose arguments are its elements, by the value's kind: `tuple[X, Y]`
   by length and position, `tuple[X, ...]` each element; a list, tuple, set or
   frozenset value under a one-argument generic (`list[int]`,
   `Sequence[int]`, `Collection[int]`) each element; a dict value under a
   two-argument one (`dict[str, int]`, `Mapping[str, int]`) each key and value;
 - any other value under a generic by the origin only: a `str` under
   `Sequence[int]`, any callable under `Callable[[int], str]`, any class under
-  `type[X]`.
+  `type[X]`; and any generic class of another module (the suite's own, or
+  `collections.deque`) by its origin only, since its arguments need not be
+  its elements (`class TwinList[T](list[tuple[T, T]])`).
 
 `Any` passes. Any other form (`Never`, `LiteralString`, a type variable) is
 refused with a `TypeError` that names it, so a new form is added here, not
@@ -117,8 +124,12 @@ def matches(value: object, annotation: object) -> bool:
     if not isinstance(value, (float, int) if cls is float else cls):
         return False
     # The elements, chosen by the value's kind; any other value by its origin
-    # alone (above). `isinstance(value, tuple)` beside `cls is tuple` is
-    # implied by the check above; it is there for mypy.
+    # alone (above). Only where the arguments are the elements: a generic
+    # class of another module may mean anything by them, and refusing an
+    # honest draw is as wrong as passing a lie. `isinstance(value, tuple)`
+    # beside `cls is tuple` is implied by the check above; it is there for mypy.
+    if cls.__module__ not in {"builtins", "collections.abc"}:
+        return True
     if cls is tuple and isinstance(value, tuple) and arguments:
         if arguments[-1] is Ellipsis:
             return all(matches(element, arguments[0]) for element in value)
