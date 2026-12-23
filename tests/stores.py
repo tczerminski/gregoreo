@@ -8,7 +8,7 @@ import os
 import weakref
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from functools import partial
-from typing import TYPE_CHECKING, Any, ClassVar, TypeIs, override
+from typing import Any, ClassVar, TypeIs, override
 
 from gregoreo import ingest
 from gregoreo.facts.domain import (
@@ -42,10 +42,8 @@ from gregoreo.facts.infrastructure.segments import RetainedSegments, base_of, se
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.store import Log, Quarantine, Segment
+from gregoreo.ingest.infrastructure.compaction import Compaction
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
-
-if TYPE_CHECKING:
-    from gregoreo.ingest.infrastructure.compaction import Compaction
 
 # The log each store a test opened was built over. The store keeps its log
 # private: it is the port the composition root injected, and a public way
@@ -331,24 +329,10 @@ def fd_path(fd: int) -> str:
 # compaction is claimed not to change.
 
 
-def _keeping_the_seg(_medium: Medium, start: int) -> Compaction:
-    """A job that builds segment `start`'s `.col` as any does, but on a medium of
-    its own, which goes with the job, and that leaves the segment held by its
-    `.seg`."""
-    from gregoreo.ingest.infrastructure.compaction import Compaction
-
-    class KeepsTheSeg(Compaction):
-        @override
-        def retire(self, segments: RetainedSegments) -> None:
-            self.close()
-
-    return KeepsTheSeg(MemoryMedium(), start)
-
-
 class KeepingLog(LogWriter):
     """A LogWriter that commits compactions without ever writing a `.col` to its medium.
 
-    Its two seams (docs/adr/0070) make it: the job it opens is `_keeping_the_seg`'s,
+    Its two seams (docs/adr/0070) make it: the job it opens is a `KeepsTheSeg`,
     so the records are checked, hashed, counted and sealed by the code that
     compacts, the fact is checked and appended by it too, and the manifest says
     `.col` and its size as the subject's does; and its reader is told
@@ -367,9 +351,21 @@ class KeepingLog(LogWriter):
     batches, set no limit.
     """
 
+    class KeepsTheSeg(Compaction):
+        """A job that builds segment `start`'s `.col` as any does, but on a medium of
+        its own, which goes with the job, and that leaves the segment held by its
+        `.seg`."""
+
+        def __init__(self, _medium: Medium, start: int) -> None:
+            super().__init__(MemoryMedium(), start)
+
+        @override
+        def retire(self, segments: RetainedSegments) -> None:
+            self.close()
+
     def __init__(self, medium: Medium, *args: Any, **kwargs: Any) -> None:
         kwargs.setdefault("new_reader", locked_reader(keeps_segs=True))
-        super().__init__(medium, *args, **kwargs, new_compaction=_keeping_the_seg)
+        super().__init__(medium, *args, **kwargs, new_compaction=KeepingLog.KeepsTheSeg)
         self._files = medium
 
     @override

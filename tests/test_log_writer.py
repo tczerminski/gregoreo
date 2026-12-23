@@ -6,7 +6,7 @@ import inspect
 import itertools
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
-from typing import TYPE_CHECKING, override
+from typing import override
 
 import pytest
 
@@ -48,6 +48,7 @@ from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.delivery import Notifier
+from gregoreo.ingest.infrastructure.compaction import Compaction
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import medium_tools
 from tests.faults import for_each_failure
@@ -63,9 +64,6 @@ from tests.log_tools import segment_file as _segment
 from tests.log_tools import verify_refuses as _verify_refuses
 from tests.stores import events_from, forget, whole_records
 from tests.test_quarantine import copy_of
-
-if TYPE_CHECKING:
-    from gregoreo.ingest.infrastructure.compaction import Compaction
 
 # --- segments -------------------------------------------------------------
 
@@ -651,8 +649,6 @@ def test_every_job_is_made_by_the_seam_for_its_segment_on_the_log_s_medium() -> 
     asked: list[tuple[Medium, int]] = []
 
     def new_compaction(medium: Medium, start: int) -> Compaction:
-        from gregoreo.ingest.infrastructure.compaction import Compaction
-
         asked.append((medium, start))
         return Compaction(medium, start)
 

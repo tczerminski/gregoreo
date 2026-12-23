@@ -25,8 +25,11 @@ The ceilings:
   list read from it); then 8 fewer when the decision ledger took a
   sample's LSN and event instead of its entry, and the three refusals
   that only narrowed the entry went. Its split follows the TLA+ spec;
-- `log_writer.py`: 1161, the size it moved to `ingest` with, once the
-  reading of a log had left it (`log_reader.py`);
+- `log_writer.py`: 911, once the reading of a log (`log_reader.py`), the open
+  `.col` (`compaction.py`) and the catalog (`catalog_writer.py`) had left it:
+  over the new-module bound, because what stays needs the whole log (what is
+  written, in which order, the roll, the recovery, the refusals of a delete);
+  about half of it is comments and docstrings, 422 lines are code;
 - `log_reader.py`: 769: 964 when the read moved to it, less the check of
   the files against the facts (`files_check.py`), then 29 more to refuse a
   second read and a hand-over once closed, then 11 more when it answered
@@ -62,7 +65,7 @@ SPLIT_DUE = {
     # (indentation) and from the strict type check (refusals, annotations,
     # the reasons of its pragmas, the log port's encoding): no new behaviour.
     "gregoreo/ingest/application/store.py": 2513 - 60 + 11 + 26 + 2 + 35 + 2 + 10 - 8,
-    "gregoreo/ingest/infrastructure/log_writer.py": 1161,
+    "gregoreo/ingest/infrastructure/log_writer.py": 911,
     "gregoreo/facts/infrastructure/log_reader.py": 769,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
     # The series' state of the one kind of check, held at the size it had
