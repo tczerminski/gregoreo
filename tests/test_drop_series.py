@@ -1013,9 +1013,12 @@ def test_catalog_files_without_a_complete_generation_are_refused() -> None:
     m, _ = _highest_compacted()
     name, records = _generation(m)
     end = next(i for i, r in enumerate(records) if r[1] == RecordType.CATALOG_END)
+    _, rtype, payload = records[end]
     del records[end:]  # as a crash while writing it would leave it, with no older one
     m.replace(name, records)
     restart_tools.refuses(m, "no complete catalog generation", checks=[])
+    m.replace(name, [(0, rtype, payload)])  # an end that ends nothing: damage, no crash's
+    restart_tools.refuses(m, "^no complete catalog generation$", checks=[])
 
 
 def test_a_catalog_end_counting_other_records_is_refused() -> None:

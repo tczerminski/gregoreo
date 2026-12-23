@@ -769,7 +769,7 @@ def test_catalog_disagreeing_with_a_segment_is_corruption() -> None:
 def test_segments_without_a_catalog_are_corruption() -> None:
     m = _rolled()
     m.delete(CATALOG)
-    restart_tools.refuses(m, "without a catalog", checks=[])
+    restart_tools.refuses(m, "^segments without a catalog$", checks=[])
     m.open(CATALOG)  # there, but without its header
     restart_tools.refuses(m, "no complete catalog generation", checks=[])
 

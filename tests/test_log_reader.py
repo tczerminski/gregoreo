@@ -12,6 +12,7 @@ that what it opened is closed after a failure at any call of the port.
 
 import contextlib
 import dataclasses
+import hashlib
 import itertools
 import os
 import shutil
@@ -38,7 +39,13 @@ from gregoreo.facts.domain.events import DomainEvent
 from gregoreo.facts.domain.series import Sample as SampleValue
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
-from gregoreo.facts.infrastructure.catalog import catalog_name, catalog_records
+from gregoreo.facts.infrastructure.catalog import (
+    CatalogHeader,
+    catalog_name,
+    catalog_records,
+    encode_catalog_end,
+    encode_catalog_header,
+)
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import TORN, Medium, MemoryMedium, Torn
@@ -682,6 +689,56 @@ def test_a_stale_generation_of_another_log_is_refused(tmp_path: Path, lsn: int) 
     assert files(medium) == before
 
 
+def test_the_leftovers_of_two_crashes_are_read_once_and_the_segment_deleted_first(
+    tmp_path: Path,
+) -> None:
+    # A roll and a catalog generation, both unfinished. The segment goes before
+    # the other stale files.
+    medium = _rolled(tmp_path, "rolled")
+    active = _segment_starts(medium)[-1]
+    unfinished = active + medium.size(segment_name(active))
+    medium.replace(segment_name(unfinished), [TORN], unfinished)
+    medium.replace(catalog_name(1_000_000), [TORN])
+    reads = medium_tools.ReadSpy(copied(medium))
+    _recovered(reads).close()
+    assert reads.reads[catalog_name(1_000_000)] == 1
+    spy = PortSpy(medium)
+    _recovered(spy).close()
+    assert [c for c in spy.changes if c.startswith("delete ")] == [
+        f"delete {segment_name(unfinished)}",
+        f"delete {catalog_name(1_000_000)}",
+    ]
+
+
+def test_a_later_whole_generation_without_a_segment_begins_a_log_that_goes_on_from_it() -> None:
+    # What happens today, not what should: no crash of a creation leaves a later
+    # generation, so this log lost its segments, as it did with one never
+    # finished (refused, above). With no series in it and no audit entry nothing
+    # says so, and a log is created from LSN 0, beside a catalog named later.
+    medium = _begun_states()["no segment"]
+    header = encode_catalog_header(CatalogHeader(LOG, 7))
+    end = encode_catalog_end(0, hashlib.sha256().digest())
+    medium.replace(
+        catalog_name(1_000),
+        [
+            (0, RecordType.CATALOG_HEADER, header),
+            (HEADER_SIZE + len(header), RecordType.CATALOG_END, end),
+        ],
+    )
+    reader = _reader(medium, locked=True)
+    with pytest.raises(LogNotCreated, match="no segment"):
+        reader.recover()
+    begun = reader.take_begun()
+    assert (begun.generation, begun.stale) == ((1_000, 7), (catalog_name(0),))
+    for file in (begun.catalog, begun.audit):
+        assert file is not None
+        file.close()
+    log = _recovered(medium)
+    assert log.next_series_id() == 7  # no ID the lost series had is given again
+    assert medium.names() == [AUDIT, catalog_name(1_000), segment_name(0)]
+    log.close()
+
+
 @pytest.mark.parametrize("start", [0, 1_000])
 def test_an_only_segment_never_begun_is_refused_unless_it_is_a_creation_s(start: int) -> None:
     # Segment 0 with a series cataloged, or a later segment: a log that lost
@@ -1251,6 +1308,16 @@ def test_a_compacted_segment_held_by_its_seg_is_read_only_when_told(
         assert (log.segments()[0].name, log.segments()[0].compacted) == (segment_name(0), False)
         assert log.manifest()[0].compacted  # the fact's word, as the subject's log says it
         log.close()
+
+
+def test_a_compacted_segment_with_neither_form_is_refused_for_its_col(tmp_path: Path) -> None:
+    # A log that keeps every `.seg` too: with none, its fact's `.col` is what is
+    # missing. Not the oldest, whose fact would be a deleted segment's history.
+    medium, _ = _two_compacted(tmp_path)
+    second = _segment_starts(medium)[1]
+    medium.delete(compacted_name(second))
+    refusal, _ = _outcome(medium, locked=True, keeps_segs=True)
+    assert str(refusal) == f"segment {second} was compacted, but its .col is missing"
 
 
 def test_a_deleted_segment_kept_is_read_only_when_told(tmp_path: Path) -> None:

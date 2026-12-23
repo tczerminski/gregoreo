@@ -54,7 +54,7 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_segment_header,
     hash_record,
 )
-from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.medium import TORN, Medium, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.segments import (
     FRAMING,
     RetainedSegments,
@@ -1180,6 +1180,21 @@ def test_a_damaged_head_is_refused_by_its_segment_s_name(*, newest: bool) -> Non
     start = seg.active if newest else seg.hot
     _patch(m, _segment(start), RecordType.SNAPSHOT, lambda p: p[:-1])
     _refused_as_found(m, f"^segment {start}: ")
+
+
+@pytest.mark.parametrize("newest", ["whole", "unfinished"])
+def test_a_closed_segment_s_head_cut_short_is_refused_at_its_lsn(newest: str) -> None:
+    # Nobody writes to a closed segment, so where its bytes stop being records
+    # is damage with a place, not a head a crash left unfinished. Read before
+    # the replay as the first one replayed, or, the newest without a whole
+    # snapshot, as the one that must have one.
+    m = MemoryMedium()
+    seg = rolled_log(m)
+    header, snapshot, *_ = whole_records(m, _segment(seg.hot))
+    m.replace(_segment(seg.hot), [header, TORN], seg.hot)
+    if newest == "unfinished":
+        m.replace(_segment(seg.active), m.content(_segment(seg.active))[:1], seg.active)
+    _refused_as_found(m, f"^segment {seg.hot}: WAL corrupted at LSN {snapshot[0]}$")
 
 
 def test_an_unfinished_col_with_a_fact_is_refused_and_closed() -> None:
