@@ -869,6 +869,33 @@ def test_an_only_segment_never_begun_is_refused_unless_it_is_a_creation_s(start:
     assert files(medium) == before
 
 
+@pytest.mark.parametrize("full_read", [False, True], ids=["local", "full"])
+def test_a_definition_cataloged_where_the_first_replayed_segment_starts_is_never_given(
+    tmp_path: Path, *, full_read: bool
+) -> None:
+    # The segment's header is at that LSN, no event. Nor is the definition of a
+    # segment before it, whose definitions come first: whoever reads gets no
+    # event of it before the refusal.
+    medium = _rolled(tmp_path)
+    starts = _segment_starts(medium)
+    first = starts[0] if full_read else starts[-2]
+    defined = SeriesDefined(SeriesId(9), Labels.of({"__name__": "up"}))
+    [(rtype, payload)] = catalog_records([(first, defined)])
+    medium_tools.append_record(medium, catalog_name(0), rtype, payload)
+    log = _reader(medium, full_read=full_read)
+    given: list[Recorded[DomainEvent]] = []
+
+    def read() -> None:
+        for event in log.recover()[1]:
+            given.append(event)  # noqa: PERF402 (one by one: what came before the refusal)
+
+    match = rf"^segment {first}: catalog holds definitions the log doesn't \(LSN {first}\)$"
+    with pytest.raises(WALCorrupted, match=match):
+        read()
+    assert defined not in [r.event for r in given]
+    log.close()
+
+
 def test_a_log_without_its_segments_is_refused_by_its_first_definition(tmp_path: Path) -> None:
     medium = _rolled(tmp_path, "rolled")
     first = min(medium_tools.catalog_entries(medium, catalog_name(0)))
