@@ -45,9 +45,8 @@ How to share the tests out:
    - `worksteal` (chosen): the tests are divided evenly at the start, and a
      worker that runs out takes some from another. pytest-xdist's
      documentation expects it to do better than `load` where tests differ much
-     in length. Here the longest takes
-     about 47 s and most take milliseconds. `load` and `loadfile` were not
-     timed on this suite.
+     in length. Here the longest takes about 47 s and most take milliseconds.
+     `load` and `loadfile` were not timed on this suite.
 
 How many times to measure coverage: twice as before, or once.
 
@@ -78,6 +77,27 @@ PYTHONDONTWRITEBYTECODE=1 uv run pytest -q -n logical --dist worksteal --no-cov 
 - **Between them the two commands run every test of the plain run exactly
   once.** `tests/test_gates.py` holds that, with the commands themselves, the
   coverage bound and the absence of `-n` in `addopts`.
+- **A leak found at a worker's end still fails the run.** In one process
+  pytest collects garbage once more at the end, and a socket found open then
+  fails the run. A worker does that after its last report, and pytest-xdist
+  drops the error: a leak in a worker's last test left the run green. A
+  session fixture in `tests/conftest.py` now collects before that report.
+- **After each test, a file it left open fails it, by name** (`_files_closed`
+  in `tests/conftest.py`). A record file is the bare number `os.open`
+  returned: it has no finaliser, so nothing closes it and nothing warns. The
+  cases of one crash sweep left about 8,500 of them open in their worker, and
+  `select`, which refuses a descriptor of 1024 or more, then failed in a later
+  test of that worker, in 2 of 3 runs. Serially the order had hidden it.
+  - The other option was a finaliser with a warning on the record file:
+    production code for the tests' sake, and reported at whichever test runs
+    when it is collected.
+  - It ignores what is not a regular file (sockets, which warn by themselves,
+    and directories, one of which a reader's medium holds) and the
+    environment's own files (matplotlib keeps its fonts open).
+  - Cost: a few seconds of the suite's time at most, 115 to 122 s with it
+    against 111 to 117 s before, on 10 CPUs. A test that seems to leave a file is looked at again
+    for up to 5 s, as another thread may be reading it at that moment; only a
+    failing test waits that long.
 - The nightly deep run uses the same options. The time-lapses and the process
   tests stay in one process.
 

@@ -1002,6 +1002,23 @@ test here, and to the Rust port, which is tested against this version.
   `tests/test_query_http.py`; ADR
   [0076](adr/0076-the-gates-run-in-parallel.md).
 
+### A record file a test leaves open warns of nothing
+
+- **You might expect:** a forgotten record file is reported as a forgotten
+  socket or `open()` file is, by a `ResourceWarning` when it is collected.
+- **What happens instead:** a record file (`WriteAheadLog`) holds the bare
+  number `os.open` returned. Python knows no owner for it, so collecting the
+  object closes nothing and says nothing: only `close()` does. The open files
+  add up over the tests of one process, until `select.select` refuses a
+  descriptor of 1024 or more in a test that leaked nothing.
+- **What happened:** the cases of a crash sweep left about 8,500 open, and two
+  tests of the compactor failed in some parallel runs and not in others.
+- **Rule:** close what `open` gave, in a `finally` or a `with`. A test that
+  leaves a file open now fails by the file's name. To wait on a descriptor use
+  `select.poll` or `selectors`, which have no such limit.
+- **Where:** `_files_closed` in `tests/conftest.py`, `tests/test_leaks.py`;
+  ADR [0076](adr/0076-the-gates-run-in-parallel.md).
+
 ### `tracemalloc`'s peak counts what earlier tests still hold
 
 - **You might expect:** a test that starts `tracemalloc`, does its work and
