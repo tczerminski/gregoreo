@@ -107,6 +107,14 @@ def _send(process: IngestProcess, sender: int, n: int) -> None:
     assert process.write([series(labels, START_MS + n, n)]) == 204
 
 
+def _builds(pid: int) -> bool:
+    """Whether the process runs a compaction's build: False too if it is gone."""
+    try:
+        return b"build_child" in Path(f"/proc/{pid}/cmdline").read_bytes()
+    except FileNotFoundError, ProcessLookupError:
+        return False
+
+
 def _settled(child: int) -> str | None:
     """The state of a process sent a SIGSTOP, once it is one it stays in."""
     state = _status(child, "State") or "gone"
@@ -123,7 +131,10 @@ def _held_compaction(process: IngestProcess) -> tuple[int, int]:
         _send(process, -1, sent)
         sent += 1
         for child in map(int, filter(str.isdigit, os.listdir("/proc"))):
-            if _status(child, "PPid") == str(process.proc.pid):
+            # Only once it runs its own program: subprocess starts it with vfork, which
+            # holds ingest in the kernel until the child's exec, so a child stopped
+            # before that stops ingest too. Until then its command line is ingest's.
+            if _status(child, "PPid") == str(process.proc.pid) and _builds(child):
                 # One that ended first is a zombie (Z) or gone (""): the next one, then.
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(child, signal.SIGSTOP)
