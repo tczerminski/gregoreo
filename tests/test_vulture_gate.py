@@ -35,7 +35,7 @@ The whitelist's format, which these tests read:
   `Handler.do_POST` would mean the same as `do_POST`, and a second entry for
   the same name is one nothing needs.
 
-An entry without a reason fails, and so does one nothing needs: with that one
+An entry without a reason fails, and so does one nothing needs: with its
 line taken out, vulture must report its name. Otherwise a seam that was
 removed would leave its entry behind, keeping any new dead code of the same
 name out of sight.
@@ -114,24 +114,28 @@ def entries(text: str) -> tuple[dict[str, int], list[str]]:
 
 
 def unneeded(text: str, scratch: Path) -> list[str]:
-    """The entries of whitelist `text` that nothing needs.
+    """The entries of whitelist `text` that nothing needs: those whose name
+    vulture does not report once their line is taken out.
 
-    For each entry, vulture runs with that one line taken out over the tree
-    the `__all__` test judges, gregoreo/ with every `__all__` blanked; an
-    entry whose name it then does not report is not needed. On gregoreo/ as
-    it is, a seam a module also lists in `__all__` would count as used there
-    and its entry as needed by nothing, while the `__all__` test needs it.
+    One run answers for every entry, with all their lines taken out at once.
+    Vulture matches by name only and an entry is one bare name, entered once,
+    so the other entries' lines cannot change what it says of this one. What
+    is no entry (a second line for a name, `_.do_POST`) stays in, and still
+    counts as a use of its name. A run per entry asked the same of vulture
+    some thirty times.
+
+    Over the tree the `__all__` test judges, gregoreo/ with every `__all__`
+    blanked. On gregoreo/ as it is, a seam a module also lists in `__all__`
+    would count as used there and its entry as needed by nothing, while the
+    `__all__` test needs it.
     """
     copy(scratch, without_all)
-    lines = text.splitlines(keepends=True)
     found, _ = entries(text)
-    result = []
-    for name, index in found.items():
-        without = scratch / f"without_{name}.py"
-        without.write_text("".join(lines[:index] + lines[index + 1 :]))
-        if name not in reported(vulture("gregoreo/", without.name, cwd=scratch)):
-            result.append(name)
-    return result
+    taken_out = set(found.values())
+    rest = [line for n, line in enumerate(text.splitlines(keepends=True)) if n not in taken_out]
+    (scratch / WHITELIST.name).write_text("".join(rest))
+    names = reported(vulture("gregoreo/", WHITELIST.name, cwd=scratch))
+    return [name for name in found if name not in names]
 
 
 def test_vulture_finds_no_dead_code_in_gregoreo() -> None:
