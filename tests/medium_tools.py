@@ -170,6 +170,8 @@ class PortSpy:
       (a read's at its first record), once: the process lives on, as after a
       disk error, and whoever owns the files must still close them. But a
       `close` that fails has closed, as close(2) frees the descriptor.
+    - `closed_again`: the files closed a second time, one name per call: harmless,
+      and a sign that two own one file.
     - `listed`: the first listing asked for; `on_read_whole(name)` runs once a
       `recover` of a file gave its last record.
 
@@ -185,6 +187,7 @@ class PortSpy:
         self.changes: list[str] = []
         self.calls: list[str] = []
         self.left_open: list[str] = []
+        self.closed_again: list[str] = []
         self.listed: list[str] | None = None
 
     def fail_at(self, n: int) -> None:
@@ -265,3 +268,5 @@ class PortSpy:
                 self._open = False
                 self._spy.left_open.remove(self._name)
                 self._spy.called(f"close {self._name}")
+            else:
+                self._spy.closed_again.append(self._name)

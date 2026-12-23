@@ -40,13 +40,15 @@ from gregoreo.facts.infrastructure.catalog import (
     encode_catalog_header,
 )
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType
+from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.store import EventLog
 from gregoreo.ingest.domain.registry import DuplicateSeries, SeriesRegistry
-from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from gregoreo.ingest.infrastructure.catalog_writer import CatalogWriter
+from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import medium_tools, restart_tools
 from tests.faults import for_each_failure
 from tests.stores import (
@@ -927,6 +929,67 @@ def test_a_generation_whose_old_file_stays_is_the_catalog_from_its_end_on() -> N
         if "delete" in str(failure.value):
             assert log.next_series_id() == 7
             return
+
+
+def test_two_generations_by_one_writer_leave_the_second_alone() -> None:
+    # Each deletes the one before it, and the next series ID only rises.
+    m, _, _ = _aged_out_drop()
+    log = LogWriter(m, 1)
+    list(log.recover()[1])
+    log.finish_recovery()
+    log.audit([])
+
+    def catalogs() -> list[str]:
+        return [name for name in m.names() if name.endswith(".catalog")]
+
+    end = log.segments()[-1].end
+    assert log.compact_catalog(7) is True
+    assert catalogs() == [catalog_name(end)]
+    log.append(SeriesDropped((SeriesId(2),), DropReason.OPERATOR, "", 0))
+    log.audit([])
+    dropped_in = log.segments()[-1].start
+    assert log.roll(empty_snapshot)
+    while log.segments()[0].start <= dropped_in:
+        delete_oldest(log)
+        log.audit([])
+    later = log.segments()[-1].end
+    assert log.compact_catalog(4) is True
+    assert catalogs() == [catalog_name(later)]
+    assert log.next_series_id() == 7
+    log.close()
+
+
+def test_a_closed_log_compacts_no_catalog() -> None:
+    # A closed log can't say where it ends: refused, also when nothing can leave,
+    # where an open one answers False.
+    m, _, _ = _aged_out_drop()
+    log = _log_only(m)
+    assert log.compact_catalog(3) is True
+    assert log.compact_catalog(3) is False
+    before = medium_tools.files(m)
+    log.close()
+    with pytest.raises(RuntimeError, match="WAL closed"):
+        log.compact_catalog(3)
+    assert medium_tools.files(m) == before
+
+
+def test_a_new_generation_forgets_what_left_the_catalog() -> None:
+    # A log that drops series for years: what it knows of one goes with it.
+    medium, _, drop = _aged_out_drop()
+    reader = LogReader(medium, locked=True)
+    for _ in reader.recover()[1]:
+        pass
+    catalog = CatalogWriter(medium, reader.take_over())
+    first = min(int(n[4:-4]) for n in medium.names() if n.startswith("wal/"))
+    held = {lsn for lsn in range(first) if lsn in catalog}
+    assert drop in held
+    # Only a segment that starts after the drop holds nothing of its series.
+    assert not catalog.compact(drop, 1_000_000, 3)
+    assert catalog.compact(first, 1_000_000, 3)
+    left = held - {lsn for lsn in range(first) if lsn in catalog}
+    assert drop in left
+    assert len(left) == 2  # the drop, and the definition of its series
+    catalog.close()
 
 
 def test_compaction_refuses_a_next_series_id_already_handed_out_before_writing() -> None:

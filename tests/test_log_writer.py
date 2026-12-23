@@ -47,6 +47,7 @@ from gregoreo.facts.infrastructure.segments import RetainedSegments, compacted_n
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import DEFAULT_SEGMENT_SIZE
 from gregoreo.ingest.application.delivery import Notifier
 from gregoreo.ingest.infrastructure.compaction import Compaction
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
@@ -110,6 +111,12 @@ def test_a_segment_rolls_only_once_it_reaches_the_limit() -> None:
     store.append(CPU, 1, 1.0)
     assert not log.roll(lambda _lsn: pytest.fail("no snapshot without a roll"))
     assert len(log.segments()) == 1
+
+
+def test_a_segment_is_64_mib_unless_told() -> None:
+    # As in the config, which this layer does not import.
+    default = inspect.signature(LogWriter).parameters["segment_size"].default
+    assert default == DEFAULT_SEGMENT_SIZE == 64 << 20
 
 
 def test_segment_size_must_be_positive() -> None:

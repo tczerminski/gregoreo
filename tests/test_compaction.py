@@ -4,6 +4,7 @@ commits, the forms a recovery finds and refuses, and deletion beside an open job
 import hashlib
 import struct
 import tracemalloc
+import weakref
 from collections.abc import Callable
 from dataclasses import replace
 from typing import NoReturn
@@ -25,7 +26,16 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
-from tests.log_tools import CPU, Rolled, compact, compacted_fact, rolled_log, seal, segment_records
+from tests.log_tools import (
+    CPU,
+    Rolled,
+    compact,
+    compacted_fact,
+    end_of,
+    rolled_log,
+    seal,
+    segment_records,
+)
 from tests.log_tools import delete_first as _delete
 from tests.log_tools import patch as _patch
 from tests.log_tools import recovered as _recovered
@@ -610,13 +620,16 @@ def test_begin_refuses_a_col_that_is_already_there() -> None:
     # wrote. Refused, before anything is written, and the file left as found.
     m = MemoryMedium()
     rolled_log(m)
-    log = _recovered(m)
+    spy = medium_tools.PortSpy(m)
+    log = _recovered(spy)
     stray = m.open(compacted_name(0))
     list(stray.recover())
     stray.append(RecordType.COL_HEADER, b"left over")
     before = medium_tools.files(m)
+    spy.calls.clear()
     with pytest.raises(RuntimeError, match="already holds"):
         log.begin_compaction(0)
+    assert spy.calls == ["names"]  # nor opened: no job would close it
     assert medium_tools.files(m) == before
     assert log.compactable() == 0  # no job opened
 
@@ -678,6 +691,67 @@ def test_abort_deletes_the_col_and_is_a_no_op_without_one() -> None:
     log.abort_compaction()
     assert medium_tools.files(m) == found
     assert log.compactable() == 0
+
+
+def test_an_abort_whose_delete_fails_is_over() -> None:
+    # The `.col` left is the next start's to delete. The job is not open any
+    # more: closing the log finds nothing of it, and a second abort is nothing.
+    m = MemoryMedium()
+    rolled_log(m)
+    spy = medium_tools.PortSpy(m)
+    log = _recovered(spy)
+    log.begin_compaction(0)
+    spy.fail_at(len(["close", "delete"]))
+    with pytest.raises(OSError, match=f"injected at delete {compacted_name(0)}"):
+        log.abort_compaction()
+    assert log.compactable() == 0
+    spy.changes.clear()
+    log.abort_compaction()
+    assert spy.changes == []
+    log.close()
+    assert spy.left_open == spy.closed_again == []
+    _recovered(m).close()
+    assert compacted_name(0) not in m.names()
+
+
+def test_a_retire_whose_delete_fails_is_over() -> None:
+    # Committed: the segment is its `.col`'s, and the `.seg` left is the next
+    # start's to delete. The next segment can be compacted meanwhile.
+    m = MemoryMedium()
+    rolled = rolled_log(m)
+    spy = medium_tools.PortSpy(m)
+    log = _recovered(spy)
+    compacted_fact(log, 0, seal(log, m, 0))
+    spy.fail_at(len(["close", "delete"]))
+    with pytest.raises(OSError, match=f"injected at delete {_segment(0)}"):
+        log.retire_segment(0)
+    assert log.segments()[0].compacted
+    assert log.compactable() == rolled.second
+    log.abort_compaction()  # nothing to abort, where a committed job is refused
+    log.close()
+    assert spy.left_open == spy.closed_again == []
+    _recovered(m).close()
+    assert _segment(0) not in m.names()
+
+
+def test_no_fact_is_kept_of_a_deleted_segment() -> None:
+    # A log that compacts and deletes for years: a segment's fact goes with it.
+    class Watched(SegmentCompacted):
+        __slots__ = ("__weakref__",)
+
+    m = MemoryMedium()
+    rolled_log(m)
+    log = _recovered(m)
+    fact = Watched(0, end_of(log, 0), *seal(log, m, 0))
+    kept = weakref.ref(fact)
+    log.append(fact)
+    log.audit([])
+    log.retire_segment(0)
+    del fact
+    assert kept() is not None
+    _delete(log, 0)
+    assert kept() is None
+    log.close()
 
 
 def test_a_segment_longer_than_a_col_may_hold_stays_a_seg(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -743,6 +817,18 @@ def test_nothing_is_written_after_the_end() -> None:
     assert log.seal_compaction() == (built.physical_hash, m.size(compacted_name(0)))
 
 
+def _nothing_is_committed_of(log: LogWriter, m: MemoryMedium, physical_hash: bytes) -> None:
+    """After a refused seal, no fact makes its `.col` hold the segment, not even one
+    that says all the `.col` does: the `.seg` is the only good copy."""
+    fact = SegmentCompacted(0, end_of(log, 0), physical_hash, m.size(compacted_name(0)))
+    before = medium_tools.files(m)
+    with pytest.raises(ValueError, match=r"no sealed compaction|no closed segment in the manifest"):
+        log.append(fact)
+    with pytest.raises(ValueError, match="no sealed compaction"):
+        log.retire_segment(0)
+    assert medium_tools.files(m) == before
+
+
 def test_seal_refuses_a_col_without_its_end() -> None:
     m = MemoryMedium()
     rolled_log(m)
@@ -754,6 +840,7 @@ def test_seal_refuses_a_col_without_its_end() -> None:
     log.write_compaction(built.records[:-1])
     with pytest.raises(CompactionFailed, match="no end"):
         log.seal_compaction()
+    _nothing_is_committed_of(log, m, built.physical_hash)
 
 
 @pytest.mark.parametrize(
@@ -775,6 +862,7 @@ def test_seal_refuses_an_end_that_is_not_the_records_written(
     log.write_compaction([*built.records[:-1], (rtype, end(payload))])
     with pytest.raises(CompactionFailed, match="end"):
         log.seal_compaction()
+    _nothing_is_committed_of(log, m, end(payload)[-32:])
 
 
 def _ended(records: list[tuple[int, bytes]], end: bytes) -> list[tuple[int, bytes]]:
@@ -808,9 +896,11 @@ def test_seal_refuses_a_col_whose_header_is_not_the_manifest_s_segment(header: s
         payload = payload[:-32] + bytes(32)  # the chain hash, its last field
         assert compacted.read_header((0, rtype, payload)).chain_hash == bytes(32)
     log.begin_compaction(0)
-    log.write_compaction(_ended([(rtype, payload), *rest], end))
+    records = _ended([(rtype, payload), *rest], end)
+    log.write_compaction(records)
     with pytest.raises(CompactionFailed, match="of segment 0"):
         log.seal_compaction()
+    _nothing_is_committed_of(log, m, records[-1][1][-32:])
 
 
 def test_seal_refuses_a_segment_retention_removed_since_begin() -> None:
@@ -823,6 +913,7 @@ def test_seal_refuses_a_segment_retention_removed_since_begin() -> None:
     _forget(log, 0)
     with pytest.raises(CompactionFailed, match="left the manifest"):
         log.seal_compaction()
+    _nothing_is_committed_of(log, m, built.physical_hash)
 
 
 def test_retire_needs_the_durable_fact_of_this_col() -> None:

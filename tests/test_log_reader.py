@@ -839,6 +839,56 @@ def test_the_leftovers_of_crashes_are_read_once_and_the_segment_deleted_first(
     ]
 
 
+def _left_to_repair(tmp_path: Path) -> MemoryMedium:
+    """A log with every repair to make: a `.col` of no fact, a drop the catalog lacks."""
+    medium = _rolled(tmp_path, "rolled")
+    log = _recovered(medium)
+    log.append(SeriesDropped((SeriesId(2),), DropReason.TTL, "", 0))
+    log.begin_compaction(0)
+    log.close()
+    medium.replace(catalog_name(0), medium.content(catalog_name(0))[:-1])
+    return medium
+
+
+def test_what_the_catalog_lacks_is_appended_after_the_leftovers_are_gone(tmp_path: Path) -> None:
+    # The repair last: a start that dies in the middle of it leaves a catalog
+    # behind the log, and nothing else for the next one to do.
+    medium = _left_to_repair(tmp_path)
+    lacking = len(medium.content(catalog_name(0)))
+    active = _segment_starts(medium)[-1]
+    spy = PortSpy(medium)
+    log = _recovered(spy)
+    assert [c for c in spy.changes if not c.startswith("recover ")] == [
+        f"cut_tail {catalog_name(0)}",
+        f"cut_tail {segment_name(active)}",
+        f"cut_tail {AUDIT}",
+        f"delete {compacted_name(0)}",
+        f"append {catalog_name(0)}",
+    ]
+    assert len(medium.content(catalog_name(0))) == lacking + 1
+    log.close()
+
+
+@pytest.mark.parametrize("call", range(1, 6))
+def test_a_log_whose_repairs_failed_takes_no_write(tmp_path: Path, call: int) -> None:
+    # Cut short, the repairs leave a catalog that lacks a drop, or a tail not cut:
+    # a write would go after it. The next start makes them again.
+    medium = _left_to_repair(tmp_path)
+    spy = PortSpy(medium)
+    log = LogWriter(spy, 1, new_log_id=lambda: LOG)
+    for _ in log.recover()[1]:
+        pass
+    spy.fail_at(call)
+    with pytest.raises(OSError, match="injected"):
+        log.finish_recovery()
+    before = files(medium)
+    with pytest.raises(RuntimeError, match="before writing to the log"):
+        log.append(SeriesDropped((SeriesId(1),), DropReason.TTL, "", 0))
+    assert files(medium) == before
+    log.close()
+    _recovered(medium).close()
+
+
 def test_a_later_whole_generation_without_a_segment_begins_a_log_that_goes_on_from_it() -> None:
     # Odd, and what happens today. No crash of a creation leaves a later
     # generation, so this log had segments and lost them; yet with no series in
@@ -1243,7 +1293,8 @@ def test_what_recover_alone_makes_known_is_answered_during_the_replay(tmp_path: 
     reader.close()
 
 
-# Each change a caller asks of a log. `start` is the segment to compact next.
+# Each change a caller asks of a log, and what one is made from: the next series'
+# ID, and the log's own, which a `.col` carries. `start` is the segment to compact next.
 WRITES: dict[str, Callable[[LogWriter, int], object]] = {
     "append": lambda log, _start: log.append(SeriesDropped((SeriesId(2),), DropReason.TTL, "", 0)),
     "append_encoded": lambda log, _start: list(
@@ -1254,6 +1305,8 @@ WRITES: dict[str, Callable[[LogWriter, int], object]] = {
     "begin_compaction": lambda log, start: log.begin_compaction(start),
     "compact_catalog": lambda log, _start: log.compact_catalog(3),
     "delete_segment": lambda log, _start: log.delete_segment(0),
+    "next_series_id": lambda log, _start: log.next_series_id(),
+    "log_id": lambda log, _start: log.log_id,
 }
 
 
@@ -1324,26 +1377,26 @@ def test_a_compaction_open_at_a_second_recovery_is_over(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("name", list(ANSWERS))
 def test_a_log_whose_creation_failed_answers_nothing(name: str) -> None:
-    # Failed at each call of the port, the process living on. Among the states
-    # left: the catalog and the audit there, this log's to close, and no segment.
-    without_a_segment = 0
+    # Failed at each call of the port, the process living on: before the first
+    # segment's file is there, the catalog's and the audit's or not, and after.
+    left: list[list[str]] = []
 
     def act(spy: PortSpy, arm: Callable[[], None]) -> Callable[[], None]:
-        nonlocal without_a_segment
         log = LogWriter(spy, SIZE, new_log_id=lambda: LOG)
         arm()
-        failed = False
         try:
             log.recover()
         except OSError:
-            failed = True
-        without_a_segment += failed and spy.left_open == [catalog_name(0), AUDIT]
+            left.append(spy.names())
         with pytest.raises(RuntimeError, match=NOT_YET):
             ANSWERS[name](log)
         return log.close
 
-    assert _each_failure(MemoryMedium, act) > 10
-    assert without_a_segment > 2
+    creation = ["names", *_CATALOG_MADE, *_AUDIT_MADE, *_HEAD_MADE]
+    assert _each_failure(MemoryMedium, act) == len(left) == len(creation)
+    # The call that makes a file fails before the file is there.
+    assert [_HEAD in names for names in left] == [call in _HEAD_MADE[1:] for call in creation]
+    assert left.count([AUDIT, _CATALOG]) == len(["recover", "cut_tail", "append", "open segment"])
 
 
 # --- `locked`: who else may change the files ------------------------------------------
@@ -1628,7 +1681,8 @@ def _roles(spy: PortSpy, before: list[str]) -> list[str]:
     """The calls the spy saw, each file by its role among those there `before`, and
     a call repeated on one file once, with a star."""
     segments = sorted(name for name in before if name.endswith(".seg"))
-    roles = {segments[0]: "oldest .seg", segments[-1]: "active .seg", AUDIT: "audit"}
+    roles = dict.fromkeys(segments, "other .seg")
+    roles |= {segments[0]: "oldest .seg", segments[-1]: "active .seg", AUDIT: "audit"}
     roles |= {name: "catalog" for name in before if name.endswith(".catalog")}
 
     def role(call: str) -> str:
@@ -1649,6 +1703,11 @@ def _commit(log: LogWriter, medium: Medium) -> None:
     _begin_and_write(log, medium)
     log.append(SegmentCompacted(0, log.segments()[0].end, *log.seal_compaction()))
     log.audit([])
+
+
+def _close_with_a_job(log: LogWriter, medium: Medium) -> None:
+    _begin_and_write(log, medium)
+    log.close()
 
 
 def _delete_a_begun_one(log: LogWriter, medium: Medium) -> None:
@@ -1715,8 +1774,29 @@ def _delete_a_committed_one(log: LogWriter, medium: Medium) -> None:
                 "delete new col",
             ],
         ),
+        (
+            _close_with_a_job,
+            lambda p: _rolled(p, "rolled"),
+            [
+                *_COL_WRITTEN,
+                "close oldest .seg",
+                "close other .seg*",
+                "close active .seg",
+                "close new col",
+                "close catalog",
+                "close audit",
+            ],
+        ),
     ],
-    ids=["roll", "catalog generation", "abort", "compaction", "delete begun", "delete committed"],
+    ids=[
+        "roll",
+        "catalog generation",
+        "abort",
+        "compaction",
+        "delete begun",
+        "delete committed",
+        "close",
+    ],
 )
 def test_a_writer_s_jobs_call_the_medium_in_this_order(
     tmp_path: Path,
@@ -1784,6 +1864,117 @@ def test_a_creation_calls_the_medium_in_this_order(state: str, expected: list[st
     log.recover()
     assert spy.calls == ["names", *expected, *_HEAD_MADE]
     log.close()
+
+
+@pytest.mark.parametrize("state", list(_TAKEN))
+def test_a_creation_makes_an_id_only_for_a_log_that_has_none(state: str) -> None:
+    # Whose first generation is whole has one: a segment under another would be
+    # of another log, and the start after this one would refuse them both.
+    own = bytes([7]) * 16
+    asked: list[bytes] = []
+
+    def new_log_id() -> bytes:
+        asked.append(own)
+        return own
+
+    medium = _begun_states()[state]
+    log = LogWriter(medium, SIZE, new_log_id=new_log_id)
+    for _ in log.recover()[1]:
+        pass
+    log.finish_recovery()
+    made = _TAKEN[state] == []
+    assert asked == [own] * made
+    assert log.log_id == (own if made else LOG)
+    log.close()
+    _recovered(medium).close()
+
+
+@pytest.mark.parametrize("read", [False, True], ids=["not read", "read"])
+@pytest.mark.parametrize("recoveries", [1, 2])
+def test_a_file_has_one_owner_from_its_creation_on(recoveries: int, *, read: bool) -> None:
+    # Made by the log, handed to the reader, and back once it has read them:
+    # who hands a file over lets go of it, or it is closed twice.
+    spy = PortSpy(MemoryMedium())
+    log = LogWriter(spy, SIZE, new_log_id=lambda: LOG)
+    for nth in range(1, recoveries + 1):
+        events = log.recover()[1]
+        if read or nth < recoveries:
+            for _ in events:
+                pass
+            log.finish_recovery()
+    log.close()
+    assert spy.left_open == spy.closed_again == []
+
+
+def test_what_a_failed_creation_held_is_let_go_by_the_next_recovery() -> None:
+    # Closed by then, and not held any more, though the next one fails as it lists
+    # the files, before it has any.
+    spy = PortSpy(MemoryMedium())
+    log = LogWriter(spy, SIZE, new_log_id=lambda: LOG)
+    spy.fail_at(len(["names", *_CATALOG_MADE, *_AUDIT_OPENED]))
+    with pytest.raises(OSError, match=f"injected at recover {AUDIT}"):
+        log.recover()
+    # Whatever is still to close comes before the listing.
+    spy.fail_at(len(spy.left_open) + len(["names"]))
+    with pytest.raises(OSError, match="injected at names"):
+        log.recover()
+    assert spy.left_open == []
+    log.close()
+    assert spy.closed_again == []
+
+
+@pytest.mark.parametrize(
+    ("first", "nth", "second", "left"),
+    [
+        (f"append {_CATALOG}", 1, f"close {_CATALOG}", []),
+        # In the order they are closed: what comes after the one that failed stays.
+        (f"append {AUDIT}", 1, f"close {_CATALOG}", [AUDIT]),
+        (f"append {AUDIT}", 2, f"close {AUDIT}", []),
+        (f"append {_HEAD}", 1, f"close {_HEAD}", []),
+        (f"append {_HEAD}", 2, f"close {_CATALOG}", [AUDIT]),
+        (f"append {_HEAD}", 3, f"close {AUDIT}", []),
+    ],
+)
+def test_a_creation_that_fails_and_then_a_close_says_both(
+    first: str, nth: int, second: str, left: list[str]
+) -> None:
+    class FailsAgain(PortSpy):
+        """Fails the `nth` call after the first one that failed."""
+
+        again = nth
+
+        @override
+        def called(self, call: str, *, change: bool = False) -> None:
+            try:
+                super().called(call, change=change)
+            except OSError:
+                self.fail_at(self.again)
+                self.again = 0
+                raise
+
+    creation = ["names", *_CATALOG_MADE, *_AUDIT_MADE, *_HEAD_MADE]
+    spy = FailsAgain(MemoryMedium())
+    log = LogWriter(spy, SIZE, new_log_id=lambda: LOG)
+    spy.fail_at(1 + creation.index(first))
+    with pytest.raises(OSError, match=f"injected at {second}") as raised:
+        log.recover()
+    assert f"injected at {first}" in str(raised.value.__context__)
+    assert spy.left_open == left
+    # And the log is created all the same, once it can be.
+    for _ in log.recover()[1]:
+        pass
+    log.finish_recovery()
+    log.close()
+    assert spy.left_open == left
+
+
+def test_a_job_open_at_a_second_recovery_is_let_go(tmp_path: Path) -> None:
+    spy = PortSpy(_rolled(tmp_path, "rolled"))
+    log = _recovered(spy)
+    log.begin_compaction(0)
+    log.recover()
+    log.close()
+    assert spy.left_open == spy.closed_again == []
 
 
 @pytest.mark.parametrize("again", [False, True], ids=["closed", "recovered again"])
