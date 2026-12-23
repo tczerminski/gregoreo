@@ -8,7 +8,8 @@
   ([0041](0041-codec-corpus.md)); "The read API" overtaken by
   [0045](0045-query-process-and-explain.md) and
   [0065](0065-one-directory-per-process.md); the writer's syncs per roll
-  measured again on Linux, 2026-12-20
+  measured again on Linux, 2026-12-20; amended 2026-12-22 by
+  [0072](0072-ingest-has-one-thread.md): how a compaction is driven
 - Date: 2026-12-12
 - Refines: [0025](0025-segments-and-series-catalog.md) (a segment has two
   forms), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the head
@@ -293,6 +294,9 @@ bounded by a constant of the format, checked before decompression:
 
 ### Who builds, who writes, who commits
 
+> The writer thread, its posted items and the spawn pool are superseded: see
+> "Amendment (2026-12-22)" at the end. The order of the protocol holds.
+
 The protocol (`gregoreo/infrastructure/compactor.py`):
 
 1. **Build, in a child process.** `ingest` keeps a one-worker spawn pool.
@@ -549,6 +553,8 @@ blocks, and so the chain hash, which is over the rebuilt records.
   the hash), never refuse one `expand` accepts, and on those it agrees.
 
 ### `ingest` binds before its writer starts
+
+> Superseded: there is no writer to start. See "Amendment (2026-12-22)".
 
 `ingest` posts one `maybe_start` as it starts, for a backlog the last run
 left, so the writer can run a posted item before any request reaches it.
@@ -894,3 +900,25 @@ input is pinned as an `@example` on
   its zstd to return one block), framing only up to the entry (blind to
   the bytes past the last block, which is what the bug was), caching the
   framing per record (read-path state), or walking the heads (chosen).
+
+## Amendment (2026-12-22): one thread and a state machine
+
+`ingest` has one thread (ADR [0072](0072-ingest-has-one-thread.md)). The protocol stays:
+build in a child, write in slices, commit by a fact, then delete the `.seg`.
+What moves it is new:
+
+- **The loop, not posted items.** `Compactor` is a state machine (`IDLE`,
+  `BUILDING`, `WRITING`), and `ingest`'s loop calls its `step()` between two
+  requests, with traffic or without. So a backlog the last run left starts
+  by itself, and a failed build is tried again after its delay in an idle
+  store.
+- **A plain child per build, not a pool.** It writes its build to standard
+  output as framed bytes. Where this ADR says "the writer thread" writes or
+  deletes, read `ingest`'s one thread: the costs are the same.
+- **The child asks the kernel to die with its parent**
+  (`PR_SET_PDEATHSIG`); no thread of it waits on the parent.
+- **No order of starts.** `ingest` binds, then enters the loop. A failure in
+  any step is a log failure and exits with 70 at once.
+
+The states and transitions are in
+[compaction.md](../../gregoreo/compact/docs/compaction.md#the-compactors-states).

@@ -506,7 +506,7 @@ def test_a_forced_deletion_skims_the_deleted_col_once_and_expands_none(
     # trim; the next segment, a `.col` too, is not read at all. Neither is
     # expanded: the delete skims the deleted one (compacted.skim, no block
     # decoded), and a read that went on into the next would expand it
-    # whole, on the writer thread, while the disk is filling.
+    # whole, between two requests, while the disk is filling.
     m = MemoryMedium()
     store, batch, oldest = _limited(m)
     assert log_of(store).segments()[1].compacted  # the next one is a `.col` too
@@ -1350,7 +1350,7 @@ def _hosts(hour: int, series: int) -> tuple[int, ...]:
 
 # The long run is opt-in (`-m timelapse`, deselected by pytest's addopts): a
 # week over 36 series and 200 drawn scripts here, the same two through the
-# writer in tests/test_compactor.py. The four took 22:43 together on an M3
+# Compactor in tests/test_compactor.py. The four took 22:43 together on an M3
 # Pro (single-threaded, under a background load); CI runs them nightly
 # (.github/workflows/nightly.yml, which says what a runner may take). The
 # default suite keeps two days.
@@ -1369,8 +1369,8 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
     """The fixed time-lapse and its final assertions; the lapse, closed.
 
     `lapse_type`: what drives the subject. tests/test_compactor.py runs the
-    same script with the subject behind a Writer and a Compactor
-    (`_WriterLapse`), so both are held to one scenario and one set of
+    same script with the subject compacted by a Compactor
+    (`_CompactorLapse`), so both are held to one scenario and one set of
     assertions, not two copies that drift.
     """
     # Simulated days of 15 s scrapes over a changing set of series (see
@@ -1541,7 +1541,7 @@ def drawn(
     debounces: tuple[Debounce, Debounce] = HOT_DEBOUNCES,
 ) -> TimeLapse:
     """One drawn script on `lapse_type` (tests/test_compactor.py runs it through
-    a Writer and a Compactor), with the hot check's `debounces`; the lapse, closed."""
+    a Compactor), with the hot check's `debounces`; the lapse, closed."""
     lapse = lapse_type(
         ttl=2 * _HOUR, segment_size=16 << 10, max_disk_bytes=limit, seed=1, debounces=debounces
     )

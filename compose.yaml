@@ -24,7 +24,7 @@ x-dev: &dev
   # (the entrypoint execs it), and a process whose parent was killed is
   # reparented to it and never reaped: it stays a zombie, which still
   # answers kill(pid, 0), so a `-m process` test waiting for an orphaned
-  # compaction worker to exit times out (`test_a_worker_dies_with_its_parent`).
+  # build child to exit times out (`test_the_child_dies_with_its_parent`).
   init: true
   volumes:
     # Read-only: the run cannot change the host tree, so neither .hypothesis

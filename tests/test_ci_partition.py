@@ -54,7 +54,7 @@ REPLAY = "tests/containers/test_codec_corpus.py::test_the_committed_corpora_repl
 # runs through. The replay (bench.corpus_compare.compare) drives the store on
 # a DiskMedium through remote write, so it reaches the codec, the WAL (wal,
 # event_log, tenant_log, disk_medium) and the compacted segment in
-# gregoreo/facts/infrastructure/, compaction and the writer in
+# gregoreo/facts/infrastructure/, compaction and the serve loop in
 # gregoreo/ingest/infrastructure/, the ingest path in
 # gregoreo/ingest/adapters/remote_write/; in bench/ the corpora, their reader, the
 # remote-write client and the pinned VictoriaMetrics image; in tests/ its own

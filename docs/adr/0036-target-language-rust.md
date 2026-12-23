@@ -1,6 +1,6 @@
 # 36. The production rewrite is in Rust, with a synchronous core and the Python prototype as its oracle
 
-- Status: Accepted; amended 2026-12-12 (each version's role; data-oriented design in Rust) and 2026-12-13 (two goals; byte-identical files per batch sequence; a deterministic core); amended by [0065](0065-one-directory-per-process.md) (the Rust implementation is bound only by correctness against the Python oracle and by performance)
+- Status: Accepted; amended 2026-12-12 (each version's role; data-oriented design in Rust) and 2026-12-13 (two goals; byte-identical files per batch sequence; a deterministic core); amended by [0065](0065-one-directory-per-process.md) (the Rust implementation is bound only by correctness against the Python oracle and by performance); noted 2026-12-22: the Python version has no writer thread ([0072](0072-ingest-has-one-thread.md))
 - Date: 2026-12-11
 - Refines: 0022 (which named Rust without weighing the alternatives)
 
@@ -70,6 +70,9 @@ audit have since shown what the language has to carry:
    - `tokio` serves HTTP and object storage.
    - The two meet through a channel to the writer thread.
    - The current Python architecture already has this shape (ADR 0033).
+     (Until 2026-12-22. Python's `ingest` has one thread now, ADR
+     [0072](0072-ingest-has-one-thread.md); the writer thread, and merging the
+     requests that wait, are Rust's.)
      Async inside the core would make its order of events depend on a
      scheduler, which would break replay determinism and the equivalence
      tests.

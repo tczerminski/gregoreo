@@ -1,4 +1,4 @@
-"""Ingestion over HTTP: Prometheus' text format and remote write, merged into group commits.
+"""Ingestion over HTTP: Prometheus' text format and remote write, one request at a time.
 
 Two ways in, one way to the store:
 
@@ -12,13 +12,19 @@ Two ways in, one way to the store:
   (`snappy`, `remote_write`), zstd by the standard library (`compression.zstd`,
   Python 3.14), so there is still no runtime dependency.
 
-Each request is decoded into samples on its own HTTP thread, then handed to
-the one writer thread (`writer.Writer`), which merges whatever waits into one
-`append_batch`: one WAL record per 64 KiB, one sync per record, checks run
-before any response is sent. 204 when every sample was written (or was
-already: a resent request is idempotent); 400 with the reasons when some were
-rejected (the rest are written, as Prometheus does); 503 when the writer's
-queue is full, the log failed or the server is stopping (resend later).
+`ingest` has one thread, and `serve` is its loop: a request is read, decoded
+into samples, handed to the store (`append_batch`: one WAL record per 64 KiB,
+one sync per record, the checks run) and answered before the next one is
+accepted. 204 when every sample was written (or was already: a resent request
+is idempotent); 400 with the reasons when some were rejected (the rest are
+written, as Prometheus does).
+
+Why one request at a time, and not requests merged into shared syncs by a
+thread of their own: the merge is faster with many senders, and costs a queue,
+a hand-over of every answer and a second path for `/status`. Python here is
+the reference, written to be followed (ADR 0022, ADR 0072): one straight path
+from the socket to the answer. The price: a sync per request at least, more bytes in
+the WAL with many small requests, and a slow request holds up every other one.
 
 Why the text format exists next to remote write: it is what every exporter
 already produces, it's trivial to write by hand (curl), and VictoriaMetrics
@@ -27,10 +33,7 @@ existing client speaks.
 
 What it isn't, yet: no auth, no TLS, no gzip, no OpenMetrics extras
 (exemplars, `# EOF`), no HELP/TYPE (comments are skipped), no remote write 2.0,
-no native histograms. Requests are served by a thread each
-(`ThreadingHTTPServer`), and the store has one owner at a time: `serve`'s
-own thread for the first view, then the writer thread (ADR 0033, "Writer
-thread", amended 2026-12-22).
+no native histograms.
 
 A text sample without a timestamp gets the time of the request, in
 milliseconds, as VictoriaMetrics does. A parsed label set is cached by its
@@ -42,19 +45,20 @@ Both endpoints turn labels into a series by one rule, `normalize_labels`
 refused. So the same labels make the same series whichever way they came.
 """
 
+import contextlib
 import logging
+import os
 import re
+import selectors
 import socket
 import socketserver
 import sys
-import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from compression import zstd
-from dataclasses import replace
 from email.message import Message
-from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
-from typing import ClassVar, override
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import ClassVar, NoReturn, override
 from urllib.parse import parse_qs
 
 from gregoreo.ingest.adapters.remote_write import remote_write, snappy
@@ -64,15 +68,6 @@ from gregoreo.ingest.adapters.remote_write.status import render_status
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.infrastructure.compactor import Compactor
-from gregoreo.ingest.infrastructure.writer import (
-    MAX_QUEUE,
-    Post,
-    Unavailable,
-    Writer,
-    admit_every_request,
-    exit_process,
-    nothing_after_a_batch,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -81,9 +76,8 @@ WRITE_PATH = "/api/v1/write"
 
 # The limits on one request, refused with 413 (docs/adr/0033).
 #
-# MAX_BODY bounds what is read from the socket, on both endpoints (the text
-# format's too: the writer's queue bounds memory only if each request in it
-# is bounded). 32 MiB is VictoriaMetrics' own default
+# MAX_BODY bounds what is read from the socket, on both endpoints. 32 MiB is
+# VictoriaMetrics' own default
 # (`-maxInsertRequestSize`), so anything a sender can push into the stack
 # gregoreo replaces, it can push here too (ADR 0014: the same input path
 # into both). Real senders stay far below it: Prometheus sends at most
@@ -94,31 +88,32 @@ WRITE_PATH = "/api/v1/write"
 # making gregoreo allocate 4 GiB. VictoriaMetrics uses 32 MiB for both; 64 MiB
 # here is the same order, with room for a body near MAX_BODY that compresses
 # a little. The trade-off: the higher it is, the more one request may hold.
-# It is a limit *per request in flight*, not in total: a body that declares
-# exactly MAX_DECOMPRESSED is allocated in full, so memory for decoding is
-# bounded by a small multiple of MAX_DECOMPRESSED (both decoders hold the
-# output about twice at their peak: snappy's bytearray and its `bytes` copy,
-# zstd's blocks and their join; zstd adds a window of at most the limit,
-# see `_unzstd`)
-# times the number of requests decoded at once (the HTTP threads decoding),
-# plus the decoded samples of the writer's queue, MAX_QUEUE requests.
+# A body that declares exactly MAX_DECOMPRESSED is allocated in full, so
+# decoding holds a small multiple of it (both decoders hold the output about
+# twice at their peak: snappy's bytearray and its `bytes` copy, zstd's blocks
+# and their join; zstd adds a window of at most the limit, see `_unzstd`), and
+# the samples as Python objects take several times that. Once, not per sender:
+# one request is in memory at a time.
 MAX_BODY = 32 * 1024 * 1024
 MAX_DECOMPRESSED = 64 * 1024 * 1024
 
 # How long a connection may stay silent: the socket timeout of every read and
-# write a handler makes, and how long closing the server waits for handlers.
+# write a handler makes.
 #
-# Why a bound at all: handler threads are joined before the process exits
-# (see _Server), so without one a client that sends half a body and stops (a
-# slowloris, or a network partition) would hold off the exit after a log
-# failure for ever, hang a SIGTERM shutdown, and keep a thread per idle
-# connection. Options were daemon threads alone (no wait, but the 503s still
-# being written are cut off, and the senders see resets), no timeout (an
-# exit that may never come), or a timeout (this): a stalled client costs at
-# most this long. 30 s is Prometheus' default `remote_timeout`: by then the
-# sender has given up on the request anyway. It bounds a silence, not a
-# request: a slow sender that keeps sending is not cut off.
-REQUEST_TIMEOUT = 30.0
+# A silent client (half a body and then nothing, a network partition) holds up
+# every other one, and so their alerts, for this long; ten of them one after
+# another, ten times. Longer costs more of that. Shorter drops a sender whose
+# network lost a packet or two and was about to resend them (TCP retries after
+# a fraction of a second, then twice that, and so on: 5 s leaves room for
+# four). A dropped sender resends, which is safe. It bounds a silence, not a
+# request: a client that keeps sending a byte at a time is not cut off, and
+# keeping such a one away is the job of what stands in front of `ingest`, as
+# authentication is.
+REQUEST_TIMEOUT = 5.0
+
+# The longest wait for a connection or a build's output: how late a stop, a
+# build's timeout or a retry's delay may be noticed.
+_IDLE_WAIT_S = 0.5
 
 # What vmagent's old protocol probe (`?get_vm_proto_version=1`) is answered:
 # the version of VictoriaMetrics' protocol gregoreo speaks, which is only
@@ -141,15 +136,10 @@ _ESCAPE = re.compile(r"\\[\\\"n]")
 class TextParser:
     """Prometheus text lines -> (labels, timestamp ms, value).
 
-    One parser, and so one label cache, is shared by every HTTP thread. Why
-    shared: `ThreadingHTTPServer` starts a thread per request, so a cache per
-    thread would start empty every time. Why no lock: each dict operation is
-    atomic, and the one race, two threads missing the same label set at once,
-    makes both parse it to equal dicts and one store it; the size check may
-    let the cache pass `max_cached` by the number of threads racing, which is
-    harmless. The price of sharing: a cached dict is handed to every request
-    with that label set, so nothing downstream may change it. Nothing does:
-    the store copies labels into an immutable `Labels` (tests/test_writer.py,
+    One parser serves every request: a cache per request would start empty
+    every time. The price: a cached dict is handed to every request with that
+    label set, so nothing downstream may change it. Nothing does: the store
+    copies labels into an immutable `Labels` (tests/test_serve_loop.py,
     `test_cached_label_sets_are_not_changed_by_writing`).
     """
 
@@ -318,9 +308,10 @@ def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[s
     resends after a 5xx, for as long as its queue holds the batch. A body
     that fails to decode now will fail the same way every time, so a 5xx
     would only make the sender retry it until it gives up, holding back every
-    batch behind it. 503 is kept for "nothing wrong with the request, resend
-    later" (the store is busy or failed), which is safe because a resent
-    sample is accepted as a duplicate, not refused.
+    batch behind it. A write is never answered 5xx: a busy `ingest` answers
+    late, and a failed one drops the connection (`log_failure_exits`). A sender
+    resends after either, which is safe because a resent sample is accepted as
+    a duplicate, not refused.
     """
 
     def _unzstd() -> bytes:
@@ -455,7 +446,7 @@ def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[s
 
 
 def answer(result: BatchResult, errors: list[str]) -> tuple[int, bytes]:
-    """One request's answer as (status, body), from its part of the batch result.
+    """One request's answer as (status, body), from its batch's result.
 
     204 when every sample was written, was a duplicate of one already
     written (a resent request: Prometheus must hear success, or it counts the
@@ -485,19 +476,56 @@ def answer(result: BatchResult, errors: list[str]) -> tuple[int, bytes]:
     return 204, b""
 
 
-def answer_every_write(result: BatchResult) -> None:
-    """`after_write`'s default: every written request gets its own answer."""
+def exit_process() -> NoReturn:  # pragma: no cover (it would end the test run)
+    """Exit at once with EX_SOFTWARE (70), so the supervisor restarts `ingest`.
+
+    `os._exit`, not `sys.exit`: no cleanup runs, so none can hang on the disk
+    that failed, nor touch a store whose memory is no longer trusted."""
+    os._exit(70)
+
+
+@contextlib.contextmanager
+def log_failure_exits(fail_stop: Callable[[], NoReturn]) -> Iterator[None]:
+    """Fail-stop: an error of what runs inside, a write to the log, ends the process.
+
+    `append_batch` refuses bad samples one by one and never raises for them,
+    so what it raises is the log failing (or a bug), and the same goes for a
+    step of a compaction. A write spans several records, each synced before the
+    next: some may be durable and applied and the rest not, so memory is half
+    applied, and only recovery from the WAL makes it whole again. Carrying on
+    was rejected: a store that answers from such memory can decide alerts on
+    data the WAL doesn't have.
+
+    At once: one critical line, then the exit. No answer, no `close()`, no word
+    to the clients that wait. The other option, a tidy exit with a 503 for each
+    of them, has steps that can hang on the very disk that failed, and then the
+    supervisor sees a process that runs. The cost: a sender's log shows a
+    dropped connection, not a reason. It resends, and what was written already
+    is a duplicate.
+
+    Only an `Exception`: a SystemExit or a KeyboardInterrupt is no failed log,
+    and ends the process by itself."""
+    try:
+        yield
+    except Exception as error:  # noqa: BLE001 (a failed log: exits)
+        try:
+            logger.critical("the log failed; exiting, recovery replays it", exc_info=error)
+        finally:
+            # The line may not get out: a log handler of someone's own may
+            # raise, or an interrupt come while it is written. Without the
+            # exit the loop would go on from half-applied memory. A line that
+            # hangs does hold the exit, as one may when standard error is a
+            # file on the disk that failed.
+            fail_stop()
 
 
 def handler(
-    writer: Writer,
-    request_timeout: float,
-    after_write: Callable[[BatchResult], None] = answer_every_write,
+    store: TimeSeriesStore, request_timeout: float, fail_stop: Callable[[], NoReturn]
 ) -> type[BaseHTTPRequestHandler]:
-    """A request handler that hands what it decodes to `writer`.
+    """A request handler that writes what it decodes to `store`.
 
     `request_timeout`: the socket timeout of each read and write (REQUEST_TIMEOUT).
-    `after_write`: a test hook, see `serve`.
+    `fail_stop`: ends the process when the log fails (`log_failure_exits`).
 
     The container tests' request log (tests/containers/conftest.py) is a
     subclass of this handler that overrides `_read_body` and `_reply`:
@@ -515,26 +543,11 @@ def handler(
             if path == "/health":
                 self._reply(200, b"OK")
             elif path == "/status":
-                # The writer's last published view, read without a lock and
-                # without the writer's queue (see writer.py, "/status"): it
-                # answers while the writer is stuck, and says how old it is.
-                # The view first, then durable_lsn: the writer sets them in
-                # the other order, so durable_lsn read here is at least the
-                # view's (writer.py says why, and why no read is torn).
-                # No view until the writer starts: serve starts it before it
-                # serves, so only a handler given a writer not started meets
-                # this, and hears 503, as every request to a writer not
-                # running does. Options were an assert (an AssertionError,
-                # a 500) or this.
-                if (view := writer.status) is None:
-                    self._reply(503, b"the writer has not started\n")
-                    return
-                view = replace(view, durable_lsn=writer.durable_lsn)
                 # no-store: the answer is about now; a cache between a monitor
                 # and gregoreo would show it a degraded or healthy store that
                 # no longer is.
                 self._reply(
-                    *render_status(view),
+                    *render_status(store.status_view()),
                     (("Content-Type", STATUS_CONTENT_TYPE), ("Cache-Control", "no-store")),
                 )
             else:
@@ -546,17 +559,11 @@ def handler(
 
         def do_POST(self) -> None:  # http.server's name
             path, _, query = self.path.partition("?")
-            if path == PATH:
-                # The same limits as remote write: the writer's queue bounds
-                # memory only if every request in it is bounded (MAX_QUEUE).
-                try:
+            try:
+                if path == PATH:
                     text = self._read_body().decode("utf-8", errors="replace")
-                except Refused as refused:
-                    self._reply(refused.status, (refused.reason + "\n").encode())
-                    return
-                samples, errors = parser.parse(text, time.time_ns() // 1_000_000)
-            elif path == WRITE_PATH:
-                try:
+                    samples, errors = parser.parse(text, time.time_ns() // 1_000_000)
+                elif path == WRITE_PATH:
                     body = self._read_body()
                     if not body and "get_vm_proto_version" in parse_qs(query):
                         # vmagent up to v1.115 asks before its first write
@@ -573,18 +580,14 @@ def handler(
                         self._reply(200, VM_PROTO_VERSION)
                         return
                     samples, errors = decode_write_request(self.headers, body)
-                except Refused as refused:
-                    self._reply(refused.status, (refused.reason + "\n").encode())
+                else:
+                    self._reply(404, b"not found\n")
                     return
-            else:
-                self._reply(404, b"not found\n")
+            except Refused as refused:
+                self._reply(refused.status, (refused.reason + "\n").encode())
                 return
-            try:
-                result = writer.submit(samples).result()
-                after_write(result)
-            except Unavailable as unavailable:
-                self._reply(503, (str(unavailable) + "\n").encode())
-                return
+            with log_failure_exits(fail_stop):
+                result = store.append_batch(samples)
             self._reply(*answer(result, errors))
 
         def _read_body(self) -> bytes:
@@ -617,7 +620,15 @@ def handler(
             # Read in full even when the headers already refuse the request
             # (a 415): answering with the body unread could reach the sender
             # as a reset, which it retries as is, instead of the refusal.
-            return self.rfile.read(length)
+            body = self.rfile.read(length)
+            if len(body) < length:
+                # The client closed before the end: it is gone, and nothing of
+                # its request is decoded. A text body cut anywhere may still
+                # parse (`m 1 1000` cut to `m 1 10`), as a sample nobody sent.
+                # Options were a 400, but Prometheus drops a batch on one, and
+                # resends it after a dropped connection (this).
+                raise ConnectionResetError(f"{len(body)} of {length} bytes of the body came")
+            return body
 
         def _reply(self, status: int, body: bytes, headers: Iterable[tuple[str, str]] = ()) -> None:
             # Only the headers given: the other answers never had a
@@ -637,55 +648,27 @@ def handler(
     return Handler
 
 
-class _Server(ThreadingHTTPServer):
-    # Handler threads are joined when the server closes, not left as daemons
-    # (ThreadingHTTPServer's default). Why: after a log failure the process
-    # exits, and the 503s the handlers are writing must reach the senders
-    # first, or they would see a reset. The join has a deadline
-    # (`close_timeout`): a handler's socket timeout bounds every read and
-    # write, and the deadline bounds whatever else could hold one (a bug),
-    # so the exit always follows. socketserver's own join has no deadline,
-    # so handlers are tracked here instead (`block_on_close` off).
-    daemon_threads = False
-    block_on_close = False
-    # The listen backlog: socketserver's default of 5 is fewer than the
-    # connections one Prometheus opens at once (a shard each). A connection
-    # past the backlog is dropped, and waits for its sender's SYN to be
+class IngestServer(HTTPServer):
+    """The listening socket of `serve`'s loop, which asks it for one request at a time."""
+
+    # The listen backlog, where every sender waits while a request is served.
+    # socketserver's default of 5 is fewer than the connections one Prometheus
+    # opens at once (a shard each, 50 at most by default). A connection past
+    # the backlog is dropped, and waits for its sender's SYN to be
     # retransmitted, a second or more later.
     request_queue_size = 128
+    # How long `handle_request` waits for a connection by itself: not at all,
+    # the loop has waited already. It calls it every round, a connection there
+    # or not; with socketserver's default, None, it would block for good, deaf
+    # to a stop and to the compaction.
+    timeout: float | None = 0
 
-    def __init__(
-        self,
-        address: tuple[str, int],
-        handler_class: type[BaseHTTPRequestHandler],
-        close_timeout: float,
-    ) -> None:
-        self.close_timeout = close_timeout
-        self._handlers: set[threading.Thread] = set()
-        self._handlers_lock = threading.Lock()
-        super().__init__(address, handler_class)
+    stopping = False
 
-    @override
-    def process_request_thread(
-        self, request: socket.socket | tuple[bytes, socket.socket], client_address: object
-    ) -> None:
-        with self._handlers_lock:
-            self._handlers.add(threading.current_thread())
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            with self._handlers_lock:
-                self._handlers.discard(threading.current_thread())
-
-    @override
-    def server_close(self) -> None:
-        """Stop listening, then wait for the handlers, at most `close_timeout` in all."""
-        super().server_close()
-        deadline = time.monotonic() + self.close_timeout
-        with self._handlers_lock:
-            handlers = list(self._handlers)
-        for thread in handlers:
-            thread.join(max(0.0, deadline - time.monotonic()))
+    def stop(self) -> None:
+        """Have the loop end after the request in hand. Only a flag, so it is safe in a
+        signal handler, and from any thread."""
+        self.stopping = True
 
     @override
     def handle_error(
@@ -716,113 +699,55 @@ def serve(
     store: TimeSeriesStore,
     host: str = "127.0.0.1",
     port: int = 8428,
-    ready: Callable[[HTTPServer], None] | None = None,
+    ready: Callable[[IngestServer], None] | None = None,
     *,
-    max_queue: int = MAX_QUEUE,
     timeout: float = REQUEST_TIMEOUT,
-    on_fatal: Callable[[], None] = exit_process,
-    before_submit: Callable[[], None] = admit_every_request,
-    after_write: Callable[[BatchResult], None] = answer_every_write,
-    compactor: Callable[[Post], Compactor] | None = None,
+    fail_stop: Callable[[], NoReturn] = exit_process,
+    compactor: Compactor | None = None,
 ) -> None:
-    """Serve ingestion until shut down. Port 8428 is VictoriaMetrics' default, on purpose.
+    """Serve ingestion until `IngestServer.stop`. Port 8428 is VictoriaMetrics' default, on purpose.
 
-    Takes the store over: this thread computes the first view and, if that
-    fails, closes the store; from the writer thread's start on, only that
-    thread calls it, and it is closed when this returns. When the writer
-    thread ends other than by a stop (a log failure, or anything else that
-    ends it), the server shuts itself down, waits for the handlers to send
-    their answers (at most `timeout`), and then calls `on_fatal` (by default
-    the process exits; tests inject one that doesn't). After a log failure
-    those answers are 503s; after any other end the dying batch's requests
-    get none, and their handlers give up at `timeout`. `before_submit` is
-    the writer's test hook (see `Writer`): what it raises is answered 503.
+    The whole of `ingest` is this loop, on the caller's thread: one request,
+    then one step of the compaction, and again. `ready` is given the server
+    once it is bound. Takes the store and the compactor over, and closes both
+    after a stop.
 
-    `after_write` is the other test hook: called on the request's own HTTP
-    thread with its part of the batch result, once that is durable and
-    checked; what it raises (an `Unavailable`) is answered 503 in place of
-    the request's answer. The container tests use it to lose the answer to
-    a written batch, so the sender resends what gregoreo already has, the
-    case a timeout or a dropped connection makes in production. Why a hook:
-    a lost answer can't be made from outside without a proxy that cuts
-    connections (one more image to pin, and timing that decides whether
-    the batch was written first); killing the process would lose it too,
-    but also whatever is in flight. It is on the HTTP thread, not the
-    writer's, so it holds up no one else's answer, and the request log can
-    read the result there. One call of an empty function per request.
+    `fail_stop` ends the process when the log fails, and nothing is closed
+    then (`log_failure_exits`). A test's raises instead, something that is not
+    an `Exception`: socketserver swallows those, and the loop would go on.
 
-    `compactor`: makes the segment compaction's Compactor, given the
-    writer's `post` (compactor.disk_compactor, for a store on a disk; None,
-    the default, compacts nothing, as for a store on a MemoryMedium, whose
-    segments no child process could read by path). Its `maybe_start` runs
-    after every batch and once at start (a backlog the last run left), and
-    it is closed (its child killed) after the writer stopped.
-    """
-    failed = threading.Event()
-
-    def fatal() -> None:
-        # On the writer thread. After a log failure every waiting request
-        # has its LogFailed; when the thread's `finally` calls this instead,
-        # no refusal is set, and the dying batch's requests are answered by
-        # nobody until their handlers' deadline. Stop serving; the exit
-        # itself waits until the handlers answered or gave up.
-        # The server is bound before the writer starts (below), so whatever
-        # fails on the writer thread, a request or a posted item, finds it:
-        # `server` is read from this scope when fatal() runs, never declared
-        # empty before it, so it is there by construction order.
-        # If serve_forever hasn't started yet, shutdown() waits for it to
-        # start and see the request, which it does at once.
-        failed.set()
-        server.shutdown()
-
-    # The Compactor needs the writer's post, and the writer the Compactor's
-    # maybe_start: the Compactor is made first, with a post that looks the
-    # writer up when called. It is only called from a job, which starts
-    # after the writer exists (maybe_start runs on the writer thread).
-    # Options were a setter on one of them (a half-built object in
-    # between) or this.
-    background = None if compactor is None else compactor(lambda work: writer.post(work))
-    writer = Writer(
-        store,
-        max_queue=max_queue,
-        on_fatal=fatal,
-        before_submit=before_submit,
-        after_batch=nothing_after_a_batch if background is None else background.maybe_start,
-    )
+    `compactor`: None compacts nothing, as for a store on a MemoryMedium,
+    whose segments no child process could read by path."""
     try:
-        # Bound first, then the writer started, then the first item posted.
-        # The writer runs posted items from the moment it starts, not only
-        # once a request reaches it: the backlog's maybe_start, posted here,
-        # may fail (a disk error creating the `.col`) before the server
-        # would have been bound, and a fatal() with no server to shut down
-        # left the process up, failed, answering 503, never exiting 70.
-        # Options were binding first (chosen: one order, and nothing can
-        # reach the writer before there is a server) or a fatal() that
-        # handles a missing server by exiting on its own (a second exit
-        # path, which would skip answering what waits and joining the
-        # handlers). Binding before the writer starts accepts no request
-        # early: connections wait in the listen backlog until serve_forever.
-        server = _Server((host, port), handler(writer, timeout, after_write), close_timeout=timeout)
-        try:
-            # Inside: a writer that can't start (its first view raised)
-            # leaves a bound server to close, as any other way out does.
-            writer.start()
-            if background is not None:
-                writer.post(background.maybe_start)
-            if ready is not None:
-                ready(server)
-            server.serve_forever()
-        finally:
-            # This order: the writer first, so requests still queued get their
-            # 503; then the server, whose close joins the handler threads,
-            # which can only finish once they have their answers.
-            writer.stop()
-            server.server_close()
-    finally:
-        writer.stop()  # a no-op, unless the server could not even be bound
-        # After the writer: nothing posts to a stopped writer's store, and
-        # a build in flight is killed rather than waited for.
-        if background is not None:
-            background.close()
-    if failed.is_set():
-        on_fatal()
+        server = IngestServer((host, port), handler(store, timeout, fail_stop))
+    except BaseException:
+        store.close()
+        raise
+    if ready is not None:
+        ready(server)
+    with selectors.DefaultSelector() as selector:
+        selector.register(server, selectors.EVENT_READ)
+        while not server.stopping:
+            # A build's output is waited for beside the connections. Without
+            # it an idle `ingest` would read one pipe's worth (64 KiB) per idle
+            # wait, and a `.col` over some 75 MiB never beat its timeout. For
+            # this one wait only: the next round may have another build, on a
+            # descriptor of the same number, or none.
+            output = None if compactor is None else compactor.waits_on()
+            if output is not None:
+                selector.register(output, selectors.EVENT_READ)
+            # No wait with a `.col` to write, so an idle `ingest` finishes it.
+            writing = compactor is not None and compactor.state is Compactor.State.WRITING
+            selector.select(0 if writing else _IDLE_WAIT_S)
+            if output is not None:
+                selector.unregister(output)
+            # Returns at once when nobody waits (`IngestServer.timeout`).
+            server.handle_request()
+            # At most one step, so a request that waits goes before the next.
+            if compactor is not None:
+                with log_failure_exits(fail_stop):
+                    compactor.step()
+    server.server_close()
+    if compactor is not None:
+        compactor.close()
+    store.close()

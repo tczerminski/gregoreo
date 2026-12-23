@@ -1457,7 +1457,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
                 store.subscribe(check)
                 given.append(check)
 
-    # Compaction, a step at a time, as the writer thread will take it between
+    # Compaction, a step at a time, as the serve loop will take it between
     # batches (compactor.py): begin, slices, then commit or abort, each its own
     # rule, so batches, rolls, retention, restarts and crashes land while a
     # job is open. The subject builds a `.col`; the reference takes the same

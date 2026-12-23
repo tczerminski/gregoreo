@@ -1,4 +1,4 @@
-"""What a compaction costs the writer thread: its fsyncs per roll (docs/adr/0040).
+"""What a compaction costs `ingest`'s one thread: its fsyncs per roll (docs/adr/0040).
 
 `python -m bench compaction DATA [--target BYTES ...]`
 
@@ -12,13 +12,13 @@ would leave in the hot tail), for each `COL_RECORD_TARGET` asked for
 1. its logical records are read: a `.seg` parsed, a `.col` expanded (the
    same records, byte for byte; that is what compaction promises);
 2. `compacted.build` makes its `.col` records with that target, as the
-   child does (not timed: the child's CPU, not the writer's);
+   child does (not timed: the child's CPU, not `ingest`'s);
 3. the records are appended, one by one, to a new `.col` on a
    `DiskMedium` in a temporary directory beside DATA (the same disk), as
-   `TenantLog.write_compaction` appends them on the writer thread: each
+   `TenantLog.write_compaction` appends them in `ingest`: each
    append written, checked by `fstat` and synced (`fdatasync`; Linux only,
-   ADR 0052). That time is what the writer spends per roll on
-   the `.col`, split into slices between batches.
+   ADR 0052). That time is what `ingest` spends per roll on
+   the `.col`, split into slices between requests.
 
 The commit adds two more synced appends that don't depend on the target
 (the `SegmentCompacted` fact and its audit record), and the `.seg`'s

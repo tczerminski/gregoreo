@@ -1,7 +1,9 @@
 # 38. Problems are facts: in the log, in the audit, and at `/status`
 
 - Status: Accepted; amended 2026-12-12 by [0042](0042-local-recovery.md)
-  (the pre-pass reads the hot tail)
+  (the pre-pass reads the hot tail);
+  amended 2026-12-22 by [0072](0072-ingest-has-one-thread.md): `/status`
+  without `as_of_lsn`, read from the store itself
 - Date: 2026-12-11
 - Refines: [0007](0007-quarantine.md) (a quarantine is now written in the
   log, and replay obeys it), [0006](0006-at-least-once-delivery.md)
@@ -232,7 +234,9 @@ Sorting by `since` puts first the problem that is usually the cause of
 those after it. Like the rest of the admin API, `/status` is gregoreo's
 own, not a Prometheus-compatible endpoint.
 
-- **How it reads the state.** Only the writer thread touches the store.
+- **How it reads the state** (superseded 2026-12-22 by
+  [0072](0072-ingest-has-one-thread.md): the handler asks the store between two
+  writes). Only the writer thread touches the store.
   After the start and after every batch (every delivery round runs inside
   one), the writer publishes an immutable `StatusView` by swapping one
   reference. The handler reads it: no lock, no request in the writer's
@@ -240,7 +244,8 @@ own, not a Prometheus-compatible endpoint.
   when the queue is full, and waits behind a slow `notify()`); (b) a lock
   shared with the writer (breaks the single-writer invariant); (c) the
   published view (chosen). It costs staleness: the view may be one batch old.
-- **`durable_lsn` is not `as_of_lsn`.** The store fires an `on_durable` hook
+- **`durable_lsn` is not `as_of_lsn`** (superseded 2026-12-22 by
+  [0072](0072-ingest-has-one-thread.md): `as_of_lsn` is gone). The store fires an `on_durable` hook
   once a batch is synced and applied, before the audit and the delivery
   round. The writer publishes that number as `durable_lsn` on its own. So
   `durable_lsn > as_of_lsn` means a batch is durable but its round has not
@@ -345,3 +350,19 @@ replay through `replay`. Its cost no longer grows with the TTL.
 also why retention deletes a segment the start never read without reading
 it: a strict read there could refuse after this start's repairs (ADR 0042,
 "Retention deletes an unread segment unread").
+
+## Amendment (2026-12-22): `/status` reads the store
+
+`ingest` has one thread (ADR [0072](0072-ingest-has-one-thread.md)), so a request for
+`/status` is answered between two writes, from the store itself.
+
+- The view is never a batch old, so `as_of_lsn` has nothing to say and is no
+  longer in the body. The keys are `status`, `durable_lsn` and `problems`.
+- The published view, the swapped reference and the `on_durable` hook are
+  gone.
+- A `notify()` that hangs now shows as a `/status` that does not answer, not
+  as two LSNs that differ.
+
+An idle store still stays degraded until its next write. The loop turns
+without traffic now, so an idle delivery round needs no timer; it is not
+built.

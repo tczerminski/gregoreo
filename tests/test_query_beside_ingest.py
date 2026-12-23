@@ -117,7 +117,7 @@ class Ingest:
         )
 
     def compact(self, slices: int = 3) -> bool:
-        """One compaction, step by step as the writer thread runs it between
+        """One compaction, step by step as the serve loop runs it between
         batches, `query` ticked between each step."""
         start = self.store.compactable()
         if start is None:

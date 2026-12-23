@@ -1201,7 +1201,7 @@ def test_delete_of_a_seg_holds_none_of_its_samples() -> None:
     # The `.col`'s counterpart below decodes no block; a `.seg` has no index
     # to skim, so its records are decoded, but streamed: the catalog check
     # keeps only definitions and drops, never the samples, which would cost
-    # some 264 bytes each on the writer thread (hundreds of MB for a 64 MiB
+    # some 264 bytes each between two requests (hundreds of MB for a 64 MiB
     # segment) for nothing. Peak memory of the delete, against what holding
     # the segment's samples would take.
     m = MemoryMedium()
@@ -1228,7 +1228,7 @@ def test_delete_of_a_seg_holds_none_of_its_samples() -> None:
 
 
 def test_delete_of_a_col_decodes_no_block(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Retention runs on the writer thread: deleting a `.col` reads its
+    # Retention runs between requests, on ingest's one thread: deleting a `.col` reads its
     # index, RECORDS and FRAME (compacted.skim), never a block.
     m = MemoryMedium()
     rolled_log(m)

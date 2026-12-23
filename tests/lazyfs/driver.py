@@ -20,14 +20,14 @@ on command: `lazyfs::clear-cache` through its faults FIFO. Each cut:
    cache and wait for LazyFS to say it is done, then SIGKILL ingest;
 5. unmount.
 
-Segment compaction runs as in production (a spawned child builds each
+Segment compaction runs as in production (a child builds each
 closed segment's `.col`, ingest appends and commits it), so cuts land in
 its writes and syncs too. The cuts in COL_CUTS first wait until a `.col`
 is on the mount that the previous cut didn't find (a condition, as in
 tests/test_kill9.py), and the run must have cut at least once with such a
 new `.col` present. The child is not stopped by
 the cut's SIGSTOP: it only reads closed segments, and exits on its own
-once ingest is killed (compactor.spawn_pool); the unmount waits for it.
+once ingest is killed (build_child.py); the unmount waits for it.
 
 Why stop the process before the clear, not kill it after: a power cut stops
 the process and loses the cache at the same instant. Options were clearing
@@ -237,7 +237,7 @@ def ingest_mutant(argv: list[str]) -> None:
             store,
             "127.0.0.1",
             args.port,
-            ready=lambda server: ready(server, signal.signal),
+            ready=lambda server: ready(server, signal.signal, server.stop),
             compactor=disk_compactor(store, args.data),
         )
 

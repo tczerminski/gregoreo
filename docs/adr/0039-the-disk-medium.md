@@ -1,7 +1,8 @@
 # 39. The disk medium: a directory of WAL files, one composition root, `python -m gregoreo ingest`
 
 - Status: Accepted; the macOS sync and CI removed, Linux only (0052);
-  amended 2026-12-17: `cut_tail` refuses a poisoned handle too
+  amended 2026-12-17: `cut_tail` refuses a poisoned handle too; amended
+  2026-12-22 by [0072](0072-ingest-has-one-thread.md): no writer to drain
 - Date: 2026-12-12
 - Refines: [0023](0023-core-first-over-a-storage-medium.md) (the disk
   medium it promised, and the crash model it is tested against),
@@ -405,3 +406,14 @@ that fills up on command, which isn't portable.
   now refuses like the other calls.
 - The shared-`Config` hazard stays latent until a reload or in-process
   reopen exists; the guard is named above.
+
+## Amendment (2026-12-22): no writer to drain
+
+`ingest` has one thread (ADR [0072](0072-ingest-has-one-thread.md)). The exit codes
+stay, and how two of them are reached changes:
+
+- **0**: the signal handler sets a flag, and the loop ends after the request
+  in hand. No thread calls `shutdown()`.
+- **70** at runtime: `os._exit(70)` at once, with nothing drained and no
+  answer sent. So there is no drain a second `ingest` could start in, and the
+  untested case above is gone.

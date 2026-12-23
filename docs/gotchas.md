@@ -82,7 +82,7 @@ entry that spans packages stays here.
   medium as found"; damage older than the hot tail is `gregoreo verify`'s
   to find. The catalog guard holds by construction (WAL first, then the
   catalog, reconciled at every start). Not decoding blocks: retention runs
-  on the writer thread, and an 8 MiB segment's blocks took 1.66 s there
+  on `ingest`'s one thread, and an 8 MiB segment's blocks took 1.66 s there
   (0.12 s skimmed).
 - **Where:** `TenantLog.delete_segment`, `TimeSeriesStore._delete_segment`,
   `compacted.skim`; ADR [0042](adr/0042-local-recovery.md) ("Retention
@@ -419,8 +419,8 @@ test here, and to the Rust port, which is tested against this version.
   written but never fsynced survives. A missing fsync passes every kill test.
 - **Rule:** power cuts are tested by the system-call sweep
   (`tests/test_disk_crashes.py`), which drops what wasn't synced, and by
-  LazyFS. Kill tests cover the real process: its threads, signals and
-  recovery.
+  LazyFS. Kill tests cover the real process: its signals, its build child
+  and recovery.
 - **Where:** `tests/test_kill9.py`, ADR [0039](adr/0039-the-disk-medium.md).
 
 ### A fuzz test that fails in its own setup tests nothing

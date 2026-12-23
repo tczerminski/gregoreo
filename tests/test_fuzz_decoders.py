@@ -3355,3 +3355,74 @@ def test_a_journal_opens_at_a_valid_line_or_is_refused_unchanged(
         journal.close()
     sealed = raw if raw == b"" or raw.endswith(b"\n") else raw + b"\n"
     assert path.read_bytes() == sealed
+
+
+# The build child's frame (gregoreo/ingest/infrastructure/build_child.py). The
+# frames here are written by `_build_frame`, a second writer of the format, so
+# `encode` is checked against it and `decode` never reads only its own side.
+
+_BUILD_RECORDS = st.lists(st.tuples(st.integers(0, 255), st.binary(max_size=24)), max_size=4)
+_PHYSICAL_HASHES = st.binary(min_size=32, max_size=32)
+# Counts and lengths no frame here holds, up to the largest a u32 can say.
+_HOSTILE_U32 = st.sampled_from([2**16, 2**24, 2**31, 2**32 - 2, 2**32 - 1])
+
+
+def _build_frame(
+    records: Sequence[tuple[int, bytes]],
+    physical_hash: bytes,
+    count: int | None = None,
+    lengths: Mapping[int, int] | None = None,
+) -> bytes:
+    """The frame of a build; `count` and `lengths` (by record) replace the true ones."""
+    parts = [struct.pack("<I", len(records) if count is None else count)]
+    for i, (rtype, payload) in enumerate(records):
+        parts += [struct.pack("<BI", rtype, (lengths or {}).get(i, len(payload))), payload]
+    return b"".join([*parts, physical_hash])
+
+
+@given(_BUILD_RECORDS, _PHYSICAL_HASHES)
+def test_a_build_frames_as_the_reference_and_decodes_back(
+    records: list[tuple[int, bytes]], physical_hash: bytes
+) -> None:
+    from gregoreo.ingest.infrastructure.build_child import decode, encode
+
+    built = compacted.Built(records, physical_hash)
+    frame = _build_frame(records, physical_hash)
+    assert encode(built) == frame
+    assert decode(frame) == built
+
+
+@st.composite
+def _damaged_build_frames(draw: st.DrawFn) -> bytes:
+    """One kind of damage a frame, so that some still decode, to another build."""
+    records = draw(_BUILD_RECORDS.filter(bool))
+    physical_hash = draw(_PHYSICAL_HASHES)
+    kind = draw(st.sampled_from(["count", "length", "one byte", "several bytes"]))
+    if kind == "count":
+        return _build_frame(records, physical_hash, count=draw(_HOSTILE_U32 | st.integers(0, 5)))
+    if kind == "length":
+        at = draw(st.integers(0, len(records) - 1))
+        length = draw(_HOSTILE_U32 | st.integers(0, 40))
+        return _build_frame(records, physical_hash, lengths={at: length})
+    frame = bytearray(_build_frame(records, physical_hash))
+    if kind == "several bytes":
+        return _damaged(bytes(frame), draw)
+    frame[draw(st.integers(0, len(frame) - 1))] ^= draw(st.integers(1, 255))
+    return bytes(frame)
+
+
+@given(st.binary(max_size=96) | _damaged_build_frames())
+@example(b"\xff" * 4 + b"\x00" * 32)
+@example(b"\x01\x00\x00\x00\x07" + b"\xff" * 4 + b"\x00" * 32)
+def test_any_bytes_as_a_build_frame_decode_exactly_or_are_refused(data: bytes) -> None:
+    from gregoreo.ingest.infrastructure.build_child import BadBuild, decode, encode
+
+    try:
+        built = decode(data)
+    except BadBuild:
+        event("refused")
+        return
+    event("decoded, with records" if built.records else "decoded, no records")
+    # Checked by itself: a longer rest taken for the hash would encode back too.
+    assert len(built.physical_hash) == 32
+    assert encode(built) == data

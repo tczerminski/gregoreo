@@ -25,8 +25,10 @@ request) as one record with one sync; `append()` is a batch of one. Each
 sample still gets its own LSN, the offset of its entry inside the record.
 Bad samples (out of order, an empty label value, labels the log can't
 encode) are rejected one by one and reported in the result; the rest are
-written. Checks see a batch's samples once it is durable. ADR
-[0013](adr/0013-group-commit-one-record-per-batch.md).
+written. Checks see a batch's samples once it is durable. One request is one
+batch: requests of different senders share no sync. ADR
+[0013](adr/0013-group-commit-one-record-per-batch.md),
+[0072](adr/0072-ingest-has-one-thread.md).
 
 ### Series definitions
 
@@ -83,8 +85,8 @@ Real node_exporter data went from about 25 bytes per sample in the WAL to
 1.1 bytes in a `.col`, with 8 MiB segments (ADR
 [0040](adr/0040-compacted-segments.md), "Measurements").
 
-`ingest` builds each `.col` in a child process, so the writer thread never
-does the CPU work; the writer appends it in slices between batches, then
+`ingest` builds each `.col` in a child process, so its one thread never
+does the CPU work; it appends the `.col` in slices between requests, then
 commits it with a `SegmentCompacted` fact (synced and audited) and deletes
 the `.seg`. A crash at any point leaves one form recovery accepts. The
 newest closed segment and the active one, the hot tail, stay plain WAL:
@@ -135,8 +137,9 @@ same request in zstd) is read too.
 (`name{label="v"} value [timestamp_ms]`), the path and format
 VictoriaMetrics accepts (ADR [0015](adr/0015-http-ingestion-prometheus-text.md)).
 
-Requests are served in parallel and merged by one writer thread into
-`append_batch` calls, each answered after the checks have run:
+`ingest` has one thread and serves one request at a time (ADR
+[0072](adr/0072-ingest-has-one-thread.md)): each is one `append_batch` call,
+answered after the checks have run. Others wait in the listen backlog.
 
 | Answer | When |
 |---|---|
@@ -144,10 +147,16 @@ Requests are served in parallel and merged by one writer thread into
 | 400 | some samples were rejected; the body lists them, and the rest is written |
 | 413 | the body is over 32 MiB, or it declares more than 64 MiB once decompressed |
 | 415 | remote write 2.0 |
-| 503 | resend later: the queue is full, or the log failed, after which the process exits |
+
+No answer, a dropped connection, means resend: the log failed and the process
+exits, the body ended before its `Content-Length`, or the client was silent
+for 5 s.
 
 Limits and refusals:
 
+- One request holds up every other, `/health` included, for as long as it
+  takes to arrive and be written. What a probe must allow for:
+  [gotchas](../gregoreo/ingest/docs/gotchas.md#health-does-not-answer-while-a-request-is-served).
 - Both endpoints need a `Content-Length` and refuse a body over 32 MiB
   (413).
 - Remote write 2.0 gets 415. Prometheus 3.17 does not fall back on it but
@@ -182,8 +191,8 @@ Python's standard library. `-remoteWrite.forcePromProto` makes it send
 snappy instead.
 
 `-remoteWrite.queues=1` keeps each series in time order. With several
-queues (the default is two per CPU), blocks held back by a 503 or a slow
-write are retried by several workers at once, so a newer block of a series
+queues (the default is two per CPU), blocks held back by a dropped connection
+or a slow write are sent by several workers at once, so a newer block of a series
 can arrive before an older one. gregoreo keeps a series in time order and
 refuses the older one (400); vmagent then drops that block, and the samples
 are lost (ADR 0033, "What the real senders do"). That is a decided, known
@@ -478,7 +487,7 @@ Exit codes:
 
 | Code | Meaning |
 |---|---|
-| 0 | after SIGTERM or SIGINT: the writer drains, the log closes |
+| 0 | after SIGTERM or SIGINT: the request in hand is finished, the log closes |
 | 2 | it can't start with what it was given: a usage error, a missing or invalid `--config`, a missing, unreadable or unwritable `--data`, a data directory in use, a port in use; one line on stderr, nothing created |
 | 70 | after a log failure (fail-stop; a supervisor restarts it and recovery replays the log), also when the log can't be opened for a disk error such as ENOSPC |
 | 65 | `EX_DATAERR`: the log is corrupted. A restart can't fix it, so tell the supervisor not to restart on 65 (systemd: `RestartPreventExitStatus=65`) and look at the data directory (ADR [0039](adr/0039-the-disk-medium.md)) |
@@ -489,9 +498,8 @@ Exit codes:
 Next to `/health` (is the process up), it says whether gregoreo is doing its
 job: 200 with no open problem, 503 with at least one (a quarantined check,
 a delivery that keeps failing; ADR [0038](adr/0038-problems-are-facts.md)).
-The writer publishes the view after every batch, so it answers while the
-writer is stuck, may be one batch old, and says so: `durable_lsn` ahead of
-`as_of_lsn` means a notifier is blocking the writer. Delivery rounds run
+It is read from the store between two writes, so it is never old:
+`durable_lsn` is the newest record written and applied. Delivery rounds run
 only within a write (a batch) and at start, so after the notifier recovers,
 an idle store keeps answering 503 until the next write: a known behaviour
 (ADR 0038).
@@ -500,7 +508,6 @@ an idle store keeps answering 503 until the next write: a known behaviour
 {
   "status": "degraded",
   "durable_lsn": 918273,
-  "as_of_lsn": 918273,
   "problems": [
     {
       "id": 917005,
@@ -734,7 +741,7 @@ each with its own README:
 ```
 gregoreo/
 ├── facts/             # the shared language: events, the checks, the log's formats and its one reading
-├── ingest/            # the write path: TimeSeriesStore, SeriesRegistry, the writer, remote write
+├── ingest/            # the write path: TimeSeriesStore, SeriesRegistry, the serve loop, remote write
 ├── query/             # the shard explorer: ShardView, Explorer, SeriesCache, LiveShard, the page, explain
 ├── compact/           # the planned compaction process (compaction runs inside ingest today)
 ├── deliver/           # follows the audit, journals each notification; compose.py wires it

@@ -54,19 +54,18 @@ flowchart LR
 ## 1. Ingest and decide
 
 A batch is one WAL record and one sync when it fits in 64 KiB. A larger
-one, as a batch merged from several requests often is, is cut between
+one, as a request of more than some 2,600 samples is, is cut between
 samples into records of at most 64 KiB, each synced before the next (ADR
-0013, ADR 0033). Checks judge every sample in the write path, so a
+0013). Checks judge every sample in the write path, so a
 decision has the LSN of the sample that caused it. There is one check
 type, `threshold` (ADR 0043): each series waits out its own debounce, a
 count of its samples or a duration in data time, before it fires or
 resolves.
 
-The writer thread (ADR 0033, "Writer thread") is the only caller of
-`append_batch`: requests decoded on their own HTTP threads wait in its
-queue, and whatever waits is merged into one call. When the log fails,
-it fails stop: every waiting request is answered 503, and the process
-exits with status 70, so recovery from the WAL rebuilds memory that may
+`ingest` has one thread, and `serve` is its loop (ADR 0072): one request is
+read, decoded, written by one `append_batch` and answered, then the next.
+When the log fails, it fails stop: the process exits with status 70 at once,
+with no answer to anyone, so recovery from the WAL rebuilds memory that may
 be half applied.
 
 A resent sample (ADR 0033, "Idempotent retries"): the same series, time
@@ -107,9 +106,9 @@ decisions there stay audited.
 ```mermaid
 flowchart LR
   scraper([Prometheus / vmagent, alone or an HA pair]):::actor --> rw[remote_write]:::command
-  rw --> writer{{"writer thread: merge the requests that wait into one append_batch; the log fails → 503 to all, exit 70"}}:::policy
-  client([HTTP client, text format]):::actor --> writer
-  writer --> append[append_batch]:::command
+  rw --> serve{{"serve: one request at a time, one append_batch each; the log fails → exit 70 at once, no answer"}}:::policy
+  client([HTTP client, text format]):::actor --> serve
+  serve --> append[append_batch]:::command
   append --> ha{{"HA pair: the leader's sample → accept, replica label removed; no leader, or the leader silent past failover_timeout → elect the sender; another replica's → drop, answer 204"}}:::policy
   ha --> leaders[HALeaders]:::aggregate
   leaders --> changed[HALeaderChanged]:::event
@@ -288,10 +287,10 @@ flowchart LR
 After a roll, the oldest closed segment that is still a `.seg` (never the
 newest closed one: with the active segment it is the hot tail, which
 checks warm up from) is rewritten as a `.col`. A child process builds it;
-only the writer thread changes the medium. The work reaches the writer as
-items on its queue, between batches, never on a timer. The order on the
-medium is the invariant: the `.col` complete and synced, then the fact,
-then the `.seg`'s delete.
+only `ingest`'s one thread changes the medium. The `Compactor`, a state
+machine, takes one `step()` between two requests, and at least twice a
+second without any (ADR 0072). The order on the medium is the invariant: the
+`.col` complete and synced, then the fact, then the `.seg`'s delete.
 
 Planned (ADR 0032's amendment of 2026-12-13): compaction moves out of
 `ingest` into a `compact` process of its own, which builds the `.col`
@@ -301,11 +300,11 @@ still a fact in the one log.
 
 ```mermaid
 flowchart LR
-  roll[roll]:::command --> next{{"after a batch or a job's end: an older .seg than the newest closed one → compact it, oldest first, one at a time"}}:::policy
+  roll[roll]:::command --> next{{"Compactor.step, between two requests: an older .seg than the newest closed one → compact it, oldest first, one at a time"}}:::policy
   next --> child[child process: read the .seg by path, build the .col, expand it back and compare byte for byte]:::command
   child -. failed, died, timed out .-> retry{{"WARNING naming the segment and the backlog; same segment again after 60 s; the .seg stays"}}:::policy
   child --> begin[compaction_begin: an empty .col beside the .seg]:::command
-  begin --> slices[compaction_write: slices of at most 256 KiB between batches, every record synced]:::command
+  begin --> slices[compaction_write: slices of at most 256 KiB between requests, every record synced]:::command
   slices --> commit[compaction_commit: seal = the .col's hash equals the builder's]:::command
   commit -. hashes differ .-> abort[compaction_abort: the .col deleted, the .seg kept]:::command
   commit --> compacted[SegmentCompacted]:::event
@@ -397,7 +396,7 @@ flowchart LR
   config[ConfigApplied] --> closeq{{"identity no longer listed → its quarantine closes"}}:::policy
   closeq --> problems
   problems --> snapshot[snapshot v3]:::read
-  problems --> view[StatusView, published by the writer after every batch]:::read
+  problems --> view[StatusView, built by the store for each request]:::read
   view --> status[GET /status: 200 ok, 503 degraded]:::read
   monitor([monitor outside gregoreo]):::actor --> status
   quarantined --> audit[audit kinds 9, 10, 11]:::read

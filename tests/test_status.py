@@ -1,4 +1,4 @@
-"""`GET /status`: the open problems, as the writer last published them.
+"""`GET /status`: the open problems, read from the store.
 
 docs/adr/0038, "`GET /status`".
 What is pinned here:
@@ -6,19 +6,16 @@ What is pinned here:
   view built by hand (render_status) and from a real server on port 0;
 - 200 with no problem, 503 with any;
 - what the store puts in a view (status_view): quarantined alerts per quarantined
-  identity, the pending count and the oldest pending LSN, durable_lsn;
-- a writer stuck in notify(): /status still answers, and as_of_lsn stops.
+  identity, the pending count and the oldest pending LSN, durable_lsn.
 """
 
 import contextlib
 import http.client
 import json
 import math
-import threading
 import urllib.error
 import urllib.request
 from collections.abc import Iterable, Iterator, Sequence
-from http.server import HTTPServer
 from types import MappingProxyType
 from typing import Any, NoReturn, override
 
@@ -40,9 +37,10 @@ from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
-from gregoreo.ingest.adapters.remote_write.http_ingest import PATH, serve
+from gregoreo.ingest.adapters.remote_write.http_ingest import PATH
 from gregoreo.ingest.adapters.remote_write.status import StatusView, render_status, series_text
 from gregoreo.ingest.application import TimeSeriesStore, delivery
+from tests.serving import serving_store
 from tests.stores import log_of, memory_events, open_test_store
 
 WAIT = 10  # seconds: only ever reached when a test is already failing
@@ -67,7 +65,6 @@ def _view(
 ) -> StatusView:
     return StatusView(
         durable_lsn=lsn,
-        as_of_lsn=lsn,
         problems=tuple(problems),
         quarantined_alerts=MappingProxyType(quarantined or {}),
         pending=pending,
@@ -98,18 +95,17 @@ def _rendered(view: StatusView) -> tuple[int, dict[str, Any]]:
 def test_no_problem_is_200_ok() -> None:
     assert render_status(_view()) == (
         200,
-        b'{"status": "ok", "durable_lsn": 918273, "as_of_lsn": 918273, "problems": []}\n',
+        b'{"status": "ok", "durable_lsn": 918273, "problems": []}\n',
     )
 
 
 def test_a_quarantine_is_503_with_the_adr_s_fields_in_the_adr_s_order() -> None:
     status, body = _rendered(_view([_quarantine()], {"high_latency@3f9a1c": 2}))
     assert status == 503
-    assert list(body) == ["status", "durable_lsn", "as_of_lsn", "problems"]
+    assert list(body) == ["status", "durable_lsn", "problems"]
     assert body == {
         "status": "degraded",
         "durable_lsn": 918273,
-        "as_of_lsn": 918273,
         "problems": [
             {
                 "id": 917005,
@@ -316,15 +312,15 @@ def test_an_empty_store_s_view() -> None:
     # No checks, so not even a ConfigApplied: the log holds its first
     # segment's snapshot only, at LSN 0, the newest durable thing it knows.
     view = _store(MemoryMedium(), [], Notifier()).status_view()
-    assert view == StatusView(0, 0, (), MappingProxyType({}), 0, None)
-    assert render_status(view)[0] == 200
+    assert view == StatusView(0, (), MappingProxyType({}), 0, None)
+    assert render_status(view) == (200, b'{"status": "ok", "durable_lsn": 0, "problems": []}\n')
 
 
 def test_a_new_store_with_checks_is_at_its_config() -> None:
     medium = MemoryMedium()
     view = _store(medium, [BuggyCheck()], Notifier()).status_view()
     [config] = [r.lsn for r in _events(medium)]
-    assert (view.durable_lsn, view.as_of_lsn) == (config, config)
+    assert view.durable_lsn == config
 
 
 def test_the_view_counts_quarantined_alerts_and_pending() -> None:
@@ -340,7 +336,7 @@ def test_the_view_counts_quarantined_alerts_and_pending() -> None:
     # a, b and c: a and b delivered, c pending; all three quarantined.
     assert dict(view.quarantined_alerts) == {check.identity: 3}
     assert (view.pending, view.oldest_pending_lsn) == (1, owed)
-    assert view.durable_lsn == view.as_of_lsn == view.problems[-1].since_lsn
+    assert view.durable_lsn == view.problems[-1].since_lsn
     with pytest.raises(TypeError):
         view.quarantined_alerts[check.identity] = 0  # type: ignore[index]  # read-only at run time too
 
@@ -350,9 +346,11 @@ def test_durable_lsn_is_the_newest_applied_and_never_moves_back() -> None:
     store = _store(medium, [BuggyCheck()], Notifier())
     [first] = store.append_batch([_sample("a", 1, 0.1)]).lsns
     assert store.status_view().durable_lsn == first
-    [second] = store.append_batch([_sample("a", 2, 0.2)]).lsns
+    # A batch of two: the newest of its LSNs, not its first.
+    [earlier, second] = store.append_batch([_sample("a", 2, 0.2), _sample("a", 3, 0.2)]).lsns
+    assert earlier is not None
     assert second is not None
-    assert store.status_view().durable_lsn == second > first
+    assert store.status_view().durable_lsn == second > earlier > first
     store.close()
     again = _store(medium.crash(), [BuggyCheck()], Notifier())
     assert again.status_view().durable_lsn == second
@@ -374,17 +372,13 @@ def test_a_restart_from_a_snapshot_with_nothing_after_it_is_at_the_snapshot() ->
 def test_a_roll_is_durable_live_as_after_a_restart() -> None:
     # Live equals restart (ADR 0029): the last write before the read is a roll. Its snapshot record is
     # synced at the new segment's start, so the live store says durable_lsn
-    # is there, as a store restarted now does (_restore), and tells the
-    # writer (on_durable), so /status publishes the same.
+    # is there, as a store restarted now does (_restore).
     medium = MemoryMedium()
-    told: list[int] = []
     store = open_test_store(medium, [BuggyCheck()], Notifier(), segment_size=1)
-    store.on_durable(told.append)
     [lsn] = store.append_batch([_sample("a", 1, 0.1)]).lsns  # then rolls
     assert lsn is not None
     [segment] = [s for s in log_of(store).segments() if s.start > lsn]
     assert store.status_view().durable_lsn == segment.start
-    assert told[-1] == segment.start
     store.close()
     again = open_test_store(medium.crash(), [BuggyCheck()], Notifier(), segment_size=1)
     assert again.status_view().durable_lsn == segment.start
@@ -395,28 +389,8 @@ def test_a_roll_is_durable_live_as_after_a_restart() -> None:
 
 @contextlib.contextmanager
 def _serving(store: TimeSeriesStore) -> Iterator[str]:
-    started = threading.Event()
-    box: dict[str, HTTPServer] = {}
-
-    def ready(server: HTTPServer) -> None:
-        box["server"] = server
-        started.set()
-
-    thread = threading.Thread(
-        target=serve,
-        args=(store,),
-        kwargs={"port": 0, "ready": ready, "on_fatal": lambda: None},
-        daemon=True,
-    )
-    thread.start()
-    assert started.wait(WAIT), "server did not start"
-    server = box["server"]
-    try:
-        yield f"http://127.0.0.1:{server.server_address[1]}"
-    finally:
-        server.shutdown()
-        thread.join(WAIT)
-        assert not thread.is_alive(), "serve did not return"
+    with serving_store(store) as (url, _, _):
+        yield url
 
 
 def _get(url: str, timeout: float = WAIT, path: str = "/status") -> tuple[int, str, dict[str, Any]]:
@@ -458,7 +432,7 @@ def test_a_server_with_no_problem_answers_200() -> None:
         status, content_type, body = _get(url)
     [sample] = [r.lsn for r in _events(medium) if isinstance(r.event, SampleAppended)]
     assert (status, content_type) == (200, "application/json")
-    assert body == {"status": "ok", "durable_lsn": sample, "as_of_lsn": sample, "problems": []}
+    assert body == {"status": "ok", "durable_lsn": sample, "problems": []}
 
 
 def test_a_server_with_both_kinds_answers_503_every_field_pinned() -> None:
@@ -478,7 +452,6 @@ def test_a_server_with_both_kinds_answers_503_every_field_pinned() -> None:
     assert body == {
         "status": "degraded",
         "durable_lsn": quarantined,
-        "as_of_lsn": quarantined,
         "problems": [
             {
                 "id": failing,
@@ -515,59 +488,11 @@ def test_a_server_with_both_kinds_answers_503_every_field_pinned() -> None:
     assert failing < quarantined
 
 
-class Stuck(delivery.Notifier):
-    """A notifier that blocks in notify() until released."""
-
-    def __init__(self) -> None:
-        self.entered = threading.Event()
-        self.release = threading.Event()
-
-    @override
-    def notify(self, notification: Notification) -> Sequence[Receipt]:
-        self.entered.set()
-        assert self.release.wait(WAIT), "never released"
-        return ()
-
-
-def test_status_answers_while_the_writer_is_stuck_in_notify_and_as_of_lsn_stops() -> None:
-    # /status reads the last published view, never the store nor the
-    # writer's queue, so a writer held in notify() can't hold it up.
-    notifier = Stuck()
-    with _serving(_store(MemoryMedium(), [BuggyCheck()], notifier)) as url:
-        assert _post(url, 'latency{job="api",instance="a"} 0.1 1\n') == 204
-        _, _, before = _get(url)
-        writing = []
-        thread = threading.Thread(
-            target=lambda: writing.append(_post(url, 'latency{job="api",instance="a"} 1 2\n')),
-            daemon=True,
-        )
-        thread.start()
-        assert notifier.entered.wait(WAIT), "the writer never reached notify()"
-        try:
-            # Answered while the writer is stuck: the sample that fired is
-            # durable already, but the view is from before its batch.
-            status, _, stuck = _get(url, timeout=2)
-            assert status == 200
-            assert stuck["as_of_lsn"] == before["as_of_lsn"]
-            # The log moved on: the stuck batch is durable, its view not out.
-            assert stuck["durable_lsn"] > stuck["as_of_lsn"]
-            assert _get(url, timeout=2)[2]["as_of_lsn"] == before["as_of_lsn"]
-        finally:
-            notifier.release.set()
-        thread.join(WAIT)
-        assert writing == [204]
-        _, _, after = _get(url)
-    assert after["as_of_lsn"] > before["as_of_lsn"]
-    # Done: the view caught up, and the two are equal again (the round wrote
-    # a Delivered after the batch, so past where it stood while stuck).
-    assert after["durable_lsn"] == after["as_of_lsn"] >= stuck["durable_lsn"]
-
-
 def test_head_is_get_without_a_body_and_a_query_is_ignored() -> None:
     medium = MemoryMedium()
     with _serving(_store(medium, [BuggyCheck()], Notifier())) as url:
         get = _get(url, path="/status?x=1")
-        length = len(render_status(_view(lsn=get[2]["as_of_lsn"]))[1])
+        length = len(render_status(_view(lsn=get[2]["durable_lsn"]))[1])
         status, headers, body = _head(url, "/status?x=1")
         assert (status, body) == (200, b"")
         assert headers["Content-Type"] == "application/json"
@@ -577,23 +502,3 @@ def test_head_is_get_without_a_body_and_a_query_is_ignored() -> None:
         assert _head(url, "/health")[1]["Content-Length"] == "2"
         assert _head(url, "/nope")[0::2] == (404, b"")
     assert get[0:2] == (200, "application/json")
-
-
-def test_the_store_says_a_batch_is_durable_before_its_round() -> None:
-    told = []
-
-    class Watching(Notifier):
-        @override
-        def notify(self, notification: Notification) -> Sequence[Receipt]:
-            told.append(("notify", list(seen)))
-            return super().notify(notification)
-
-    seen: list[int] = []
-    store = _store(MemoryMedium(), [BuggyCheck()], Watching())
-    store.on_durable(seen.append)
-    [lsn] = store.append_batch([_sample("a", 1, 1.0)]).lsns  # fires: one notify
-    # Durable through the sample's decisions, which follow it in its record.
-    [(call, [durable])] = told
-    assert lsn is not None
-    assert call == "notify"
-    assert durable > lsn

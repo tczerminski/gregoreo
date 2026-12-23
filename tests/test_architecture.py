@@ -1,4 +1,4 @@
-"""The per-process layout, held as twelve rules over the imports and the files.
+"""The per-process layout, held as thirteen rules over the imports and the files.
 
 gregoreo is one directory per process (docs/adr/0065): `facts/`, the shared
 language, every process imports and that imports none of them; the
@@ -84,6 +84,11 @@ the tree (so `from gregoreo.ingest import infrastructure` is an import of
     imports either is stale, and refused. The walk also enters the
     `__init__` of every ancestor package of each module it visits, since
     Python runs them on import.
+13. `ingest` has one thread: no module under `gregoreo/ingest/` imports
+    `threading`, `queue`, `concurrent.futures`, `multiprocessing` or
+    `asyncio` (`THREADED`), and none calls `to_thread` or
+    `run_in_executor`. A thread a library starts by itself is not seen
+    here; tests/test_one_thread.py counts those of the running process.
 
 A directory is reported once, for the first of rules 1 and 10 it breaks
 (a ghost is no package either); an import, once for each rule it breaks.
@@ -123,6 +128,7 @@ RULES = {
     10: "each package has a README.md and docs/, every other directory is a package",
     11: "a term is defined only in the root glossary",
     12: "ingest does not know the .col format",
+    13: "ingest has one thread",
 }
 
 # The modules that wire adapters into their process.
@@ -147,7 +153,13 @@ COL_ALLOWED = {
     "gregoreo/ingest/infrastructure/compactor.py": (
         "ADR 0065: compaction is scheduled inside ingest until compact is its own process"
     ),
+    "gregoreo/ingest/infrastructure/build_child.py": (
+        "ADR 0065: ingest starts the child that builds a .col until compact is its own process"
+    ),
 }
+
+# What starts a thread or a pool, or is of use only between threads (rule 13).
+THREADED = ("threading", "queue", "concurrent", "multiprocessing", "asyncio")
 
 
 def violations(root: Path = ROOT) -> list[str]:
@@ -182,6 +194,7 @@ def violations(root: Path = ROOT) -> list[str]:
         *_writers(sources),
         *_glossary(root),
         *_col(modules, targets),
+        *_threads(sources),
     ]
 
 
@@ -390,6 +403,27 @@ def _col(modules: dict[str, Path], targets: dict[str, list[str]]) -> list[str]:
     return wrong
 
 
+def _threads(sources: dict[str, str]) -> list[str]:
+    """Rule 13: nothing under ingest/ imports a module of threads, or hands work to one."""
+    wrong = []
+    for name, source in sources.items():
+        if not _under(name, "gregoreo.ingest"):
+            continue
+        wrong += [
+            _line(name, f"imports {target!r}", 13)
+            for target in imports(source, name)
+            if target.split(".")[0] in THREADED
+        ]
+        for node in ast.walk(ast.parse(source)):
+            match node:
+                case ast.Call(func=ast.Name(id=callee) | ast.Attribute(attr=callee)) if callee in (
+                    "to_thread",
+                    "run_in_executor",
+                ):
+                    wrong.append(_line(name, f"calls {callee} on line {node.lineno}", 13))
+    return wrong
+
+
 # --- the package -----------------------------------------------------------------
 
 
@@ -438,6 +472,9 @@ CLEAN = {
     "gregoreo/facts/infrastructure/compacted.py": "",
     "gregoreo/facts/infrastructure/column_codec.py": "",
     "gregoreo/ingest/infrastructure/compactor.py": (
+        "from gregoreo.facts.infrastructure.compacted import Built, build_from_path\n"
+    ),
+    "gregoreo/ingest/infrastructure/build_child.py": (
         "from gregoreo.facts.infrastructure.compacted import Built, build_from_path\n"
     ),
     **{f"gregoreo/{package}/README.md": f"# {package}\n" for package in PACKAGES},
@@ -979,3 +1016,34 @@ def test_the_failure_names_every_violation(tmp_path: Path) -> None:
         _import("gregoreo.ingest.application.a", "gregoreo.ingest.infrastructure", 5),
         _import("gregoreo.query.domain.b", "gregoreo.query.application", 4),
     ]
+
+
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [
+        ("import threading\n", "threading"),
+        ("import queue\n", "queue"),
+        ("from concurrent.futures import Future\n", "concurrent.futures"),
+        ("from concurrent import futures\n", "concurrent"),
+        ("import multiprocessing.pool\n", "multiprocessing.pool"),
+        ("def f():\n    import asyncio\n", "asyncio"),
+    ],
+)
+def test_ingest_imports_nothing_of_threads(tmp_path: Path, source: str, target: str) -> None:
+    files = {"gregoreo/ingest/infrastructure/x.py": source}
+    assert _lines(tmp_path, files) == [_import("gregoreo.ingest.infrastructure.x", target, 13)]
+
+
+def test_ingest_hands_no_work_to_a_thread(tmp_path: Path) -> None:
+    # Through an event loop it was given: no import names a thread.
+    source = "async def f(loop):\n    await loop.run_in_executor(None, f)\n    await to_thread(f)\n"
+    lines = _lines(tmp_path, {"gregoreo/ingest/application/x.py": source})
+    subject = "gregoreo.ingest.application.x"
+    assert lines == [
+        f"{subject}: calls run_in_executor on line 2 (rule 13: {RULES[13]})",
+        f"{subject}: calls to_thread on line 3 (rule 13: {RULES[13]})",
+    ]
+
+
+def test_another_process_may_have_threads(tmp_path: Path) -> None:
+    assert _lines(tmp_path, {"gregoreo/query/x.py": "import threading\n"}) == []

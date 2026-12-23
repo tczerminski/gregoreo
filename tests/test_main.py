@@ -36,7 +36,8 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import load_config
 from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.verify import LogKeptMoving
-from tests.ingest_process import IngestProcess, run_ingest, series, status, write
+from tests.background import in_background
+from tests.ingest_process import IngestProcess, line_said, run_ingest, series, status, write
 from tests.stores import log_of, open_disk_store
 
 CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
@@ -701,6 +702,9 @@ def test_an_os_error_after_binding_is_not_a_usage_error(
     class Bound:
         server_address = ("127.0.0.1", 1)
 
+        def stop(self) -> None:
+            pass
+
     def serve(
         store: TimeSeriesStore,
         _host: str,
@@ -746,7 +750,7 @@ def test_sigterm_closes_store_and_medium_and_returns_0(
     thread.start()
     assert signals.installed.wait(10), "ingest did not bind within 10 s"
     assert set(signals.handlers) == {signal.SIGTERM, signal.SIGINT}
-    err = capsys.readouterr().err
+    err = line_said(lambda: capsys.readouterr().err)
     assert err.startswith("gregoreo listening on 127.0.0.1:")
     assert err.count("\n") == 1
     url = "http://" + err.removeprefix("gregoreo listening on ").strip()
@@ -766,6 +770,45 @@ def test_sigterm_closes_store_and_medium_and_returns_0(
         assert [
             (dict(labels.pairs), sample.timestamp) for _, labels, sample in store.latest({})
         ] == [({"__name__": "temp", "host": "a"}, now)]
+
+
+def test_ingest_says_it_listens_once_its_signal_handlers_are_there(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+) -> None:
+    # Whoever reads the line may send a SIGTERM at once: before the handlers,
+    # it would kill the process, its store not closed.
+    said_before: list[str] = []
+
+    def on_signal(number: int, handler: Callable[[int, object], object]) -> None:
+        said_before.append(capsys.readouterr().err)
+        handler(number, None)
+
+    serving = in_background(main, ingest_argv(config, data), on_signal=on_signal)
+    assert serving.result(10) == 0
+    assert said_before == ["", ""]
+    assert capsys.readouterr().err.startswith("gregoreo listening on 127.0.0.1:")
+
+
+def test_ingest_compacts_what_the_last_run_left(config: Path, data: Path) -> None:
+    # No request comes: the closed segments of the run before are enough.
+    (config / "tenant.json").write_text(json.dumps({"segment_size": 1024}))
+    with (
+        DiskMedium(data, base_of) as medium,
+        open_tenant_store(medium, load_config(config), Refusing()) as store,
+    ):
+        now = int(time.time() * 1000)
+        for t in range(100):
+            store.append_batch([({"__name__": "temp", "host": "a"}, now + t, 0.5)])
+        assert store.compactable() is not None
+    signals = Signals()
+    serving = in_background(main, ingest_argv(config, data), on_signal=signals)
+    assert signals.installed.wait(10), "ingest did not bind within 10 s"
+    deadline = time.monotonic() + 30  # only ever reached when the test fails
+    while not list((data / "wal").glob("*.col")):
+        assert time.monotonic() < deadline, "no segment was compacted"
+        time.sleep(0.01)
+    signals.handlers[signal.SIGTERM](signal.SIGTERM, None)
+    assert serving.result(10) == 0
 
 
 # --- A real process -------------------------------------------------------------

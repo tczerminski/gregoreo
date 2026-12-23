@@ -1,6 +1,8 @@
 # 65. One repository, one directory per process, adapters beside their process; everything on one host for an end-to-end test
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-22 by
+  [0072](0072-ingest-has-one-thread.md): a build is a plain child process, and
+  a third module may import the `.col` codec
 - Date: 2026-12-18
 - Amends: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (`deliver`'s journal is an adapter's output it resumes from, not a
@@ -177,17 +179,19 @@ process, and everything on one host for an end-to-end test.
       (`gregoreo.facts.infrastructure.column_codec` or
       `gregoreo.facts.infrastructure.compacted`), directly or through
       another `gregoreo` module (the transitive import graph), except the
-      modules allow-listed in `COL_ALLOWED`. It holds two exceptions,
+      modules allow-listed in `COL_ALLOWED`. It holds three exceptions,
       each with its reason string:
       `gregoreo/facts/infrastructure/tenant_log.py`, "ADR 0065: TenantLog
-      still reads .col on a full read until its reader/writer split", and
+      still reads .col on a full read until its reader/writer split",
       `gregoreo/ingest/infrastructure/compactor.py`, "ADR 0065: compaction
-      is scheduled inside ingest until compact is its own process"; a
-      path through an entry is not reported. An entry is stale, and the
-      test fails, once its module imports neither `column_codec` nor
-      `compacted`. The walk also enters the `__init__.py` of every
-      ancestor package of each module it visits, since Python runs them
-      on import.
+      is scheduled inside ingest until compact is its own process", and
+      `gregoreo/ingest/infrastructure/build_child.py`, "ADR 0065: ingest
+      starts the child that builds a .col until compact is its own
+      process"; a path through an entry is not reported. An entry is
+      stale, and the test fails, once its module imports neither
+      `column_codec` nor `compacted`. The walk also enters the
+      `__init__.py` of every ancestor package of each module it visits,
+      since Python runs them on import.
 
 - **Adapters live beside their process**, at
   `gregoreo/<process>/adapters/<name>/`. This amends ADR 0044 Decision 7
@@ -288,20 +292,25 @@ process, and everything on one host for an end-to-end test.
   `tenant_log.py` is split.
 
 - **`compact` stays inside `ingest`** (ADR 0040): a spawn pool that
-  commits through `ingest`'s writer. `compact/` holds a docstring only,
+  commits through `ingest`'s writer (since 2026-12-22 a plain child process
+  per build, and `ingest`'s one thread commits). `compact/` holds a docstring only,
   and the place for its code once it is its own process.
 
 - **`ingest` does not know the `.col` format**, checked by rule 12. No
   module under `gregoreo/ingest/` imports the `.col` codec, except the
-  modules allow-listed in `COL_ALLOWED`. There are two named exceptions,
+  modules allow-listed in `COL_ALLOWED`. There are three named exceptions,
   each with this ADR as its reason:
   - `gregoreo/facts/infrastructure/tenant_log.py`: `TenantLog` still
     reads `.col` on a full read, and `ingest` reaches it through
     `TenantLog`. Removed once `tenant_log.py` is split into a reader and
     a writer.
   - `gregoreo/ingest/infrastructure/compactor.py`: the compaction
-    scheduler in `ingest` hands the build to a spawn child and commits
+    scheduler in `ingest` starts the build in a child process and commits
     its result, so it imports the build directly. Removed once `compact`
+    runs as its own process.
+  - `gregoreo/ingest/infrastructure/build_child.py`: the plain child
+    process that builds a `.col` and frames it on its standard output. It
+    runs the build, so it imports it. Moves with the build once `compact`
     runs as its own process.
 
 - **`verify` is a leaf package**, `gregoreo/verify/`, as chosen above.
@@ -338,3 +347,11 @@ process, and everything on one host for an end-to-end test.
   allow-list entries; `compact` and `audit` as processes of their own;
   notification adapters to other hosts (Slack, mail, PagerDuty) and cold
   storage (S3), each in its place in this layout.
+
+## Amended 2026-12-22: a plain child builds, and a third exception
+
+`ingest` has one thread (ADR [0072](0072-ingest-has-one-thread.md)), so the
+spawn pool is gone: `compactor.py` starts one plain child process per build,
+and the child runs `build_child.py`. That module runs the build, so
+`COL_ALLOWED` in rule 12 has three exceptions where it had two. All else in
+the layout and its rules is unchanged.

@@ -14,11 +14,13 @@ tenant per process, one `ingest` per data directory.
   admission (`admission.py`), the checks' decisions on it (`deciding.py`),
   delivery inside `ingest` with its `Notifier` port (`delivery.py`), and
   the tenant's config (`config.py`, `load_config`).
-- `infrastructure/`: the one writer thread that merges requests into group
-  commits and fails stop on a log failure (`writer.py`), and the
-  scheduling of segment compaction in a spawned child
-  (`compactor.py`; the build itself is in `gregoreo/facts`).
-- `adapters/remote_write/`: the HTTP entry (`http_ingest.py`, `serve`):
+- `infrastructure/`: segment compaction, a step between two requests
+  (`compactor.py`), and the child process that builds each `.col` and
+  frames it on standard output (`build_child.py`; the build itself is in
+  `gregoreo/facts`).
+- `adapters/remote_write/`: the one loop, on the one thread, that serves
+  a request at a time and fails stop on a log failure (`http_ingest.py`,
+  `serve`):
   Prometheus remote write at `/api/v1/write`, decoded by hand
   (`remote_write.py`, `snappy.py`), the text import at
   `/api/v1/import/prometheus`, and `GET /status` (`status.py`).
@@ -39,10 +41,10 @@ catalog, a snapshot at each segment's start, and `audit.log`, written
 after each WAL write and before the write is acknowledged. It reads its
 config from `--config`. Every other process reads what it writes, read-only.
 
-`ingest` does not know the `.col` format (ADR 0065), with two allow-listed
-exceptions: `TenantLog` still reads `.col` on a full read, until it is split
-into a reader and a writer, and `compactor.py` imports the build until
-`compact` runs as its own process.
+`ingest` does not know the `.col` format (ADR 0065), with three
+allow-listed exceptions: `TenantLog` still reads `.col` on a full read, until
+it is split into a reader and a writer, and `compactor.py` and
+`build_child.py` import the build until `compact` runs as its own process.
 
 ## Ports and adapters
 
@@ -53,16 +55,18 @@ into a reader and a writer, and `compactor.py` imports the build until
   stays owed and `/status` shows `delivery_failing` (ADR 0039).
 - Inside: the store's log port, `EventLog[Encoded]`
   (`application/store.py`), which `TenantLog` implements; the encoding is
-  the log's own, bound once when the store is made. The writer thread
-  reads the store through `Writer.Store` (`infrastructure/writer.py`), the
-  four members it calls.
+  the log's own, bound once when the store is made.
 
 ## SLA and failure behaviour
 
 An acknowledged write is never lost: it is synced, with its decisions,
 before the answer. Checks decide before the acknowledgement, so a heavy read
-elsewhere can never delay an alert. A log failure is fail-stop (exit 70,
-the supervisor restarts it and recovery replays the log); a corrupted log
+elsewhere can never delay an alert. One request does hold up the next, and
+`/health` with it: `ingest` has one thread
+([ADR 0072](../../docs/adr/0072-ingest-has-one-thread.md), and what that means
+for a probe in the [gotchas](docs/gotchas.md#one-client-holds-up-everyone)).
+A log failure is fail-stop (exit 70 with no answer, the supervisor restarts it
+and recovery replays the log); a corrupted log
 exits 65 and is never repaired by a restart. The exit codes and output:
 [Running `ingest`](../../docs/features.md#running-ingest).
 

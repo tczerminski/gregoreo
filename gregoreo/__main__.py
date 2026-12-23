@@ -7,9 +7,9 @@
 The process's composition (docs/adr/0039, "`python -m gregoreo ingest`"): the
 tenant's config from `--config` (`load_config`), its log on a `DiskMedium` in
 `--data`, the store over both (`open_tenant_store`) with the `Refusing`
-notifier, the HTTP server (`serve`), and the segment compaction in the
-background (`disk_compactor`: a spawned child builds, the writer writes;
-docs/adr/0040). One tenant per process.
+notifier, the loop that serves HTTP (`serve`), and the segment compaction
+beside it (`disk_compactor`: a child process builds, the loop writes between
+requests; docs/adr/0040). One tenant per process.
 
 Exit codes:
 - 0 after SIGTERM or SIGINT: the server stops, the store and then the
@@ -19,8 +19,8 @@ Exit codes:
   work: missing, not a directory, not ours to read or write, a read-only
   file system, a file where `wal/` should be, data inside the config). One
   line on stderr naming the path; nothing is created.
-- 70 (EX_SOFTWARE) after a log failure: fail-stop through the writer
-  (writer.exit_process), so the supervisor restarts the process and
+- 70 (EX_SOFTWARE) after a log failure: fail-stop
+  (http_ingest.exit_process), so the supervisor restarts the process and
   recovery replays the log. The same for any other system call that fails
   while the medium or the store opens (ENOSPC, EIO), with one line on
   stderr.
@@ -130,7 +130,7 @@ from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMediu
 from gregoreo.facts.infrastructure.tenant_log import LogNotCreated, base_of
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_tenant_store
-from gregoreo.ingest.adapters.remote_write.http_ingest import serve
+from gregoreo.ingest.adapters.remote_write.http_ingest import IngestServer, serve
 from gregoreo.ingest.application.config import Config, load_config
 from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
@@ -146,7 +146,7 @@ from gregoreo.query.domain.episodes import Episode
 from gregoreo.verify import LogKeptMoving, verify_log
 
 EXIT_USAGE = 2
-EXIT_LOG_FAILURE = 70  # writer.exit_process's code
+EXIT_LOG_FAILURE = 70  # http_ingest.exit_process's code
 EXIT_CORRUPTED = 65  # sysexits.h EX_DATAERR: the input data was incorrect
 EXIT_TEMPFAIL = 75  # sysexits.h EX_TEMPFAIL: a temporary failure, try again later
 
@@ -436,7 +436,16 @@ def main(
             def on_bound(server: HTTPServer) -> None:
                 nonlocal bound
                 bound = True
-                ready(server, on_signal)
+
+                def stop() -> None:
+                    # From a thread of its own: `shutdown` waits for
+                    # `serve_forever` to return, which runs on the very thread
+                    # the signal handler interrupted, a deadlock.
+                    threading.Thread(
+                        target=server.shutdown, name="gregoreo-stop", daemon=True
+                    ).start()
+
+                ready(server, on_signal, stop)
 
             try:
                 serve_query(live, args.host, args.port, on_bound)
@@ -494,14 +503,14 @@ def main(
             # medium (this `with`) closes after it, releasing the directory.
             bound = False
 
-            def on_bound(server: HTTPServer) -> None:
+            def on_bound(server: IngestServer) -> None:
                 nonlocal bound
                 bound = True
-                ready(server, on_signal)
+                ready(server, on_signal, server.stop)
 
-            # Segment compaction in the background (compactor.py): a spawned
-            # child builds each closed segment's `.col` from its file in
-            # `data`, the writer appends it between batches.
+            # Segment compaction (compactor.py): a child process builds each
+            # closed segment's `.col` from its file in `data`, and the loop
+            # appends it between requests.
             try:
                 serve(store, host, port, ready=on_bound, compactor=disk_compactor(store, data_root))
             except OSError as error:
@@ -537,35 +546,34 @@ _USAGE = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.EPERM, errn
 
 # Public, not a closure in `main`: tests/lazyfs/driver.py, the crash harness,
 # calls it too, so the store it drives stops on signals as the real process does.
-def ready(server: HTTPServer, on_signal: Callable[[int, Any], object]) -> None:
-    """Bound: say where, and from now on stop on SIGTERM and SIGINT.
+def ready(
+    server: HTTPServer, on_signal: Callable[[int, Any], object], stop: Callable[[], None]
+) -> None:
+    """Bound: from now on call `stop` on SIGTERM and SIGINT, and say where it listens.
 
     The handlers are installed here, once there is a server to stop, and
     not before: until then the defaults apply (SIGTERM ends the process,
     SIGINT raises KeyboardInterrupt), and a store still recovering is left
-    as a kill -9 would leave it, which recovery handles anyway.
+    as a kill -9 would leave it, which recovery handles anyway. And they are
+    installed before the line is printed: whoever reads it (a supervisor, a
+    test) may send a signal at once, which must be a graceful stop.
 
-    The handler stops the server from a thread of its own. Options were
-    raising SystemExit in the handler (as bench/stack_node.py does: it
-    unwinds whatever the main thread was doing, which may be inside
-    `serve`'s own cleanup, and the cleanup is then cut short), calling
-    `server.shutdown()` in the handler (it waits for `serve_forever` to
-    return, but that runs on this very thread, which the handler
-    interrupted: a deadlock), or this: the handler starts a thread that
-    asks the server to stop, and `serve` returns the ordinary way, its
-    writer drained and its store closed. A second signal asks again, which
-    is harmless.
+    `stop` asks the server to stop and returns, and the server's own call then
+    returns the ordinary way, its store closed. The other option, raising
+    SystemExit in the handler, unwinds whatever the main thread was doing,
+    which may be a write or the cleanup itself, cut short. A second signal
+    asks again, which is harmless.
     """
+
+    def handle(_number: int, _frame: object) -> None:
+        stop()
+
+    for number in (signal.SIGTERM, signal.SIGINT):
+        on_signal(number, handle)
     # !s: typeshed allows a bytes host; an AF_INET server's is a str, as
     # the servers' own server_bind reads it.
     host, port = server.server_address[:2]
     print(f"gregoreo listening on {host!s}:{port}", file=sys.stderr, flush=True)
-
-    def stop(_number: int, _frame: object) -> None:
-        threading.Thread(target=server.shutdown, name="gregoreo-stop", daemon=True).start()
-
-    for number in (signal.SIGTERM, signal.SIGINT):
-        on_signal(number, stop)
 
 
 if __name__ == "__main__":
