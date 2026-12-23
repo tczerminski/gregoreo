@@ -17,6 +17,13 @@ So it accepts exactly what a full-read start accepts.
   and held by the chain hash. Without `--config` the newest's are framed
   only too, and the report says so (`sections_restored`).
 
+Known limit: a catalog that lost its last entries, those of a segment older
+than the hot tail, passes. The full read finds the definitions in the segments
+and takes the catalog for one that lags. `ingest` starts from the catalog alone
+there and exits 65, so after such a refusal a sound report does not clear the
+catalog (ADR [0075](../../../docs/adr/0075-a-log-reader-and-a-log-writer.md),
+"Known limits").
+
 ## What it reports
 
 `VerifyReport`: the number of retained segments, the LSN range
