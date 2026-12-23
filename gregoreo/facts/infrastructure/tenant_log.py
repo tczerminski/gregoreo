@@ -278,13 +278,18 @@ class TenantLog:
         return self._segments.file(self._segments.active)
 
     def _opened(self) -> tuple[RecordFile, AuditLog]:
-        """The catalog and the audit, which `recover` opens; RuntimeError before it.
+        """The catalog and the audit, this log's once every recovered event was read;
+        RuntimeError before, after a refusal, and while it is recovered again.
 
-        Options were an assert at each use (a check `python -O` drops, and an
+        Every read asks here first, whatever it reads: this log then holds
+        nothing yet, and an empty answer reads as a true one ("no segment to
+        compact", when there is one). The segments are asked too: a creation
+        that failed half way leaves files to close and no segment. Options
+        were an assert at each use (a check `python -O` drops, and an
         AssertionError for a caller's out-of-order call) or this: one refusal,
         and the type checker then knows both are there."""
-        if self._catalog is None or self._audit is None:
-            raise RuntimeError("recover first")
+        if self._catalog is None or self._audit is None or not self._segments:
+            raise RuntimeError("read every recovered event first")
         return self._catalog, self._audit
 
     def _ready(self) -> tuple[RecordFile, AuditLog]:
@@ -526,6 +531,7 @@ class TenantLog:
 
     def segments(self) -> list[SegmentInfo]:
         """Retained segments, oldest first; the last one is active."""
+        self._opened()
         return self._segments.infos()
 
     def manifest(self) -> tuple[ManifestEntry, ...]:
@@ -537,6 +543,7 @@ class TenantLog:
         next step, or the next start's _delete_up_to), and the active
         segment is in no manifest until a roll closes it.
         """
+        self._opened()
         return tuple(self._manifest.values())
 
     @property
@@ -551,6 +558,7 @@ class TenantLog:
 
     def hot_tail_start(self) -> int:
         """Where the hot tail starts (RetainedSegments.hot_tail_start)."""
+        self._opened()
         return self._segments.hot_tail_start()
 
     def compactable(self) -> int | None:
@@ -562,6 +570,7 @@ class TenantLog:
         a builder slower than the rolls) drains in order, and retention,
         which deletes oldest first, meets compacted segments first.
         """
+        self._opened()
         if self._compaction is not None:
             return None
         # A segment longer than a `.col` may hold (compacted.MAX_COL_SPAN)
@@ -1024,6 +1033,7 @@ class TenantLog:
         # From the medium each time: a log recovered before (a second store over
         # it) is read again, by a reader of its own, and the files held close.
         self.close()
+        self._segments, self._catalog, self._audit = RetainedSegments(b""), None, None
         self._reader = self._new_reader()
         try:
             snapshot, events = self._reader.recover()
@@ -1128,6 +1138,7 @@ class TenantLog:
     ) -> Iterator[tuple[int, int, float]]:
         """The retained samples of `series_ids` in [start_ts, end_ts)
         (RetainedSegments.read_series)."""
+        self._opened()
         return self._segments.read_series(series_ids, start_ts, end_ts)
 
     def close(self) -> None:

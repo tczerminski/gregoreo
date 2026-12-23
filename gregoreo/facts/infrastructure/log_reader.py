@@ -183,8 +183,8 @@ class LogReader:
         # list, and a way for the writer to be given that subclass) or a flag
         # only tests set (this).
         self._keeps_segs = keeps_segs
-        # The files, this reader's to close until they are taken.
-        self._log = OpenLog(medium) if created is None else created
+        # The files, this reader's to close until they are taken (None).
+        self._log: OpenLog | None = OpenLog(medium) if created is None else created
         # The first replayed segment's snapshot, read by recover (the oldest
         # retained with `full_read`, H in a local start): what the store
         # seeds the scraping leaders from, and recovery checks them from (docs/adr/0034).
@@ -202,12 +202,9 @@ class LogReader:
         # medium no longer holds; by start, the name it expected and whether
         # what it read was a `.col`. See `gone`.
         self._gone: dict[int, tuple[str, bool]] = {}
-        # The closed segments retained, by start, as the facts read say: the
-        # newest snapshot's manifest advanced by every fact after it. Set once
-        # every event was read.
-        self._manifest: dict[int, ManifestEntry] = {}
         # What there is to take: set by the end of the read, or by a refusal of
-        # a log not created yet; None before, and once taken.
+        # a log not created yet; None before, and once taken. `_whole` is also
+        # what this reader knows of the log (`_known`).
         self._whole: LogReader.Found | None = None
         self._begun: LogReader.Begun | None = None
 
@@ -259,7 +256,7 @@ class LogReader:
         # The phases: the files opened and the newest snapshot found (OpenLog.open);
         # the segments the replay reads, and the first one's head; the replay
         # (_replay), which runs as the caller reads.
-        log = self._log
+        log = self._held()
         try:
             snapshot = log.open() if log.snapshot is None else log.snapshot
         except LogNotCreated:
@@ -804,7 +801,7 @@ class LogReader:
             # held equal to A's snapshot's at A (above), so the files are
             # checked against the log's own record of them.
             _check_files()
-            self._manifest, self._replayed_to = manifest, reader.end
+            self._replayed_to = reader.end
             # Every check of the log passed; its repairs wait for the store's
             # (finish_recovery), which may still refuse it. The next series ID is
             # the larger of two: the header's counts IDs compacted away, which no
@@ -839,10 +836,8 @@ class LogReader:
         read (`first_snapshot`, `replay_starts`, `replayed_to`, `gone`).
         RuntimeError before the read is whole (a refused one never is), or a
         second time."""
-        if (found := self._whole) is None:
-            raise RuntimeError("read every recovered event before taking the log over, once")
-        self._whole = None
-        self._forget_files()
+        found = self._known()
+        self._whole = self._log = None
         return found
 
     def take_begun(self) -> LogReader.Begun:
@@ -851,19 +846,34 @@ class LogReader:
         RuntimeError if there was no such refusal, or a second time."""
         if (begun := self._begun) is None:
             raise RuntimeError("no log begun was found to take, or it was taken")
-        self._begun = None
-        self._forget_files()
+        self._begun = self._log = None
         return begun
 
-    def _forget_files(self) -> None:
-        """The files have another owner, and with them the state that changes."""
-        self._log = OpenLog(self._medium, self._log.log_id)
-        self._manifest = {}
+    def _known(self) -> LogReader.Found:
+        """What the whole read found; RuntimeError until it is whole, after a refusal,
+        and once taken over.
+
+        Refused, because an empty answer reads as a true one: a manifest of no
+        segment is what a log with none says, and a caller that asked too soon
+        would go on from it. After a take-over the writer changes the log, so an
+        answer from here would be stale. Every answer that needs the whole
+        read comes through here; what `recover` alone makes known (the first
+        snapshot, the replay's starts, the catalog) doesn't.
+        """
+        if self._whole is None:
+            raise RuntimeError("read every recovered event first, before the log is taken over")
+        return self._whole
+
+    def _held(self) -> OpenLog:
+        """The log's files; RuntimeError once they were taken over."""
+        if self._log is None:
+            raise RuntimeError("the log was taken over")
+        return self._log
 
     @property
     def log_id(self) -> bytes:
-        """Which log this is (LOG_ID_SIZE bytes, in every header); once recovered."""
-        return self._log.log_id
+        """Which log this is (LOG_ID_SIZE bytes, in every header); once every event was read."""
+        return self._known().log_id
 
     def gone(self) -> dict[int, tuple[str, bool]]:
         """Once a full read without the lock was read whole: each segment it read whose
@@ -876,6 +886,7 @@ class LogReader:
         as it is now (`verify_log`, which reads the manifest again): the facts
         that explain it may lie past what this read reached.
         """
+        self.replayed_to()  # refused until the read is whole; a take-over changes nothing here
         return dict(self._gone)
 
     def first_snapshot(self) -> Snapshot:
@@ -901,15 +912,16 @@ class LogReader:
         Ready before the replay is read: the catalog is opened by `recover`
         itself, so a reader can know which series it wants as it drains.
         """
-        catalog, _ = self._log.opened()
+        catalog, _ = self._held().opened()
         return generation_entries(catalog.read())
 
     def snapshot_of(self, start: int) -> Snapshot:
         """Once recover was called: retained segment `start`'s snapshot
-        (RetainedSegments.snapshot_of)."""
-        if self._first is None:
-            raise RuntimeError("recover first")
-        return self._log.segments.snapshot_of(start)
+        (RetainedSegments.snapshot_of); of one the replay reads, once it was read
+        whole, as its file is the replay's until then."""
+        if start in self.replay_starts():
+            self._known()
+        return self._held().segments.snapshot_of(start)
 
     def replay_starts(self) -> list[int]:
         """Once recover was called: the starts of the segments the store's replay
@@ -929,21 +941,24 @@ class LogReader:
         return self._replayed_to
 
     def segments(self) -> list[SegmentInfo]:
-        """Retained segments, oldest first; the last one is active."""
-        return self._log.segments.infos()
+        """Once every event was read: retained segments, oldest first; the last one is
+        active."""
+        return self._known().segments.infos()
 
     def manifest(self) -> tuple[ManifestEntry, ...]:
         """Once every event was read: the closed segments retained, oldest first, as
         the facts say (TenantLog.manifest)."""
-        return tuple(self._manifest.values())
+        return tuple(self._known().manifest.values())
 
     def segment_series(
         self, start: int, series_ids: Collection[int], start_ts: int, end_ts: int
     ) -> Iterator[tuple[int, int, float]]:
-        """The samples of `series_ids` in [start_ts, end_ts) in one retained segment
+        """Once every event was read: the samples of `series_ids` in [start_ts, end_ts)
+        in one retained segment
         (RetainedSegments.segment_series)."""
-        return self._log.segments.segment_series(start, series_ids, start_ts, end_ts)
+        return self._known().segments.segment_series(start, series_ids, start_ts, end_ts)
 
     def close(self) -> None:
         """Close every file still this reader's; a second close is nothing."""
-        self._log.close()
+        if self._log is not None:
+            self._log.close()

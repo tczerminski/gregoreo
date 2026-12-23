@@ -397,6 +397,22 @@ root [gotchas](../../../docs/gotchas.md).
 - **Where:** `RetainedSegments.file`, ADR [0042](../../../docs/adr/0042-local-recovery.md);
   `test_a_damaged_older_segment_is_found_by_its_first_reader`.
 
+### A log refuses what it doesn't know yet, rather than answer empty
+
+- **You might expect:** after `recover()` returned, the log's `segments()`,
+  `manifest()` or `compactable()` answer, or are empty until they know.
+- **What happens:** they raise `RuntimeError` ("read every recovered event
+  first") until the last recovered event was read, during a second
+  `recover()`, and after a refused read. A `LogReader` whose log was taken
+  over refuses too. Known from `recover()` alone, so answered during the
+  replay: `first_snapshot`, `replay_starts`, and on a reader
+  `catalog_entries` and `snapshot_of` a segment the replay skips.
+- **Why:** an empty answer reads as a true one: "no segment to compact" when
+  there is one.
+- **Watch out:** `TenantLog.replay` is a generator, so it refuses at its first
+  item, not at the call.
+- **Where:** `LogReader._known`, `TenantLog._opened`; `tests/test_log_reader.py`.
+
 ### Every retained segment holds a file descriptor
 
 - **You might expect:** a local start reads two segments, so it holds two
