@@ -136,8 +136,8 @@ class ReadableLog(Protocol):
         """The newest closed segment's start (the active one's if none is closed).
 
         Asked of every log, not only one with segments: a check warming up
-        gets no sample below it (subscribe, and recovery once `recover` was
-        called). A log without segments is all hot tail: 0."""
+        gets no sample below it (subscribe, and recovery once every event
+        `recover` gave was read). A log without segments is all hot tail: 0."""
         ...
 
     def audited_to(self) -> int | None:
@@ -412,11 +412,11 @@ class TimeSeriesStore:
         # the checks end ("Nothing can refuse the log any more") and the repairs run;
         # then the writes a live store makes too ("The replay loop is over").
         self._log: ReadableLog = log
-        # The log as it takes writes, None over one that can't; only `_writable` gives
-        # it out, so a write that skips the refusal doesn't type-check. Options were a
-        # flag (it could contradict the log), two overloads (the flag, held by the types
-        # only), two store classes (two copies of the rules a start checks, to drift
-        # apart) or this. Cost: isinstance sees names only (open_store_over).
+        # The log as it takes writes, None over one that can't; after `__init__` only
+        # `_writable` gives it out, so a write that skips the refusal doesn't type-check.
+        # Options were a flag (it could contradict the log), two overloads (the flag,
+        # held by the types only), two store classes (two copies of the rules a start
+        # checks, to drift apart) or this. Cost: isinstance sees names only (open_store_over).
         self._writer: Log | None = None
         if isinstance(log, EventLog):
             # The encoding is the log's own (bytes for a LogWriter), so it is bound

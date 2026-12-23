@@ -9,7 +9,7 @@ there, such as one deleted since it was listed.
 
 import contextlib
 import itertools
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from gregoreo.facts.domain import SeriesDefined
@@ -92,7 +92,9 @@ class OpenLog:
         audit and its newest snapshot, returned, checked; LogNotCreated if a
         start has yet to create it."""
 
-        def _starts(names: Iterable[str], suffix: str) -> set[int]:
+        names = self.medium.names()
+
+        def _starts(suffix: str) -> set[int]:
             """The starts of the files in wal/ with this suffix."""
             return {
                 int(name[len(SEGMENT_PREFIX) : -len(suffix)])
@@ -100,13 +102,12 @@ class OpenLog:
                 if name.startswith(SEGMENT_PREFIX) and name.endswith(suffix)
             }
 
-        names = self.medium.names()
         # A segment is a `.seg`, a `.col`, or both (a compaction not yet
         # settled): read from the `.seg` while there is one (docs/adr/0040,
         # "Recovery": both hold the same records, and only a fact read later
         # says which holds), through its `.col` otherwise. Which one holds is
         # settled once the whole log was read (FilesCheck.settle_forms).
-        segs, cols = _starts(names, SEGMENT_SUFFIX), _starts(names, COL_SUFFIX)
+        segs, cols = _starts(SEGMENT_SUFFIX), _starts(COL_SUFFIX)
         starts = sorted(segs | cols)
         # Only a closed segment is ever compacted: a newest one without a
         # `.seg` is damage. Before anything is opened (a `.col` opened as a
@@ -206,6 +207,9 @@ class OpenLog:
                 with contextlib.closing(self.medium.open(catalog_name(older))) as held:
                     head = held.recover(cut=False)
                     held_heads.append((older, list(itertools.islice(head, 1))))
+                    # The read left early ends here, before its file is closed.
+                    # CPython would end it soon after anyway, when it drops the
+                    # generator; an interpreter that collects later would not.
                     head.close()
             for other, begun in (*partial, *held_heads):
                 # As for a partial newest segment: one of another log is never

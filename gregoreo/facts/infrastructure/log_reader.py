@@ -391,7 +391,7 @@ class LogReader:
                 return last.chain_hash
 
             def _agree(
-                catalog: SeriesDefined | CatalogDrop, logged: SeriesDefined | SeriesDropped
+                cataloged: SeriesDefined | CatalogDrop, logged: SeriesDefined | SeriesDropped
             ) -> bool:
                 """Whether a catalog entry says what the record at its LSN does.
 
@@ -399,9 +399,10 @@ class LogReader:
                 """
                 if isinstance(logged, SeriesDropped):
                     return (
-                        isinstance(catalog, CatalogDrop) and catalog.series_ids == logged.series_ids
+                        isinstance(cataloged, CatalogDrop)
+                        and cataloged.series_ids == logged.series_ids
                     )
-                return catalog == logged
+                return cataloged == logged
 
             succession = ScrapingSuccession(first_snapshot, lineage)
             # Leading segments may be gone (retention deleted them), or not read

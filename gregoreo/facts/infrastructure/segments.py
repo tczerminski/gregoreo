@@ -239,9 +239,6 @@ class RetainedSegments:
     def __contains__(self, start: int) -> bool:
         return start in self._files
 
-    def __len__(self) -> int:
-        return len(self._files)
-
     def starts(self) -> list[int]:
         """Every retained segment's start, oldest first; the last one is active."""
         return list(self._files)

@@ -213,8 +213,8 @@ class LogWriter:
         # them against) or keeping it here, the log's own record of what
         # its facts say.
         self._manifest: dict[int, ManifestEntry] = {}
-        # Reads and checks the log; what it found is this log's own from the
-        # last event on (recover).
+        # Reads nothing: `recover` makes its own. Until then this one refuses what
+        # only a read can answer; None would need that refusal here as well.
         self._new_reader = new_reader
         self._reader = new_reader(medium, None)
 
