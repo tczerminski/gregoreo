@@ -35,6 +35,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.events import DomainEvent
+from gregoreo.facts.domain.series import Sample as SampleValue
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.catalog import catalog_name
@@ -935,6 +936,64 @@ def test_what_recover_alone_makes_known_is_answered_during_the_replay(tmp_path: 
         assert reader.snapshot_of(0).lsn == 0
         next(events)
     reader.close()
+
+
+# Each change a caller asks of a log. `start` is the segment to compact next.
+WRITES: dict[str, Callable[[TenantLog, int], object]] = {
+    "append": lambda log, _start: log.append(SeriesDropped((SeriesId(2),), DropReason.TTL, "", 0)),
+    "append_encoded": lambda log, _start: list(
+        log.append_encoded([TenantLog.encode([SampleAppended(SeriesId(1), SampleValue(99, 1.0))])])
+    ),
+    "audit": lambda log, _start: log.audit([]),
+    "roll": lambda log, _start: log.roll(empty_snapshot),
+    "begin_compaction": lambda log, start: log.begin_compaction(start),
+    "compact_catalog": lambda log, _start: log.compact_catalog(3),
+    "delete_segment": lambda log, _start: log.delete_segment(0),
+}
+
+
+@pytest.mark.parametrize("torn", [False, True], ids=["whole", "torn"])
+@pytest.mark.parametrize("lives", [1, 2], ids=["first recovery", "recovered again"])
+@pytest.mark.parametrize("name", list(WRITES))
+def test_a_log_takes_no_write_before_its_recovery_is_finished(
+    tmp_path: Path, name: str, lives: int, *, torn: bool
+) -> None:
+    # Between the last recovered event and finish_recovery the store may still
+    # refuse the log, which is then left as found; and the torn tails are not cut.
+    medium, _ = _two_compacted(tmp_path)
+    log = _recovered(medium)
+    forget(log, 0)  # the fact durable, its delete still to come
+    log.close()
+    if lives == 1:
+        log = TenantLog(medium, 1)
+    starts = _segment_starts(medium)
+    if torn:
+        medium.tear(segment_name(starts[-1]))
+    before = files(medium)
+    for _ in log.recover()[1]:
+        pass
+    with pytest.raises(RuntimeError, match="recovered event"):
+        WRITES[name](log, starts[2])
+    assert files(medium) == before
+    log.finish_recovery()
+    WRITES[name](log, starts[2])  # and now it is taken
+    log.close()
+
+
+def test_a_compaction_open_at_a_second_recovery_is_over(tmp_path: Path) -> None:
+    # Its `.col`, which no fact names, is a leftover that recovery deletes; the
+    # segment is to compact as if the job had never begun.
+    medium, _ = _two_compacted(tmp_path)
+    start = _segment_starts(medium)[2]
+    log = _recovered(medium)
+    log.begin_compaction(start)
+    for _ in log.recover()[1]:
+        pass
+    log.finish_recovery()
+    assert compacted_name(start) not in medium.names()
+    assert log.compactable() == start
+    log.begin_compaction(start)
+    log.close()
 
 
 @pytest.mark.parametrize("name", list(ANSWERS))
