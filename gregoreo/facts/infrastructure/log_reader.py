@@ -55,19 +55,6 @@ from gregoreo.facts.infrastructure.segments import (
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 
 
-@dataclass(frozen=True)
-class ColFound:
-    """A segment's `.col` as recovery found it, for `_resolve_compacted` (LogReader.recover).
-
-    `physical_hash`: the hash it was verified to (its COL_END's, recomputed
-    over its records, which expand to its segment); None if it is unfinished,
-    or was not read whole: one no fact names is read for its header only, as
-    it is deleted either way.
-    """
-
-    physical_hash: bytes | None
-
-
 class LogReader:
     """A log on a medium, read and checked: `recover`, then what it answers.
 
@@ -128,6 +115,18 @@ class LogReader:
         audit: AuditLog | None
         delete: tuple[str, ...]
         stale: tuple[str, ...]
+
+    @dataclass(frozen=True)
+    class _ColFound:
+        """A segment's `.col` as recovery found it, for `_resolve_compacted` (recover).
+
+        `physical_hash`: the hash it was verified to (its COL_END's, recomputed
+        over its records, which expand to its segment); None if it is unfinished,
+        or was not read whole: one no fact names is read for its header only, as
+        it is deleted either way.
+        """
+
+        physical_hash: bytes | None
 
     def __init__(
         self,
@@ -319,7 +318,7 @@ class LogReader:
             catalog, starts = log.entries, self._replayed
             lineage = Lineage(*log.generation)
             # `.col` files read whole, by segment: what _settle_forms goes by.
-            found: dict[int, ColFound] = {}
+            found: dict[int, LogReader._ColFound] = {}
 
             # The phases: the catalog below the first replayed segment; each segment's
             # records (`for number, start in enumerate(starts)`); the catalog and the
@@ -362,7 +361,7 @@ class LogReader:
                     return file.recover(strict=closed, cut=False)
                 records = segments.col_records(file, start)
                 logical = list(compacted.expand(records))
-                found[start] = ColFound(compacted.end_hash(records[-1][2]))
+                found[start] = LogReader._ColFound(compacted.end_hash(records[-1][2]))
                 return iter(logical)
 
             def _predecessor() -> bytes:
@@ -559,7 +558,11 @@ class LogReader:
             # The last phase, once every segment was read: which form holds each
             # compacted segment, and the files held against the manifest.
             def _resolve_compacted(
-                start: int, *, has_seg: bool, col: ColFound | None, fact: SegmentCompacted | None
+                start: int,
+                *,
+                has_seg: bool,
+                col: LogReader._ColFound | None,
+                fact: SegmentCompacted | None,
             ) -> str:
                 """Which form holds segment `start`: "seg" or "col"; WALCorrupted if neither may.
 
@@ -679,10 +682,11 @@ class LogReader:
                             "and no fact in the active segment deletes it"
                         )
 
-            def _settle_forms() -> dict[int, SegmentCompacted]:
+            def _settle_forms() -> tuple[dict[int, SegmentCompacted], list[str]]:
                 """Settle which form holds each segment with a `.col` or named by a fact,
                 and leave the other for finish_recovery to delete; the fact naming each
-                retained segment, by start. WALCorrupted if neither form may hold it.
+                retained segment, by start, and the files left. WALCorrupted if
+                neither form may hold it.
 
                 After the whole log was read (docs/adr/0040, "Recovery"): a
                 SegmentCompacted lives in a newer segment than the one it names, so a
@@ -737,11 +741,12 @@ class LogReader:
                         for start in named
                         if start in segs and compacted_name(start) in listed_now
                     }
+                left: list[str] = []
                 for start in sorted({*named, *found, *log.both_forms, *unread_cols}):
                     fact = named.get(start)
                     col, file = found.get(start), None
                     if start in unread_cols and fact is not None:
-                        col = ColFound(fact.physical_hash)
+                        col = LogReader._ColFound(fact.physical_hash)
                     if start in log.both_forms or start in late:
                         col, file = _read_col_beside(start, fact, known_chains.get(start))
                     with contextlib.nullcontext() if file is None else closed_on_failure(file):
@@ -749,15 +754,15 @@ class LogReader:
                     if form == "col" and file is not None:
                         # Read whole by _read_col_beside, so recovered: no longer unread.
                         segments.hold_by_col(start, file)
-                        stale.append(segment_name(start))
+                        left.append(segment_name(start))
                     elif form == "seg" and file is not None:
                         file.close()
-                        stale.append(compacted_name(start))
-                return named
+                        left.append(compacted_name(start))
+                return named, left
 
             def _read_col_beside(
                 start: int, fact: SegmentCompacted | None, chain: bytes | None
-            ) -> tuple[ColFound, RecordFile]:
+            ) -> tuple[LogReader._ColFound, RecordFile]:
                 """What a `.col` beside its `.seg` is, and its file, open.
 
                 With no fact naming it, it goes whatever it holds, so only its header
@@ -779,24 +784,23 @@ class LogReader:
 
             def _what_is_beside(
                 file: RecordFile, start: int, fact: SegmentCompacted | None, chain: bytes | None
-            ) -> ColFound:
+            ) -> LogReader._ColFound:
                 if fact is None:
                     records = file.recover(cut=False)
                     head = list(itertools.islice(records, 1))
                     records.close()
                     if head:
                         segments.check_col_header(head[0], start)
-                    return ColFound(None)
+                    return LogReader._ColFound(None)
                 whole = segments.col_records(file, start)
                 if not compacted.is_complete(whole):
-                    return ColFound(None)
+                    return LogReader._ColFound(None)
                 list(compacted.expand(whole))
                 if compacted.read_header(whole[0]).chain_hash != chain:
                     raise WALCorrupted(f"the .col of segment {start} is not the segment beside it")
-                return ColFound(compacted.end_hash(whole[-1][2]))
+                return LogReader._ColFound(compacted.end_hash(whole[-1][2]))
 
-            stale = list(log.stale)
-            compactions = _settle_forms()
+            compactions, left = _settle_forms()
             # What a local start knows of the segments it didn't read: the
             # manifest it started from, H's, advanced through the hot tail and
             # held equal to A's snapshot's at A (above), so the files are
@@ -826,7 +830,7 @@ class LogReader:
                 compactions=compactions,
                 uncataloged=missing,
                 next_series_id=max(lineage.next_id, log.generation[1]),
-                stale=tuple(stale),
+                stale=(*log.stale, *left),
             )
 
         return snapshot, _replay()
