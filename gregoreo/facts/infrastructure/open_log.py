@@ -174,13 +174,13 @@ class OpenLog:
                 file.close()
                 partial.append((lsn, records))
             else:
-                # The first generation is written before the first segment and
-                # the audit (docs/adr/0031), so with either, or with a later
-                # generation, one was finished: without it the catalog was lost
-                # or damaged. Refused here, before a start is told to delete
+                # The first generation is written before the audit and the first
+                # segment (docs/adr/0031), so with an audit (a segment without
+                # one is refused above), or with a later generation, one was
+                # finished: without it the catalog was lost or damaged. Refused here, before a start is told to delete
                 # anything: the audit's checks come later, and a refusal must
                 # leave the log as found.
-                if starts or audited or list(generations) not in ([], [0]):
+                if audited or list(generations) not in ([], [0]):
                     raise WALCorrupted("no complete catalog generation")
                 # A crash creating the log, before its first generation's end:
                 # nothing refers to it yet, so the log starts again, with a new id.

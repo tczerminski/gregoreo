@@ -731,10 +731,7 @@ class LogReader:
                     late = {
                         start
                         for start in named
-                        if start in segs
-                        and start not in log.beside
-                        and start not in found
-                        and compacted_name(start) in listed_now
+                        if start in segs and compacted_name(start) in listed_now
                     }
                 for start in sorted({*named, *found, *log.beside, *unread_cols}):
                     fact = named.get(start)

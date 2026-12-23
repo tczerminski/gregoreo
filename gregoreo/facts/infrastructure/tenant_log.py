@@ -1120,7 +1120,6 @@ class TenantLog:
         # was committed, a `.col` that never was.
         for name in self._stale:
             self._medium.delete(name)
-        self._stale = ()
         # Repaired only now, every check passed: options were per record as
         # met (a refusal later in the pass would leave a catalog changed
         # by a log it then refused, perhaps with a foreign segment's
