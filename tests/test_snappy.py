@@ -5,14 +5,13 @@ import (docs/adr/0033). Every refusal has a hand-written input, so the
 branch coverage does not lean on the fuzz test (docs/adr/0024).
 """
 
-import tracemalloc
-
 import cramjam
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from gregoreo.ingest.adapters.remote_write.snappy import SnappyError, TooLarge, decompress
+from tests.traced_memory import traced_peak
 
 
 def _varint(value: int) -> bytes:
@@ -72,14 +71,13 @@ def test_copy1_offset_uses_the_top_three_tag_bits() -> None:
 
 
 def test_refuses_a_declared_length_over_the_limit_before_allocating() -> None:
-    tracemalloc.start()
-    try:
+    def refused() -> TooLarge:
         with pytest.raises(TooLarge) as caught:
             decompress(_varint(2**40) + b"\x00", limit=1024)
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    assert caught.value.declared == 2**40
+        return caught.value
+
+    refusal, peak = traced_peak(refused)
+    assert refusal.declared == 2**40
     assert peak < 1024 * 1024
 
 

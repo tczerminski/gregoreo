@@ -30,7 +30,7 @@ import threading
 import urllib.error
 import urllib.request
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NoReturn, override
 
@@ -60,6 +60,7 @@ from tests.serving import (
     answer_to,
     closes_of,
     connect,
+    connected,
     exited,
     post_body,
     raising,
@@ -72,6 +73,15 @@ from tests.test_broad_handlers import Dies
 
 CPU = {"__name__": "cpu"}
 _LOGGER = "gregoreo.ingest.adapters.remote_write.http_ingest"
+
+
+@pytest.fixture(autouse=True)
+def _clients_closed() -> Iterator[None]:
+    """A test that fails has not closed its clients: closed here, or the
+    finaliser's warning fails a later test in its place."""
+    yield
+    while connected:
+        connected.pop().close()
 
 
 class _Recorder:

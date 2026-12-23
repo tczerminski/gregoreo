@@ -16,7 +16,7 @@ import socket
 import threading
 import urllib.parse
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
@@ -333,14 +333,18 @@ class SseClient:
         request = f"GET {path} HTTP/1.1\r\nHost: test\r\nAccept: text/event-stream\r\n"
         if last_event_id is not None:
             request += f"Last-Event-ID: {last_event_id}\r\n"
-        self.socket.sendall((request + "\r\n").encode())
         self.file = self.socket.makefile("rb")
-        status = self.file.readline()
-        assert status.startswith(b"HTTP/1.0 200"), status
-        self.headers = {}
-        while (line := self.file.readline()) != b"\r\n":
-            name, _, value = line.decode().partition(":")
-            self.headers[name] = value.strip()
+        try:
+            self.socket.sendall((request + "\r\n").encode())
+            status = self.file.readline()
+            assert status.startswith(b"HTTP/1.0 200"), status
+            self.headers = {}
+            while (line := self.file.readline()) != b"\r\n":
+                name, _, value = line.decode().partition(":")
+                self.headers[name] = value.strip()
+        except BaseException:
+            self.close()  # the caller gets no client to close
+            raise
 
     def event(self) -> dict[str, Any]:
         fields: dict[str, list[str]] = {}
@@ -429,9 +433,9 @@ def test_a_reconnect_older_than_the_deltas_kept_gets_a_reset(tmp_path: Path) -> 
 def test_a_disconnected_client_frees_its_thread(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
-    with serving(data, keepalive=0.02) as (url, live):
+    with serving(data, keepalive=0.02) as (url, live), ExitStack() as opened:
         threads = threading.active_count()
-        clients = [SseClient(url) for _ in range(3)]
+        clients = [opened.enter_context(closing(SseClient(url))) for _ in range(3)]
         wait_until(lambda: live.followers == 3)
         assert threading.active_count() == threads + 3
         for client in clients:
@@ -443,16 +447,22 @@ def test_a_disconnected_client_frees_its_thread(tmp_path: Path) -> None:
 def test_shutdown_ends_the_streams(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
-    with serving(data) as (url, live):
-        client = SseClient(url)
-        wait_until(lambda: live.followers == 1)
-    # serving's exit shut the server down; the stream ended with it.
-    wait_until(lambda: live.followers == 0)
-    rest = client.file.read()
+    # The client outlives the server, and is closed whatever fails: a socket
+    # left open is reported by its finaliser, at some later test.
+    with ExitStack() as opened:
+        with serving(data) as (url, live):
+            # After the poller's first tick: it changes the reader state, which a
+            # client connected before it is told in a second event.
+            wait_until(lambda: live.shard()["reader"]["caught_up"])
+            client = opened.enter_context(closing(SseClient(url)))
+            # Parked, not only counted: its first event is sent by then.
+            wait_until(lambda: live.parked == 1)
+        # serving's exit shut the server down; the stream ended with it.
+        wait_until(lambda: live.followers == 0)
+        rest = client.file.read()
     assert rest.startswith(b": connected\n\nevent: reader\n")
     assert rest.endswith(b"\n\n")
     assert rest.count(b"event: ") == 1
-    client.close()
 
 
 @pytest.mark.parametrize("gone", [ConnectionResetError, TimeoutError])

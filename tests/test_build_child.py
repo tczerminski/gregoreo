@@ -25,7 +25,7 @@ import subprocess
 import sys
 import textwrap
 import time
-import tracemalloc
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -35,6 +35,7 @@ from gregoreo.facts.infrastructure.segments import segment_name
 from tests.ingest_process import ROOT
 from tests.stores import compact_inline, open_disk_store
 from tests.test_compaction_store import LOG, SEGMENT_SIZE, batch_at
+from tests.traced_memory import traced_peak
 
 WAIT = 30  # seconds: only ever reached when a test is already failing
 PIPE_BUFFER = 64 << 10  # what a Linux pipe holds before its writer blocks (pipe(7))
@@ -183,15 +184,13 @@ def test_a_number_the_data_cannot_hold_allocates_nothing(before: bytes, after: b
     # largest asks the machine for tens of GiB.
     from gregoreo.ingest.infrastructure.build_child import BadBuild, decode
 
+    def refused(frame: bytes) -> None:
+        with pytest.raises(BadBuild):
+            decode(frame)
+
     for number in (1 << 24, 1 << 31, (1 << 32) - 1):
         frame = before + number.to_bytes(4, "little") + after
-        tracemalloc.start()
-        try:
-            with pytest.raises(BadBuild):
-                decode(frame)
-            _, peak = tracemalloc.get_traced_memory()
-        finally:
-            tracemalloc.stop()
+        _, peak = traced_peak(partial(refused, frame))
         assert peak < 1 << 20, f"{peak} bytes allocated for {number}"
 
 

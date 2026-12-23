@@ -39,6 +39,7 @@ from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.domain.episodes import group_key
 from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.explain_store import WALL, A, B, Receipts, hot, shard_config
+from tests.serving import WAIT
 from tests.stores import open_disk_store
 from tests.test_series_cache_follower import DOUBT_NOTE
 
@@ -123,7 +124,7 @@ def lsns_of(rows: Iterable[str]) -> list[int]:
     return [json.loads(line)["lsn"] for line in rows]
 
 
-def wait_until(predicate: Callable[[], object], timeout: float = 10.0) -> None:
+def wait_until(predicate: Callable[[], object], timeout: float = WAIT) -> None:
     deadline = time.monotonic() + timeout
     while not predicate():
         assert time.monotonic() < deadline, "timed out"

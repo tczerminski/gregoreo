@@ -19,7 +19,9 @@ from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.application.store import TimeSeriesStore
 from tests.background import in_background
 
-WAIT = 10  # seconds: only ever reached when a test is already failing
+# Seconds: only ever reached when a test is already failing, so long enough for
+# a machine running a test on every CPU.
+WAIT = 60
 
 type Samples = Iterable[tuple[Mapping[str, str], int, float]]
 
@@ -84,10 +86,15 @@ def request(body: str, declared: int | None = None) -> bytes:
     return f"POST {PATH} HTTP/1.0\r\nContent-Length: {length}\r\n\r\n{body}".encode()
 
 
+connected: list[socket.socket] = []
+"""`connect`'s clients since a test last closed and forgot them."""
+
+
 def connect(server: http_ingest.IngestServer, sent: bytes) -> socket.socket:
     """A client that has sent `sent` and reads nothing yet. Connections are taken
     in the order they were made, whether or not the loop is busy."""
     client = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=WAIT)
+    connected.append(client)
     client.sendall(sent)
     return client
 

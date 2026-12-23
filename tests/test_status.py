@@ -40,10 +40,9 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import PATH
 from gregoreo.ingest.adapters.remote_write.status import StatusView, render_status, series_text
 from gregoreo.ingest.application import TimeSeriesStore, delivery
-from tests.serving import serving_store
+from tests.serving import WAIT, serving_store
 from tests.stores import log_of, memory_events, open_test_store
 
-WAIT = 10  # seconds: only ever reached when a test is already failing
 POISON = 666.0
 # 2026-12-11T14:02:11Z, in wall ms.
 AT = 1_796_997_731_000
