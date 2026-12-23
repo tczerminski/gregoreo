@@ -74,6 +74,11 @@ manifest, the facts it needs and the repairs due. Before that it raises.
   object before and after, so a read made after a roll, a compaction or a
   deletion sees the segments as they are then. The cost is a mutable object
   that passes between two classes; one owner at a time is what keeps it safe.
+- **It is a way to write, so only `ingest` may take it.** The reader has no
+  method that writes, but the files it hands over can be appended to, cut and
+  deleted when the medium is writable. The writer lives in another package, so
+  `take_over` and `take_begun` are public, and any process could call them.
+  Rule 9 of ADR 0065 refuses both names outside `ingest/` and the launcher.
 - **The repairs still wait** for `finish_recovery`, after the store refused
   nothing either (ADR 0038). A refused log stays byte for byte as found.
 
@@ -91,7 +96,10 @@ log.
   files just written (`OpenLog`). The option was a second path in the writer
   for a new log's first state, to be kept in step with the reader's.
 - `OpenLog` holds each file of a creation from the moment it is there, so a
-  creation that fails closes them at once.
+  creation that fails closes them at once. If one of those closes fails too,
+  the files after it stay open, as all of them did before, and its error is the
+  one raised. Accepted: `ingest` ends on a failure of its log, and the system
+  closes them.
 
 ### One reader makes one read
 
@@ -171,17 +179,17 @@ file or refuse a sound log to `verify`.
 
 | Module | Lines | Holds |
 |---|---|---|
-| `facts/infrastructure/log_reader.py` | 768 | `LogReader`: the replay and its checks |
-| `facts/infrastructure/open_log.py` | 281 | `OpenLog`, the files opened; `LogNotCreated` |
+| `facts/infrastructure/log_reader.py` | 769 | `LogReader`: the replay and its checks |
+| `facts/infrastructure/open_log.py` | 285 | `OpenLog`, the files opened; `LogNotCreated` |
 | `facts/infrastructure/files_check.py` | 320 | `FilesCheck`: the files held to what the log says of them |
-| `facts/infrastructure/segments.py` | 580 | `RetainedSegments`, and the reads over segments |
+| `facts/infrastructure/segments.py` | 577 | `RetainedSegments`, and the reads over segments |
 | `facts/infrastructure/catalog.py` | 312 | the series catalog's codec |
 | `facts/infrastructure/log_checks.py` | 226 | the rules a log obeys as it is read |
 | `ingest/infrastructure/log_writer.py` | 909 | `LogWriter` |
 | `ingest/infrastructure/compaction.py` | 168 | `Compaction`: the `.col` being written |
 | `ingest/infrastructure/catalog_writer.py` | 190 | `CatalogWriter`: the catalog as `ingest` changes it |
 
-Together they are 3754 lines, 916 more than the one file: imports, docstrings
+Together they are 3756 lines, 918 more than the one file: imports, docstrings
 and the types at the borders.
 
 Two modules are over the limit of about 600 lines:
@@ -210,9 +218,10 @@ reason. Five stay until `compact` is a process of its own. The sixth,
 deletes it and asks how long a segment a `.col` may span, so it stays as long
 as `ingest` deletes segments and says which to compact.
 
-The writer's exception did go: `facts/` holds no class that writes a log, and
-rule 9 refuses any import of `LogWriter` or of its parts outside `ingest/` and
-the launcher.
+The writer's exception did go: `facts/` holds no class that writes a log as a
+whole, and rule 9 refuses any import of `LogWriter` or of its parts outside
+`ingest/` and the launcher. The classes of the single files stay in `facts/`,
+and rule 9 holds their use.
 
 ## How it was held
 
@@ -223,7 +232,8 @@ call. In 1665 scenarios the files are the same byte for byte, and so are the
 messages and the calls to the medium, in the same order, with one exception:
 when files are closed after a failure. In 352 of them a file whose open or
 first read failed used to stay open, and is closed now. A creation that fails
-closes its files at once too, not only when the log is closed.
+closes its files at once too, not only when the log is closed (but for a close
+that fails itself, above).
 
 `verify` was compared the same way over 1436 runs, with damaged logs and with
 files that vanish during the pass. Its calls, reports and messages are the
@@ -238,13 +248,25 @@ failure, a close, a second recovery or an abort put in at each step, 14,324
 restarts from every state a cut can leave, and 952 runs of `verify` beside a
 living `ingest`. It found one more difference. `compact_catalog` on a closed
 log with nothing to drop raises "WAL closed", where it answered False.
-Accepted, for the reason of the other refusals: a closed log cannot give that
-answer. No process asks a closed log.
+Accepted: it is a side effect, not a rule that a closed log refuses. A closed
+writer still answers what it holds in memory (`manifest`, `compactable`,
+`hot_tail_start`, `next_series_id`, `log_id`, `audited_to`), and refuses what
+needs an open file (`segments`, `read_audit`, `read_series`, `replay`, `roll`).
+`begin_compaction` still creates a `.col`, as before the split. No process
+calls a closed log.
+
+The last comparison ran 40 random histories, each mixing the mechanisms at
+random sizes, limits and times: 6840 runs, with cuts, a second cut in the start
+after the first, calls that fail once, readers beside a living writer, and
+damaged logs. The answers, the messages, the files and the calls to the medium
+are the same, but for the closes.
 
 ## Known limits
 
-Three damaged logs are accepted that a start should refuse. All three are
-older than the split, were found while it was tested, and are unchanged by it.
+Four damaged logs are judged wrongly. A start accepts the first three and
+should refuse them. The fourth is the reverse: a start refuses it, rightly, and
+`verify` accepts it. All four are older than the split, were found while it was
+tested, and are unchanged by it.
 
 - **A shortened log beside an unfinished segment.** A crash inside a roll
   leaves a new segment without its whole snapshot. If the segment before it
@@ -262,14 +284,48 @@ older than the split, were found while it was tested, and are unchanged by it.
 - **A catalog with no log.** A whole catalog generation named by a later LSN,
   holding no series, with no segment and no audit entry. No crash of a creation
   leaves this: the log had segments and lost them. A start creates a new log
-  from LSN 0. *Lost:* the only sign that a log was there. The next series ID is
-  kept, so no ID is given twice. The same generation left unfinished is
-  refused.
+  from LSN 0. *Lost:* every series and sample the log held, without a word. The
+  generation stays as the new log's catalog, named by an LSN past that log's
+  end, but nothing reads that as a sign of loss. The next series ID is kept, so
+  no ID is given twice. The same generation left unfinished is refused.
+- **A catalog that lost its last entries, for a segment older than the hot
+  tail.** A start reads only the hot tail, so it has those series' definitions
+  from the catalog alone, and refuses: "newest sample for undefined series 3".
+  `verify` reads every segment, finds the definitions there, and takes the
+  catalog for one that lags behind the log. A crash leaves the catalog behind
+  only inside the active segment, so this is damage. *Cost:* `ingest` does not
+  start (exit 65), and `gregoreo verify`, the tool an operator then turns to,
+  reports a sound log. No sample is lost, but nothing points at the catalog as
+  the damaged file. In the random histories 6 of 1200 damaged logs were
+  this one.
 
 ## Consequences
 
-- A process outside `ingest` cannot write a log by leaving a keyword out. It
-  has no class to do it with.
+- No class outside `ingest` creates, rolls, repairs or deletes a log. A process
+  that reads one gets a class with no method that writes.
+- **The single files can still be written with classes of `facts/`.**
+  `WriteAheadLog` and `DiskMedium` are shared by every process and open for
+  writing unless told not to, and `WriteAheadLog` asks for no lock. A record
+  appended this way while `ingest` is down is valid: the next start and
+  `verify` accept it. Beside a running `ingest`, its next append fails.
+  Two things stand against it: the medium's `read_only` flag, and rule 9.
+  Outside `ingest/` and the launcher the rule refuses the hand-over
+  (`take_over`, `take_begun`), `OpenLog` and `WriteAheadLog` but in the one
+  module of `facts/` that needs each, and `DiskMedium` but in a call with
+  `read_only=True`.
+- **What rule 9 does not see**, as it goes by names:
+  - a class of `facts/` imported under another name
+    (`from … import DiskMedium as DM`);
+  - an alias of a package on the way to the writer's module
+    (`import gregoreo.ingest.infrastructure as i`, then `i.log_writer`);
+  - a name in a string or put together at run time
+    (`getattr(reader, "take_over")`, `importlib.import_module`);
+  - a class taken from an object (`type(medium)(path)`);
+  - a private member that holds the open files (`reader._log`);
+  - a file of the log opened without these classes (`open(path, "ab")`,
+    `FileOps`).
+
+  These are left to a review.
 - Reading the log's code starts at one of two places, by the question: what a
   log is and when it is refused (`LogReader`), or in what order it changes
   (`LogWriter`).

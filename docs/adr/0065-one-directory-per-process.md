@@ -361,7 +361,7 @@ the layout and its rules is unchanged.
 ## Amended 2026-12-23: the log's reader and its writer
 
 `TenantLog` is split (ADR [0075](0075-a-log-reader-and-a-log-writer.md)):
-`LogReader` stays in `facts/` and cannot write, `LogWriter` is `ingest`'s. The
+`LogReader` stays in `facts/` and has no method that writes, `LogWriter` is `ingest`'s. The
 text above keeps the old name and the old rules. What changed:
 
 **Rule 9.** Outside `gregoreo/ingest/` and `gregoreo/__main__.py`:
@@ -372,13 +372,18 @@ text above keeps the old name and the old rules. What changed:
   `open_memory_store`). None imports, names or calls `LogWriter` or an opener.
   `verify`, which rule 3 lets import `ingest`, is held to this too, and may
   import what lies below that root, such as `gregoreo.ingest.application`;
-- a call of `DiskMedium` still passes `read_only=True`. `ALLOWED_WRITERS` holds
+- the files a reader opened are not taken from it: `take_over` and
+  `take_begun` are refused. `OpenLog` is used in `log_reader.py` alone, and
+  `WriteAheadLog` in `disk_medium.py` alone;
+- a call of `DiskMedium` still passes `read_only=True`, and the class is named
+  only in an import or to call it. `ALLOWED_WRITERS` holds
   `wal.py` and `disk_medium.py`, for a medium alone, with a reason of their own
   where they had the split's: every process shares the medium, and its flag
   also decides the directory's lock. They stay.
 
-An import of the writer is seen under an alias too. A call of `DiskMedium`
-through an alias, and a dynamic import, are still not seen.
+An import of the writer is seen under an alias too. The rule goes by names, so
+some ways are still not seen, among them `DiskMedium` imported under another
+name and a dynamic import. ADR 0075, "Consequences", lists them.
 
 **Rule 12, and a correction.** This ADR said that the exception for
 `tenant_log.py` would be removed by the split. That was wrong. It took the

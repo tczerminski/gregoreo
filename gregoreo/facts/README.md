@@ -45,7 +45,7 @@ through the same types and the same `LogReader`, which has no method that
 writes (ADR [0075](../../docs/adr/0075-a-log-reader-and-a-log-writer.md)). Who
 opens a log how:
 
-- `ingest` opens `LogWriter`, its own class and the only one that writes: it
+- `ingest` opens `LogWriter`, its own class and the only one that writes a log: it
   reads the log through a `LogReader` and takes over what that found, its
   open files included. It holds the directory's lock.
 - `query` and `verify` open a `LogReader`. `verify`'s full read gives one
