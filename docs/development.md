@@ -190,7 +190,7 @@ runs the same command in one process, to see whether a failure needs its
 neighbours. With `-s`, what a test prints to stdout is lost under workers.
 
 Tests against real Prometheus and vmagent containers
-(`tests/containers`, ADR 0024 "Real senders") are left out of it: they need
+(`tests/containers`, ADR 0024 "Real senders") are left out of the gates: they need
 a container runtime and take about seven minutes. Run them with:
 
 ```sh

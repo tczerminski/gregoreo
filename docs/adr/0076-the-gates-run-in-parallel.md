@@ -83,8 +83,9 @@ PYTHONDONTWRITEBYTECODE=1 uv run pytest -q -n logical --dist worksteal --no-cov 
 
 Measured on 10 CPUs, the suite without the fuzzer: 111 to 117 s with 10
 workers, 145 s with 20, at 100% branch coverage each time. The fuzzer alone
-takes 6 to 8 s, and all the gates, in one run, 139 s with the image cached. More workers than CPUs is slower. No parallel run on a CI
-runner has been measured yet.
+takes 6 to 8 s, and all the gates, in one run, 139 s with the image cached.
+More workers than CPUs is slower. No parallel run on a CI runner has been
+measured yet.
 
 ## Consequences
 
