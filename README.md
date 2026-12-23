@@ -374,8 +374,10 @@ Each line in detail in [docs/features.md](docs/features.md).
   [gregoreo/facts/docs/checks.md](gregoreo/facts/docs/checks.md)). Rates, aggregation across series and
   absence are planned as a check language
   ([ADR 0044](docs/adr/0044-the-check-language-and-the-config-compiler.md)).
-- **HA pairs of scrapers**: one leader per cluster, failover in data time
-  ([ADR 0034](docs/adr/0034-ha-pairs-a-leader-per-cluster.md)).
+- **Scraping clusters**: two or more scrapers of the same targets, one leader
+  per cluster, failover in data time
+  ([ADR 0034](docs/adr/0034-ha-pairs-a-leader-per-cluster.md),
+  [0073](docs/adr/0073-scraping-clusters-not-ha-pairs.md)).
 - **Audit log**: every decision with the sample that caused it, never
   deleted ([ADR 0031](docs/adr/0031-audit-log.md)).
 - **Retention**: a TTL per tenant, a disk limit, series drops, each

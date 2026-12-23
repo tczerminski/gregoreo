@@ -477,3 +477,16 @@ behaviour, byte or check identity changes; `EVALUATION_SEMANTICS` stays 1.
 `check.py` falls to about 550 lines. What would change this: a second
 builder of machines (the check language's operators), which would then
 decide its own refusal order.
+
+## Amended 2026-12-23: the HA family is renamed
+
+The amendment on the scratchpads says that the HA family is not renamed
+there. ADR [0073](0073-scraping-clusters-not-ha-pairs.md) renames it, so the
+acronym rule's list above loses these names; the rule itself stands.
+
+| Was | Is |
+|---|---|
+| `HALeaders` | `ScrapingLeaders` |
+| `HALeaderChanged`, `HALeaderEntry` | `ScrapingLeaderChanged`, `ScrapingLeaderEntry` |
+| `HAConfig` | `ScrapersConfig` |
+| `HAConfigApplied`, `HAConfigEntry` | `ScrapersConfigApplied`, `ScrapersConfigEntry` |

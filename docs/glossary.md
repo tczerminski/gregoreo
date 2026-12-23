@@ -24,8 +24,8 @@ same as the *hot tail*, which also includes the newest closed segment.
 → [ADR 0025](adr/0025-segments-and-series-catalog.md)
 
 **Admission (`admit`, `Admitted`).** What becomes of each sample of a batch
-before anything is written: refused (an empty label value, one HA label
-alone, an *out-of-order sample*, *too old*, a *sample conflict*,
+before anything is written: refused (an empty label value, the cluster or
+the replica label alone, an *out-of-order sample*, *too old*, a *sample conflict*,
 unencodable, its unit too big for a record), dropped as a non-leader's, a
 duplicate, or accepted with its events encoded, its *tentative decisions*
 (*deciding*) after it in its unit. It writes and applies nothing, undoing
@@ -994,11 +994,6 @@ check moves nothing) and is a bucketed strip ending in a now cap; a
 column's title counts the row's transitions inside it. A row's badge is
 its strip's last segment.
 
-**HA pair.** Two (or more) scrapers sending the same targets, the
-*replicas* of one *cluster*. gregoreo keeps the samples of one replica, the
-*leader*, and drops the others' (answered 204).
-→ [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md)
-
 **Head-of-line blocking (compaction).** Compaction goes oldest first, so a
 segment whose build fails every time holds back every newer one until
 retention deletes it. Accepted and made visible: each WARNING names the
@@ -1122,11 +1117,6 @@ off the write path: checks don't use it (they run on write); the polling
 baseline does. Not a range read (`read_series`).
 → [ADR 0010](adr/0010-inverted-label-index-for-reads.md),
 [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
-
-**Leader (HA).** The one replica of a cluster whose samples are kept now.
-State, not a label; every change is a `ScrapingLeaderChanged` fact, decided from
-sample timestamps (another replica takes over after the leader is silent
-for `failover_timeout_ms`). → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md)
 
 **Leaf shard (planned).** A shard whose input is samples, and whose
 `deliver` reports chosen events to an *aggregating shard* through the
@@ -1274,7 +1264,7 @@ nothing; `absent` is what turns silence into a value.
 
 **Node.** One host of a replicated gregoreo: it runs its own `ingest`,
 which writes its own WAL, and never writes another node's log. Not a
-**Replica (HA)**, which is a member of a sender's HA cluster.
+*scraper replica*, which is a member of a *scraping cluster*.
 → [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-22-the-single-writer-is-a-permanent-invariant)
 
 **Notification (`Notification`).** What the store hands the notifier: an
@@ -1556,7 +1546,7 @@ one-cause case of ADR 0067, under its kept code name.
 `"relation"`: `"about"`, `"during"`).** Why an episode's fact is in its
 evidence: `"about"` (today `"cause"`), it is about this alert (it names
 it, or ends a problem that named it); `"during"` (today `"context"`), it
-happened while the alert was open and is about none of them (an HA
+happened while the alert was open and is about none of them (a scraping
 leader change joins every open episode). A property of the pair (fact,
 episode), not of the fact: it exists only in an episode's fact list, the
 read model the timeline, the debugger and the lanes render, never in the
@@ -1608,10 +1598,6 @@ the hour, the same for both databases and recorded in the report; a window
 that would cross a UTC month's start moves back before it. Not the
 anonymization's shift, which moved the committed corpora to a fixed epoch
 once. → [ADR 0041](adr/0041-codec-corpus.md)
-
-**Replica (HA).** One member of an HA cluster, named by the replica label
-(`__replica__` by default), which gregoreo strips before storing.
-→ [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md)
 
 **Retention.** Deleting old data at each roll: closed segments whose newest
 sample is past the TTL, oldest first (never the newest closed one), and
@@ -1675,6 +1661,30 @@ series about 26. The corpus comparison sweeps it by segment size (targets
 never the target, as the figure: over the full segments (every one but the
 last, which the corpus' end cuts short) and over all of them. → [ADR 0041](adr/0041-codec-corpus.md),
 [ADR 0040](adr/0040-compacted-segments.md)
+
+**Scraper replica.** One member of a *scraping cluster*, named by the
+replica label (`__replica__` by default), which gregoreo strips before
+storing. "Replica" where the context is clear. Not a *node* of gregoreo.
+→ [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md), [ADR 0073](adr/0073-scraping-clusters-not-ha-pairs.md)
+
+**Scrapers' config (`ScrapersConfig`, `ScrapersConfigApplied`; the `scrapers`
+key of `tenant.json`).** Which labels name the *scraping cluster* and the
+*scraper replica*, and how long a *scraping leader* may be silent before
+another replica takes over. Every change of it is a fact. With none, every
+sample passes as it is. → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md), [ADR 0073](adr/0073-scraping-clusters-not-ha-pairs.md)
+
+**Scraping cluster.** Two or more scrapers sending the same targets, named by
+the cluster label (`gregoreo_cluster` by default), which stays on the series.
+gregoreo keeps the samples of one *scraper replica*, the *scraping leader*,
+and drops the others' (answered 204). Not gregoreo's own high availability:
+"HA" alone is left for that, and it does not exist yet.
+→ [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md), [ADR 0073](adr/0073-scraping-clusters-not-ha-pairs.md)
+
+**Scraping leader (`ScrapingLeaders`, `ScrapingLeaderChanged`).** The one
+*scraper replica* of a *scraping cluster* whose samples are kept now. State,
+not a label; every change is a `ScrapingLeaderChanged` fact, decided from
+sample timestamps (another replica takes over after the leader is silent for
+`failover_timeout_ms`). → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md), [ADR 0073](adr/0073-scraping-clusters-not-ha-pairs.md)
 
 **Scratchpad (`CheckScratchpad`, `RecordScratchpad`, `ScrapingScratchpad`).**
 Tentative decisions for the record about to be written, kept on the side
@@ -1827,7 +1837,7 @@ Service, with no central index. Part of every fact's *provenance* on an
 *aggregating shard*. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md)
 
 **Shard timeline.** The status page's list of facts that belong to no one
-check or alert: HA leader changes, delivery failing and restored, drops,
+check or alert: scraping leader changes, delivery failing and restored, drops,
 retention, compaction, and configs that change no check. A check's facts
 are on its own page; an episode's in its *episode timeline*. The newest
 page of it is on the status page; `/timeline?before=LSN`, its own page,
@@ -1889,7 +1899,7 @@ segment's writes. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **Snapshot.** The store's derived state, written at the start of every
 segment: check states, pending notifications, the delivery position, each
-series' newest time and newest sample, the last config, HA leaders, open
+series' newest time and newest sample, the last config, the scraping leaders, open
 problems, and the manifest of closed segments (codec version 4).
 `TimeSeriesStore.snapshot(lsn)` takes one, for a roll to write. A restart
 restores checks from the newest one and replays the hot tail; no other

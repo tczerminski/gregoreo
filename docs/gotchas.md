@@ -91,9 +91,9 @@ entry that spans packages stays here.
   `test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_it`,
   `test_skim_does_not_see_a_forged_block_body`.
 
-### The HA seed is trusted at start
+### The scraping leaders' seed is trusted at start
 
-- **You might expect:** a start checks the HA leaders it starts from against
+- **You might expect:** a start checks the scraping leaders it starts from against
   the log that led to them, as every start did.
 - **What happens:** the leaders come from the newest closed segment's
   snapshot and are trusted, like every other field of a snapshot; the
