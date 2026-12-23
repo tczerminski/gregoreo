@@ -1,8 +1,10 @@
-"""The rules a log obeys as it is read: its series' lives (`Lineage`), its
-scraping leaders (`Leaders`), and which fact may change its manifest.
+"""The rules a log obeys, held by what reads it and by the live append.
 
-They hold what the log has said so far and refuse the event that contradicts
-it; none of them reads a file.
+As a log is read: its series' lives (`Lineage`) and the succession of its
+scraping leaders (`ScrapingSuccession`) hold what it has said so far and
+refuse the event that contradicts it. As it is read and as it is written:
+`manifest_refusal` says which fact may change the manifest, and `advance`
+makes the change. None of them reads a file.
 """
 
 from collections.abc import Sequence
@@ -23,7 +25,6 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.scraping import ScrapingLeaders
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.facts.infrastructure.catalog import CatalogDrop
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 
 
@@ -64,6 +65,7 @@ class Lineage:
         self._generation, self._floor = generation, floor
 
     def check(self, entry: Recorded[DomainEvent]) -> None:
+        """Take the next event in; WALCorrupted if no series' life allows it."""
         match entry.event:
             case SeriesDefined(series_id, labels):
                 if series_id < self._next_id:
@@ -116,10 +118,12 @@ class Lineage:
         return self._alive[series_id]
 
 
-class Leaders:
-    """Each scraping cluster's leader at each point of the log, to refuse a log whose
-    leader changes contradict it (docs/adr/0034). Seeded from the oldest
-    retained snapshot and fed every event recovery yields after it, the
+class ScrapingSuccession:
+    """Each new scraping leader must name its true predecessor (docs/adr/0034).
+
+    Holds each scraping cluster's leader at each point of the log, to refuse a
+    log whose leader changes contradict it. Seeded from the oldest retained
+    snapshot and fed every event recovery yields after it, the
     same `apply` and `observe` the store makes, so it holds what the store
     will. A log we wrote never fails these:
       - a change whose `previous` is not the cluster's leader at that point
@@ -140,6 +144,7 @@ class Leaders:
         self._lineage = lineage
 
     def check(self, entry: Recorded[DomainEvent]) -> None:
+        """Take the next event in; WALCorrupted for a leader change the replay contradicts."""
         match entry.event:
             case ScrapingLeaderChanged(cluster, previous, leader) as change:
                 held = self._leaders.table().get(cluster)
@@ -219,9 +224,3 @@ def advance(manifest: dict[int, ManifestEntry], fact: RetentionForced | SegmentC
     manifest[fact.start] = replace(
         manifest[fact.start], compacted=True, physical_hash=fact.physical_hash, size=fact.size
     )
-
-
-def stray(lsn: int, entry: SeriesDefined | CatalogDrop) -> WALCorrupted:
-    """A catalog entry no retained segment holds, though it should."""
-    kind = "a drop" if isinstance(entry, CatalogDrop) else "definitions"
-    return WALCorrupted(f"catalog holds {kind} the log doesn't (LSN {lsn})")

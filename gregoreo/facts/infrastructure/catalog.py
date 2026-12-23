@@ -12,22 +12,23 @@ from dataclasses import dataclass
 
 from gregoreo.facts.domain import SeriesDefined, SeriesId
 from gregoreo.facts.infrastructure.event_log import (
+    HASH_SIZE,
     LOG_ID_SIZE,
     RecordType,
     decode_definition,
     encode_definition,
     hash_record,
 )
-from gregoreo.facts.infrastructure.segments import NO_HASH
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 
+# What a generation's file name is made of (catalog_name), and read back by.
 CATALOG_PREFIX, CATALOG_SUFFIX = "series.", ".catalog"
 # A catalog entry: WAL_LSN, then the definition as the WAL stores it
 # (SERIES_ID|LABELS_COUNT|labels, see event_log.py). The LSN says where the
 # definition is in the log: recovery uses it to tell definitions whose
 # segment is gone (only the catalog has them) from those it will meet in a
 # segment, and to check that the two agree.
-LSN = struct.Struct("<Q")
+ENTRY_LSN = struct.Struct("<Q")
 # A CATALOG_DROPS payload (docs/adr/0030): DROP_LSN|COUNT, then COUNT x
 # SERIES_ID u64, ascending; DROP_LSN is that of the SERIES_DROPPED record.
 # Only which series and where, not the reason, note or time: what keeps a
@@ -74,6 +75,7 @@ class CatalogHeader:
 
 
 def encode_catalog_header(header: CatalogHeader) -> bytes:
+    """A CATALOG_HEADER payload; ValueError for a log id of the wrong size."""
     if len(header.log_id) != LOG_ID_SIZE:
         raise ValueError("log id of the wrong size")
     return _CATALOG_HEADER.pack(header.log_id, header.next_series_id)
@@ -89,7 +91,8 @@ def decode_catalog_header(rtype: int, payload: bytes) -> CatalogHeader:
 
 
 def encode_catalog_end(count: int, digest: bytes) -> bytes:
-    if len(digest) != len(NO_HASH):
+    """A CATALOG_END payload: how many base records, and their SHA-256."""
+    if len(digest) != HASH_SIZE:
         raise ValueError("hash of the wrong size")
     return _CATALOG_END.pack(count, digest)
 
@@ -104,14 +107,20 @@ def decode_catalog_end(rtype: int, payload: bytes) -> tuple[int, bytes]:
     return count, digest
 
 
+def stray_entry(lsn: int, entry: SeriesDefined | CatalogDrop) -> WALCorrupted:
+    """A catalog entry no retained segment holds, though it should."""
+    kind = "a drop" if isinstance(entry, CatalogDrop) else "definitions"
+    return WALCorrupted(f"catalog holds {kind} the log doesn't (LSN {lsn})")
+
+
 def read_generation(
     lsn: int, records: Sequence[tuple[int, int, bytes]]
 ) -> tuple[CatalogHeader, dict[int, SeriesDefined | CatalogDrop]]:
     """A complete generation's header and entries, checked (docs/adr/0030):
     `records` read whole from its header on, its CATALOG_END among them.
 
-    Public for a reader beside the log (series_follower.py), so a generation
-    is decoded and checked by one function whoever reads it.
+    One function for the log and for a reader beside it (series_follower.py),
+    so a generation is decoded and checked alike whoever reads it.
 
     Its end must count and hash the base records exactly, and its header's
     next ID must be above every ID the base holds. Only the base: entries
@@ -192,7 +201,7 @@ def definition_payloads(entries: Iterable[tuple[int, bytes]]) -> Iterator[bytes]
     chunk: list[bytes] = []
     size = 0
     for lsn, definition in entries:
-        entry = LSN.pack(lsn) + definition
+        entry = ENTRY_LSN.pack(lsn) + definition
         # `chunk` non-empty: never an empty record, which the decoder
         # refuses (encode guarantees any single entry fits).
         if chunk and size + len(entry) > MAX_PAYLOAD_SIZE:
@@ -245,7 +254,9 @@ def decode_catalog_drops(rtype: int, payload: bytes) -> tuple[int, tuple[SeriesI
 
 def encode_catalog(entries: Iterable[tuple[int, SeriesDefined]]) -> bytes:
     """A DEFINITIONS payload, (WAL LSN, definition) per entry: tests and fuzz only."""
-    return b"".join(LSN.pack(lsn) + encode_definition(d.series_id, d.labels) for lsn, d in entries)
+    return b"".join(
+        ENTRY_LSN.pack(lsn) + encode_definition(d.series_id, d.labels) for lsn, d in entries
+    )
 
 
 def decode_catalog(rtype: int, payload: bytes) -> list[tuple[int, SeriesDefined]]:
@@ -256,9 +267,9 @@ def decode_catalog(rtype: int, payload: bytes) -> list[tuple[int, SeriesDefined]
         raise WALCorrupted("empty catalog record")
     pos, out = 0, []
     while pos < len(payload):
-        if pos + LSN.size > len(payload):
+        if pos + ENTRY_LSN.size > len(payload):
             raise WALCorrupted("truncated catalog entry")
-        (lsn,) = LSN.unpack_from(payload, pos)
-        definition, pos = decode_definition(payload, pos + LSN.size)
+        (lsn,) = ENTRY_LSN.unpack_from(payload, pos)
+        definition, pos = decode_definition(payload, pos + ENTRY_LSN.size)
         out.append((lsn, definition))
     return out

@@ -20,6 +20,7 @@ from gregoreo.facts.infrastructure.event_log import (
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 
+# What a segment's file name is made of (segment_name), and read back by.
 SEGMENT_PREFIX, SEGMENT_SUFFIX = "wal/", ".seg"
 # A compacted segment: the same segment in its other form, beside the `.seg`
 # only while it is written and committed (docs/adr/0040: a `.col` replaces

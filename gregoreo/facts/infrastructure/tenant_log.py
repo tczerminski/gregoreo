@@ -35,7 +35,7 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.catalog import (
     CATALOG_PREFIX,
     CATALOG_SUFFIX,
-    LSN,
+    ENTRY_LSN,
     CatalogDrop,
     CatalogHeader,
     catalog_name,
@@ -47,6 +47,7 @@ from gregoreo.facts.infrastructure.catalog import (
     encode_catalog_header,
     generation_entries,
     read_generation,
+    stray_entry,
 )
 from gregoreo.facts.infrastructure.event_log import (
     LOG_ID_SIZE,
@@ -64,11 +65,10 @@ from gregoreo.facts.infrastructure.event_log import (
     pack_fact,
 )
 from gregoreo.facts.infrastructure.log_checks import (
-    Leaders,
     Lineage,
+    ScrapingSuccession,
     advance,
     manifest_refusal,
-    stray,
 )
 from gregoreo.facts.infrastructure.medium import Medium, RecordFile
 from gregoreo.facts.infrastructure.segments import (
@@ -365,7 +365,7 @@ class TenantLog:
         # bytes), but the log doesn't rely on its caller for that.
         for event in events:
             if isinstance(event, SeriesDefined):
-                size = LSN.size + len(encode_definition(event.series_id, event.labels))
+                size = ENTRY_LSN.size + len(encode_definition(event.series_id, event.labels))
                 if size > MAX_PAYLOAD_SIZE:
                     raise ValueError("series definition too large for the catalog")
         return encoded
@@ -1123,7 +1123,7 @@ class TenantLog:
         where the next begins, and its hash is the next one's PREV_HASH; the
         first one's PREV_HASH is the chain hash its own snapshot's manifest
         lists last (_predecessor). The scraping leader changes are held to the
-        leaders replayed from the first snapshot (Leaders), and every later
+        leaders replayed from the first snapshot (ScrapingSuccession), and every later
         replayed segment's snapshot is decoded in full and its scraping section
         and manifest compared with that replay. A compacted segment is read
         through its `.col` (expanded, its hashes checked) when it is
@@ -1341,7 +1341,7 @@ class TenantLog:
         if snapshot is None:
             if catalog:
                 lsn = min(catalog)
-                raise stray(lsn, catalog[lsn])
+                raise stray_entry(lsn, catalog[lsn])
             _refuse_audit_of_another_log()
             if self._read_only:
                 raise LogNotCreated("the log is not created yet: no segment")
@@ -1642,7 +1642,7 @@ class TenantLog:
             WALCorrupted, and it doesn't see records: a change at the end of one
             record would take the first sample of the next as its cause) or the
             log, which sees each record whole (this), before the store acts on any
-            of it, as Leaders does. For every change, not only those the audit
+            of it, as ScrapingSuccession does. For every change, not only those the audit
             lacks: a log we wrote never fails it, and damage is damage wherever.
             """
             for i, r in enumerate(events):
@@ -1703,7 +1703,7 @@ class TenantLog:
                 return isinstance(catalog, CatalogDrop) and catalog.series_ids == logged.series_ids
             return catalog == logged
 
-        leaders = Leaders(first_snapshot, lineage)
+        succession = ScrapingSuccession(first_snapshot, lineage)
         # Leading segments may be gone (retention deleted them), or not read
         # (a local start's older ones); their series are known from the
         # catalog alone. Every entry there is held to the same rules as the
@@ -1778,7 +1778,7 @@ class TenantLog:
                     # cost: every snapshot is decoded at every start, not only
                     # the newest.
                     head = snapshot_codec.decode(segment_head.snapshot)
-                    leaders.agree(start, head)
+                    succession.agree(start, head)
                     # Like the scraping section, against the replay up to it: a
                     # snapshot whose manifest is not its log's would become, once
                     # retention deletes what is before it, the one a start checks
@@ -1793,7 +1793,7 @@ class TenantLog:
                     events = list(decode_record(lsn, rtype, payload))
                     for r in events:
                         lineage.check(r)
-                        leaders.check(r)
+                        succession.check(r)
                         if isinstance(r.event, RetentionForced | SegmentCompacted):
                             if (refusal := manifest_refusal(manifest, r.event)) is not None:
                                 raise WALCorrupted(f"{refusal}, at LSN {r.lsn}")
@@ -1845,7 +1845,7 @@ class TenantLog:
                 # Named by the segment that should hold it: the last that
                 # starts at or before it.
                 holder = max(s for s in starts if s <= lsn)
-                raise WALCorrupted(f"segment {holder}: {stray(lsn, entry)}")
+                raise WALCorrupted(f"segment {holder}: {stray_entry(lsn, entry)}")
         # The audit is written after the WAL, so it can't name an LSN the
         # log doesn't hold (docs/adr/0031). If it does, the WAL lost
         # acknowledged records, or the audit is another log's history.
