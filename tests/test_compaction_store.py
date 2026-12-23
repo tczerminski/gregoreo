@@ -1067,7 +1067,7 @@ class TimeLapse:
             list(store.audit()),
             store.status_view(),
             # Whole: what a restart answers, the live store answers too
-            # (live equals restart, ADR 0029). Before it, a sample past the TTL in an idle tenant
+            # (live equals restart, ADR 0029). Before it, a sample past the TTL in an idle shard
             # and one in a segment a disk limit deleted were filtered here.
             store.latest({}),
             [
@@ -1224,7 +1224,7 @@ class TimeLapse:
             try:
                 assert subject.latest({}) == reopened.latest({})
                 # The whole log through the read API, as `latest`: what a
-                # restart answers, no tolerance (an idle tenant's segments
+                # restart answers, no tolerance (an idle shard's segments
                 # past the TTL are not deleted until a roll, and the read
                 # leaves their samples out as a restart's eviction does);
                 # and the model's samples from where retention promises to
@@ -1401,7 +1401,7 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
     hours = 24 * days
     # `latest` against a reopened copy every 6th hour here, every hour in
     # the long run and in the drawn variants: those are where it matters
-    # (gaps leave a tenant idle past its TTL, a disk limit deletes within
+    # (gaps leave a shard idle past its TTL, a disk limit deletes within
     # the TTL), and their logs are small; this one's are a day of data, and
     # an hourly reopen of it would cost CI about 30 s (TimeLapse).
     lapse = lapse_type(ttl=_DAY, segment_size=96 << 10, seed=7, reopen_every=6 if days == 2 else 1)

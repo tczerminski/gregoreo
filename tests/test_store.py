@@ -192,7 +192,7 @@ def test_resend_after_crash_writes_each_sample_once() -> None:
     # Prometheus resends a batch it got no 2xx for: the first send may have
     # been written whole, torn, or not at all. Whatever the crash kept, the
     # resend must be accepted (no 400) and leave every sample in the WAL once.
-    # The tenant log, with segments so small that the first send's record
+    # The log, with segments so small that the first send's record
     # fills segment 0 past its size: the log rolls, and the next start
     # restores from the new segment's snapshot and replays segment 0
     # behind it. So the duplicates are found among samples recovery

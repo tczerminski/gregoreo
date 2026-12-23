@@ -1,4 +1,4 @@
-"""Retention: a tenant keeps its data for a TTL, then segments go (docs/adr/0029).
+"""Retention: a shard keeps its data for a TTL, then segments go (docs/adr/0029).
 
 The rule in one line: retention changes no decision but one. A store that
 deletes segments past its TTL notifies exactly what a store that keeps
@@ -1161,7 +1161,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         for store in self.stores:
             store.append_batch(batch)
 
-    # The tenant writes nothing for a few ms: no roll, so no eviction, while
+    # The shard writes nothing for a few ms: no roll, so no eviction, while
     # the TTL's cutoff moves past samples still in memory. A restart then
     # (the inherited rule compares `latest` across it) must answer as the
     # live store did (live equals restart, ADR 0029).

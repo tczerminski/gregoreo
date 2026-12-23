@@ -672,7 +672,7 @@ def test_an_event_the_state_has_no_row_for_is_refused() -> None:
 
 def test_a_finished_job_keeps_nothing_of_its_build() -> None:
     # A build is a whole `.col` in memory: held on, it would stay until the next
-    # job, which an idle tenant may not have for days.
+    # job, which an idle shard may not have for days.
     store = store_on(MemoryMedium())
     job, builds = _wired(store)
     built: list[weakref.ref[Built]] = []
@@ -1501,7 +1501,7 @@ def test_time_lapse_through_the_compactor() -> None:
     # disk limit; it compacts 19 times and deletes, on every run (Hypothesis
     # runs explicit examples before the drawn ones). Options were a floor on
     # what each hour scrapes (every example then reaches both, but the
-    # drawing no longer reaches the idle and near-idle tenants), more
+    # drawing no longer reaches the idle and near-idle shards), more
     # examples (rarer, never gone, and slower) or this.
     reached: list[tuple[int, bool]] = []
 

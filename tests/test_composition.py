@@ -1,4 +1,4 @@
-"""The composition root: `open_store` over a medium, from a tenant's config.
+"""The composition root: `open_store` over a medium, from a shard's config.
 
 docs/adr/0039, "One composition root" and "`ingest`'s notifier is `Refusing`".
 One write path: the same root over a `DiskMedium` (what `ingest` runs) and a
@@ -238,7 +238,7 @@ def _memory_root(
 type Root = Callable[..., TimeSeriesStore]
 
 
-@pytest.fixture(params=[open_store, _memory_root], ids=["tenant", "memory"])
+@pytest.fixture(params=[open_store, _memory_root], ids=["open_store", "open_memory_store"])
 def root(request: pytest.FixtureRequest) -> Root:
     opener: Root = request.param
     return opener

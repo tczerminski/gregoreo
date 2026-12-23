@@ -51,7 +51,7 @@ class Sent:
 
 
 def _configure(directory: Path, threshold: str) -> None:
-    """The tenant's files: a TTL of a day, small segments, one check whose
+    """The shard's files: a TTL of a day, small segments, one check whose
     threshold is written exactly as `threshold`."""
     (directory / "checks").mkdir(parents=True, exist_ok=True)
     (directory / "shard.json").write_text(json.dumps({"retention": "1d", "segment_size": 8192}))

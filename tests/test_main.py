@@ -326,7 +326,7 @@ def test_a_file_named_wal_in_the_data_directory_exits_2_and_creates_nothing(
 def test_data_in_the_config_directory_exits_2_and_creates_nothing(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, inside: str
 ) -> None:
-    # The config is the tenant's reviewed repo (ADR 0026): data must never
+    # The config is the shard's reviewed repo (ADR 0026): data must never
     # land in it, so --data equal to --config or inside it is refused,
     # symlinks resolved, before anything is opened.
     if inside == "same":
@@ -602,7 +602,7 @@ def test_verify_of_a_log_that_lost_every_segment_exits_65_as_ingest_does(
 ) -> None:
     # wal/ emptied (or not mounted), the catalog and the audit log still
     # there: everything acknowledged is gone. Not "no log" (2), which a
-    # wrapper may tolerate for a tenant not created yet: corruption, in the
+    # wrapper may tolerate for a shard not created yet: corruption, in the
     # words a start uses, and the directory left as found.
     _written(data)
     for segment in (data / "wal").iterdir():

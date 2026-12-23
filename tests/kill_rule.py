@@ -41,7 +41,7 @@ CHECK = {"type": "threshold", "name": "loaded", "matcher": {"__name__": "load"},
 
 
 def write_config(directory: Path) -> None:
-    """The tenant's config: small segments, TTL_MS retention, and CHECK."""
+    """The shard's config: small segments, TTL_MS retention, and CHECK."""
     (directory / "checks").mkdir(parents=True)
     (directory / "shard.json").write_text(
         json.dumps({"segment_size": 1024, "retention": f"{TTL_MS}ms"})

@@ -1,8 +1,7 @@
 """Stores on real files, for tests: the composition root over a `DiskMedium`.
 
-The single-file log (`open_store`) is gone; every test that ran on a file
-now runs on the one write path, `TenantLog` over a `DiskMedium` in the
-test's directory.
+Every test that runs on files runs on the one write path, `TenantLog` over a
+`DiskMedium` in the test's directory (ADR 0039).
 """
 
 import os
@@ -136,13 +135,12 @@ def open_disk_store(
     retention: Retention | None = None,
     scrapers: ScrapersConfig | None = None,
 ) -> TimeSeriesStore:
-    """A store on `directory` (made if missing), with the arguments the removed
-    `open_store` took (ADR 0039).
+    """A store on `directory` (made if missing), its settings given one by one.
 
     The tests' opener (`open_test_store`, the root's builder as a test
-    builds it), with the settings one by one, for the reason
-    `open_memory_store` takes them so: a `Config` always has a retention,
-    and these tests need none.
+    builds it). One by one, not as the `Config` that `open_store` takes, for
+    the reason `open_memory_store` takes them so: a `Config` always has a
+    retention, and these tests need none.
 
     The store owns its `DiskMedium` here, unlike in production: closing the
     store releases the directory, so a test reopens the same path the way a
