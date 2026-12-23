@@ -176,8 +176,7 @@ class LogReader:
         # against that `.seg`, and a segment deleted by any fact replayed may
         # still be there. Options were public methods for a subclass to
         # override (three names on a class whose public names are a closed
-        # list, and a way for the writer to be given that subclass) or a flag
-        # only tests set (this).
+        # list) or a flag only tests set (this).
         self._keeps_segs = keeps_segs
         # The files, this reader's to close until they are taken (None).
         self._log: OpenLog | None = OpenLog(medium) if created is None else created

@@ -99,9 +99,9 @@ root [gotchas](../../../docs/gotchas.md).
   through `read_series`.
 - **Why:** a restart replays only the hot tail, and live must not see more
   than a restart would. Production subscribes only checks.
-- **Watch out (tests):** a full-read store (over a `LogWriter(full_read=True)`)
-  replays the whole log into a plain projection, so it is no oracle for how
-  one warms up.
+- **Watch out (tests):** a full-read store (its log read by a
+  `LogReader(full_read=True)`) replays the whole log into a plain projection,
+  so it is no oracle for how one warms up.
 - **Where:** `TimeSeriesStore.subscribe`, ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("The replay crosses every start").
 

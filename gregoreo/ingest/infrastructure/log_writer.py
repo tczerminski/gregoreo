@@ -84,6 +84,10 @@ def _random_log_id() -> bytes:
     return os.urandom(LOG_ID_SIZE)
 
 
+def _locked_reader(medium: Medium, created: OpenLog | None) -> LogReader:
+    return LogReader(medium, created, locked=True)
+
+
 def empty_snapshot(lsn: int) -> Snapshot:
     """The state of a log with nothing in it yet: what its first segment begins with."""
     return Snapshot(lsn, {}, (), -1, OpenAlertsState((), ()), {}, None)
@@ -136,20 +140,29 @@ class LogWriter:
         segment_size: int = 64 << 20,
         new_log_id: Callable[[], bytes] = _random_log_id,
         *,
-        full_read: bool = False,
-        read_only: bool = False,
-        keeps_segs: bool = False,
+        new_reader: Callable[[Medium, OpenLog | None], LogReader] = _locked_reader,
     ) -> None:
+        """`new_reader` makes what reads and checks the log: a reader for every
+        `recover`, as one reads once, and one over the files a creation has just
+        made. A test seam (docs/adr/0070), set by no process: an oracle passes a
+        reader that reads every retained segment (`full_read`), the reference
+        log one that keeps every `.seg` (`keeps_segs`). Options were those
+        modes as arguments here too, only to be handed on, or this: how a log
+        is read is its reader's alone.
+
+        The reader must be `locked`, as the default is. One that is not allows
+        for a writer beside it, and this log is that writer: a full read then
+        accepts a closed segment whose file went meanwhile, for the next start to
+        refuse the log, and a `.col` that something else committed ends in a
+        KeyError here, not in WALCorrupted. Not refused, only said: no process
+        passes a reader, and a writable DiskMedium holds the directory's lock.
+        """
         # Positive, so a segment that reached the limit holds a record and the
         # next one starts elsewhere: with 0 an empty segment would "roll" to
         # a file of the same name.
         if segment_size <= 0:
             raise ValueError("segment_size must be positive")
         self._medium = medium
-        # How the log is read (_new_reader). `keeps_segs` is a test seam
-        # (docs/adr/0070) for the reference log that keeps every `.seg`: see
-        # LogReader, which it is handed to.
-        self._full_read, self._keeps_segs = full_read, keeps_segs
         self._segment_size = segment_size
         # The segments retained: found by the reader, taken over from it, changed
         # by every roll, compaction and deletion. Empty until then.
@@ -237,27 +250,10 @@ class LogWriter:
         # them against) or keeping it here, the log's own record of what
         # its facts say.
         self._manifest: dict[int, ManifestEntry] = {}
-        # `gregoreo verify`'s log: a log not created yet is LogNotCreated, where a
-        # start creates it. Every other repair waits for finish_recovery, which
-        # a read-only store never calls, so with this no recovery path writes.
-        # Options were the medium alone refusing (a read-only DiskMedium does,
-        # with PermissionError: a disk failure's exit 70 for a state that holds
-        # no data, and a writable medium, such as the model, would be written)
-        # or this, a rule of the log's, on any medium.
-        self._read_only = read_only
         # Reads and checks the log; what it found is this log's own from the
         # last event on (recover).
-        self._reader = self._new_reader()
-
-    def _new_reader(self, created: OpenLog | None = None) -> LogReader:
-        """A reader of this log's medium, or of the files just `created` on it."""
-        return LogReader(
-            self._medium,
-            created,
-            full_read=self._full_read,
-            locked=not self._read_only,
-            keeps_segs=self._keeps_segs,
-        )
+        self._new_reader = new_reader
+        self._reader = new_reader(medium, None)
 
     @staticmethod
     def encode(events: Sequence[DomainEvent]) -> Encoded:
@@ -976,10 +972,10 @@ class LogWriter:
         read (LogReader.recover).
 
         A log that is not there yet, or whose creation a crash cut short, is
-        created here, before returning, unless this log is read only
-        (LogNotCreated then): its first catalog generation with the log id,
-        the audit's header, segment 0 beginning with the empty snapshot, each
-        only if it is missing or unfinished. Then it is read as any other.
+        created here, before returning: its first catalog generation with the
+        log id, the audit's header, segment 0 beginning with the empty
+        snapshot, each only if it is missing or unfinished. Then it is read as
+        any other.
 
         Once the last event was read, this log takes over what the reader
         found, the open files among it: every answer about the retained
@@ -1044,13 +1040,11 @@ class LogWriter:
         # job's `.col` is a leftover now, which this recovery deletes.
         # Nor are there repairs to make: those of the read before are not this one's.
         self._recovered, self._compaction, self._unrepaired = False, None, None
-        self._reader = self._new_reader()
+        self._reader = self._new_reader(self._medium, None)
         try:
             snapshot, events = self._reader.recover()
         except LogNotCreated:
-            if self._read_only:
-                raise
-            self._reader = self._new_reader(_create())
+            self._reader = self._new_reader(self._medium, _create())
             snapshot, events = self._reader.recover()
         return snapshot, _taken_over(events)
 
@@ -1063,16 +1057,6 @@ class LogWriter:
         """Once recover was called: the starts of the segments the store's replay
         crosses, oldest first (LogReader.replay_starts)."""
         return self._reader.replay_starts()
-
-    def replayed_to(self) -> int:
-        """Once recover's events were read whole: the LSN just past the last valid
-        record (LogReader.replayed_to)."""
-        return self._reader.replayed_to()
-
-    def gone(self) -> dict[int, tuple[str, bool]]:
-        """Once a read-only full read was read whole: the segments it read whose file
-        went since (LogReader.gone)."""
-        return self._reader.gone()
 
     def finish_recovery(self) -> None:
         """Make recovery's repairs, once every recovered event was read and the
