@@ -1,6 +1,6 @@
 """Module sizes: the rule in AGENTS.md ("Modules") held by a test.
 
-New modules stay under about 600 lines, and `store.py` and `tenant_log.py`,
+New modules stay under about 600 lines, and `store.py` and `log_writer.py`,
 which are due to be split (ADR 0044, "Order"), don't grow. A rule a reader
 has to remember drifts: each change adds a few lines, and no single one of
 them looks like the one that broke it. So the limits are numbers here.
@@ -25,14 +25,12 @@ The ceilings:
   list read from it); then 8 fewer when the decision ledger took a
   sample's LSN and event instead of its entry, and the three refusals
   that only narrowed the entry went. Its split follows the TLA+ spec;
-- `tenant_log.py`: 1157: 2838, less the 565 lines of the helpers around its
-  class (`segments.py`, `catalog.py`, `log_checks.py`), less the 1121 that
-  went with the reading of a log (`log_reader.py`, `open_log.py`) and the
-  retained segments (`segments.py`): what is left is the writer; then 5
-  more when a second recovery stopped the writes until it is finished;
-- `log_reader.py`: 758: 964 when the read moved to it, less the check of
+- `log_writer.py`: 1161, the size it moved to `ingest` with, once the
+  reading of a log had left it (`log_reader.py`);
+- `log_reader.py`: 769: 964 when the read moved to it, less the check of
   the files against the facts (`files_check.py`), then 29 more to refuse a
-  second read and a hand-over once closed: over the new-module bound,
+  second read and a hand-over once closed, then 11 more when it answered
+  a store's reads: over the new-module bound,
   because the replay is one pass whose checks share its state, and closures
   of it (ADR 0066); about half of it is comments and docstrings;
 - `audit_log.py`: 600, the new-module bound, once the scanner moved to
@@ -45,7 +43,7 @@ The ceilings:
   also 600 (it had reached 689, the aggregate and the machine in one class);
 - every module of `gregoreo/` added with check decisions recorded in the
   WAL (ADR 0049), listed by name: 600 each;
-- the modules `tenant_log.py`'s helpers moved to (the segments, the
+- the modules the helpers around the log's class moved to (the segments, the
   catalog, the checks of a log as it is read, its opening, the check of its
   files), listed by name: 600 each;
 - every module of `deliver`'s hexagon (ADR 0065), listed by name: 600 each.
@@ -62,8 +60,8 @@ SPLIT_DUE = {
     # (indentation) and from the strict type check (refusals, annotations,
     # the reasons of its pragmas, the log port's encoding): no new behaviour.
     "gregoreo/ingest/application/store.py": 2513 - 60 + 11 + 26 + 2 + 35 + 2 + 10 - 8,
-    "gregoreo/facts/infrastructure/tenant_log.py": 2838 - 565 - 1121 + 5,
-    "gregoreo/facts/infrastructure/log_reader.py": 758,
+    "gregoreo/ingest/infrastructure/log_writer.py": 1161,
+    "gregoreo/facts/infrastructure/log_reader.py": 769,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
     # The series' state of the one kind of check, held at the size it had
     # when it moved to a module of its own.
@@ -85,7 +83,7 @@ NEW_MODULES = [
     "gregoreo/facts/infrastructure/decision_codec.py",
     "gregoreo/facts/infrastructure/phase_entry_codec.py",
     "gregoreo/facts/infrastructure/wire.py",
-    # The helpers of `tenant_log.py`, moved out of it.
+    # The helpers around the log's class, moved out of it.
     "gregoreo/facts/infrastructure/segments.py",
     "gregoreo/facts/infrastructure/catalog.py",
     "gregoreo/facts/infrastructure/log_checks.py",
