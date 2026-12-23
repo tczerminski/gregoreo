@@ -1038,7 +1038,8 @@ class TenantLog:
         # Nor is it recovered any more, or compacting: a write before
         # finish_recovery would go past a torn tail not cut yet, and the open
         # job's `.col` is a leftover now, which this recovery deletes.
-        self._recovered, self._compaction = False, None
+        # Nor are there repairs to make: those of the read before are not this one's.
+        self._recovered, self._compaction, self._unrepaired = False, None, None
         self._reader = self._new_reader()
         try:
             snapshot, events = self._reader.recover()

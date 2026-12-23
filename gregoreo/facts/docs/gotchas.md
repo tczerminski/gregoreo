@@ -410,7 +410,9 @@ root [gotchas](../../../docs/gotchas.md).
 - **Why:** an empty answer reads as a true one: "no segment to compact" when
   there is one.
 - **Watch out:** `TenantLog.replay` is a generator, so it refuses at its first
-  item, not at the call.
+  item, not at the call. And a `LogReader` refuses a second `recover()`,
+  whatever became of the first: a log read again needs a new reader, which
+  `TenantLog.recover` makes each time.
 - **Where:** `LogReader._known`, `TenantLog._opened`; `tests/test_log_reader.py`.
 
 ### Every retained segment holds a file descriptor

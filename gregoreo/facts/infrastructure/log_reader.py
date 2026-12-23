@@ -10,6 +10,7 @@ create, is handed to the writer (`take_over`, `take_begun`).
 import hashlib
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
+from enum import Enum, auto
 
 from gregoreo.facts.domain import (
     DomainEvent,
@@ -55,7 +56,8 @@ from gregoreo.facts.infrastructure.wal import WALCorrupted
 class LogReader:
     """A log on a medium, read and checked: `recover`, then what it answers.
 
-    One reader makes one read; a log read again gets a new one. It has no
+    One reader makes one read; a log read again gets a new one, as `recover`
+    refuses a second call, whatever became of the first. It has no
     method that writes, so a process that holds one cannot change the log
     (docs/adr/0032: `ingest` is the only writer).
 
@@ -63,7 +65,8 @@ class LogReader:
     a refusal at any point, until a writer takes them: all of the log's with
     `take_over`, once every event was read, or what a start cut short left
     with `take_begun`, once `recover` raised LogNotCreated. The taker closes
-    them from then on.
+    them from then on. A closed reader has nothing to give: its files are
+    closed, so both are refused.
     """
 
     @dataclass(frozen=True)
@@ -112,6 +115,14 @@ class LogReader:
         audit: AuditLog | None
         delete: tuple[str, ...]
         stale: tuple[str, ...]
+
+    class _State(Enum):
+        """How far this reader's one read is: NEW, then STARTED by `recover`, and
+        CLOSED by `close` from either; never back."""
+
+        NEW = auto()
+        STARTED = auto()
+        CLOSED = auto()
 
     def __init__(
         self,
@@ -192,6 +203,7 @@ class LogReader:
         # what this reader knows of the log (`_known`).
         self._whole: LogReader.Found | None = None
         self._begun: LogReader.Begun | None = None
+        self._state = LogReader._State.NEW
 
     def recover(self) -> tuple[Snapshot, Iterator[Recorded[DomainEvent]]]:
         """The newest segment's snapshot, and the events the store replays (what
@@ -236,11 +248,19 @@ class LogReader:
         lacks appended, the torn tails cut, the catalog's other generations
         and a segment's form that doesn't hold it deleted) are the
         writer's, which takes them over with the log (`take_over`).
+
+        RuntimeError on a second call, or once closed, before anything is
+        opened: it would open every file over the handles of the first read,
+        which nothing could close any more. That read, if not whole yet,
+        goes on.
         """
 
         # The phases: the files opened and the newest snapshot found (OpenLog.open);
         # the segments the replay reads, and the first one's head; the replay
         # (_replay), which runs as the caller reads.
+        if self._state is not LogReader._State.NEW:
+            raise RuntimeError("one reader makes one read: a log read again needs a new reader")
+        self._state = LogReader._State.STARTED
         log = self._held()
         try:
             snapshot = log.open() if log.snapshot is None else log.snapshot
@@ -591,8 +611,9 @@ class LogReader:
         """Give the log to its writer, once every event was read: from now on the
         files are the taker's to close, and this reader answers only what it
         read (`first_snapshot`, `replay_starts`, `replayed_to`, `gone`).
-        RuntimeError before the read is whole (a refused one never is), or a
-        second time."""
+        RuntimeError before the read is whole (a refused one never is), a
+        second time, or once closed."""
+        self._refuse_closed()
         found = self._known()
         self._whole = self._log = None
         return found
@@ -600,11 +621,18 @@ class LogReader:
     def take_begun(self) -> LogReader.Begun:
         """Give what a start cut short left of a log not created yet, once `recover`
         raised LogNotCreated: the taker creates the log, and closes the files.
-        RuntimeError if there was no such refusal, or a second time."""
+        RuntimeError if there was no such refusal, a second time, or once closed."""
+        self._refuse_closed()
         if (begun := self._begun) is None:
             raise RuntimeError("no log begun was found to take, or it was taken")
         self._begun = self._log = None
         return begun
+
+    def _refuse_closed(self) -> None:
+        """RuntimeError once closed: the taker would get closed files, and learn it
+        only from its first read of one."""
+        if self._state is LogReader._State.CLOSED:
+            raise RuntimeError("the reader is closed: its files are not there to take")
 
     def _known(self) -> LogReader.Found:
         """What the whole read found; RuntimeError until it is whole, after a refusal,
@@ -725,5 +753,6 @@ class LogReader:
 
     def close(self) -> None:
         """Close every file still this reader's; a second close is nothing."""
+        self._state = LogReader._State.CLOSED
         if self._log is not None:
             self._log.close()
