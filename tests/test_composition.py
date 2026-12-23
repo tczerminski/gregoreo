@@ -324,7 +324,7 @@ def test_a_root_forwards_the_retention(
     assert [type(error) for _, error in result.rejected] == refused
 
 
-def test_a_root_forwards_the_scrapers_policy(root: Root, clock: Clock | None) -> None:
+def test_a_root_forwards_the_scrapers_config(root: Root, clock: Clock | None) -> None:
     # The replica label is removed. With no scrapers' config it would be stored.
     config = Config(Retention(KEEP_ALL), 64 << 20, (), ScrapersConfig())
     stored = {**CPU, "gregoreo_cluster": "eu"}

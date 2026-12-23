@@ -196,8 +196,8 @@ def test_a_bad_scrapers_section_is_rejected(
 
 def test_the_former_scrapers_key_is_refused_as_any_unknown_key(tmp_path: Path) -> None:
     # `scrapers` was `ha`. No alias, and no message of its own: nothing is
-    # deployed. Refused, never ignored: ignored, the policy would be off and
-    # every replica's samples stored.
+    # deployed. Refused, never ignored: ignored, there would be no scrapers'
+    # config and every replica's samples stored.
     write(tmp_path, "tenant.json", {"ha": {"failover_timeout": "30s"}})
     with pytest.raises(ValueError, match=r"/tenant\.json: unknown key 'ha'$"):
         load_config(tmp_path)

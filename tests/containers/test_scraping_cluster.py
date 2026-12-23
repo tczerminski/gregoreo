@@ -48,7 +48,7 @@ SCRAPERS = {"failover_timeout": "3s"}
 # time lets p1's backlog take over for real, which is the failover working, not a
 # restart bug. 30 s leaves the restart well inside it, so the assertion
 # reads only what the restart did: a lost leader would be a second election.
-RESTART_POLICY = {"failover_timeout": "30s"}
+RESTART_CONFIG = {"failover_timeout": "30s"}
 TIMEOUT_MS = 3000
 SCRAPE_MS = 1000
 
@@ -80,7 +80,7 @@ def _checks_of_the_log(gregoreo: Gregoreo, contents: WALContents) -> None:
     """What every scraping cluster test asserts about the log itself.
 
     Every sample gregoreo acknowledged from the leader of its time is in the
-    WAL (a follower's are answered 204 and dropped, by design); a segment
+    WAL (another replica's are answered 204 and dropped, by design); a segment
     rolled, and the audit agrees with the WAL."""
     changes = contents.of(ScrapingLeaderChanged)
 
@@ -98,14 +98,14 @@ def test_scraping_cluster_of_prometheus_gives_one_stream(
     metrics_target: MetricsTarget,
     prometheus: Callable[[str], Sender],
 ) -> None:
-    gregoreo = gregoreo_server(scrapers=RESTART_POLICY)
+    gregoreo = gregoreo_server(scrapers=RESTART_CONFIG)
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
-    follower = _replica(prometheus, metrics_target, gregoreo, "p1")
+    other = _replica(prometheus, metrics_target, gregoreo, "p1")
     eventually(lambda: len(_acked_from(gregoreo, "p1")) >= 4, what="both replicas writing")
 
     # A restart in the middle: the leader comes back from the log (from
     # the snapshots, then replay), so p0 still leads and
-    # the restart, far shorter than the failover timeout (RESTART_POLICY), makes
+    # the restart, far shorter than the failover timeout (RESTART_CONFIG), makes
     # no failover. A lost leader would show as a second election.
     gregoreo.stop()
     gregoreo.start()
@@ -118,9 +118,9 @@ def test_scraping_cluster_of_prometheus_gives_one_stream(
         what="both replicas writing after the restart",
     )
 
-    # The follower's samples are dropped, and answered 204: it counts no failure.
+    # The other replica's samples are dropped, and answered 204: it counts no failure.
     assert leader.metric(FAILED) == 0
-    assert follower.metric(FAILED) == 0
+    assert other.metric(FAILED) == 0
     contents = gregoreo.read_back()
     for series in contents.samples:
         assert dict(series)["gregoreo_cluster"] == "it"
@@ -159,7 +159,7 @@ def test_failover_when_the_leader_container_stops(
     times = [t for t, _ in contents.samples[_up_test(gregoreo, metrics_target)]]
     assert all(a < b for a, b in itertools.pairwise(times))
     gap = max(b - a for a, b in itertools.pairwise(times))
-    # The follower's first sample past the timeout takes over, and its
+    # The other replica's first sample past the timeout takes over, and its
     # samples are a scrape apart: no gap longer than the timeout plus one.
     assert gap <= TIMEOUT_MS + SCRAPE_MS, gap
     assert max(times) > last + TIMEOUT_MS, "the series does not go on after the takeover"
