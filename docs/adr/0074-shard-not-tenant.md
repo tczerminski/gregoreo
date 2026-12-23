@@ -27,7 +27,10 @@ directories, each with its process.
 
 1. **Keep both words**: a tenant is the unit of config, a shard the unit of
    the log. Refused: a distinction with no case where the two differ is a
-   synonym, and every rule has to be read twice.
+   synonym, and every rule has to be read twice. A tenant spread over several
+   shards, as ADR 0020's "one data directory per tenant per shard" suggests,
+   is not such a case: each shard applies its own config as facts in its own
+   WAL, and what spans shards is the cluster, which has its own name.
 2. **Keep "tenant" and drop "shard".** Refused: sharding (ADR 0020) needs the
    word for its leaf and aggregating shards, the explorer's pages already use
    it, and "tenant" says customer to anyone who knows Mimir.
@@ -45,7 +48,7 @@ And for the settings file, `tenant.json`, now `shard.json`:
   look wrong until the data is gone.
 - **Refuse it by name (chosen).** Unlike a renamed key (ADR 0073), which the
   loader refuses as unknown with no code of its own, a file nobody reads is
-  refused only if something looks for it.
+  refused only if something looks for its name.
 
 ## Decision
 
@@ -70,6 +73,14 @@ file is read:
 <dir>/tenant.json: was renamed, use 'shard.json'
 ```
 
+Only a name that is not there counts as absent, for `tenant.json` and
+`shard.json` alike. A symlink of the former name is refused as the former name
+even when its target is gone; a `shard.json` whose target is gone, and a config
+directory without search permission, are refused with the system's error.
+Taking any of them for "no settings" would start on the defaults, with the same
+loss at the next roll as ignoring the former file. What an operator meets is in
+the [gotcha](../../gregoreo/ingest/docs/gotchas.md#a-leftover-tenantjson-or-a-config-that-cant-be-read-stops-every-command).
+
 Every command that takes `--config` loads it this way. `ingest` exits 2, as for
 any bad config, before it touches the data directory.
 
@@ -79,8 +90,10 @@ Unchanged, on purpose:
   reader and a writer, which brings new names; renaming it first would change
   every place that uses it twice.
 - **Older ADRs and committed benchmark results.** They are records. Read
-  "shard" where they say "tenant"; ADR 0020's "one data directory per tenant
-  per shard" is one per shard. ADR 0029's file name stays, so links hold.
+  "shard" where they say "tenant", and `shard.json` where they say
+  `tenant.json` (ADRs 0034, 0035 and 0073 too); ADR 0020's "one data directory
+  per tenant per shard" is one per shard. ADR 0029's file name stays, so links
+  hold.
 - **Other products' words**: Mimir's tenants keep their name.
 - **Every stored byte.** No format holds the word.
 

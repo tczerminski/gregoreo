@@ -26,8 +26,8 @@ shard per process, one `ingest` per data directory.
   `/api/v1/import/prometheus`, and `GET /status` (`status.py`).
 - `__init__.py`: the composition roots, `open_store` and
   `open_memory_store`, and the builder both go through, `open_store_over`.
-- `docs/`: the gotchas about admission, delivery inside `ingest` and
-  compaction ([gotchas.md](docs/gotchas.md)).
+- `docs/`: the gotchas about admission, configuration, delivery inside
+  `ingest` and compaction ([gotchas.md](docs/gotchas.md)).
 
 Terms are defined in the [glossary](../../docs/glossary.md), decisions in
 the [ADRs](../../docs/adr/README.md), the shared language and the log's

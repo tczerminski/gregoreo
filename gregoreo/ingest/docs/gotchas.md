@@ -1,9 +1,9 @@
 # Gotchas: ingest
 
 Behaviour of `ingest` that is correct, deliberate, and still likely to
-surprise you: admission, delivery as it runs inside `ingest` today, and
-compaction, which `ingest` schedules and commits. Each entry says what you
-might expect, what happens instead, why, and where the decision is
+surprise you: admission, configuration, delivery as it runs inside `ingest`
+today, and compaction, which `ingest` schedules and commits. Each entry says
+what you might expect, what happens instead, why, and where the decision is
 recorded. A gotcha that spans packages stays in the root
 [gotchas](../../../docs/gotchas.md).
 
@@ -159,6 +159,29 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** `MAX_BODY` and `MAX_DECOMPRESSED` in
   `gregoreo/ingest/adapters/remote_write/http_ingest.py`, ADR
   [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("Known limit").
+
+## Configuration
+
+### A leftover `tenant.json`, or a config that can't be read, stops every command
+
+- **You might expect:** a file `ingest` doesn't use to be ignored, and settings
+  it can't open to mean the defaults, as a missing `shard.json` does.
+- **What happens:** `ingest`, `query`, `verify` and `explain` exit 2 when the
+  directory given to `--config` holds the name `tenant.json`: an empty file, a
+  directory or a symlink to nothing, and also beside a good `shard.json`. They
+  exit 2 as well when `shard.json` is a symlink to nothing, or when the
+  directory has no search permission; the error may then name `tenant.json`,
+  the first name looked for, though no such file is there.
+- **Why:** every key is optional, so the start would succeed on the defaults,
+  and the default TTL of 15 days would delete, at the next roll, what a longer
+  one kept.
+- **What is not refused:** a missing `shard.json` (the defaults), and any other
+  name, `Tenant.json` and `tenant.json.bak` among them.
+- **Watch out:** the rule covers the settings only. A `checks` directory that
+  can't be listed still loads as no checks.
+- **What to do:** rename `tenant.json` to `shard.json`; the keys are the same.
+- **Where:** `load_config` in `gregoreo/ingest/application/config.py`, ADR
+  [0074](../../../docs/adr/0074-shard-not-tenant.md).
 
 ## Delivery
 

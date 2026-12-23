@@ -87,7 +87,9 @@ def load_config(directory: str | Path) -> Config:
                     and int(number) > 0
                 ):
                     return int(number) * _UNITS_MS[unit]
-        raise ValueError(f"{shard}: {value!r} is not a duration like '15d' (units ms, s, m, h, d)")
+        raise ValueError(
+            f"{settings}: {value!r} is not a duration like '15d' (units ms, s, m, h, d)"
+        )
 
     def _scrapers(value: object) -> ScrapersConfig:
         """The `scrapers` object: each key optional, with ScrapersConfig's default (docs/adr/0035).
@@ -98,16 +100,18 @@ def load_config(directory: str | Path) -> Config:
         slip in review) or one spelling (this).
         """
         if not isinstance(value, dict):
-            raise ValueError(f"{shard}: 'scrapers' must be an object")
+            raise ValueError(f"{settings}: 'scrapers' must be an object")
         unknown = sorted(set(value) - {"cluster_label", "replica_label", "failover_timeout"})
         if unknown:
-            raise ValueError(f"{shard}: unknown key {', '.join(map(repr, unknown))} in 'scrapers'")
+            raise ValueError(
+                f"{settings}: unknown key {', '.join(map(repr, unknown))} in 'scrapers'"
+            )
         default = ScrapersConfig()
         labels = {"cluster_label": default.cluster_label, "replica_label": default.replica_label}
         for key in labels:
             if key in value:
                 if not isinstance(value[key], str):
-                    raise ValueError(f"{shard}: 'scrapers.{key}' must be a string")
+                    raise ValueError(f"{settings}: 'scrapers.{key}' must be a string")
                 labels[key] = value[key]
         failover_timeout_ms = default.failover_timeout_ms
         if "failover_timeout" in value:
@@ -119,7 +123,7 @@ def load_config(directory: str | Path) -> Config:
                 failover_timeout_ms=failover_timeout_ms,
             )
         except ValueError as e:  # ScrapersConfig's own rules: names that differ, not __name__
-            raise ValueError(f"{shard}: 'scrapers': {e}") from None
+            raise ValueError(f"{settings}: 'scrapers': {e}") from None
 
     def _only(values: Mapping[str, object], allowed: set[str], path: Path) -> None:
         unknown = sorted(set(values) - allowed)
@@ -192,10 +196,12 @@ def load_config(directory: str | Path) -> Config:
             raise ValueError(f"{path}: expected a JSON object")
         return value
 
-    shard = directory / "shard.json"
-    values = _read_object(shard) if _is_there(shard) else {}
+    settings = directory / "shard.json"
+    values = _read_object(settings) if _is_there(settings) else {}
     _only(
-        values, {"retention", "max_disk_bytes", "segment_size", "future_margin", "scrapers"}, shard
+        values,
+        {"retention", "max_disk_bytes", "segment_size", "future_margin", "scrapers"},
+        settings,
     )
     ttl = _duration(values["retention"]) if "retention" in values else DEFAULT_TTL_MS
     # A duration like the TTL, and positive like it: a margin of 0 would
@@ -214,7 +220,7 @@ def load_config(directory: str | Path) -> Config:
         if value is None:
             return None
         if not _is_int(value) or value <= 0:
-            raise ValueError(f"{shard}: {key!r} must be a positive integer")
+            raise ValueError(f"{settings}: {key!r} must be a positive integer")
         return value
 
     max_disk = _optional_positive_int("max_disk_bytes")
