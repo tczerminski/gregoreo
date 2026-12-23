@@ -1,6 +1,6 @@
 """The store runs compactions (docs/adr/0040).
 
-LogWriter has the `.col` protocol (tests/test_tenant_log.py, and every crash
+LogWriter has the `.col` protocol (tests/test_compaction.py, and every crash
 of it in tests/test_compaction_crashes.py). Here the store drives it:
 `compaction_begin`, `compaction_write` in slices, `compaction_commit`, which
 appends the SegmentCompacted fact (synced and audited, like RetentionForced)

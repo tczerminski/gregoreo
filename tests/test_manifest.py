@@ -47,6 +47,7 @@ from gregoreo.ingest.application.store import Log
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
 from tests.drawn_types import rule
+from tests.log_tools import rolled_log
 from tests.stores import (
     compact_inline,
     events_from,
@@ -57,7 +58,6 @@ from tests.stores import (
     with_log,
 )
 from tests.test_quarantine import copy_of
-from tests.test_tenant_log import rolled_log
 
 CPU = {"__name__": "cpu"}
 LOG = bytes(16)
@@ -310,7 +310,7 @@ def test_segment_compacted_of_another_size_is_refused() -> None:
     m = MemoryMedium()
     rolled = rolled_log(m)
     log = _recovered(m)
-    from tests.test_tenant_log import seal
+    from tests.log_tools import seal
 
     digest, size = seal(log, m, rolled.first)
     before = medium_tools.files(m)
@@ -326,7 +326,7 @@ def test_segment_compacted_of_a_segment_retention_took_is_refused() -> None:
     m = MemoryMedium()
     rolled = rolled_log(m)
     log = _recovered(m)
-    from tests.test_tenant_log import seal
+    from tests.log_tools import seal
 
     digest, size = seal(log, m, rolled.first)
     log.append(RetentionForced(rolled.first, rolled.second, "ttl", 0))

@@ -1,7 +1,7 @@
 """A crash at every step of compacting a segment (docs/adr/0040, the protocol),
 and where compaction meets retention and an abort.
 
-LogWriter's own tests (tests/test_tenant_log.py) put the log in each state
+LogWriter's own tests (tests/test_compaction.py) put the log in each state
 a crash can leave by hand: a `.col` begun, sealed without its fact, both
 forms with the fact. Here the sweeps find those states themselves, by
 failing every write (MemoryMedium), every system call (CachingOps), and
@@ -45,6 +45,7 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
+from tests.log_tools import compacted_fact, segment_records
 from tests.stores import forget
 from tests.test_disk_crashes import (
     ForgetsUnlinkSync,
@@ -56,7 +57,6 @@ from tests.test_disk_crashes import (
     sync_after_unlink,
     tree_bytes,
 )
-from tests.test_tenant_log import compacted_fact, segment_records
 
 # One batch of three series per segment: segment 0, the one compacted,
 # holds three series, so its COL_BLOCK record packs three blocks, and its
@@ -282,7 +282,7 @@ def _verify(
     if allowed is None:
         # Cut during the rolls: what was written so far, the batch in flight
         # in it whole or not at all. The rolls' own sweeps are elsewhere
-        # (test_tenant_log, test_disk_crashes); this is the scenario's.
+        # (test_log_writer, test_disk_crashes); this is the scenario's.
         written = state.plan.checkpoints[0].events
         assert events == written[: len(events)], "the log is no prefix of what was written"
         gone, reached = False, None
