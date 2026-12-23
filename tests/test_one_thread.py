@@ -42,6 +42,7 @@ pytestmark = pytest.mark.process
 
 WAIT = 30  # seconds: only ever reached when a test is already failing
 BROKEN = "GREGOREO_TEST_BROKEN"  # names a file: once it exists, the disk has failed
+START_MS = int(time.time() * 1000)  # read once: see _send
 
 
 @pytest.fixture
@@ -98,9 +99,12 @@ def _sockets(process: IngestProcess) -> int:
 
 
 def _send(process: IngestProcess, sender: int, n: int) -> None:
-    """One request of one sample, value `n`, which must be answered 204."""
+    """One request of one sample, value `n`, which must be answered 204. A sender's
+    `n` rises from each request to its next."""
     labels = {"__name__": "load", "sender": str(sender)}
-    assert process.write([series(labels, int(time.time() * 1000), n)]) == 204
+    # Not the time now: a request takes a fifth of a millisecond, and a series'
+    # second sample with the timestamp of its first is refused (400).
+    assert process.write([series(labels, START_MS + n, n)]) == 204
 
 
 def _settled(child: int) -> str | None:
@@ -110,13 +114,13 @@ def _settled(child: int) -> str | None:
 
 
 def _held_compaction(process: IngestProcess) -> tuple[int, int]:
-    """Write until a compaction builds, and stop its child: the child's pid, and how
-    many requests it took. That build now never ends by itself."""
+    """Write, as a sender no test uses, until a compaction builds, and stop its child:
+    the child's pid, and how many requests it took. That build now never ends by itself."""
     sent = 0
 
     def held() -> int | None:
         nonlocal sent
-        _send(process, 0, sent)
+        _send(process, -1, sent)
         sent += 1
         for child in map(int, filter(str.isdigit, os.listdir("/proc"))):
             if _status(child, "PPid") == str(process.proc.pid):

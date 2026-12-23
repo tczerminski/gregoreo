@@ -1554,12 +1554,16 @@ def test_serve_writes_col_files(tmp_path: Path) -> None:
     data.mkdir()
     process = IngestProcess(config, data)
     try:
-        n = 0
+        n = timestamp = 0
 
         def compacted_any() -> bool:
-            nonlocal n
+            nonlocal n, timestamp
             n += 1
-            batch = [series({"__name__": "load", "host": "h"}, int(time.time() * 1000), n)]
+            # Later than the last by construction: two requests can fall in one
+            # millisecond, and the second would be refused. Near the time now
+            # all the same, since the config's TTL is two seconds.
+            timestamp = max(int(time.time() * 1000), timestamp + 1)
+            batch = [series({"__name__": "load", "host": "h"}, timestamp, n)]
             assert process.url is not None
             assert write(process.url, batch) == 204
             return any(name.endswith(".col") for name in os.listdir(data / "wal"))
