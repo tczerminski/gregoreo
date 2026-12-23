@@ -7,7 +7,7 @@
           "max_disk_bytes": null,
           "segment_size": 67108864,
           "future_margin": "10m",
-          "ha": {
+          "scrapers": {
             "cluster_label": "gregoreo_cluster",
             "replica_label": "__replica__",
             "failover_timeout": "30s"
@@ -90,24 +90,24 @@ def load_config(directory: str | Path) -> Config:
         raise ValueError(f"{tenant}: {value!r} is not a duration like '15d' (units ms, s, m, h, d)")
 
     def _scrapers(value: object) -> ScrapersConfig:
-        """The `ha` object: each key optional, with ScrapersConfig's default (docs/adr/0035).
+        """The `scrapers` object: each key optional, with ScrapersConfig's default (docs/adr/0035).
 
-        An object only, `null` refused: with no `ha` key HA is off. Options were
-        `null` as a second way to say "off" (two spellings of one setting, where
-        `{}` and `null` differ by HA being on or off, an easy slip in review) or
-        one spelling (this).
+        An object only, `null` refused: with no `scrapers` key every sample passes
+        as it is. Options were `null` as a second way to say that (two spellings
+        of one setting, where `{}` elects leaders and `null` does not, an easy
+        slip in review) or one spelling (this).
         """
         if not isinstance(value, dict):
-            raise ValueError(f"{tenant}: 'ha' must be an object")
+            raise ValueError(f"{tenant}: 'scrapers' must be an object")
         unknown = sorted(set(value) - {"cluster_label", "replica_label", "failover_timeout"})
         if unknown:
-            raise ValueError(f"{tenant}: unknown key {', '.join(map(repr, unknown))} in 'ha'")
+            raise ValueError(f"{tenant}: unknown key {', '.join(map(repr, unknown))} in 'scrapers'")
         default = ScrapersConfig()
         labels = {"cluster_label": default.cluster_label, "replica_label": default.replica_label}
         for key in labels:
             if key in value:
                 if not isinstance(value[key], str):
-                    raise ValueError(f"{tenant}: 'ha.{key}' must be a string")
+                    raise ValueError(f"{tenant}: 'scrapers.{key}' must be a string")
                 labels[key] = value[key]
         failover_timeout_ms = default.failover_timeout_ms
         if "failover_timeout" in value:
@@ -119,7 +119,7 @@ def load_config(directory: str | Path) -> Config:
                 failover_timeout_ms=failover_timeout_ms,
             )
         except ValueError as e:  # ScrapersConfig's own rules: names that differ, not __name__
-            raise ValueError(f"{tenant}: 'ha': {e}") from None
+            raise ValueError(f"{tenant}: 'scrapers': {e}") from None
 
     def _only(values: Mapping[str, object], allowed: set[str], path: Path) -> None:
         unknown = sorted(set(values) - allowed)
@@ -167,7 +167,9 @@ def load_config(directory: str | Path) -> Config:
 
     tenant = directory / "tenant.json"
     values = _read_object(tenant) if tenant.exists() else {}
-    _only(values, {"retention", "max_disk_bytes", "segment_size", "future_margin", "ha"}, tenant)
+    _only(
+        values, {"retention", "max_disk_bytes", "segment_size", "future_margin", "scrapers"}, tenant
+    )
     ttl = _duration(values["retention"]) if "retention" in values else DEFAULT_TTL_MS
     # A duration like the TTL, and positive like it: a margin of 0 would
     # refuse a sample stamped a millisecond ahead of this host's clock, i.e.
@@ -318,7 +320,7 @@ def load_config(directory: str | Path) -> Config:
             )
         names[check.name] = path
         checks.append(check)
-    scrapers = _scrapers(values["ha"]) if "ha" in values else None
+    scrapers = _scrapers(values["scrapers"]) if "scrapers" in values else None
     return Config(Retention(ttl, max_disk, future_margin), segment_size, tuple(checks), scrapers)
 
 

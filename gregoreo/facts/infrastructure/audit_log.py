@@ -149,7 +149,7 @@ def _delivered(audited: Audited, event: Delivered) -> DeliveredEntry:
 
 def _scraping_leader(audited: Audited, event: ScrapingLeaderChanged) -> ScrapingLeaderEntry:
     if audited.sample is None:
-        raise ValueError(f"an HA leader change at LSN {audited.lsn} without its sample")
+        raise ValueError(f"a scraping leader change at LSN {audited.lsn} without its sample")
     return ScrapingLeaderEntry(audited.lsn, event, audited.sample)
 
 

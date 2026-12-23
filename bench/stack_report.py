@@ -275,7 +275,7 @@ def _input_path(meta: Row) -> str:
             "as Prometheus remote write (snappy, at most "
             f"{meta['samples_per_request']:,} samples per request) to `/api/v1/write`"
         )
-    return how + (", by an HA pair of two replicas" if meta.get("ha") else "")
+    return how + (", by a scraping cluster of two replicas" if meta.get("scraping_cluster") else "")
 
 
 def write_report(
@@ -335,12 +335,12 @@ def write_report(
         "- **gregoreo's endpoint** answers after the checks have run (one request at a "
         "time); VictoriaMetrics answers once the samples are buffered.",
     ]
-    if meta.get("ha"):
+    if meta.get("scraping_cluster"):
         lines.append(
-            "- **HA pair.** Both replicas send every sample. gregoreo writes the leader's and "
-            "drops the follower's before the WAL (ADR 0034); VictoriaMetrics drops the replica "
-            "label on ingestion and stores both copies, deduplicated to one sample per scrape "
-            "interval (`-dedup.minScrapeInterval`) when parts merge and on query."
+            "- **Scraping cluster.** Both replicas send every sample. gregoreo writes the "
+            "leader's and drops the follower's before the WAL (ADR 0034); VictoriaMetrics drops "
+            "the replica label on ingestion and stores both copies, deduplicated to one sample "
+            "per scrape interval (`-dedup.minScrapeInterval`) when parts merge and on query."
         )
     if rendered:
         lines += ["", "## Charts", ""]

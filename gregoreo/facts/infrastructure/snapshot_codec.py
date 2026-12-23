@@ -416,7 +416,7 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
 
     scrapers_config, r.pos = decode_scrapers_config(r.data, r.pos)
     leaders = r.items(lambda: (r.string(), (r.string(), r.unpack(_LAST_SEEN)[0])))
-    _strictly_ascending([cluster for cluster, _ in leaders], "HA leaders")
+    _strictly_ascending([cluster for cluster, _ in leaders], "scraping leaders")
     problems = r.items(_decode_problem)
     _strictly_ascending([entry.lsn for entry in problems], "problems")
     if any(entry.lsn >= lsn for entry in problems):

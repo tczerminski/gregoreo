@@ -497,22 +497,22 @@ def decode_scrapers_config(payload: bytes, pos: int) -> tuple[ScrapersConfig | N
     """The config `encode_scrapers_config` wrote at `pos`, and where it ends; WALCorrupted
     otherwise, also for one ScrapersConfig refuses (two equal names, a timeout of 0)."""
     if pos + _U8.size > len(payload):
-        raise WALCorrupted("truncated HA config")
+        raise WALCorrupted("truncated scrapers' config")
     (on,) = _U8.unpack_from(payload, pos)
     pos += _U8.size
     if on == 0:
         return None, pos
     if on != 1:
-        raise WALCorrupted(f"bad HA config flag {on}")
+        raise WALCorrupted(f"bad scrapers' config flag {on}")
     cluster_label, pos = decode_str(payload, pos)
     replica_label, pos = decode_str(payload, pos)
     if pos + _U64.size > len(payload):
-        raise WALCorrupted("truncated HA config")
+        raise WALCorrupted("truncated scrapers' config")
     (timeout,) = _U64.unpack_from(payload, pos)
     try:
         return ScrapersConfig(cluster_label, replica_label, timeout), pos + _U64.size
     except ValueError as error:
-        raise WALCorrupted(f"HA config not as we write them: {error}") from None
+        raise WALCorrupted(f"scrapers' config not as we write them: {error}") from None
 
 
 def encode_scrapers_config_applied(event: ScrapersConfigApplied) -> bytes:
@@ -521,18 +521,18 @@ def encode_scrapers_config_applied(event: ScrapersConfigApplied) -> bytes:
     try:
         at = _AT.pack(event.at)
     except struct.error as error:
-        raise ValueError(f"HA config can't be encoded: {error}") from None
+        raise ValueError(f"scrapers' config can't be encoded: {error}") from None
     return at + encode_scrapers_config(event.config)
 
 
 def decode_scrapers_config_applied(payload: bytes) -> ScrapersConfigApplied:
     """The event `encode_scrapers_config_applied` wrote; WALCorrupted otherwise."""
     if len(payload) < _AT.size:
-        raise WALCorrupted("truncated HA config record")
+        raise WALCorrupted("truncated scrapers' config record")
     (at,) = _AT.unpack_from(payload)
     config, pos = decode_scrapers_config(payload, _AT.size)
     if pos != len(payload):
-        raise WALCorrupted("trailing bytes in HA config record")
+        raise WALCorrupted("trailing bytes in scrapers' config record")
     return ScrapersConfigApplied(config, at)
 
 

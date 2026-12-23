@@ -17,10 +17,10 @@ What is compared:
   stacks through (ADR 0014, ADR 0033). `--protocol text` sends the Prometheus
   text format to /api/v1/import/prometheus instead, the path of the runs
   before remote write existed, to compare with them.
-- `--ha`: an HA pair of senders (see `_drive`, ADR 0034). Each scrape is sent
-  twice, by replicas r0 and r1 with the same `gregoreo_cluster`; gregoreo
-  keeps the leader's samples, VictoriaMetrics drops the replica label and
-  deduplicates (see `run_vm`).
+- `--scraping-cluster`: the senders are a scraping cluster of two replicas
+  (see `_drive`, ADR 0034). Each scrape is sent twice, by r0 and r1 with
+  the same `gregoreo_cluster`; gregoreo keeps the leader's samples,
+  VictoriaMetrics drops the replica label and deduplicates (see `run_vm`).
 - Storage alone (K=0: VictoriaMetrics without vmalert, gregoreo without
   checks), so the totals can be split into storing and alerting. This part is
   mostly Go against Python, and is reported as such.
@@ -137,7 +137,8 @@ class StackConfig:
         tail += "-text" if self.protocol == "text" else ""
         tail += f"-seg{self.segment_size}" if self.segment_size is not None else ""
         tail += f"-ttl{self.ttl_ms}ms" if self.ttl_ms is not None else ""
-        return f"{self.system}-n{self.n}-k{self.k}{tail}{'-ha' if self.scraping_cluster else ''}"
+        tail += "-scraping-cluster" if self.scraping_cluster else ""
+        return f"{self.system}-n{self.n}-k{self.k}{tail}"
 
     @property
     def tail_s(self) -> int:
@@ -495,7 +496,7 @@ def _drive(
     ~0.5 s at N=100,000) lands neither in the measured detection latency
     nor in either stack's CPU.
 
-    With `ha`, two replicas send every scrape at the same time, each on its
+    With `scraping_cluster`, two replicas send every scrape at the same time, each on its
     own thread, as two Prometheus would. Both send the same values with the
     same timestamps. Options were identical timestamps (this) or replicas
     scraping at an offset, as real ones do: an offset would make which
@@ -635,7 +636,7 @@ def run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> d
         f"--out={out}",
     ]
     if cfg.scraping_cluster:
-        args.append("--ha")
+        args.append("--scraping-cluster")
     if cfg.segment_size is not None:
         args.append(f"--segment-size={cfg.segment_size}")
     if cfg.ttl_ms is not None:
@@ -726,7 +727,7 @@ def run_stack(
         "warmup_s": WARMUP_S,
         "seed": SEED,
         "protocol": protocol,
-        "ha": scraping_cluster,
+        "scraping_cluster": scraping_cluster,
         "gregoreo_segment_size": segment_size,
         "gregoreo_ttl_ms": ttl_ms,
         "samples_per_request": SAMPLES_PER_REQUEST,

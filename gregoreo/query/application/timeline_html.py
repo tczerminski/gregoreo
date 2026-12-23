@@ -110,7 +110,7 @@ def timeline_section(page: TimelineAnswer, note: str = "") -> str:
     are appended to, the button for the next one, then `note` (HTML)."""
     return (
         '<section id="timeline"><h2 title="the facts of no one check or alert: drops,'
-        " retention, compaction, HA, delivery trouble, configs that change no check;"
+        " retention, compaction, scraping leaders, delivery trouble, configs that change no check;"
         " a check's and an alert's facts are on their pages\">shard timeline</h2>"
         f'<ol id="timeline-rows" class="facts">{timeline_rows(page)}</ol>'
         f'<ol id="timeline-older" class="facts"></ol>{timeline_more(page)}{note}</section>'

@@ -121,7 +121,7 @@ class RoundDelivery(TypedDict):
 
 
 class ScrapersPolicy(TypedDict):
-    """An HA config's policy, in an `ha_config_applied` row."""
+    """The scrapers' config, in a `scrapers_config_applied` row."""
 
     cluster_label: str
     replica_label: str
@@ -234,7 +234,7 @@ class DeliveredRow(FactHead):
 
 @final
 class ScrapingLeaderChangedRow(FactHead):
-    kind: Literal["ha_leader_changed"]
+    kind: Literal["scraping_leader_changed"]
     cluster: str
     previous: str | None
     leader: str
@@ -243,7 +243,7 @@ class ScrapingLeaderChangedRow(FactHead):
 
 @final
 class ScrapersConfigAppliedRow(FactHead):
-    kind: Literal["ha_config_applied"]
+    kind: Literal["scrapers_config_applied"]
     config: ScrapersPolicy | None
 
 
@@ -444,7 +444,7 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
             }
         case ScrapingLeaderEntry(change=change):
             return {
-                "kind": "ha_leader_changed",
+                "kind": "scraping_leader_changed",
                 **_head(change.at, "data"),
                 "cluster": change.cluster,
                 "previous": change.previous,
@@ -454,7 +454,7 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
         case ScrapersConfigEntry(applied=applied):
             scrapers = applied.config
             return {
-                "kind": "ha_config_applied",
+                "kind": "scrapers_config_applied",
                 **_head(applied.at, "wall"),
                 "config": None
                 if scrapers is None

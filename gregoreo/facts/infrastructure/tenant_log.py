@@ -404,12 +404,12 @@ class TenantLog:
             """WALCorrupted if segment `start`'s snapshot disagrees with the replay to it."""
             if snapshot.scrapers_config != self._leaders.config:
                 raise WALCorrupted(
-                    f"the HA config in segment {start}'s snapshot disagrees with the log "
+                    f"the scrapers' config in segment {start}'s snapshot disagrees with the log "
                     "replayed up to it"
                 )
             if snapshot.scraping_leaders != self._leaders.table():
                 raise WALCorrupted(
-                    f"the HA leaders in segment {start}'s snapshot disagree with the log "
+                    f"the scraping leaders in segment {start}'s snapshot disagree with the log "
                     "replayed up to it"
                 )
 
@@ -1899,7 +1899,9 @@ class TenantLog:
                     continue
                 after = [type(e.event) for e in events[i + 1 : i + 3]]
                 if after[:1] != [SampleAppended] and after != [SeriesDefined, SampleAppended]:
-                    raise WALCorrupted(f"an HA leader change at LSN {r.lsn} without its sample")
+                    raise WALCorrupted(
+                        f"a scraping leader change at LSN {r.lsn} without its sample"
+                    )
 
         def _segment_records(start: int, *, closed: bool) -> Iterator[tuple[int, int, bytes]]:
             """A segment's records for the replay: a `.seg`'s as read, a `.col`'s expanded.

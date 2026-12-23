@@ -52,14 +52,14 @@ class ScrapersConfig:
         # Checked here, not in the config loader alone: a decoder reading a
         # config the loader would refuse is reading bytes we didn't write.
         if not self.cluster_label or not self.replica_label:
-            raise ValueError("HA label names must not be empty")
+            raise ValueError("the cluster label and the replica label must not be empty")
         if self.cluster_label == self.replica_label:
             # One label can't be both kept (cluster) and removed (replica).
             raise ValueError("the cluster label and the replica label must differ")
         if "__name__" in (self.cluster_label, self.replica_label):
             # Removing it would leave series without a metric name, and
             # keying clusters by it would make every metric a cluster.
-            raise ValueError("an HA label can't be '__name__'")
+            raise ValueError("neither the cluster label nor the replica label can be '__name__'")
         # Positive: 0 would hand over at every sample of another replica.
         # Below 2**64: stored as a u64, like the timestamps it is added to.
         if not 0 < self.failover_timeout_ms < 2**64:

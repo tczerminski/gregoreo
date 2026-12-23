@@ -473,8 +473,8 @@ def events(
             elif row["kind"] == "delivery_restored":
                 said = _fact_title(row, "delivery restored")
                 out.append((t, KIND_ICONS[row["kind"]], TEXT, said, row))
-            elif row["kind"] == "ha_leader_changed":
-                what = f"HA leader {row['previous']} → {row['leader']} (context)"
+            elif row["kind"] == "scraping_leader_changed":
+                what = f"scraping leader {row['previous']} → {row['leader']} (context)"
                 out.append((t, KIND_ICONS[row["kind"]], MUTED, _fact_title(row, what), row))
         for delivery in evidence["deliveries"]:
             t = decisions.get(delivery["decision_lsn"], evidence["opened"]["at"])
