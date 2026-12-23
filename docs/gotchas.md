@@ -32,11 +32,11 @@ entry that spans packages stays here.
 - **Where:** ADR [0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
   [0038](adr/0038-problems-are-facts.md).
 
-### An idle tenant's files outlive its TTL until its next write
+### An idle shard's files outlive its TTL until its next write
 
 - **You might expect:** once a segment is past the TTL, its file is deleted,
-  whether or not the tenant still writes.
-- **What happens:** segment files are deleted only at a roll, and a tenant that
+  whether or not the shard still writes.
+- **What happens:** segment files are deleted only at a roll, and a shard that
   stopped writing doesn't roll, so its old segments stay on disk. What it
   answers is not affected: `latest` and `read_series` skip a sample older
   than the clock minus the TTL whenever they are asked, and the samples of a segment a disk
@@ -145,7 +145,7 @@ entry that spans packages stays here.
 - **What happens:** a start delivers but doesn't roll. A segment that facts
   filled (a roll's retention, a compaction's commit) stays the active one,
   past its size, until the next batch rolls it; so does a batch a crash left
-  between its write and its roll. An idle tenant's TTL pass waits for its
+  between its write and its roll. An idle shard's TTL pass waits for its
   next batch after a restart.
 - **Why:** live rolls such a segment only at the next batch, and a restart
   must answer what live would (durable LSN, manifest, hot tail, resend
@@ -249,7 +249,7 @@ entry that spans packages stays here.
   type (the snapshot codec still frames it as bytes), so a section only its
   check would refuse passes. The output says so: the success line ends
   `; check sections checked at the codec level only (no --config)`, and
-  `VerifyReport.sections_restored` is False. Give the tenant's config to
+  `VerifyReport.sections_restored` is False. Give the shard's config to
   check them.
 - **The report:** `N` counts a segment whose deletion fact is durable and whose
   delete a crash cut short (the next start finishes it). `END` is where the

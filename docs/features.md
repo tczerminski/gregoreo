@@ -48,7 +48,7 @@ newest one, and every series lives on in a catalog (ADR
 [0027](adr/0027-snapshot-at-the-start-of-each-segment.md); what a restart
 reads: [Local recovery](#local-recovery) below).
 
-A tenant keeps its data for a TTL (`Retention(ttl_ms)`; `load_config`
+A shard keeps its data for a TTL (`Retention(ttl_ms)`; `load_config`
 defaults to 15 days, while a store opened without a `Retention` keeps
 everything in its log, while memory holds the hot tail). At every segment
 roll:
@@ -57,7 +57,7 @@ roll:
   deleted (never the newest closed one);
 - samples that old leave memory;
 - samples older than the TTL, or more than a margin in the future (10 min
-  by default, `future_margin` in tenant.json), are refused at ingestion.
+  by default, `future_margin` in shard.json), are refused at ingestion.
 
 An optional disk limit (`max_disk_bytes`) deletes earlier. Every deletion,
 by the TTL or the limit, is a `RetentionForced` fact in the log (and the
@@ -210,7 +210,7 @@ silent for longer than `failover_timeout` another replica takes over (ADR
 [0034](adr/0034-ha-pairs-a-leader-per-cluster.md),
 [0073](adr/0073-scraping-clusters-not-ha-pairs.md)).
 Time is the samples' timestamps, so a restart leads exactly as the live
-store did. Turn it on in `tenant.json`:
+store did. Turn it on in `shard.json`:
 
 ```json
 {
@@ -385,12 +385,12 @@ at the next start. `store.audit()` reads it, in order (ADR
 
 ### Configuration
 
-`--config` is the tenant's config repo (ADR
+`--config` is the shard's config repo (ADR
 [0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)):
 reviewed, in git. Every file is strict: an unknown key, a wrong type or an
 unknown check type refuses the whole config and names the file.
 
-`tenant.json`, every key optional:
+`shard.json`, every key optional:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -399,6 +399,9 @@ unknown check type refuses the whole config and names the file.
 | `segment_size` | 67108864 (64 MiB) | bytes at which the active segment rolls |
 | `future_margin` | `"10m"` | how far ahead of the wall clock a sample may be |
 | `scrapers` | none: every sample passes as it is | [Scraping clusters](#scraping-clusters) |
+
+A directory that holds `tenant.json`, the file's former name, is refused
+(ADR [0074](adr/0074-shard-not-tenant.md)).
 
 `checks/*.json`, one check per file. `threshold` is the only type (ADR
 [0043](adr/0043-one-check-type.md)):
@@ -448,7 +451,7 @@ large". The tokens `NaN`, `Infinity` and
 
 ```sh
 mkdir -p config/checks data
-cat > config/tenant.json <<'JSON'
+cat > config/shard.json <<'JSON'
 {
   "retention": "15d"
 }
@@ -725,8 +728,8 @@ with (
 Absence-of-data alerts, rates, aggregation across series and ratios (the
 check language and its watermark, ADR
 [0044](adr/0044-the-check-language-and-the-config-compiler.md)). The
-watermark decides that a series is absent while the tenant's data time
-moves on; a wholly silent tenant moves no data time, so noticing it needs
+watermark decides that a series is absent while the shard's data time
+moves on; a wholly silent shard moves no data time, so noticing it needs
 the wall-clock ticks of the same ADR. Also not there: a
 notifier to another host (`deliver` journals on its own host only), archive plugins, cold storage
 for compacted segments and the audit log, decisions recorded as WAL

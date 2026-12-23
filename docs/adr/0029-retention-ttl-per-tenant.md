@@ -5,7 +5,8 @@
   [0040](0040-compacted-segments.md) (checks warm up from the hot tail);
   amended 2026-12-12 by [0042](0042-local-recovery.md) (every deletion is
   a fact; live equals restart covers resends at the hot tail's boundary;
-  a start never rolls)
+  a start never rolls); amended 2026-12-23 by [0074](0074-shard-not-tenant.md)
+  (the words: a TTL per shard, `shard.json`)
 - Date: 2026-12-10
 - Refines: [0019](0019-retention-wal-truth-within-retention-history-to-plugins.md)
   (the window it speaks of, made concrete; plugins are still to come)
@@ -255,3 +256,11 @@ changes and quarantine facts still come from the whole log" now reads:
 definitions and drops from the catalog below the hot tail and the events
 in it; HA leaders from the hot tail's snapshot, then its changes;
 quarantine facts from the snapshot's `problems` and the hot tail.
+
+## Amendment (2026-12-23): the words
+
+ADR [0074](0074-shard-not-tenant.md). The text above stays as it was written.
+Where it says "tenant", read "shard": one TTL per shard, and two TTLs mean two
+shards. `tenant.json` is `shard.json`, and `open_tenant_store` is `open_store`,
+not the removed function of that name mentioned above. The decision is the
+same.

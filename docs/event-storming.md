@@ -112,7 +112,7 @@ flowchart LR
   append --> scraping{{"scraping cluster: the leader's sample → accept, replica label removed; no leader, or the leader silent past failover_timeout → elect the sender; another replica's → drop, answer 204"}}:::policy
   scraping --> leaders[ScrapingLeaders]:::aggregate
   leaders --> changed[ScrapingLeaderChanged]:::event
-  operator([operator, tenant.json scrapers]):::actor --> open[open the store]:::command
+  operator([operator, shard.json scrapers]):::actor --> open[open the store]:::command
   open --> scrapersconfig[ScrapersConfigApplied]:::event
   scrapersconfig --> leaders
   scraping --> registry[SeriesRegistry]:::aggregate
@@ -533,7 +533,7 @@ with a proposed config to show which decisions would change.
 flowchart LR
   appended[SampleAppended]:::event --> ops[operators: increase / rate, ratio by key, absent; state per key declared]:::planned
   facts[AlertTransition · Delivered · CheckQuarantined · ConfigApplied · SeriesDropped]:::event --> ops
-  watermark[Watermark: tenant data time reached T]:::planned --> ops
+  watermark[Watermark: shard data time reached T]:::planned --> ops
   ticks[WallClockTicked: the wall clock read T, reported by deliver]:::planned --> ops
   ops --> stale{{"series silent past stale_after in data time → leaves the aggregate, named in the evidence"}}:::planned
   ops --> machine[series phase machine, debounce]:::aggregate
