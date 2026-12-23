@@ -296,6 +296,13 @@ def test_a_config_directory_that_can_t_be_searched_is_refused(tmp_path: Path, he
         config.chmod(0o700)
 
 
+def test_a_config_directory_that_is_a_file_is_refused(tmp_path: Path) -> None:
+    # Not a directory is not "not there": only a missing one means the defaults.
+    write(tmp_path, "config", "{}")
+    with pytest.raises(NotADirectoryError):
+        load_config(tmp_path / "config")
+
+
 def test_a_shard_file_that_is_a_symlink_loads(tmp_path: Path) -> None:
     # A mounted config's usual form: only a symlink that leads nowhere is refused.
     write(tmp_path, "mounted.json", {"retention": "90d"})
