@@ -27,7 +27,15 @@ from gregoreo.query.application.live_shard import (
 from gregoreo.query.domain.episodes import Position
 from tests.explain_store import TEMP, WALL, A, Receipts
 from tests.stores import audit_writes, open_disk_store
-from tests.test_live_shard import audit_writer, fresh, live_of, lsns_of, restored, wait_until
+from tests.test_live_shard import (
+    KEEPALIVE,
+    audit_writer,
+    fresh,
+    live_of,
+    lsns_of,
+    restored,
+    wait_until,
+)
 
 # The live stream: deltas, resume, reset.
 
@@ -233,7 +241,7 @@ def follow_in_thread(
     live: LiveShard, after: tuple[int, int] | None = None, **options: Any
 ) -> tuple[list[Event], Thread]:
     """The follower's events as they come, in a thread; keepalives (None) left
-    out, which every caller's 60 s keepalive keeps from coming anyway."""
+    out, which every caller's KEEPALIVE keeps from coming anyway."""
     events: list[Event] = []
 
     def send(event: Event | None) -> None:
@@ -253,7 +261,7 @@ def test_a_follower_gets_a_catch_up_then_each_change(tmp_path: Path) -> None:
         start = live.position
         audit.append(restored(2))
         live.tick()
-        events, thread = follow_in_thread(live, start, coalesce=0.01, keepalive=60)
+        events, thread = follow_in_thread(live, start, coalesce=0.01, keepalive=KEEPALIVE)
         wait_until(lambda: len(events) == 2)
         assert lsns_of(events[0].data.split("\n")) == [2]
         assert events[1].kind == "reader"  # every connect: the state after its catch-up
@@ -274,7 +282,7 @@ def test_a_follower_without_an_id_starts_from_now(tmp_path: Path) -> None:
     with audit_writer(data) as audit, live_of(data) as live:
         audit.append(restored(1))
         live.tick()
-        events, thread = follow_in_thread(live, None, coalesce=0.01, keepalive=60)
+        events, thread = follow_in_thread(live, None, coalesce=0.01, keepalive=KEEPALIVE)
         wait_until(lambda: len(events) == 1)  # the state, nothing of the past
         audit.append(restored(2))
         live.tick()
@@ -317,7 +325,7 @@ def test_fifty_writes_within_the_window_arrive_as_one_event(tmp_path: Path) -> N
     options: LiveShard.Options = {"coalescing_wait": gate}
     with audit_writer(data) as audit, live_of(data, **options) as live:
         live.tick()
-        events, thread = follow_in_thread(live, None, coalesce=60, keepalive=60)
+        events, thread = follow_in_thread(live, None, coalesce=60, keepalive=KEEPALIVE)
         wait_until(lambda: live.parked == 1)
         assert [e.kind for e in events] == ["reader"]
         for lsn in range(1, 51):
@@ -341,9 +349,9 @@ def test_parked_counts_the_followers_that_wait_for_a_change(tmp_path: Path) -> N
     with audit_writer(data) as audit, live_of(data, coalescing_wait=gate) as live:
         live.tick()
         assert live.parked == 0
-        _, first = follow_in_thread(live, None, coalesce=60, keepalive=60)
+        _, first = follow_in_thread(live, None, coalesce=60, keepalive=KEEPALIVE)
         wait_until(lambda: live.parked == 1)
-        _, second = follow_in_thread(live, None, coalesce=60, keepalive=60)
+        _, second = follow_in_thread(live, None, coalesce=60, keepalive=KEEPALIVE)
         wait_until(lambda: live.parked == 2)
         audit.append(restored(1))
         live.tick()
@@ -394,7 +402,7 @@ def test_stop_ends_the_poller_and_every_follower(tmp_path: Path) -> None:
     with live_of(data) as live:
         poller = threading.Thread(target=live.run, args=(0.01,), daemon=True)
         poller.start()
-        events, follower = follow_in_thread(live, None, keepalive=60)
+        events, follower = follow_in_thread(live, None, keepalive=KEEPALIVE)
         wait_until(lambda: len(events) == 1)
         live.stop()
         poller.join(5)
@@ -413,7 +421,7 @@ def test_stop_cuts_a_coalescing_wait_short(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data) as live:
         live.tick()
-        events, thread = follow_in_thread(live, None, coalesce=60, keepalive=60)
+        events, thread = follow_in_thread(live, None, coalesce=60, keepalive=KEEPALIVE)
         wait_until(lambda: live.parked == 1)
         audit.append(restored(1))
         live.tick()
@@ -558,12 +566,12 @@ def test_a_fold_that_raises_resets_its_followers(tmp_path: Path) -> None:
 
 
 def test_a_fold_that_raises_wakes_its_followers_with_a_reset(tmp_path: Path) -> None:
-    """A waiting follower is woken by the failed fold, not by its keepalive (a
-    minute here): its reset comes at once."""
+    """A waiting follower is woken by the failed fold, not by its keepalive
+    (KEEPALIVE): its reset comes at once."""
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data) as live:
         live.tick()
-        events, thread = follow_in_thread(live, None, coalesce=0, keepalive=60)
+        events, thread = follow_in_thread(live, None, coalesce=0, keepalive=KEEPALIVE)
         wait_until(lambda: len(events) == 1)  # the state on connect
         audit.append(restored(1, 2))
         view, _, _ = live.snapshot(lambda view: view)

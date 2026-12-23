@@ -38,8 +38,9 @@ from gregoreo.query.application.live_shard import UNKNOWN, Event, LiveShard, eve
 from gregoreo.query.domain.episodes import group_key
 from tests.explain_store import WALL, A, Receipts
 from tests.page_tools import answered
+from tests.serving import WAIT
 from tests.stores import open_disk_store
-from tests.test_live_shard import audit_writer, fired, lsns_of, restored, wait_until
+from tests.test_live_shard import KEEPALIVE, audit_writer, fired, lsns_of, restored, wait_until
 
 KEY_A = group_key(Labels.of({"host": "a"}))
 
@@ -72,18 +73,18 @@ def serving(
         thread = threading.Thread(
             target=serve_query,
             args=(live, "127.0.0.1", 0, ready),
-            kwargs={"interval": 0.02, **options},
+            kwargs={"interval": 0.02, "keepalive": KEEPALIVE, **options},
             daemon=True,
         )
         thread.start()
-        assert bound.wait(10)
+        assert bound.wait(WAIT)
         host, port = servers[0].server_address[:2]
         assert isinstance(host, str)
         try:
             yield f"http://{host}:{port}", live
         finally:
             servers[0].shutdown()
-            thread.join(10)
+            thread.join(WAIT)
         assert not thread.is_alive()
 
 
@@ -92,7 +93,7 @@ def get(
 ) -> tuple[int, dict[str, Any], bytes]:
     parsed = urllib.parse.urlsplit(url)
     assert parsed.hostname is not None, url
-    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=10)
+    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=WAIT)
     try:
         connection.putrequest(method, path, skip_accept_encoding=True)
         for name, value in (headers or {}).items():
@@ -329,7 +330,7 @@ class SseClient:
 
     def __init__(self, url: str, last_event_id: str | None = None, path: str = "/events") -> None:
         parsed = urllib.parse.urlsplit(url)
-        self.socket = socket.create_connection((parsed.hostname, parsed.port), timeout=10)
+        self.socket = socket.create_connection((parsed.hostname, parsed.port), timeout=WAIT)
         request = f"GET {path} HTTP/1.1\r\nHost: test\r\nAccept: text/event-stream\r\n"
         if last_event_id is not None:
             request += f"Last-Event-ID: {last_event_id}\r\n"
