@@ -106,8 +106,15 @@ def server(tmp_path: Path) -> Iterator[tuple[str, TimeSeriesStore, _Recorder]]:
     recorder = _Recorder()
     check = Check("hot", {"job": "api"}, threshold=0.9)
     store = open_disk_store(tmp_path / "data", [check], recorder)
-    with serving_store(store) as (url, _, _):
+    with serving_store(store) as (url, serving, _):
         yield url, store, recorder
+        # An idle loop notices a stop within half a second, and a request at
+        # once: one more request saves each test here that wait. The loop may
+        # have ended first, and the request is then refused. A stop that no
+        # request follows is tests/test_serve_loop.py's.
+        serving.stop()
+        with contextlib.suppress(OSError):
+            urllib.request.urlopen(url + "/health", timeout=WAIT).close()
 
 
 def _post(url: str, body: str) -> tuple[int, str]:
