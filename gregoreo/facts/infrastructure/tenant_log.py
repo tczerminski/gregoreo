@@ -777,6 +777,7 @@ class TenantLog:
         CRC and decoding), a `.col` as `compacted.skim` does (its physical
         hash, its layout and index order, RECORDS and FRAME), no block
         decoded."""
+        self._ready()
         if start == self._segments.active:
             raise ValueError("the active segment can't be deleted")
         # Oldest only: deleting one in the middle would leave a gap, and a gap
@@ -1034,6 +1035,10 @@ class TenantLog:
         # it) is read again, by a reader of its own, and the files held close.
         self.close()
         self._segments, self._catalog, self._audit = RetainedSegments(b""), None, None
+        # Nor is it recovered any more, or compacting: a write before
+        # finish_recovery would go past a torn tail not cut yet, and the open
+        # job's `.col` is a leftover now, which this recovery deletes.
+        self._recovered, self._compaction = False, None
         self._reader = self._new_reader()
         try:
             snapshot, events = self._reader.recover()
