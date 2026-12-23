@@ -341,10 +341,13 @@ _OUTPUT_ONLY = {"-v", "-vv", "-q", "-s", "-rs", "--no-cov"}
 
 @functools.cache
 def _collected(arguments: tuple[str, ...]) -> frozenset[str]:
+    # `--assert=plain`: pytest otherwise rewrites the asserts of every test
+    # module as it imports it, for the messages of tests that fail. Nothing
+    # runs here, and it was 5 of a collection's 8.6 s.
     run = subprocess.run(
         [
             *(sys.executable, "-m", "pytest", "--collect-only", "-q", "--no-cov"),
-            *("-p", "no:cacheprovider", *arguments),
+            *("--assert=plain", "-p", "no:cacheprovider", *arguments),
         ],
         cwd=ROOT,
         capture_output=True,
