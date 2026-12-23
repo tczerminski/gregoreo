@@ -980,3 +980,39 @@ test here, and to the Rust port, which is tested against this version.
   `bench/corpus_collect.py`, `wait_healthy` in `bench/stack.py`,
   `measure_vm` in `bench/corpus_compare.py`;
   `tests/unclosed_answers.py` finds what a poll left open.
+
+### A socket a test leaves open fails another test
+
+- **You might expect:** a test that fails before it closes its client is the
+  one test reported.
+- **What happens instead:** the socket stays open until its finaliser runs,
+  often during a later test in the same process. The finaliser warns
+  (`ResourceWarning`), a warning is an error here, and that later test fails
+  too, or alone where the first one passed. Under pytest-xdist the bystander
+  is some later test of the same worker, so it changes from run to run.
+- **What happened:** `test_shutdown_ends_the_streams` failed on a race of its
+  own, and `test_read_series_is_the_same_in_every_form_and_as_written`, in
+  another file and with no socket in it, failed beside it.
+- **Rule:** what a test opens is closed however the test ends:
+  `contextlib.closing`, an `ExitStack`, or a fixture that closes what is left.
+  When a test fails on an unclosed socket it never opened, look at the tests
+  that ran before it in that worker; `python -X tracemalloc=25` makes the
+  warning say where the socket was opened.
+- **Where:** `_clients_closed` in `tests/test_serve_loop.py`, `SseClient` in
+  `tests/test_query_http.py`; ADR
+  [0076](adr/0076-the-gates-run-in-parallel.md).
+
+### `tracemalloc`'s peak counts what earlier tests still hold
+
+- **You might expect:** a test that starts `tracemalloc`, does its work and
+  reads the peak has measured its work.
+- **What happens instead:** where tracing was on already (`python -X
+  tracemalloc`, used to find who left a socket open), `start()` changes
+  nothing, and the peak counts everything allocated since the process began
+  and still held. A bound of 1 MiB on refusing a zstd bomb failed at 54 MB,
+  with nothing wrong in the refusal. Which tests came before decides the
+  number, and under pytest-xdist that changes from run to run.
+- **Rule:** measure from a baseline: reset the peak, read what is held now,
+  do the work, and subtract. `traced_peak` does that, and leaves a run that
+  was tracing still tracing.
+- **Where:** `tests/traced_memory.py` and its callers.

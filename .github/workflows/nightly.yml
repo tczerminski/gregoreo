@@ -53,7 +53,9 @@ jobs:
     # chance every night rather than never. Outside the coverage gate
     # (--no-cov): coverage is the gate's, on its fixed examples. A failure
     # prints its falsifying example, which then becomes a permanent
-    # regression test in the gate.
+    # regression test in the gate. On every CPU, as the gates (docs/adr/0076):
+    # the same tests, only sooner. The timeout is the one of the run in one
+    # process: no parallel deep run on a runner has been measured.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -61,7 +63,7 @@ jobs:
       # In the gates' image, as the time-lapses: a falsifying example found
       # here must reproduce in the `dev` service on the same CPython.
       - name: Property tests, deep profile
-        run: docker compose --profile dev run --rm -e GREGOREO_HYPOTHESIS=deep dev uv run --locked pytest --no-cov -q
+        run: docker compose --profile dev run --rm -e GREGOREO_HYPOTHESIS=deep dev uv run --locked pytest --no-cov -q -n logical --dist worksteal
 
   codec-corpus:
     # `.col` against VictoriaMetrics on the committed real corpora

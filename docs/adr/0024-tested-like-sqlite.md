@@ -5,7 +5,9 @@
   Linux only, and no other platform's sync to exclude (0052); amended
   2026-12-20: an audit of the locked packages; mutation testing by mutmut
   tried and dropped; amended 2026-12-22 by
-  [0072](0072-ingest-has-one-thread.md): no test hooks in `ingest`
+  [0072](0072-ingest-has-one-thread.md): no test hooks in `ingest`;
+  amended 2026-12-23 by [0076](0076-the-gates-run-in-parallel.md): the
+  fuzzer's file runs beside the suite, with no coverage
 - Date: 2026-12-10
 
 ## Context
@@ -243,3 +245,11 @@ their own names and runs the tests unmodified.
 [0072](0072-ingest-has-one-thread.md)). The container tests subclass the request handler
 instead, and answer 503 before or after the write from there. The senders
 meet the same two cases, and production code has no hook for them.
+
+## Amended 2026-12-23: the fuzzer runs beside the coverage run
+
+The suite ran twice, with and without `tests/test_fuzz_decoders.py`, each
+run held to 100%. Now it runs once, without that file, on every CPU, held to
+100%; the file runs after it, with no coverage. ADR
+[0076](0076-the-gates-run-in-parallel.md) says why one run proves what the
+two did.

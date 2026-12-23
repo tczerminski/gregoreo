@@ -20,15 +20,15 @@ The service mounts the worktree read-only and runs the commands below on a copy,
 
 ```sh
 find . \( -name .venv -o -name .git -o -name .worktrees \) -prune -o -type d -name __pycache__ -prune -exec rm -rf {} +
-PYTHONDONTWRITEBYTECODE=1 uv run pytest -q
-PYTHONDONTWRITEBYTECODE=1 uv run pytest -q --ignore=tests/test_fuzz_decoders.py
+PYTHONDONTWRITEBYTECODE=1 uv run pytest -q -n logical --dist worksteal --ignore=tests/test_fuzz_decoders.py
+PYTHONDONTWRITEBYTECODE=1 uv run pytest -q -n logical --dist worksteal --no-cov tests/test_fuzz_decoders.py
 uv run ruff check
 uv run ruff format --check
 uv run mypy
 uv run vulture gregoreo/ vulture_whitelist.py --min-confidence 60 --ignore-decorators @override
 ```
 
-The first line clears stale bytecode, skipping the virtualenv and other worktrees. A deleted package whose directory still holds a `__pycache__` imports as an empty namespace package, so a test can pass against a package that no longer exists. `PYTHONDONTWRITEBYTECODE=1` stops the runs from leaving new caches behind. The second run proves the 100% branch coverage comes from behaviour tests, not from the fuzzer. vulture reports dead code; a name kept without a caller in `gregoreo/` is an entry in `vulture_whitelist.py` with its reason (ADR 0069). Slow suites are opt-in: `uv run pytest -m <process|containers|lazyfs|timelapse> --no-cov`. Off Linux, `-m process` and `-m timelapse` run in the `dev` service; `-m js`, `-m containers` and `-m lazyfs` need more than the image has and run in CI (docs/development.md, "What runs where").
+The first line clears stale bytecode, skipping the virtualenv and other worktrees. A deleted package whose directory still holds a `__pycache__` imports as an empty namespace package, so a test can pass against a package that no longer exists. `PYTHONDONTWRITEBYTECODE=1` stops the runs from leaving new caches behind. The first run holds the suite to 100% branch coverage without the fuzzer, so the coverage comes from behaviour tests; the second runs the fuzzer beside it, with no coverage (ADR 0076). Both use every CPU, so a test may not depend on its neighbours or on an idle machine. vulture reports dead code; a name kept without a caller in `gregoreo/` is an entry in `vulture_whitelist.py` with its reason (ADR 0069). Slow suites are opt-in: `uv run pytest -m <process|containers|lazyfs|timelapse> --no-cov`. Off Linux, `-m process` and `-m timelapse` run in the `dev` service; `-m js`, `-m containers` and `-m lazyfs` need more than the image has and run in CI (docs/development.md, "What runs where").
 
 ## Two implementations, two roles
 
@@ -69,7 +69,7 @@ These rules apply to the Python reference, `gregoreo/`.
 
 ## Testing: SQLite-style (ADR 0024)
 
-- 100% branch coverage of `gregoreo/`, with and without `tests/test_fuzz_decoders.py`.
+- 100% branch coverage of `gregoreo/` without `tests/test_fuzz_decoders.py`, which runs beside it with no coverage (ADR 0076).
 - Crash sweeps, fuzzing of every decoder and parser, refusal tests (a refused recovery leaves the medium byte for byte as it was), equivalence state machines, differential tests, and time-lapse scenario tests wherever mechanisms meet over time.
 - **Every regression gets its own permanent test**: RED first, deterministic (hooks, never sleeps), in the fast gate.
 - Tests use real stores and bytes a real writer produced. An expected value never comes from gregoreo's own output.

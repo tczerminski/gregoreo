@@ -60,25 +60,25 @@ jobs:
     # other, and the Dockerfile and compose.yaml run on every push. Cost: the
     # image is built from scratch on every run, a fresh runner having no
     # cached layers. The service runs the commands of AGENTS.md,
-    # "Gates": pytest with and without the fuzzer, each failing below 100%
-    # branch coverage (docs/adr/0024), ruff, mypy (docs/adr/0068) and
+    # "Gates": pytest over the suite without the fuzzer, failing below 100%
+    # branch coverage (docs/adr/0024), then over the fuzzer with no coverage,
+    # both on every CPU (docs/adr/0076), ruff, mypy (docs/adr/0068) and
     # vulture. GitHub sets CI=true, which
     # compose passes in and which loads the derandomized Hypothesis profile
     # (tests/conftest.py): the same examples, and so the same coverage, on
     # every run.
     runs-on: ubuntu-latest
-    # Measured in the image on a runner: 26:20 for the job, its two pytest
-    # runs 12:32 and 12:11 (master run 50630705192). A pull request's run
-    # (51048604030) was much slower: its first pytest run took 23:25, and a
-    # timeout of 45 minutes cancelled its second at 94%, about 21 minutes in,
-    # with nothing hung. At that pace the whole job takes about 50 minutes (an
-    # extrapolation). That branch had about 12% more tests, and the same run
-    # was about 19% slower on one laptop, so most of the difference is put
-    # down to a slower runner: inferred from the times, not measured.
-    # Decided: 75, one and a half times those 50 minutes. A job timeout stops
-    # a hang from holding the runner for GitHub's default of 6 hours. Cost: a
-    # real hang holds it 30 minutes longer than 45 did.
-    timeout-minutes: 75
+    # Measured on a runner while the suite ran twice in one process: 15:20 and
+    # 15:10 in one run (51244154235), 23:20 and 23:06 on the slowest runner
+    # seen (51297066527), with about 2 minutes for the rest of the job. No
+    # parallel run on a runner has been measured. Estimated: the runner has 4
+    # virtual CPUs on 2 physical ones, so `-n logical` starts 4 workers, and 2
+    # to 3 times faster makes 5 to 8 minutes of those 15:20.
+    # Decided: 30. It holds even if the workers won nothing on the slowest
+    # runner seen: 23:20, the rest and the fuzzer's seconds are about 26
+    # minutes. A job timeout stops a hang from holding the runner for GitHub's
+    # default of 6 hours. Lower it once parallel runs have been measured.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Gates in the container (100% branch coverage)

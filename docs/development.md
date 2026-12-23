@@ -16,7 +16,7 @@ service does the same for any other command:
 ```sh
 docker compose --profile dev run --rm dev uv run pytest -m process --no-cov
 docker compose --profile dev run --rm dev uv run pytest tests/test_wal.py --no-cov
-docker compose --profile dev run --rm -e GREGOREO_HYPOTHESIS=deep dev uv run pytest -q
+docker compose --profile dev run --rm -e GREGOREO_HYPOTHESIS=deep dev uv run pytest -q -n logical --dist worksteal
 docker compose --profile dev run --rm dev   # a shell
 ```
 
@@ -36,7 +36,8 @@ Inside a Linux environment with Python 3.14 and
 [uv](https://docs.astral.sh/uv/) the commands run directly:
 
 ```sh
-uv run pytest
+uv run pytest -n logical --dist worksteal --ignore=tests/test_fuzz_decoders.py
+uv run pytest -n logical --dist worksteal --no-cov tests/test_fuzz_decoders.py
 uv run ruff check
 uv run ruff format
 uv run mypy
@@ -50,7 +51,7 @@ as above, on every push to `master` and on pull requests (ADR 0052).
 
 | Suite | In the container (`gates`, `dev`) | CI |
 | --- | --- | --- |
-| The gates: `pytest` with and without the fuzzer, `ruff` (its rule families: ADR 0071), `mypy` (ADR 0068), `vulture` (ADR 0069) | yes, `gates` | `test` job, same image |
+| The gates: `pytest` over the suite without the fuzzer, then over the fuzzer (ADR 0076), `ruff` (its rule families: ADR 0071), `mypy` (ADR 0068), `vulture` (ADR 0069) | yes, `gates` | `test` job, same image |
 | `-m process`, the end-to-end test of `ingest`, `query` and `deliver` included | yes, `dev` | `test` job, same image |
 | The deep profile | yes, `dev` | nightly, `deep`, same image |
 | `-m timelapse` | yes, `dev` | nightly, `timelapse`, same image |
@@ -100,12 +101,13 @@ incident isn't alerted. So it is tested the way
 prototype ([ADR 0024](adr/0024-tested-like-sqlite.md)). Correctness first,
 speed later ([ADR 0022](adr/0022-python-prototype-correctness-first-rust-later.md)).
 
-- **100% branch coverage, enforced.** Every `pytest` runs coverage with
-  `branch = true` and `fail_under = 100`, in CI. Branch,
+- **100% branch coverage, enforced.** `pytest` runs coverage with
+  `branch = true` and `fail_under = 100`, in CI too. Branch,
   not line: an `if` whose `else` never ran is an untested decision. Below
-  100, a new untested branch would hide among old ones. The gate holds
-  without the fuzz tests too, so coverage comes from behaviour tests, not
-  from random inputs that happen to pass through. The handful of
+  100, a new untested branch would hide among old ones. The gate leaves the
+  fuzzer's file out, so coverage comes from behaviour tests, not from random
+  inputs that happen to pass through; the fuzzer runs beside it, with no
+  coverage (ADR [0076](adr/0076-the-gates-run-in-parallel.md)). The handful of
   `# pragma: no cover` lines each say why (code that ends the process or
   runs only in a spawned child, an exhaustive `match`).
 - **A failure at every write.** `tests/faults.for_each_failure` runs a
@@ -170,8 +172,24 @@ doesn't promise to survive it).
 
 ## Running the tests
 
-`uv run pytest` runs the unit tests with the 100% branch coverage gate
-(ADR 0024). Tests against real Prometheus and vmagent containers
+The gates run the unit tests on every CPU, held to 100% branch coverage
+(ADR 0024), and the fuzzer's file after them. One file needs neither the
+workers nor the coverage bound, which one file cannot reach:
+
+```sh
+uv run pytest tests/test_wal.py --no-cov
+```
+
+pytest starts workers only when asked: each imports and collects the tests
+before it runs one, which costs one file more than it saves. A slow run by
+hand (the whole suite, the deep profile) asks for one worker per logical CPU
+with `-n logical --dist worksteal` (pytest-xdist, ADR
+[0076](adr/0076-the-gates-run-in-parallel.md)). Give it `-n 4`, say, where
+memory is short: every worker is a process with the whole suite imported. `-n 0`
+runs the same command in one process, to see whether a failure needs its
+neighbours. With `-s`, what a test prints to stdout is lost under workers.
+
+Tests against real Prometheus and vmagent containers
 (`tests/containers`, ADR 0024 "Real senders") are left out of it: they need
 a container runtime and take about seven minutes. Run them with:
 
@@ -235,7 +253,7 @@ a pull request, with `-m process` (both in the `dev` service on a Mac) and
 `-m js` (CI only on a Mac):
 
 ```sh
-GREGOREO_HYPOTHESIS=deep uv run pytest -q
+GREGOREO_HYPOTHESIS=deep uv run pytest -q -n logical --dist worksteal
 ```
 
 CI runs the deep profile nightly and on demand, as the `deep` job of
