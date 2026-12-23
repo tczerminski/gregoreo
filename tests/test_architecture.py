@@ -63,10 +63,12 @@ the tree (so `from gregoreo.ingest import infrastructure` is an import of
    callee's name is it, so a docstring is not one) passes `read_only=True`,
    and a log is opened as a `LogReader`, which has no method that writes:
    no import of the log that writes or of a part of it (`LOG_WRITER`,
-   `LOG_WRITER_PARTS`, so an alias is seen), no
-   call of `LogWriter`, whatever it passes, and no call of `ingest`'s own
-   openers (`LOG_OPENERS`). `verify`, which rule 3 lets import `ingest`,
-   is held by this rule alone: no module is exempt. `ALLOWED_WRITERS` names the modules that
+   `LOG_WRITER_PARTS`), nor of the package root `gregoreo.ingest`, which
+   holds that log and its openers; no import of `LogWriter` or of an opener
+   (`LOG_OPENERS`) from any module, under whatever name; no call of either,
+   and no attribute of either name, called or not. What lies below the root
+   (`gregoreo.ingest.application`) may be imported. `verify`, which rule 3
+   lets import `ingest`, is held by this rule alone: no module is exempt. `ALLOWED_WRITERS` names the modules that
    implement the writable mode, for a medium alone; an entry whose module
    defines no `read_only` parameter is stale, and refused. Known limits, by
    name only: an alias of a call (`from … import DiskMedium as DM;
@@ -163,7 +165,8 @@ COL = ("gregoreo.facts.infrastructure.column_codec", "gregoreo.facts.infrastruct
 # The modules a path from ingest to COL may go through.
 COL_ALLOWED = {
     "gregoreo/ingest/infrastructure/log_writer.py": (
-        "ADR 0065: ingest writes and deletes .col files until compact is its own process"
+        "ADR 0065: the log skims a .col before retention deletes it, and compacts no segment"
+        " longer than a .col may span"
     ),
     "gregoreo/ingest/infrastructure/compaction.py": (
         "ADR 0065: ingest writes the .col files until compact is its own process"
@@ -368,8 +371,23 @@ def _writers(sources: dict[str, str], targets: dict[str, list[str]]) -> list[str
             for target in targets[name]
             if any(_under(target, module) for module in (LOG_WRITER, *LOG_WRITER_PARTS))
         ]
-        for node in ast.walk(ast.parse(source)):
+        if "gregoreo.ingest" in targets[name]:
+            what = "imports the root of ingest, which opens a log that writes"
+            wrong.append(_line(name, what, 9))
+        nodes = list(ast.walk(ast.parse(source)))
+        called = {id(node.func) for node in nodes if isinstance(node, ast.Call)}
+        for node in nodes:
             match node:
+                case ast.ImportFrom(names=names):
+                    wrong += [
+                        _line(name, f"imports {alias.name} on line {node.lineno}", 9)
+                        for alias in names
+                        if alias.name in ("LogWriter", *LOG_OPENERS)
+                    ]
+                case ast.Attribute(attr=attribute) if (
+                    attribute in ("LogWriter", *LOG_OPENERS) and id(node) not in called
+                ):
+                    wrong.append(_line(name, f"names {attribute} on line {node.lineno}", 9))
                 case ast.Call(func=ast.Name(id=callee) | ast.Attribute(attr=callee)) if (
                     callee == "DiskMedium"
                     and name not in allowed
@@ -662,7 +680,7 @@ def test_facts_imports_no_process(tmp_path: Path) -> None:
 
 
 def test_verify_imports_facts_ingest_and_compact_only(tmp_path: Path) -> None:
-    source = "import gregoreo.compact\nimport gregoreo.ingest\nimport gregoreo.facts\n"
+    source = "import gregoreo.compact\nimport gregoreo.ingest.application\nimport gregoreo.facts\n"
     assert _lines(tmp_path, {"gregoreo/verify/x.py": source}) == []
     assert _lines(tmp_path, {"gregoreo/verify/x.py": "import gregoreo.query\n"}) == [
         _import("gregoreo.verify.x", "gregoreo.query", 3)
@@ -968,11 +986,15 @@ def test_the_log_that_writes_is_imported_by_ingest_alone(
     tmp_path: Path, module: str, source: str
 ) -> None:
     lines = _lines(tmp_path, {module.replace(".", "/") + ".py": source})
-    assert [line for line in lines if "(rule 9: " in line] == [
-        f"{module}: imports {LOG_WRITER!r}, the log that writes (rule 9: {RULES[9]})"
+    held = [line for line in lines if "(rule 9: " in line]
+    # Its name too, where the import gives it.
+    named = [f"{module}: imports LogWriter on line 1 (rule 9: {RULES[9]})"]
+    assert held == [
+        f"{module}: imports {LOG_WRITER!r}, the log that writes (rule 9: {RULES[9]})",
+        *(named if "import LogWriter" in source else []),
     ]
     # verify may import ingest (rule 3), so this rule alone holds it.
-    assert (len(lines) == 1) == (module == "gregoreo.verify.x")
+    assert (lines == held) == (module == "gregoreo.verify.x")
     files = {"gregoreo/ingest/infrastructure/x.py": source, "gregoreo/__main__.py": source}
     assert _lines(tmp_path, files) == []
 
@@ -996,15 +1018,70 @@ def test_a_part_of_the_log_that_writes_does_not_know_it(part: str) -> None:
     assert [t for t in known if any(_under(t, m) for m in (LOG_WRITER, *LOG_WRITER_PARTS))] == []
 
 
-@pytest.mark.parametrize("opener", LOG_OPENERS)
-def test_verify_opens_no_store_of_ingest_s(tmp_path: Path, opener: str) -> None:
-    # verify may import ingest, whose openers build the log that writes.
-    source = f"from gregoreo.ingest import {opener}\nstore = {opener}(medium)\n"
+@pytest.mark.parametrize("name", ["LogWriter", *LOG_OPENERS])
+@pytest.mark.parametrize(
+    ("source", "what"),
+    [
+        ("from gregoreo.ingest import {0} as o\no(medium)\n", ["{root}", "imports {0} on line 1"]),
+        ("from ..ingest import {0} as o\no(medium)\n", ["{root}", "imports {0} on line 1"]),
+        ("import gregoreo.ingest\no = gregoreo.ingest.{0}\n", ["{root}", "names {0} on line 2"]),
+        # By a module below the root, which may be imported.
+        (
+            "from gregoreo.ingest.application import {0} as o\no(medium)\n",
+            ["imports {0} on line 1"],
+        ),
+        (
+            "import gregoreo.ingest.application\no = gregoreo.ingest.{0}\n",
+            ["names {0} on line 2"],
+        ),
+    ],
+    ids=["root", "relative", "root's attribute", "another module", "attribute"],
+)
+def test_verify_takes_no_log_that_writes_from_ingest(
+    tmp_path: Path, name: str, source: str, what: list[str]
+) -> None:
+    # verify may import ingest (rule 3), whose root holds the log and its openers.
+    root = "imports the root of ingest, which opens a log that writes"
+    files = {"gregoreo/ingest/__init__.py": "", "gregoreo/ingest/application/a.py": ""}
+    written = source.format(name)
+    assert _lines(tmp_path, {**files, "gregoreo/verify/x.py": written}) == [
+        f"gregoreo.verify.x: {part.format(name, root=root)} (rule 9: {RULES[9]})" for part in what
+    ]
+    if ".." not in written:
+        assert _lines(tmp_path, {**files, "gregoreo/__main__.py": written}) == []
+
+
+def test_verify_takes_the_log_that_writes_by_no_longer_path(tmp_path: Path) -> None:
+    source = (
+        "import gregoreo.ingest\n"
+        "W = gregoreo.ingest.infrastructure.log_writer.LogWriter\n"
+        "log = W(medium)\n"
+    )
     assert _lines(tmp_path, {"gregoreo/verify/x.py": source}) == [
-        f"gregoreo.verify.x: calls {opener}, which opens a log that writes, on line 2"
+        "gregoreo.verify.x: imports the root of ingest, which opens a log that writes"
+        f" (rule 9: {RULES[9]})",
+        f"gregoreo.verify.x: names LogWriter on line 2 (rule 9: {RULES[9]})",
+    ]
+
+
+def test_verify_may_import_what_lies_below_ingest_s_root(tmp_path: Path) -> None:
+    source = (
+        "from gregoreo.ingest.application import TimeSeriesStore\n"
+        "from gregoreo.ingest.application.config import Config\n"
+        "import gregoreo.ingest.application.config\n"
+    )
+    files = {"gregoreo/ingest/application/config.py": "", "gregoreo/verify/x.py": source}
+    assert _lines(tmp_path, files) == []
+
+
+@pytest.mark.parametrize("opener", LOG_OPENERS)
+def test_an_opener_of_ingest_s_is_called_by_no_other_name_either(
+    tmp_path: Path, opener: str
+) -> None:
+    assert _lines(tmp_path, {"gregoreo/verify/x.py": f"store = {opener}(medium)\n"}) == [
+        f"gregoreo.verify.x: calls {opener}, which opens a log that writes, on line 1"
         f" (rule 9: {RULES[9]})"
     ]
-    assert _lines(tmp_path, {"gregoreo/__main__.py": source}) == []
 
 
 @pytest.mark.parametrize(
