@@ -59,7 +59,7 @@ class LogReader:
     One reader makes one read; a log read again gets a new one, as `recover`
     refuses a second call, whatever became of the first. It has no
     method that writes, so a process that holds one cannot change the log
-    (docs/adr/0032: `ingest` is the only writer).
+    (docs/adr/0075; docs/adr/0032: `ingest` is the only writer).
 
     A file has one owner. The reader closes every file it opened, also after
     a refusal at any point, until a writer takes them: all of the log's with

@@ -1,5 +1,5 @@
 """The only class that writes a shard's log, in the only process that may
-(docs/adr/0032): `LogWriter`.
+(docs/adr/0032, docs/adr/0075): `LogWriter`.
 
 WAL segments and the series catalog over a medium (docs/adr/0025), each segment
 beginning with a header and a snapshot (docs/adr/0027), a closed one kept as a
