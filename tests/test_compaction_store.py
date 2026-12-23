@@ -71,6 +71,7 @@ from tests.stores import (
     compact_inline,
     copied,
     events_from,
+    locked_reader,
     log_of,
     memory_events,
     open_full_read_store,
@@ -558,7 +559,7 @@ def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_i
         store.append_batch(batch)
     assert compacted_name(oldest) in m.names()
     m = m.crash()
-    full = functools.partial(LogWriter, full_read=True)
+    full = functools.partial(LogWriter, new_reader=locked_reader(full_read=True))
     copy = _copy_medium(m)
     # And a torn tail, as a kill mid-append leaves: a repair, cut only once
     # nothing refused the log.

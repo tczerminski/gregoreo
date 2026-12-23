@@ -32,7 +32,7 @@ from tests.log_tools import recovered as _recovered
 from tests.log_tools import refused_as_found as _refused_as_found
 from tests.log_tools import segment_file as _segment
 from tests.log_tools import verify_refuses as _verify_refuses
-from tests.stores import events_from, forget, open_test_store
+from tests.stores import events_from, forget, locked_reader, open_test_store
 from tests.stores import forget as _forget
 from tests.test_compacted import stream_records, with_offsets
 from tests.test_quarantine import copy_of
@@ -146,7 +146,9 @@ def test_recovery_with_both_forms_by_fact_keeps_the_col() -> None:
     before, oldest = list(log.replay(0)), log.segments()[0]
     fact = compacted_fact(log, 0, seal(log, m, 0))
     m = m.crash()  # after the fact, before the `.seg` was deleted
-    log = LogWriter(m, segment_size=64, full_read=True)  # segment 0 is older than the hot tail
+    log = LogWriter(
+        m, segment_size=64, new_reader=locked_reader(full_read=True)
+    )  # segment 0 is older than the hot tail
     found = medium_tools.files(m)
     assert [r.event for r in log.recover()[1]] == [*(r.event for r in before), fact]
     # Read from the `.seg` (docs/adr/0040, "Recovery"); the `.seg` goes only in
@@ -167,7 +169,9 @@ def test_recovery_with_both_forms_without_a_fact_keeps_the_seg() -> None:
     log = _recovered(m)
     seal(log, m, 0)
     m = m.crash()  # sealed, but the fact never became durable
-    log = LogWriter(m, segment_size=64, full_read=True)  # segment 0 is older than the hot tail
+    log = LogWriter(
+        m, segment_size=64, new_reader=locked_reader(full_read=True)
+    )  # segment 0 is older than the hot tail
     found = medium_tools.files(m)
     assert list(log.recover()[1]) == before
     assert medium_tools.files(m) == found

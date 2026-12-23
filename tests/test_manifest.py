@@ -53,6 +53,7 @@ from tests.stores import (
     events_from,
     forge_snapshots,
     holds,
+    locked_reader,
     log_of,
     whole_records,
     with_log,
@@ -92,7 +93,7 @@ def _store(
 
 
 def _recovered(m: MemoryMedium, *, full_read: bool = False) -> LogWriter:
-    log = LogWriter(m, 64, new_log_id=lambda: LOG, full_read=full_read)
+    log = LogWriter(m, 64, new_log_id=lambda: LOG, new_reader=locked_reader(full_read=full_read))
     list(log.recover()[1])
     log.finish_recovery()
     return log

@@ -57,6 +57,7 @@ from tests.drawn_types import rule
 from tests.faults import for_each_failure
 from tests.stores import (
     forge_snapshots,
+    locked_reader,
     log_of,
     memory_events,
     open_disk_store,
@@ -667,7 +668,9 @@ def _open(
     every few batches ("rolled": a restart starts from a snapshot)."""
     default = 64 << 20 if kind == "unrolled" else _SEGMENT
     full_read = kw.pop("full_read", False)
-    log = LogWriter(medium, kw.pop("segment_size", default), full_read=full_read)
+    log = LogWriter(
+        medium, kw.pop("segment_size", default), new_reader=locked_reader(full_read=full_read)
+    )
     try:
         return with_log(TimeSeriesStore(log, checks, notifier, clock, **kw), log)
     except BaseException:
@@ -678,7 +681,7 @@ def _open(
 def _logged(medium: MemoryMedium) -> list[Any]:
     """Every retained event, as a restart would read it; `medium` stays alive."""
     copy = copy_of(medium)
-    log = LogWriter(copy, _SEGMENT, full_read=True)
+    log = LogWriter(copy, _SEGMENT, new_reader=locked_reader(full_read=True))
     try:
         return list(log.recover()[1])
     finally:

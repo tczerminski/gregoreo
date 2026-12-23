@@ -70,6 +70,7 @@ from tests.stores import (
     KeepingLog,
     delete_oldest,
     forge_snapshots,
+    locked_reader,
     log_of,
     medium_of,
     quarantined_check,
@@ -94,7 +95,7 @@ def FullRead(*args: Any, **kwargs: Any) -> LogWriter:
     which a local start doesn't read: they are the full read's (and so
     `verify`'s) to make. A local start checks those segments against the
     manifest by name, form and size (tests/test_local_recovery.py)."""
-    return LogWriter(*args, **kwargs, full_read=True)
+    return LogWriter(*args, **kwargs, new_reader=locked_reader(full_read=True))
 
 
 class Reference(FullReplay):
@@ -104,6 +105,7 @@ class Reference(FullReplay):
     segment as WAL (docs/adr/0040, "The hot tail")."""
 
     Log: ClassVar[type[LogWriter]] = KeepingLog
+    keeps_segs: ClassVar[bool] = True
 
 
 def _copy_file(src: MemoryMedium, dst: MemoryMedium, name: str) -> None:

@@ -26,6 +26,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.segments import base_of, segment_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted
@@ -33,7 +34,6 @@ from gregoreo.ingest import Notifier, TimeSeriesStore, open_memory_store, open_s
 from gregoreo.ingest.adapters.remote_write.status import render_status
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.delivery import NotifierUnavailable, Refusing
-from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import restart_tools
 from tests.stores import disk_events, memory_events
 
@@ -78,10 +78,10 @@ def test_open_store_runs_retention_and_rolls_from_the_config(tmp_path: Path) -> 
                 store.append({**CPU, "x": "y"}, 50, 0.5)
         # The files are the log's segments: the root keeps its log to
         # itself, so they are compared with the log a restart reads.
-        log = LogWriter(medium, read_only=True)
+        log = LogReader(medium, full_read=True)
         for _ in log.recover()[1]:
             pass
-        assert starts == [s.start for s in log.segments()]
+        assert starts == log.replay_starts()
         log.close()
     # What was deleted is gone from disk too: a new process reads from the
     # oldest retained segment, and the first samples went with theirs.

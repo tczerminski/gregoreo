@@ -75,7 +75,15 @@ from gregoreo.ingest.application.deciding import (
 )
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import restart_tools
-from tests.stores import compact_inline, copied, log_of, memory_events, quarantined_check, with_log
+from tests.stores import (
+    compact_inline,
+    copied,
+    locked_reader,
+    log_of,
+    memory_events,
+    quarantined_check,
+    with_log,
+)
 from tests.test_decisions_recorded import WrappedScratchpad
 from tests.test_drop_series import store_on
 from tests.test_quarantine import files_of
@@ -411,7 +419,7 @@ def _full(
     segment_size: int = 1 << 20,
 ) -> TimeSeriesStore:
     """The full read's start: every retained segment replayed, older ones included."""
-    log = LogWriter(m, segment_size, full_read=True)
+    log = LogWriter(m, segment_size, new_reader=locked_reader(full_read=True))
     try:
         return with_log(TimeSeriesStore(log, list(checks), notifier, Clock(AT)), log, m)
     except BaseException:

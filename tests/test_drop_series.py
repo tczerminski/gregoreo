@@ -55,6 +55,7 @@ from tests.stores import (
     delete_oldest,
     forge_snapshots,
     holds,
+    locked_reader,
     log_of,
     open_test_store,
     whole_records,
@@ -121,7 +122,7 @@ def _hosts(store: TimeSeriesStore) -> dict[str, SeriesId]:
 
 def _log_only(m: Medium, *, full_read: bool = False) -> LogWriter:
     """The medium's log, recovered, without a store: to write what a store never would."""
-    log = LogWriter(m, 1 << 20, full_read=full_read)
+    log = LogWriter(m, 1 << 20, new_reader=locked_reader(full_read=full_read))
     list(log.recover()[1])
     log.finish_recovery()
     return log

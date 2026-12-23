@@ -1015,7 +1015,6 @@ ANSWERS: dict[str, Callable[[LogWriter], object]] = {
     "manifest": lambda log: [(e.start, e.end, e.compacted) for e in log.manifest()],
     "replay": lambda log: _samples(log.replay(0)),
     "read_series": lambda log: sorted(log.read_series([1, 2], 0, 100)),
-    "gone": lambda log: log.gone(),
 }
 NOT_YET = "read every recovered event"
 

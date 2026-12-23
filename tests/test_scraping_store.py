@@ -46,6 +46,7 @@ from tests.faults import for_each_failure
 from tests.stores import (
     definitions,
     delete_oldest,
+    locked_reader,
     log_of,
     open_disk_store,
     open_test_store,
@@ -677,7 +678,7 @@ def test_the_first_snapshot_is_the_first_replayed_segment_s(*, full_read: bool) 
     m = _rolled()
     names = medium_tools.segments(m)
     assert len(names) > 2
-    log = LogWriter(m, 32, new_log_id=lambda: LOG_ID, full_read=full_read)
+    log = LogWriter(m, 32, new_log_id=lambda: LOG_ID, new_reader=locked_reader(full_read=full_read))
     log.recover()
     assert log.first_snapshot() == medium_tools.snapshot_of(m, names[0] if full_read else names[-2])
     log.close()
@@ -722,7 +723,7 @@ def test_a_first_replayed_segment_without_a_whole_snapshot_is_refused_before_see
     names = medium_tools.segments(m)
     first = names[0] if full_read else names[-2]
     m.replace(first, m.content(first)[:1], medium_tools.segment_start(first))  # the header alone
-    log = functools.partial(LogWriter, full_read=full_read)
+    log = functools.partial(LogWriter, new_reader=locked_reader(full_read=full_read))
     match = f"segment {medium_tools.segment_start(first)} has no complete snapshot"
     restart_tools.refuses(m, match, opener=functools.partial(_open, log=log))
 

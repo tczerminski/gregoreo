@@ -7,7 +7,7 @@ snapshot, advanced by the facts after it, by name, form and size, without
 reading it. What it can't see without reading (a segment replaced by another of
 the same size, outside the hot tail) is `verify`'s job.
 
-The oracle is the full read (`LogWriter(full_read=True)`): today's
+The oracle is the full read (`LogReader(full_read=True)`): today's
 recovery, which reads every retained segment. A local start answers as it
 does, and as the live store does (live equals restart), at every step of
 the equivalence machine below.
@@ -59,6 +59,7 @@ from tests.stores import (
     copied,
     disk_events,
     holds,
+    locked_reader,
     log_of,
     open_disk_store,
     open_full_read_store,
@@ -94,7 +95,9 @@ def _store(
     log_id: bytes = LOG,
     segment_size: int = SIZE,
 ) -> TimeSeriesStore:
-    log = LogWriter(m, segment_size, new_log_id=lambda: log_id, full_read=full_read)
+    log = LogWriter(
+        m, segment_size, new_log_id=lambda: log_id, new_reader=locked_reader(full_read=full_read)
+    )
     try:
         return with_log(
             TimeSeriesStore(
@@ -447,7 +450,7 @@ def test_replay_starts_at_a_segment_or_below_the_log() -> None:
     # oldest segment, the whole retained log, as a full read recovers it; a
     # start inside a segment is no start.
     base = _base()
-    full = LogWriter(copied(base.m), SIZE, full_read=True)
+    full = LogWriter(copied(base.m), SIZE, new_reader=locked_reader(full_read=True))
     try:
         every = list(full.recover()[1])
     finally:

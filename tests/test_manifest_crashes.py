@@ -46,7 +46,15 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import restart_tools
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
-from tests.stores import compact_inline, copied, definitions, forge_snapshots, log_of, with_log
+from tests.stores import (
+    compact_inline,
+    copied,
+    definitions,
+    forge_snapshots,
+    locked_reader,
+    log_of,
+    with_log,
+)
 from tests.test_compaction_crashes import opened_medium
 from tests.test_disk_crashes import Unsynced
 from tests.test_manifest import manifest_agrees
@@ -191,7 +199,9 @@ SCENARIOS: dict[str, Scenario] = {
 
 
 def _full_read(m: Medium) -> LogWriter:
-    return LogWriter(m, _SEGMENT_SIZE, new_log_id=lambda: _LOG_ID, full_read=True)
+    return LogWriter(
+        m, _SEGMENT_SIZE, new_log_id=lambda: _LOG_ID, new_reader=locked_reader(full_read=True)
+    )
 
 
 def _local(m: Medium) -> LogWriter:

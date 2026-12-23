@@ -17,7 +17,7 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
 from tests import medium_tools
-from tests.stores import forget, whole_records
+from tests.stores import forget, locked_reader, whole_records
 
 CPU = {"__name__": "cpu"}
 MEM = {"__name__": "mem"}
@@ -32,7 +32,7 @@ def segment_file(start: int) -> str:
 def recovered(m: Medium, segment_size: int = 64, *, full_read: bool = False) -> LogWriter:
     """A recovered log: a local start by default (the hot tail read); with
     `full_read`, every retained segment read, as `verify` does."""
-    log = LogWriter(m, segment_size=segment_size, full_read=full_read)
+    log = LogWriter(m, segment_size=segment_size, new_reader=locked_reader(full_read=full_read))
     list(log.recover()[1])
     log.finish_recovery()
     return log

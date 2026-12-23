@@ -39,7 +39,14 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools, restart_tools
-from tests.stores import forge_snapshots, log_of, open_test_store, with_log, writer_of
+from tests.stores import (
+    forge_snapshots,
+    locked_reader,
+    log_of,
+    open_test_store,
+    with_log,
+    writer_of,
+)
 from tests.test_manifest import read_head
 
 LOG = bytes(16)
@@ -630,7 +637,7 @@ def test_replay_starts_are_the_replayed_segments_once_recovered(*, full_read: bo
     starts = [s.start for s in log_of(store).segments()]
     assert len(starts) > 2
     store.close()
-    log = LogWriter(m.crash(), 32, full_read=full_read)
+    log = LogWriter(m.crash(), 32, new_reader=locked_reader(full_read=full_read))
     # Before `recover` the log knows no segment: refused, not an empty list
     # a replay would take as "nothing to cross".
     with pytest.raises(RuntimeError, match="recover first"):

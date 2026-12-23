@@ -94,6 +94,7 @@ from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.containers.targets import MetricsTarget
+from tests.stores import locked_reader
 
 # Pinned by version and digest, as the actions in ci.yml are: a tag can be
 # moved, a digest can't. The digest is the multi-arch index's, so the same
@@ -531,7 +532,9 @@ class Gregoreo:
             # closed segment and the active one, ADR 0042), so the events of
             # older segments, the config and scrapers' config facts written at
             # the first start among them, would be missing from what the test counts.
-            log = LogWriter(medium, self.config.segment_size, full_read=True)
+            log = LogWriter(
+                medium, self.config.segment_size, new_reader=locked_reader(full_read=True)
+            )
             try:
                 _, entries = log.recover()
                 return list(entries)

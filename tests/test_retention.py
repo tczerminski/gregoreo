@@ -1018,11 +1018,12 @@ class KeepAll(snap.Reference):
 
     class Log(KeepingLog):
         """The LogWriter inside (FullReplay.Log): its listing, deletes and
-        compactions read that log's own state (its files, its open job)."""
+        compactions keep that log's files, whatever it is told."""
 
         def __init__(self, *args: Any, gone: list[int], **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
             self._first_kept = gone
+            self._begun: int | None = None  # the last job's segment, open or over
 
         @override
         def segments(self) -> list[SegmentInfo]:
@@ -1035,15 +1036,21 @@ class KeepAll(snap.Reference):
             # subject's, and a replay of either dispatches that fact again.
             starts = [s.start for s in self.segments()]
             self._first_kept[0] = max(self._first_kept[0], starts[starts.index(start) + 1])
-            if self._compaction is not None and self._compaction.start == start:
-                self.abort_compaction()
+            if self._begun == start:
+                self.abort_compaction()  # nothing, if that job is over
+
+        @override
+        def begin_compaction(self, start: int) -> None:
+            super().begin_compaction(start)
+            self._begun = start
 
         @override
         def compactable(self) -> int | None:
-            if self._compaction is not None:
+            if super().compactable() is None:  # a job is open, or every segment is compacted
                 return None
             starts = [s.start for s in self.segments()]
-            return next((s for s in starts[:-2] if s not in self._facts), None)
+            done = {entry.start for entry in self.manifest() if entry.compacted}
+            return next((s for s in starts[:-2] if s not in done), None)
 
 
 class RetentionEquivalence(snap.SnapshotEquivalence):

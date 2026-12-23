@@ -36,7 +36,15 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.medium_tools import PortSpy, files
 from tests.restart_tools import Notifier, down
-from tests.stores import compact_inline, copied, delete_oldest, forget, with_log, writer_of
+from tests.stores import (
+    compact_inline,
+    copied,
+    delete_oldest,
+    forget,
+    locked_reader,
+    with_log,
+    writer_of,
+)
 
 if TYPE_CHECKING:
     from gregoreo.ingest.application.store import Log
@@ -175,7 +183,7 @@ def test_a_reader_answers_a_store_s_reads_as_the_writing_log_does(
             assert len(starts) > 3  # a `.seg` a local start skips, too
         before = _held(medium, tmp_path)
         hot = starts[-2:][0]
-        writer = LogWriter(medium, SIZE, full_read=full_read)
+        writer = LogWriter(medium, SIZE, new_reader=locked_reader(full_read=full_read))
         for _ in writer.recover()[1]:
             pass
         expected = _ask(writer, hot)
@@ -333,7 +341,7 @@ def test_a_store_over_a_reader_answers_as_over_the_writing_log(
         written = _write(medium, case, tmp_path)
         starts = _starts(medium)
         before = _held(medium, tmp_path)
-        log = LogWriter(medium, SIZE, full_read=full_read)
+        log = LogWriter(medium, SIZE, new_reader=locked_reader(full_read=full_read))
         with TimeSeriesStore(log, (_hot(),), None, lambda: 1_000) as store:
             expected = {name: ask(store) for name, ask in ANSWERS.items()}
         assert _held(medium, tmp_path) == before  # nothing was due: the same log for both

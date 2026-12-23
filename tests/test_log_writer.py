@@ -6,7 +6,7 @@ import inspect
 import itertools
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
-from typing import override
+from typing import TYPE_CHECKING, override
 
 import pytest
 
@@ -40,7 +40,9 @@ from gregoreo.facts.infrastructure.event_log import (
     decode_segment_header,
     encode_segment_header,
 )
-from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium
+from gregoreo.facts.infrastructure.log_reader import LogReader
+from gregoreo.facts.infrastructure.medium import TORN, Medium, MemoryMedium
+from gregoreo.facts.infrastructure.open_log import OpenLog
 from gregoreo.facts.infrastructure.segments import RetainedSegments, compacted_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_memory_store
@@ -49,7 +51,7 @@ from gregoreo.ingest.application.delivery import Notifier
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import medium_tools
 from tests.faults import for_each_failure
-from tests.log_tools import CATALOG, CPU, rolled_log, segment_records
+from tests.log_tools import CATALOG, CPU, compact, rolled_log, segment_records
 from tests.log_tools import cataloged as _catalog
 from tests.log_tools import definition as _definition
 from tests.log_tools import delete_first as _delete
@@ -61,6 +63,9 @@ from tests.log_tools import segment_file as _segment
 from tests.log_tools import verify_refuses as _verify_refuses
 from tests.stores import events_from, forget, whole_records
 from tests.test_quarantine import copy_of
+
+if TYPE_CHECKING:
+    from gregoreo.ingest.infrastructure.compaction import Compaction
 
 # --- segments -------------------------------------------------------------
 
@@ -582,3 +587,85 @@ def test_log_id_is_the_segments() -> None:
     log = _recovered(m)
     assert log.log_id == decode_segment_header(*segment_records(m, 0)[0][1:]).log_id
     assert len(log.log_id) == 16
+
+
+# --- its two seams (docs/adr/0070) -------------------------------------------
+
+
+def test_a_writer_is_told_nothing_of_how_its_log_is_read() -> None:
+    # Its reader is: a writer of a log nobody may write, or one read in a mode
+    # its reader is not in, can't be asked for.
+    assert list(inspect.signature(LogWriter).parameters) == [
+        "medium",
+        "segment_size",
+        "new_log_id",
+        "new_reader",
+        "new_compaction",
+    ]
+
+
+def test_every_recovery_reads_through_a_reader_of_its_own() -> None:
+    # A reader reads once. A new log is read by a second one, over the files
+    # its creation just made.
+    m = MemoryMedium()
+    made: list[tuple[LogReader, Medium, OpenLog | None]] = []
+
+    def new_reader(medium: Medium, created: OpenLog | None) -> LogReader:
+        reader = LogReader(medium, created, locked=True)
+        made.append((reader, medium, created))
+        return reader
+
+    log = LogWriter(m, segment_size=64, new_reader=new_reader)
+    made.clear()  # what a log not recovered yet holds is its own business
+    list(log.recover()[1])
+    [(_, _, none), (reader, medium, created)] = made
+    assert none is None
+    assert isinstance(created, OpenLog)
+    assert medium is m
+    assert reader.replay_starts() == [0]
+    made.clear()
+    for _ in range(2):  # the log is there now: one each
+        list(log.recover()[1])
+    assert [created for _, _, created in made] == [None, None]
+    assert made[0][0] is not made[1][0]
+    log.close()
+
+
+def test_a_writer_s_reader_holds_the_directory_s_lock_unless_told() -> None:
+    # Nobody else commits under the lock, so a fact whose `.col` the listing
+    # lacks names a file that is missing. Beside a writer it would be read.
+    m = MemoryMedium()
+    rolled = rolled_log(m)
+    other, log = _recovered(m), LogWriter(m, segment_size=64)
+    events = log.recover()[1]
+    compact(other, m, rolled.first)
+    with pytest.raises(WALCorrupted, match=r"segment 0 was compacted, but its \.col is missing"):
+        list(events)
+    log.close()
+    other.close()
+
+
+def test_every_job_is_made_by_the_seam_for_its_segment_on_the_log_s_medium() -> None:
+    m = MemoryMedium()
+    rolled = rolled_log(m)
+    asked: list[tuple[Medium, int]] = []
+
+    def new_compaction(medium: Medium, start: int) -> Compaction:
+        from gregoreo.ingest.infrastructure.compaction import Compaction
+
+        asked.append((medium, start))
+        return Compaction(medium, start)
+
+    log = LogWriter(m, segment_size=64, new_compaction=new_compaction)
+    list(log.recover()[1])
+    log.finish_recovery()
+    with pytest.raises(ValueError, match="is not the compactable one"):
+        log.begin_compaction(rolled.second)
+    assert asked == []  # refused before a job is made
+    log.begin_compaction(rolled.first)
+    log.abort_compaction()
+    compact(log, m, rolled.first)
+    compact(log, m, rolled.second)
+    assert [start for _, start in asked] == [rolled.first, rolled.first, rolled.second]
+    assert all(medium is m for medium, _ in asked)
+    log.close()

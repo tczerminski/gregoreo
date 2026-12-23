@@ -63,6 +63,7 @@ from tests import medium_tools, restart_tools
 from tests.stores import (
     compact_inline,
     copied,
+    locked_reader,
     log_of,
     memory_events,
     open_disk_store,
@@ -1173,7 +1174,7 @@ def test_a_full_read_start_refuses_a_file_gone_after_it_was_read() -> None:
         if victim in medium.read and victim in m.names():
             m.delete(victim)
 
-    log = LogWriter(_Shared(m, on_names=on_names), SIZE, full_read=True)
+    log = LogWriter(_Shared(m, on_names=on_names), SIZE, new_reader=locked_reader(full_read=True))
     try:
         with pytest.raises(WALCorrupted, match=f"the manifest lists {victim} of"):
             list(log.recover()[1])
@@ -1327,7 +1328,7 @@ def test_verify_refuses_an_audit_entry_past_the_log() -> None:
 
 
 def test_the_replay_s_end_is_known_only_once_it_was_read() -> None:
-    log = LogWriter(copied(built_log().quiet), SIZE, full_read=True)
+    log = LogReader(copied(built_log().quiet), full_read=True)
     try:
         events = log.recover()[1]
         with pytest.raises(RuntimeError, match="read every recovered event first"):
@@ -1383,7 +1384,7 @@ def test_verify_refuses_a_log_caught_mid_creation_and_writes_nothing() -> None:
 
 def test_a_read_only_log_refuses_to_create_one() -> None:
     m = MemoryMedium()
-    log = LogWriter(m, SIZE, read_only=True)
+    log = LogReader(m)
     with pytest.raises(LogNotCreated, match="not created yet: no complete catalog generation"):
         log.recover()
     log.close()
@@ -1395,7 +1396,7 @@ def test_a_read_only_log_refuses_to_begin_a_first_segment() -> None:
     m = _mid_creation()
     m.delete(segment_name(0))
     before = medium_tools.files(m)
-    log = LogWriter(m, SIZE, read_only=True)
+    log = LogReader(m)
     with pytest.raises(LogNotCreated, match="not created yet: no segment"):
         log.recover()
     log.close()
@@ -1404,14 +1405,14 @@ def test_a_read_only_log_refuses_to_begin_a_first_segment() -> None:
 
 def test_a_read_only_log_refuses_to_delete_a_partial_first_catalog() -> None:
     # A crash creating the log, before its first generation's end: a start
-    # deletes it and begins again; a read-only log says so instead.
+    # deletes it and begins again; a log only read says so instead.
     m = MemoryMedium()
     LogWriter(m, SIZE, new_log_id=lambda: LOG).recover()  # writes the first generation
     m.replace(catalog_name(0), m.content(catalog_name(0))[:1])
     for name in [n for n in m.names() if n != catalog_name(0)]:
         m.delete(name)
     before = medium_tools.files(m)
-    log = LogWriter(m, SIZE, read_only=True)
+    log = LogReader(m)
     with pytest.raises(LogNotCreated, match="no complete catalog generation"):
         log.recover()
     log.close()
