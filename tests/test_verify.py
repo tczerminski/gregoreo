@@ -5,7 +5,7 @@ older segment by name, form and size only. What that leaves unchecked (an older
 segment's records, its chain hash, a `.col`'s physical hash, the catalog
 against the older segments, every older snapshot's scrapers' section and manifest)
 is read by `verify_log`, which is the full-read recovery
-(`TenantLog(full_read=True)`) under a read-only store, on a read-only medium:
+(`LogReader(full_read=True)`) under a store that can't write, on a read-only medium:
 the tests' oracle, so it accepts exactly what a full-read start accepts (the
 differential below), and changes no byte.
 """
@@ -45,6 +45,7 @@ from gregoreo.facts.infrastructure.catalog import (
 )
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import (
     TORN,
     Medium,
@@ -663,10 +664,8 @@ def beside_ingest(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     `passes` counts the full reads begun."""
     state = SimpleNamespace(act=lambda _moment: None, passes=0)
 
-    class Interleaved(TenantLog):
-        def __init__(
-            self, medium: Medium, *args: Any, full_read: bool = False, **kwargs: Any
-        ) -> None:
+    class Interleaved(LogReader):
+        def __init__(self, medium: Medium, *, full_read: bool = False, **kwargs: Any) -> None:
             # The active segment is read last: its last record given, every
             # record was, and nothing was checked against the files yet.
             def read(name: str) -> None:
@@ -675,7 +674,7 @@ def beside_ingest(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
                     state.act("read")
 
             spy = medium_tools.PortSpy(medium, read)
-            super().__init__(spy if full_read else medium, *args, full_read=full_read, **kwargs)
+            super().__init__(spy if full_read else medium, full_read=full_read, **kwargs)
             self._interleaved = full_read
             state.passes += full_read
 
@@ -689,7 +688,7 @@ def beside_ingest(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
             return snapshot, opened() if self._interleaved else events
 
-    monkeypatch.setattr("gregoreo.verify.TenantLog", Interleaved)
+    monkeypatch.setattr("gregoreo.verify.LogReader", Interleaved)
     return state
 
 
@@ -930,15 +929,6 @@ class _Watched:
 def full_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     """verify's logs mark on a `_Shared` medium whether they read it whole: the
     store's a full read, its reader of the manifest a local one."""
-    from gregoreo.facts.infrastructure.log_reader import LogReader
-
-    class Marking(TenantLog):
-        def __init__(
-            self, medium: Medium, *args: Any, full_read: bool = False, **kwargs: Any
-        ) -> None:
-            if isinstance(medium, _Shared):
-                medium.full = full_read
-            super().__init__(medium, *args, full_read=full_read, **kwargs)
 
     class MarkingReader(LogReader):
         def __init__(self, medium: Medium, *, full_read: bool = False, **kwargs: Any) -> None:
@@ -946,7 +936,6 @@ def full_reads(monkeypatch: pytest.MonkeyPatch) -> None:
                 medium.full = full_read
             super().__init__(medium, full_read=full_read, **kwargs)
 
-    monkeypatch.setattr("gregoreo.verify.TenantLog", Marking)
     monkeypatch.setattr("gregoreo.verify.LogReader", MarkingReader)
 
 
@@ -1262,8 +1251,7 @@ def test_verify_retries_when_a_seg_is_retired_after_its_fact_was_read() -> None:
 def test_read_only_store_refuses_writes() -> None:
     m = copied(built_log().quiet)
     before = medium_tools.files(m)
-    log = TenantLog(m, SIZE, full_read=True)
-    store = with_log(TimeSeriesStore(log, [_hot()], None, clock=Clock(10**6), read_only=True), log)
+    store = TimeSeriesStore(LogReader(m, full_read=True), [_hot()], None, clock=Clock(10**6))
     try:
         writes: dict[str, Callable[[], object]] = {
             "append_batch": lambda: store.append_batch([(CPU, 10**6, 1.0)]),
@@ -1291,8 +1279,7 @@ def test_a_read_only_store_never_finishes_recovery() -> None:
     m = copied(built_log().busy)
     m.tear(segment_name(built_log().active))
     before = medium_tools.files(m)
-    log = TenantLog(m, SIZE, full_read=True)
-    with_log(TimeSeriesStore(log, [_hot()], None, clock=Clock(10**6), read_only=True), log).close()
+    TimeSeriesStore(LogReader(m, full_read=True), [_hot()], None, clock=Clock(10**6)).close()
     assert medium_tools.files(m) == before
 
 
@@ -1318,10 +1305,8 @@ def test_verify_reports_a_mismatch_and_writes_nothing() -> None:
     still = _Still("hot", CPU, 50.0)
     assert still.identity == _hot().identity
     before = medium_tools.files(m)
-    log = TenantLog(m, SIZE, full_read=True, read_only=True)
-    with with_log(
-        TimeSeriesStore(log, [still], None, clock=Clock(10**6), read_only=True), log
-    ) as store:
+    log = LogReader(m, full_read=True)
+    with TimeSeriesStore(log, [still], None, clock=Clock(10**6)) as store:
         assert [(q.projection, q.lsn, q.error) for q in store.quarantined] == [(still, k, error)]
     assert medium_tools.files(m) == before
     config = Config(Retention(ttl_ms=TTL), SIZE, (_Still("hot", CPU, 50.0),))
@@ -1464,12 +1449,12 @@ def test_a_verify_pass_alone_writes_nothing_to_a_log_mid_creation(
     list(log.recover()[1])
     log.close()
 
-    def caught(medium: Medium, *args: Any, full_read: bool = False, **kwargs: Any) -> TenantLog:
+    def caught(medium: Medium, *, full_read: bool = False, **kwargs: Any) -> LogReader:
         if full_read:  # the pass's log
             m.replace(segment_name(0), m.content(segment_name(0))[:1])
-        return TenantLog(medium, *args, full_read=full_read, **kwargs)
+        return LogReader(medium, full_read=full_read, **kwargs)
 
-    monkeypatch.setattr("gregoreo.verify.TenantLog", caught)
+    monkeypatch.setattr("gregoreo.verify.LogReader", caught)
     with pytest.raises(LogNotCreated):
         verify_log(m, None)
     assert medium_tools.files(m) == medium_tools.files(_mid_creation())
