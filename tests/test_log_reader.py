@@ -397,15 +397,22 @@ def test_a_reader_changes_nothing_after_a_crash_at_any_write() -> None:
 
 def _damaged(medium: MemoryMedium) -> Iterator[tuple[str, MemoryMedium]]:
     """Each file of the log damaged at each of its records: the record's bytes
-    wrong, the file cut there; and each file gone, or holding another's records."""
+    wrong, the file cut there or a byte earlier in the record's content, the
+    content's last byte another (both under a right CRC); and each file gone, or
+    holding another's records."""
     for name in medium.names():
         records = medium.content(name)
         for i, record in enumerate(records):
             assert not isinstance(record, Torn)
-            wrong = Torn(HEADER_SIZE + len(record[2]))
+            lsn, rtype, payload = record
+            wrong = Torn(HEADER_SIZE + len(payload))
+            other = (lsn, rtype, payload[:-1] + bytes([payload[-1] ^ 1]) if payload else b"")
+            short = (lsn, rtype, payload[:-1])
             for how, left in {
                 "wrong": [*records[:i], wrong, *records[i + 1 :]],
                 "cut": records[:i],
+                "other": [*records[:i], other, *records[i + 1 :]],
+                "short": [*records[:i], short],
             }.items():
                 m = copied(medium)
                 m.replace(name, left, base_of(name))
@@ -414,9 +421,9 @@ def _damaged(medium: MemoryMedium) -> Iterator[tuple[str, MemoryMedium]]:
         m.delete(name)
         yield f"{name} gone", m
         m = copied(medium)
-        other = next(n for n in medium.names() if n != name)
-        m.replace(name, medium.content(other), base_of(name))
-        yield f"{name} holding {other}", m
+        another = next(n for n in medium.names() if n != name)
+        m.replace(name, medium.content(another), base_of(name))
+        yield f"{name} holding {another}", m
 
 
 def test_a_reader_that_refuses_a_damaged_log_leaves_it_and_closes_every_file(
@@ -790,8 +797,8 @@ def test_a_stale_generation_of_another_log_is_refused(tmp_path: Path, lsn: int) 
 def test_the_leftovers_of_two_crashes_are_read_once_and_the_segment_deleted_first(
     tmp_path: Path,
 ) -> None:
-    # A roll and a catalog generation, both unfinished. The segment goes before
-    # the other stale files.
+    # A roll and a catalog generation, both unfinished. The tails are cut first,
+    # and the segment goes before the other stale files.
     medium = _rolled(tmp_path, "rolled")
     active = _segment_starts(medium)[-1]
     unfinished = active + medium.size(segment_name(active))
@@ -802,17 +809,20 @@ def test_the_leftovers_of_two_crashes_are_read_once_and_the_segment_deleted_firs
     assert reads.reads[catalog_name(1_000_000)] == 1
     spy = PortSpy(medium)
     _recovered(spy).close()
-    assert [c for c in spy.changes if c.startswith("delete ")] == [
+    assert [c for c in spy.changes if c.startswith(("cut_tail ", "delete "))] == [
+        f"cut_tail {catalog_name(0)}",
+        f"cut_tail {segment_name(active)}",
+        f"cut_tail {AUDIT}",
         f"delete {segment_name(unfinished)}",
         f"delete {catalog_name(1_000_000)}",
     ]
 
 
 def test_a_later_whole_generation_without_a_segment_begins_a_log_that_goes_on_from_it() -> None:
-    # What happens today, not what should: no crash of a creation leaves a later
-    # generation, so this log lost its segments, as it did with one never
-    # finished (refused, above). With no series in it and no audit entry nothing
-    # says so, and a log is created from LSN 0, beside a catalog named later.
+    # Odd, and what happens today. No crash of a creation leaves a later
+    # generation, so this log had segments and lost them; yet with no series in
+    # it and no audit entry nothing says so, and a log is created from LSN 0
+    # beside a catalog named later. One never finished is refused (above).
     medium = _begun_states()["no segment"]
     header = encode_catalog_header(CatalogHeader(LOG, 7))
     end = encode_catalog_end(0, hashlib.sha256().digest())
@@ -1230,6 +1240,27 @@ def test_a_log_takes_no_write_before_its_recovery_is_finished(
     assert files(medium) == before
     log.finish_recovery()
     WRITES[name](log, starts[2])  # and now it is taken
+    log.close()
+
+
+def test_a_recovery_is_not_finished_while_a_second_one_is_read(tmp_path: Path) -> None:
+    # The first was read whole and never finished: its repairs are not this one's.
+    medium = _rolled(tmp_path, "rolled")
+    medium.tear(segment_name(_segment_starts(medium)[-1]))
+    log = TenantLog(medium, 1)
+    for _ in log.recover()[1]:
+        pass
+    before = files(medium)
+    events = log.recover()[1]
+    with pytest.raises(RuntimeError):
+        log.finish_recovery()
+    next(events)
+    with pytest.raises(RuntimeError):
+        log.finish_recovery()
+    assert files(medium) == before
+    for _ in events:
+        pass
+    log.finish_recovery()  # and now it is
     log.close()
 
 

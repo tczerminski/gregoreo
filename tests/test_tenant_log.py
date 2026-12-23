@@ -32,6 +32,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import Alert, Check, Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.events import CompactionFailed
+from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -1230,6 +1231,28 @@ def test_a_recovery_is_finished_once() -> None:
     with pytest.raises(RuntimeError):
         log.finish_recovery()
     assert medium_tools.files(m) == before
+    log.close()
+
+
+def test_a_segment_the_audit_never_heard_of_outlives_a_restart() -> None:
+    # A crash after a write reached the log and before the audit: the segment is
+    # the only place that says so, until the audit caught up. The log doesn't
+    # take its own end for what the audit has.
+    m = MemoryMedium()
+    log = _recovered(m, segment_size=1)
+    defined = SeriesDefined(SeriesId(1), Labels.of(CPU))
+    write = TenantLog.encode([defined, SampleAppended(SeriesId(1), Sample(1, 1.0))])
+    list(log.append_encoded([write]))
+    log.close()
+    log = _recovered(m, segment_size=1)
+    assert log.roll(empty_snapshot)
+    forget(log, 0)
+    with pytest.raises(RuntimeError, match="past what the audit has reached"):
+        log.delete_segment(0)
+    assert _segment(0) in m.names()
+    log.audit([])
+    log.delete_segment(0)
+    assert _segment(0) not in m.names()
     log.close()
 
 
