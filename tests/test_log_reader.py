@@ -702,6 +702,8 @@ ANSWERS: dict[str, Callable[[TenantLog], object]] = {
     "segments": lambda log: [(s.start, s.end, s.name) for s in log.segments()],
     "manifest": lambda log: [(e.start, e.end, e.compacted) for e in log.manifest()],
     "replay": lambda log: _samples(log.replay(0)),
+    "read_series": lambda log: sorted(log.read_series([1, 2], 0, 100)),
+    "gone": lambda log: log.gone(),
 }
 NOT_YET = "read every recovered event"
 
@@ -732,6 +734,8 @@ def _two_compacted(tmp_path: Path) -> tuple[MemoryMedium, dict[str, object]]:
             for i, (start, end) in enumerate(zip(starts[:-1], ends[:-1], strict=True))
         ],
         "replay": samples,
+        "read_series": sorted((sid, t, v) for _, sid, t, v in samples),
+        "gone": {},
     }
 
 
@@ -812,9 +816,15 @@ def test_a_refused_log_answers_nothing(
     log.close()
 
 
-READER_ANSWERS: dict[str, Callable[[LogReader], object]] = {
-    "manifest": lambda log: [(e.start, e.end, e.compacted) for e in log.manifest()],
-    "log_id": lambda log: log.log_id,
+# Given the reader and the hot tail's start.
+READER_ANSWERS: dict[str, Callable[[LogReader, int], object]] = {
+    "manifest": lambda log, _hot: [(e.start, e.end, e.compacted) for e in log.manifest()],
+    "log_id": lambda log, _hot: log.log_id,
+    "segments": lambda log, _hot: [(s.start, s.end, s.name) for s in log.segments()],
+    "gone": lambda log, _hot: log.gone(),
+    # Of the hot tail, whose samples the replay reads. One it skips is not
+    # pinned: a reader may refuse it too, by the one rule.
+    "segment_series": lambda log, hot: list(log.segment_series(hot, [1, 2], 0, 100)),
 }
 
 
@@ -824,18 +834,25 @@ def test_a_reader_answers_only_once_every_event_was_read(
     tmp_path: Path, name: str, *, full_read: bool
 ) -> None:
     medium, answers = _two_compacted(tmp_path)
+    [hot, active] = _segment_starts(medium)[-2:]
+    known = answers | {
+        "log_id": LOG,
+        "segment_series": sorted(
+            (sid, t, v) for lsn, sid, t, v in _all(answers) if hot <= lsn < active
+        ),
+    }
     log = _reader(medium, full_read=full_read)
     with pytest.raises(RuntimeError, match=NOT_YET):
-        READER_ANSWERS[name](log)
+        READER_ANSWERS[name](log, hot)
     events = log.recover()[1]
     with pytest.raises(RuntimeError, match=NOT_YET):
-        READER_ANSWERS[name](log)
+        READER_ANSWERS[name](log, hot)
     next(events)
     with pytest.raises(RuntimeError, match=NOT_YET):
-        READER_ANSWERS[name](log)
+        READER_ANSWERS[name](log, hot)
     for _ in events:
         pass
-    assert READER_ANSWERS[name](log) == (answers | {"log_id": LOG})[name]
+    assert READER_ANSWERS[name](log, hot) == known[name]
     log.close()
 
 
@@ -844,27 +861,55 @@ def test_a_reader_answers_only_once_every_event_was_read(
 def test_a_reader_that_refused_the_log_answers_nothing(
     tmp_path: Path, name: str, refused: Callable[[MemoryMedium], MemoryMedium]
 ) -> None:
-    log = _reader(refused(_two_compacted(tmp_path)[0]))
+    medium = refused(_two_compacted(tmp_path)[0])
+    hot = _segment_starts(medium)[-2]
+    log = _reader(medium)
     with pytest.raises(WALCorrupted):
         for _ in log.recover()[1]:
             pass
     with pytest.raises(RuntimeError, match=NOT_YET):
-        READER_ANSWERS[name](log)
+        READER_ANSWERS[name](log, hot)
     log.close()
 
 
-@pytest.mark.parametrize("name", ["segments", "manifest", "log_id"])
+@pytest.mark.parametrize(
+    "name", ["segments", "manifest", "log_id", "segment_series", "snapshot_of", "catalog_entries"]
+)
 def test_a_reader_answers_nothing_of_a_log_taken_over(tmp_path: Path, name: str) -> None:
     # The state is the writer's, which changes it: the reader's would be stale.
     # The message may be the one of a log not read yet, or say who has it.
-    reads = READER_ANSWERS | {"segments": lambda log: log.segments()}
-    log = _reader(_two_compacted(tmp_path)[0], locked=True)
+    reads = READER_ANSWERS | {
+        "snapshot_of": lambda log, hot: log.snapshot_of(hot),
+        "catalog_entries": lambda log, _hot: log.catalog_entries(),
+    }
+    medium, _ = _two_compacted(tmp_path)
+    hot = _segment_starts(medium)[-2]
+    log = _reader(medium, locked=True)
     for _ in log.recover()[1]:
         pass
-    assert reads[name](log)
+    assert reads[name](log, hot)
     log.take_over()
     with pytest.raises(RuntimeError, match=f"{NOT_YET}|taken over"):
-        reads[name](log)
+        reads[name](log, hot)
+
+
+def test_a_replayed_segment_s_snapshot_waits_for_the_replay(tmp_path: Path) -> None:
+    # `first_snapshot` is the hot tail's, known from `recover` on; asked by its
+    # start, a segment the replay has yet to read is refused as any other answer.
+    medium, _ = _two_compacted(tmp_path)
+    [hot, active] = _segment_starts(medium)[-2:]
+    log = _reader(medium)
+    events = log.recover()[1]
+    for start in (hot, active):
+        with pytest.raises(RuntimeError, match=NOT_YET):
+            log.snapshot_of(start)
+    next(events)  # the hot tail's first: the active segment is still to come
+    with pytest.raises(RuntimeError, match=NOT_YET):
+        log.snapshot_of(active)
+    for _ in events:
+        pass
+    assert [log.snapshot_of(start).lsn for start in (hot, active)] == [hot, active]
+    log.close()
 
 
 def test_what_recover_alone_makes_known_is_answered_during_the_replay(tmp_path: Path) -> None:
