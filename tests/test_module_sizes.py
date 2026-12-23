@@ -46,6 +46,8 @@ The ceilings:
 - the modules the helpers around the log's class moved to (the segments, the
   catalog, the checks of a log as it is read, its opening, the check of its
   files), listed by name: 600 each;
+- the modules cut out of `log_writer.py` (the open `.col`, the catalog as
+  `ingest` changes it), listed by name: 600 each;
 - every module of `deliver`'s hexagon (ADR 0065), listed by name: 600 each.
 """
 
@@ -72,6 +74,9 @@ NEW_MODULE_LIMIT = 600
 NEW_MODULES = [
     "gregoreo/ingest/application/admission.py",
     "gregoreo/ingest/application/deciding.py",
+    # What moved out of `log_writer.py`.
+    "gregoreo/ingest/infrastructure/compaction.py",
+    "gregoreo/ingest/infrastructure/catalog_writer.py",
     "gregoreo/facts/domain/checks/scratchpad.py",
     "gregoreo/facts/domain/checks/check.py",
     "gregoreo/facts/domain/checks/series_phase_machine.py",

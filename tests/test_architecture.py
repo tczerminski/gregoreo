@@ -62,7 +62,8 @@ the tree (so `from gregoreo.ingest import infrastructure` is an import of
    wires the `ingest` role), every call of `DiskMedium` (an `ast.Call` whose
    callee's name is it, so a docstring is not one) passes `read_only=True`,
    and a log is opened as a `LogReader`, which has no method that writes:
-   no import of the log that writes (`LOG_WRITER`, so an alias is seen), no
+   no import of the log that writes or of a part of it (`LOG_WRITER`,
+   `LOG_WRITER_PARTS`, so an alias is seen), no
    call of `LogWriter`, whatever it passes, and no call of `ingest`'s own
    openers (`LOG_OPENERS`). `verify`, which rule 3 lets import `ingest`,
    is held by this rule alone: no module is exempt. `ALLOWED_WRITERS` names the modules that
@@ -152,12 +153,20 @@ ALLOWED_WRITERS = {
 # The module of the log that writes, which nothing outside ingest/ and the launcher
 # imports, and the functions of ingest/ that open one over a medium.
 LOG_WRITER = "gregoreo.ingest.infrastructure.log_writer"
+# Its parts, which it is made of and which don't know it: held as it is.
+LOG_WRITER_PARTS = (
+    "gregoreo.ingest.infrastructure.compaction",
+    "gregoreo.ingest.infrastructure.catalog_writer",
+)
 LOG_OPENERS = ("open_store", "open_memory_store")
 COL = ("gregoreo.facts.infrastructure.column_codec", "gregoreo.facts.infrastructure.compacted")
 # The modules a path from ingest to COL may go through.
 COL_ALLOWED = {
     "gregoreo/ingest/infrastructure/log_writer.py": (
         "ADR 0065: ingest writes and deletes .col files until compact is its own process"
+    ),
+    "gregoreo/ingest/infrastructure/compaction.py": (
+        "ADR 0065: ingest writes the .col files until compact is its own process"
     ),
     "gregoreo/facts/infrastructure/log_reader.py": (
         "ADR 0065: ingest's start reads its .col files until compact is its own process"
@@ -357,7 +366,7 @@ def _writers(sources: dict[str, str], targets: dict[str, list[str]]) -> list[str
         wrong += [
             _line(name, f"imports {target!r}, the log that writes", 9)
             for target in targets[name]
-            if _under(target, LOG_WRITER)
+            if any(_under(target, module) for module in (LOG_WRITER, *LOG_WRITER_PARTS))
         ]
         for node in ast.walk(ast.parse(source)):
             match node:
@@ -480,6 +489,7 @@ def test_every_module_of_the_package_is_scanned() -> None:
         "gregoreo.query.domain.shard_view",
         "gregoreo.verify",
         LOG_WRITER,
+        *LOG_WRITER_PARTS,
     } <= names
     # Named by hand in rule 9: one renamed would leave the rule holding nothing.
     ingest = ast.parse((ROOT / "gregoreo/ingest/__init__.py").read_text(encoding="utf-8"))
@@ -508,6 +518,9 @@ CLEAN = {
     "gregoreo/compact/__init__.py": "",
     "gregoreo/verify/__init__.py": "log = LogReader(medium, full_read=True)\n",
     "gregoreo/ingest/infrastructure/log_writer.py": (
+        "from gregoreo.facts.infrastructure.compacted import Built\n"
+    ),
+    "gregoreo/ingest/infrastructure/compaction.py": (
         "from gregoreo.facts.infrastructure.compacted import Built\n"
     ),
     "gregoreo/facts/infrastructure/log_reader.py": (
@@ -962,6 +975,25 @@ def test_the_log_that_writes_is_imported_by_ingest_alone(
     assert (len(lines) == 1) == (module == "gregoreo.verify.x")
     files = {"gregoreo/ingest/infrastructure/x.py": source, "gregoreo/__main__.py": source}
     assert _lines(tmp_path, files) == []
+
+
+@pytest.mark.parametrize("part", LOG_WRITER_PARTS)
+def test_a_part_of_the_log_that_writes_is_ingest_s_alone(tmp_path: Path, part: str) -> None:
+    source = f"import {part}\n"
+    assert _lines(tmp_path, {"gregoreo/verify/x.py": source}) == [
+        f"gregoreo.verify.x: imports {part!r}, the log that writes (rule 9: {RULES[9]})"
+    ]
+    assert _lines(tmp_path, {"gregoreo/ingest/x.py": source}) == []
+
+
+@pytest.mark.parametrize("part", LOG_WRITER_PARTS)
+def test_a_part_of_the_log_that_writes_does_not_know_it(part: str) -> None:
+    # One way only: a part that asked the log back would be the class whole,
+    # over two files.
+    path = _modules(ROOT).get(part)
+    assert path is not None, f"{part} is not there"
+    known = imports(path.read_text(encoding="utf-8"), part)
+    assert [t for t in known if any(_under(t, m) for m in (LOG_WRITER, *LOG_WRITER_PARTS))] == []
 
 
 @pytest.mark.parametrize("opener", LOG_OPENERS)
