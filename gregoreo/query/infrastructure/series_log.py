@@ -1,11 +1,11 @@
 """A series read off the log, read-only, beside `ingest`: the fresh read behind
 the `SeriesLog` port (query/application/chart.py), the oracle for `SeriesCache`.
 
-Each pass is a local read, as a start makes it, over `TenantLog(read_only=True)`
+Each pass is a local read, as a start makes it, over a `LogReader`
 on the medium (a read-only `DiskMedium` in production: no lock, nothing
 created, written or synced, as `gregoreo verify` opens it): the hot tail
 read whole, every older segment checked by name, form and size, and read
-only if the window reaches it (`read_series`). So a segment's form is the
+only if the window reaches it (`segment_series`). So a segment's form is the
 log's own rule: a `.col` is read only when a fact names it and, beside its
 `.seg`, it is whole and the one the fact names; one no fact names (a
 compaction under way) leaves the `.seg` to be read.
@@ -30,15 +30,12 @@ from gregoreo.facts.domain import SampleAppended, SeriesDefined, SeriesDropped, 
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.layout import Layout
 from gregoreo.facts.domain.snapshot import Snapshot
+from gregoreo.facts.infrastructure.catalog import CatalogDrop
 from gregoreo.facts.infrastructure.layout_read import read_layout
+from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium
-from gregoreo.facts.infrastructure.tenant_log import (
-    CatalogDrop,
-    LogNotCreated,
-    TenantLog,
-    compacted_name,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.open_log import LogNotCreated
+from gregoreo.facts.infrastructure.segments import compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.query.application.chart import (
     LogMoved,
@@ -50,7 +47,7 @@ from gregoreo.query.application.chart import (
 
 
 class LogSeries:
-    """The `SeriesLog` port over a medium, each call a fresh read-only log.
+    """The `SeriesLog` port over a medium, each call a fresh LogReader.
 
     The medium is the caller's: opened and closed by it (`gregoreo.
     open_series_log` for a data directory).
@@ -61,14 +58,14 @@ class LogSeries:
 
     def layout(self) -> Layout:
         try:
-            return read_layout(TenantLog(self._medium, read_only=True))
+            return read_layout(LogReader(self._medium))
         except FileNotFoundError as error:
             raise LogMoved(str(error)) from error
         except (WALCorrupted, LogNotCreated, OSError) as error:
             raise LogRefused(str(error)) from error
 
     def read(self, selector: Selector, as_of_lsn: int | None, start: int, end: int) -> SeriesPass:
-        log = TenantLog(self._medium, read_only=True)
+        log = LogReader(self._medium)
 
         # `hot` and `series_id` passed, not read from this scope: the try
         # below binds them after this def, so a call before they are bound
@@ -184,7 +181,7 @@ class LogSeries:
         finally:
             log.close()
 
-    def _ended(self, log: TenantLog) -> dict[int, bool]:
+    def _ended(self, log: LogReader) -> dict[int, bool]:
         """The segments this pass opened whose file is gone now: start to whether
         it was a `.col`. Read whole, or not at all: a file opened stays
         readable after its name goes, so what the pass read is whole; whether
@@ -197,11 +194,11 @@ class LogSeries:
         }
 
 
-def _retained(log: TenantLog) -> list[tuple[int, bool]]:
+def _retained(log: LogReader) -> list[tuple[int, bool]]:
     """The segments a recovered log retains, (start, held as a `.col`), oldest
     first: its manifest, then the active segment.
 
-    Not `segments()`: it asks the active file's end, which a read-only log
+    Not `segments()`: it asks the active file's end, which a reader
     leaves unknown while a torn tail (a write in progress beside it) waits
     for the cut only a writer makes. A segment whose RetentionForced the pass
     read, with its file not deleted yet, is left out: retention owns it."""

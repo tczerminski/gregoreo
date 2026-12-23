@@ -705,7 +705,7 @@ from gregoreo.ingest import open_store
 from gregoreo.ingest.application.config import load_config
 from gregoreo.facts.domain import Receipt
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 
 
 class Print:
@@ -746,7 +746,7 @@ each with its own README:
 ```
 gregoreo/
 ├── facts/             # the shared language: events, the checks, the log's formats and its one reading
-├── ingest/            # the write path: TimeSeriesStore, SeriesRegistry, the serve loop, remote write
+├── ingest/            # the write path: TimeSeriesStore, SeriesRegistry, the log's writer, the serve loop, remote write
 ├── query/             # the shard explorer: ShardView, Explorer, SeriesCache, LiveShard, the page, explain
 ├── compact/           # the planned compaction process (compaction runs inside ingest today)
 ├── deliver/           # follows the audit, journals each notification; compose.py wires it

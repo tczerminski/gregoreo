@@ -30,7 +30,7 @@ from typing import Any
 import pytest
 
 from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium, Torn
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted, parse_records
 from tests.medium_tools import files, segments
 from tests.stores import disk_events, memory_events, open_disk_store, open_test_store

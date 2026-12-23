@@ -99,9 +99,9 @@ root [gotchas](../../../docs/gotchas.md).
   through `read_series`.
 - **Why:** a restart replays only the hot tail, and live must not see more
   than a restart would. Production subscribes only checks.
-- **Watch out (tests):** a full-read store (`TenantLog(full_read=True)`)
-  replays the whole log into a plain projection, so it is no oracle for how
-  one warms up.
+- **Watch out (tests):** a full-read store (its log read by a
+  `LogReader(full_read=True)`) replays the whole log into a plain projection,
+  so it is no oracle for how one warms up.
 - **Where:** `TimeSeriesStore.subscribe`, ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("The replay crosses every start").
 
@@ -382,7 +382,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **Why:** start time and memory no longer grow with the TTL, and once old
   segments are in cold storage a start fetches none of them. Decided: option (b), on condition of exhaustive testing; a local start is
   held to a full read at every step of an equivalence machine.
-- **Where:** `TenantLog.recover`, `_check_files`; ADR [0042](../../../docs/adr/0042-local-recovery.md)
+- **Where:** `LogReader.recover`, `FilesCheck.check_files`; ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("What a local start trusts"); `test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone`.
 
 ### Damage in an older segment is found by its first reader, not at start
@@ -394,8 +394,26 @@ root [gotchas](../../../docs/gotchas.md).
   physical hash and its chain are not: those are `verify`'s.
 - **Why:** "verified when read", the same rule cold segments will follow
   once they are fetched on read.
-- **Where:** `TenantLog._file`, ADR [0042](../../../docs/adr/0042-local-recovery.md);
+- **Where:** `RetainedSegments.file`, ADR [0042](../../../docs/adr/0042-local-recovery.md);
   `test_a_damaged_older_segment_is_found_by_its_first_reader`.
+
+### A log refuses what it doesn't know yet, rather than answer empty
+
+- **You might expect:** after `recover()` returned, the log's `segments()`,
+  `manifest()` or `compactable()` answer, or are empty until they know.
+- **What happens:** they raise `RuntimeError` ("read every recovered event
+  first") until the last recovered event was read, during a second
+  `recover()`, and after a refused read. A `LogReader` whose log was taken
+  over refuses too. Known from `recover()` alone, so answered during the
+  replay: `first_snapshot`, `replay_starts`, and on a reader
+  `catalog_entries` and `snapshot_of` a segment the replay skips.
+- **Why:** an empty answer reads as a true one: "no segment to compact" when
+  there is one.
+- **Watch out:** `replay` is a generator, so it refuses at its first
+  item, not at the call. And a `LogReader` refuses a second `recover()`,
+  whatever became of the first: a log read again needs a new reader, which
+  the writer's `recover` (`ingest`) makes each time.
+- **Where:** `LogReader._known`, `LogWriter._opened` (`ingest`); `tests/test_log_reader.py`.
 
 ### Every retained segment holds a file descriptor
 
@@ -412,7 +430,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **Why:** older segments are opened once and read on demand through the
   open file; opening them on demand instead is a change of its own, due
   before cold storage. On master too.
-- **Where:** `TenantLog.recover` (`self._files`), ADR
+- **Where:** `OpenLog.open`, `RetainedSegments`, ADR
   [0042](../../../docs/adr/0042-local-recovery.md) "Measurements".
 
 ### The audit log is still read whole at every start
@@ -471,7 +489,7 @@ root [gotchas](../../../docs/gotchas.md).
 
 - **You might expect:** a disk limit counts the segments, one file each, so a
   compaction in progress changes nothing until it commits.
-- **What happens:** `TenantLog.size()` counts every file on the medium but
+- **What happens:** `LogWriter.size()` (`ingest`) counts every file on the medium but
   the audit, a partial `.col` included, from its first record. While a job
   is open, its segment takes its `.seg` plus what of its `.col` is written,
   so a roll in the middle of a job can find the log over the limit and
@@ -480,7 +498,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **Why:** the limit is what the disk holds, and the `.col` is on the disk.
   Leaving it out would let a job push the disk past the limit by up to a
   `.col` (a twentieth of a segment, for real data) with nothing counting it.
-- **Where:** `TenantLog.size`, ADR [0040](../../../docs/adr/0040-compacted-segments.md)
+- **Where:** `LogWriter.size` (`ingest`), ADR [0040](../../../docs/adr/0040-compacted-segments.md)
   (Consequences); `test_size_counts_a_partial_col`.
 
 ### Every append is synced, and a compacted segment costs one fsync per record
@@ -535,7 +553,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **Why:** it is the order a `.col` stores its blocks in, so a `.col` is read
   in one pass over its index, and a `.seg` is sorted into it. One order for
   both forms is what lets a test compare a store with its compacted self.
-- **Where:** `TenantLog.read_series` in `gregoreo/facts/infrastructure/tenant_log.py`,
+- **Where:** `RetainedSegments.read_series` in `gregoreo/facts/infrastructure/segments.py`,
   `tests/test_read_series.py`.
 
 ### A range read checks only what it reads
@@ -645,9 +663,9 @@ root [gotchas](../../../docs/gotchas.md).
 - **Where:** `gregoreo/facts/infrastructure/compacted.py`, ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("The `.col` is a
   record file").
 
-### A segment written straight to TenantLog must keep each series in time order
+### A segment written straight to the log must keep each series in time order
 
-- **You might expect:** a test can write any samples through `TenantLog`
+- **You might expect:** a test can write any samples through `LogWriter`
   (as `tests/test_compacted.py` does, below the store) and compact them.
 - **What happens:** the log takes them, but `build` refuses the segment
   (`CompactionFailed`) if a series' samples don't strictly increase in

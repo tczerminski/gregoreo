@@ -141,7 +141,7 @@ sense only.
 | Term | Code name | Meaning here |
 |---|---|---|
 | shard | (a data directory and its config) | One log, one config. The unit a check lives in and never leaves. |
-| WAL, log | `TenantLog` | The shard's write-ahead log: the only source of truth. |
+| WAL, log | `LogReader`; `LogWriter` in `ingest` | The shard's write-ahead log: the only source of truth. |
 | LSN | `lsn` | An event's position in the log. The total order of Section 6.1. |
 | event | `DomainEvent` | A record of the log: a sample, or a fact. |
 | fact | `DomainEvent` | A domain event that is not a raw sample. |
@@ -173,7 +173,7 @@ sense only.
 | alert | `Alert` | What a check tells the world: one per check, or one per `independent_by` group. |
 | evidence | `query/application/evidence.py` | What explains a decision, in the explain format. |
 | quarantine | `CheckQuarantined` | A check taken out of evaluation by a fact. |
-| replay | `TenantLog.replay` | Reading the log again and deciding again. |
+| replay | `LogReader.replay` | Reading the log again and deciding again. |
 | config compiler | planned | The library and process that turn config and templates into definitions (Section 13). |
 | source form | planned | What the compiler's front end hands on: a JSON text whose value is a definition, in any spelling (Section 7.6). |
 | canonical validator | planned | The part of `ingest` that accepts or refuses bytes claiming to be canonical (Section 7.5). |

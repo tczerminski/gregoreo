@@ -2,7 +2,9 @@
 
 - Status: Accepted; amended 2026-12-22 by
   [0072](0072-ingest-has-one-thread.md): a build is a plain child process, and
-  a third module may import the `.col` codec
+  a third module may import the `.col` codec; amended 2026-12-23 by
+  [0075](0075-a-log-reader-and-a-log-writer.md): the log's reader and its
+  writer, rules 9 and 12
 - Date: 2026-12-18
 - Amends: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (`deliver`'s journal is an adapter's output it resumes from, not a
@@ -146,7 +148,7 @@ process, and everything on one host for an end-to-end test.
   8. Outside `adapters/`, every non-`gregoreo` import is standard
      library; inside an adapter, a non-standard import is allowed only
      inside a function (lazy).
-  9. **The single writer.** Outside `gregoreo/ingest/` and
+  9. **The single writer.** (Amended 2026-12-23, at the end.) Outside `gregoreo/ingest/` and
      `gregoreo/__main__.py` (the launcher, which wires the `ingest` role:
      exempt by name), every call to `TenantLog` or `DiskMedium` passes
      the keyword `read_only=True`. Calls are found in the AST (`ast.Call`
@@ -174,7 +176,7 @@ process, and everything on one host for an end-to-end test.
       paragraph of `gregoreo/**/README.md` or `gregoreo/**/docs/*.md`
       opens with one; every Markdown file under `gregoreo/` is read, not
       only the READMEs and `docs/`.
-  12. **`ingest` does not know `.col`.** No module under
+  12. **`ingest` does not know `.col`.** (Amended 2026-12-23, at the end.) No module under
       `gregoreo/ingest/` imports the `.col` codec
       (`gregoreo.facts.infrastructure.column_codec` or
       `gregoreo.facts.infrastructure.compacted`), directly or through
@@ -355,3 +357,53 @@ spawn pool is gone: `compactor.py` starts one plain child process per build,
 and the child runs `build_child.py`. That module runs the build, so
 `COL_ALLOWED` in rule 12 has three exceptions where it had two. All else in
 the layout and its rules is unchanged.
+
+## Amended 2026-12-23: the log's reader and its writer
+
+`TenantLog` is split (ADR [0075](0075-a-log-reader-and-a-log-writer.md)):
+`LogReader` stays in `facts/` and has no method that writes, `LogWriter` is `ingest`'s. The
+text above keeps the old name and the old rules. What changed:
+
+**Rule 9.** Outside `gregoreo/ingest/` and `gregoreo/__main__.py`:
+
+- a log is opened as a `LogReader`. No module imports `LogWriter`'s module or
+  its two parts (`compaction.py`, `catalog_writer.py`), nor the package root
+  `gregoreo.ingest`, which holds the openers that make one (`open_store`,
+  `open_memory_store`). None imports, names or calls `LogWriter` or an opener.
+  `verify`, which rule 3 lets import `ingest`, is held to this too, and may
+  import what lies below that root, such as `gregoreo.ingest.application`;
+- the files a reader opened are not taken from it: `take_over` and
+  `take_begun` are refused. `OpenLog` is used in `log_reader.py` alone, and
+  `WriteAheadLog` in `disk_medium.py` alone;
+- a call of `DiskMedium` still passes `read_only=True`, and the class is named
+  only in an import or to call it. `ALLOWED_WRITERS` holds
+  `wal.py` and `disk_medium.py`, for a medium alone, with a reason of their own
+  where they had the split's: every process shares the medium, and its flag
+  also decides the directory's lock. They stay.
+
+An import of the writer is seen under an alias too. The rule goes by names, so
+some ways are still not seen, among them `DiskMedium` imported under another
+name and a dynamic import. ADR 0075, "Consequences", lists them.
+
+**Rule 12, and a correction.** This ADR said that the exception for
+`tenant_log.py` would be removed by the split. That was wrong. It took the
+`.col` codec for something the reader alone needs, on a full read. `ingest`
+uses it itself: it writes and seals a `.col`, checks one a crash left beside
+its `.seg`, skims one before retention deletes it, and serves reads from it.
+One entry hid all of that. `COL_ALLOWED` has six now. Five last until `compact`
+is its own process. The first below does not depend on that: it lasts as long
+as `ingest` deletes segments and says which to compact.
+
+| Module | Why it needs the codec |
+|---|---|
+| `gregoreo/ingest/infrastructure/log_writer.py` | skims a `.col` before retention deletes it, and compacts no segment longer than a `.col` may span |
+| `gregoreo/ingest/infrastructure/compaction.py` | writes a `.col` and seals it |
+| `gregoreo/ingest/infrastructure/compactor.py` | starts the build, as before |
+| `gregoreo/ingest/infrastructure/build_child.py` | runs the build, as before |
+| `gregoreo/facts/infrastructure/log_reader.py` | `ingest`'s start reads through it |
+| `gregoreo/facts/infrastructure/segments.py` | `ingest` reads its retained segments through it |
+
+`gregoreo/facts/infrastructure/files_check.py` imports the codec too and needs
+no entry: `ingest` reaches it only through `log_reader.py`.
+
+The other rules are unchanged.

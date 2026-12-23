@@ -1,6 +1,8 @@
 # 70. Tests drive and observe public API only
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-22 (the private methods tests still
+  override), 2026-12-23 by [0075](0075-a-log-reader-and-a-log-writer.md) (four
+  of them are gone)
 - Date: 2026-12-21
 - Refines: [0024](0024-tested-like-sqlite.md) (how a test reaches the state
   it is about) and [0047](0047-tests-by-a-separate-author.md) (tests written
@@ -196,3 +198,18 @@ shrinks; what removes each row:
 A refused move is also held through the public API: a `Check` whose own
 `evaluate` returns a state the table lacks is refused at `phase_change`
 and quarantined, `IllegalTransition` recorded, with no private override.
+
+## Amendment (2026-12-23): the four overrides of the log are gone
+
+ADR [0075](0075-a-log-reader-and-a-log-writer.md) split `TenantLog` into
+`LogReader` and `LogWriter`. The table above keeps its rows as written; the
+first four are done:
+
+| Private method | What the tests use now |
+|---|---|
+| `TenantLog._replay` | a `LogReader` whose public `recover` acts before it gives the first event |
+| `TenantLog._check_files` | in `tests/test_verify.py`, a medium that reports each read, so the test acts once the last record was given; in `tests/test_retention.py`, `keeps_segs` |
+| `TenantLog._resolve_compacted`, `TenantLog._expected_file` | `keeps_segs`, a flag of `LogReader` that only tests set, passed through the writer's `new_reader` |
+
+Six overrides of five private methods are left in the census: the last four
+rows of the table.

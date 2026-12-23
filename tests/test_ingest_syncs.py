@@ -23,8 +23,9 @@ import pytest
 
 from bench import ingest_syncs
 from gregoreo import ingest
-from gregoreo.facts.infrastructure import event_log, tenant_log
+from gregoreo.facts.infrastructure import event_log
 from gregoreo.facts.infrastructure.event_log import Encoded, pack_events
+from gregoreo.ingest.infrastructure import log_writer
 
 SAMPLE = 1 + 8 + 8 + 8
 RECORD = 4 + 4 + 8 + 1
@@ -88,7 +89,7 @@ def test_the_figures_are_counted_not_computed(monkeypatch: pytest.MonkeyPatch) -
             yield indexes, payload + bytes(8)
 
     monkeypatch.setattr(event_log, "MAX_PAYLOAD_SIZE", 40 * SAMPLE)
-    monkeypatch.setattr(tenant_log, "pack_events", padded)
+    monkeypatch.setattr(log_writer, "pack_events", padded)
     row = ingest_syncs.measure(2, 100)
     requests, samples = row["requests"], row["samples"]
     syncs = 3 * requests  # of 40, 40 and 20 samples

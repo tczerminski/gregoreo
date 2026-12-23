@@ -58,9 +58,9 @@ from gregoreo.facts.infrastructure.event_log import (
     pack_fact,
 )
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.facts.infrastructure.wire import EntryType
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.test_broad_handlers import Dies
 
 SAMPLE, DEFINITION = b"\x00", b"\x01"
@@ -230,9 +230,9 @@ def test_a_corrupted_record_stops_recovery(rtype: int, payload: bytes) -> None:
         _recovered(rtype, payload)
 
 
-def _events_log() -> TenantLog:
+def _events_log() -> LogWriter:
     """A new log, recovered and ready for writes."""
-    log = TenantLog(MemoryMedium())
+    log = LogWriter(MemoryMedium())
     list(log.recover()[1])
     log.finish_recovery()
     return log
@@ -816,12 +816,12 @@ def test_a_quarantine_cause_keeps_nan_bit_for_bit() -> None:
 
 def test_problem_facts_go_into_a_segment_like_any_other_fact() -> None:
     m = MemoryMedium()
-    log = TenantLog(m, 4096)
+    log = LogWriter(m, 4096)
     list(log.recover()[1])
     log.finish_recovery()
     written = [*log.append(QUARANTINED[2]), *log.append(FAILING[1]), *log.append(RESTORED[1])]
     log.close()
-    log = TenantLog(m.crash(), 4096)
+    log = LogWriter(m.crash(), 4096)
     try:
         assert list(log.recover()[1]) == written
     finally:

@@ -88,7 +88,8 @@ Unchanged, on purpose:
 
 - **`TenantLog` and `tenant_log.py`.** The class is due to be split into a
   reader and a writer, which brings new names; renaming it first would change
-  every place that uses it twice.
+  every place that uses it twice. (Done the same day: `LogReader` and
+  `LogWriter`, ADR [0075](0075-a-log-reader-and-a-log-writer.md).)
 - **Older ADRs and committed benchmark results.** They are records. Read
   "shard" where they say "tenant", and `shard.json` where they say
   `tenant.json` (ADRs 0034, 0035 and 0073 too); ADR 0020's "one data directory

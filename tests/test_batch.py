@@ -27,9 +27,10 @@ from gregoreo.facts.domain.checks import (
     SeriesPhase,
     SeriesState,
 )
+from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import catalog_name, segment_name
+from gregoreo.facts.infrastructure.segments import segment_name
 from gregoreo.facts.infrastructure.wal import WriteAheadLog
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
@@ -60,7 +61,7 @@ def syncs(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     original = wal_module.sync
 
     # The segment's syncs only: the catalog syncs its own records, of the
-    # definitions a batch brings (TenantLog), after the segment's.
+    # definitions a batch brings (LogWriter), after the segment's.
     def counting(fd: int) -> None:
         if fd_path(fd).endswith(".seg"):
             calls.append(fd)
@@ -211,7 +212,7 @@ def test_a_torn_batch_is_lost_whole(path: Path) -> None:
     with open(segment, "r+b") as f:
         f.truncate(os.path.getsize(segment) - 3)  # the crash tore the batch's record
     # ... before the catalog got cpu{b}'s definition: it is written after
-    # the WAL record is durable (TenantLog), so a crash that tears the
+    # the WAL record is durable (LogWriter), so a crash that tears the
     # record never leaves the catalog ahead of it.
     os.truncate(catalog, cataloged)
 

@@ -27,7 +27,7 @@ from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application.store import TimeSeriesStore
 from tests.drawn_types import rule
-from tests.stores import open_test_store, tenant_log
+from tests.stores import open_test_store, writer_of
 
 CPU = {"__name__": "cpu"}
 
@@ -79,14 +79,14 @@ def _data(store: TimeSeriesStore) -> list[Any]:
         dataclasses.replace(r.event, at=0)
         if isinstance(r.event, ScrapersConfigApplied)
         else r.event
-        for r in tenant_log(store).replay(0)
+        for r in writer_of(store).replay(0)
         if isinstance(r.event, _DATA)
     ]
 
 
 def _decided(store: TimeSeriesStore, recorder: _Recorder) -> list[Any]:
     """Every transition decided so far (sent, then owed), each with the sample that caused it."""
-    caused_by = {r.lsn: r.event for r in tenant_log(store).replay(0)}
+    caused_by = {r.lsn: r.event for r in writer_of(store).replay(0)}
     return [
         (dataclasses.replace(n, lsn=0), caused_by[n.lsn]) for n in (*recorder.sent, *store.pending)
     ]

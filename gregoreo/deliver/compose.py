@@ -39,7 +39,7 @@ from gregoreo.deliver.adapters.journal.journal import Journal
 from gregoreo.deliver.application.deliverer import AuditDamaged, Deliverer
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 
 EXIT_USAGE = 2
 EXIT_CORRUPTED = 65  # sysexits.h EX_DATAERR, as `ingest` and `explain` exit on damage

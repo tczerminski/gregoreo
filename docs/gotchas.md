@@ -48,7 +48,7 @@ entry that spans packages stays here.
   for the same roll. Reads apply the TTL themselves, with the predicate a
   start's eviction uses, so no answer depends on when the last roll was.
   An idle delivery tick that would also delete files is a later project.
-- **Watch out:** the log's own `TenantLog.read_series` is a plain read with
+- **Watch out:** the log's own `LogWriter.read_series` is a plain read with
   no clock, so it does return those samples until the files go. Read through
   the store (`TimeSeriesStore.read_series`) unless you want what is on disk.
 - **Where:** `TimeSeriesStore.latest`, `read_series`, `deliver`'s `_retain` and `_delete_segment` in
@@ -84,7 +84,7 @@ entry that spans packages stays here.
   catalog, reconciled at every start). Not decoding blocks: retention runs
   on `ingest`'s one thread, and an 8 MiB segment's blocks took 1.66 s there
   (0.12 s skimmed).
-- **Where:** `TenantLog.delete_segment`, `TimeSeriesStore._delete_segment`,
+- **Where:** `LogWriter.delete_segment`, `TimeSeriesStore._delete_segment`,
   `compacted.skim`; ADR [0042](adr/0042-local-recovery.md) ("Retention
   deletes an unread segment unread"), [0040](adr/0040-compacted-segments.md);
   `test_retention_deletes_a_damaged_older_segment_without_reading_it`,
@@ -571,18 +571,18 @@ test here, and to the Rust port, which is tested against this version.
   series, 98 bytes per closed segment, 16 per held sample), and every TTL
   deletion now writes a fact. Tests that pinned byte offsets, LSNs or sizes
   broke. Derive offsets from the log (`rolled_log` in
-  `tests/test_tenant_log.py` reads them back from the medium), compare
+  `tests/log_tools.py` reads them back from the medium), compare
   stores with and without retention after removing their `RetentionForced`
   records, and measure size limits again.
-- **Also:** `TenantLog.delete_segment` refuses a segment still in the
+- **Also:** `LogWriter.delete_segment` refuses a segment still in the
   manifest, so a test deletes through `tests.stores.forget` or
   `delete_oldest`, which append the fact first; a reference log that keeps
-  deleted segments (`KeepingLog`, `KeepAll`) overrides `_expected_file` or
-  `_check_files`.
+  deleted segments (`KeepingLog`, `KeepAll`) reads through a `LogReader` with
+  `keeps_segs=True`, a test seam.
 - **Values:** a snapshot keeps newest samples' IEEE bits, NaN payloads
   included, and `Snapshot.__eq__` is false for any NaN (NaN != NaN):
   compare value bits.
-- **Where:** `tests/stores.py`, `tests/test_tenant_log.py`,
+- **Where:** `tests/stores.py`, `tests/log_tools.py`, `tests/test_log_writer.py`,
   `tests/test_snapshot_codec.py`.
 
 ### Some windows open only inside a roll

@@ -34,9 +34,8 @@ from gregoreo.facts.infrastructure.event_log import (
     hash_record,
 )
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, MemoryRecordFile
-from gregoreo.facts.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure.segments import (
     SegmentReader,
-    TenantLog,
     base_of,
     compacted_name,
     segment_name,
@@ -45,19 +44,21 @@ from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.store import Log
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
 from tests.drawn_types import rule
+from tests.log_tools import rolled_log
 from tests.stores import (
     compact_inline,
     events_from,
     forge_snapshots,
     holds,
+    locked_reader,
     log_of,
     whole_records,
     with_log,
 )
 from tests.test_quarantine import copy_of
-from tests.test_tenant_log import rolled_log
 
 CPU = {"__name__": "cpu"}
 LOG = bytes(16)
@@ -81,7 +82,7 @@ def _store(
     *,
     segment_size: int = 64,
 ) -> TimeSeriesStore:
-    log = TenantLog(m, segment_size, new_log_id=lambda: LOG)
+    log = LogWriter(m, segment_size, new_log_id=lambda: LOG)
     try:
         return with_log(
             TimeSeriesStore(log, (), None, clock=clock or (lambda: 0), retention=retention), log, m
@@ -91,8 +92,8 @@ def _store(
         raise
 
 
-def _recovered(m: MemoryMedium, *, full_read: bool = False) -> TenantLog:
-    log = TenantLog(m, 64, new_log_id=lambda: LOG, full_read=full_read)
+def _recovered(m: MemoryMedium, *, full_read: bool = False) -> LogWriter:
+    log = LogWriter(m, 64, new_log_id=lambda: LOG, new_reader=locked_reader(full_read=full_read))
     list(log.recover()[1])
     log.finish_recovery()
     return log
@@ -112,7 +113,7 @@ def derive(
 ) -> tuple[ManifestEntry, ...]:
     """A manifest advanced by the facts after it: what the log's must equal.
 
-    Written here again, apart from TenantLog's, so the two are compared:
+    Written here again, apart from LogWriter's, so the two are compared:
     a RetentionForced removes the oldest entry (it must name exactly that
     one), a SegmentCompacted turns its entry into the `.col` it names.
     """
@@ -144,7 +145,7 @@ def _chain(m: Medium, entry: ManifestEntry) -> bytes:
 
 def manifest_agrees(log: Log, m: Medium) -> None:
     """`log.manifest()` is the head's advanced by the facts, the files, and the chain."""
-    assert isinstance(log, TenantLog)
+    assert isinstance(log, LogWriter)
     manifest = log.manifest()
     active = log.segments()[-1].start
     _, head = read_head(m, active)
@@ -310,7 +311,7 @@ def test_segment_compacted_of_another_size_is_refused() -> None:
     m = MemoryMedium()
     rolled = rolled_log(m)
     log = _recovered(m)
-    from tests.test_tenant_log import seal
+    from tests.log_tools import seal
 
     digest, size = seal(log, m, rolled.first)
     before = medium_tools.files(m)
@@ -326,7 +327,7 @@ def test_segment_compacted_of_a_segment_retention_took_is_refused() -> None:
     m = MemoryMedium()
     rolled = rolled_log(m)
     log = _recovered(m)
-    from tests.test_tenant_log import seal
+    from tests.log_tools import seal
 
     digest, size = seal(log, m, rolled.first)
     log.append(RetentionForced(rolled.first, rolled.second, "ttl", 0))
@@ -520,7 +521,7 @@ def test_recovery_completes_a_deletion_whose_file_remained() -> None:
 
 def test_a_roll_whose_snapshot_encode_raises_writes_nothing() -> None:
     m = MemoryMedium()
-    log = TenantLog(m, 32, new_log_id=lambda: LOG)
+    log = LogWriter(m, 32, new_log_id=lambda: LOG)
     # A store whose snapshot the codec refuses: a newest sample of no series.
     bad = {SeriesId(999): (Sample(0, 0.0), 0)}
     forge_snapshots(log, lambda taken: dataclasses.replace(taken, newest_samples=bad))

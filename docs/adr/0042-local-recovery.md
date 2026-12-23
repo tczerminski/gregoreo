@@ -5,7 +5,9 @@
   2026-12-13 and the memory budget decided that day: the memory
   budget rules the held hot tail out at GiB segments, so the samples stay
   on disk; the duplicate check's form (a bounded window per series or a
-  digest of each request) is open, to be decided in the writer's project
+  digest of each request) is open, to be decided in the writer's project;
+  amended 2026-12-23 by [0075](0075-a-log-reader-and-a-log-writer.md) (where
+  the code is now)
 - Date: 2026-12-12
 - Scope: stage 1 of cold storage, with no backend and no network; stage
   2 (backends as output adapters) is a project of its own
@@ -702,3 +704,24 @@ that opens the store and writes one more scrape. Each cell is the median of
 - **Next**: stage 2, cold-storage backends as output adapters, whose
   remote reads go through the same "verified when read"; and the audit
   log's start cost.
+
+## Amended 2026-12-23: where the code is now
+
+ADR [0075](0075-a-log-reader-and-a-log-writer.md) split `TenantLog` into
+`LogReader` (`facts/`, cannot write) and `LogWriter` (`ingest/`). The text
+above stays as it was written, and so does what it decides. Its names are now:
+
+| Here | Now |
+|---|---|
+| `TenantLog.recover()` | `LogReader.recover`; a start calls `LogWriter.recover`, which reads through a `LogReader` and creates a log that is not there |
+| `TenantLog(medium, ..., full_read=True)` | `LogReader(full_read=True)`; for a writer over a full read, `LogWriter`'s `new_reader` |
+| `TenantLog(read_only=True)` | `LogReader`, which has no other mode |
+| the store's `read_only` | a store given a `LogReader` takes no writes |
+| `TenantLog.delete_segment`, `seal_compaction`, `finish_recovery` | `LogWriter`'s |
+| `TenantLog.manifest()`, `replay_starts()`, `replay(start)`, `read_series` | the same methods of either |
+| `TenantLog.replayed_to`, `TenantLog.gone` | `LogReader`'s only |
+| `TenantLog._file` | `RetainedSegments.file` |
+| `_predecessor` | a closure of `LogReader.recover` |
+| `_check_files` | `FilesCheck.check_files` |
+| `_read_beside` | part of `FilesCheck.settle_forms` |
+| `_advance`, `_manifest_refusal` | `advance`, `manifest_refusal` in `log_checks.py` |

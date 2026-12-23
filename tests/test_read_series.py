@@ -1,6 +1,6 @@
 """The read API: a series over a time range, from segments in either form.
 
-docs/adr/0040, "The read API". `TenantLog.read_series(series_ids, start_ts,
+docs/adr/0040, "The read API". `LogWriter.read_series(series_ids, start_ts,
 end_ts)` reads the retained segments oldest first: a `.seg` by scanning it, a
 `.col` through its index, decoding only the blocks whose time range overlaps
 the read's. `TimeSeriesStore.read_series(matcher, start_ts, end_ts)` resolves
@@ -31,11 +31,12 @@ from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.column_codec import encode_block
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog, compacted_name
+from gregoreo.facts.infrastructure.segments import compacted_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.store import Segment
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
 from tests.stores import (
     KeepingLog,
@@ -45,9 +46,9 @@ from tests.stores import (
     log_of,
     medium_of,
     spy,
-    tenant_log,
     whole_records,
     with_log,
+    writer_of,
 )
 from tests.test_compacted import seal, stream_records
 from tests.test_quarantine import copy_of
@@ -63,7 +64,7 @@ def _store(
     segment_size: int = 256,
     clock: Callable[[], int] | None = None,
     retention: Retention | None = None,
-    log: type[TenantLog] = TenantLog,
+    log: type[LogWriter] = LogWriter,
 ) -> TimeSeriesStore:
     shard_log = log(m, segment_size, new_log_id=lambda: LOG)
     return with_log(
@@ -167,7 +168,7 @@ def test_start_is_inclusive_and_end_exclusive() -> None:
     m = MemoryMedium()
     store = _filled(m)
     _compact_all(store)
-    log = tenant_log(store)
+    log = writer_of(store)
     # Samples at 10, 20, ...: a range from a sample's time takes it, one up
     # to a sample's time leaves it out; in a `.col` (the oldest segments)
     # and in a `.seg` (the hot tail) alike.
@@ -186,7 +187,7 @@ def test_an_empty_range_or_no_series_reads_nothing(monkeypatch: pytest.MonkeyPat
     decoded: list[tuple[Any, ...]] = []
     real = compacted.read_block
     monkeypatch.setattr(compacted, "read_block", spy(real, lambda *a: decoded.append(a)))
-    log = tenant_log(store)
+    log = writer_of(store)
     m.reads.clear()
     # start_ts >= end_ts: empty, even where a block spans the point (a block
     # of 20..60 has min < 40 and max >= 40, so an overlap test alone would
@@ -208,7 +209,7 @@ def test_a_range_outside_every_segment_decodes_no_block(monkeypatch: pytest.Monk
     decoded: list[tuple[Any, ...]] = []
     real = compacted.read_block
     monkeypatch.setattr(compacted, "read_block", spy(real, lambda *a: decoded.append(a)))
-    log = tenant_log(store)
+    log = writer_of(store)
     assert list(log.read_series({1, 2, 3}, 0, 10)) == []  # before the first sample
     assert list(log.read_series({1, 2, 3}, 201, 10**6)) == []  # after the last
     assert decoded == []
@@ -225,7 +226,7 @@ def test_a_segment_whose_samples_are_all_older_than_the_range_is_not_read() -> N
     # roll) neither. Seen on the medium: which files the read touched.
     m = medium_tools.ReadSpy(MemoryMedium())
     store = _filled(m)
-    log = tenant_log(store)
+    log = writer_of(store)
     t = 200
     while log.segments()[-1].newest_timestamp is not None:  # until a batch rolls
         t += 10

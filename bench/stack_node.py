@@ -29,7 +29,7 @@ from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, Debounce
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import IngestServer, serve
 from gregoreo.ingest.application.config import (
@@ -108,7 +108,7 @@ def main() -> None:
         signal.signal(signal.SIGTERM, lambda _number, _frame: server.stop())
 
     try:
-        # The one write path, as `ingest` runs it: TenantLog on a DiskMedium in
+        # The one write path, as `ingest` runs it: LogWriter on a DiskMedium in
         # --wal, with the default segment size and TTL unless --segment-size
         # or --ttl-ms say otherwise (timestamps are wall time here, as sent).
         # The bench's own notifier, not Refusing: it records FIRING times,

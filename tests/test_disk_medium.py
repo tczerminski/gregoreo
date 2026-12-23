@@ -1,4 +1,4 @@
-"""The disk medium: TenantLog's files in a directory (docs/adr/0039).
+"""The disk medium: LogWriter's files in a directory (docs/adr/0039).
 
 What the shared contract (test_medium_contract.py) can't say, because the
 model has no directory: which directory entries are synced and when, the
@@ -18,19 +18,15 @@ from gregoreo.facts.domain import SegmentCompacted
 from gregoreo.facts.domain.audit import OperatorDropEntry
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
 from gregoreo.facts.infrastructure.medium import Medium
-from gregoreo.facts.infrastructure.tenant_log import (
-    TenantLog,
-    base_of,
-    catalog_name,
-    compacted_name,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
-from tests.stores import log_of, with_log
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.stores import locked_reader, log_of, with_log
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -250,8 +246,8 @@ def test_a_file_as_the_data_directory_is_refused(tmp_path: Path) -> None:
 
 def test_stray_files_are_ignored_and_kept(tmp_path: Path) -> None:
     # Files that aren't ours are ignored and kept: an editor's swap file,
-    # .DS_Store, a leftover from another tool, a name TenantLog never
-    # writes. Listed, TenantLog would refuse its log over them; deleted,
+    # .DS_Store, a leftover from another tool, a name LogWriter never
+    # writes. Listed, LogWriter would refuse its log over them; deleted,
     # we'd destroy what isn't ours.
     strays = {
         ".DS_Store": b"finder",
@@ -371,7 +367,7 @@ def _store(
     segment_size: int,
     retention: Retention | None = None,
 ) -> TimeSeriesStore:
-    log = TenantLog(m, segment_size)
+    log = LogWriter(m, segment_size)
     try:
         return with_log(TimeSeriesStore(log, [], clock=clock, retention=retention), log, m)
     except BaseException:
@@ -379,7 +375,7 @@ def _store(
         raise
 
 
-def test_a_tenant_log_on_disk_survives_close_and_reopen(tmp_path: Path) -> None:
+def test_a_log_writer_on_disk_survives_close_and_reopen(tmp_path: Path) -> None:
     # Rolls, retention, a drop with its audit, and a catalog generation past
     # the first; then a new process (a new medium) recovers the same state.
     clock = Clock(1)
@@ -476,7 +472,7 @@ def test_a_compacted_segment_on_disk_is_recovered_strict_and_unsynced(tmp_path: 
         with _store(m, clock, segment_size=64) as s:
             for t in range(1, 6):
                 s.append(CPU, t, float(t))
-        log = TenantLog(m, segment_size=64)
+        log = LogWriter(m, segment_size=64)
         list(log.recover()[1])
         log.finish_recovery()
         before = list(log.replay(0))
@@ -504,7 +500,7 @@ def test_a_compacted_segment_on_disk_is_recovered_strict_and_unsynced(tmp_path: 
     with DiskMedium(tmp_path, base_of, ops=ops) as m:
         # The full read, which reads every `.col` (a local start reads none
         # older than the hot tail, so syncs none either).
-        log = TenantLog(m, segment_size=64, full_read=True)
+        log = LogWriter(m, segment_size=64, new_reader=locked_reader(full_read=True))
         events = list(log.recover()[1])
         log.finish_recovery()
         assert [r for r in events if not isinstance(r.event, SegmentCompacted)] == before
@@ -512,6 +508,8 @@ def test_a_compacted_segment_on_disk_is_recovered_strict_and_unsynced(tmp_path: 
         assert compacted_name(partial) not in m.names()
         log.close()
     assert not [c for c in ops.calls if c[0] == "fsync" and c[1].endswith(".col")]
+    # Nor a closed `.seg`, read whole and strict too.
+    assert not [c for c in ops.calls if c[0] == "fsync" and c[1].endswith(segment_name(partial))]
 
 
 # --- read-only: verify's medium, beside ingest -------------------------------------------

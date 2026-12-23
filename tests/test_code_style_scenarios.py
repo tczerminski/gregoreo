@@ -868,11 +868,11 @@ def test_the_exemptions_are_counted() -> None:
     # the package overrides another's, so "an override" counts none.
     why, _, _ = classify(package(), package("tests"))
     assert why == {
-        "decorated": 5,
-        "overridden by a test class": 9,
-        "loose": 2,
+        "decorated": 4,
+        "overridden by a test class": 5,
+        "loose": 3,
         "module or class level": 14,
-        "two callers": 122,
+        "two callers": 110,
     }, dict(why)
 
 
@@ -1187,7 +1187,7 @@ _WRITE_PATH = {
     ("gregoreo/facts/domain/scraping.py", "ScrapingScratchpad.decide"): (0, 0),
     ("gregoreo/ingest/application/store.py", "TimeSeriesStore._dispatch"): (3, 3),
     ("gregoreo/facts/infrastructure/decision_codec.py", "CanonicalOrder.place"): (0, 0),
-    ("gregoreo/facts/infrastructure/tenant_log.py", "TenantLog.append_encoded"): (0, 0),
+    ("gregoreo/ingest/infrastructure/log_writer.py", "LogWriter.append_encoded"): (0, 0),
     # Five below its early returns, the build's done callback, and the
     # folded `_step` with its inner `run`.
 }

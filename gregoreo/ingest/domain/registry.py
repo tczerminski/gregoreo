@@ -252,7 +252,7 @@ class SeriesRegistry:
                 # a snapshot or a reader holding the old ID would otherwise
                 # mean another series. RecordScratchpad never does this, so only a
                 # log that contradicts itself gets here; recovery refuses it
-                # first, as corruption (TenantLog).
+                # first, as corruption (LogReader).
                 if series_id < self._next_id:
                     raise DuplicateSeries(f"series {series_id}: ID handed out before")
                 series = Series(series_id, labels)

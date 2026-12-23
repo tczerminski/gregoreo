@@ -1,632 +1,51 @@
-"""A shard's log: WAL segments and the series catalog over a medium (docs/adr/0025)."""
+"""Segment compaction in `LogWriter` (docs/adr/0040): the `.col` it writes, seals and
+commits, the forms a recovery finds and refuses, and deletion beside an open job."""
 
 import hashlib
-import inspect
-import itertools
 import struct
 import tracemalloc
-from collections.abc import Callable, Iterator, Sequence
+import weakref
+from collections.abc import Callable
 from dataclasses import replace
-from typing import NamedTuple, NoReturn, override
+from typing import NoReturn
 
 import pytest
 
-from gregoreo.facts.domain import (
-    CheckQuarantined,
-    ConfigApplied,
-    Delivered,
-    Delivery,
-    DeliveryFailing,
-    DeliveryRestored,
-    Labels,
-    Recorded,
-    RetentionForced,
-    SampleAppended,
-    ScrapersConfigApplied,
-    SegmentCompacted,
-    SeriesDefined,
-    SeriesDropped,
-    SeriesId,
-)
-from gregoreo.facts.domain.checks import Alert, Check, Notification
-from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.facts.domain import Recorded, SegmentCompacted
 from gregoreo.facts.domain.events import CompactionFailed
-from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.event_log import (
-    Encoded,
     RecordType,
-    decode_record,
-    decode_segment_header,
     encode_segment_compacted,
     hash_record,
 )
-from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
-from gregoreo.facts.infrastructure.tenant_log import (
-    FRAMING,
-    CatalogHeader,
-    TenantLog,
-    base_of,
-    catalog_name,
-    compacted_name,
-    decode_catalog,
-    decode_catalog_end,
-    decode_catalog_header,
-    encode_catalog,
-    encode_catalog_end,
-    encode_catalog_header,
-)
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
+from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.segments import compacted_name
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
-from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.delivery import Notifier
-from gregoreo.verify import verify_log
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
-from tests.faults import for_each_failure
-from tests.stores import events_from, forget, open_test_store, whole_records
+from tests.log_tools import (
+    CPU,
+    Rolled,
+    compact,
+    compacted_fact,
+    end_of,
+    rolled_log,
+    seal,
+    segment_records,
+)
+from tests.log_tools import delete_first as _delete
+from tests.log_tools import patch as _patch
+from tests.log_tools import recovered as _recovered
+from tests.log_tools import refused_as_found as _refused_as_found
+from tests.log_tools import segment_file as _segment
+from tests.log_tools import verify_refuses as _verify_refuses
+from tests.stores import events_from, forget, locked_reader, open_test_store
+from tests.stores import forget as _forget
 from tests.test_compacted import stream_records, with_offsets
 from tests.test_quarantine import copy_of
-
-CPU = {"__name__": "cpu"}
-# The first catalog generation (docs/adr/0030); nothing here compacts it.
-CATALOG = catalog_name(0)
-
-
-def _segment(start: int) -> str:
-    return f"wal/{start:020d}.seg"
-
-
-def _recovered(m: Medium, segment_size: int = 64, *, full_read: bool = False) -> TenantLog:
-    """A recovered log: a local start by default (the hot tail read); with
-    `full_read`, every retained segment read, as `verify` does."""
-    log = TenantLog(m, segment_size=segment_size, full_read=full_read)
-    list(log.recover()[1])
-    log.finish_recovery()
-    return log
-
-
-def _catalog(m: MemoryMedium) -> dict[int, SeriesDefined]:
-    """What the catalog file holds: WAL LSN -> definition."""
-    out: dict[int, SeriesDefined] = {}
-    header, end, *records = m.open(CATALOG).recover()
-    assert (header[1], end[1]) == (RecordType.CATALOG_HEADER, RecordType.CATALOG_END)
-    for _, rtype, payload in records:
-        out.update(decode_catalog(rtype, payload))
-    return out
-
-
-def _segment_definitions(m: MemoryMedium) -> dict[int, SeriesDefined]:
-    """Every definition in the retained segments: WAL LSN -> definition."""
-    out = {}
-    for name in m.names():
-        if name.startswith("wal/"):
-            file = m.open(name, int(name[4:-4]))
-            for lsn, rtype, payload in file.recover():
-                if rtype in FRAMING:
-                    continue
-                for r in decode_record(lsn, rtype, payload):
-                    if isinstance(r.event, SeriesDefined):
-                        out[r.lsn] = r.event
-    return out
-
-
-# --- segments -------------------------------------------------------------
-
-
-def test_lsns_are_global_across_segments() -> None:
-    m = MemoryMedium()
-    with open_memory_store(m, segment_size=64) as s:
-        lsns = [s.append(CPU, t, float(t)) for t in (1, 2, 3)]
-    log = _recovered(m)
-    segments = log.segments()
-    # A segment is named by its first LSN, and each starts where the one
-    # before it ended: the LSN is the byte offset in the whole log.
-    assert segments[0].start == 0
-    for prev, nxt in itertools.pairwise(segments):
-        assert nxt.start == prev.end
-    assert [i.name for i in segments] == [_segment(i.start) for i in segments]
-    assert [n for n in m.names() if n.startswith("wal/")] == [i.name for i in segments]
-    assert len(segments) == 3
-    # Every sample's LSN is where its event really is.
-    samples = [r.lsn for r in log.replay(0) if isinstance(r.event, SampleAppended)]
-    assert samples == lsns
-    second = lsns[1]
-    assert second is not None
-    assert second >= segments[1].start
-
-
-def test_a_segment_may_exceed_the_limit_by_one_batch() -> None:
-    m = MemoryMedium()
-    with open_memory_store(m, segment_size=64) as s:
-        s.append_batch([({"__name__": f"s{i}"}, 1, 1.0) for i in range(10)])
-    log = _recovered(m)
-    first, active = log.segments()
-    # Rolling happens between batches, never inside one: the whole batch is
-    # in the first segment, far past the limit, and the next one has no events.
-    assert first.end - first.start > 64
-    assert active.start == first.end
-    assert list(events_from(log, active.start)) == []
-
-
-def test_a_segment_rolls_only_once_it_reaches_the_limit() -> None:
-    m = MemoryMedium()
-    log = _recovered(m, segment_size=1 << 20)
-    store = TimeSeriesStore(log)
-    store.append(CPU, 1, 1.0)
-    assert not log.roll(lambda _lsn: pytest.fail("no snapshot without a roll"))
-    assert len(log.segments()) == 1
-
-
-def test_segment_size_must_be_positive() -> None:
-    with pytest.raises(ValueError, match="segment_size must be positive"):
-        TenantLog(MemoryMedium(), segment_size=0)
-
-
-def test_the_store_rolls_once_per_batch_after_its_delivery_round() -> None:
-    calls: list[str] = []
-
-    class Spy(TenantLog):
-        @override
-        def append_encoded(self, batch: Sequence[Encoded]) -> Iterator[tuple[int, list[int]]]:
-            calls.append("events")
-            return super().append_encoded(batch)
-
-        @override
-        def append[
-            E: (
-                Delivered,
-                ConfigApplied,
-                RetentionForced,
-                SeriesDropped,
-                ScrapersConfigApplied,
-                CheckQuarantined,
-                DeliveryFailing,
-                DeliveryRestored,
-                SegmentCompacted,
-            )
-        ](self, event: E) -> list[Recorded[E]]:
-            calls.append("delivered")
-            return super().append(event)
-
-        @override
-        def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
-            calls.append("roll")
-            return super().roll(snapshot)
-
-    class Nobody(Notifier):
-        @override
-        def notify(self, notification: Notification) -> list[Receipt]:
-            return []
-
-    check = Check("hot", CPU, threshold=10)
-    store = TimeSeriesStore(Spy(MemoryMedium()), [check], Nobody())
-    calls.clear()
-    store.append(CPU, 1, 1.0)
-    assert calls == ["events", "roll"]  # no transition, no delivery round
-    calls.clear()
-    store.append(CPU, 2, 99.0)
-    # Never inside a batch or a round, and after the round: the snapshot
-    # taken at the roll holds the state after the whole batch and its
-    # delivery (docs/adr/0027).
-    assert calls == ["events", "delivered", "roll"]
-
-
-def test_delivered_records_go_to_the_active_segment() -> None:
-    m = MemoryMedium()
-    log = _recovered(m)
-    delivery = Delivery("hot", "v1", Labels(()), 17, Alert.State.FIRING, "ops", "", "", "", 7)
-    end = log.segments()[-1].end  # after the header and the snapshot
-    written = log.append(Delivered(17, (delivery,)))
-    assert written == [Recorded(end, Delivered(17, (delivery,)))]
-    log.close()
-    assert [r.event for r in _recovered(m).replay(0)] == [Delivered(17, (delivery,))]
-
-
-def test_gap_between_segments_is_corruption() -> None:
-    m = MemoryMedium()
-    with open_memory_store(m, segment_size=64) as s:
-        for t in (1, 2, 3):
-            s.append(CPU, t, float(t))
-    m.delete(_recovered(m).segments()[1].name)
-    with pytest.raises(WALCorrupted):
-        _recovered(m)
-
-
-def test_damaged_tail_of_a_closed_segment_is_corruption() -> None:
-    m = MemoryMedium()
-    with open_memory_store(m, segment_size=64) as s:
-        for t in (1, 2):
-            s.append(CPU, t, float(t))
-    first = _recovered(m).segments()[0]
-    # The closed segment's last record is gone (cut as invalid, say): its
-    # end no longer meets the next segment's start, data was lost.
-    m.replace(first.name, m.content(first.name)[:-1], first.start)
-    with pytest.raises(WALCorrupted):
-        _recovered(m)
-
-
-def test_garbage_after_a_closed_segment_is_corruption_and_left_alone() -> None:
-    m = MemoryMedium()
-    with open_memory_store(m, segment_size=64) as s:
-        for t in (1, 2):
-            s.append(CPU, t, float(t))
-    first = _recovered(m).segments()[0]
-    # Only the active segment can be torn by a crash: nobody writes to a
-    # closed one. Bytes after its last record are damage, not a torn tail.
-    m.tear(first.name)
-    size = m.size(first.name)
-    with pytest.raises(WALCorrupted):
-        _recovered(m)
-    assert m.size(first.name) == size
-
-
-def test_torn_tail_of_the_active_segment_is_cut() -> None:
-    m = MemoryMedium()
-    with open_memory_store(m, segment_size=64) as s:
-        for t in (1, 2):
-            s.append(CPU, t, float(t))
-    m.tear(_recovered(m).segments()[-1].name)
-    with open_memory_store(m, segment_size=64) as s:
-        assert [x.timestamp for _, _, x in s.latest(CPU)] == [2]
-        s.append(CPU, 3, 3.0)
-    with open_memory_store(m, segment_size=64) as s:
-        assert [x.timestamp for _, _, x in s.latest(CPU)] == [3]
-
-
-def test_read_from_a_position_starts_in_the_right_segment() -> None:
-    m = MemoryMedium()
-    with open_memory_store(m, segment_size=64) as s:
-        lsns = [s.append(CPU, t, float(t)) for t in (1, 2, 3)]
-    log = _recovered(m)
-    # `start` is a record's LSN, as for any read: here the second segment's.
-    assert [r.lsn for r in events_from(log, log.segments()[1].start)] == lsns[1:]
-    assert list(events_from(log, log.segments()[-1].end)) == []
-
-
-# --- the catalog ----------------------------------------------------------
-
-
-def test_definitions_survive_deleting_their_segment() -> None:
-    m = MemoryMedium()
-    with open_memory_store(m, segment_size=64) as s:
-        for t in (1, 2, 3):
-            s.append(CPU, t, float(t))
-    log = _recovered(m)
-    _delete(log, log.segments()[0].start)
-    log.close()
-    with open_memory_store(m, segment_size=64) as s:
-        assert [x.timestamp for _, _, x in s.latest(CPU)] == [3]
-        s.append(CPU, 4, 4.0)  # same series, no new definition
-    assert len(_catalog(m)) == 1
-
-
-def test_read_yields_catalog_definitions_of_deleted_segments() -> None:
-    m = MemoryMedium()
-    with open_memory_store(m, segment_size=64) as s:
-        for t in (1, 2):
-            s.append(CPU, t, float(t))
-    log = _recovered(m)
-    fact = RetentionForced(0, log.segments()[0].end, "ttl", 0)
-    _delete(log, 0)
-    # A projection subscribing now still learns the series, from the catalog;
-    # then the retained sample, then the deletion's fact, in the active
-    # segment after it.
-    events = [r.event for r in log.replay(0)]
-    assert events[0] == SeriesDefined(SeriesId(1), Labels.of(CPU))
-    assert [type(e) for e in events[1:-1]] == [SampleAppended]
-    assert events[-1] == fact
-    assert [r.event for r in events_from(log, log.segments()[0].start)] == events[1:]
-
-
-def test_new_series_ids_continue_after_catalog_only_definitions() -> None:
-    m = MemoryMedium()
-    with open_memory_store(m, segment_size=64) as s:
-        s.append({"__name__": "a"}, 1, 1.0)
-        s.append({"__name__": "b"}, 1, 1.0)
-    log = _recovered(m)
-    while len(log.segments()) > 1:
-        _delete(log, log.segments()[0].start)
-    log.close()
-    with open_memory_store(m, segment_size=64) as s:
-        s.append({"__name__": "c"}, 1, 1.0)
-        assert [sid for sid, _, _ in s.latest({"__name__": "c"})] == [SeriesId(3)]
-
-
-def test_crash_between_wal_and_catalog_is_reconciled() -> None:
-    for torn in (False, True):
-        m = MemoryMedium()
-        with open_memory_store(m) as s:
-            m.fail_after(2, torn=torn)  # write 1: the WAL record, write 2: the catalog
-            with pytest.raises(SimulatedCrash):
-                s.append(CPU, 1, 1.0)
-        m = m.crash()
-        assert _catalog(m) == {}
-        _recovered(m)
-        assert list(_catalog(m).values()) == [SeriesDefined(SeriesId(1), Labels.of(CPU))]
-        assert _catalog(m) == _segment_definitions(m)
-
-
-def test_catalog_ahead_of_the_log_is_corruption() -> None:
-    m = MemoryMedium()
-    _recovered(m).close()
-    catalog = m.open(CATALOG)
-    list(catalog.recover())
-    bogus = SeriesDefined(SeriesId(1), Labels.of(CPU))
-    catalog.append(RecordType.DEFINITIONS, encode_catalog([(HEADER_SIZE, bogus)]))
-    with pytest.raises(WALCorrupted):
-        _recovered(m)
-
-
-def test_catalog_disagreeing_with_the_log_is_corruption() -> None:
-    m = MemoryMedium()
-    with open_memory_store(m) as s:
-        s.append(CPU, 1, 1.0)
-    (lsn,) = _catalog(m)
-    other = SeriesDefined(SeriesId(9), Labels.of({"__name__": "mem"}))
-    header, end = whole_records(m, CATALOG)[:2]
-    m.delete(CATALOG)
-    catalog = m.open(CATALOG)
-    list(catalog.recover())
-    catalog.append(header[1], header[2])
-    catalog.append(end[1], end[2])
-    catalog.append(RecordType.DEFINITIONS, encode_catalog([(lsn, other)]))
-    with pytest.raises(WALCorrupted):
-        _recovered(m)
-
-
-def test_a_definition_twice_in_the_catalog_is_corruption() -> None:
-    m = MemoryMedium()
-    with open_memory_store(m) as s:
-        s.append(CPU, 1, 1.0)
-    ((lsn, definition),) = _catalog(m).items()
-    catalog = m.open(CATALOG)
-    list(catalog.recover())
-    catalog.append(RecordType.DEFINITIONS, encode_catalog([(lsn, definition)]))
-    with pytest.raises(WALCorrupted):
-        _recovered(m)
-
-
-def test_catalog_records_of_another_type_are_corruption() -> None:
-    with pytest.raises(WALCorrupted):
-        decode_catalog(RecordType.EVENTS, encode_catalog([(0, _definition(1))]))
-    with pytest.raises(WALCorrupted):
-        decode_catalog(RecordType.DEFINITIONS, b"")
-    with pytest.raises(WALCorrupted):
-        decode_catalog(RecordType.DEFINITIONS, b"\x00" * 7)
-
-
-def _definition(i: int, size: int = 1) -> SeriesDefined:
-    return SeriesDefined(SeriesId(i), Labels.of({"n" * size: f"{i:0{size}d}"}))
-
-
-def test_definitions_that_fill_a_record_are_cataloged_in_several() -> None:
-    # A catalog entry is 7 bytes longer than the same definition in the WAL
-    # (an LSN instead of an entry type), so a WAL record of definitions alone
-    # can need more than one catalog record.
-    m = MemoryMedium()
-    log = _recovered(m, segment_size=1 << 20)
-    defs = [_definition(i, 255) for i in range(1, 126)]
-    batch = [log.encode([d]) for d in defs]
-    assert sum(len(e.data) for e in batch) <= MAX_PAYLOAD_SIZE
-    lsns = [lsn for _, (lsn,) in log.append_encoded(batch)]
-    log.close()
-    assert len(list(m.open(CATALOG).recover())) == 2 + 2  # the header and end, then two
-    assert _catalog(m) == dict(zip(lsns, defs, strict=True))
-
-
-def test_a_definition_the_catalog_cant_hold_is_refused_before_writing() -> None:
-    # Fits a WAL record (1 + 65,530 bytes) but not a catalog record (8 + 65,530).
-    pairs = {f"{i:03d}" + "n" * 252: "v" * 255 for i in range(127)}
-    pairs["127" + "n" * 237] = "v" * 255
-    definition = SeriesDefined(SeriesId(1), Labels.of(pairs))
-    m = MemoryMedium()
-    log = _recovered(m)
-    size = m.size(log.segments()[0].name)
-    assert len(log.encode([SeriesDefined(SeriesId(1), Labels.of(CPU))]).data) > 0
-    with pytest.raises(ValueError, match="catalog"):
-        log.encode([definition])
-    assert m.size(log.segments()[0].name) == size
-
-
-@pytest.mark.parametrize("form", ["seg", "col"])
-def test_delete_segment_refuses_a_segment_with_uncataloged_definitions(form: str) -> None:
-    # The catalog lost the definition the oldest segment holds: damage a
-    # local start doesn't see (it holds the catalog to the hot tail alone).
-    # Once that segment was read, by a query here, its delete holds it to the
-    # catalog: deleted, its series would be defined nowhere. The `.seg` is
-    # read record by record for it, the `.col` skimmed.
-    m = MemoryMedium()
-    with open_memory_store(m, segment_size=64) as s:
-        for t, labels in enumerate((MEM, CPU, CPU, CPU), 1):  # mem in segment 0 alone
-            s.append(labels, t, float(t))
-    log = _recovered(m)
-    if form == "col":
-        compact(log, m, 0)
-    first = log.segments()[0]
-    assert first.compacted == (form == "col")
-    log.close()
-    [lsn, _] = _catalog(m)
-    assert first.start < lsn < first.end
-    header, end, _, *later = whole_records(m, CATALOG)
-    m.replace(CATALOG, with_offsets((t, p) for _, t, p in (header, end, *later)))
-    assert lsn not in _catalog(m)
-    log = _recovered(m)
-    assert list(log.read_series({1}, 0, 100)) == [(1, 1, 1.0)]
-    _forget(log, first.start)
-    before = medium_tools.files(m)
-    with pytest.raises(RuntimeError, match=rf"catalog lacks: \[{lsn}\]"):
-        log.delete_segment(first.start)
-    assert medium_tools.files(m) == before
-    log.close()
-
-
-def test_delete_segment_refuses_the_active_one_and_all_but_the_oldest() -> None:
-    m = MemoryMedium()
-    with open_memory_store(m, segment_size=64) as s:
-        for t in (1, 2, 3):
-            s.append(CPU, t, float(t))
-    log = _recovered(m)
-    first, second, active = log.segments()
-    with pytest.raises(ValueError, match="active"):
-        log.delete_segment(active.start)
-    # Deleting a middle one would leave a gap, which recovery reads as corruption.
-    with pytest.raises(ValueError, match="oldest"):
-        log.delete_segment(second.start)
-    _delete(log, first.start)
-    # The fact went into the active segment, so its end moved; the starts
-    # are exact.
-    assert [x.start for x in log.segments()] == [second.start, active.start]
-    assert first.name not in m.names()
-
-
-def test_an_empty_medium_gets_a_first_segment_at_zero() -> None:
-    m = MemoryMedium()
-    log = _recovered(m)
-    [first] = log.segments()
-    assert (first.start, first.name) == (0, _segment(0))
-    assert list(log.replay(0)) == []  # a header and an empty snapshot, no events
-    assert sorted(m.names()) == sorted([AUDIT, CATALOG, _segment(0)])
-
-
-def test_closing_before_recovery_is_harmless() -> None:
-    TenantLog(MemoryMedium()).close()
-
-
-def test_open_memory_store_passes_the_clock_and_closes_on_failure() -> None:
-    m = MemoryMedium()
-    check = Check("hot", CPU, threshold=10)
-
-    class Operator(Notifier):
-        @override
-        def notify(self, notification: Notification) -> list[Receipt]:
-            return [Receipt("ops", "", "")]
-
-    with open_memory_store(m, [check], Operator(), clock=lambda: 42) as s:
-        s.append(CPU, 1, 99.0)
-    log = _recovered(m)
-    (delivered,) = [r.event for r in log.replay(0) if isinstance(r.event, Delivered)]
-    assert delivered.deliveries[0].at == 42
-    with pytest.raises(ValueError, match="duplicate"):
-        open_memory_store(m, [check, Check("hot", CPU, threshold=1)])
-
-
-# --- a failure at every write ---------------------------------------------
-
-
-def _check_recovery(returned: list[tuple[int, int]]) -> Callable[[MemoryMedium], None]:
-    """The invariants after any crash: see the module docstring of faults.py."""
-
-    def check(m: MemoryMedium) -> None:
-        log = TenantLog(m, segment_size=64)
-        store = TimeSeriesStore(log)  # (1) recovery succeeds
-        # (2) every sample whose append returned is there.
-        latest = {sid: x.timestamp for sid, _, x in store.latest({})}
-        for series, timestamp in returned:
-            assert latest[SeriesId(series)] >= timestamp
-        store.close()
-        # (3) every definition in the retained segments is in the catalog,
-        # (4) and the catalog has nothing the retained log doesn't.
-        catalog, segments = _catalog(m), _segment_definitions(m)
-        first = min(int(n[4:-4]) for n in m.names() if n.startswith("wal/"))
-        assert {k: v for k, v in catalog.items() if k >= first} == segments
-
-    return check
-
-
-def test_every_write_failure_recovers_samples_and_catalog() -> None:
-    returned: list[tuple[int, int]] = []
-
-    def scenario(m: MemoryMedium) -> None:
-        returned.clear()
-        log = TenantLog(m, segment_size=64)
-        store = TimeSeriesStore(log)
-        for t in (1, 2, 3):
-            for name in ("a", "b"):
-                store.append({"__name__": name}, t, float(t))
-                returned.append((1 if name == "a" else 2, t))
-        store.append_batch([({"__name__": f"x{i}"}, 1, 1.0) for i in range(3)])
-        returned.extend((i, 1) for i in (3, 4, 5))
-        _delete(log, log.segments()[0].start)
-        store.append({"__name__": "a"}, 4, 4.0)
-        returned.append((1, 4))
-        store.close()
-
-    assert for_each_failure(scenario, _check_recovery(returned)) > 10
-
-
-def test_every_write_failure_during_reconciliation_recovers() -> None:
-    # Recovery writes too (the definitions the catalog missed), so a crash
-    # in the middle of it must leave a state the next recovery repairs.
-    def scenario(m: MemoryMedium) -> None:
-        log = _recovered(m)
-        # Records written to the WAL alone, as a crash before the catalog leaves them.
-        log.close()
-        for i in range(1, 4):
-            data = TenantLog.encode([_definition(i)]).data
-            medium_tools.append_record(m, _segment(0), RecordType.EVENTS, data)
-        _recovered(m)
-
-    def check(m: MemoryMedium) -> None:
-        _recovered(m)
-        assert _catalog(m) == _segment_definitions(m)
-
-    # Creating the log (catalog header and end, the audit's header, segment
-    # header, snapshot, its end), three WAL records, then one catalog record
-    # for all three definitions: repaired once every segment has passed its
-    # checks.
-    assert for_each_failure(scenario, check) == 6 + 3 + 1
-
-
-# --- catalog generations (docs/adr/0030) ----------------------------------------
-
-
-def test_a_new_log_begins_catalog_generation_zero_with_an_empty_base() -> None:
-    m = MemoryMedium()
-    log = TenantLog(m, new_log_id=lambda: bytes(range(16)))
-    list(log.recover()[1])
-    log.finish_recovery()
-    assert CATALOG == "series.00000000000000000000.catalog"
-    assert sorted(m.names()) == sorted([AUDIT, CATALOG, _segment(0)])
-    header, end = m.open(CATALOG).recover()
-    assert decode_catalog_header(header[1], header[2]) == CatalogHeader(bytes(range(16)), 0)
-    assert decode_catalog_end(end[1], end[2]) == (0, hashlib.sha256().digest())
-    assert log.next_series_id() == 0
-
-
-def test_catalog_header_and_end_round_trip_and_refuse_the_wrong_type_or_size() -> None:
-    # Also fuzzed (tests/test_fuzz_decoders.py); here so coverage never
-    # depends on what the fuzzer happens to draw.
-    header = CatalogHeader(bytes(range(16)), 2**64 - 1)
-    payload = encode_catalog_header(header)
-    assert decode_catalog_header(RecordType.CATALOG_HEADER, payload) == header
-    with pytest.raises(WALCorrupted, match="does not begin"):
-        decode_catalog_header(RecordType.EVENTS, payload)
-    with pytest.raises(WALCorrupted, match="bad catalog header"):
-        decode_catalog_header(RecordType.CATALOG_HEADER, bytes(16))  # the old layout
-    end = encode_catalog_end(3, bytes(range(32)))
-    assert decode_catalog_end(RecordType.CATALOG_END, end) == (3, bytes(range(32)))
-    with pytest.raises(WALCorrupted, match="not a catalog end"):
-        decode_catalog_end(RecordType.DEFINITIONS, end)
-    with pytest.raises(WALCorrupted, match="bad catalog end"):
-        decode_catalog_end(RecordType.CATALOG_END, end[:-1])
-    with pytest.raises(ValueError, match="log id of the wrong size"):
-        encode_catalog_header(CatalogHeader(b"short", 0))
-    with pytest.raises(ValueError, match="hash of the wrong size"):
-        encode_catalog_end(0, b"short")
-
-
-def test_compaction_writes_nothing_when_no_definition_can_leave() -> None:
-    m = MemoryMedium()
-    with open_memory_store(m, segment_size=64) as s:
-        for t in (1, 2, 3):
-            s.append(CPU, t, float(t))
-    log = _recovered(m)
-    _delete(log, log.segments()[0].start)  # no drop: every series lives
-    before = medium_tools.files(m)
-    assert log.compact_catalog(2) is False
-    assert medium_tools.files(m) == before
-
 
 # --- compacted segments (.col) ----------------------------------------------
 #
@@ -637,77 +56,6 @@ def test_compaction_writes_nothing_when_no_definition_can_leave() -> None:
 # the `.seg`. Recovery accepts either form, and settles a segment with both by
 # the fact.
 
-MEM = {"__name__": "mem"}
-
-
-class Rolled(NamedTuple):
-    """The segment starts `rolled_log` made: three closed, then the active one."""
-
-    first: int  # always 0; compactable
-    second: int  # compactable
-    hot: int  # the newest closed segment: the hot tail's start
-    active: int
-
-
-def rolled_log(m: MemoryMedium) -> Rolled:
-    """Three closed segments (the first two compactable) and the active one.
-
-    Returns their starts as written, read back from the medium's names,
-    instead of tests pinning byte offsets: a start is the bytes before it,
-    snapshots included, so every change to a snapshot's layout would move
-    a literal (and a stale one could aim a test at the wrong segment).
-    """
-    with open_memory_store(m, segment_size=64) as s:
-        for t in range(1, 6):
-            s.append(CPU if t % 2 else MEM, t, float(t) / 3)
-    starts = sorted(
-        int(n.removeprefix("wal/").removesuffix(".seg"))
-        for n in m.names()
-        if n.startswith("wal/") and n.endswith(".seg")
-    )
-    return Rolled(*starts)
-
-
-def segment_records(m: Medium, start: int) -> list[tuple[int, int, bytes]]:
-    """A closed `.seg`'s records, as the child reads them: by name, not through the log."""
-    return list(m.open(_segment(start), start).recover(strict=True))
-
-
-def seal(log: TenantLog, m: MemoryMedium, start: int) -> tuple[bytes, int]:
-    """begin, write in two slices, seal: the `.col` complete beside the `.seg`;
-    its physical hash and size, as the seal returns them."""
-    built = compacted.build(log.log_id, start, segment_records(m, start))
-    log.begin_compaction(start)
-    log.write_compaction(built.records[:2])
-    log.write_compaction(built.records[2:])
-    sealed = log.seal_compaction()
-    assert sealed == (built.physical_hash, m.size(compacted_name(start)))
-    return sealed
-
-
-def _end(log: TenantLog, start: int) -> int:
-    return next(s.end for s in log.segments() if s.start == start)
-
-
-def compacted_fact(log: TenantLog, start: int, sealed: tuple[bytes, int]) -> SegmentCompacted:
-    fact = SegmentCompacted(start, _end(log, start), *sealed)
-    log.append(fact)
-    return fact
-
-
-_forget = forget
-
-
-def _delete(log: TenantLog, start: int) -> None:
-    """Retention's deletion of the oldest closed segment `start`: its fact, then the delete."""
-    forget(log, start)
-    log.delete_segment(start)
-
-
-def compact(log: TenantLog, m: MemoryMedium, start: int) -> None:
-    compacted_fact(log, start, seal(log, m, start))
-    log.retire_segment(start)
-
 
 def _events(m: MemoryMedium) -> list[Recorded]:
     log = _recovered(m)
@@ -715,16 +63,6 @@ def _events(m: MemoryMedium) -> list[Recorded]:
         return list(log.replay(0))
     finally:
         log.close()
-
-
-def _refused_as_found(m: MemoryMedium, match: str, *, full_read: bool = False) -> None:
-    """`full_read` for damage inside a segment older than the hot tail: a local
-    start checks such a segment by name, form and size alone, so what is in
-    it is the full read's (and `verify`'s) to refuse."""
-    before = medium_tools.files(m)
-    with pytest.raises(WALCorrupted, match=match):
-        _recovered(m, full_read=full_read)
-    assert medium_tools.files(m) == before
 
 
 def _served_unread(m: MemoryMedium, start: int) -> None:
@@ -756,24 +94,6 @@ def _refused_at_first_read(m: MemoryMedium, start: int, match: str) -> None:
         assert medium_tools.files(m) == before
     finally:
         log.close()
-
-
-def _verify_refuses(m: MemoryMedium, match: str) -> None:
-    """`verify` reads what a local start passed unread, and refuses it, changing nothing."""
-    before = medium_tools.files(m)
-    with pytest.raises(WALCorrupted, match=match):
-        verify_log(m, None)
-    assert medium_tools.files(m) == before
-
-
-def _patch(m: MemoryMedium, name: str, rtype: int, change: Callable[[bytes], bytes]) -> None:
-    """Rewrite the first record of `rtype` in a file: damage the model has no CRC to catch."""
-    entries = m.content(name)
-    whole = whole_records(m, name)  # the same records, none torn
-    i = next(i for i, e in enumerate(whole) if e[1] == rtype)
-    lsn, _, payload = whole[i]
-    entries[i] = (lsn, rtype, change(payload))
-    m.replace(name, entries, base_of(name))
 
 
 def _other_log(payload: bytes) -> bytes:
@@ -836,7 +156,9 @@ def test_recovery_with_both_forms_by_fact_keeps_the_col() -> None:
     before, oldest = list(log.replay(0)), log.segments()[0]
     fact = compacted_fact(log, 0, seal(log, m, 0))
     m = m.crash()  # after the fact, before the `.seg` was deleted
-    log = TenantLog(m, segment_size=64, full_read=True)  # segment 0 is older than the hot tail
+    log = LogWriter(
+        m, segment_size=64, new_reader=locked_reader(full_read=True)
+    )  # segment 0 is older than the hot tail
     found = medium_tools.files(m)
     assert [r.event for r in log.recover()[1]] == [*(r.event for r in before), fact]
     # Read from the `.seg` (docs/adr/0040, "Recovery"); the `.seg` goes only in
@@ -857,7 +179,9 @@ def test_recovery_with_both_forms_without_a_fact_keeps_the_seg() -> None:
     log = _recovered(m)
     seal(log, m, 0)
     m = m.crash()  # sealed, but the fact never became durable
-    log = TenantLog(m, segment_size=64, full_read=True)  # segment 0 is older than the hot tail
+    log = LogWriter(
+        m, segment_size=64, new_reader=locked_reader(full_read=True)
+    )  # segment 0 is older than the hot tail
     found = medium_tools.files(m)
     assert list(log.recover()[1]) == before
     assert medium_tools.files(m) == found
@@ -998,6 +322,7 @@ def test_a_col_without_seg_or_fact_is_refused() -> None:
     m = m.crash()
     m.delete(_segment(0))  # what no order of ours leaves: the `.seg` gone before the fact
     _refused_as_found(m, "no fact")
+    _refused_as_found(m, "no fact", full_read=True)  # which read it, whole and valid
 
 
 def test_a_fact_naming_a_segment_with_no_form_is_refused() -> None:
@@ -1116,6 +441,22 @@ def test_a_col_saying_another_start_is_refused() -> None:
     # A local start doesn't read it; its first reader checks the header.
     _refused_at_first_read(m, 0, "says it starts at 5")
     _verify_refuses(m, "the .col of segment 0 says it starts at 5")
+
+
+def test_an_unfinished_col_with_a_fact_is_refused_and_closed() -> None:
+    m = MemoryMedium()
+    rolled_log(m)
+    log = _recovered(m)
+    compacted_fact(log, 0, seal(log, m, 0))
+    m = m.crash()  # committed, not yet retired: both forms
+    m.replace(compacted_name(0), m.content(compacted_name(0))[:-1])
+    _refused_as_found(m, "its .col is unfinished")
+    spy = medium_tools.PortSpy(m)
+    log = LogWriter(spy, segment_size=64)
+    with pytest.raises(WALCorrupted):
+        list(log.recover()[1])
+    log.close()
+    assert spy.left_open == []
 
 
 def test_an_empty_col_only_segment_is_refused() -> None:
@@ -1279,13 +620,16 @@ def test_begin_refuses_a_col_that_is_already_there() -> None:
     # wrote. Refused, before anything is written, and the file left as found.
     m = MemoryMedium()
     rolled_log(m)
-    log = _recovered(m)
+    spy = medium_tools.PortSpy(m)
+    log = _recovered(spy)
     stray = m.open(compacted_name(0))
     list(stray.recover())
     stray.append(RecordType.COL_HEADER, b"left over")
     before = medium_tools.files(m)
+    spy.calls.clear()
     with pytest.raises(RuntimeError, match="already holds"):
         log.begin_compaction(0)
+    assert spy.calls == ["names"]  # nor opened: no job would close it
     assert medium_tools.files(m) == before
     assert log.compactable() == 0  # no job opened
 
@@ -1349,6 +693,67 @@ def test_abort_deletes_the_col_and_is_a_no_op_without_one() -> None:
     assert log.compactable() == 0
 
 
+def test_an_abort_whose_delete_fails_is_over() -> None:
+    # The `.col` left is the next start's to delete. The job is not open any
+    # more: closing the log finds nothing of it, and a second abort is nothing.
+    m = MemoryMedium()
+    rolled_log(m)
+    spy = medium_tools.PortSpy(m)
+    log = _recovered(spy)
+    log.begin_compaction(0)
+    spy.fail_at(len(["close", "delete"]))
+    with pytest.raises(OSError, match=f"injected at delete {compacted_name(0)}"):
+        log.abort_compaction()
+    assert log.compactable() == 0
+    spy.changes.clear()
+    log.abort_compaction()
+    assert spy.changes == []
+    log.close()
+    assert spy.left_open == spy.closed_again == []
+    _recovered(m).close()
+    assert compacted_name(0) not in m.names()
+
+
+def test_a_retire_whose_delete_fails_is_over() -> None:
+    # Committed: the segment is its `.col`'s, and the `.seg` left is the next
+    # start's to delete. The next segment can be compacted meanwhile.
+    m = MemoryMedium()
+    rolled = rolled_log(m)
+    spy = medium_tools.PortSpy(m)
+    log = _recovered(spy)
+    compacted_fact(log, 0, seal(log, m, 0))
+    spy.fail_at(len(["close", "delete"]))
+    with pytest.raises(OSError, match=f"injected at delete {_segment(0)}"):
+        log.retire_segment(0)
+    assert log.segments()[0].compacted
+    assert log.compactable() == rolled.second
+    log.abort_compaction()  # nothing to abort, where a committed job is refused
+    log.close()
+    assert spy.left_open == spy.closed_again == []
+    _recovered(m).close()
+    assert _segment(0) not in m.names()
+
+
+def test_no_fact_is_kept_of_a_deleted_segment() -> None:
+    # A log that compacts and deletes for years: a segment's fact goes with it.
+    class Watched(SegmentCompacted):
+        __slots__ = ("__weakref__",)
+
+    m = MemoryMedium()
+    rolled_log(m)
+    log = _recovered(m)
+    fact = Watched(0, end_of(log, 0), *seal(log, m, 0))
+    kept = weakref.ref(fact)
+    log.append(fact)
+    log.audit([])
+    log.retire_segment(0)
+    del fact
+    assert kept() is not None
+    _delete(log, 0)
+    assert kept() is None
+    log.close()
+
+
 def test_a_segment_longer_than_a_col_may_hold_stays_a_seg(monkeypatch: pytest.MonkeyPatch) -> None:
     m = MemoryMedium()
     seg = rolled_log(m)  # two compactable closed segments, then the hot tail
@@ -1376,59 +781,9 @@ def test_begin_compaction_takes_only_the_compactable_segment() -> None:
         log.begin_compaction(0)
 
 
-@pytest.mark.parametrize("read", ["audited_to", "read_audit"])
-def test_reading_the_audit_before_recovery_is_refused(read: str) -> None:
-    # The audit is opened by `recover`: before it there is no audit to read,
-    # and the call says so instead of failing on a missing file object.
-    m = MemoryMedium()
-    rolled_log(m)
-    before = medium_tools.files(m)
-    log = TenantLog(m)
-    with pytest.raises(RuntimeError, match="recover first"):
-        getattr(log, read)()
-    assert medium_tools.files(m) == before
-
-
-# Every read documented "Once recover was called", found from the docstrings:
-# a new such read without its refusal fails here, with no list to update.
-AFTER_RECOVER = "Once recover was called"
-
-
-def _after_recover() -> list[str]:
-    return sorted(
-        name
-        for name, member in vars(TenantLog).items()
-        if not name.startswith("_")
-        and callable(member)
-        and (inspect.getdoc(member) or "").startswith(AFTER_RECOVER)
-    )
-
-
-def test_the_reads_documented_after_recover_are_found() -> None:
-    assert {"catalog_entries", "first_snapshot", "replay_starts", "snapshot_of"} <= set(
-        _after_recover()
-    )
-
-
-@pytest.mark.parametrize("read", _after_recover())
-def test_every_read_documented_after_recover_refuses_before_it(read: str) -> None:
-    # Called on a log never recovered, over a medium that holds segments:
-    # RuntimeError, and the medium byte for byte as it was. An argument is
-    # a segment start, 0 (the first segment's), for each the read takes.
-    m = MemoryMedium()
-    rolled_log(m)
-    before = medium_tools.files(m)
-    log = TenantLog(m)
-    parameters = list(inspect.signature(getattr(log, read)).parameters.values())
-    assert all(p.annotation in {int, "int"} for p in parameters), parameters
-    with pytest.raises(RuntimeError, match="recover first"):
-        getattr(log, read)(*[0 for _ in parameters])
-    assert medium_tools.files(m) == before
-
-
 def test_begin_compaction_before_recovery_is_refused() -> None:
     with pytest.raises(RuntimeError, match="recovered"):
-        TenantLog(MemoryMedium()).begin_compaction(0)
+        LogWriter(MemoryMedium()).begin_compaction(0)
 
 
 def test_write_seal_and_retire_need_an_open_compaction() -> None:
@@ -1462,6 +817,18 @@ def test_nothing_is_written_after_the_end() -> None:
     assert log.seal_compaction() == (built.physical_hash, m.size(compacted_name(0)))
 
 
+def _nothing_is_committed_of(log: LogWriter, m: MemoryMedium, physical_hash: bytes) -> None:
+    """After a refused seal, no fact makes its `.col` hold the segment, not even one
+    that says all the `.col` does: the `.seg` is the only good copy."""
+    fact = SegmentCompacted(0, end_of(log, 0), physical_hash, m.size(compacted_name(0)))
+    before = medium_tools.files(m)
+    with pytest.raises(ValueError, match=r"no sealed compaction|no closed segment in the manifest"):
+        log.append(fact)
+    with pytest.raises(ValueError, match="no sealed compaction"):
+        log.retire_segment(0)
+    assert medium_tools.files(m) == before
+
+
 def test_seal_refuses_a_col_without_its_end() -> None:
     m = MemoryMedium()
     rolled_log(m)
@@ -1473,6 +840,7 @@ def test_seal_refuses_a_col_without_its_end() -> None:
     log.write_compaction(built.records[:-1])
     with pytest.raises(CompactionFailed, match="no end"):
         log.seal_compaction()
+    _nothing_is_committed_of(log, m, built.physical_hash)
 
 
 @pytest.mark.parametrize(
@@ -1494,6 +862,7 @@ def test_seal_refuses_an_end_that_is_not_the_records_written(
     log.write_compaction([*built.records[:-1], (rtype, end(payload))])
     with pytest.raises(CompactionFailed, match="end"):
         log.seal_compaction()
+    _nothing_is_committed_of(log, m, end(payload)[-32:])
 
 
 def _ended(records: list[tuple[int, bytes]], end: bytes) -> list[tuple[int, bytes]]:
@@ -1527,9 +896,11 @@ def test_seal_refuses_a_col_whose_header_is_not_the_manifest_s_segment(header: s
         payload = payload[:-32] + bytes(32)  # the chain hash, its last field
         assert compacted.read_header((0, rtype, payload)).chain_hash == bytes(32)
     log.begin_compaction(0)
-    log.write_compaction(_ended([(rtype, payload), *rest], end))
+    records = _ended([(rtype, payload), *rest], end)
+    log.write_compaction(records)
     with pytest.raises(CompactionFailed, match="of segment 0"):
         log.seal_compaction()
+    _nothing_is_committed_of(log, m, records[-1][1][-32:])
 
 
 def test_seal_refuses_a_segment_retention_removed_since_begin() -> None:
@@ -1542,6 +913,7 @@ def test_seal_refuses_a_segment_retention_removed_since_begin() -> None:
     _forget(log, 0)
     with pytest.raises(CompactionFailed, match="left the manifest"):
         log.seal_compaction()
+    _nothing_is_committed_of(log, m, built.physical_hash)
 
 
 def test_retire_needs_the_durable_fact_of_this_col() -> None:
@@ -1644,23 +1016,6 @@ def test_a_col_only_segment_that_breaks_the_chain_is_refused() -> None:
     # its first reader, take the `.col` as its fact names it.
     _served_unread(m, 0)
     _verify_refuses(m, "does not follow")
-
-
-def test_hot_tail_start_is_the_newest_closed_segment() -> None:
-    m = MemoryMedium()
-    log = _recovered(m)
-    assert log.hot_tail_start() == 0  # none closed: the active one
-    log.close()
-    seg = rolled_log(m)
-    log = _recovered(m)
-    assert log.hot_tail_start() == seg.hot
-
-
-def test_log_id_is_the_segments() -> None:
-    m = MemoryMedium()
-    log = _recovered(m)
-    assert log.log_id == decode_segment_header(*segment_records(m, 0)[0][1:]).log_id
-    assert len(log.log_id) == 16
 
 
 def test_close_closes_an_open_compaction() -> None:

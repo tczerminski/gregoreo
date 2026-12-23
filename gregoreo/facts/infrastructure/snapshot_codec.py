@@ -142,7 +142,7 @@ _PROBLEM = struct.Struct("<QBI")
 # manifest is derived state at the snapshot's LSN like every other section)
 # or a section here, inside the snapshot's CRC and its canonical cut. And
 # SIZE for a `.seg` too, though it is END - START by construction (a `.seg`
-# holds exactly its records' bytes, tenant_log.base_of): omitting it would
+# holds exactly its records' bytes, segments.base_of): omitting it would
 # save 8 bytes per entry but make the entry's shape depend on its form, and
 # keeping it gives the decoder one more redundancy to check (a SIZE that
 # disagrees is corruption), for a few hundred bytes per snapshot.
@@ -466,11 +466,11 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
 def seg_manifest_entry(
     start: int, end: int, chain_hash: bytes, newest_timestamp: int | None
 ) -> ManifestEntry:
-    """A closed `.seg`'s manifest entry, its size its range (tenant_log.base_of). Here, beside
+    """A closed `.seg`'s manifest entry, its size its range (segments.base_of). Here, beside
     the checks that refuse a `.seg` entry of any other size, encoding and decoding. Not on
-    `ManifestEntry`: its docstring keeps the medium's rule out of the domain. Not in the log, its
-    only caller, which is over its line ceiling; the `TenantLog` split moves this to the log's
-    manifest part anyway. Cost accepted until then: a public codec name that only the log calls."""
+    `ManifestEntry`: its docstring keeps the medium's rule out of the domain. Not in the log
+    either: its reader (LogReader, a segment read) and its writer (`ingest`, one rolled) both
+    build the entry, and must build the same."""
     return ManifestEntry(
         start,
         end,

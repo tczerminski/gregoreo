@@ -33,18 +33,20 @@ from gregoreo.facts.domain.audit import ScrapersConfigEntry, ScrapingLeaderEntry
 from gregoreo.facts.domain.checks import Alert, Check, Samples
 from gregoreo.facts.domain.scraping import MissingClusterLabel, MissingReplicaLabel, ScrapersConfig
 from gregoreo.facts.infrastructure import snapshot_codec
+from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType, decode_record
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest.adapters.remote_write.http_ingest import TextParser, answer, to_samples
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.store import EventLog
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools, restart_tools
 from tests.faults import for_each_failure
 from tests.stores import (
     definitions,
     delete_oldest,
+    locked_reader,
     log_of,
     open_disk_store,
     open_test_store,
@@ -74,7 +76,7 @@ def _open(
     notifier: Notifier | None = None,
     *,
     segment_size: int = 1 << 20,
-    log: Callable[..., EventLog[Encoded]] = TenantLog,
+    log: Callable[..., EventLog[Encoded]] = LogWriter,
     clock: Callable[[], int] = lambda: 7,
 ) -> TimeSeriesStore:
     shard_log = log(m, segment_size, new_log_id=lambda: LOG_ID)
@@ -336,7 +338,7 @@ def test_a_snapshot_holds_the_leaders_and_the_config() -> None:
     )
     # Deleted as retention deletes them, each a fact first: a segment gone
     # without one is a log recovery refuses.
-    log = TenantLog(m, 32, new_log_id=lambda: LOG_ID)
+    log = LogWriter(m, 32, new_log_id=lambda: LOG_ID)
     list(log.recover()[1])
     log.finish_recovery()
     while len(log.segments()) > 1:
@@ -520,7 +522,7 @@ def _with_change(change: ScrapingLeaderChanged) -> MemoryMedium:
     m = MemoryMedium()
     # The log held here, not read back from the store: the store holds it
     # without its encoding (its port, Log), and this writes past the store.
-    shard_log = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)
+    shard_log = LogWriter(m, 1 << 20, new_log_id=lambda: LOG_ID)
     with with_log(TimeSeriesStore(shard_log, clock=lambda: 7, scrapers=SCRAPERS), shard_log) as s:
         s.append(_sent("eu", "a"), 1, 1.0)
         list(shard_log.append_encoded([shard_log.encode([change])]))
@@ -562,12 +564,13 @@ def _raw_lsn(m: MemoryMedium, change: ScrapingLeaderChanged) -> int:
 
 
 def _audited_to(m: MemoryMedium) -> int:
-    log = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)
-    log.recover()  # the audit's position only: the replay isn't consumed
+    # From the audit itself: the log around it is refused before it could answer.
+    audit = AuditLog(m.open(AUDIT))
     try:
-        return log.audited_to()
+        audit.recover(LOG_ID)
+        return audit.last
     finally:
-        log.close()
+        audit.close()
 
 
 def test_a_change_without_its_sample_in_the_log_refuses_to_open() -> None:
@@ -592,7 +595,7 @@ def _change_then(
     gives, then a record of each of the rest: written as the store never would.
     `series` is eu's series ID, `unused` one no series has."""
     m = MemoryMedium()
-    shard_log = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)  # held, as in _with_change
+    shard_log = LogWriter(m, 1 << 20, new_log_id=lambda: LOG_ID)  # held, as in _with_change
     with with_log(TimeSeriesStore(shard_log, clock=lambda: 7, scrapers=SCRAPERS), shard_log) as s:
         s.append(_sent("eu", "a"), 1, 1.0)
         [(series, _, _)] = s.latest({})
@@ -675,7 +678,7 @@ def test_the_first_snapshot_is_the_first_replayed_segment_s(*, full_read: bool) 
     m = _rolled()
     names = medium_tools.segments(m)
     assert len(names) > 2
-    log = TenantLog(m, 32, new_log_id=lambda: LOG_ID, full_read=full_read)
+    log = LogWriter(m, 32, new_log_id=lambda: LOG_ID, new_reader=locked_reader(full_read=full_read))
     log.recover()
     assert log.first_snapshot() == medium_tools.snapshot_of(m, names[0] if full_read else names[-2])
     log.close()
@@ -720,14 +723,14 @@ def test_a_first_replayed_segment_without_a_whole_snapshot_is_refused_before_see
     names = medium_tools.segments(m)
     first = names[0] if full_read else names[-2]
     m.replace(first, m.content(first)[:1], medium_tools.segment_start(first))  # the header alone
-    log = functools.partial(TenantLog, full_read=full_read)
+    log = functools.partial(LogWriter, new_reader=locked_reader(full_read=full_read))
     match = f"segment {medium_tools.segment_start(first)} has no complete snapshot"
     restart_tools.refuses(m, match, opener=functools.partial(_open, log=log))
 
 
 def test_the_first_snapshot_is_known_only_once_recovered() -> None:
     with pytest.raises(RuntimeError, match="recover first"):
-        TenantLog(MemoryMedium()).first_snapshot()
+        LogWriter(MemoryMedium()).first_snapshot()
 
 
 # --- an empty replica label (docs/adr/0037) -------------------------------------

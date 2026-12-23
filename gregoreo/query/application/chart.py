@@ -67,9 +67,9 @@ reader beside a busy `ingest` meets all of these. Options were raising as
 `verify` does (the page's handler would turn each into a 500, for a log
 that is fine) or answering with what is known and saying why (this).
 
-Why the log is a protocol here and not a TenantLog: the application layer
+Why the log is a protocol here and not a LogReader: the application layer
 imports nothing from infrastructure. The adapter (infrastructure/
-series_log.py, `LogSeries`) does each pass over a read-only TenantLog and
+series_log.py, `LogSeries`) does each pass over a LogReader and
 translates its errors into the two below; the rule that judges them is
 one copy, which `verify_log` shares (`Layout`, `went`, in
 gregoreo/facts/domain/layout.py).

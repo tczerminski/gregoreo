@@ -5,7 +5,7 @@ from typing import Unpack
 
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.query.application.explorer import ConfiguredChecks, Explorer
 from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache
@@ -39,7 +39,7 @@ def open_series_log(data: str | os.PathLike[str]) -> Iterator[LogSeries]:
 
     A read-only `DiskMedium`, as `open_explorer` opens it (no lock, nothing
     created, written or synced), closed when the block ends; each read is a
-    fresh read-only log over it (query/infrastructure/series_log.py). `data` must
+    fresh LogReader over it (query/infrastructure/series_log.py). `data` must
     be a directory: missing, or not one, raises the OSError a start would.
 
     A test seam: nothing in gregoreo calls it; the cache's tests read the

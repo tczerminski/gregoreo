@@ -3,7 +3,9 @@
 - Status: Accepted as direction; every part planned. Only the one check
   type it builds on is implemented ([0043](0043-one-check-type.md)).
   Amended by [0065](0065-one-directory-per-process.md): adapters live at
-  `gregoreo/<process>/adapters/<name>/` (Decision 7).
+  `gregoreo/<process>/adapters/<name>/` (Decision 7). Amended 2026-12-23 by
+  [0075](0075-a-log-reader-and-a-log-writer.md): `tenant_log.py` is split
+  ("Order").
 - Date: 2026-12-13
 - Builds on: [0043](0043-one-check-type.md) (one check type, the phase
   machine every check ends in)
@@ -445,7 +447,9 @@ can still keep a global), but it is the part a test can hold cheaply.
 2. The backtest, early: data, tests and quality are what the project
    lives on.
 3. The watermark and late samples (their own ADR and a benchmark).
-4. Splitting `store.py` and `tenant_log.py`.
+4. Splitting `store.py` and `tenant_log.py`. (`tenant_log.py` is done,
+   2026-12-23, ADR [0075](0075-a-log-reader-and-a-log-writer.md); `store.py`
+   is still due.)
 5. The check language's operators, with the static analyzer.
 
 ## Consequences

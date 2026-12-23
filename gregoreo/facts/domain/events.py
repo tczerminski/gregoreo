@@ -131,7 +131,7 @@ class RetentionForced:
     docs/adr/0029. Every deletion of a segment by retention is one of
     these, written before its file goes (docs/adr/0042, "Every deletion is a
     fact before its file goes"), and names exactly one segment, the oldest closed one
-    (TenantLog.append refuses any other). `reason` says why: "ttl" when its
+    (the writer, `ingest`, refuses any other). `reason` says why: "ttl" when its
     newest sample passed the shard's TTL, "max_disk_bytes" when the disk
     limit forced it within the TTL. `at` is wall clock, ms, like
     ConfigApplied.at. The name is older than the TTL reason: it was written

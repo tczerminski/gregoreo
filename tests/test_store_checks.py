@@ -21,13 +21,14 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import SegmentInfo, TenantLog
+from gregoreo.facts.infrastructure.segments import SegmentInfo
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import restart_tools
+from tests.log_tools import compact
 from tests.stores import disk_events, log_of, open_disk_store, open_test_store
 from tests.test_quarantine import copy_of
-from tests.test_tenant_log import compact
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 PENDING = SeriesPhase.PENDING  # a series' phase: an alert is never pending
@@ -285,7 +286,7 @@ def _above(m: MemoryMedium, segments: int = 4) -> list[tuple[int, int]]:
 
 
 def _hot_tail(m: MemoryMedium) -> int:
-    log = TenantLog(copy_of(m), _SEGMENT)
+    log = LogWriter(copy_of(m), _SEGMENT)
     try:
         list(log.recover()[1])
         return log.hot_tail_start()
@@ -425,8 +426,8 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh() -> None
 
 def _compact_old(m: MemoryMedium) -> list[int]:
     """Every compactable segment of the log on `m` compacted, through the log's
-    own steps and its fact (tests/test_tenant_log.py's `compact`); their starts."""
-    log = TenantLog(m, _SEGMENT)
+    own steps and its fact (tests/log_tools.py's `compact`); their starts."""
+    log = LogWriter(m, _SEGMENT)
     try:
         list(log.recover()[1])
         log.finish_recovery()
@@ -465,7 +466,7 @@ def test_warm_up_same_with_and_without_compaction() -> None:
 
 
 def _segments(m: MemoryMedium) -> list[SegmentInfo]:
-    log = TenantLog(copy_of(m), _SEGMENT)
+    log = LogWriter(copy_of(m), _SEGMENT)
     try:
         list(log.recover()[1])
         return log.segments()

@@ -29,7 +29,7 @@ class ManifestEntry:
     (an empty range, a hash of the wrong length, a form and a physical hash
     that disagree) must never reach the manifest a roll writes, whoever
     built it. What depends on the medium (a `.seg`'s size is END - START,
-    tenant_log.base_of) is the codec's check, because the domain does not
+    segments.base_of) is the codec's check, because the domain does not
     know how a medium stores a segment.
     """
 

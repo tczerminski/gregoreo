@@ -31,7 +31,7 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.query import open_series_log
@@ -41,7 +41,7 @@ from gregoreo.query.application.series_feed import Change, Columns, Reset
 from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
-from tests.stores import after_each_roll, compact_inline, log_of, open_disk_store, tenant_log
+from tests.stores import after_each_roll, compact_inline, log_of, open_disk_store, writer_of
 from tests.test_retention import Clock
 
 SIZE = 200
@@ -148,7 +148,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             )
             if self.poll_in_retention:
                 # Inside the writer: its roll is written, its retention not yet.
-                after_each_roll(tenant_log(self.store), self.live.cache.poll)
+                after_each_roll(writer_of(self.store), self.live.cache.poll)
         return self.store
 
     @rule(
@@ -211,7 +211,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         # The writer stops mid-append: bytes of a record that never completed.
         # The next rule that writes restarts it, and its start cuts them.
         assert self.store is not None  # the precondition
-        log = tenant_log(self.store)
+        log = writer_of(self.store)
         name = (
             next(n for n in sorted(self.data.iterdir()) if n.name.endswith(".catalog")).name
             if catalog

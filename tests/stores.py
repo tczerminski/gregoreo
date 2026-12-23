@@ -1,12 +1,13 @@
 """Stores on real files, for tests: the composition root over a `DiskMedium`.
 
-Every test that runs on files runs on the one write path, `TenantLog` over a
+Every test that runs on files runs on the one write path, `LogWriter` over a
 `DiskMedium` in the test's directory (ADR 0039).
 """
 
 import os
 import weakref
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
+from functools import partial
 from typing import Any, ClassVar, TypeIs, override
 
 from gregoreo import ingest
@@ -33,18 +34,16 @@ from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_codec import decode_audit_record, decode_write
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.event_log import Encoded, RecordType, hash_record
+from gregoreo.facts.infrastructure.event_log import Encoded
+from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import (
-    ColFound,
-    TenantLog,
-    base_of,
-    segment_name,
-)
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE
+from gregoreo.facts.infrastructure.open_log import OpenLog
+from gregoreo.facts.infrastructure.segments import RetainedSegments, base_of, segment_name
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.store import Log, Quarantine, Segment
+from gregoreo.ingest.infrastructure.compaction import Compaction
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 
 # The log each store a test opened was built over. The store keeps its log
 # private: it is the port the composition root injected, and a public way
@@ -56,6 +55,16 @@ _LOGS: weakref.WeakKeyDictionary[TimeSeriesStore, Log] = weakref.WeakKeyDictiona
 # And the medium that log is on, for a test that reads a segment's file by its
 # name, as the builder's child does (`compact_inline`): the log keeps it private.
 _MEDIA: weakref.WeakKeyDictionary[TimeSeriesStore, Medium] = weakref.WeakKeyDictionary()
+
+
+def locked_reader(
+    *, full_read: bool = False, keeps_segs: bool = False
+) -> Callable[[Medium, OpenLog | None], LogReader]:
+    """What a `LogWriter` makes its readers with (`new_reader`), in a mode of a
+    test's: an oracle's, which reads every retained segment (`full_read`), or that
+    of a reference that keeps every `.seg` (`keeps_segs`). Locked, as a writer's
+    reader always is."""
+    return partial(LogReader, full_read=full_read, locked=True, keeps_segs=keeps_segs)
 
 
 def with_log(store: TimeSeriesStore, log: Log, medium: Medium | None = None) -> TimeSeriesStore:
@@ -97,7 +106,7 @@ def open_test_store(
     `TimeSeriesStore.log` (one line, but every holder of a store could then
     append to, roll or delete from its log) or this.
     """
-    log = TenantLog(medium, segment_size)
+    log = LogWriter(medium, segment_size)
     store = ingest.open_store_over(
         log, projections, notifier, clock, retention=retention, scrapers=scrapers
     )
@@ -178,7 +187,7 @@ def disk_events(directory: str | os.PathLike[str]) -> list[Recorded[DomainEvent]
     """Every event the log in `directory` recovers, read as a new process would.
 
     Not read only: recovery is not finished, so nothing is cut, deleted or
-    repaired, but TenantLog.recover() opens every file it needs, and opening
+    repaired, but LogWriter.recover() opens every file it needs, and opening
     creates a missing one (an empty directory gets a first catalog
     generation, `audit.log` and `wal/` with a first segment), and syncs
     each writable file it read whole. Point it at a copy if the directory must stay as
@@ -225,12 +234,12 @@ def written(store: TimeSeriesStore, labels: Mapping[str, str], timestamp: int, v
     return lsn
 
 
-def tenant_log(store: TimeSeriesStore) -> TenantLog:
-    """The store's log as the TenantLog it is, or the one inside a FullReplay,
+def writer_of(store: TimeSeriesStore) -> LogWriter:
+    """The store's log as the LogWriter it is, or the one inside a FullReplay,
     for what only that log has (its segments' names)."""
     log = log_of(store)
     log = log.log if isinstance(log, FullReplay) else log
-    assert isinstance(log, TenantLog)
+    assert isinstance(log, LogWriter)
     return log
 
 
@@ -244,7 +253,7 @@ def holds[E: DomainEvent](entry: Recorded, kind: type[E]) -> TypeIs[Recorded[E]]
 def _events(medium: DiskMedium | MemoryMedium) -> list[Recorded[DomainEvent]]:
     # The full read: every retained event, not the hot tail a local start
     # replays.
-    log = TenantLog(medium, full_read=True)
+    log = LogWriter(medium, new_reader=locked_reader(full_read=True))
     try:
         return list(log.recover()[1])
     finally:
@@ -320,128 +329,58 @@ def fd_path(fd: int) -> str:
 # compaction is claimed not to change.
 
 
-class KeepingLog(TenantLog):
-    """A TenantLog that commits compactions without ever writing a `.col`.
+class KeepingLog(LogWriter):
+    """A LogWriter that commits compactions without ever writing a `.col` to its medium.
 
-    `begin_compaction` takes the same segments (the compactable one) and
-    creates no file; `write_compaction` only feeds the physical hash, at the
-    offsets the `.col` would have given, and keeps the first record (the
-    header, whose chain hash the seal checks); `seal_compaction` is TenantLog's,
-    so it returns that hash (and the `.col`'s size) or refuses as it would;
-    the SegmentCompacted fact is checked and appended as TenantLog does, so
-    the manifest says `.col` and its size as the subject's does;
-    `retire_segment` keeps the `.seg`; and recovery (`_resolve_compacted`)
-    keeps the `.seg` a fact names, with no `.col` beside it, and checks a
-    compacted entry against that `.seg` (`_expected_file`).
+    Its two seams (docs/adr/0070) make it: the job it opens is a `KeepsTheSeg`,
+    so the records are checked, hashed, counted and sealed by the code that
+    compacts, the fact is checked and appended by it too, and the manifest says
+    `.col` and its size as the subject's does; and its reader is told
+    (`keeps_segs`) that the `.seg` a fact names holds the segment when no `.col`
+    is beside it.
 
     `size()` counts each compacted segment at the size its `.col` would
-    have, so a disk limit (Retention.max_disk_bytes) forces the same
-    deletions as on the log that compacts: a RetentionForced is a fact,
-    and the twin must write the same ones. Options were running the twin
-    without a disk limit (then it keeps segments the subject deleted, and
-    their facts and audits part) or this. The size is what `compacted.build`
-    makes of the `.seg`, built again after a restart (the reference has no
-    `.col` to measure): the builder is deterministic within a process. An
-    open job's partial `.col` is not counted, though the compacting log's
-    medium holds it: twins with a disk limit (the time-lapse) compact whole
-    between batches (compact_inline), so retention never measures one; the
-    machines, which leave jobs open across batches, set no limit.
+    have, as the manifest says it, so a disk limit (Retention.max_disk_bytes)
+    forces the same deletions as on the log that compacts: a RetentionForced
+    is a fact, and the twin must write the same ones. Options were running the
+    twin without a disk limit (then it keeps segments the subject deleted, and
+    their facts and audits part) or this. An open job's partial `.col` is not
+    counted, though the compacting log's medium holds it: twins with a disk
+    limit (the time-lapse) compact whole between batches (compact_inline), so
+    retention never measures one; the machines, which leave jobs open across
+    batches, set no limit.
     """
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        # Start -> the bytes its `.col` would take: as the medium counts a
-        # record file (HEADER_SIZE plus payload, per record).
-        self._col_sizes: dict[int, int] = {}
+    class KeepsTheSeg(Compaction):
+        """A job that builds segment `start`'s `.col` as any does, but on a medium of
+        its own, which goes with the job, and that leaves the segment held by its
+        `.seg`."""
 
-    @override
-    def begin_compaction(self, start: int) -> None:
-        self._ready()
-        if start != (compactable := self.compactable()):
-            raise ValueError(f"segment {start} is not the compactable one ({compactable})")
-        # A file no one writes, on a medium of its own: TenantLog's write path
-        # is replaced below, and its seal reads only the hash and the end kept
-        # here; retire, abort and close, overridden, never touch it.
-        unwritten = MemoryMedium().open(f"unwritten-{start}", start)
-        self._compaction = TenantLog.Compaction(start, unwritten)
-        self._col_sizes[start] = 0
+        def __init__(self, _medium: Medium, start: int) -> None:
+            super().__init__(MemoryMedium(), start)
 
-    @override
-    def write_compaction(self, records: Sequence[tuple[int, bytes]]) -> None:
-        c = self._open_compaction()
-        if c.end is not None or any(t == RecordType.COL_END for t, _ in records[:-1]):
-            raise ValueError(f"records after the end of segment {c.start}'s .col")
-        for rtype, payload in records:
-            offset = self._col_sizes[c.start]
-            # The size the `.col` would have, kept where TenantLog keeps it:
-            # its seal returns it, and the fact carries it.
-            c.size = self._col_sizes[c.start] = offset + HEADER_SIZE + len(payload)
-            if c.first is None:  # the header its seal checks, as TenantLog keeps it
-                c.first = (offset, rtype, payload)
-            if rtype == RecordType.COL_END:
-                c.end = payload
-            else:
-                hash_record(c.hash, offset, rtype, payload)
+        @override
+        def retire(self, segments: RetainedSegments) -> None:
+            self.close()
 
-    @override
-    def retire_segment(self, start: int) -> None:
-        # TenantLog's checks, then nothing: the `.seg` stays the segment's form.
-        c = self._compaction
-        if c is None or c.start != start or c.sealed is None:
-            raise ValueError(f"no sealed compaction of segment {start}")
-        fact = self._facts.get(start)
-        if fact is None or fact.physical_hash != c.sealed:
-            raise ValueError(f"no durable SegmentCompacted of segment {start} with its .col's hash")
-        self._compaction = None
-
-    @override
-    def abort_compaction(self) -> None:
-        if (c := self._compaction) is None:
-            return
-        if c.start in self._facts:
-            raise ValueError(f"the compaction of segment {c.start} is committed; retire it")
-        self._compaction = None
-        del self._col_sizes[c.start]
-
-    @override
-    def close(self) -> None:
-        # An open job has no file here to close: forgotten, as a closed
-        # TenantLog's is (its partial `.col` is resolved at the next start).
-        self._compaction = None
-        super().close()
-
-    @override
-    def _resolve_compacted(
-        self, start: int, has_seg: bool, col: ColFound | None, fact: SegmentCompacted | None
-    ) -> str:
-        # A fact naming a `.seg` with no `.col`: what this log always leaves.
-        if fact is not None and has_seg and col is None:
-            return "seg"
-        return super()._resolve_compacted(start, has_seg=has_seg, col=col, fact=fact)
-
-    @override
-    def _expected_file(self, entry: ManifestEntry) -> tuple[str, int]:
-        # A compacted entry is still its `.seg` here, at the `.seg`'s size;
-        # the entry keeps the `.col`'s, as the subject's does.
-        if entry.compacted:
-            return segment_name(entry.start), entry.end - entry.start
-        return super()._expected_file(entry)
+    def __init__(self, medium: Medium, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("new_reader", locked_reader(keeps_segs=True))
+        super().__init__(medium, *args, **kwargs, new_compaction=KeepingLog.KeepsTheSeg)
+        self._files = medium
 
     @override
     def size(self) -> int:
-        total = super().size()
-        for start in self._facts:  # the retained compacted segments
-            if start not in self._col_sizes:
-                built = compacted.build(self.log_id, start, read_segment(self._medium, start))
-                self._col_sizes[start] = sum(HEADER_SIZE + len(p) for _, p in built.records)
-            total += self._col_sizes[start] - self._medium.size(segment_name(start))
-        return total
+        return super().size() + sum(
+            entry.size - self._files.size(segment_name(entry.start))
+            for entry in self.manifest()
+            if entry.compacted
+        )
 
 
 class FullReplay:
     """A log whose recovery ignores the snapshot: the store replays everything,
-    into every check too. A TenantLog reading every retained segment
-    (`full_read`) inside, behind the store's port (EventLog).
+    into every check too. A LogWriter reading every retained segment
+    (its reader's `full_read`) inside, behind the store's port (EventLog).
 
     Since checks warm up from the hot tail (docs/adr/0040, "The hot tail"), a
     store that replays everything would still hold back from its checks every
@@ -453,20 +392,23 @@ class FullReplay:
     pass). The rule itself is tested against the real log
     (tests/test_store_checks.py) and in the subject of every equivalence.
 
-    The port, not a subclass of TenantLog: recovering with no snapshot is
+    The port, not a subclass of LogWriter: recovering with no snapshot is
     what the port allows ("None if the log keeps none") and what makes the
-    store replay everything, while a TenantLog always has one. A subclass
-    returning None would break its base's contract. `Log` is the TenantLog
+    store replay everything, while a LogWriter always has one. A subclass
+    returning None would break its base's contract. `Log` is the LogWriter
     inside, built with this one's arguments: a subclass sets its own (the
     equivalence machines' Reference keeps compactions as `.seg`).
     """
 
-    Log: ClassVar[type[TenantLog]] = TenantLog
+    Log: ClassVar[type[LogWriter]] = LogWriter
+    # Whether that log keeps every `.seg`, which its reader must be told.
+    keeps_segs: ClassVar[bool] = False
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         # The whole log, read and replayed: a local start would replay the
         # hot tail alone, from its snapshot, which this log hides.
-        self.log = self.Log(*args, **kwargs, full_read=True)
+        reader = locked_reader(full_read=True, keeps_segs=self.keeps_segs)
+        self.log = self.Log(*args, **kwargs, new_reader=reader)
 
     def recover(self) -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]:
         _, events = self.log.recover()
@@ -571,7 +513,7 @@ class FullReplay:
         self.log.abort_compaction()
 
 
-def forget(log: TenantLog, start: int, reason: str = "ttl") -> RetentionForced:
+def forget(log: LogWriter, start: int, reason: str = "ttl") -> RetentionForced:
     """The fact retention writes before it deletes the oldest closed segment `start`
     (the retention pass of TimeSeriesStore.deliver): the log refuses the delete
     without it."""
@@ -581,7 +523,7 @@ def forget(log: TenantLog, start: int, reason: str = "ttl") -> RetentionForced:
     return fact
 
 
-def delete_oldest(log: TenantLog) -> None:
+def delete_oldest(log: LogWriter) -> None:
     """Retention's deletion of the oldest closed segment, through the log alone:
     its fact, then the delete."""
     start = log.segments()[0].start
@@ -613,7 +555,7 @@ def compact_inline(store: TimeSeriesStore, start: int | None = None, slices: int
     start = store.compactable() if start is None else start
     if start is None:
         return None
-    log = tenant_log(store)  # the one log with segments to compact
+    log = writer_of(store)  # the one log with segments to compact
     built = compacted.build(log.log_id, start, read_segment(medium_of(store), start))
     assert store.compaction_begin(start)
     n = len(built.records)
@@ -678,23 +620,28 @@ def open_full_read_store(
     clock: Callable[[], int],
     log_id: bytes,
 ) -> TimeSeriesStore:
-    """`open_store`'s store on a full-read TenantLog: the local start's oracle.
+    """`open_store`'s store on a full-read LogWriter: the local start's oracle.
 
-    The twin of `open_keeping_store`: the same settings, on `TenantLog(...,
-    full_read=True)`, which reads every retained segment, checks the chain
+    The twin of `open_keeping_store`: the same settings, on a `LogWriter` whose
+    reader has `full_read=True`, which reads every retained segment, checks the chain
     from the oldest, and replays the store from there (docs/adr/0042,
     "Two modes, one recovery: `full_read`"). Built by the root's builder, so
     the two starts are compared by exception type too. `log_id`: for a new
     log, as for `open_keeping_store`.
     """
-    log = TenantLog(medium, config.segment_size, new_log_id=lambda: log_id, full_read=True)
+    log = LogWriter(
+        medium,
+        config.segment_size,
+        new_log_id=lambda: log_id,
+        new_reader=locked_reader(full_read=True),
+    )
     store = ingest.open_store_over(
         log, config.checks, notifier, clock, retention=config.retention, scrapers=config.scrapers
     )
     return with_log(store, log, medium)
 
 
-def forge_snapshots(log: TenantLog, change: Callable[[Snapshot], Snapshot]) -> None:
+def forge_snapshots(log: LogWriter, change: Callable[[Snapshot], Snapshot]) -> None:
     """Every snapshot `log` takes at a roll from now on, the store's own passed
     through `change`: a segment beginning with a snapshot the store never
     makes. The log's `roll` is wrapped, since it is where the store hands
@@ -703,7 +650,7 @@ def forge_snapshots(log: TenantLog, change: Callable[[Snapshot], Snapshot]) -> N
     vars(log)["roll"] = lambda snapshot: roll(lambda lsn: change(snapshot(lsn)))
 
 
-def after_each_roll(log: TenantLog, act: Callable[[], None]) -> None:
+def after_each_roll(log: LogWriter, act: Callable[[], None]) -> None:
     """`act()` inside the writer right after each roll of `log`, before the
     store's retention pass that follows it: the log's `roll` wrapped."""
     roll = log.roll
@@ -717,7 +664,7 @@ def after_each_roll(log: TenantLog, act: Callable[[], None]) -> None:
     vars(log)["roll"] = rolled
 
 
-def before_each_delete(log: TenantLog, act: Callable[[], None]) -> None:
+def before_each_delete(log: LogWriter, act: Callable[[], None]) -> None:
     """`act()` right before each segment `log` deletes: after the deletion's
     fact is durable, before its file goes (`delete_segment` wrapped)."""
     delete = log.delete_segment

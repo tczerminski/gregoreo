@@ -14,10 +14,12 @@ shard per process, one `ingest` per data directory.
   admission (`admission.py`), the checks' decisions on it (`deciding.py`),
   delivery inside `ingest` with its `Notifier` port (`delivery.py`), and
   the shard's config (`config.py`, `load_config`).
-- `infrastructure/`: segment compaction, a step between two requests
-  (`compactor.py`), and the child process that builds each `.col` and
-  frames it on standard output (`build_child.py`; the build itself is in
-  `gregoreo/facts`).
+- `infrastructure/`: the log's writer (`log_writer.py`, `LogWriter`),
+  with the `.col` it has open (`compaction.py`, `Compaction`) and the series
+  catalog as it changes it (`catalog_writer.py`, `CatalogWriter`); segment
+  compaction, a step between two requests (`compactor.py`), and the child
+  process that builds each `.col` and frames it on standard output
+  (`build_child.py`; the build itself is in `gregoreo/facts`).
 - `adapters/remote_write/`: the one loop, on the one thread, that serves
   a request at a time and fails stop on a log failure (`http_ingest.py`,
   `serve`):
@@ -35,16 +37,21 @@ formats in [gregoreo/facts](../facts/README.md).
 
 ## Reads and writes
 
-It writes the shard's log in `--data` through `TenantLog` (in
-`gregoreo/facts`), opened as the writer: the WAL's segments, the series
+It writes the shard's log in `--data` through `LogWriter`
+(`infrastructure/log_writer.py`), the only class that writes it (ADR
+[0075](../../docs/adr/0075-a-log-reader-and-a-log-writer.md)): the WAL's segments, the series
 catalog, a snapshot at each segment's start, and `audit.log`, written
 after each WAL write and before the write is acknowledged. It reads its
 config from `--config`. Every other process reads what it writes, read-only.
 
-`ingest` does not know the `.col` format (ADR 0065), with three
-allow-listed exceptions: `TenantLog` still reads `.col` on a full read, until
-it is split into a reader and a writer, and `compactor.py` and
-`build_child.py` import the build until `compact` runs as its own process.
+`ingest` does not know the `.col` format (ADR 0065), with four
+allow-listed exceptions of its own. Until `compact` runs as its own
+process, `compaction.py` writes and seals a `.col`, and `compactor.py` and
+`build_child.py` import the build. `log_writer.py` skims a `.col` before
+retention deletes it, and compacts no segment longer than a `.col` may span,
+so it needs the codec as long as `ingest` does either. Two more are in
+`gregoreo/facts`, as `ingest` reads its log through them until then:
+`log_reader.py` and `segments.py`.
 
 ## Ports and adapters
 
@@ -54,8 +61,10 @@ it is split into a reader and a writer, and `compactor.py` and
 - Out: the `Notifier` port. `ingest` runs with `Refusing`, so every alert
   stays owed and `/status` shows `delivery_failing` (ADR 0039).
 - Inside: the store's log port, `EventLog[Encoded]`
-  (`application/store.py`), which `TenantLog` implements; the encoding is
-  the log's own, bound once when the store is made.
+  (`application/store.py`), which `LogWriter` implements; the encoding is
+  the log's own, bound once when the store is made. Given a log that can
+  only be read (`ReadableLog`, a `LogReader`), the store recovers and
+  answers, and refuses every write: `verify` uses it so.
 
 ## SLA and failure behaviour
 

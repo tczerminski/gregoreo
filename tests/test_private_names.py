@@ -159,7 +159,7 @@ def test_each_name_of_each_module_is_listed_in_order() -> None:
 _PACKAGE = {
     "gregoreo/log.py": (
         "class Root:\n    def _x(self):\n        return 0\n\n\n"
-        "class TenantLog(Root):\n"
+        "class LogWriter(Root):\n"
         "    def _replay(self):\n        return 1\n\n"
         "    def _x(self):\n        return 2\n\n"
         "    def read(self):\n        return self._replay()\n"
@@ -169,20 +169,20 @@ _PACKAGE = {
 
 def test_a_second_override_of_a_listed_method_is_a_row_of_its_own() -> None:
     hooks = {
-        "tests/a.py": "class A(TenantLog):\n    def _replay(self):\n        return 3\n",
-        "tests/b.py": "class B(TenantLog):\n    def _replay(self):\n        return 4\n",
-        "tests/c.py": "class A(TenantLog):\n    def _replay(self):\n        return 5\n",
+        "tests/a.py": "class A(LogWriter):\n    def _replay(self):\n        return 3\n",
+        "tests/b.py": "class B(LogWriter):\n    def _replay(self):\n        return 4\n",
+        "tests/c.py": "class A(LogWriter):\n    def _replay(self):\n        return 5\n",
     }
     assert private_overrides(_PACKAGE, hooks) == [
-        "tests/a.py A._replay (TenantLog)",
-        "tests/b.py B._replay (TenantLog)",
-        "tests/c.py A._replay (TenantLog)",
+        "tests/a.py A._replay (LogWriter)",
+        "tests/b.py B._replay (LogWriter)",
+        "tests/c.py A._replay (LogWriter)",
     ]
 
 
 def test_an_override_through_a_helper_class_of_another_module_is_listed() -> None:
     hooks = {
-        "tests/stores.py": "class KeepingLog(TenantLog):\n    def keep(self):\n        return 1\n",
+        "tests/stores.py": "class KeepingLog(LogWriter):\n    def keep(self):\n        return 1\n",
         "tests/test_v.py": (
             "from tests.stores import KeepingLog\n\n\n"
             "def f():\n"
@@ -191,12 +191,12 @@ def test_an_override_through_a_helper_class_of_another_module_is_listed() -> Non
             "    return Interleaved\n"
         ),
     }
-    assert private_overrides(_PACKAGE, hooks) == ["tests/test_v.py Interleaved._replay (TenantLog)"]
+    assert private_overrides(_PACKAGE, hooks) == ["tests/test_v.py Interleaved._replay (LogWriter)"]
 
 
 def test_the_nearest_class_that_defines_the_method_is_named() -> None:
-    hooks = {"tests/a.py": "class A(TenantLog):\n    def _x(self):\n        return 3\n"}
-    assert private_overrides(_PACKAGE, hooks) == ["tests/a.py A._x (TenantLog)"]
+    hooks = {"tests/a.py": "class A(LogWriter):\n    def _x(self):\n        return 3\n"}
+    assert private_overrides(_PACKAGE, hooks) == ["tests/a.py A._x (LogWriter)"]
     through_root = {"tests/a.py": "class A(Root):\n    def _x(self):\n        return 3\n"}
     assert private_overrides(_PACKAGE, through_root) == ["tests/a.py A._x (Root)"]
 
@@ -205,10 +205,10 @@ def test_the_nearest_class_that_defines_the_method_is_named() -> None:
     "source",
     [
         # a public method, a dunder: not private
-        "class A(TenantLog):\n    def read(self):\n        return 3\n",
-        "class A(TenantLog):\n    def __init__(self):\n        pass\n",
+        "class A(LogWriter):\n    def read(self):\n        return 3\n",
+        "class A(LogWriter):\n    def __init__(self):\n        pass\n",
         # a private method of the test class's own, no class of the package defines it
-        "class A(TenantLog):\n    def _mine(self):\n        return 3\n",
+        "class A(LogWriter):\n    def _mine(self):\n        return 3\n",
         # the same name on a class that does not inherit from the package's
         "class A(object):\n    def _replay(self):\n        return 3\n",
         "class A:\n    def _replay(self):\n        return 3\n",

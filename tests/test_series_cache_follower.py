@@ -13,21 +13,18 @@ from typing import override
 import pytest
 
 from gregoreo.facts.infrastructure import snapshot_codec
+from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType, SegmentHeader, encode_segment_header
-from gregoreo.facts.infrastructure.tenant_log import (
-    catalog_name,
-    compacted_name,
-    empty_snapshot,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import encode_record
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.infrastructure.log_writer import empty_snapshot
 from gregoreo.query import open_series_cache
 from gregoreo.query.application.chart import LogMoved, LogRefused
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.application.series_feed import Block
-from tests.stores import compact_inline, tenant_log
+from tests.stores import compact_inline, writer_of
 from tests.test_chart_reads import CPU, A, B, fill, ingest
 from tests.test_retention import Clock
 from tests.test_series_cache import cached, follower_on, same
@@ -56,7 +53,7 @@ def test_damage_needs_the_same_verdict_twice(data: Path) -> None:
     clock = Clock()
     with ingest(data, clock, retention=False) as store:
         fill(store, clock, range(0, 50, 10))
-        active = data / tenant_log(store).segments()[-1].name
+        active = data / writer_of(store).segments()[-1].name
         # The segment file the cache follows, named as the medium opens it.
         cache_medium, follower = follower_on(data)
         with cache_medium:
@@ -83,7 +80,7 @@ def test_a_shrink_below_what_was_read_is_a_problem_at_once(data: Path) -> None:
     clock = Clock()
     with ingest(data, clock, retention=False) as store:
         fill(store, clock, range(0, 100, 10))
-        start = tenant_log(store).segments()[-1].start
+        start = writer_of(store).segments()[-1].start
     active = data / segment_name(start)
     with open_series_cache(data) as cache:
         with open(active, "r+b") as raw:
@@ -117,8 +114,8 @@ def _closed_at_its_end(data: Path) -> tuple[int, bytes]:
     clock = Clock()
     with ingest(data, clock, retention=False) as store:
         fill(store, clock, range(0, 50, 10))
-        log_id = tenant_log(store).log_id
-        start = tenant_log(store).segments()[-1].start
+        log_id = writer_of(store).log_id
+        start = writer_of(store).segments()[-1].start
     return start + (data / segment_name(start)).stat().st_size, log_id
 
 
@@ -164,7 +161,7 @@ def test_the_active_segment_gone_with_newer_ones_is_folded_again(data: Path) -> 
         fill(store, clock, range(0, 100, 10))
         with open_series_cache(data) as cache:
             fill(store, clock, range(100, 3_000, 10))
-            assert tenant_log(store).segments()[0].start > 0
+            assert writer_of(store).segments()[0].start > 0
             cache.poll()
             assert cache.problem is None
             same(cache, data, [(A, 0, 3_000), (B, 2_500, 2_900)])
@@ -174,7 +171,7 @@ def test_the_active_segment_gone_alone_is_a_problem(data: Path) -> None:
     clock = Clock()
     with ingest(data, clock, retention=False) as store:
         fill(store, clock, range(0, 50, 10))
-        start = tenant_log(store).segments()[-1].start
+        start = writer_of(store).segments()[-1].start
     with open_series_cache(data) as cache:
         (data / segment_name(start)).unlink()
         cache.poll()
@@ -339,8 +336,8 @@ def test_a_fold_reads_no_compacted_segment_as_hot(data: Path) -> None:
         fill(store, clock, range(0, 900, 10))
         while compact_inline(store) is not None:
             pass
-        starts = [s.start for s in tenant_log(store).segments()]
-        assert tenant_log(store).segments()[-3].compacted
+        starts = [s.start for s in writer_of(store).segments()]
+        assert writer_of(store).segments()[-3].compacted
     (data / segment_name(starts[-1])).unlink()
     with open_series_cache(data) as cache:
         assert cache.problem is None
@@ -490,12 +487,12 @@ def test_the_same_failure_at_a_new_place_is_doubted_again(data: Path) -> None:
     with ingest(data, clock, retention=False, segment_size=1 << 20) as store:
         medium, ops, cache = _doubting(data, clock, store)
         with medium:
-            active = tenant_log(store).segments()[-1].name
+            active = writer_of(store).segments()[-1].name
             first = file_ends(data, active)
             fill(store, clock, [30], hosts="a")
             second = file_ends(data, active)
             fill(store, clock, [40], hosts="a")
-            assert tenant_log(store).segments()[-1].name == active  # no roll
+            assert writer_of(store).segments()[-1].name == active  # no roll
             ops.at = first
             cache.poll()
             assert cache.problem is None
@@ -515,7 +512,7 @@ def _doubt_past_c(
     """A cache whose last poll failed at the catalog's and the active segment's
     ends of before C was written: C is defined past the failure."""
     medium, ops, cache = _doubting(data, clock, store)
-    ops.at = file_ends(data, catalog_name(0), tenant_log(store).segments()[-1].name)
+    ops.at = file_ends(data, catalog_name(0), writer_of(store).segments()[-1].name)
     fill(store, clock, [30], hosts="abc")
     cache.poll()
     return medium, ops, cache
@@ -566,7 +563,7 @@ def test_an_io_doubt_is_never_believed_and_reads_on_once_it_goes(
             cache = SeriesCache(follower)
             cache.poll()
             # Fails from where the files end now: the new records are past it.
-            ends = file_ends(data, catalog_name(0), tenant_log(store).segments()[-1].name)
+            ends = file_ends(data, catalog_name(0), writer_of(store).segments()[-1].name)
             fill(store, clock, [30], hosts="abc")
             if kind == "pread EIO":
                 ops.at = ends

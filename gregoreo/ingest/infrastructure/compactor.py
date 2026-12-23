@@ -44,7 +44,7 @@ from types import MappingProxyType
 from typing import Protocol
 
 from gregoreo.facts.infrastructure.compacted import Built
-from gregoreo.facts.infrastructure.tenant_log import segment_name
+from gregoreo.facts.infrastructure.segments import segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.infrastructure.build_child import BadBuild, command, decode

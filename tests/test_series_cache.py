@@ -25,9 +25,7 @@ from gregoreo.facts.domain import (
     Labels,
 )
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
-from gregoreo.facts.infrastructure.tenant_log import (
-    base_of,
-)
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application.config import Retention
 from gregoreo.query import open_series_cache, open_series_log
 from gregoreo.query.application.chart import (
@@ -44,7 +42,7 @@ from gregoreo.query.application.series_feed import Columns
 from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.explain_store import WALL, Receipts, hot, shard_config
 from tests.explain_store import A as TEMP_A
-from tests.stores import after_each_roll, compact_inline, open_disk_store, tenant_log
+from tests.stores import after_each_roll, compact_inline, open_disk_store, writer_of
 from tests.test_chart_reads import CPU, A, B, Spying, explained, fill, ingest, tree
 from tests.test_retention import Clock
 
@@ -104,7 +102,7 @@ def test_a_fresh_cache_answers_as_a_fresh_read(data: Path) -> None:
     clock = Clock()
     with ingest(data, clock, retention=False) as store:
         fill(store, clock, range(0, 900, 10))
-        assert len(tenant_log(store).segments()) > 4
+        assert len(writer_of(store).segments()) > 4
     with open_series_cache(data) as cache:
         same(cache, data, [(A, 0, 1_000), (B, 100, 300), (A, 880, 900), (C, 0, 10)])
         assert cached(cache, A, 0, 1_000)["points"][0] == (0, 0.0)
@@ -119,8 +117,8 @@ def test_the_cache_follows_rolls_compaction_and_retention(data: Path) -> None:
             cache.poll()
             now = clock.now
             same(cache, data, [(A, 0, now + 1), (B, now - 500, now - 100), (A, now - 50, now)])
-        assert tenant_log(store).segments()[0].start > 0  # retention deleted some
-        assert any(s.compacted for s in tenant_log(store).segments())
+        assert writer_of(store).segments()[0].start > 0  # retention deleted some
+        assert any(s.compacted for s in writer_of(store).segments())
 
 
 def test_a_window_beyond_retention_says_so(data: Path) -> None:
@@ -152,7 +150,7 @@ def test_a_dropped_series_below_the_hot_tail_resolves_from_the_catalog(data: Pat
         store.drop_series({"host": "a"}, "gone")
         fill(store, clock, range(100, 900, 10), hosts="b")
         assert first is not None
-        assert tenant_log(store).hot_tail_start() > first
+        assert writer_of(store).hot_tail_start() > first
     with open_series_cache(data) as cache:
         same(cache, data, [(A, 0, 100, first), (A, 0, 100)])
         assert cached(cache, A, 0, 100, first)["points"] == [(10, 1.0)]
@@ -210,14 +208,14 @@ def test_h_retained_out_then_catalog_compacted(data: Path) -> None:
 
         def until_roll() -> None:
             nonlocal t
-            active = tenant_log(store).segments()[-1].start
-            while tenant_log(store).segments()[-1].start == active:
+            active = writer_of(store).segments()[-1].start
+            while writer_of(store).segments()[-1].start == active:
                 fill(store, clock, [t], hosts="b")
                 t += 10
                 cache.poll()
 
         until_roll()
-        after_each_roll(tenant_log(store), cache.poll)  # a poll between the roll and its retention
+        after_each_roll(writer_of(store), cache.poll)  # a poll between the roll and its retention
         clock.now = t
         first = store.append(A, t, 1.0)
         t += 10
@@ -243,7 +241,7 @@ def test_series_cache_ignores_decisions(data: Path) -> None:
         SeriesPhaseChanged,
     )
     from gregoreo.facts.domain.checks.phases import Window
-    from gregoreo.facts.infrastructure.tenant_log import TenantLog
+    from gregoreo.ingest.infrastructure.log_writer import LogWriter
 
     series, version = SeriesId(1_000), "0123456789abcdef"
 
@@ -269,13 +267,13 @@ def test_series_cache_ignores_decisions(data: Path) -> None:
                 # After the batch: C's ID, above A's and B's, is then defined
                 # after theirs, as IDs only grow.
                 fill(store, clock, [t])
-                list(tenant_log(store).append_encoded([TenantLog.encode(decided(t))]))
+                list(writer_of(store).append_encoded([LogWriter.encode(decided(t))]))
                 written.append((t, t / 10))
             cache.poll()
             now = clock.now + 1
             same(cache, data, [(C, 0, now), (A, 0, now), (C, now - 150, now - 20)])
             compact_inline(store)
-        assert any(s.compacted for s in tenant_log(store).segments())
+        assert any(s.compacted for s in writer_of(store).segments())
         cache.poll()
         same(cache, data, [(C, 0, 1_000), (A, 0, 1_000), (C, 120, 470)])
         assert cached(cache, C, 0, 1_000)["points"] == written
@@ -306,7 +304,7 @@ def test_a_torn_tail_is_left_and_read_once_the_restart_cuts_it(data: Path) -> No
     clock = Clock()
     store = ingest(data, clock, retention=False)
     fill(store, clock, range(0, 300, 10))
-    active = data / tenant_log(store).segments()[-1].name
+    active = data / writer_of(store).segments()[-1].name
     store.close()
     with open(active, "ab") as tail:
         tail.write(b"\x01\x02\x03")
@@ -339,7 +337,7 @@ def test_the_cache_writes_nothing_and_takes_no_lock_beside_the_writer(data: Path
     with ingest(data, clock) as store:
         fill(store, clock, range(0, 3_000, 10))
         assert compact_inline(store) is not None
-        with open(data / tenant_log(store).segments()[-1].name, "ab") as tail:
+        with open(data / writer_of(store).segments()[-1].name, "ab") as tail:
             tail.write(b"\x01\x02\x03")  # a torn tail, which a start would cut
         with pytest.raises(DirectoryLocked):
             DiskMedium(data, base_of)
@@ -472,7 +470,7 @@ def test_a_seg_read_in_part_then_compacted_is_read_from_its_col(data: Path) -> N
             cache.poll()
             # A window that ends at one segment's newest sample, so no other is
             # read: more would evict the part-read entry from the budget.
-            before, kept = tenant_log(store).segments()[1:3]
+            before, kept = writer_of(store).segments()[1:3]
             older, newer = before.newest_timestamp, kept.newest_timestamp
             assert older is not None
             assert newer is not None
@@ -519,7 +517,7 @@ def test_the_bytes_counted_are_the_bytes_held(data: Path) -> None:
     clock = Clock()
     with ingest(data, clock, retention=False, segment_size=200_000) as store:
         fill(store, clock, range(0, 60_000, 10), hosts="abcdefgh")
-        assert len(tenant_log(store).segments()) >= 5
+        assert len(writer_of(store).segments()) >= 5
     tracemalloc.start()
     try:
         before = tracemalloc.get_traced_memory()[0]
@@ -549,7 +547,7 @@ def _chart_preads(data: Path, history: int) -> tuple[int, tuple[int, int, int]]:
         fill(store, clock, range(0, history, 10))
         while compact_inline(store) is not None:
             pass
-        compacted = sum(s.compacted for s in tenant_log(store).segments())
+        compacted = sum(s.compacted for s in writer_of(store).segments())
     ops = _Counting()
     medium, follower = follower_on(data, ops)
     with medium:

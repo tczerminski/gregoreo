@@ -254,11 +254,10 @@ _CODE_STATE = CODE_STATE
 # How a record goes into a SHA-256 over records: LSN u64|TYPE u8|LENGTH u32,
 # then the payload. A segment's chain hash (PREV_HASH, docs/adr/0027), a
 # catalog generation's CATALOG_END and a `.col` file's physical hash all hash
-# records this way. Here, with the record codec, not in tenant_log where it
-# was first: compacted.py hashes records too and tenant_log imports
-# compacted, so the helper lives in the module both already import. Options
-# were a copy in compacted.py (two definitions of the chain that must agree,
-# nothing making them) or an import of tenant_log from compacted (a cycle).
+# records this way. Here, with the record codec: segments.py, catalog.py,
+# compacted.py and the writer (`ingest`) all hash with it, and all import this
+# module already. The option was a copy where each hashes (definitions of one chain
+# that must agree, nothing making them).
 _HASHED = struct.Struct("<QBI")
 
 
@@ -267,13 +266,13 @@ def hash_record(hasher: hashlib._Hash, lsn: int, rtype: int, payload: bytes) -> 
     hasher.update(payload)
 
 
-# Which log a file belongs to (docs/adr/0027): see tenant_log, which makes it.
+# Which log a file belongs to (docs/adr/0027): the writer (`ingest`) makes it.
 LOG_ID_SIZE = 16
 HASH_SIZE = hashlib.sha256().digest_size
-# SEGMENT_HEADER payload: LOG_ID|START_LSN|PREV_HASH (docs/adr/0027; tenant_log
+# SEGMENT_HEADER payload: LOG_ID|START_LSN|PREV_HASH (docs/adr/0027; segments
 # explains the chain). With the record codec for the reason hash_record is:
 # a `.col` file carries its segment's header verbatim, and compacted.py reads
-# PREV_HASH from it without importing tenant_log.
+# PREV_HASH from it without importing segments.
 _SEGMENT_HEADER = struct.Struct("<16sQ32s")
 
 
@@ -312,12 +311,12 @@ class Encoded:
     newest: int | None = None
 
 
-# The payload codec of WAL records, used by the log (tenant_log.py), the audit
-# log and the snapshot codec. Functions over bytes, not a log class: what
+# The payload codec of WAL records, used by the log (log_reader.py, the writer in `ingest`),
+# the audit log and the snapshot codec. Functions over bytes, not a log class: what
 # writes the records decides where they go (the active segment, the catalog,
 # the audit), and functions only know the format. The single-file log that
 # also lived here (WalEventLog) is removed, docs/adr/0039: one write path,
-# TenantLog.
+# `ingest`'s.
 
 
 def encode_events(events: Sequence[DomainEvent | Decision]) -> Encoded:

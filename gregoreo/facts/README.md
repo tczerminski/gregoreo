@@ -20,9 +20,12 @@ share only what is in this package.
 - `infrastructure/`: the log's formats and their versions (the record
   file, the segment's EVENTS, the snapshot, the `.col`, the catalog, the
   audit), the medium they are written on (`medium.py`, `disk_medium.py`),
-  the log's one reading (`tenant_log.py`, `TenantLog`, and
-  `layout_read.py`), and the audit's follower with its second look
-  (`audit_follower.py`, `second_look.py`). Which file holds which format:
+  the log's one reading (`open_log.py`, `OpenLog`, the files opened, and
+  `log_reader.py`, `LogReader`, the replay, and `files_check.py`,
+  `FilesCheck`, the files held to what the replay said; over
+  `segments.py`, `catalog.py` and `log_checks.py`; and `layout_read.py`),
+  and the audit's follower with its second look (`audit_follower.py`,
+  `second_look.py`). Which file holds which format:
   [formats.md](docs/formats.md).
 - `docs/`: the series phase machine drawn as marble diagrams
   ([checks.md](docs/checks.md), run as tests by
@@ -38,12 +41,18 @@ the [ADRs](../../docs/adr/README.md).
 
 The package writes nothing on its own. A fact is written to the WAL by
 `ingest`, the only writer (ADR 0032), and read back by every process
-through the same types and the same `TenantLog`. The one exception to
-"read-only" is `TenantLog` itself, until `tenant_log.py` is split into a
-reader and a writer (ADR 0065): `ingest` opens it as the writer, and
-every other process, `verify` and the readers beside `ingest` open it, and
-its `DiskMedium`, with `read_only=True`, which creates, writes and syncs
-nothing.
+through the same types and the same `LogReader`, which has no method that
+writes (ADR [0075](../../docs/adr/0075-a-log-reader-and-a-log-writer.md)). Who
+opens a log how:
+
+- `ingest` opens `LogWriter`, its own class and the only one that writes a log: it
+  reads the log through a `LogReader` and takes over what that found, its
+  open files included. It holds the directory's lock.
+- `query` and `verify` open a `LogReader`. `verify`'s full read gives one
+  to a store, which then takes no writes.
+
+Every process but `ingest` opens its `DiskMedium` with `read_only=True`,
+which creates, writes and syncs nothing.
 
 ## Running and testing
 

@@ -28,7 +28,7 @@ from gregoreo.facts.infrastructure.second_look import (
     SecondLook,
     judge,
 )
-from tests.stores import tenant_log
+from tests.stores import writer_of
 
 F, D, S = Look.FOLLOWING, Look.DOUBTING, Look.STOPPED
 CLEAN, IO, DAMAGE, CHANGED = Outcome.CLEAN, Outcome.UNREADABLE, Outcome.DAMAGED, Outcome.CHANGED
@@ -190,7 +190,7 @@ def test_the_series_follower_is_the_machine(tmp_path: Path) -> None:
             list(follower.poll())
             assert follower.look == SecondLook(F)
             # Fails from where the log ends now: the new record is past it.
-            ops.at = file_ends(data, tenant_log(store).segments()[-1].name)
+            ops.at = file_ends(data, writer_of(store).segments()[-1].name)
             fill(store, clock, [30], hosts="a")
             for _ in range(2):
                 list(follower.poll())

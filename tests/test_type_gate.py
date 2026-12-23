@@ -132,6 +132,9 @@ IGNORES = [
     "tests/test_drawn_types.py: def draws(n, m: int) -> None:  # type: ignore[no-untyped-def]",
     # A write to a read-only property, which must fail when it runs too.
     "tests/test_compactor.py: job.state = compactor.Compactor.State.WRITING  # type: ignore[misc]",
+    # A `LogReader` where a log that writes is asked for: were it ever accepted,
+    # the ignore would be unused, and the gate red.
+    "tests/test_store_over_a_reader.py: return reader  # type: ignore[return-value]",
     # Stand-ins a type cannot describe.
     # A subclass of a class made at run time.
     "tests/containers/conftest.py: class Logged(Handler):  # type: ignore[misc]",
@@ -166,7 +169,7 @@ PRAGMAS = [
     "gregoreo/facts/infrastructure/audit_codec.py: case DeliveryRestoredEntry():  # pragma: no branch (the fourteen kinds are every entry)",
     "gregoreo/facts/infrastructure/audit_scanner.py: ):  # pragma: no branch (the three decision kinds are every decision)",
     "gregoreo/facts/infrastructure/column_codec.py: if not isinstance(exponent, int):  # pragma: no cover (finite: refused above)",
-    "gregoreo/facts/infrastructure/tenant_log.py: if reader is None:  # pragma: no cover (`starts` holds the active segment at least)",
+    "gregoreo/facts/infrastructure/log_reader.py: if reader is None:  # pragma: no cover (`starts` holds the active segment at least)",
     "gregoreo/facts/infrastructure/wal.py: if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)",
     "gregoreo/ingest/adapters/remote_write/http_ingest.py: def exit_process() -> NoReturn:  # pragma: no cover (it would end the test run)",
     "gregoreo/ingest/application/store.py: ):  # pragma: no branch (the fourteen kinds are every event)",

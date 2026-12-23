@@ -67,7 +67,7 @@ from bench.remote_write_client import HEADERS, encode_write_request
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType, decode_segment_header
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, parse_records
 from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import WRITE_PATH, IngestServer, serve

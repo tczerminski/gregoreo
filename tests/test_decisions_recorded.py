@@ -70,12 +70,13 @@ from gregoreo.facts.domain.projection import Observer
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog, segment_name
+from gregoreo.facts.infrastructure.segments import segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import restart_tools
-from tests import test_snapshots as snap
 from tests.hypothesis_profiles import examples
 from tests.stores import (
     compact_inline,
@@ -84,7 +85,6 @@ from tests.stores import (
     memory_events,
     open_disk_store,
     quarantined_check,
-    with_log,
 )
 from tests.test_drop_series import store_on
 from tests.test_quarantine import copy_of, files_of
@@ -929,15 +929,15 @@ def test_subscribe_warms_up_with_what_dispatch_would_hand_over() -> None:
 
 
 def _audit_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[Any]]:
-    """What each write of the store hands the audit (TenantLog.audit)."""
+    """What each write of the store hands the audit (LogWriter.audit)."""
     calls: list[list[Any]] = []
-    original = TenantLog.audit
+    original = LogWriter.audit
 
-    def audit(self: TenantLog, entries: Sequence[Audited]) -> None:
+    def audit(self: LogWriter, entries: Sequence[Audited]) -> None:
         calls.append(list(entries))
         return original(self, entries)
 
-    monkeypatch.setattr(TenantLog, "audit", audit)
+    monkeypatch.setattr(LogWriter, "audit", audit)
     return calls
 
 
@@ -1500,8 +1500,8 @@ def test_a_forged_window_quarantines_the_check_at_replay() -> None:
     assert forged.window == Window(6, 1)
     honest = replace(forged, window=Window(7, 1))
     error = ErrorValue("DecisionMismatch", f"recorded {forged} / recomputed {honest}")
-    full = snap.FullRead(copy_of(m), 1 << 20, read_only=True)
-    with with_log(TimeSeriesStore(full, checks(), None, Clock(1_000), read_only=True), full) as s:
+    full = LogReader(copy_of(m), full_read=True)
+    with TimeSeriesStore(full, checks(), None, Clock(1_000)) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
     end = _log(m)[-1].lsn
     with _open(m, checks()) as s:

@@ -340,7 +340,7 @@ def _base_name(base: ast.expr) -> str | None:
 def _overridden(hooks: dict[str, str]) -> set[tuple[str, str]]:
     """(class name, method name) for each method a class in `hooks` overrides:
     every class it inherits from, through the classes of `hooks` themselves
-    (`KeepAll(Reference)`, `Reference(KeepingLog)`, `KeepingLog(TenantLog)`),
+    (`KeepAll(Reference)`, `Reference(KeepingLog)`, `KeepingLog(LogWriter)`),
     by simple name."""
     classes: dict[str, list[tuple[list[str], list[str]]]] = {}
     for path, source in hooks.items():
@@ -425,7 +425,7 @@ def private_overrides(sources: dict[str, str], hooks: dict[str, str]) -> list[st
     patched private does, and which `SLF` accepts (the override and its
     `super()._x()` belong to the subclass). Inheritance is followed through the
     classes of both, by simple name, as the closure guard follows it
-    (`Reference(KeepingLog)`, `KeepingLog(TenantLog)`); the nearest class of
+    (`Reference(KeepingLog)`, `KeepingLog(LogWriter)`); the nearest class of
     `sources` that defines the method is named. One row per override, a second
     override of an already listed method a row of its own. Sorted, one line
     each: `path Class._x (Base)`; no line number, so an edit above the class
@@ -755,21 +755,15 @@ def test_the_private_methods_tests_override_are_listed() -> None:
     # The census of a blind spot ADR 0070 names: an override of a private
     # method of gregoreo's, which `SLF` accepts. Each row is a test tied to a
     # private name; the list only shrinks. A new row is a new tie: drive the
-    # public API instead, or record why not before adding the row. The
-    # `TenantLog` rows go with the `TenantLog` split.
+    # public API instead, or record why not before adding the row.
     found = private_overrides(package(), {**package("tests"), **package("bench")})
     assert found == [
         "tests/containers/conftest.py Logged._read_body (Handler)",
         "tests/containers/conftest.py Logged._reply (Handler)",
-        "tests/stores.py KeepingLog._expected_file (TenantLog)",
-        "tests/stores.py KeepingLog._resolve_compacted (TenantLog)",
         "tests/test_chart_reads.py Deleting._ended (LogSeries)",
         "tests/test_chart_reads.py Removing._ended (LogSeries)",
         "tests/test_decisions_recorded.py BuggyOn66._decide (Check)",
         "tests/test_phases.py SkippingMachine._step (SeriesPhaseMachine)",
-        "tests/test_retention.py Log._check_files (TenantLog)",
-        "tests/test_verify.py Interleaved._check_files (TenantLog)",
-        "tests/test_verify.py Interleaved._replay (TenantLog)",
     ], "\n".join(found)
 
 

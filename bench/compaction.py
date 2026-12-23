@@ -15,7 +15,7 @@ would leave in the hot tail), for each `COL_RECORD_TARGET` asked for
    child does (not timed: the child's CPU, not `ingest`'s);
 3. the records are appended, one by one, to a new `.col` on a
    `DiskMedium` in a temporary directory beside DATA (the same disk), as
-   `TenantLog.write_compaction` appends them in `ingest`: each
+   `LogWriter.write_compaction` appends them in `ingest`: each
    append written, checked by `fstat` and synced (`fdatasync`; Linux only,
    ADR 0052). That time is what `ingest` spends per roll on
    the `.col`, split into slices between requests.
@@ -45,7 +45,7 @@ from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure import wal as wal_module
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType, decode_record, decode_segment_header
-from gregoreo.facts.infrastructure.tenant_log import base_of, compacted_name
+from gregoreo.facts.infrastructure.segments import base_of, compacted_name
 from gregoreo.facts.infrastructure.wal import parse_records
 
 DEFAULT_TARGETS = (compacted.COL_RECORD_TARGET,)

@@ -2,7 +2,7 @@
 
 `verify_log` reads every retained segment of the log, in both forms (a
 `.seg` and a compacted `.col`), with the code that wrote it: a full read
-(`TenantLog(full_read=True)`, the tests' oracle) under a read-only store.
+(`LogReader(full_read=True)`, the tests' oracle) under a read-only store.
 So it accepts exactly what a full-read start accepts.
 
 ## What is checked
@@ -16,6 +16,13 @@ So it accepts exactly what a full-read start accepts.
   as a start restores it. Older snapshots' sections are framed by the codec
   and held by the chain hash. Without `--config` the newest's are framed
   only too, and the report says so (`sections_restored`).
+
+Known limit: a catalog that lost its last entries, those of a segment older
+than the hot tail, passes. The full read finds the definitions in the segments
+and takes the catalog for one that lags. `ingest` starts from the catalog alone
+there and exits 65, so after such a refusal a sound report does not clear the
+catalog (ADR [0075](../../../docs/adr/0075-a-log-reader-and-a-log-writer.md),
+"Known limits").
 
 ## What it reports
 

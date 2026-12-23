@@ -8,7 +8,7 @@ returns, `Admitted`, is what the store then makes durable.
 
 Each case is the store's existing one (tests/test_store.py, test_batch.py,
 test_scraping_store.py), stated against `admit` with a real `SeriesRegistry`, a
-real `ScrapingLeaders` and the log's own encoder (`TenantLog.encode`), so the
+real `ScrapingLeaders` and the log's own encoder (`LogWriter.encode`), so the
 expected values are the store's documented contract, never `admit`'s
 output. The undos are seen through what a later sample of the same batch
 gets: a series ID handed out again, a leader elected again.
@@ -37,9 +37,9 @@ from gregoreo.facts.domain.scraping import (
     ScrapersConfig,
     ScrapingLeaders,
 )
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest.application.admission import Admitted
 from gregoreo.ingest.domain.registry import SeriesRegistry
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 
 CPU = {"__name__": "cpu"}
 CPU_A = {"__name__": "cpu", "host": "a"}
@@ -88,7 +88,7 @@ def _admit(
     registry = SeriesRegistry() if registry is None else registry
     leaders = _leaders() if leaders is None else leaders
     return admit(
-        samples, registry.scratchpad(oldest, newest), leaders.scratchpad(), TenantLog.encode
+        samples, registry.scratchpad(oldest, newest), leaders.scratchpad(), LogWriter.encode
     )
 
 
@@ -112,7 +112,7 @@ def _outcomes(admitted: Admitted) -> tuple[list[Any], list[Any], list[Any], int]
 
 def _encoded_as_the_log_encodes(admitted: Admitted) -> None:
     """One encoding per accepted sample, in order, each the log's own of its events."""
-    assert list(admitted.encoded) == [TenantLog.encode(e) for _, e, _ in admitted.accepted]
+    assert list(admitted.encoded) == [LogWriter.encode(e) for _, e, _ in admitted.accepted]
 
 
 def test_admitted_is_a_frozen_value_with_the_outcome_fields() -> None:

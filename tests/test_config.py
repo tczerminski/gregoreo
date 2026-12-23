@@ -10,9 +10,9 @@ from gregoreo.facts.domain.checks import Check, Duration, Notification, Samples
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application.config import Config, Retention, load_config
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 
 CPU = {"__name__": "cpu"}
 DAY_MS = 24 * 3600 * 1000
@@ -387,7 +387,7 @@ def test_transitions_and_deliveries_carry_the_version() -> None:
     with open_memory_store(medium, [check], Notifier()) as store:
         store.append(CPU, timestamp=1, value=1.0)
     assert [t.version for t in seen] == [check.version]
-    log = TenantLog(medium)
+    log = LogWriter(medium)
     delivered = [r.event for r in log.recover()[1] if isinstance(r.event, Delivered)]
     assert [d.version for e in delivered for d in e.deliveries] == [check.version]
 

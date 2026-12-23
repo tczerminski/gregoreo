@@ -17,7 +17,7 @@ import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from os import PathLike
 from pathlib import Path
-from typing import Any, override
+from typing import TYPE_CHECKING, Any, override
 
 import pytest
 from hypothesis import HealthCheck, event, given, settings
@@ -30,15 +30,11 @@ from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
 from gregoreo.facts.infrastructure.layout_read import read_layout
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import (
-    TenantLog,
-    base_of,
-    compacted_name,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted, WriteAheadLog
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.query import open_explorer, open_series_log
 from gregoreo.query.application.chart import (
     DEFAULT_SPAN_MS,
@@ -59,9 +55,12 @@ from tests.stores import (
     medium_of,
     open_disk_store,
     read_segment,
-    tenant_log,
+    writer_of,
 )
 from tests.test_retention import Clock
+
+if TYPE_CHECKING:
+    from gregoreo.facts.infrastructure.log_reader import LogReader
 
 SIZE = 256
 TTL = 1_000
@@ -124,8 +123,8 @@ def test_points_in_the_window_come_from_the_segs(data: Path) -> None:
     clock = Clock()
     with ingest(data, clock, retention=False) as store:
         written = fill(store, clock, range(0, 400, 10))
-        assert len(tenant_log(store).segments()) > 3
-        assert not any(s.compacted for s in tenant_log(store).segments())
+        assert len(writer_of(store).segments()) > 3
+        assert not any(s.compacted for s in writer_of(store).segments())
     answer = _read(data, A, 100, 300)
     assert answer == {
         "series": A,
@@ -162,7 +161,7 @@ def test_a_window_before_retention_is_beyond_it(data: Path) -> None:
     clock = Clock()
     with ingest(data, clock) as store:
         written = fill(store, clock, range(0, 3_000, 10))
-        oldest = tenant_log(store).segments()[0]
+        oldest = writer_of(store).segments()[0]
         assert oldest.start > 0  # retention deleted the first segments
     kept = [t for lab, t, _ in written if lab == A]
     answer = _read(data, A, 0, 3_000)
@@ -227,7 +226,7 @@ def test_a_dropped_series_below_the_hot_tail_still_resolves(data: Path) -> None:
         store.drop_series({"host": "a"}, "gone")
         fill(store, clock, range(100, 600, 10), hosts="b")
         assert first is not None
-        assert tenant_log(store).hot_tail_start() > first
+        assert writer_of(store).hot_tail_start() > first
     assert _read(data, A, 0, 100, as_of=first)["points"] == [(10, 1.0)]
 
 
@@ -240,7 +239,7 @@ def test_a_col_being_written_beside_its_seg_is_not_read(data: Path) -> None:
         start = store.compactable()
         assert start is not None
         built = compacted.build(
-            tenant_log(store).log_id, start, read_segment(medium_of(store), start)
+            writer_of(store).log_id, start, read_segment(medium_of(store), start)
         )
         assert store.compaction_begin(start)
         assert store.compaction_write(start, built.records[:2])
@@ -338,7 +337,7 @@ class Counting(LogSeries):
 def test_a_segment_deleted_between_list_and_read_is_read_again(data: Path) -> None:
     store, clock = _busy(data)
     try:
-        victim = tenant_log(store).segments()[0].name
+        victim = writer_of(store).segments()[0].name
         done: list[int] = []
 
         def hook(name: str) -> None:
@@ -363,7 +362,7 @@ def test_a_log_that_moves_under_every_pass_is_a_note_never_an_exception(data: Pa
     try:
         # Each time the oldest segment is opened, ingest deletes it first.
         def hook(name: str) -> None:
-            if name == tenant_log(store).segments()[0].name:
+            if name == writer_of(store).segments()[0].name:
                 _retention_deletes_the_oldest(store, clock)
 
         Counting.passes = 0
@@ -388,7 +387,7 @@ def test_a_segment_retention_deletes_after_it_was_read_is_accepted(data: Path) -
 
         class Deleting(LogSeries):
             @override
-            def _ended(self, log: TenantLog) -> dict[int, bool]:
+            def _ended(self, log: LogReader) -> dict[int, bool]:
                 if not done:
                     done.append(_retention_deletes_the_oldest(store, clock))
                 return super()._ended(log)
@@ -411,7 +410,7 @@ def test_a_segment_retention_deletes_as_the_active_one_is_opened_is_read_again(d
     # fact went into, and misses the oldest file. Read again, it is whole.
     store, clock = _busy(data)
     try:
-        active = tenant_log(store).segments()[-1].name
+        active = writer_of(store).segments()[-1].name
         done: list[int] = []
 
         def hook(name: str) -> None:
@@ -431,7 +430,7 @@ def test_a_segment_retention_deletes_as_the_active_one_is_opened_is_read_again(d
 
 def test_an_rm_of_a_middle_segment_under_the_read_is_a_note(data: Path) -> None:
     store, _ = _busy(data)
-    middle = tenant_log(store).segments()[2].name
+    middle = writer_of(store).segments()[2].name
     store.close()
 
     def hook(name: str) -> None:
@@ -449,12 +448,12 @@ def test_an_rm_of_a_middle_segment_under_the_read_is_a_note(data: Path) -> None:
 
 def test_an_rm_of_the_active_segment_after_it_was_read_is_a_note(data: Path) -> None:
     store, _ = _busy(data)
-    active = tenant_log(store).segments()[-1].name
+    active = writer_of(store).segments()[-1].name
     store.close()
 
     class Removing(LogSeries):
         @override
-        def _ended(self, log: TenantLog) -> dict[int, bool]:
+        def _ended(self, log: LogReader) -> dict[int, bool]:
             (data / active).unlink()
             return super()._ended(log)
 
@@ -530,7 +529,7 @@ def test_the_read_writes_nothing_and_takes_no_lock_beside_the_writer(data: Path)
         fill(store, clock, range(0, 3_000, 10))
         assert compact_inline(store) is not None
         # A torn tail too, which a start would cut.
-        with open(data / tenant_log(store).segments()[-1].name, "ab") as tail:
+        with open(data / writer_of(store).segments()[-1].name, "ab") as tail:
             tail.write(b"\x01\x02\x03")
         with pytest.raises(DirectoryLocked):  # the writer holds the directory
             DiskMedium(data, base_of)
@@ -552,12 +551,14 @@ def test_the_read_writes_nothing_and_takes_no_lock_beside_the_writer(data: Path)
 
 def test_the_layout_is_the_manifest_a_local_start_reads(data: Path) -> None:
     # The read verify compares before and after a pass, and the chart after one.
+    from gregoreo.facts.infrastructure.log_reader import LogReader
+
     store, _ = _busy(data)
-    entries = tuple((e.start, e.compacted) for e in tenant_log(store).manifest())
-    active = tenant_log(store).segments()[-1].start
+    entries = tuple((e.start, e.compacted) for e in writer_of(store).manifest())
+    active = writer_of(store).segments()[-1].start
     store.close()
     with DiskMedium(data, base_of, read_only=True) as medium:
-        assert read_layout(TenantLog(medium, read_only=True)) == Layout(entries, active)
+        assert read_layout(LogReader(medium)) == Layout(entries, active)
         assert verify_log(medium, None).start == entries[0][0]
 
 
@@ -567,14 +568,16 @@ def test_the_layout_is_the_manifest_a_local_start_reads(data: Path) -> None:
 @pytest.fixture
 def segment_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """The segments read for a series, by start, as `segment_series` is asked."""
-    asked: list[int] = []
-    real = TenantLog.segment_series
+    from gregoreo.facts.infrastructure.log_reader import LogReader
 
-    def spy(self: TenantLog, start: int, *args: Any) -> Iterator[tuple[int, int, float]]:
+    asked: list[int] = []
+    real = LogReader.segment_series
+
+    def spy(self: LogReader, start: int, *args: Any) -> Iterator[tuple[int, int, float]]:
         asked.append(start)
         return real(self, start, *args)
 
-    monkeypatch.setattr(TenantLog, "segment_series", spy)
+    monkeypatch.setattr(LogReader, "segment_series", spy)
     return asked
 
 
@@ -584,7 +587,7 @@ def test_the_hot_tail_is_read_once_by_the_replay_not_again(
     clock = Clock()
     with ingest(data, clock, retention=False) as store:
         written = fill(store, clock, range(0, 400, 10))
-        hot_tail = [s.start for s in tenant_log(store).segments()[-2:]]
+        hot_tail = [s.start for s in writer_of(store).segments()[-2:]]
     answer = _read(data, A, 0, 1_000)
     assert answer["points"] == _expected(written, A, 0, 1_000)
     assert segment_reads
@@ -599,7 +602,7 @@ def test_segments_the_series_is_past_the_window_in_are_not_read(
     clock = Clock()
     with ingest(data, clock, retention=False) as store:
         written = fill(store, clock, range(0, 600, 10))
-        segments = tenant_log(store).segments()
+        segments = writer_of(store).segments()
     # The first segment holding a sample at or past the end is the last read:
     # the next one's snapshot says the series is past it.
     last = next(
@@ -620,7 +623,7 @@ def test_a_segment_retention_deleted_is_not_read_while_its_file_waits(data: Path
     # retention: never both.
     store, clock = _busy(data)
     try:
-        oldest = tenant_log(store).segments()[0]
+        oldest = writer_of(store).segments()[0]
         kept = (data / oldest.name).read_bytes()
         _retention_deletes_the_oldest(store, clock)
         before = _read(data, A, 0, 10**9)
@@ -640,14 +643,20 @@ def test_a_segment_retention_deleted_is_not_read_while_its_file_waits(data: Path
 
 def _memory_log(times: range = range(0, 400, 10)) -> MemoryMedium:
     m, clock = MemoryMedium(), Clock()
-    store = TimeSeriesStore(TenantLog(m, SIZE, new_log_id=lambda: bytes(16)), (), clock=clock)
+    store = TimeSeriesStore(LogWriter(m, SIZE, new_log_id=lambda: bytes(16)), (), clock=clock)
     fill(store, clock, times)
     store.close()
     return m
 
 
+def _starts(m: MemoryMedium) -> list[int]:
+    return sorted(base_of(name) for name in m.names() if name.startswith("wal/"))
+
+
 def test_the_log_refuses_its_reads_before_recovery() -> None:
-    log = TenantLog(_memory_log(), SIZE)
+    from gregoreo.facts.infrastructure.log_reader import LogReader
+
+    log = LogReader(_memory_log())
     with pytest.raises(RuntimeError, match="recover first"):
         log.catalog_entries()
     with pytest.raises(RuntimeError, match="recover first"):
@@ -656,27 +665,33 @@ def test_the_log_refuses_its_reads_before_recovery() -> None:
 
 
 def test_a_segments_snapshot_is_read_whatever_its_form_and_reading_state() -> None:
+    from gregoreo.facts.infrastructure.log_reader import LogReader
+
     m = _memory_log()
-    log = TenantLog(m, SIZE, read_only=True)
+    log = LogReader(m)
     for _ in log.recover()[1]:
         pass
     starts = log.replay_starts()
-    *older, hot_, active = [s.start for s in log.segments()]
+    *older, hot_, active = _starts(m)
     assert starts == [hot_, active]
     assert older
     for start in [*older, hot_, active]:
         assert log.snapshot_of(start).lsn == start
     # Read again after: the files read the same, the hot tail's included.
-    assert list(log.read_series([1], 0, 1_000)) == list(log.read_series([1], 0, 1_000))
+    series = [list(log.segment_series(start, [1], 0, 1_000)) for start in [*older, hot_]]
+    assert all(series)
+    assert [list(log.segment_series(s, [1], 0, 1_000)) for s in [*older, hot_]] == series
     log.close()
 
 
 def test_a_segment_without_a_whole_snapshot_is_refused_when_its_snapshot_is_asked() -> None:
+    from gregoreo.facts.infrastructure.log_reader import LogReader
+
     m = _memory_log()
-    log = TenantLog(m, SIZE, read_only=True)
+    log = LogReader(m)
     for _ in log.recover()[1]:
         pass
-    oldest = log.segments()[0].start
+    oldest = _starts(m)[0]
     name = segment_name(oldest)
     m.replace(name, m.content(name)[:1], oldest)  # the header only: frames fine, no snapshot
     with pytest.raises(WALCorrupted, match=f"segment {oldest} has no complete snapshot"):
@@ -741,7 +756,7 @@ def test_the_points_are_the_samples_written_in_the_window_from_seg_or_col(
             # holds the first batch, is then compactable, so the `.col` side
             # below always reads a `.col`, never the `.seg` again.
             t = rows[-1][0][1]
-            while len(tenant_log(store).segments()) < 3:
+            while len(writer_of(store).segments()) < 3:
                 t += 1
                 store.append({**CPU, "host": "z"}, t, 0.0)
             for host in hosts:

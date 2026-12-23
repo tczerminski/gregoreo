@@ -100,6 +100,17 @@ from gregoreo.facts.infrastructure.audit_codec import (
     kind_of,
     write_records,
 )
+from gregoreo.facts.infrastructure.catalog import (
+    CatalogHeader,
+    decode_catalog,
+    decode_catalog_drops,
+    decode_catalog_end,
+    decode_catalog_header,
+    encode_catalog,
+    encode_catalog_drops,
+    encode_catalog_end,
+    encode_catalog_header,
+)
 from gregoreo.facts.infrastructure.column_codec import (
     decode_block,
     decode_timestamps,
@@ -138,19 +149,7 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_series_dropped,
 )
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import (
-    FRAMING,
-    CatalogHeader,
-    SegmentReader,
-    decode_catalog,
-    decode_catalog_drops,
-    decode_catalog_end,
-    decode_catalog_header,
-    encode_catalog,
-    encode_catalog_drops,
-    encode_catalog_end,
-    encode_catalog_header,
-)
+from gregoreo.facts.infrastructure.segments import FRAMING, SegmentReader
 from gregoreo.facts.infrastructure.wal import (
     HEADER_SIZE,
     MAX_PAYLOAD_SIZE,

@@ -13,7 +13,8 @@ two other packages (ADR 0040, "Who builds, who writes, who commits"):
   (`Compactor`): it starts the build for the segment the store names, and
   reads the child's output as it comes.
 - **The write and the commit**, on `ingest`'s one thread, between
-  requests: the records appended in slices, then the `SegmentCompacted`
+  requests (`Compaction`, in `gregoreo/ingest/infrastructure/compaction.py`,
+  for the `.col` itself): the records appended in slices, then the `SegmentCompacted`
   fact (synced and audited), then the `.seg` deleted.
 
 ## The Compactor's states
@@ -56,8 +57,9 @@ exits with 70.
 ## The boundary
 
 `ingest` knowing the build, in `compactor.py` and `build_child.py`, is two of
-the three allow-listed exceptions to "`ingest` does not know the `.col`
-format" (ADR 0065). When `compact` is its own process, the build and its
+the six allow-listed exceptions to "`ingest` does not know the `.col`
+format" (ADR [0065](../../../docs/adr/0065-one-directory-per-process.md), amended
+2026-12-23). When `compact` is its own process, the build and its
 scheduling move here, and the commit reaches `ingest` as a reported fact
 through the ingest port.
 

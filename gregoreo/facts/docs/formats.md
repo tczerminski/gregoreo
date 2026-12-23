@@ -19,7 +19,7 @@ segment's snapshot, which comes right after its header, is refused by
 | `wal/<start>.seg` | a segment: its header, its snapshot, then the facts as EVENTS records | `facts/infrastructure/event_log.py`, `facts/infrastructure/wire.py`, `facts/infrastructure/decision_codec.py` | none in its header | ADR [0025](../../../docs/adr/0025-segments-and-series-catalog.md), [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md) |
 | the snapshot at a segment's start | the state a start needs, cut into payloads | `facts/infrastructure/snapshot_codec.py` | `_VERSION` | ADR [0027](../../../docs/adr/0027-snapshot-at-the-start-of-each-segment.md) |
 | `wal/<start>.col` | a closed segment compacted to columns, expanded back byte for byte | `facts/infrastructure/compacted.py`, `facts/infrastructure/column_codec.py` | `FORMAT_VERSION` | ADR [0040](../../../docs/adr/0040-compacted-segments.md) |
-| `series.<lsn>.catalog` | the series catalog | `facts/infrastructure/tenant_log.py` | none in its header | ADR [0025](../../../docs/adr/0025-segments-and-series-catalog.md) |
+| `series.<lsn>.catalog` | the series catalog | `facts/infrastructure/catalog.py` | none in its header | ADR [0025](../../../docs/adr/0025-segments-and-series-catalog.md) |
 | `audit.log` | every domain fact but raw data, kept past retention | `facts/infrastructure/audit_log.py`, `facts/infrastructure/audit_codec.py`, `facts/infrastructure/audit_scanner.py`, `facts/infrastructure/phase_entry_codec.py` | `AUDIT_FORMAT_VERSION` | ADR [0031](../../../docs/adr/0031-audit-log.md) |
 
 How the files are read and written:
@@ -28,8 +28,17 @@ How the files are read and written:
   memory medium for tests; `facts/infrastructure/disk_medium.py` is the same port
   over one data directory (ADR [0023](../../../docs/adr/0023-core-first-over-a-storage-medium.md),
   [0039](../../../docs/adr/0039-the-disk-medium.md)).
-- `facts/infrastructure/tenant_log.py` (`TenantLog`) is the log's one reading of
-  those files: segments, catalog and audit, a local start or a full read.
+- `facts/infrastructure/log_reader.py` (`LogReader`) is the log's one reading of
+  those files: segments, catalog and audit, a local start or a full read;
+  `facts/infrastructure/open_log.py` (`OpenLog`) opens them for it, and
+  `facts/infrastructure/files_check.py` (`FilesCheck`) holds them, once read, to
+  what the log says of them.
+  `ingest/infrastructure/log_writer.py` (`LogWriter`), in `ingest` alone, writes
+  them, over that reader: a `.col` through
+  `ingest/infrastructure/compaction.py` (`Compaction`), the catalog through
+  `ingest/infrastructure/catalog_writer.py` (`CatalogWriter`). `facts/infrastructure/segments.py` names a segment's file, reads its
+  records in order and holds the segments a log retains (`RetainedSegments`), and `facts/infrastructure/log_checks.py` holds the rules
+  the log obeys as it is read.
   `facts/infrastructure/layout_read.py` reads the log's layout as a start does.
 - `facts/infrastructure/audit_follower.py` follows `audit.log` from a process that
   never writes it, and `facts/infrastructure/second_look.py` judges what a

@@ -6,6 +6,7 @@ restart, and an alert it held open is closed by the drop, which says so.
 
 import contextlib
 import dataclasses
+import itertools
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
@@ -27,12 +28,9 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Cause, Check, Duration, SeriesPhase
 from gregoreo.facts.domain.scraping import ScrapersConfig
-from gregoreo.facts.infrastructure.event_log import Encoded, RecordType
-from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
-from gregoreo.facts.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure.catalog import (
     CatalogDrop,
     CatalogHeader,
-    TenantLog,
     catalog_name,
     decode_catalog_drops,
     decode_catalog_end,
@@ -41,11 +39,16 @@ from gregoreo.facts.infrastructure.tenant_log import (
     encode_catalog_end,
     encode_catalog_header,
 )
+from gregoreo.facts.infrastructure.event_log import Encoded, RecordType
+from gregoreo.facts.infrastructure.log_reader import LogReader
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.store import EventLog
 from gregoreo.ingest.domain.registry import DuplicateSeries, SeriesRegistry
+from gregoreo.ingest.infrastructure.catalog_writer import CatalogWriter
+from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import medium_tools, restart_tools
 from tests.faults import for_each_failure
 from tests.stores import (
@@ -54,11 +57,12 @@ from tests.stores import (
     delete_oldest,
     forge_snapshots,
     holds,
+    locked_reader,
     log_of,
     open_test_store,
-    tenant_log,
     whole_records,
     with_log,
+    writer_of,
     written,
 )
 from tests.test_compacted import with_offsets
@@ -87,7 +91,7 @@ def store_on(
     *,
     segment_size: int = 1 << 20,
     retention: Retention | None = None,
-    log: Callable[..., EventLog[Encoded]] = TenantLog,
+    log: Callable[..., EventLog[Encoded]] = LogWriter,
     scrapers: ScrapersConfig | None = None,
 ) -> TimeSeriesStore:
     shard_log = log(m, segment_size, new_log_id=lambda: LOG)
@@ -118,9 +122,9 @@ def _hosts(store: TimeSeriesStore) -> dict[str, SeriesId]:
     return {dict(labels.pairs)["host"]: sid for sid, labels, _ in store.latest(CPU)}
 
 
-def _log_only(m: Medium, *, full_read: bool = False) -> TenantLog:
+def _log_only(m: Medium, *, full_read: bool = False) -> LogWriter:
     """The medium's log, recovered, without a store: to write what a store never would."""
-    log = TenantLog(m, 1 << 20, full_read=full_read)
+    log = LogWriter(m, 1 << 20, new_reader=locked_reader(full_read=full_read))
     list(log.recover()[1])
     log.finish_recovery()
     return log
@@ -234,7 +238,7 @@ def test_an_undelivered_firing_then_a_drop_delivers_both_in_order() -> None:
         assert all(isinstance(n, AlertTransition) for n in s.pending)  # no check removed
         owed = [(n.to_state, n.cause) for n in s.pending if isinstance(n, AlertTransition)]
         assert owed == [(FIRING, Cause.SAMPLE), (OK, Cause.SERIES_DROPPED)]
-    for log in (TenantLog, FullReplay):
+    for log in (LogWriter, FullReplay):
         notifier = restart_tools.Notifier()
         with store_on(m.crash(), Clock(), hot(), notifier, log=log):
             pass
@@ -319,7 +323,7 @@ def test_a_dropped_series_stays_dropped_after_restart_on_every_path() -> None:
     for t in range(2, 20):
         clock.now = t
         m = m.crash()
-        for log in (FullReplay, TenantLog):
+        for log in (FullReplay, LogWriter):
             m, other = medium_tools.fork(m)
             with store_on(other, clock, retention=ttl, segment_size=64, log=log) as s:
                 assert _hosts(s) == {"b": SeriesId(2)}
@@ -369,7 +373,7 @@ def test_an_aged_out_drop_reaches_nobody_as_an_event() -> None:
     # the registry, a configured or subscribed check, a plain projection,
     # or a reader of the log.
     m, clock, _ = _aged_out_drop()
-    for log in (TenantLog, FullReplay):
+    for log in (LogWriter, FullReplay):
         m, other = medium_tools.fork(m)
         recorder = Recorder()
         hot = Check("hot", CPU, 50.0)
@@ -401,7 +405,7 @@ def test_ids_are_not_reused_after_the_highest_aged_out_with_its_drop() -> None:
             s.append_batch([(host("a"), t, 1.0), (host("b"), t, 1.0)])
         assert log_of(s).segments()[0].start > drop
     m = m.crash()
-    for log in (TenantLog, FullReplay):
+    for log in (LogWriter, FullReplay):
         m, other = medium_tools.fork(m)
         with store_on(other, clock, segment_size=32, retention=_TTL, log=log) as s:
             assert _hosts(s) == {"a": SeriesId(1), "b": SeriesId(2)}
@@ -703,7 +707,7 @@ def _stale_snapshot(stale: str) -> MemoryMedium:
             # The newest samples alike, as the codec requires them to agree.
             times = {sid: sample.timestamp for sid, (sample, _) in newest.items()}
             forge_snapshots(
-                tenant_log(s),
+                writer_of(s),
                 lambda taken: dataclasses.replace(
                     taken, last_timestamps=times, newest_samples=newest
                 ),
@@ -858,7 +862,7 @@ def test_ids_are_not_reused_after_the_highest_was_compacted_away() -> None:
         SeriesId(1),
         SeriesId(2),
     ]
-    for log in (TenantLog, FullReplay):
+    for log in (LogWriter, FullReplay):
         m, other = medium_tools.fork(m)
         with store_on(other, clock, segment_size=32, retention=_TTL, log=log) as s:
             assert _hosts(s) == {"a": SeriesId(1), "b": SeriesId(2)}
@@ -901,6 +905,91 @@ def test_a_crash_after_the_new_generation_and_before_the_old_delete_keeps_the_ne
         with store_on(m, clock) as s:
             assert _hosts(s) == {"b": SeriesId(2)}
         assert medium_tools.generations(m.crash()) == [new]
+
+
+def test_a_drop_that_left_the_catalog_leaves_it_once() -> None:
+    m, _, _ = _aged_out_drop()
+    log = _log_only(m)
+    assert log.compact_catalog(3) is True
+    after = medium_tools.files(m)
+    assert log.compact_catalog(3) is False
+    assert medium_tools.files(m) == after
+
+
+def test_a_generation_whose_old_file_stays_is_the_catalog_from_its_end_on() -> None:
+    # The old file's delete fails, an I/O error, and the process lives on: the
+    # new header has promised the IDs below 7, so none may be handed out.
+    for n in itertools.count(1):
+        spy = medium_tools.PortSpy(_aged_out_drop()[0])
+        log = _log_only(spy)
+        assert log.next_series_id() == 3
+        spy.fail_at(n)
+        with pytest.raises(OSError, match="injected at") as failure:
+            log.compact_catalog(7)
+        if "delete" in str(failure.value):
+            assert log.next_series_id() == 7
+            return
+
+
+def test_two_generations_by_one_writer_leave_the_second_alone() -> None:
+    # Each deletes the one before it, and the next series ID only rises.
+    m, _, _ = _aged_out_drop()
+    log = LogWriter(m, 1)
+    list(log.recover()[1])
+    log.finish_recovery()
+    log.audit([])
+
+    def catalogs() -> list[str]:
+        return [name for name in m.names() if name.endswith(".catalog")]
+
+    end = log.segments()[-1].end
+    assert log.compact_catalog(7) is True
+    assert catalogs() == [catalog_name(end)]
+    log.append(SeriesDropped((SeriesId(2),), DropReason.OPERATOR, "", 0))
+    log.audit([])
+    dropped_in = log.segments()[-1].start
+    assert log.roll(empty_snapshot)
+    while log.segments()[0].start <= dropped_in:
+        delete_oldest(log)
+        log.audit([])
+    later = log.segments()[-1].end
+    assert log.compact_catalog(4) is True
+    assert catalogs() == [catalog_name(later)]
+    assert log.next_series_id() == 7
+    log.close()
+
+
+def test_a_closed_log_compacts_no_catalog() -> None:
+    # A closed log can't say where it ends: refused, also when nothing can leave,
+    # where an open one answers False.
+    m, _, _ = _aged_out_drop()
+    log = _log_only(m)
+    assert log.compact_catalog(3) is True
+    assert log.compact_catalog(3) is False
+    before = medium_tools.files(m)
+    log.close()
+    with pytest.raises(RuntimeError, match="WAL closed"):
+        log.compact_catalog(3)
+    assert medium_tools.files(m) == before
+
+
+def test_a_new_generation_forgets_what_left_the_catalog() -> None:
+    # A log that drops series for years: what it knows of one goes with it.
+    medium, _, drop = _aged_out_drop()
+    reader = LogReader(medium, locked=True)
+    for _ in reader.recover()[1]:
+        pass
+    catalog = CatalogWriter(medium, reader.take_over())
+    first = min(int(n[4:-4]) for n in medium.names() if n.startswith("wal/"))
+    held = {lsn for lsn in range(first) if lsn in catalog}
+    assert drop in held
+    # Only a segment that starts after the drop holds nothing of its series.
+    assert not catalog.compact(drop, 1_000_000, 3)
+    assert catalog.compact(first, 1_000_000, 3)
+    left = held - {lsn for lsn in range(first) if lsn in catalog}
+    assert drop in left
+    assert len(left) == 2  # the drop, and the definition of its series
+    catalog.close()
 
 
 def test_compaction_refuses_a_next_series_id_already_handed_out_before_writing() -> None:
@@ -984,7 +1073,7 @@ def test_restart_after_the_drop_segment_is_gone_but_before_compaction_keeps_the_
     # anything of a: a stays dropped, and the next roll compacts.
     m, clock, _ = _aged_out_drop()
     assert medium_tools.generations(m) == [CATALOG]
-    for log in (TenantLog, FullReplay):
+    for log in (LogWriter, FullReplay):
         m, other = medium_tools.fork(m)
         later = Clock(clock.now + 1)
         with store_on(other, later, segment_size=32, retention=_TTL, log=log) as s:
@@ -1013,9 +1102,12 @@ def test_catalog_files_without_a_complete_generation_are_refused() -> None:
     m, _ = _highest_compacted()
     name, records = _generation(m)
     end = next(i for i, r in enumerate(records) if r[1] == RecordType.CATALOG_END)
+    _, rtype, payload = records[end]
     del records[end:]  # as a crash while writing it would leave it, with no older one
     m.replace(name, records)
     restart_tools.refuses(m, "no complete catalog generation", checks=[])
+    m.replace(name, [(0, rtype, payload)])  # an end that ends nothing: damage, no crash's
+    restart_tools.refuses(m, "^no complete catalog generation$", checks=[])
 
 
 def test_a_catalog_end_counting_other_records_is_refused() -> None:

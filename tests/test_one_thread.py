@@ -28,7 +28,7 @@ import pytest
 from gregoreo.__main__ import ready
 from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import PATH, serve
 from gregoreo.ingest.application.config import load_config

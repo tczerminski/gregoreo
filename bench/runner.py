@@ -31,7 +31,7 @@ from bench.workload import Anomaly, Workload
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import (

@@ -53,8 +53,8 @@ REPLAY = "tests/containers/test_codec_corpus.py::test_the_committed_corpora_repl
 # Files whose change must run the replay on a pull request: everything it
 # runs through. The replay (bench.corpus_compare.compare) drives the store on
 # a DiskMedium through remote write, so it reaches the codec, the WAL (wal,
-# event_log, tenant_log, disk_medium) and the compacted segment in
-# gregoreo/facts/infrastructure/, compaction and the serve loop in
+# event_log, disk_medium) and the compacted segment in
+# gregoreo/facts/infrastructure/, the log's writer, compaction and the serve loop in
 # gregoreo/ingest/infrastructure/, the ingest path in
 # gregoreo/ingest/adapters/remote_write/; in bench/ the corpora, their reader, the
 # remote-write client and the pinned VictoriaMetrics image; in tests/ its own
@@ -64,7 +64,7 @@ REPLAY_PATHS = [
     "gregoreo/facts/infrastructure/column_codec.py",
     "gregoreo/facts/infrastructure/wal.py",
     "gregoreo/facts/infrastructure/event_log.py",
-    "gregoreo/facts/infrastructure/tenant_log.py",
+    "gregoreo/ingest/infrastructure/log_writer.py",
     "gregoreo/facts/infrastructure/disk_medium.py",
     "gregoreo/ingest/infrastructure/compactor.py",
     "gregoreo/facts/infrastructure/compacted.py",

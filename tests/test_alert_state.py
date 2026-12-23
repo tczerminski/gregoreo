@@ -53,7 +53,7 @@ from gregoreo.facts.infrastructure.event_log import (
     decode_delivered,
     decode_record,
 )
-from gregoreo.facts.infrastructure.tenant_log import base_of, segment_name
+from gregoreo.facts.infrastructure.segments import base_of, segment_name
 from gregoreo.facts.infrastructure.wal import (
     HEADER_SIZE,
     WALCorrupted,

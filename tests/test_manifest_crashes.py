@@ -39,18 +39,22 @@ from gregoreo.facts.domain.series import (
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType, decode_retention_forced
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, RecordFile
-from gregoreo.facts.infrastructure.tenant_log import (
-    TenantLog,
-    base_of,
-    compacted_name,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import restart_tools
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
-from tests.stores import compact_inline, copied, definitions, forge_snapshots, log_of, with_log
+from tests.stores import (
+    compact_inline,
+    copied,
+    definitions,
+    forge_snapshots,
+    locked_reader,
+    log_of,
+    with_log,
+)
 from tests.test_compaction_crashes import opened_medium
 from tests.test_disk_crashes import Unsynced
 from tests.test_manifest import manifest_agrees
@@ -69,7 +73,7 @@ def _checks() -> list[Any]:
     return [Check("hot", CPU, threshold=0.5, resolve_debounce=Duration(1))]
 
 
-def _bad_snapshot(log: TenantLog, *args: Any, **kwargs: Any) -> TimeSeriesStore:
+def _bad_snapshot(log: LogWriter, *args: Any, **kwargs: Any) -> TimeSeriesStore:
     """A store whose snapshot the codec refuses (a newest sample of no series):
     every roll raises ValueError before anything of it is written."""
     bad = {SeriesId(999): (Sample(0, 0.0), 0)}
@@ -194,16 +198,18 @@ SCENARIOS: dict[str, Scenario] = {
 # --- the models, the run and the rule ------------------------------------------------
 
 
-def _full_read(m: Medium) -> TenantLog:
-    return TenantLog(m, _SEGMENT_SIZE, new_log_id=lambda: _LOG_ID, full_read=True)
+def _full_read(m: Medium) -> LogWriter:
+    return LogWriter(
+        m, _SEGMENT_SIZE, new_log_id=lambda: _LOG_ID, new_reader=locked_reader(full_read=True)
+    )
 
 
-def _local(m: Medium) -> TenantLog:
-    return TenantLog(m, _SEGMENT_SIZE, new_log_id=lambda: _LOG_ID)
+def _local(m: Medium) -> LogWriter:
+    return LogWriter(m, _SEGMENT_SIZE, new_log_id=lambda: _LOG_ID)
 
 
 # The restart's log: the full read, and the local start (the default).
-RESTARTS: dict[str, Callable[[Medium], TenantLog]] = {"full_read": _full_read, "local": _local}
+RESTARTS: dict[str, Callable[[Medium], LogWriter]] = {"full_read": _full_read, "local": _local}
 
 Answers = tuple[Any, ...]
 
@@ -308,7 +314,7 @@ def _open(
     scenario: Scenario,
     m: Medium,
     clock: Clock,
-    log: Callable[[Medium], TenantLog] | None = None,
+    log: Callable[[Medium], LogWriter] | None = None,
     store: Callable[..., TimeSeriesStore] | None = None,
 ) -> TimeSeriesStore:
     shard_log = (log or _local)(m)

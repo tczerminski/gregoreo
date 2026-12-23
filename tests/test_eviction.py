@@ -33,13 +33,20 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks.base import MalformedState
 from gregoreo.facts.infrastructure.event_log import encode_retention_forced
 from gregoreo.facts.infrastructure.medium import MemoryMedium, MemoryRecordFile
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools, restart_tools
-from tests.stores import forge_snapshots, log_of, open_test_store, tenant_log, with_log
+from tests.stores import (
+    forge_snapshots,
+    locked_reader,
+    log_of,
+    open_test_store,
+    with_log,
+    writer_of,
+)
 from tests.test_manifest import read_head
 
 LOG = bytes(16)
@@ -330,7 +337,7 @@ def _store(
     retention: Retention | None = None,
     clock: Callable[[], int] | None = None,
 ) -> TimeSeriesStore:
-    log = TenantLog(m, segment_size, new_log_id=lambda: LOG)
+    log = LogWriter(m, segment_size, new_log_id=lambda: LOG)
     try:
         return with_log(
             TimeSeriesStore(log, (), None, clock=clock or Clock(), retention=retention), log
@@ -426,7 +433,7 @@ def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted: int
     # segments to go, plus their facts, so its retention pass deletes
     # exactly those. A TTL would refuse cpu's old sample as TooOld, hiding
     # the answer the eviction gives (OutOfOrderSample).
-    def run(store: TimeSeriesStore, log: TenantLog) -> int:
+    def run(store: TimeSeriesStore, log: LogWriter) -> int:
         """cpu at 1, mem until the third segment, cpu again: its timestamp."""
         store.append(CPU, 1, 1.0)
         t = 2
@@ -438,14 +445,14 @@ def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted: int
         assert len(log.segments()) == count  # no roll: the registry holds both
         return t
 
-    def roll(store: TimeSeriesStore, log: TenantLog, t: int) -> None:
+    def roll(store: TimeSeriesStore, log: LogWriter, t: int) -> None:
         active = log.segments()[-1].start
         while log.segments()[-1].start == active:
             t += 1
             store.append(MEM, t, float(t))
 
     twin_medium = MemoryMedium()
-    twin_log = TenantLog(twin_medium, 128, new_log_id=lambda: LOG)
+    twin_log = LogWriter(twin_medium, 128, new_log_id=lambda: LOG)
     twin = with_log(TimeSeriesStore(twin_log, (), None, clock=Clock(10)), twin_log)
     roll(twin, twin_log, run(twin, twin_log))
     segments = twin_log.segments()
@@ -458,7 +465,7 @@ def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted: int
     twin.close()
     m, clock = MemoryMedium(), Clock(10)
     retention = Retention(ttl_ms=10**12, max_disk_bytes=limit)
-    log = TenantLog(m, 128, new_log_id=lambda: LOG)
+    log = LogWriter(m, 128, new_log_id=lambda: LOG)
     store = with_log(TimeSeriesStore(log, (), None, clock=clock, retention=retention), log)
     t = run(store, log)
     assert [s.timestamp for _, _, s in store.held(CPU)] == [1, t]
@@ -524,7 +531,7 @@ def test_a_roll_reads_no_segment(retention: Retention | None) -> None:
     for t in range(1, 4):
         store.append(CPU, t, 1.0)
     count = len(log_of(store).segments())
-    existing = {s.name for s in tenant_log(store).segments()}
+    existing = {s.name for s in writer_of(store).segments()}
     m.reads.clear()
     t = 4
     while len(log_of(store).segments()) == count:
@@ -537,7 +544,7 @@ def test_a_roll_reads_no_segment(retention: Retention | None) -> None:
     assert not existing & set(m.reads), m.reads
     assert len(log_of(store).segments()) == count + 1  # nothing was deleted
     assert {n: c for n, c in m.reads.items() if n.startswith("wal/")} == {
-        tenant_log(store).segments()[-1].name: 1
+        writer_of(store).segments()[-1].name: 1
     }
     store.close()
 
@@ -593,7 +600,7 @@ def _undefined_newest() -> MemoryMedium:
     m = MemoryMedium()
     store = _store(m, retention=Retention(ttl_ms=10**9, max_disk_bytes=1), clock=Clock(10))
     forge_snapshots(
-        tenant_log(store),
+        writer_of(store),
         lambda taken: dataclasses.replace(
             taken,
             newest_samples={**taken.newest_samples, SeriesId(99): (Sample(1, 1.0), 0)},
@@ -630,7 +637,7 @@ def test_replay_starts_are_the_replayed_segments_once_recovered(*, full_read: bo
     starts = [s.start for s in log_of(store).segments()]
     assert len(starts) > 2
     store.close()
-    log = TenantLog(m.crash(), 32, full_read=full_read)
+    log = LogWriter(m.crash(), 32, new_reader=locked_reader(full_read=full_read))
     # Before `recover` the log knows no segment: refused, not an empty list
     # a replay would take as "nothing to cross".
     with pytest.raises(RuntimeError, match="recover first"):

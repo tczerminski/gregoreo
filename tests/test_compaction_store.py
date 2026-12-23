@@ -1,6 +1,6 @@
 """The store runs compactions (docs/adr/0040).
 
-TenantLog has the `.col` protocol (tests/test_tenant_log.py, and every crash
+LogWriter has the `.col` protocol (tests/test_compaction.py, and every crash
 of it in tests/test_compaction_crashes.py). Here the store drives it:
 `compaction_begin`, `compaction_write` in slices, `compaction_commit`, which
 appends the SegmentCompacted fact (synced and audited, like RetentionForced)
@@ -54,12 +54,7 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.compacted import Built, Skimmed
 from gregoreo.facts.infrastructure.event_log import Encoded
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import (
-    SegmentInfo,
-    TenantLog,
-    compacted_name,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import SegmentInfo, compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore
@@ -67,6 +62,7 @@ from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.delivery import Notifier
 from gregoreo.ingest.application.store import EventLog
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
 from tests import medium_tools, restart_tools
 from tests.faults import for_each_failure
@@ -75,6 +71,7 @@ from tests.stores import (
     compact_inline,
     copied,
     events_from,
+    locked_reader,
     log_of,
     memory_events,
     open_full_read_store,
@@ -83,9 +80,9 @@ from tests.stores import (
     open_test_store,
     read_segment,
     spy,
-    tenant_log,
     whole_records,
     with_log,
+    writer_of,
 )
 from tests.test_retention import Clock, Recorder
 
@@ -105,7 +102,7 @@ def store_on(
     clock: Callable[[], int] | None = None,
     retention: Retention | None = None,
     projections: Iterable[Projection] = (),
-    log: Callable[..., EventLog[Encoded]] = TenantLog,
+    log: Callable[..., EventLog[Encoded]] = LogWriter,
 ) -> TimeSeriesStore:
     shard_log = log(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
     return with_log(
@@ -360,7 +357,7 @@ def test_retention_cancels_compaction(how: str) -> None:
     # ConfigApplied), though it never rolls.
     m = m.crash()
     assert memory_events(_copy_medium(m)) == events
-    log = TenantLog(m, SEGMENT_SIZE)
+    log = LogWriter(m, SEGMENT_SIZE)
     list(log.recover()[1])
     log.finish_recovery()
     log.close()
@@ -437,7 +434,7 @@ def test_every_failure_around_a_store_compaction_recovers_one_form_per_segment()
         # The log's, not a store's: a store's start writes facts of its own
         # (it never rolls, but its delivery round is a record).
         files = medium_tools.files(m)
-        log = TenantLog(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
+        log = LogWriter(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
         list(log.recover()[1])
         log.finish_recovery()
         log.close()
@@ -562,7 +559,7 @@ def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_i
         store.append_batch(batch)
     assert compacted_name(oldest) in m.names()
     m = m.crash()
-    full = functools.partial(TenantLog, full_read=True)
+    full = functools.partial(LogWriter, new_reader=locked_reader(full_read=True))
     copy = _copy_medium(m)
     # And a torn tail, as a kill mid-append leaves: a repair, cut only once
     # nothing refused the log.
@@ -625,12 +622,12 @@ def test_the_keeping_log_appends_the_same_fact_and_keeps_the_seg() -> None:
     assert list(log_of(subject).replay(0)) == list(log_of(twin).replay(0))
     assert log_of(subject).size() == log_of(twin).size()
     assert subject.compactable() == twin.compactable() != 0
-    # And it refuses what TenantLog refuses: a fact must name a `.seg` there.
+    # And it refuses what LogWriter refuses: a fact must name a `.seg` there.
     for store in (subject, twin):
         store.close()
 
 
-def test_the_keeping_log_refuses_as_tenant_log_does() -> None:
+def test_the_keeping_log_refuses_as_the_log_writer_does() -> None:
     m = MemoryMedium()
     store = _rolled(m, 4, log=KeepingLog)
     log = log_of(store)
@@ -663,7 +660,7 @@ def test_the_keeping_log_refuses_as_tenant_log_does() -> None:
     assert segment_name(0) in m.names()
     log.abort_compaction()  # none open: a no-op
     store.close()
-    # A `.col` the reference never writes is TenantLog's to judge: one no
+    # A `.col` the reference never writes is LogWriter's to judge: one no
     # fact names, beside its `.seg`, is leftover work, deleted at recovery.
     m = m.crash()
     m.open(compacted_name(end))  # beside the next segment's `.seg`, empty
@@ -708,7 +705,7 @@ def test_a_segment_with_decisions_compacts_reads_as_before_and_is_deleted() -> N
     m, clock = MemoryMedium(), Clock(0)
     # The log held here, not read back from the store, which holds it without
     # its encoding (its port, Log): this writes past the store.
-    shard_log = TenantLog(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
+    shard_log = LogWriter(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
     store = with_log(
         TimeSeriesStore(shard_log, clock=clock, retention=Retention(ttl_ms=10)), shard_log, m
     )
@@ -716,7 +713,7 @@ def test_a_segment_with_decisions_compacts_reads_as_before_and_is_deleted() -> N
     # Into the active segment, past the store's admission: the write path
     # does not record decisions yet, and the log holds them as it will. After
     # a batch: the series' ID, above the batch's, is then defined after theirs.
-    list(shard_log.append_encoded([TenantLog.encode(_decided_unit(t)) for t in (1, 2)]))
+    list(shard_log.append_encoded([LogWriter.encode(_decided_unit(t)) for t in (1, 2)]))
     for t in (2, 3):
         store.append_batch(batch_at(t))
     before = list(log_of(store).replay(0))
@@ -822,7 +819,7 @@ class Forced:
 
 
 class TimeLapse:
-    """Two stores in lockstep under one fake clock: the subject on TenantLog, which
+    """Two stores in lockstep under one fake clock: the subject on LogWriter, which
     compacts after every roll, and the twin on KeepingLog, which takes the
     same compaction calls and keeps its `.seg`. `model` is the plain
     reference: every sample written, by labels; an operator drop forgets
@@ -984,7 +981,7 @@ class TimeLapse:
         return results
 
     def _noted(self) -> None:
-        subject, twin = (tenant_log(s).segments() for s in self.stores)
+        subject, twin = (writer_of(s).segments() for s in self.stores)
         # Same rolls: the same boundaries and newest times, whatever the form.
         assert [(s.start, s.end, s.newest_timestamp) for s in subject] == [
             (s.start, s.end, s.newest_timestamp) for s in twin
@@ -1072,7 +1069,7 @@ class TimeLapse:
             store.latest({}),
             [
                 (s.start, s.end, s.newest_timestamp, s.compacted)
-                for s in tenant_log(store).segments()
+                for s in writer_of(store).segments()
             ],
             self._scanned(store, *window),
             self._plain(store.read_series({}, *window)),
@@ -1172,7 +1169,7 @@ class TimeLapse:
         assert subject.status_view() == twin.status_view()
         # The forms: the active and the newest closed segment are `.seg`,
         # every older one a `.col`, and no compaction is left open.
-        segments = tenant_log(subject).segments()
+        segments = writer_of(subject).segments()
         hot = min(2, len(segments))
         assert [s.compacted for s in segments] == [True] * (len(segments) - hot) + [False] * hot
         # (An empty slice is written to an open job alone, whichever segment's.)
