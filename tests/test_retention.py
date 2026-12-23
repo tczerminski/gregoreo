@@ -20,13 +20,13 @@ from hypothesis.stateful import invariant
 
 from gregoreo.facts.domain import (
     DropReason,
-    HALeaderChanged,
     Labels,
     Projection,
     Recorded,
     RetentionForced,
     Sample,
     SampleAppended,
+    ScrapingLeaderChanged,
     SeriesDefined,
     SeriesDropped,
     SeriesId,
@@ -1070,7 +1070,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     A `quiet` batch has h0 alone: the other hosts' series fall silent, and
     past the TTL a roll drops them (docs/adr/0030), on both stores alike.
 
-    HA pairs as in the snapshot machine, with leaders that must outlive the
+    Scraping clusters as in the snapshot machine, with leaders that must outlive the
     segments their changes were in: only the snapshots carry them past
     retention (docs/adr/0034).
 
@@ -1080,10 +1080,10 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     compare with the reference's through what they expand to.
     """
 
-    # Not cpu: a pair's series has a sample only when its leader sends, so
+    # Not cpu: a cluster's series has a sample only when its leader sends, so
     # it is often silent, and a silent series seen by checks breaks warm-up
     # (see quiet). The leaders are what is tested here, not the checks.
-    PAIR: ClassVar[dict[str, str]] = {"__name__": "ha"}
+    SCRAPED: ClassVar[dict[str, str]] = {"__name__": "ha"}
 
     def __init__(self) -> None:
         # KeepAll's `gone`, kept here as the media are: a restart's new log
@@ -1112,7 +1112,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
                     n,
                     clock=lambda: self.t,
                     retention=Retention(_MACHINE_TTL),
-                    ha=snap.HA_CONFIGS[self.ha],
+                    scrapers=snap.SCRAPERS_CONFIGS[self.scrapers],
                 ),
                 log,
                 m,
@@ -1140,9 +1140,9 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         value=st.sampled_from([10.0, 99.0]),
     )
     @override
-    def pair(self, cluster: str, replica: str, late: int, value: float) -> None:
+    def replica_sends(self, cluster: str, replica: str, late: int, value: float) -> None:
         batch = self._batch([value] * 3)
-        batch.append(self._pair_sample(cluster, replica, late, value))
+        batch.append(self._replica_sample(cluster, replica, late, value))
         for store in self.stores:
             store.append_batch(batch)
 
@@ -1363,8 +1363,8 @@ def test_retention_keeps_leaders_after_their_records_age_out() -> None:
     # subject knows it from its oldest snapshot alone, and leads as the
     # reference does, which still has the change in its log.
     machine = RetentionEquivalence()
-    machine.pair("c1", "a", 0, 10.0)
-    machine.pair("c1", "a", 0, 10.0)
+    machine.replica_sends("c1", "a", 0, 10.0)
+    machine.replica_sends("c1", "a", 0, 10.0)
     for _ in range(12):
         machine.append([99.0, 10.0, 60.0])
         machine.the_same()
@@ -1375,14 +1375,14 @@ def test_retention_keeps_leaders_after_their_records_age_out() -> None:
     assert [(c.cluster, c.leader) for c in _changes(reference)] == [("c1", "a")]
     assert restart_tools.leaders(subject) == restart_tools.leaders(reference)
     assert restart_tools.leaders(subject)[0] == {"c1": ("a", 2)}
-    machine.pair("c1", "b", 0, 10.0)  # long after a's last: b takes over, on both
+    machine.replica_sends("c1", "b", 0, 10.0)  # long after a's last: b takes over, on both
     machine.the_same()
     assert restart_tools.leaders(subject)[0]["c1"][0] == "b"
     machine.teardown()
 
 
-def _changes(store: TimeSeriesStore) -> list[HALeaderChanged]:
-    return [r.event for r in log_of(store).replay(0) if isinstance(r.event, HALeaderChanged)]
+def _changes(store: TimeSeriesStore) -> list[ScrapingLeaderChanged]:
+    return [r.event for r in log_of(store).replay(0) if isinstance(r.event, ScrapingLeaderChanged)]
 
 
 def _churn(log: type[TenantLog], limit: int | None) -> tuple[int, list[Any], list[int]]:
@@ -1544,13 +1544,13 @@ def test_a_subscribe_then_a_roll_restores_its_section_at_the_next_start() -> Non
         for _ in range(4):
             machine.deliver()
             machine.the_same()
-        machine.restart(config=0, ha=0)
+        machine.restart(config=0, scrapers=0)
         machine.the_same()
         machine.subscribe()
         machine.the_same()
         machine.deliver()
         machine.the_same()
-        machine.restart(config=5, ha=0)
+        machine.restart(config=5, scrapers=0)
         machine.the_same()
     finally:
         machine.teardown()

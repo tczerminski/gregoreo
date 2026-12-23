@@ -4,7 +4,9 @@
   (the seed is the hot tail's snapshot; the check of every snapshot moves
   to `verify`); amended 2026-12-13 for [0043](0043-one-check-type.md) (the
   debounce example now counts samples, as a count debounce does); amended
-  2026-12-20 (the gap is longer than `failover_timeout`)
+  2026-12-20 (the gap is longer than `failover_timeout`); amended 2026-12-23
+  by [0073](0073-scraping-clusters-not-ha-pairs.md) (the words: a scraping
+  cluster, not an HA pair; the key is `scrapers`)
 - Date: 2026-12-11
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
   (a second configuration recorded in the log),
@@ -281,3 +283,21 @@ interval of the replica that takes over. With the default timeout of
 replaced by a replica scraping at 7 s, 22 s, 37 s at 37 s: a gap of 37 s.
 The same holds after a renamed replica label, where no sender is the
 leader. Nothing in the decision changes; only the size of its cost.
+
+## Amended 2026-12-23: the words
+
+ADR [0073](0073-scraping-clusters-not-ha-pairs.md). The text above stays as
+it was written; its words are now:
+
+| Here | Now |
+|---|---|
+| HA pair, HA cluster, "cluster" | scraping cluster |
+| replica | scraper replica |
+| leader | scraping leader |
+| HA configuration, `HaConfig`, `HaConfigApplied` | scrapers' config, `ScrapersConfig`, `ScrapersConfigApplied` |
+| `HaLeaderChanged` | `ScrapingLeaderChanged` |
+| HA on, HA off | a scrapers' config, no scrapers' config |
+| `"ha"` in `tenant.json`, `ha.cluster_label`, `ha.replica_label` | `"scrapers"`, `scrapers.cluster_label`, `scrapers.replica_label` |
+
+The decision, the labels `gregoreo_cluster` and `__replica__`, and every
+stored byte are the same.

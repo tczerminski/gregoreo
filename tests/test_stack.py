@@ -1,3 +1,4 @@
+import json
 import subprocess
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from email.message import Message
@@ -177,6 +178,37 @@ def test_gregoreo_node_serves_with_the_compactor_as_production_does(
         assert isinstance(made, Compactor)
     finally:
         made.close()
+
+
+def test_the_stack_node_keeps_one_replica_of_a_scraping_cluster_when_asked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from bench import stack_node
+
+    dropped = []
+
+    def serve(store: TimeSeriesStore, **options: Any) -> None:
+        sent = {"__name__": "m", "gregoreo_cluster": "bench"}
+        result = store.append_batch(
+            [({**sent, "__replica__": replica}, 1_000, 1.0) for replica in ("r0", "r1")]
+        )
+        assert result.rejected == ()
+        dropped.append(result.not_leader)
+        store.close()
+        options["compactor"].close()
+
+    monkeypatch.setattr(stack_node, "serve", serve)
+    (tmp_path / "data").mkdir()
+    argv = [
+        "stack_node",
+        *("--n", "10", "--k", "0", "--duration", "3", "--scrape", "10"),
+        *("--seed", "1", "--port", "0", "--scraping-cluster"),
+        *("--ttl-ms", str(10**15)),  # so a sample of 1970 is not past it
+        *("--wal", str(tmp_path / "data"), "--out", str(tmp_path / "fired.json")),
+    ]
+    monkeypatch.setattr("sys.argv", argv)
+    stack_node.main()
+    assert dropped == [(1,)]  # r0 leads, r1's sample is dropped
 
 
 class _TreeTimes:
@@ -404,36 +436,36 @@ def test_stack_drives_both_through_api_v1_write(recorder: _Recorder, tmp_path: P
 
     vm_args, node_args = _Proc.started
     assert not any(a.startswith(("-dedup", "-relabelConfig")) for a in vm_args)
-    assert "--ha" not in node_args
+    assert "--scraping-cluster" not in node_args
 
 
-def test_ha_run_sends_two_replicas(recorder: _Recorder, tmp_path: Path) -> None:
+def test_scraping_cluster_run_sends_two_replicas(recorder: _Recorder, tmp_path: Path) -> None:
     import bench.stack as stack
 
     workload = Workload.generate("mixed", 100, 30, 7)
-    _run_both(tmp_path, workload, ticks=3, ha=True)
+    _run_both(tmp_path, workload, ticks=3, scraping_cluster=True)
 
     replicas: dict[str, list[Any]] = {}
     for request in recorder.requests:
         for labels, ts, value in _decoded(request):
-            assert labels["gregoreo_cluster"] == stack.HA_CLUSTER
+            assert labels["gregoreo_cluster"] == stack.SCRAPING_CLUSTER
             replicas.setdefault(labels.pop("__replica__"), []).append((labels, ts, value))
     # Two replicas, each with every sample of both stacks' runs, the same
-    # samples: an HA pair scrapes the same targets.
+    # samples: a scraping cluster's replicas scrape the same targets.
     assert sorted(replicas) == ["r0", "r1"]
     assert len(replicas["r0"]) == 2 * 3 * 100
     assert sorted(replicas["r0"], key=repr) == sorted(replicas["r1"], key=repr)
 
     vm_args, node_args = _Proc.started
-    # VictoriaMetrics has no leader: an HA pair there is the replica label
-    # dropped on ingestion and the two copies deduplicated per scrape interval.
+    # VictoriaMetrics has no leader: a scraping cluster there is the replica
+    # label dropped on ingestion and the two copies deduplicated per scrape interval.
     assert f"-dedup.minScrapeInterval={stack.SCRAPE_S}s" in vm_args
     [relabel] = [a.split("=", 1)[1] for a in vm_args if a.startswith("-relabelConfig=")]
     text = (tmp_path / "vm" / "relabel.yml").read_text()
     assert relabel == str(tmp_path / "vm" / "relabel.yml")
     assert "action: labeldrop" in text
     assert "regex: __replica__" in text
-    assert "--ha" in node_args
+    assert "--scraping-cluster" in node_args
 
 
 def test_text_protocol_still_available(recorder: _Recorder, tmp_path: Path) -> None:
@@ -450,7 +482,7 @@ def test_text_protocol_still_available(recorder: _Recorder, tmp_path: Path) -> N
 
 def test_text_protocol_carries_the_replica_label_too(recorder: _Recorder, tmp_path: Path) -> None:
     workload = Workload.generate("mixed", 5, 30, 7)
-    _run_both(tmp_path, workload, ticks=1, protocol="text", ha=True)
+    _run_both(tmp_path, workload, ticks=1, protocol="text", scraping_cluster=True)
 
     bodies = sorted(body.decode() for _, _, body in recorder.requests)
     assert len(bodies) == 2 * 2
@@ -502,15 +534,18 @@ def test_a_stack_run_gives_every_config_what_it_was_asked(
     monkeypatch.setattr("bench.stack.run_gregoreo", run_gregoreo)
     tiny = StackPreset("tiny", (5,), {5: ()}, (), (), ticks=30)
     # Not the default protocol, so a run that drops it is seen.
-    out = run_stack(tiny, "text", ha=True, segment_size=65536, ttl_ms=60_000)
+    out = run_stack(tiny, "text", scraping_cluster=True, segment_size=65536, ttl_ms=60_000)
     assert out.parent == tmp_path / "results"
     assert out.name.startswith("stack-")
-    assert [(c.system, c.protocol, c.ha, c.segment_size, c.ttl_ms) for c in as_vm] == [
-        ("vm", "text", True, None, None)
-    ]
-    assert [(c.system, c.protocol, c.ha, c.segment_size, c.ttl_ms) for c in as_gregoreo] == [
-        ("gregoreo", "text", True, 65536, 60_000)
-    ]
+    meta = json.loads((out / "meta.json").read_text())
+    assert meta["scraping_cluster"] is True
+    assert "ha" not in meta
+    assert [
+        (c.system, c.protocol, c.scraping_cluster, c.segment_size, c.ttl_ms) for c in as_vm
+    ] == [("vm", "text", True, None, None)]
+    assert [
+        (c.system, c.protocol, c.scraping_cluster, c.segment_size, c.ttl_ms) for c in as_gregoreo
+    ] == [("gregoreo", "text", True, 65536, 60_000)]
 
 
 def test_the_stack_command_passes_its_options_on(
@@ -526,14 +561,28 @@ def test_the_stack_command_passes_its_options_on(
     monkeypatch.setattr("bench.stack.run_stack", run)
     monkeypatch.setattr("bench.stack_report.render", rendered.append)
     argv = [
-        *("bench", "stack", "--preset", "quick", "--protocol", "text", "--ha"),
+        *("bench", "stack", "--preset", "quick", "--protocol", "text", "--scraping-cluster"),
         *("--segment-size=65536", "--ttl-ms=60000"),
     ]
     monkeypatch.setattr("sys.argv", argv)
     main()
-    options = {"ha": True, "segment_size": 65536, "ttl_ms": 60_000}
+    options = {"scraping_cluster": True, "segment_size": 65536, "ttl_ms": 60_000}
     assert asked == [("quick", "text", options)]
     assert rendered == [tmp_path]
+
+
+def test_the_stack_command_refuses_the_former_flag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # `--scraping-cluster` was `--ha`: no alias. Both runners are faked, so a
+    # flag that is taken fails here and starts no run.
+    monkeypatch.setattr("bench.stack.run_stack", lambda *_, **_options: tmp_path)
+    monkeypatch.setattr("bench.stack_report.render", lambda _: None)
+    monkeypatch.setattr("sys.argv", ["bench", "stack", "--preset", "quick", "--ha"])
+    with pytest.raises(SystemExit) as refused:
+        main()
+    assert refused.value.code == 2
+    assert capsys.readouterr().err.endswith("error: unrecognized arguments: --ha\n")
 
 
 def test_config_names_say_how_the_stack_was_fed() -> None:
@@ -542,7 +591,10 @@ def test_config_names_say_how_the_stack_was_fed() -> None:
         StackConfig("gregoreo", 10, 0, segment_size=65536, ttl_ms=60_000).name
         == "gregoreo-n10-k0-seg65536-ttl60000ms"
     )
-    assert StackConfig("vm", 10, 0, protocol="text", ha=True).name == "vm-n10-k0-text-ha"
+    assert (
+        StackConfig("vm", 10, 0, protocol="text", scraping_cluster=True).name
+        == "vm-n10-k0-text-scraping-cluster"
+    )
     with pytest.raises(ValueError, match="protocol"):
         StackConfig("vm", 10, 0, protocol="json")
 

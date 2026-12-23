@@ -19,12 +19,12 @@ from gregoreo.facts.domain import (
     DeliveryFailing,
     DeliveryRestored,
     DomainEvent,
-    HAConfigApplied,
-    HALeaderChanged,
     Labels,
     Recorded,
     RetentionForced,
     SampleAppended,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
     SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
@@ -32,8 +32,8 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
 from gregoreo.facts.domain.events import holds
-from gregoreo.facts.domain.ha import HALeaders
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
+from gregoreo.facts.domain.scraping import ScrapingLeaders
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
@@ -354,7 +354,7 @@ class TenantLog:
             self.first: tuple[int, int, bytes] | None = None
 
     class Leaders:
-        """Each HA cluster's leader at each point of the log, to refuse a log whose
+        """Each scraping cluster's leader at each point of the log, to refuse a log whose
         leader changes contradict it (docs/adr/0034). Seeded from the oldest
         retained snapshot and fed every event recovery yields after it, the
         same `apply` and `observe` the store makes, so it holds what the store
@@ -362,9 +362,9 @@ class TenantLog:
           - a change whose `previous` is not the cluster's leader at that point
             (None while it has one, or a replica that isn't it);
           - a change to the leader the cluster has already;
-          - a later snapshot whose HA config or leaders are not the replay's.
+          - a later snapshot whose scrapers' config or leaders are not the replay's.
 
-        Why here, as _Lineage is for series, and not in HALeaders.apply: this
+        Why here, as _Lineage is for series, and not in ScrapingLeaders.apply: this
         knows the events came from a medium and reports WALCorrupted before the
         store acted on any of them, and the domain keeps `apply` a plain
         function of what it is told. The cost: the leaders are replayed twice
@@ -372,13 +372,13 @@ class TenantLog:
         """
 
         def __init__(self, first: Snapshot, lineage: _Lineage) -> None:
-            self._leaders = HALeaders(first.ha_config)
-            self._leaders.restore(first.ha_leaders, first.ha_config)
+            self._leaders = ScrapingLeaders(first.scrapers_config)
+            self._leaders.restore(first.scraping_leaders, first.scrapers_config)
             self._lineage = lineage
 
         def check(self, entry: Recorded[DomainEvent]) -> None:
             match entry.event:
-                case HALeaderChanged(cluster, previous, leader) as change:
+                case ScrapingLeaderChanged(cluster, previous, leader) as change:
                     held = self._leaders.table().get(cluster)
                     current = held[0] if held is not None else None
                     if leader == current:
@@ -392,7 +392,7 @@ class TenantLog:
                             f"{previous!r}, but the leader is {current!r}"
                         )
                     self._leaders.apply(change)
-                case HAConfigApplied() as applied:
+                case ScrapersConfigApplied() as applied:
                     self._leaders.apply(applied)
                 case SampleAppended(series_id, sample):
                     # Checked by _Lineage first: the series is alive.
@@ -402,14 +402,14 @@ class TenantLog:
 
         def agree(self, start: int, snapshot: Snapshot) -> None:
             """WALCorrupted if segment `start`'s snapshot disagrees with the replay to it."""
-            if snapshot.ha_config != self._leaders.config:
+            if snapshot.scrapers_config != self._leaders.config:
                 raise WALCorrupted(
-                    f"the HA config in segment {start}'s snapshot disagrees with the log "
+                    f"the scrapers' config in segment {start}'s snapshot disagrees with the log "
                     "replayed up to it"
                 )
-            if snapshot.ha_leaders != self._leaders.table():
+            if snapshot.scraping_leaders != self._leaders.table():
                 raise WALCorrupted(
-                    f"the HA leaders in segment {start}'s snapshot disagree with the log "
+                    f"the scraping leaders in segment {start}'s snapshot disagree with the log "
                     "replayed up to it"
                 )
 
@@ -471,8 +471,7 @@ class TenantLog:
         self._dropped: int | None = None
         # The first replayed segment's snapshot, read by recover (the oldest
         # retained with `full_read`, H in a local start): what the store
-        # seeds HA leaders from, and recovery checks them from
-        # (docs/adr/0034).
+        # seeds the scraping leaders from, and recovery checks them from (docs/adr/0034).
         self._first: Snapshot | None = None
         # Set by finish_recovery, after recover's events have all been read:
         # only then are the active segment's hash and events start known and
@@ -691,7 +690,7 @@ class TenantLog:
             ConfigApplied,
             RetentionForced,
             SeriesDropped,
-            HAConfigApplied,
+            ScrapersConfigApplied,
             CheckQuarantined,
             DeliveryFailing,
             DeliveryRestored,
@@ -1353,7 +1352,7 @@ class TenantLog:
         without segments gets its first, beginning with the empty snapshot;
         and the first replayed segment's snapshot is read (strictly, as a
         closed segment is), kept for `first_snapshot()`: the store seeds the
-        HA leaders from it before it replays (docs/adr/0034).
+        scraping leaders from it before it replays (docs/adr/0034).
 
         Which segments are replayed (docs/adr/0042, "The local start, step by
         step"): by default
@@ -1370,9 +1369,9 @@ class TenantLog:
         log and its start, its records follow the frame, a closed one ends
         where the next begins, and its hash is the next one's PREV_HASH; the
         first one's PREV_HASH is the chain hash its own snapshot's manifest
-        lists last (_predecessor). The HA leader changes are held to the
+        lists last (_predecessor). The scraping leader changes are held to the
         leaders replayed from the first snapshot (TenantLog.Leaders), and every later
-        replayed segment's snapshot is decoded in full and its HA section
+        replayed segment's snapshot is decoded in full and its scraping section
         and manifest compared with that replay. A compacted segment is read
         through its `.col` (expanded, its hashes checked) when it is
         replayed and has no `.seg`; once every segment was read, the
@@ -1618,7 +1617,7 @@ class TenantLog:
         # its chain hash, a `.col`'s physical hash), so one replaced by
         # another of the same size passes the start; the catalog against
         # the older segments (docs/adr/0042, "What a local start trusts");
-        # and every older snapshot's HA section and manifest against the
+        # and every older snapshot's scraping section and manifest against the
         # replay (docs/adr/0034). The hot tail's are checked as before.
         retained = list(self._files)
         self._replayed = retained if self._full_read else retained[-2:]
@@ -1630,14 +1629,13 @@ class TenantLog:
             # of the replay, unless a fact in the active segment deleted it.
             entry = self._listed.get(start)
             self._newest[start] = None if entry is None else entry.newest_timestamp
-        # docs/adr/0034. The first replayed segment's snapshot too, now,
-        # before any event: the store seeds HA leaders and each series'
-        # newest sample from it before it replays, and _replay checks every
-        # leader change from it. Strictly, as _replay reads a closed segment;
-        # only its head is read here. In a local start that is H's: the HA
-        # seed is trusted as every other snapshot field is (docs/adr/0042,
-        # "What a local start trusts"), and `verify` checks it against the
-        # snapshots before it.
+        # docs/adr/0034. The first replayed segment's snapshot too, now, before any
+        # event: the store seeds the scraping leaders and each series' newest sample
+        # from it before it replays, and _replay checks every leader change from it.
+        # Strictly, as _replay reads a closed segment; only its head is read here.
+        # In a local start that is H's: the leaders' seed is trusted as every other
+        # snapshot field is (docs/adr/0042, "What a local start trusts"), and
+        # `verify` checks it against the snapshots before it.
         first = self._replayed[0]
         if first == next(reversed(self._files)):
             self._first = snapshot
@@ -1880,7 +1878,7 @@ class TenantLog:
         # records (`for number, start in enumerate(starts)`); the catalog and the
         # audit held against what was read; the forms settled (`_settle_forms`).
         def _caused(events: Sequence[Recorded[DomainEvent]]) -> None:
-            """WALCorrupted for an HA leader change its record doesn't follow with its
+            """WALCorrupted for a scraping leader change its record doesn't follow with its
             sample: the next event, or the one after a SeriesDefined (docs/adr/0034).
 
             The store writes a change just before the events of the sample that
@@ -1895,11 +1893,13 @@ class TenantLog:
             lacks: a log we wrote never fails it, and damage is damage wherever.
             """
             for i, r in enumerate(events):
-                if not isinstance(r.event, HALeaderChanged):
+                if not isinstance(r.event, ScrapingLeaderChanged):
                     continue
                 after = [type(e.event) for e in events[i + 1 : i + 3]]
                 if after[:1] != [SampleAppended] and after != [SeriesDefined, SampleAppended]:
-                    raise WALCorrupted(f"an HA leader change at LSN {r.lsn} without its sample")
+                    raise WALCorrupted(
+                        f"a scraping leader change at LSN {r.lsn} without its sample"
+                    )
 
         def _segment_records(start: int, *, closed: bool) -> Iterator[tuple[int, int, bytes]]:
             """A segment's records for the replay: a `.seg`'s as read, a `.col`'s expanded.
@@ -1977,7 +1977,7 @@ class TenantLog:
         # snapshot's; each fact advances it (_advance, the live append's
         # rule); each closed segment adds its own entry, as the read found it;
         # and each later snapshot must name exactly it. So every snapshot's
-        # manifest is checked against the log, as its HA section is, and what
+        # manifest is checked against the log, as its scraping section is, and what
         # is left at the end is the active segment's, advanced by the facts
         # in it: the log's manifest from here on (`manifest`). `removed`: the
         # starts a RetentionForced in the segment being read removed; those
@@ -2010,7 +2010,7 @@ class TenantLog:
                 if segment_head.header.prev_hash != previous:
                     raise WALCorrupted(f"segment {start} does not follow the one before it")
                 if number:
-                    # docs/adr/0034. Every later snapshot's HA section against
+                    # docs/adr/0034. Every later snapshot's scraping section against
                     # the replay up to it. Not for damaged bytes: the hash chain
                     # and the frame CRCs catch those already. This catches a
                     # writer bug: a well-formed snapshot whose leaders disagree
@@ -2026,7 +2026,7 @@ class TenantLog:
                     # the newest.
                     head = snapshot_codec.decode(segment_head.snapshot)
                     leaders.agree(start, head)
-                    # Like the HA section, against the replay up to it: a
+                    # Like the scraping section, against the replay up to it: a
                     # snapshot whose manifest is not its log's would become, once
                     # retention deletes what is before it, the one a start checks
                     # the files against, with nothing left to contradict it.
@@ -2543,7 +2543,7 @@ class _Lineage:
             case SeriesDropped(series_ids):
                 self.drop(entry.lsn, series_ids)
             case _:
-                pass  # deliveries, configs, forced retention, HA facts: no series' life
+                pass  # deliveries, configs, forced retention, scraping facts: no series' life
 
     def drop(self, lsn: int, series_ids: Sequence[SeriesId]) -> None:
         """A drop at `lsn`: a record's, or a catalog entry's whose record is gone."""

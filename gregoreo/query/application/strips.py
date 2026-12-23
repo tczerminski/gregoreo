@@ -14,7 +14,7 @@ spans.
   "removed" after a removal closed it;
 - events: the decisions (with their inputs), the deliveries (with how
   often each went out), delivery failing and restored, quarantines, and
-  HA leader changes (muted: context, not cause).
+  scraping leader changes (muted: context, not cause).
 
 Where a fact lands on a data-time axis. A transition carries data time; a
 config, a quarantine, a delivery or a removal carries wall time or none,
@@ -473,8 +473,8 @@ def events(
             elif row["kind"] == "delivery_restored":
                 said = _fact_title(row, "delivery restored")
                 out.append((t, KIND_ICONS[row["kind"]], TEXT, said, row))
-            elif row["kind"] == "ha_leader_changed":
-                what = f"HA leader {row['previous']} → {row['leader']} (context)"
+            elif row["kind"] == "scraping_leader_changed":
+                what = f"scraping leader {row['previous']} → {row['leader']} (context)"
                 out.append((t, KIND_ICONS[row["kind"]], MUTED, _fact_title(row, what), row))
         for delivery in evidence["deliveries"]:
             t = decisions.get(delivery["decision_lsn"], evidence["opened"]["at"])

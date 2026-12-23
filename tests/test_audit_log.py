@@ -23,12 +23,12 @@ from gregoreo.facts.domain import (
     DomainEvent,
     DropReason,
     ErrorValue,
-    HAConfigApplied,
-    HALeaderChanged,
     Labels,
     Projection,
     QuarantineCause,
     Recorded,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
     SeriesDropped,
     SeriesId,
     events,
@@ -44,11 +44,11 @@ from gregoreo.facts.domain.audit import (
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
     DropCause,
-    HAConfigEntry,
-    HALeaderEntry,
     OperatorDropEntry,
     PhaseEntry,
     RetentionEntry,
+    ScrapersConfigEntry,
+    ScrapingLeaderEntry,
     SegmentCompactedEntry,
     TransitionEntry,
     TTLDropEntry,
@@ -67,7 +67,7 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.checks.base import STATE_CODE
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.events import RetentionForced
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.audit_codec import (
     CHUNK,
     AuditKind,
@@ -86,7 +86,7 @@ from gregoreo.facts.infrastructure.audit_log import (
     encode_entry,
 )
 from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
-from gregoreo.facts.infrastructure.event_log import RecordType, encode_ha_leader_changed
+from gregoreo.facts.infrastructure.event_log import RecordType, encode_scraping_leader_changed
 from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, empty_snapshot
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
@@ -769,8 +769,8 @@ def _last_entry(
     | RetentionEntry
     | SegmentCompactedEntry
     | DeliveredEntry
-    | HALeaderEntry
-    | HAConfigEntry
+    | ScrapingLeaderEntry
+    | ScrapersConfigEntry
     | CheckQuarantinedEntry
     | DeliveryFailingEntry
     | DeliveryRestoredEntry
@@ -1199,38 +1199,44 @@ def test_an_entry_a_layout_can_t_hold_is_refused_before_it_is_written() -> None:
         )
 
 
-# --- HA (docs/adr/0034) ---------------------------------------------------------------
+# --- scraping clusters (docs/adr/0034) ---------------------------------------
 
 
-_HA_SAMPLE = DecidingSample(Labels.of({"__name__": "cpu", "gregoreo_cluster": "prod-eu"}), 0.5)
+_SCRAPED_SAMPLE = DecidingSample(Labels.of({"__name__": "cpu", "gregoreo_cluster": "prod-eu"}), 0.5)
 
 
-def test_ha_audit_kinds_are_the_ones_the_spec_fixes() -> None:
-    assert (AuditKind.HA_LEADER_CHANGED, AuditKind.HA_CONFIG_APPLIED) == (7, 8)
+def test_scraping_audit_kinds_are_the_ones_the_spec_fixes() -> None:
+    assert (AuditKind.SCRAPING_LEADER_CHANGED, AuditKind.SCRAPERS_CONFIG_APPLIED) == (7, 8)
 
 
 @pytest.mark.parametrize(
     ("event", "entry"),
     [
         (
-            HALeaderChanged("prod-eu", "a", "b", 33_000),
-            HALeaderEntry(4096, HALeaderChanged("prod-eu", "a", "b", 33_000), _HA_SAMPLE),
+            ScrapingLeaderChanged("prod-eu", "a", "b", 33_000),
+            ScrapingLeaderEntry(
+                4096, ScrapingLeaderChanged("prod-eu", "a", "b", 33_000), _SCRAPED_SAMPLE
+            ),
         ),
         (
-            HALeaderChanged("prod-eu", None, "a", 1_000),
-            HALeaderEntry(4096, HALeaderChanged("prod-eu", None, "a", 1_000), _HA_SAMPLE),
+            ScrapingLeaderChanged("prod-eu", None, "a", 1_000),
+            ScrapingLeaderEntry(
+                4096, ScrapingLeaderChanged("prod-eu", None, "a", 1_000), _SCRAPED_SAMPLE
+            ),
         ),
         (
-            HAConfigApplied(HAConfig(), 1_700_000_000_000),
-            HAConfigEntry(4096, HAConfigApplied(HAConfig(), 1_700_000_000_000)),
+            ScrapersConfigApplied(ScrapersConfig(), 1_700_000_000_000),
+            ScrapersConfigEntry(4096, ScrapersConfigApplied(ScrapersConfig(), 1_700_000_000_000)),
         ),
-        (HAConfigApplied(None, 5), HAConfigEntry(4096, HAConfigApplied(None, 5))),
+        (ScrapersConfigApplied(None, 5), ScrapersConfigEntry(4096, ScrapersConfigApplied(None, 5))),
     ],
 )
-def test_ha_facts_are_audited_and_read_on_their_own(event: DomainEvent, entry: AuditEntry) -> None:
+def test_scraping_facts_are_audited_and_read_on_their_own(
+    event: DomainEvent, entry: AuditEntry
+) -> None:
     # "Why did this alert resolve at 03:12": replica a went silent, b took
     # over at 33 s. The entry says so without the WAL record it came from.
-    assert encode_entry(Audited(4096, event, sample=_HA_SAMPLE)) == entry
+    assert encode_entry(Audited(4096, event, sample=_SCRAPED_SAMPLE)) == entry
     [record] = write_records([entry])
     assert decode_write(record[1:]) == [entry]
 
@@ -1238,22 +1244,29 @@ def test_ha_facts_are_audited_and_read_on_their_own(event: DomainEvent, entry: A
 @pytest.mark.parametrize(
     ("kind", "body", "match"),
     [
-        (AuditKind.HA_LEADER_CHANGED, b"\x00" * 5, "truncated leader change"),
+        (AuditKind.SCRAPING_LEADER_CHANGED, b"\x00" * 5, "truncated leader change"),
         (
-            AuditKind.HA_LEADER_CHANGED,
-            encode_body(HALeaderEntry(0, HALeaderChanged("c", None, "a", 1), _HA_SAMPLE)) + b"x",
+            AuditKind.SCRAPING_LEADER_CHANGED,
+            encode_body(
+                ScrapingLeaderEntry(0, ScrapingLeaderChanged("c", None, "a", 1), _SCRAPED_SAMPLE)
+            )
+            + b"x",
             "trailing bytes in audit entry",
         ),
         (
-            AuditKind.HA_LEADER_CHANGED,
+            AuditKind.SCRAPING_LEADER_CHANGED,
             struct.pack("<QB", 1, 1) + b"".join(struct.pack("<H", 1) + b"a" for _ in range(3)),
             "not as we write them",
         ),
-        (AuditKind.HA_CONFIG_APPLIED, struct.pack("<qB", 0, 3), "bad HA config flag 3"),
-        (AuditKind.HA_CONFIG_APPLIED, struct.pack("<qB", 0, 0) + b"x", "trailing bytes"),
+        (
+            AuditKind.SCRAPERS_CONFIG_APPLIED,
+            struct.pack("<qB", 0, 3),
+            "bad scrapers' config flag 3",
+        ),
+        (AuditKind.SCRAPERS_CONFIG_APPLIED, struct.pack("<qB", 0, 0) + b"x", "trailing bytes"),
     ],
 )
-def test_a_damaged_ha_entry_is_corruption(kind: int, body: bytes, match: str) -> None:
+def test_a_damaged_scraping_entry_is_corruption(kind: int, body: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         decode_body(kind, body, 0)
 
@@ -1266,72 +1279,74 @@ _STALENESS = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))[0]
 
 
 @pytest.mark.parametrize("value", [0.5, _STALENESS], ids=["a value", "a staleness marker"])
-def test_ha_leader_entry_round_trips_its_sample(value: float | Any) -> None:
+def test_scraping_leader_entry_round_trips_its_sample(value: float | Any) -> None:
     # Dataclass == is False for NaN, so the value is compared by its bits. A
     # staleness marker that reaches the log can elect a leader (unlike a
     # transition's sample, which a NaN never decides), so the entry keeps NaN
     # and its exact payload. Options were refusing NaN (an audit that can't
     # record a real election) or this.
-    change = HALeaderChanged("prod-eu", "a", "b", 33_000)
+    change = ScrapingLeaderChanged("prod-eu", "a", "b", 33_000)
     labels = Labels.of({"__name__": "cpu", "gregoreo_cluster": "prod-eu"})
-    entry = HALeaderEntry(7, change, DecidingSample(labels, value))
+    entry = ScrapingLeaderEntry(7, change, DecidingSample(labels, value))
     [back] = decode_write(encode_write([entry]))
-    assert isinstance(back, HALeaderEntry)
+    assert isinstance(back, ScrapingLeaderEntry)
     assert back.change == change
     assert back.sample.labels == labels
     assert _bits(back.sample.value) == _bits(value)
-    assert decode_body(AuditKind.HA_LEADER_CHANGED, encode_body(entry), 7).lsn == 7
+    assert decode_body(AuditKind.SCRAPING_LEADER_CHANGED, encode_body(entry), 7).lsn == 7
 
 
-def test_ha_leader_entry_without_its_sample_is_refused() -> None:
+def test_scraping_leader_entry_without_its_sample_is_refused() -> None:
     # An entry of the old layout (the WAL payload alone) is damage, never
     # misread: the labels' count is missing, so decoding runs out of bytes.
     # The medium is left as it was.
     m = _audited_medium()
-    change = HALeaderChanged("eu", None, "a", 1)
-    old = encode_ha_leader_changed(change)
-    entry = struct.pack("<QBI", 10**6, AuditKind.HA_LEADER_CHANGED, len(old)) + old
+    change = ScrapingLeaderChanged("eu", None, "a", 1)
+    old = encode_scraping_leader_changed(change)
+    entry = struct.pack("<QBI", 10**6, AuditKind.SCRAPING_LEADER_CHANGED, len(old)) + old
     _append_audit(m, encode_audit_record(more=False, chunk=entry))
     restart_tools.refuses(m, "truncated", checks=[_hot()])
 
 
-def test_an_ha_change_handed_over_without_its_sample_is_not_encoded() -> None:
+def test_a_scraping_leader_change_handed_over_without_its_sample_is_not_encoded() -> None:
     # Why a refusal and not an empty sample: an entry that hides that its cause
     # is unknown is worse than a write that fails loudly (the drop's labels
     # are refused the same way).
-    with pytest.raises(ValueError, match=r"^an HA leader change at LSN 1 without its sample$"):
-        encode_entry(Audited(1, HALeaderChanged("eu", None, "a", 1)))
+    with pytest.raises(ValueError, match=r"^a scraping leader change at LSN 1 without its sample$"):
+        encode_entry(Audited(1, ScrapingLeaderChanged("eu", None, "a", 1)))
 
 
 def test_leader_change_reads_on_its_own_in_the_audit() -> None:
     from gregoreo.facts.domain.audit import PhaseEntry
 
     # Written by the store: the change at its own LSN, before the sample it
-    # let in and what that sample decided; the HA config applied at the
+    # let in and what that sample decided; the scrapers' config applied at the
     # start before it; the delivery round last. Nothing else is needed to
     # read "a leads eu from 1 ms". The sample's decisions are its series'
     # phase entry, then its alert's transition (docs/adr/0049).
-    store = store_on(MemoryMedium(), Clock(1_000), [_hot()], ha=HAConfig())
+    store = store_on(MemoryMedium(), Clock(1_000), [_hot()], scrapers=ScrapersConfig())
     with store as s:
         [lsn] = s.append_batch(
             [({**CPU, "gregoreo_cluster": "eu", "__replica__": "a"}, 1, 99.0)]
         ).lsns
         entries = list(s.audit())
     assert [type(e) for e in entries] == [
-        HAConfigEntry,
+        ScrapersConfigEntry,
         ConfigEntry,
-        HALeaderEntry,
+        ScrapingLeaderEntry,
         PhaseEntry,
         TransitionEntry,
         DeliveredEntry,
     ]
-    assert entries[0] == HAConfigEntry(entries[0].lsn, HAConfigApplied(HAConfig(), 1_000))
+    assert entries[0] == ScrapersConfigEntry(
+        entries[0].lsn, ScrapersConfigApplied(ScrapersConfig(), 1_000)
+    )
     change = entries[2]
     # The sample that caused it: the stored labels (the cluster kept, the
     # replica label removed, ADR 0035) and its value.
-    assert change == HALeaderEntry(
+    assert change == ScrapingLeaderEntry(
         change.lsn,
-        HALeaderChanged("eu", None, "a", 1),
+        ScrapingLeaderChanged("eu", None, "a", 1),
         DecidingSample(Labels.of({**CPU, "gregoreo_cluster": "eu"}), 99.0),
     )
     assert change.lsn < entries[3].lsn == entries[4].lsn == lsn

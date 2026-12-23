@@ -1,4 +1,5 @@
-"""An HA pair of real Prometheus servers writing to gregoreo (ADR 0034; ADR 0024, Real senders).
+"""A scraping cluster of two real Prometheus servers writing to gregoreo (ADR 0034;
+ADR 0024, Real senders).
 
 Both replicas scrape the same target and send the same series, told apart
 only by `__replica__` in their `external_labels`; both carry
@@ -17,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from gregoreo.facts.domain import HALeaderChanged
+from gregoreo.facts.domain import ScrapingLeaderChanged
 from gregoreo.facts.domain.checks import Alert
 from gregoreo.facts.domain.delivery import Delivered
 from tests.containers.conftest import (
@@ -41,13 +42,13 @@ pytestmark = pytest.mark.containers
 FAILED = "prometheus_remote_storage_samples_failed_total"
 CLUSTER = {"gregoreo_cluster": "it"}
 # 3 s, not the default 30 s, so a failover happens within the test.
-HA = {"failover_timeout": "3s"}
+SCRAPERS = {"failover_timeout": "3s"}
 # The restart scenario's own timeout. With 3 s, an outage plus p0's send lag
 # (a slow runner, Prometheus' backoff, a replay at start) past 3 s of sample
-# time lets p1's backlog take over for real, which is HA working, not a
+# time lets p1's backlog take over for real, which is the failover working, not a
 # restart bug. 30 s leaves the restart well inside it, so the assertion
 # reads only what the restart did: a lost leader would be a second election.
-HA_RESTART = {"failover_timeout": "30s"}
+RESTART_CONFIG = {"failover_timeout": "30s"}
 TIMEOUT_MS = 3000
 SCRAPE_MS = 1000
 
@@ -72,16 +73,16 @@ def _up_test(gregoreo: Gregoreo, target: MetricsTarget) -> tuple[Any, ...]:
 
 
 def _changes(contents: WALContents) -> list[tuple[str | None, str]]:
-    return [(c.previous, c.leader) for c in contents.of(HALeaderChanged)]
+    return [(c.previous, c.leader) for c in contents.of(ScrapingLeaderChanged)]
 
 
 def _checks_of_the_log(gregoreo: Gregoreo, contents: WALContents) -> None:
-    """What every HA test asserts about the log itself.
+    """What every scraping cluster test asserts about the log itself.
 
     Every sample gregoreo acknowledged from the leader of its time is in the
-    WAL (a follower's are answered 204 and dropped, by design); a segment
+    WAL (another replica's are answered 204 and dropped, by design); a segment
     rolled, and the audit agrees with the WAL."""
-    changes = contents.of(HALeaderChanged)
+    changes = contents.of(ScrapingLeaderChanged)
 
     def from_the_leader(labels: dict[str, str], timestamp: int) -> bool:
         leaders = [c.leader for c in changes if c.at <= timestamp]
@@ -92,19 +93,19 @@ def _checks_of_the_log(gregoreo: Gregoreo, contents: WALContents) -> None:
     assert_audit_agrees_with_the_wal(contents)
 
 
-def test_ha_pair_of_prometheus_gives_one_stream(
+def test_scraping_cluster_of_prometheus_gives_one_stream(
     gregoreo_server: Callable[..., Gregoreo],
     metrics_target: MetricsTarget,
     prometheus: Callable[[str], Sender],
 ) -> None:
-    gregoreo = gregoreo_server(ha=HA_RESTART)
+    gregoreo = gregoreo_server(scrapers=RESTART_CONFIG)
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
-    follower = _replica(prometheus, metrics_target, gregoreo, "p1")
-    eventually(lambda: len(_acked_from(gregoreo, "p1")) >= 4, what="the pair writing")
+    other = _replica(prometheus, metrics_target, gregoreo, "p1")
+    eventually(lambda: len(_acked_from(gregoreo, "p1")) >= 4, what="both replicas writing")
 
     # A restart in the middle: the leader comes back from the log (from
     # the snapshots, then replay), so p0 still leads and
-    # the restart, far shorter than the failover timeout (HA_RESTART), makes
+    # the restart, far shorter than the failover timeout (RESTART_CONFIG), makes
     # no failover. A lost leader would show as a second election.
     gregoreo.stop()
     gregoreo.start()
@@ -114,17 +115,19 @@ def test_ha_pair_of_prometheus_gives_one_stream(
             len(_acked_from(gregoreo, "p0")) >= before[0] + 4
             and len(_acked_from(gregoreo, "p1")) >= before[1] + 4
         ),
-        what="the pair writing after the restart",
+        what="both replicas writing after the restart",
     )
 
-    # The follower's samples are dropped, and answered 204: it counts no failure.
+    # The other replica's samples are dropped, and answered 204: it counts no failure.
     assert leader.metric(FAILED) == 0
-    assert follower.metric(FAILED) == 0
+    assert other.metric(FAILED) == 0
     contents = gregoreo.read_back()
     for series in contents.samples:
         assert dict(series)["gregoreo_cluster"] == "it"
         assert "__replica__" not in dict(series)
-    assert_events(contents, {"ConfigApplied": 1, "HAConfigApplied": 1, "HALeaderChanged": 1})
+    assert_events(
+        contents, {"ConfigApplied": 1, "ScrapersConfigApplied": 1, "ScrapingLeaderChanged": 1}
+    )
     assert _changes(contents) == [(None, "p0")]
     # One stream, and it is the leader's: gregoreo's WAL equals p0's own TSDB,
     # across the restart.
@@ -133,12 +136,12 @@ def test_ha_pair_of_prometheus_gives_one_stream(
     _checks_of_the_log(gregoreo, contents)
 
 
-def test_ha_failover_when_the_leader_container_stops(
+def test_failover_when_the_leader_container_stops(
     gregoreo_server: Callable[..., Gregoreo],
     metrics_target: MetricsTarget,
     prometheus: Callable[[str], Sender],
 ) -> None:
-    gregoreo = gregoreo_server(ha=HA)
+    gregoreo = gregoreo_server(scrapers=SCRAPERS)
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
     _replica(prometheus, metrics_target, gregoreo, "p1")
 
@@ -156,11 +159,13 @@ def test_ha_failover_when_the_leader_container_stops(
     times = [t for t, _ in contents.samples[_up_test(gregoreo, metrics_target)]]
     assert all(a < b for a, b in itertools.pairwise(times))
     gap = max(b - a for a, b in itertools.pairwise(times))
-    # The follower's first sample past the timeout takes over, and its
+    # The other replica's first sample past the timeout takes over, and its
     # samples are a scrape apart: no gap longer than the timeout plus one.
     assert gap <= TIMEOUT_MS + SCRAPE_MS, gap
     assert max(times) > last + TIMEOUT_MS, "the series does not go on after the takeover"
-    assert_events(contents, {"ConfigApplied": 1, "HAConfigApplied": 1, "HALeaderChanged": 2})
+    assert_events(
+        contents, {"ConfigApplied": 1, "ScrapersConfigApplied": 1, "ScrapingLeaderChanged": 2}
+    )
     _checks_of_the_log(gregoreo, contents)
 
 
@@ -173,7 +178,7 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
     # samples, a failover, and the check resolving on the new leader's. The
     # WAL holds exactly these facts, and the audit holds each at its LSN.
     hot = {"type": "threshold", "name": "hot", "matcher": {"__name__": GAUGE}, "threshold": 1}
-    gregoreo = gregoreo_server(checks=(hot,), ha=HA)
+    gregoreo = gregoreo_server(checks=(hot,), scrapers=SCRAPERS)
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
     _replica(prometheus, metrics_target, gregoreo, "p1")
 
@@ -192,7 +197,7 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
     eventually(lambda: states() == [Alert.State.FIRING, Alert.State.OK], what="OK delivered")
 
     contents = gregoreo.read_back()
-    # One series of the gauge (the pair's samples are one stream), and `hot`
+    # One series of the gauge (the cluster's samples are one stream), and `hot`
     # has no debounce: p0's 5.0 takes OK -> FIRING and p1's 0.0 FIRING -> OK,
     # two edges, each moving the one alert, two alert changes. The samples
     # at or below 1 stay OK and record nothing.
@@ -200,8 +205,8 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
         contents,
         {
             "ConfigApplied": 1,
-            "HAConfigApplied": 1,
-            "HALeaderChanged": 2,
+            "ScrapersConfigApplied": 1,
+            "ScrapingLeaderChanged": 2,
             "SeriesPhaseChanged": 2,
             "AlertChanged": 2,
             "Delivered": 2,
@@ -211,19 +216,19 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
     [firing, resolved] = [d for e in contents.of(Delivered) for d in e.deliveries]
     assert (firing.state, resolved.state) == (Alert.State.FIRING, Alert.State.OK)
     # The resolve was decided by p1's sample, after p1 took over.
-    [_, takeover] = [r for r in contents.events if isinstance(r.event, HALeaderChanged)]
+    [_, takeover] = [r for r in contents.events if isinstance(r.event, ScrapingLeaderChanged)]
     assert resolved.lsn > takeover.lsn
     _checks_of_the_log(gregoreo, contents)
 
 
-def test_ha_misconfigured_replica_without_cluster_is_rejected_loudly(
+def test_misconfigured_replica_without_cluster_is_rejected_loudly(
     gregoreo_server: Callable[..., Gregoreo],
     metrics_target: MetricsTarget,
     prometheus: Callable[[str], Sender],
 ) -> None:
     # Only `__replica__`, no cluster label: refused (400, ADR 0034), so
     # Prometheus counts every sample failed and gregoreo stores none of them.
-    gregoreo = gregoreo_server(ha=HA)
+    gregoreo = gregoreo_server(scrapers=SCRAPERS)
     config = prometheus_config(metrics_target, gregoreo, external_labels={"__replica__": "p0"})
     sender = prometheus(config)
     first = eventually(lambda: sender.metric(FAILED), what="failed samples")
@@ -232,6 +237,6 @@ def test_ha_misconfigured_replica_without_cluster_is_rejected_loudly(
 
     contents = gregoreo.read_back()
     assert contents.samples == {}
-    assert_events(contents, {"ConfigApplied": 1, "HAConfigApplied": 1})
+    assert_events(contents, {"ConfigApplied": 1, "ScrapersConfigApplied": 1})
     assert not gregoreo.acked_all()
     assert_audit_agrees_with_the_wal(contents)  # nothing to roll: no sample was written

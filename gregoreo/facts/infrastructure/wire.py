@@ -29,10 +29,10 @@ class EntryType(IntEnum):
 
     SAMPLE = 0
     DEFINITION = 1
-    # A new leader for an HA cluster (docs/adr/0034): an entry, not a record
+    # A new leader for a scraping cluster (docs/adr/0034): an entry, not a record
     # type, so it shares the record, the CRC and the sync of the sample it
     # lets in.
-    HA_LEADER_CHANGED = 2
+    SCRAPING_LEADER_CHANGED = 2
     # A check's decisions, right after the sample that caused them, in the
     # canonical order (decision_codec.py, docs/adr/0049).
     SERIES_PHASE_CHANGED = 3

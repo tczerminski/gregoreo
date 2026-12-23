@@ -10,7 +10,7 @@ share only what is in this package.
 ## What it holds
 
 - `domain/`: the facts (domain events, `events.py`, `delivery.py`,
-  `ha.py`, `series.py`), the audit's entries (`audit.py`), the check
+  `scraping.py`, `series.py`), the audit's entries (`audit.py`), the check
   language and its one check (`checks/`), the problem fold
   (`problems.py`), the projections (`projection.py`, `open_alerts.py`),
   the snapshot's state (`snapshot.py`), the log's layout as a read sees it

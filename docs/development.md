@@ -287,18 +287,18 @@ samples per request, one request at a time) to `/api/v1/write`:
 ```sh
 uv run python -m bench stack --preset quick   # about 15.5 minutes
 uv run python -m bench stack --preset full    # about 1 h 40 min
-uv run python -m bench stack --preset quick --ha             # fed by an HA pair
+uv run python -m bench stack --preset quick --scraping-cluster  # fed by two replicas
 uv run python -m bench stack --preset quick --protocol text  # the text format, as before
 uv run python -m bench stack-report bench/results/stack-<run>
 ```
 
-`--ha` sends every scrape twice, from replicas `__replica__="r0"` and
-`"r1"` of one `gregoreo_cluster`. gregoreo runs with HA pairs on and keeps
-the leader's samples; VictoriaMetrics runs its own HA setup, the replica
-label dropped on ingestion and `-dedup.minScrapeInterval` set to the
-scrape interval. It reports the whole stack (CPU, RSS, disk, detection
-latency) first, and storage alone and alerting alone as a breakdown, in
-`STACK.md` (ADR [0014](adr/0014-alerting-cost-against-a-real-stack.md)).
+`--scraping-cluster` sends every scrape twice, from replicas
+`__replica__="r0"` and `"r1"` of one `gregoreo_cluster`. gregoreo runs with
+the default scrapers' config and keeps the leader's samples; VictoriaMetrics
+runs its documented setup for such senders, the replica label dropped on
+ingestion and `-dedup.minScrapeInterval` set to the scrape interval. It
+reports the whole stack (CPU, RSS, disk, detection latency) first, and
+storage alone and alerting alone as a breakdown, in `STACK.md` (ADR [0014](adr/0014-alerting-cost-against-a-real-stack.md)).
 
 ### Recovery
 

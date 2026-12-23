@@ -4,8 +4,8 @@ from dataclasses import dataclass, field
 
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.events import CheckQuarantined, ConfigApplied, DeliveryFailing, Recorded
-from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.series import Sample, SeriesId
 
 
@@ -69,13 +69,14 @@ class Snapshot:
     (-1 for none), as in Delivered.up_to. `last_timestamps`: the newest sample
     time per series, for the out-of-order guard. `config`: the last
     ConfigApplied, whose identities are the checks that were running.
-    `ha_config`: the HA policy in force (None: off), and `ha_leaders`: each
-    HA cluster's (leader, last_seen), HALeaders.table() (docs/adr/0034).
+    `scrapers_config`: the scrapers' config in force (None: there is none), and
+    `scraping_leaders`: each scraping cluster's (leader, last_seen),
+    ScrapingLeaders.table() (docs/adr/0034).
     Both survive retention only here: the changes and samples they came
     from age out with their segments.
 
-    The HA fields have defaults, HA off and no leaders, which is also what a
-    log that never had HA holds; the store fills them from its HALeaders.
+    The two have defaults, no scrapers' config and no leaders, which is also what
+    a log that never had a scrapers' config holds; the store fills them from its ScrapingLeaders.
 
     `problems`: the open problems, each as the fact that opened it, recorded
     (Problems.state): a CheckQuarantined or a DeliveryFailing, below `lsn`.
@@ -118,8 +119,8 @@ class Snapshot:
     open_alerts: OpenAlertsState
     last_timestamps: dict[SeriesId, int]
     config: ConfigApplied | None
-    ha_config: HAConfig | None = None
-    ha_leaders: dict[str, tuple[str, int]] = field(default_factory=dict)
+    scrapers_config: ScrapersConfig | None = None
+    scraping_leaders: dict[str, tuple[str, int]] = field(default_factory=dict)
     problems: tuple[Recorded[CheckQuarantined] | Recorded[DeliveryFailing], ...] = ()
     newest_samples: dict[SeriesId, tuple[Sample, int]] = field(default_factory=dict)
     manifest: tuple[ManifestEntry, ...] = ()

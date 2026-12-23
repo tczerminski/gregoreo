@@ -200,19 +200,21 @@ limitation for now: series stay in strict order; storing late samples
 without evaluating them is the candidate for later. Prometheus needs
 nothing: it sends each series through one shard, in order.
 
-### HA pairs of scrapers
+### Scraping clusters
 
-Two Prometheus or vmagent instances scraping the same targets send every
-sample twice. Checks decide on every sample, so gregoreo keeps one stream
-per pair: per cluster, only the leader replica's samples are accepted, and
-when the leader is silent for longer than `failover_timeout` another
-replica takes over (ADR [0034](adr/0034-ha-pairs-a-leader-per-cluster.md)).
+A scraping cluster is two or more Prometheus or vmagent instances scraping
+the same targets: each of them, a scraper replica, sends every sample.
+Checks decide on every sample, so gregoreo keeps one stream per cluster:
+only the scraping leader's samples are accepted, and when the leader is
+silent for longer than `failover_timeout` another replica takes over (ADR
+[0034](adr/0034-ha-pairs-a-leader-per-cluster.md),
+[0073](adr/0073-scraping-clusters-not-ha-pairs.md)).
 Time is the samples' timestamps, so a restart leads exactly as the live
 store did. Turn it on in `tenant.json`:
 
 ```json
 {
-  "ha": {
+  "scrapers": {
     "cluster_label": "gregoreo_cluster",
     "replica_label": "__replica__",
     "failover_timeout": "30s"
@@ -220,15 +222,15 @@ store did. Turn it on in `tenant.json`:
 }
 ```
 
-`{}` means on with these defaults; no `ha` key means off. Each member of a
-pair sends the same cluster value and its own replica value. In Prometheus,
-as external labels:
+`{}` means these defaults; with no `scrapers` key every sample passes as it
+is. Each replica sends the same cluster value and its own replica value. In
+Prometheus, as external labels:
 
 ```yaml
 global:
   external_labels:
-    gregoreo_cluster: prod-eu   # the same on both members
-    __replica__: prometheus-0   # prometheus-1 on the other
+    gregoreo_cluster: prod-eu   # the same on every replica
+    __replica__: prometheus-0   # its own on each: prometheus-1, ...
 ```
 
 In vmagent, as labels it adds to everything it sends:
@@ -236,15 +238,15 @@ In vmagent, as labels it adds to everything it sends:
 ```sh
 vmagent -remoteWrite.url=http://gregoreo:8428/api/v1/write \
   -remoteWrite.label=gregoreo_cluster=prod-eu \
-  -remoteWrite.label=__replica__=vmagent-0   # vmagent-1 on the other
+  -remoteWrite.label=__replica__=vmagent-0   # its own on each: vmagent-1, ...
 ```
 
-The replica label is removed before the series is stored, so both
-members' copies are one series; the cluster label stays on it. A
+The replica label is removed before the series is stored, so the
+replicas' copies are one series; the cluster label stays on it. A
 non-leader's samples are dropped and answered 204, so it doesn't resend
 them. A sample with only one of the two labels is a 400: a misconfigured
-member is loud, not silently merged. Every leader change and every HA
-configuration is a fact in the WAL and in the audit log. Label names: ADR
+replica is loud, not silently merged. Every leader change and every
+scrapers' config is a fact in the WAL and in the audit log. Label names: ADR
 [0035](adr/0035-label-names-gregoreo-prefix-and-dunder.md).
 
 ## Checks and alerts
@@ -373,8 +375,8 @@ past retention, and gregoreo never deletes it: every FIRING and OK with
 what decided it (the sample's labels and value, or the drop's reason, note
 and series), configs and removed checks, drops (an operator's with every
 series' labels, a TTL sweep as a count and an ID range), forced deletions,
-deliveries, HA leader changes with the sample that caused each (its stored
-labels and value) and HA configurations. Written after the WAL, one synced
+deliveries, scraping leader changes with the sample that caused each (its stored
+labels and value) and scrapers' configs. Written after the WAL, one synced
 record per write, before the caller hears; a crash in between is caught up
 at the next start. `store.audit()` reads it, in order (ADR
 [0031](adr/0031-audit-log.md)).
@@ -396,7 +398,7 @@ unknown check type refuses the whole config and names the file.
 | `max_disk_bytes` | none | delete the oldest closed segments earlier, above this size |
 | `segment_size` | 67108864 (64 MiB) | bytes at which the active segment rolls |
 | `future_margin` | `"10m"` | how far ahead of the wall clock a sample may be |
-| `ha` | off | [HA pairs of scrapers](#ha-pairs-of-scrapers) |
+| `scrapers` | none: every sample passes as it is | [Scraping clusters](#scraping-clusters) |
 
 `checks/*.json`, one check per file. `threshold` is the only type (ADR
 [0043](adr/0043-one-check-type.md)):
@@ -594,7 +596,7 @@ there is no authentication.
 
 - **The page**, server-rendered HTML, live over Server-Sent Events. The
   status page: problems, then the open alerts across its width, then
-  checks by section beside the shard's own timeline (HA, drops, retention, compaction). A page per check: its
+  checks by section beside the shard's own timeline (scraping leaders, drops, retention, compaction). A page per check: its
   series, each with its history strip by LSN, firing ones first; its
   episodes, open ones first, then closed ones newest first; its
   definitions; its own facts, newest first. The timeline has a page of

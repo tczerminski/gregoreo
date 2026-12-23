@@ -77,14 +77,14 @@ active one) and each series' newest sample (ADR 0042), so a resend of an
 older sample is refused as late (`OutOfOrderSample`), live and after a
 restart alike.
 
-HA pairs (ADR 0034): before the registry sees a sample, `HALeaders`
+Scraping clusters (ADR 0034, ADR 0073): before the registry sees a sample, `ScrapingLeaders`
 decides whether it is its cluster's leader's. A non-leader's is dropped and
 answered as accepted; the first replica of a cluster is elected, and one
 whose sample comes more than `failover_timeout` after the leader's last
-takes over, each change a `HALeaderChanged` in the same record as the sample
+takes over, each change a `ScrapingLeaderChanged` in the same record as the sample
 it lets in. Only a sample the registry takes elects: a refused one or a
-duplicate undoes its decision. The HA configuration the store is opened with
-is a `HAConfigApplied` whenever it differs from the log's last one, so replay
+duplicate undoes its decision. The scrapers' config the store is opened with
+is a `ScrapersConfigApplied` whenever it differs from the log's last one, so replay
 decides with the one in force then.
 
 Decisions are recorded facts (ADR 0049). Before a batch is written, each
@@ -105,17 +105,17 @@ decisions there stay audited.
 
 ```mermaid
 flowchart LR
-  scraper([Prometheus / vmagent, alone or an HA pair]):::actor --> rw[remote_write]:::command
+  scraper([Prometheus / vmagent, alone or a scraping cluster]):::actor --> rw[remote_write]:::command
   rw --> serve{{"serve: one request at a time, one append_batch each; the log fails → exit 70 at once, no answer"}}:::policy
   client([HTTP client, text format]):::actor --> serve
   serve --> append[append_batch]:::command
-  append --> ha{{"HA pair: the leader's sample → accept, replica label removed; no leader, or the leader silent past failover_timeout → elect the sender; another replica's → drop, answer 204"}}:::policy
-  ha --> leaders[HALeaders]:::aggregate
-  leaders --> changed[HALeaderChanged]:::event
-  operator([operator, tenant.json ha]):::actor --> open[open the store]:::command
-  open --> haconfig[HAConfigApplied]:::event
-  haconfig --> leaders
-  ha --> registry[SeriesRegistry]:::aggregate
+  append --> scraping{{"scraping cluster: the leader's sample → accept, replica label removed; no leader, or the leader silent past failover_timeout → elect the sender; another replica's → drop, answer 204"}}:::policy
+  scraping --> leaders[ScrapingLeaders]:::aggregate
+  leaders --> changed[ScrapingLeaderChanged]:::event
+  operator([operator, tenant.json scrapers]):::actor --> open[open the store]:::command
+  open --> scrapersconfig[ScrapersConfigApplied]:::event
+  scrapersconfig --> leaders
+  scraping --> registry[SeriesRegistry]:::aggregate
   registry --> resend{{"same series, time and value, bit for bit, as a held sample (hot tail, or the series' newest) → duplicate: accepted, nothing written, no event; another value → SampleConflict; older than the hot tail → late (OutOfOrderSample)"}}:::policy
   registry --> defined[SeriesDefined]:::event
   registry --> appended[SampleAppended]:::event
@@ -331,8 +331,8 @@ flowchart LR
 Every domain event except raw data outlives retention in `audit.log`:
 decisions with what decided them (the sample's labels and value, or the
 drop's reason and note), config changes, removed checks, drops, forced
-deletions, compactions (`SegmentCompacted`), deliveries, HA leader changes with the sample that caused each
-(its stored labels and value), HA configurations, problem facts (a quarantine, delivery failing and
+deletions, compactions (`SegmentCompacted`), deliveries, scraping leader changes with the sample that caused each
+(its stored labels and value), scrapers' configs, problem facts (a quarantine, delivery failing and
 restored), and every
 event added later (`Escalated`, once it
 exists, is in by default). The store writes it after the WAL, synced,
@@ -355,7 +355,7 @@ Its progress comes back to `ingest` as a fact, and retention waits for it.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · HALeaderChanged · HAConfigApplied · CheckQuarantined · DeliveryFailing · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
+  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · ScrapingLeaderChanged · ScrapersConfigApplied · CheckQuarantined · DeliveryFailing · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
   escalated[Escalated]:::planned --> keep
   decided[SeriesPhaseChanged · AlertChanged, recorded in the WAL: a PhaseEntry, audit kind 13, and the alert's TransitionEntry, at the sample's LSN]:::event --> keep
   keep --> auditlog[TenantLog: audit.log]:::aggregate
@@ -431,8 +431,8 @@ flowchart LR
   finish --> live[live mode: the store may write from here on]:::aggregate
   live --> settle[settle the checks, audit catch-up, a RetentionForced's deletes, evict past the TTL]:::command
   settle --> missing{{"a quarantined check with no fact in force at its L, also one that raised in warm-up or did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
-  missing --> ha[HAConfigApplied, if the HA config changed]:::event
-  ha --> config[ConfigApplied, if the identities changed or something must close]:::event
+  missing --> scrapersconfig[ScrapersConfigApplied, if the scrapers' config changed]:::event
+  scrapersconfig --> config[ConfigApplied, if the identities changed or something must close]:::event
   config --> deliver[first delivery round and its fact; no roll, as live]:::command
   operator([operator]):::actor --> verify[gregoreo verify: the full read, read-only, every segment, chain, .col hash, catalog, snapshots]:::command
   verify --> verdict{{"0 checks out; 65 a mismatch naming the segment; the log moved under it → read again"}}:::policy
@@ -484,7 +484,7 @@ the files `ingest` writes, into read models; nothing here becomes a fact.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailing · DeliveryRestored · HALeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted]:::event --> auditlog[TenantLog: audit.log]:::aggregate
+  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailing · DeliveryRestored · ScrapingLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted]:::event --> auditlog[TenantLog: audit.log]:::aggregate
   auditlog --> follower[AuditFollower: whole writes, by offset, read-only]:::read
   second{{"second look: damage believed when seen again at the same place, then problem; an OSError never (a doubt, retried every poll)"}}:::policy --> follower
   follower --> view[ShardView: checks live, quarantined, dead; episodes; deliveries; notifications owed; Problems; timeline]:::read

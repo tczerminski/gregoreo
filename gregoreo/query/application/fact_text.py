@@ -18,8 +18,8 @@ from gregoreo.query.application.facts import (
     DeliveredRow,
     DeliveryFailingRow,
     FactRow,
-    HAConfigAppliedRow,
     LabelsObject,
+    ScrapersConfigAppliedRow,
     TransitionRow,
 )
 from gregoreo.query.application.svg import STATE_GLYPHS
@@ -36,8 +36,8 @@ GLYPHS: dict[str, tuple[str, str]] = {
     "retention_forced": ("⌛", "plain"),
     "segment_compacted": ("▣", "muted"),
     "delivered": ("✉", "plain"),
-    "ha_leader_changed": ("⇄", "muted"),
-    "ha_config_applied": ("⇄", "muted"),
+    "scraping_leader_changed": ("⇄", "muted"),
+    "scrapers_config_applied": ("⇄", "muted"),
     "check_quarantined": ("◐", "st-quarantined"),
     "delivery_failing": ("⚠", "problem"),
     "delivery_restored": ("↺", "plain"),
@@ -151,14 +151,14 @@ def parts(row: Row) -> list[str]:
             str(row["error"]),
         ]
 
-    def _ha_config(row: HAConfigAppliedRow) -> list[str]:
-        policy = row["config"]
-        if policy is None:
-            return ["HA config:", "off"]
+    def _scrapers_config(row: ScrapersConfigAppliedRow) -> list[str]:
+        config = row["config"]
+        if config is None:
+            return ["scrapers' config:", "off"]
         return [
-            "HA config:",
-            f"cluster label {policy['cluster_label']}, replica label {policy['replica_label']},"
-            f" failover after {policy['failover_timeout_ms']} ms",
+            "scrapers' config:",
+            f"cluster label {config['cluster_label']}, replica label {config['replica_label']},"
+            f" failover after {config['failover_timeout_ms']} ms",
         ]
 
     def _said() -> str | list[str]:
@@ -181,10 +181,13 @@ def parts(row: Row) -> list[str]:
                 return f"segment LSN [{row['start']}, {row['end']}) compacted, {row['size']} bytes"
             case "delivered":
                 return _delivered(row)
-            case "ha_leader_changed":
-                return [f"HA {row['cluster']}:", f"leader {row['previous']} → {row['leader']}"]
-            case "ha_config_applied":
-                return _ha_config(row)
+            case "scraping_leader_changed":
+                return [
+                    f"scraping cluster {row['cluster']}:",
+                    f"leader {row['previous']} → {row['leader']}",
+                ]
+            case "scrapers_config_applied":
+                return _scrapers_config(row)
             case "check_quarantined":
                 return _quarantined(row)
             case "delivery_failing":

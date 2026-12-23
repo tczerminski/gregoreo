@@ -181,7 +181,7 @@ FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30)
 def test_a_delta_names_the_check_of_each_fact_it_carries() -> None:
     """A decision (opening or closing), a removal, a quarantine and a delivery
     are facts of their check: the delta names it, once per fact. A fact of no
-    check (an HA leader's change) is named by none."""
+    check (a scraping leader's change) is named by none."""
     cases = [
         ((CPU, firing(2)), ["cpu"]),
         ((CPU, firing(2), resolved_entry(3)), ["cpu"]),

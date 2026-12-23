@@ -59,9 +59,9 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     DeliveryFailing,
     DeliveryRestored,
-    HAConfigApplied,
-    HALeaderChanged,
     SampleAppended,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
     SeriesDefined,
 )
 from gregoreo.facts.domain.audit import (
@@ -70,9 +70,9 @@ from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
-    HAConfigEntry,
-    HALeaderEntry,
     PhaseEntry,
+    ScrapersConfigEntry,
+    ScrapingLeaderEntry,
     TransitionEntry,
 )
 from gregoreo.facts.domain.checks import AlertChanged, Cause, Notification, SeriesPhaseChanged
@@ -360,7 +360,7 @@ class Gregoreo:
         host_alias: str,
         *,
         checks: tuple[dict[str, Any], ...] = (),
-        ha: Mapping[str, Any] | None = None,
+        scrapers: Mapping[str, Any] | None = None,
         answer: Callable[[Message, str], tuple[int, bytes] | None] | None = None,
         segment_size: int = 2048,
         compact: bool = False,
@@ -369,11 +369,11 @@ class Gregoreo:
         self.host_alias = host_alias
         self.compact = compact
         # 2 KiB segments by default, so a test's traffic rolls at least one:
-        # each segment begins with a snapshot (HA's leaders, the checks'
+        # each segment begins with a snapshot (the scraping leaders, the checks'
         # states) that recovery checks against the replay.
         tenant: dict[str, Any] = {"segment_size": segment_size}
-        if ha is not None:
-            tenant["ha"] = ha
+        if scrapers is not None:
+            tenant["scrapers"] = scrapers
         (directory / "tenant.json").write_text(json.dumps(tenant))
         (directory / "checks").mkdir()
         for check in (NEVER, *checks):
@@ -528,8 +528,8 @@ class Gregoreo:
         with DiskMedium(self.data, base_of) as medium:
             # A full read: a local start replays only the hot tail (the newest
             # closed segment and the active one, ADR 0042), so the events of
-            # older segments, the config and HA facts written at the first
-            # start among them, would be missing from what the test counts.
+            # older segments, the config and scrapers' config facts written at
+            # the first start among them, would be missing from what the test counts.
             log = TenantLog(medium, self.config.segment_size, full_read=True)
             try:
                 _, entries = log.recover()
@@ -844,7 +844,8 @@ def assert_counter_has_no_gap_and_no_repeat(
 ) -> list[float]:
     """The counter's values in the WAL: consecutive integers, at strictly increasing
     times, from `first` (the target's first scrape is 1), so a loss at the head
-    shows too. `first=None` for a stream that may start later (an HA pair's)."""
+    shows too. `first=None` for a stream that may start later (a scraping
+    cluster's)."""
     [(series, samples)] = contents.named(name).items()
     times = [t for t, _ in samples]
     values = [v for _, v in samples]
@@ -866,8 +867,8 @@ def assert_acked_are_in_the_wal(
     """Every sample gregoreo answered 204 is in the log: a 204 promises it is durable.
 
     Labels as stored: the replica label is stripped (ADR 0034). `keep` picks
-    the samples to check (an HA follower's are answered 204 and dropped by
-    design). Checks the tail the oracle windows leave out: a sample acked
+    the samples to check (those of a replica that isn't the leader are answered 204 and
+    dropped by design). Checks the tail the oracle windows leave out: a sample acked
     just before a stop. Returns how many were checked."""
     stored = {s: {(t, bits(v)) for t, v in samples} for s, samples in contents.samples.items()}
     checked = 0
@@ -897,8 +898,8 @@ def assert_events(contents: WALContents, expected: dict[str, int]) -> None:
 _FACTS = {
     ConfigApplied: (ConfigEntry, "config"),
     Delivered: (DeliveredEntry, "delivered"),
-    HALeaderChanged: (HALeaderEntry, "change"),
-    HAConfigApplied: (HAConfigEntry, "applied"),
+    ScrapingLeaderChanged: (ScrapingLeaderEntry, "change"),
+    ScrapersConfigApplied: (ScrapersConfigEntry, "applied"),
     CheckQuarantined: (CheckQuarantinedEntry, "fact"),
     DeliveryFailing: (DeliveryFailingEntry, "fact"),
     DeliveryRestored: (DeliveryRestoredEntry, "fact"),
@@ -911,8 +912,8 @@ def assert_audit_agrees_with_the_wal(contents: WALContents) -> None:
 
     Facts are compared whole, in order. A decision's source is a sample: the
     WAL holds, at the decision's LSN, a sample of the series and value the
-    audit names. An HA leader change's cause is the WAL's sample right after
-    it (its record holds the change, the sample's definition if any, then the
+    audit names. A scraping leader change's cause is the WAL's sample right
+    after it (its record holds the change, the sample's definition if any, then the
     sample): the labels as stored, the value by bits, the time `change.at`.
     And every decision delivered (a Delivery in the WAL) is an audited
     decision of the same check, LSN and state.
@@ -940,7 +941,7 @@ def assert_audit_agrees_with_the_wal(contents: WALContents) -> None:
         kind = next(e for e, (a, _) in _FACTS.items() if isinstance(entry, a))
         audited_facts.append((entry.lsn, getattr(entry, _FACTS[kind][1])))
     assert audited_facts == wal_facts
-    for change in (e for e in contents.audit if isinstance(e, HALeaderEntry)):
+    for change in (e for e in contents.audit if isinstance(e, ScrapingLeaderEntry)):
         series, timestamp, value = contents.sample_at[
             min(lsn for lsn in contents.sample_at if lsn > change.lsn)
         ]

@@ -53,11 +53,11 @@ from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
-    HAConfigEntry,
-    HALeaderEntry,
     OperatorDropEntry,
     PhaseEntry,
     RetentionEntry,
+    ScrapersConfigEntry,
+    ScrapingLeaderEntry,
     SegmentCompactedEntry,
     TransitionEntry,
     TTLDropEntry,
@@ -130,7 +130,7 @@ STRIP_WIDTH = 240
 # rows: a decision, a removal, a config, a quarantine, a delivery and a
 # delivery problem's start and end each can move all of them (a decision
 # taken while a delivery fails is one more not notified). An entry of any
-# other kind (drops, retention, compaction, HA) changes the timeline only.
+# other kind (drops, retention, compaction, scraping facts) changes the timeline only.
 # Options were a table of the exact sections per kind (it no longer narrows
 # anything: each of these kinds can move each section), comparing each
 # section's HTML before and after (a render of every section per delta, and
@@ -521,7 +521,7 @@ def delta_fragments(
         no group (None): a removal, which closes them all, a quarantine, which
         freezes them all, and a delivery of a removed check's closing. None for
         a config (it changes the checks it names by way of their decisions and
-        removals, each a fact of its own) or a fact of no check (drops, HA,
+        removals, each a fact of its own) or a fact of no check (drops, scraping facts,
         compaction)."""
         match entry:
             case TransitionEntry():
@@ -541,8 +541,8 @@ def delta_fragments(
                 | TTLDropEntry()
                 | RetentionEntry()
                 | SegmentCompactedEntry()
-                | HALeaderEntry()
-                | HAConfigEntry()
+                | ScrapingLeaderEntry()
+                | ScrapersConfigEntry()
                 | PhaseEntry()
             ):
                 return []

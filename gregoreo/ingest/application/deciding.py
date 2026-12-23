@@ -93,7 +93,7 @@ class Deciding:
         )
 
     def decide(self, events: list[DomainEvent], labels: Labels) -> list[Decision]:
-        """The decisions of one unit (`[HALeaderChanged?, SeriesDefined?,
+        """The decisions of one unit (`[ScrapingLeaderChanged?, SeriesDefined?,
         SampleAppended]`, `labels` its series' as stored), in canonical order."""
 
         def _deciding(projection: Projection) -> DecidingProjection | None:
@@ -144,7 +144,7 @@ class Deciding:
                         undo.append(scratchpad)
                         by_identity.append((check.identity, decisions))
                 case _:
-                    pass  # an HA leader change: decided by the store, not a check
+                    pass  # a scraping leader change: decided by the store, not a check
         self._last = (defined, appended, undo)
         return [d for _, decisions in sorted(by_identity, key=lambda p: p[0]) for d in decisions]
 

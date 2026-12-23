@@ -7,13 +7,14 @@ names the input, so it follows that record, as the report's input-path
 sentence does, rather than a fixed wording that is wrong for the other run.
 """
 
+from pathlib import Path
 from typing import Any
 
 import matplotlib.pyplot as plt
 import pytest
 
 from bench.charts import BLOG
-from bench.stack_report import chart_cpu, stacks
+from bench.stack_report import chart_cpu, stacks, write_report
 
 
 def _rows() -> list[dict[str, Any]]:
@@ -42,7 +43,7 @@ def _meta(**protocol: str) -> dict[str, Any]:
         "preset": {"name": "stack test"},
         "scrape_s": 10,
         "samples_per_request": 2000,
-        "ha": False,
+        "scraping_cluster": False,
         **protocol,
     }
 
@@ -74,3 +75,32 @@ def test_a_run_fed_by_remote_write_says_so_under_the_cpu_chart() -> None:
     subtitle = _subtitle(_meta(protocol="remote_write"))
     assert "remote write" in subtitle
     assert "text format" not in subtitle
+
+
+def _report(results: Path, fed: dict[str, bool]) -> str:
+    """STACK.md of a run whose meta.json says `fed`, its lines joined: what it
+    says, not where it wraps."""
+    run = {"victoriametrics": "v1", "workload_ticks": 30, "warmup_s": 30}
+    meta = _meta(protocol="remote_write") | run
+    del meta["scraping_cluster"]
+    meta |= fed
+    write_report(results, stacks(_rows()), meta, [])
+    return " ".join((results / "STACK.md").read_text().split())
+
+
+def test_a_run_fed_by_a_scraping_cluster_says_so_in_the_report(tmp_path: Path) -> None:
+    report = _report(tmp_path, {"scraping_cluster": True})
+    assert "`/api/v1/write`, by a scraping cluster of two replicas, 30 scrapes" in report
+    assert "- **Scraping cluster.** Both replicas send every sample." in report
+
+
+@pytest.mark.parametrize(
+    "fed",
+    [{"scraping_cluster": False}, {"ha": True}],
+    ids=["one sender", "a run recorded under the former key"],
+)
+def test_a_report_names_no_scraping_cluster_its_meta_does_not(
+    tmp_path: Path, fed: dict[str, bool]
+) -> None:
+    # The former key is not read (docs/adr/0073): such a run loses its note.
+    assert "scraping cluster" not in _report(tmp_path, fed).lower()

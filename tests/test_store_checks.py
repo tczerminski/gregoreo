@@ -6,7 +6,7 @@ from typing import Any, override
 
 import pytest
 
-from gregoreo.facts.domain import HALeaderChanged, Projection, SampleAppended, SeriesId
+from gregoreo.facts.domain import Projection, SampleAppended, ScrapingLeaderChanged, SeriesId
 from gregoreo.facts.domain.checks import (
     Alert,
     AlertTransition,
@@ -19,7 +19,7 @@ from gregoreo.facts.domain.checks import (
     SeriesState,
 )
 from gregoreo.facts.domain.events import DomainEvent, Recorded
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import SegmentInfo, TenantLog
 from gregoreo.ingest import open_memory_store
@@ -473,11 +473,11 @@ def _segments(m: MemoryMedium) -> list[SegmentInfo]:
         log.close()
 
 
-# The time-lapse's HA pair (docs/adr/0034): a leader silent for more than
-# 250 ms is taken over from; the pair is a cpu series, so the checks see
+# The time-lapse's scraping cluster (docs/adr/0034): a leader silent for more than
+# 250 ms is taken over from; its series is a cpu one, so the checks see
 # the leader's stream.
-_HA = HAConfig(failover_timeout_ms=250)
-_PAIR = {"__name__": "cpu", "gregoreo_cluster": "c1"}
+_SCRAPERS = ScrapersConfig(failover_timeout_ms=250)
+_CLUSTER = {"__name__": "cpu", "gregoreo_cluster": "c1"}
 
 
 def _twins(checkpoint: int) -> list[Any]:
@@ -544,7 +544,7 @@ def _sampled(notifier: RecordingNotifier) -> list[tuple[Any, ...]]:
 @pytest.mark.parametrize("compacting", [False, True], ids=["plain", "compacting"])
 def test_time_lapse_subscribe_and_restart_warm_up_alike(*, compacting: bool) -> None:
     # The hot tail by position, through rolls, compaction, a series that
-    # starts mid-run, one dropped, and an HA pair whose leader fails over
+    # starts mid-run, one dropped, and a scraping cluster whose leader fails over
     # long before the hot tail. At every checkpoint the same checks warm up
     # twice: subscribed to the running store, and configured in a restart
     # of a copy of it. Both must hold what the simple model holds (every
@@ -559,8 +559,8 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(*, compacting: bool) -> 
     def window(steps: int) -> list[tuple[dict[str, Any], int, float]]:
         """The next samples: hosts a and b, c too from t=1500 on (a series
         defined mid-run), values above and below 0.9 at random; and the
-        pair's replicas, a until t=800, b always (a leads, then falls
-        silent, and b takes over: the leader change is HA's, before the
+        cluster's replicas, a until t=800, b always (a leads, then falls
+        silent, and b takes over: the scraping leader changes before the
         checks' hot tail; b's samples are refused while a leads)."""
         nonlocal t
         out: list[tuple[dict[str, str], int, float]] = []
@@ -571,7 +571,7 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(*, compacting: bool) -> 
                 out.append(({"__name__": "cpu", "host": host}, t, value))
             value = rng.choice([0.5, 0.95])
             out.extend(
-                ({**_PAIR, "__replica__": replica}, t, value)
+                ({**_CLUSTER, "__replica__": replica}, t, value)
                 for replica in (["a", "b"] if t <= 800 else ["b"])
             )
         return out
@@ -582,7 +582,7 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(*, compacting: bool) -> 
     def opened(
         medium: MemoryMedium, checks: Iterable[Projection] = (), notifier: Notifier | None = None
     ) -> TimeSeriesStore:
-        return open_test_store(medium, checks, notifier, segment_size=_SEGMENT, ha=_HA)
+        return open_test_store(medium, checks, notifier, segment_size=_SEGMENT, scrapers=_SCRAPERS)
 
     compacted, bit, decided, changes = [], 0, 0, []
     with opened(m) as store:
@@ -610,7 +610,9 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(*, compacting: bool) -> 
             # roll: subscribe warms up from the same hot tail.
             assert log_of(store).hot_tail_start() == hot
             changes += [
-                r.lsn < hot for r in log_of(store).replay(0) if isinstance(r.event, HALeaderChanged)
+                r.lsn < hot
+                for r in log_of(store).replay(0)
+                if isinstance(r.event, ScrapingLeaderChanged)
             ]
             model = _model(log_of(store).replay(0), hot, checkpoint)
             # Whether the rule bit here: a whole-log warm-up would differ.

@@ -1,7 +1,7 @@
 """A batch's admission: what becomes of each sample before anything is written.
 
 `admit` is the loop `TimeSeriesStore.append_batch` runs first: per sample,
-the empty-label guard, the HA decision, the registry's record (order,
+the empty-label guard, the scraping leaders' decision, the registry's record (order,
 duplicates), the checks' tentative decisions (docs/adr/0049) and the log's
 encoder, with the undo each refusal needs. It writes nothing and applies
 nothing; `Admitted` is what the store then makes durable.
@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from gregoreo.facts.domain import DomainEvent, Labels, OutOfOrderSample, Sample
 from gregoreo.facts.domain.audit import DecidingSample
 from gregoreo.facts.domain.checks.decisions import Decision
-from gregoreo.facts.domain.ha import ScrapingScratchpad
+from gregoreo.facts.domain.scraping import ScrapingScratchpad
 from gregoreo.ingest.domain.registry import RecordScratchpad
 
 
@@ -50,8 +50,8 @@ class BatchResult:
     retained sample or an earlier one of this batch. They are accepted, so
     not in `rejected`, and wrote nothing, so their LSN is None.
 
-    `not_leader` lists, in batch order, the indices of samples dropped as an
-    HA replica's that isn't its cluster's leader (docs/adr/0034). Answered
+    `not_leader` lists, in batch order, the indices of samples dropped as a
+    scraper replica's that isn't its cluster's leader (docs/adr/0034). Answered
     as accepted, so the sender doesn't resend them; they wrote nothing, so
     their LSN is None.
     """
@@ -72,24 +72,24 @@ class BatchResult:
 def admit[Encoded](
     samples: Iterable[tuple[Mapping[str, str], int, float]],
     registry: RecordScratchpad,
-    ha: ScrapingScratchpad,
+    scraping: ScrapingScratchpad,
     encode: Callable[[Sequence[DomainEvent]], Encoded],
     decide: Callable[[list[DomainEvent], Labels], list[Decision]] | None = None,
     undo: Callable[[], None] | None = None,
 ) -> Admitted[Encoded]:
     """Admit each sample of a batch, or refuse it, changing no state.
 
-    `registry` and `ha` are the registry's and the leaders' scratchpads, which
+    `registry` and `scraping` are the registry's and the leaders' scratchpads, which
     the caller discards or applies; `encode` is the log's encoder;
     `decide` what the checks decide for a sample's events, written after
     them in its unit, and `undo` its taking back (Deciding), None for none.
     """
-    # docs/adr/0034. HA first, then the registry, per sample: the leader
+    # docs/adr/0034. The scraping leaders first, then the registry, per sample: the leader
     # decides which samples exist and strips the replica label, so the
-    # registry sees one series per pair. Only a sample the registry then
+    # registry sees one series, not one per replica. Only a sample the registry then
     # takes elects or moves anything: when it refuses one, or finds it a
     # duplicate (replay never sees a duplicate, so live must not count
-    # one either: docs/adr/0034), the HA decision is undone and its change
+    # one either: docs/adr/0034), the leaders' decision is undone and its change
     # discarded, as a definition is undone for a sample the log can't
     # encode. A change goes before its sample, in the same entry list, so
     # both are in one record: durable together or not at all.
@@ -110,15 +110,15 @@ def admit[Encoded](
         # see a name sent twice, it gets a dict), trusting the decoders
         # (the next path to forget the rule drifts again, in silence) or
         # refusing it (this), as an out-of-order sample is refused. First
-        # in the loop, before HA decides: a refused sample elects nothing,
+        # in the loop, before the leaders decide: a refused sample elects nothing,
         # so it needs no undo and touches no registry state.
         empty = next((name for name, value in labels.items() if not value), None)
         if empty is not None:
             rejected.append((index, ValueError(f"label {empty!r} has an empty value")))
             continue
         try:
-            stripped, change = ha.decide(labels, timestamp)
-        except ValueError as error:  # one of the two HA labels alone
+            stripped, change = scraping.decide(labels, timestamp)
+        except ValueError as error:  # the cluster or the replica label alone
             rejected.append((index, error))
             continue
         if stripped is None:
@@ -129,13 +129,13 @@ def admit[Encoded](
         try:
             events = registry.record(Labels.of(stripped), Sample(timestamp, value))
         except (OutOfOrderSample, ValueError) as error:
-            ha.undo()
+            scraping.undo()
             rejected.append((index, error))
             continue
         if not events:
             # A duplicate (RecordScratchpad): accepted, but nothing to write
             # or show checks, which have seen it once already.
-            ha.undo()
+            scraping.undo()
             duplicates.append(index)
             continue
         if change is not None:
@@ -149,7 +149,7 @@ def admit[Encoded](
             encoded.append(encode(events))
         except ValueError as error:
             registry.undo()  # its definition must not be used by later samples
-            ha.undo()  # nor its election or takeover
+            scraping.undo()  # nor its election or takeover
             if undo is not None:
                 undo()  # nor its decisions
             rejected.append((index, error))

@@ -238,7 +238,10 @@ def test_an_unrecorded_identity_names_no_series_without_inputs() -> None:
 
 def test_a_non_transition_row_with_inputs_does_not_name_the_series() -> None:
     # Only a decision's inputs are the samples that decided.
-    facts = [_row(5, 10_000), _row(6, 10_000, kind="ha_leader", inputs=[{"labels": B}])]
+    facts = [
+        _row(5, 10_000),
+        _row(6, 10_000, kind="scraping_leader_changed", inputs=[{"labels": B}]),
+    ]
     assert chart_series(_evidence(facts=facts)) is None
 
 

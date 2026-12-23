@@ -15,9 +15,9 @@ if TYPE_CHECKING:
     # import this module. A `type` alias is evaluated lazily, so this is enough.
     from gregoreo.facts.domain.delivery import Delivered
 
-    # Only for HAConfigApplied's annotation, which Python 3.14 evaluates
-    # lazily too: facts/domain/ha.py imports the HA events from here.
-    from gregoreo.facts.domain.ha import HAConfig
+    # Only for ScrapersConfigApplied's annotation, which Python 3.14 evaluates
+    # lazily too: facts/domain/scraping.py imports the scraping events from here.
+    from gregoreo.facts.domain.scraping import ScrapersConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,8 +208,8 @@ class SeriesDropped:
 
 
 @dataclass(frozen=True, slots=True)
-class HALeaderChanged:
-    """From the sample at `at` on, `leader` is the replica of HA cluster `cluster`
+class ScrapingLeaderChanged:
+    """From the sample at `at` on, `leader` is the replica of scraping cluster `cluster`
     whose samples are accepted (docs/adr/0034).
 
     `previous` is the leader it replaces, None for a cluster's first.
@@ -236,9 +236,9 @@ class HALeaderChanged:
 
 
 @dataclass(frozen=True, slots=True)
-class HAConfigApplied:
-    """The HA policy the store runs from now on: label names and failover timeout,
-    or None for HA off (docs/adr/0034).
+class ScrapersConfigApplied:
+    """The scrapers' config the store runs from now on: label names and failover
+    timeout, or None when there is none and every sample passes as it is (docs/adr/0034).
 
     A fact in the log, like ConfigApplied (docs/adr/0026), because it decides
     what gets written: which label is stripped, whose samples are dropped.
@@ -247,7 +247,7 @@ class HAConfigApplied:
     something a replay decides again.
     """
 
-    config: HAConfig | None
+    config: ScrapersConfig | None
     at: int
 
 
@@ -431,8 +431,8 @@ class DeliveryRestored:
 # of a decision needs next to the data. RetentionForced with docs/adr/0029:
 # data deleted before its time is a fact a user must be able to find.
 # SeriesDropped with docs/adr/0030: forgetting a series is a fact the log
-# must replay, not a side effect of a file somewhere. HALeaderChanged and
-# HAConfigApplied with docs/adr/0034: who leads a cluster, and by which
+# must replay, not a side effect of a file somewhere. ScrapingLeaderChanged and
+# ScrapersConfigApplied with docs/adr/0034: who leads a cluster, and by which
 # rule, decides which samples exist. CheckQuarantined, DeliveryFailing and
 # DeliveryRestored with problems as facts: a problem a restart must find,
 # and a view (/status, the audit) must explain, is in the log.
@@ -446,8 +446,8 @@ type DomainEvent = (
     | RetentionForced
     | SegmentCompacted
     | SeriesDropped
-    | HALeaderChanged
-    | HAConfigApplied
+    | ScrapingLeaderChanged
+    | ScrapersConfigApplied
     | CheckQuarantined
     | DeliveryFailing
     | DeliveryRestored

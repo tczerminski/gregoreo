@@ -65,7 +65,7 @@ These rules apply to the Python reference, `gregoreo/`.
 ## Code style
 
 - **Inner types and closures** (ADR 0066). Use nested types and closures wherever they fit; no helper or outside class that describes the state of another class. A type that is one class's state lives inside that class (`Alert.State`, `Check.State`, `Deliverer.State`, `Journal.Tail`); a function used by one function only is a closure inside it, not a module-level helper. A function shared by several, or a domain function an outer layer calls across the layer boundary (`owed`), stays at module level. `tests/test_code_style.py` holds the closure rule for all of `gregoreo/` (its exact definition and its exemptions: ADR 0066, amended 2026-12-20); reviewers judge what it cannot, the inner types, in new or touched code; existing code elsewhere is not rewritten in passing.
-- **Acronyms in CapWords names are all capitals**, as PEP 8 says ("HTTPServerError is better than HttpServerError"): `HALeaderChanged`, `WALCorrupted`, `TTLDropEntry`, `UDSNotifier`, not `HaLeaderChanged`, `WalCorrupted`, `TtlDropEntry`. The rule covers code names only; stored and wire strings stay as they are.
+- **Acronyms in CapWords names are all capitals**, as PEP 8 says ("HTTPServerError is better than HttpServerError"): `WALCorrupted`, `TTLDropEntry`, `UDSNotifier`, not `WalCorrupted`, `TtlDropEntry`. The rule covers code names only; stored and wire strings stay as they are.
 
 ## Testing: SQLite-style (ADR 0024)
 

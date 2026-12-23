@@ -40,11 +40,11 @@ from gregoreo.facts.domain.audit import (
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
     DropCause,
-    HAConfigEntry,
-    HALeaderEntry,
     OperatorDropEntry,
     PhaseEntry,
     RetentionEntry,
+    ScrapersConfigEntry,
+    ScrapingLeaderEntry,
     SegmentCompactedEntry,
     TransitionEntry,
     TTLDropEntry,
@@ -82,7 +82,7 @@ class PositionObject(TypedDict):
 
 
 class InputSample(TypedDict):
-    """A sample that decided (`inputs`), or an HA leader change's sample."""
+    """A sample that decided (`inputs`), or a scraping leader change's sample."""
 
     labels: LabelsObject
     value: Number
@@ -120,8 +120,8 @@ class RoundDelivery(TypedDict):
     at: int
 
 
-class HAPolicy(TypedDict):
-    """An HA config's policy, in an `ha_config_applied` row."""
+class ScrapersConfigObject(TypedDict):
+    """The scrapers' config, in a `scrapers_config_applied` row."""
 
     cluster_label: str
     replica_label: str
@@ -233,8 +233,8 @@ class DeliveredRow(FactHead):
 
 
 @final
-class HALeaderChangedRow(FactHead):
-    kind: Literal["ha_leader_changed"]
+class ScrapingLeaderChangedRow(FactHead):
+    kind: Literal["scraping_leader_changed"]
     cluster: str
     previous: str | None
     leader: str
@@ -242,9 +242,9 @@ class HALeaderChangedRow(FactHead):
 
 
 @final
-class HAConfigAppliedRow(FactHead):
-    kind: Literal["ha_config_applied"]
-    config: HAPolicy | None
+class ScrapersConfigAppliedRow(FactHead):
+    kind: Literal["scrapers_config_applied"]
+    config: ScrapersConfigObject | None
 
 
 @final
@@ -277,8 +277,8 @@ type FactRow = (
     | RetentionForcedRow
     | SegmentCompactedRow
     | DeliveredRow
-    | HALeaderChangedRow
-    | HAConfigAppliedRow
+    | ScrapingLeaderChangedRow
+    | ScrapersConfigAppliedRow
     | CheckQuarantinedRow
     | DeliveryFailingRow
     | DeliveryRestoredRow
@@ -442,26 +442,26 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
                 "up_to": round_.up_to,
                 "deliveries": [_delivered_row(delivery) for delivery in round_.deliveries],
             }
-        case HALeaderEntry(change=change):
+        case ScrapingLeaderEntry(change=change):
             return {
-                "kind": "ha_leader_changed",
+                "kind": "scraping_leader_changed",
                 **_head(change.at, "data"),
                 "cluster": change.cluster,
                 "previous": change.previous,
                 "leader": change.leader,
                 "sample": _sample(entry.sample, change.at),
             }
-        case HAConfigEntry(applied=applied):
-            ha = applied.config
+        case ScrapersConfigEntry(applied=applied):
+            scrapers = applied.config
             return {
-                "kind": "ha_config_applied",
+                "kind": "scrapers_config_applied",
                 **_head(applied.at, "wall"),
                 "config": None
-                if ha is None
+                if scrapers is None
                 else {
-                    "cluster_label": ha.cluster_label,
-                    "replica_label": ha.replica_label,
-                    "failover_timeout_ms": ha.failover_timeout_ms,
+                    "cluster_label": scrapers.cluster_label,
+                    "replica_label": scrapers.replica_label,
+                    "failover_timeout_ms": scrapers.failover_timeout_ms,
                 },
             }
         case CheckQuarantinedEntry(fact=quarantined):

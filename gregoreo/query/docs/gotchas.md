@@ -373,7 +373,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   episode of its check, which names no group: a removal, a quarantine, a
   delivery of a removed check's closing. It can also show for a fact the
   page already holds, when that fact was folded between the page's
-  stream position and its evidence read. An HA leader change or a
+  stream position and its evidence read. A scraping leader change or a
   restored delivery, which join an open episode's facts but name no
   check, does not show it, and neither does a config.
 - **Why:** a delta names each fact's check (`data-fact-check`) and, for a
@@ -432,7 +432,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 ### The shard timeline shows only the shard's own facts
 
 - **You might expect:** every audit entry on the status page.
-- **What happens:** it lists facts that belong to no one check or alert (HA,
+- **What happens:** it lists facts that belong to no one check or alert (scraping facts,
   delivery failing and restored, drops, retention, compaction, a config
   that changes no check). A transition or a quarantine is on its check's
   page and card. The list holds the newest 50; "older" loads the next 50

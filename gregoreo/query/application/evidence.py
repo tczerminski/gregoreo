@@ -58,7 +58,7 @@ the fact to this episode:
   removal, the config of its version change, a quarantine of its identity,
   a DeliveryFailing naming one of its decisions) or ends a problem that
   named it (the DeliveryRestored after that DeliveryFailing).
-- `"context"`: because it happened while the alert was open. An HA leader
+- `"context"`: because it happened while the alert was open. A scraping leader
   change joins every open episode of the shard; it is often why an alert
   closed, but it is about none of them.
 
@@ -77,7 +77,7 @@ from gregoreo.facts.domain.audit import (
     CheckRemovedEntry,
     ConfigEntry,
     DeliveredEntry,
-    HALeaderEntry,
+    ScrapingLeaderEntry,
     TransitionEntry,
 )
 from gregoreo.facts.domain.checks.check import Check
@@ -96,13 +96,13 @@ from gregoreo.query.application.facts import (
     DropObject,
     FactHead,
     FactRow,
-    HAConfigAppliedRow,
-    HALeaderChangedRow,
     InputSample,
     LabelsObject,
     OperatorDropRow,
     PositionObject,
     RetentionForcedRow,
+    ScrapersConfigAppliedRow,
+    ScrapingLeaderChangedRow,
     SegmentCompactedRow,
     TransitionRow,
     TTLDropRow,
@@ -234,8 +234,8 @@ type EpisodeFact = (
     | RetentionForcedRow
     | SegmentCompactedRow
     | DeliveredRow
-    | HALeaderChangedRow
-    | HAConfigAppliedRow
+    | ScrapingLeaderChangedRow
+    | ScrapersConfigAppliedRow
     | CheckQuarantinedRow
     | DeliveryFailingRow
     | DeliveryRestoredRow
@@ -375,7 +375,7 @@ def evidence(
         return list(found)
 
     def _role(entry: AuditEntry) -> str:
-        return "context" if isinstance(entry, HALeaderEntry) else "cause"
+        return "context" if isinstance(entry, ScrapingLeaderEntry) else "cause"
 
     def _moved_to(config: ConfigEntry) -> str | None:
         """The identity of the episode's check that `config` runs, None if none."""

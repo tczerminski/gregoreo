@@ -17,11 +17,11 @@ from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
-    HAConfigEntry,
-    HALeaderEntry,
     OperatorDropEntry,
     PhaseEntry,
     RetentionEntry,
+    ScrapersConfigEntry,
+    ScrapingLeaderEntry,
     SegmentCompactedEntry,
     TransitionEntry,
     TTLDropEntry,
@@ -85,8 +85,8 @@ def rows_after(
         | RetentionEntry
         | SegmentCompactedEntry
         | DeliveredEntry
-        | HALeaderEntry
-        | HAConfigEntry
+        | ScrapingLeaderEntry
+        | ScrapersConfigEntry
         | CheckQuarantinedEntry
         | DeliveryFailingEntry
         | DeliveryRestoredEntry,
@@ -221,7 +221,7 @@ def three(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fragments, "PAGE_ROWS", 3)
 
 
-def leaders(first: int, last: int) -> list[HALeaderEntry]:
+def leaders(first: int, last: int) -> list[ScrapingLeaderEntry]:
     return [leader(lsn) for lsn in range(first, last + 1)]
 
 

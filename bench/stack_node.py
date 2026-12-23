@@ -8,9 +8,10 @@ same way: the harness POSTs every scrape as remote write to `/api/v1/write`
 at VictoriaMetrics alike. Decoding snappy and protobuf in Python is part of
 what gregoreo costs, so it is measured, not skipped.
 
-`--ha` turns on HA pairs with the default policy (`HAConfig()`: cluster
-label `gregoreo_cluster`, replica label `__replica__`, 30 s failover), what
-`bench stack --ha` sends.
+`--scraping-cluster` keeps one replica's samples per scraping cluster, with the
+default scrapers' config (`ScrapersConfig()`: cluster label `gregoreo_cluster`,
+replica label `__replica__`, 30 s failover), what `bench stack --scraping-cluster`
+sends.
 
 On SIGTERM it writes the reference check's FIRING times to --out and exits.
 Timestamps are milliseconds, as sent; the checks' for/resolve durations, which
@@ -26,7 +27,7 @@ from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.workload import Workload
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, Debounce, Duration
 from gregoreo.facts.domain.checks.base import Notification
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.ingest import open_tenant_store
@@ -90,7 +91,11 @@ def main() -> None:
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--wal", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--ha", action="store_true", help="HA pairs on, the default policy")
+    p.add_argument(
+        "--scraping-cluster",
+        action="store_true",
+        help="keep one replica of a scraping cluster (the default scrapers' config)",
+    )
     p.add_argument("--segment-size", type=int, default=DEFAULT_SEGMENT_SIZE)
     p.add_argument("--ttl-ms", type=int, default=DEFAULT_TTL_MS)
     args = p.parse_args()
@@ -118,7 +123,7 @@ def main() -> None:
             Retention(args.ttl_ms),
             args.segment_size,
             tuple(scaled(r, args.scrape * 1000) for r in rules),
-            HAConfig() if args.ha else None,
+            ScrapersConfig() if args.scraping_cluster else None,
         )
         with DiskMedium(args.wal, base_of) as medium:
             store = open_tenant_store(medium, config, notifier)

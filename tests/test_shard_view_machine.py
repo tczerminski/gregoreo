@@ -4,7 +4,7 @@ random history on a real disk store.
 The store (`ingest`'s, in this process) takes samples that fire and resolve
 alerts in groups, config changes that add, remove, re-add and re-version
 checks, drops, a check that raises on a NaN (a quarantine), a notifier that
-goes down and comes back (a delivery problem), HA leader changes, and a
+goes down and comes back (a delivery problem), scraping leader changes, and a
 check added with `subscribe` (a test tool, in no config). Beside it, `query`'s
 `LiveShard` follows audit.log read-only, a bounded chunk per tick, and its
 audit reads can fail once or twice (an OSError at the next read, or after a
@@ -49,9 +49,9 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 
 from gregoreo.facts.domain import Delivered, Recorded
-from gregoreo.facts.domain.audit import HALeaderEntry, TransitionEntry
+from gregoreo.facts.domain.audit import ScrapingLeaderEntry, TransitionEntry
 from gregoreo.facts.domain.checks import Alert, Check
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
@@ -196,7 +196,7 @@ class ShardMachine(RuleBasedStateMachine):
             [*self.checks, self.delivered],
             self.notifier,
             lambda: WALL + self.t,
-            ha=HAConfig(failover_timeout_ms=10),
+            scrapers=ScrapersConfig(failover_timeout_ms=10),
         )
         self.subscribed = False
         self._track("removed")
@@ -309,7 +309,7 @@ class ShardMachine(RuleBasedStateMachine):
         self._follow()
 
     @rule(replica=st.sampled_from("xy"))
-    def ha_sample(self, replica: str) -> None:
+    def scraper_sample(self, replica: str) -> None:
         # Past the failover timeout: a sample of the other replica takes over.
         self.t += 20
         labels = {"__name__": "up", "gregoreo_cluster": "eu", "__replica__": replica}
@@ -439,8 +439,8 @@ class ShardMachine(RuleBasedStateMachine):
             for e in view.episodes(name)
         )
         event(f"an episode continued across a version change: {continued}")
-        leaders = any(isinstance(e, HALeaderEntry) for e in view.timeline(None, 10**6))
-        event(f"HA leader change folded: {leaders}")
+        leaders = any(isinstance(e, ScrapingLeaderEntry) for e in view.timeline(None, 10**6))
+        event(f"scraping leader change folded: {leaders}")
         event(f"sections: {sorted({s.section for s in checks.values()})}")
 
     def _problems(self, view: ShardView) -> None:

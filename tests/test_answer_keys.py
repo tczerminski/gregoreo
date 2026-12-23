@@ -26,7 +26,7 @@ from urllib.parse import quote, urlencode
 import pytest
 
 from gregoreo.facts.domain.checks import Check
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.query import open_live_shard, open_series_log
 from gregoreo.query.application.board import board_model
 from gregoreo.query.application.chart import episode_chart
@@ -84,10 +84,12 @@ ROWS = {
         FACTS, "SegmentCompactedRow", f"{HEAD} start end physical_hash size", HEAD_OPTIONAL
     ),
     "delivered": _part(FACTS, "DeliveredRow", f"{HEAD} up_to deliveries", HEAD_OPTIONAL),
-    "ha_leader_changed": _part(
-        FACTS, "HALeaderChangedRow", f"{HEAD} cluster previous leader sample", HEAD_OPTIONAL
+    "scraping_leader_changed": _part(
+        FACTS, "ScrapingLeaderChangedRow", f"{HEAD} cluster previous leader sample", HEAD_OPTIONAL
     ),
-    "ha_config_applied": _part(FACTS, "HAConfigAppliedRow", f"{HEAD} config", HEAD_OPTIONAL),
+    "scrapers_config_applied": _part(
+        FACTS, "ScrapersConfigAppliedRow", f"{HEAD} config", HEAD_OPTIONAL
+    ),
     "check_quarantined": _part(
         FACTS, "CheckQuarantinedRow", f"{HEAD} identity failed_lsn failure error", HEAD_OPTIONAL
     ),
@@ -113,7 +115,9 @@ PARTS = {
         "RoundDelivery",
         "decision_lsn identity group state recipient channel target reference at",
     ),
-    "HAPolicy": _part(FACTS, "HAPolicy", "cluster_label replica_label failover_timeout_ms"),
+    "ScrapersConfigObject": _part(
+        FACTS, "ScrapersConfigObject", "cluster_label replica_label failover_timeout_ms"
+    ),
     "FailingNotification": _part(FACTS, "FailingNotification", "identity group lsn"),
     "ProblemRow": _part(
         "facts.domain.status_json", "ProblemRow", "id kind subject since cause error"
@@ -190,8 +194,8 @@ NESTED: dict[str, dict[str, tuple[str, str]]] = {
         "position": ("PositionObject", "one"),
     },
     "delivered": {"deliveries": ("RoundDelivery", "list")},
-    "ha_leader_changed": {"sample": ("InputSample", "one")},
-    "ha_config_applied": {"config": ("HAPolicy", "one")},
+    "scraping_leader_changed": {"sample": ("InputSample", "one")},
+    "scrapers_config_applied": {"config": ("ScrapersConfigObject", "one")},
     "check_quarantined": {"failure": ("FailureObject", "one")},
     "delivery_failing": {"notification": ("FailingNotification", "one")},
     "Change": {"difference": ("Difference", "list")},
@@ -292,13 +296,15 @@ B = {"__name__": "temp", "host": "b"}
 
 
 def _story(data: Path) -> None:
-    """A real store's audit with every fact kind a short run makes: an HA
-    leader change, delivered rounds, a delivery that fails and is restored,
+    """A real store's audit with every fact kind a short run makes: a
+    scraping leader change, delivered rounds, a delivery that fails and is restored,
     an operator drop closing an episode, a config change closing another
     (with its difference), a quarantine with its alert open, and a delivery
     failing at the end, an open problem that blocks an open alert."""
     notifier = Switch(up=True)
-    with open_disk_store(data, [hot(0.5)], notifier, lambda: WALL, ha=HAConfig()) as store:
+    with open_disk_store(
+        data, [hot(0.5)], notifier, lambda: WALL, scrapers=ScrapersConfig()
+    ) as store:
         store.append({**A_EU, "__replica__": "x"}, 1_000, 0.6)
         store.append({**A_EU, "__replica__": "y"}, 40_000, math.nan)
         notifier.up = False
@@ -307,7 +313,7 @@ def _story(data: Path) -> None:
         store.append(B, 2_000, 0.6)
         store.drop_series({"host": "b"}, "gone")
     with open_disk_store(
-        data, [hot(0.9), NanBuggy()], notifier, lambda: WALL, ha=HAConfig()
+        data, [hot(0.9), NanBuggy()], notifier, lambda: WALL, scrapers=ScrapersConfig()
     ) as store:
         store.append(C, 1_000, 0.95)
         store.append(C, 2_000, math.nan)

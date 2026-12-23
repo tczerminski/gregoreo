@@ -37,14 +37,14 @@ from gregoreo.facts.domain import (
     DomainEvent,
     DropReason,
     ErrorValue,
-    HAConfigApplied,
-    HALeaderChanged,
     Labels,
     QuarantineCause,
     Recorded,
     RetentionForced,
     Sample,
     SampleAppended,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
     SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
@@ -60,11 +60,11 @@ from gregoreo.facts.domain.audit import (
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
     DropCause,
-    HAConfigEntry,
-    HALeaderEntry,
     OperatorDropEntry,
     PhaseEntry,
     RetentionEntry,
+    ScrapersConfigEntry,
+    ScrapingLeaderEntry,
     SegmentCompactedEntry,
     TransitionEntry,
     TTLDropEntry,
@@ -83,8 +83,8 @@ from gregoreo.facts.domain.checks import (
     SeriesState,
 )
 from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
-from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_codec import (
@@ -131,8 +131,8 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_delivery_failing,
     encode_delivery_restored,
     encode_events,
-    encode_ha_config_applied,
     encode_retention_forced,
+    encode_scrapers_config_applied,
     encode_segment_compacted,
     encode_segment_header,
     encode_series_dropped,
@@ -209,15 +209,17 @@ def _encode(events: Sequence[DomainEvent]) -> bytes:
     if len(events) == 1 and isinstance(events[0], SeriesDropped):
         [payload] = encode_series_dropped(events[0])  # decoded from one payload: one back
         return payload
-    if len(events) == 1 and isinstance(events[0], HAConfigApplied):
-        return encode_ha_config_applied(events[0])
+    if len(events) == 1 and isinstance(events[0], ScrapersConfigApplied):
+        return encode_scrapers_config_applied(events[0])
     if len(events) == 1 and isinstance(events[0], CheckQuarantined):
         return encode_check_quarantined(events[0])
     if len(events) == 1 and isinstance(events[0], DeliveryFailing):
         return encode_delivery_failing(events[0])
     if len(events) == 1 and isinstance(events[0], DeliveryRestored):
         return encode_delivery_restored(events[0])
-    entries = SampleAppended | SeriesDefined | HALeaderChanged | SeriesPhaseChanged | AlertChanged
+    entries = (
+        SampleAppended | SeriesDefined | ScrapingLeaderChanged | SeriesPhaseChanged | AlertChanged
+    )
     assert all(isinstance(e, entries) for e in events)
     return encode_events(events).data
 
@@ -641,39 +643,41 @@ def test_retention_shaped_payload_decodes_exactly_or_is_corruption(payload: byte
     _decodes_exactly_or_refuses(payload, RecordType.RETENTION_FORCED)
 
 
-# --- HA (docs/adr/0034) ---
+# --- scraping clusters (docs/adr/0034) ---
 
-_HA_NAMES = st.text(min_size=1, max_size=6) | st.just("__name__")
-_HA_CONFIGS = (
-    st.tuples(_HA_NAMES, _HA_NAMES, st.integers(1, 2**64 - 1))
+_SCRAPER_LABELS = st.text(min_size=1, max_size=6) | st.just("__name__")
+_SCRAPERS_CONFIGS = (
+    st.tuples(_SCRAPER_LABELS, _SCRAPER_LABELS, st.integers(1, 2**64 - 1))
     .filter(lambda t: t[0] != t[1] and "__name__" not in t[:2])
-    .map(lambda t: HAConfig(*t))
+    .map(lambda t: ScrapersConfig(*t))
 )
-_HA_CHANGES = (
+_LEADER_CHANGES = (
     st.tuples(st.text(max_size=6), st.none() | st.text(max_size=3), st.text(max_size=3), _U64)
     .filter(lambda t: t[1] != t[2])
-    .map(lambda t: HALeaderChanged(*t))
+    .map(lambda t: ScrapingLeaderChanged(*t))
 )
 
 
-@given(st.lists(_HA_CHANGES, min_size=1, max_size=4))
+@given(st.lists(_LEADER_CHANGES, min_size=1, max_size=4))
 def test_a_valid_leader_change_round_trips(
-    changes: list[HALeaderChanged],
+    changes: list[ScrapingLeaderChanged],
 ) -> None:
     payload = encode_events(changes).data
     assert [r.event for r in decode_record(_LSN, RecordType.EVENTS, payload)] == changes
 
 
-@given(st.none() | _HA_CONFIGS, st.integers(-(2**63), 2**63 - 1))
-def test_a_valid_ha_config_record_round_trips(config: HAConfig | None, at: int) -> None:
-    event = HAConfigApplied(config, at)
-    payload = encode_ha_config_applied(event)
-    assert [r.event for r in decode_record(_LSN, RecordType.HA_CONFIG_APPLIED, payload)] == [event]
+@given(st.none() | _SCRAPERS_CONFIGS, st.integers(-(2**63), 2**63 - 1))
+def test_a_valid_scrapers_config_record_round_trips(config: ScrapersConfig | None, at: int) -> None:
+    event = ScrapersConfigApplied(config, at)
+    payload = encode_scrapers_config_applied(event)
+    assert [r.event for r in decode_record(_LSN, RecordType.SCRAPERS_CONFIG_APPLIED, payload)] == [
+        event
+    ]
 
 
 @st.composite
-def _ha_config_payload(draw: st.DrawFn) -> bytes:
-    """Bytes shaped like an HA_CONFIG_APPLIED payload: AT|ON, then the labels and timeout.
+def _scrapers_config_payload(draw: st.DrawFn) -> bytes:
+    """Bytes shaped like a SCRAPERS_CONFIG_APPLIED payload: AT|ON, then the labels and timeout.
 
     A flag past 1, names as raw bytes (not always UTF-8, sometimes equal,
     empty or __name__), a timeout of 0, cut short or with bytes after it.
@@ -690,9 +694,9 @@ def _ha_config_payload(draw: st.DrawFn) -> bytes:
     return data[:cut] if draw(st.booleans()) else data
 
 
-@given(_ha_config_payload())
-def test_ha_config_shaped_payload_decodes_exactly_or_is_corruption(payload: bytes) -> None:
-    _decodes_exactly_or_refuses(payload, RecordType.HA_CONFIG_APPLIED)
+@given(_scrapers_config_payload())
+def test_scrapers_config_shaped_payload_decodes_exactly_or_is_corruption(payload: bytes) -> None:
+    _decodes_exactly_or_refuses(payload, RecordType.SCRAPERS_CONFIG_APPLIED)
 
 
 @st.composite
@@ -1675,7 +1679,7 @@ def _snapshots(draw: st.DrawFn) -> Snapshot:
         OpenAlertsState(decided, tuple(sorted(closed))),
         last_timestamps,
         config,
-        draw(st.none() | _HA_CONFIGS),
+        draw(st.none() | _SCRAPERS_CONFIGS),
         draw(st.dictionaries(_TEXT, st.tuples(_TEXT, _U64), max_size=3)),
         draw(_problems(lsn)),
         draw(_newest_samples(last_timestamps, lsn)),
@@ -2007,12 +2011,16 @@ _AUDIT_ENTRIES = st.one_of(
     ),
     st.builds(DeliveredEntry, _U64, st.builds(Delivered, _I64)),
     st.builds(
-        HALeaderEntry,
+        ScrapingLeaderEntry,
         _U64,
-        _HA_CHANGES,
+        _LEADER_CHANGES,
         st.builds(DecidingSample, _LABELS, st.floats(allow_nan=False)),
     ),
-    st.builds(HAConfigEntry, _U64, st.builds(HAConfigApplied, st.none() | _HA_CONFIGS, _I64)),
+    st.builds(
+        ScrapersConfigEntry,
+        _U64,
+        st.builds(ScrapersConfigApplied, st.none() | _SCRAPERS_CONFIGS, _I64),
+    ),
     st.builds(
         CheckQuarantinedEntry,
         _U64,
@@ -2383,16 +2391,16 @@ def test_a_damaged_zstd_frame_decodes_or_is_refused(
     _decodes_or_is_refused_as_encoded(bytes(frame), "zstd")
 
 
-@given(_U64, _HA_CHANGES, _LABELS, st.integers(0, 2**64 - 1))
-def test_an_ha_leader_entry_keeps_any_value_bit_for_bit(
-    lsn: int, change: HALeaderChanged, labels: Labels, bits: int
+@given(_U64, _LEADER_CHANGES, _LABELS, st.integers(0, 2**64 - 1))
+def test_a_scraping_leader_entry_keeps_any_value_bit_for_bit(
+    lsn: int, change: ScrapingLeaderChanged, labels: Labels, bits: int
 ) -> None:
     # NaN included, with any payload: a staleness marker can elect, so the
     # entry keeps it. Compared by bits, as NaN != NaN.
     value = struct.unpack("<d", struct.pack("<Q", bits))[0]
-    entry = HALeaderEntry(lsn, change, DecidingSample(labels, value))
+    entry = ScrapingLeaderEntry(lsn, change, DecidingSample(labels, value))
     [back] = decode_write(encode_write([entry]))
-    assert isinstance(back, HALeaderEntry)
+    assert isinstance(back, ScrapingLeaderEntry)
     assert (back.lsn, back.change, back.sample.labels) == (lsn, change, labels)
     assert struct.pack("<d", back.sample.value) == struct.pack("<d", value)
 
@@ -2580,7 +2588,7 @@ def _real_cols() -> tuple[tuple[tuple[int, int, bytes], ...], ...]:
             ConfigApplied("", ("a@1",), 1),
         ],
         [[sample_events(0, t, t / 10) for t in range(1, 12)]],
-        [[[HALeaderChanged("c", None, "r1", 3), *sample_events(5, 3, -0.0)]]],
+        [[[ScrapingLeaderChanged("c", None, "r1", 3), *sample_events(5, 3, -0.0)]]],
         [RetentionForced(0, 9, "x", 4)],
     ]
     # Big enough for real layouts of several records: 3500 series of one

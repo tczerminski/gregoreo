@@ -27,7 +27,9 @@ def main() -> None:
         help="how both stacks are fed: remote write (default) or the text format",
     )
     stack_p.add_argument(
-        "--ha", action="store_true", help="send every scrape from an HA pair of two replicas"
+        "--scraping-cluster",
+        action="store_true",
+        help="send every scrape from a scraping cluster of two replicas",
     )
     stack_p.add_argument(
         "--segment-size",
@@ -112,7 +114,7 @@ def main() -> None:
         out = run_stack(
             STACK_PRESETS[args.preset],
             args.protocol,
-            ha=args.ha,
+            scraping_cluster=args.scraping_cluster,
             segment_size=args.segment_size,
             ttl_ms=args.ttl_ms,
         )

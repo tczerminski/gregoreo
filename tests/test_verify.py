@@ -3,8 +3,8 @@
 docs/adr/0042, "`gregoreo verify`": a start reads the hot tail and checks every
 older segment by name, form and size only. What that leaves unchecked (an older
 segment's records, its chain hash, a `.col`'s physical hash, the catalog
-against the older segments, every older snapshot's HA section and manifest) is
-read by `verify_log`, which is the full-read recovery
+against the older segments, every older snapshot's scrapers' section and manifest)
+is read by `verify_log`, which is the full-read recovery
 (`TenantLog(full_read=True)`) under a read-only store, on a read-only medium:
 the tests' oracle, so it accepts exactly what a full-read start accepts (the
 differential below), and changes no byte.
@@ -293,9 +293,9 @@ def _audit_leads(m: MemoryMedium, b: _Built) -> int:
     return b.active
 
 
-def _ha_leaders(m: MemoryMedium, b: _Built) -> int:
+def _scraping_leaders(m: MemoryMedium, b: _Built) -> int:
     head = snapshot_codec.decode(head_payloads(m, b.active))
-    damaged = dataclasses.replace(head, ha_leaders={"eu": ("b", 3)})
+    damaged = dataclasses.replace(head, scraping_leaders={"eu": ("b", 3)})
     rewrite_head(m, b.active, snapshot_codec.encode(damaged))
     return b.active
 
@@ -327,7 +327,7 @@ DAMAGE = {
     "catalog_cut": _catalog_cut,
     "catalog_stray": _catalog_stray,
     "audit_leads": _audit_leads,
-    "ha_leaders": _ha_leaders,
+    "scraping_leaders": _scraping_leaders,
     "section": _section,
     "every_segment_gone": _every_segment_gone,
 }
@@ -501,9 +501,9 @@ def test_verify_refuses_an_audit_leading_the_log() -> None:
     _refuses(m, start, "audit leads the log")
 
 
-def test_verify_refuses_a_snapshot_whose_ha_leaders_disagree() -> None:
-    m, start = _damaged("ha_leaders")
-    _refuses(m, start, "HA leaders in segment")
+def test_verify_refuses_a_snapshot_whose_scraping_leaders_disagree() -> None:
+    m, start = _damaged("scraping_leaders")
+    _refuses(m, start, "the scraping leaders in segment")
 
 
 def test_verify_refuses_a_check_section_not_of_its_type() -> None:

@@ -1,14 +1,14 @@
 """A batch's admission: what becomes of each sample before anything is written.
 
 `admit` is the loop `TimeSeriesStore.append_batch` runs first: per sample,
-the empty-label guard (docs/adr/0037), the HA decision (docs/adr/0034),
+the empty-label guard (docs/adr/0037), the scraping leaders' decision (docs/adr/0034),
 the registry's record (order, duplicates) and the log's encoder, with the
 undo each refusal needs. It writes nothing and applies nothing: what it
 returns, `Admitted`, is what the store then makes durable.
 
 Each case is the store's existing one (tests/test_store.py, test_batch.py,
-test_ha_store.py), stated against `admit` with a real `SeriesRegistry`, a
-real `HALeaders` and the log's own encoder (`TenantLog.encode`), so the
+test_scraping_store.py), stated against `admit` with a real `SeriesRegistry`, a
+real `ScrapingLeaders` and the log's own encoder (`TenantLog.encode`), so the
 expected values are the store's documented contract, never `admit`'s
 output. The undos are seen through what a later sample of the same batch
 gets: a series ID handed out again, a leader elected again.
@@ -20,18 +20,23 @@ file collects before the module exists.
 from typing import Any
 
 from gregoreo.facts.domain import (
-    HALeaderChanged,
     Labels,
     OutOfOrderSample,
     Sample,
     SampleAppended,
     SampleConflict,
+    ScrapingLeaderChanged,
     SeriesDefined,
     SeriesId,
     TooOld,
 )
 from gregoreo.facts.domain.audit import DecidingSample
-from gregoreo.facts.domain.ha import HAConfig, HALeaders, MissingClusterLabel, MissingReplicaLabel
+from gregoreo.facts.domain.scraping import (
+    MissingClusterLabel,
+    MissingReplicaLabel,
+    ScrapersConfig,
+    ScrapingLeaders,
+)
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest.application.admission import Admitted
 from gregoreo.ingest.domain.registry import SeriesRegistry
@@ -39,17 +44,17 @@ from gregoreo.ingest.domain.registry import SeriesRegistry
 CPU = {"__name__": "cpu"}
 CPU_A = {"__name__": "cpu", "host": "a"}
 CPU_B = {"__name__": "cpu", "host": "b"}
-HA = HAConfig()  # the defaults: gregoreo_cluster, __replica__, 30 s
+SCRAPERS = ScrapersConfig()  # the defaults: gregoreo_cluster, __replica__, 30 s
 TOO_LONG = {"__name__": "x" * 256}  # the log can't encode its labels (tests/test_batch.py)
 
 
-def _pair(cluster: str, replica: str, **extra: str) -> dict[str, str]:
-    """A sample's labels as a member of an HA pair sends them."""
+def _sent(cluster: str, replica: str, **extra: str) -> dict[str, str]:
+    """A sample's labels as a replica of a scraping cluster sends them."""
     return {**CPU, **extra, "gregoreo_cluster": cluster, "__replica__": replica}
 
 
 def _stored(cluster: str, **extra: str) -> Labels:
-    """The series the pair's samples become: the replica label gone, the cluster kept."""
+    """The series the cluster's samples become: the replica label gone, the cluster kept."""
     return Labels.of({**CPU, **extra, "gregoreo_cluster": cluster})
 
 
@@ -62,8 +67,10 @@ def _registry(*series: tuple[dict[str, str], int, float]) -> SeriesRegistry:
     return registry
 
 
-def _leaders(config: HAConfig | None = HA, *changes: HALeaderChanged) -> HALeaders:
-    leaders = HALeaders(config)
+def _leaders(
+    config: ScrapersConfig | None = SCRAPERS, *changes: ScrapingLeaderChanged
+) -> ScrapingLeaders:
+    leaders = ScrapingLeaders(config)
     for change in changes:
         leaders.apply(change)
     return leaders
@@ -72,7 +79,7 @@ def _leaders(config: HAConfig | None = HA, *changes: HALeaderChanged) -> HALeade
 def _admit(
     samples: list[tuple[dict[str, str], int, float]],
     registry: SeriesRegistry | None = None,
-    leaders: HALeaders | None = None,
+    leaders: ScrapingLeaders | None = None,
     oldest: int | None = None,
     newest: int | None = None,
 ) -> Admitted:
@@ -195,14 +202,14 @@ def test_an_empty_label_value_is_refused_and_defines_nothing() -> None:
     assert _outcomes(admitted)[1:] == ([], [], 3)
 
 
-def test_an_empty_label_value_is_refused_before_ha_decides() -> None:
-    # An empty HA label is an empty label first (tests/test_ha_store.py):
+def test_an_empty_label_value_is_refused_before_the_leaders_decide() -> None:
+    # An empty scraper label is an empty label first (tests/test_scraping_store.py):
     # the refusal elects nothing, so the replica's next sample still elects.
     admitted = _admit(
         [
             ({**CPU, "gregoreo_cluster": "eu", "__replica__": ""}, 1, 1.0),
             ({**CPU, "gregoreo_cluster": "", "__replica__": "a"}, 1, 1.0),
-            (_pair("eu", "b"), 2, 1.0),
+            (_sent("eu", "b"), 2, 1.0),
         ]
     )
     assert _refused(admitted) == [
@@ -211,18 +218,18 @@ def test_an_empty_label_value_is_refused_before_ha_decides() -> None:
     ]
     [(index, events)] = _accepted(admitted)
     assert index == 2
-    assert events[0] == HALeaderChanged("eu", None, "b", 2)
+    assert events[0] == ScrapingLeaderChanged("eu", None, "b", 2)
 
 
-# --- one of the two HA labels alone (docs/adr/0034; tests/test_ha_store.py) ------
+# --- one of the two scraper labels alone (docs/adr/0034; tests/test_scraping_store.py) ------
 
 
-def test_a_sample_with_one_of_the_two_ha_labels_is_refused() -> None:
+def test_a_sample_with_one_of_the_two_scraper_labels_is_refused() -> None:
     admitted = _admit(
         [
             ({**CPU, "__replica__": "a"}, 1, 1.0),
             ({**CPU, "gregoreo_cluster": "eu"}, 1, 1.0),
-            (CPU, 1, 1.0),  # neither: not HA, passes as it is
+            (CPU, 1, 1.0),  # neither: no scraping cluster's, passes as it is
         ]
     )
     assert _refused(admitted) == [
@@ -242,24 +249,24 @@ def test_a_sample_with_one_of_the_two_ha_labels_is_refused() -> None:
     assert _outcomes(admitted)[1:] == ([], [], 3)
 
 
-# --- not the leader (docs/adr/0034; tests/test_ha_store.py) -------------------------
+# --- not the leader (docs/adr/0034; tests/test_scraping_store.py) -------------------------
 
 
 def test_a_non_leader_s_sample_is_dropped_and_answered_as_accepted() -> None:
-    leaders = _leaders(HA, HALeaderChanged("eu", None, "a", 1))
-    admitted = _admit([(_pair("eu", "b"), 2, 1.0)], leaders=leaders)
+    leaders = _leaders(SCRAPERS, ScrapingLeaderChanged("eu", None, "a", 1))
+    admitted = _admit([(_sent("eu", "b"), 2, 1.0)], leaders=leaders)
     assert admitted.accepted == []
     assert admitted.encoded == []
     assert _outcomes(admitted) == ([], [], [0], 1)
 
 
 def test_a_leader_change_goes_before_its_sample_and_the_other_replica_is_dropped() -> None:
-    admitted = _admit([(_pair("eu", "a"), 1, 1.0), (_pair("eu", "b"), 2, 1.0)])
+    admitted = _admit([(_sent("eu", "a"), 1, 1.0), (_sent("eu", "b"), 2, 1.0)])
     assert _accepted(admitted) == [
         (
             0,
             [
-                HALeaderChanged("eu", None, "a", 1),
+                ScrapingLeaderChanged("eu", None, "a", 1),
                 SeriesDefined(SeriesId(1), _stored("eu")),
                 SampleAppended(SeriesId(1), Sample(1, 1.0)),
             ],
@@ -328,22 +335,22 @@ def test_a_conflict_and_a_sample_past_the_bounds_are_refused() -> None:
 
 
 def test_a_takeover_whose_sample_is_refused_is_undone() -> None:
-    # The leader a at 10, timeout 1; series y got a sample at 30 while HA was
-    # off. b's sample at 20 would take over, but is out of order on y: the
+    # The leader a at 10, timeout 1; series y got a sample at 30 with no
+    # scrapers' config. b's sample at 20 would take over, but is out of order on y: the
     # takeover is undone, so b's next sample at 21 takes over from a, a
     # change from a again (not "b is already the leader").
-    fast = HAConfig(failover_timeout_ms=1)
-    leaders = _leaders(fast, HALeaderChanged("eu", None, "a", 10))
+    fast = ScrapersConfig(failover_timeout_ms=1)
+    leaders = _leaders(fast, ScrapingLeaderChanged("eu", None, "a", 10))
     registry = _registry(({**CPU, "host": "y", "gregoreo_cluster": "eu"}, 30, 1.0))
     admitted = _admit(
-        [(_pair("eu", "b", host="y"), 20, 1.0), (_pair("eu", "b", host="x"), 21, 1.0)],
+        [(_sent("eu", "b", host="y"), 20, 1.0), (_sent("eu", "b", host="x"), 21, 1.0)],
         registry=registry,
         leaders=leaders,
     )
     assert [(i, t) for i, t, _ in _refused(admitted)] == [(0, OutOfOrderSample)]
     [(index, events)] = _accepted(admitted)
     assert index == 1
-    assert events[0] == HALeaderChanged("eu", "a", "b", 21)
+    assert events[0] == ScrapingLeaderChanged("eu", "a", "b", 21)
 
 
 # --- a duplicate (docs/adr/0033, "Idempotent retries"; tests/test_batch.py) ---------
@@ -367,17 +374,17 @@ def test_a_duplicate_is_accepted_and_admits_nothing() -> None:
 
 
 def test_a_duplicate_elects_no_leader() -> None:
-    # eu's series was written while HA was off: no leader. Replica a sends
+    # eu's series was written with no scrapers' config: no leader. Replica a sends
     # that same sample: a duplicate, so its election is undone, and b's next
-    # sample elects b (tests/test_ha_store.py; replay never sees a duplicate).
+    # sample elects b (tests/test_scraping_store.py; replay never sees a duplicate).
     registry = _registry(({**CPU, "gregoreo_cluster": "eu"}, 5, 1.0))
-    admitted = _admit([(_pair("eu", "a"), 5, 1.0), (_pair("eu", "b"), 6, 1.0)], registry=registry)
+    admitted = _admit([(_sent("eu", "a"), 5, 1.0), (_sent("eu", "b"), 6, 1.0)], registry=registry)
     assert _outcomes(admitted) == ([], [0], [], 2)
     assert _accepted(admitted) == [
         (
             1,
             [
-                HALeaderChanged("eu", None, "b", 6),
+                ScrapingLeaderChanged("eu", None, "b", 6),
                 SampleAppended(SeriesId(1), Sample(6, 1.0)),
             ],
         )
@@ -434,7 +441,7 @@ def test_an_unencodable_sample_elects_no_leader() -> None:
     admitted = _admit(
         [
             ({**TOO_LONG, "gregoreo_cluster": "eu", "__replica__": "a"}, 1, 1.0),
-            (_pair("eu", "b"), 2, 1.0),
+            (_sent("eu", "b"), 2, 1.0),
         ]
     )
     assert [(i, t) for i, t, _ in _refused(admitted)] == [(0, ValueError)]
@@ -442,7 +449,7 @@ def test_an_unencodable_sample_elects_no_leader() -> None:
         (
             1,
             [
-                HALeaderChanged("eu", None, "b", 2),
+                ScrapingLeaderChanged("eu", None, "b", 2),
                 SeriesDefined(SeriesId(1), _stored("eu")),
                 SampleAppended(SeriesId(1), Sample(2, 1.0)),
             ],
@@ -455,9 +462,9 @@ def test_an_unencodable_sample_elects_no_leader() -> None:
 def test_admission_changes_neither_the_registry_nor_the_leaders() -> None:
     # Decided, not applied: the store applies after the batch is durable.
     registry = _registry((CPU_A, 5, 0.1))
-    leaders = _leaders(HA, HALeaderChanged("eu", None, "a", 1))
+    leaders = _leaders(SCRAPERS, ScrapingLeaderChanged("eu", None, "a", 1))
     _admit(
-        [(CPU_A, 6, 0.2), (CPU_B, 1, 0.3), (_pair("eu", "a"), 2, 1.0), (_pair("us", "x"), 3, 1.0)],
+        [(CPU_A, 6, 0.2), (CPU_B, 1, 0.3), (_sent("eu", "a"), 2, 1.0), (_sent("us", "x"), 3, 1.0)],
         registry=registry,
         leaders=leaders,
     )
