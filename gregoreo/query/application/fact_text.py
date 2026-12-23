@@ -152,13 +152,13 @@ def parts(row: Row) -> list[str]:
         ]
 
     def _scrapers_config(row: ScrapersConfigAppliedRow) -> list[str]:
-        policy = row["config"]
-        if policy is None:
+        config = row["config"]
+        if config is None:
             return ["scrapers' config:", "off"]
         return [
             "scrapers' config:",
-            f"cluster label {policy['cluster_label']}, replica label {policy['replica_label']},"
-            f" failover after {policy['failover_timeout_ms']} ms",
+            f"cluster label {config['cluster_label']}, replica label {config['replica_label']},"
+            f" failover after {config['failover_timeout_ms']} ms",
         ]
 
     def _said() -> str | list[str]:

@@ -120,7 +120,7 @@ class RoundDelivery(TypedDict):
     at: int
 
 
-class ScrapersPolicy(TypedDict):
+class ScrapersConfigObject(TypedDict):
     """The scrapers' config, in a `scrapers_config_applied` row."""
 
     cluster_label: str
@@ -244,7 +244,7 @@ class ScrapingLeaderChangedRow(FactHead):
 @final
 class ScrapersConfigAppliedRow(FactHead):
     kind: Literal["scrapers_config_applied"]
-    config: ScrapersPolicy | None
+    config: ScrapersConfigObject | None
 
 
 @final

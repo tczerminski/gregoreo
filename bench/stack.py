@@ -560,7 +560,7 @@ def run_vm(
         # copies one series, by dropping the replica label on ingestion
         # (-relabelConfig), then keep one sample per series per interval
         # (-dedup.minScrapeInterval, set to the scrape interval). gregoreo
-        # instead drops a follower's samples before they are written
+        # instead drops a non-leader's samples before they are written
         # (ADR 0034). Options were sending VictoriaMetrics one copy only
         # (not a scraping cluster, it would skip the cost of the second copy) or this.
         (d / "relabel.yml").write_text(f"- action: labeldrop\n  regex: {REPLICA_LABEL}\n")

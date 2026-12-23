@@ -338,7 +338,7 @@ def write_report(
     if meta.get("scraping_cluster"):
         lines.append(
             "- **Scraping cluster.** Both replicas send every sample. gregoreo writes the "
-            "leader's and drops the follower's before the WAL (ADR 0034); VictoriaMetrics drops "
+            "leader's and drops the other's before the WAL (ADR 0034); VictoriaMetrics drops "
             "the replica label on ingestion and stores both copies, deduplicated to one sample "
             "per scrape interval (`-dedup.minScrapeInterval`) when parts merge and on query."
         )
