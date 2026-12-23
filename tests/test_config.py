@@ -261,6 +261,63 @@ def test_the_former_name_is_refused_before_a_bad_check_file(tmp_path: Path) -> N
     _former_name_refused(tmp_path)
 
 
+def test_a_dangling_symlink_of_the_former_name_is_refused(tmp_path: Path) -> None:
+    # It is there, whatever it points at: `exists()` says no.
+    (tmp_path / "tenant.json").symlink_to(tmp_path / "gone")
+    _former_name_refused(tmp_path)
+
+
+# --- a config that is there but can't be read (docs/adr/0074) -------------------
+#
+# Only what is not there counts as absent. Read as absent, a settings file
+# would mean the default TTL, which at the next roll deletes what a longer one
+# kept, and `checks` would mean no checks: every alert silent. A symlink whose
+# target is gone is what a mounted config (a Kubernetes ConfigMap's files are
+# symlinks) can look like. An OSError, which every command reports in one line.
+
+
+def test_a_shard_file_that_is_a_dangling_symlink_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "shard.json").symlink_to(tmp_path / "gone")
+    with pytest.raises(OSError, match=r"/shard\.json"):
+        load_config(tmp_path)
+
+
+@pytest.mark.parametrize("held", ["shard.json", "tenant.json", "checks/cpu.json"])
+def test_a_config_directory_that_can_t_be_searched_is_refused(tmp_path: Path, held: str) -> None:
+    # Mode 0600: it lists its names and opens none of them. Which path the
+    # error names is left open.
+    config = tmp_path / "config"
+    write(config, held, "{}")
+    config.chmod(0o600)
+    try:
+        with pytest.raises(PermissionError):
+            load_config(config)
+    finally:
+        config.chmod(0o700)
+
+
+def test_a_checks_directory_that_can_t_be_read_is_refused(tmp_path: Path) -> None:
+    write(tmp_path, "checks/cpu.json", GOOD)
+    (tmp_path / "checks").chmod(0)
+    try:
+        with pytest.raises(PermissionError, match="/checks"):
+            load_config(tmp_path)
+    finally:
+        (tmp_path / "checks").chmod(0o700)
+
+
+def test_checks_that_are_a_dangling_symlink_are_refused(tmp_path: Path) -> None:
+    (tmp_path / "checks").symlink_to(tmp_path / "gone")
+    with pytest.raises(OSError, match="/checks"):
+        load_config(tmp_path)
+
+
+def test_checks_that_are_a_file_are_refused(tmp_path: Path) -> None:
+    write(tmp_path, "checks", GOOD)
+    with pytest.raises(NotADirectoryError, match="/checks"):
+        load_config(tmp_path)
+
+
 GOOD = {"type": "threshold", "name": "cpu", "matcher": {}, "threshold": 0.9}
 
 
