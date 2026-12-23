@@ -384,3 +384,29 @@ recorded. A gotcha that spans packages stays in the root
   that fails (`/dev/full`) covers a size below the buffer's and one above.
 - **Where:** `gregoreo/ingest/infrastructure/build_child.py` (`main`),
   `tests/test_build_child.py` (`test_a_build_that_cannot_be_written_is_a_failed_build`).
+
+### A compaction's child stopped before its exec stops `ingest` too
+
+- **What happened:** a process test sent SIGSTOP to the build child as soon as
+  it saw it, and now and then `ingest` ignored SIGTERM until the test's timeout.
+- **Why:** `subprocess` starts the child with `vfork`, which holds the parent in
+  the kernel until the child runs its own program. For that moment `ingest`
+  serves nothing, and a signal waits. It is not lost: once the child went on,
+  `ingest` exited 0 every time. The moment is short, and only a stop aimed at
+  the new child makes it long. `fork` has no such wait, and copies `ingest`'s
+  page tables at every compaction instead.
+- **Rule:** a test that stops or counts the child takes it for the child only
+  once `/proc/<pid>/cmdline` names `build_child`; until then it shows `ingest`'s.
+- **Where:** `child_build` in `gregoreo/ingest/infrastructure/compactor.py`,
+  `tests/test_one_thread.py` (`_held_compaction`).
+
+### Two samples of one series can fall in one millisecond
+
+- **What happened:** a process test stamped each request with the time now, and
+  now and then `ingest` answered 400 instead of 204.
+- **Why:** a request over loopback takes about a fifth of a millisecond, and a
+  timestamp counts whole ones. The second sample is not later than the first,
+  so it is refused, as it should be.
+- **Rule:** a test's timestamps rise by construction (one start plus a counter),
+  never by the clock.
+- **Where:** `tests/test_one_thread.py` (`_send`).
