@@ -568,6 +568,104 @@ def test_the_taker_closes_what_the_reader_opened(tmp_path: Path, *, full_read: b
     assert sorted(spy.left_open) == medium.names()
 
 
+def _not_created(_medium: MemoryMedium) -> MemoryMedium:
+    return _begun_states()["no snapshot"]
+
+
+def _read_whole(log: LogReader) -> None:
+    for _ in log.recover()[1]:
+        pass
+
+
+def _read_refused(log: LogReader) -> None:
+    with pytest.raises((WALCorrupted, LogNotCreated)):
+        _read_whole(log)
+
+
+def _read_half_way(log: LogReader) -> None:
+    next(log.recover()[1])
+
+
+def _read_and_closed(log: LogReader) -> None:
+    _read_whole(log)
+    log.close()
+
+
+def _read_and_taken(log: LogReader) -> None:
+    _read_whole(log)
+    found = log.take_over()
+    found.segments.close()
+    found.catalog.close()
+    found.audit.close()
+
+
+@pytest.mark.parametrize("full_read", [False, True], ids=["local", "full"])
+@pytest.mark.parametrize(
+    ("prepare", "read"),
+    [
+        (copied, _read_whole),
+        (lambda m: _with_a_damaged_end(m), _read_refused),
+        (_not_created, _read_refused),
+        (copied, _read_half_way),
+        (copied, _read_and_taken),
+        (copied, _read_and_closed),
+    ],
+    ids=["whole", "damaged", "not created", "half way", "taken over", "closed"],
+)
+def test_a_reader_reads_once_whatever_became_of_it(
+    tmp_path: Path,
+    prepare: Callable[[MemoryMedium], MemoryMedium],
+    read: Callable[[LogReader], None],
+    *,
+    full_read: bool,
+) -> None:
+    # A second read would open every file again over the handles of the first,
+    # which nobody could close any more, and answer from the first meanwhile.
+    spy = PortSpy(prepare(_rolled(tmp_path)))
+    log = _reader(spy, full_read=full_read, locked=True)
+    read(log)
+    held = list(spy.left_open)
+    spy.listed = None
+    with pytest.raises(RuntimeError, match="needs a new reader"):
+        log.recover()
+    assert spy.listed is None  # refused before it looked
+    assert spy.left_open == held
+    log.close()
+    assert spy.left_open == []
+
+
+def test_a_read_goes_on_after_a_second_one_was_refused(tmp_path: Path) -> None:
+    medium = _rolled(tmp_path)
+    _, expected = _outcome(medium, full_read=True)
+    log = _reader(medium, full_read=True)
+    events = log.recover()[1]
+    read = [next(events)]
+    with pytest.raises(RuntimeError, match="needs a new reader"):
+        log.recover()
+    read += events
+    assert _samples(read) == expected
+    assert log.replayed_to() > expected[-1][0]
+    log.close()
+
+
+# The files are closed: a taker's first read would find that out instead.
+
+
+def test_a_closed_reader_does_not_hand_over_the_log(tmp_path: Path) -> None:
+    log = _reader(_rolled(tmp_path), locked=True)
+    _read_and_closed(log)
+    with pytest.raises(RuntimeError):
+        log.take_over()
+
+
+def test_a_closed_reader_does_not_hand_over_a_log_begun() -> None:
+    log = _reader(_begun_states()["no snapshot"], locked=True)
+    _read_refused(log)
+    log.close()
+    with pytest.raises(RuntimeError):
+        log.take_begun()
+
+
 def _begun_states() -> dict[str, MemoryMedium]:
     """A creation cut short, by what it left."""
     whole = MemoryMedium()
