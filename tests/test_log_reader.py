@@ -937,6 +937,30 @@ def test_what_recover_alone_makes_known_is_answered_during_the_replay(tmp_path: 
     reader.close()
 
 
+@pytest.mark.parametrize("name", list(ANSWERS))
+def test_a_log_whose_creation_failed_answers_nothing(name: str) -> None:
+    # Failed at each call of the port, the process living on. Among the states
+    # left: the catalog and the audit there, this log's to close, and no segment.
+    without_a_segment = 0
+
+    def act(spy: PortSpy, arm: Callable[[], None]) -> Callable[[], None]:
+        nonlocal without_a_segment
+        log = TenantLog(spy, SIZE, new_log_id=lambda: LOG)
+        arm()
+        failed = False
+        try:
+            log.recover()
+        except OSError:
+            failed = True
+        without_a_segment += failed and spy.left_open == [catalog_name(0), AUDIT]
+        with pytest.raises(RuntimeError, match=NOT_YET):
+            ANSWERS[name](log)
+        return log.close
+
+    assert _each_failure(MemoryMedium, act) > 10
+    assert without_a_segment > 2
+
+
 # --- `locked`: who else may change the files ------------------------------------------
 
 
