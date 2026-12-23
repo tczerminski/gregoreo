@@ -150,7 +150,7 @@ class Compaction:
         """The segment is held by its `.col` from now on, and its `.seg` deleted. Only
         once the job is committed, which the log checks (LogWriter.retire_segment)."""
         # Switched before the delete, as a catalog generation is (see
-        # LogWriter.compact_catalog): a delete that fails leaves a `.seg` for the
+        # CatalogWriter.compact): a delete that fails leaves a `.seg` for the
         # next recovery to delete by the fact, never a log reading a file
         # it was deleting.
         segments.hold_by_col(self.start, self._file)  # opened and recovered when made

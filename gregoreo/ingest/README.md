@@ -14,8 +14,9 @@ shard per process, one `ingest` per data directory.
   admission (`admission.py`), the checks' decisions on it (`deciding.py`),
   delivery inside `ingest` with its `Notifier` port (`delivery.py`), and
   the shard's config (`config.py`, `load_config`).
-- `infrastructure/`: the log's writer (`log_writer.py`, `LogWriter`) and
-  the `.col` it has open (`compaction.py`, `Compaction`); segment
+- `infrastructure/`: the log's writer (`log_writer.py`, `LogWriter`),
+  with the `.col` it has open (`compaction.py`, `Compaction`) and the series
+  catalog as it changes it (`catalog_writer.py`, `CatalogWriter`); segment
   compaction, a step between two requests (`compactor.py`), and the child
   process that builds each `.col` and frames it on standard output
   (`build_child.py`; the build itself is in `gregoreo/facts`).
