@@ -793,6 +793,8 @@ def test_a_file_without_an_owner_yet_is_closed_whatever_stops_its_first_read(
     with pytest.raises(type(failure)), closed_on_failure(spy.open(SEGMENT, 1000)):
         raise failure
     assert spy.left_open == []
-    with closed_on_failure(spy.open(SEGMENT, 1000)) as nothing:
+    file = spy.open(SEGMENT, 1000)
+    with closed_on_failure(file) as nothing:
         assert nothing is None
     assert spy.left_open == [SEGMENT]  # its owner's to close
+    file.close()

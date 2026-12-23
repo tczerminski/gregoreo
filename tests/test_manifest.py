@@ -10,6 +10,7 @@ check the files against it instead of reading them; recovery here still reads
 everything, and refuses a log whose manifest, facts and files disagree.
 """
 
+import contextlib
 import dataclasses
 import hashlib
 from collections.abc import Callable
@@ -101,11 +102,12 @@ def _recovered(m: MemoryMedium, *, full_read: bool = False) -> LogWriter:
 
 def read_head(m: Medium, start: int) -> tuple[SegmentHeader, Snapshot]:
     """A `.seg`'s header and snapshot, read by name from the medium."""
-    reader = SegmentReader(m.open(segment_name(start), start).recover(cut=False))
-    assert reader.read_head()
-    assert reader.header is not None
-    assert reader.snapshot is not None
-    return reader.header, snapshot_codec.decode(reader.snapshot)
+    with contextlib.closing(m.open(segment_name(start), start)) as file:
+        reader = SegmentReader(file.recover(cut=False))
+        assert reader.read_head()
+        assert reader.header is not None
+        assert reader.snapshot is not None
+        return reader.header, snapshot_codec.decode(reader.snapshot)
 
 
 def derive(

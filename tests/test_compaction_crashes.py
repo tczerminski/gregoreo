@@ -249,8 +249,12 @@ def _plan(name: str) -> Plan:
 
 def _recover(m: Medium) -> LogWriter:
     log = _log(m)
-    list(log.recover()[1])
-    log.finish_recovery()
+    try:
+        list(log.recover()[1])
+        log.finish_recovery()
+    except BaseException:
+        log.close()  # a refused log keeps its files open until then
+        raise
     return log
 
 

@@ -35,7 +35,7 @@ from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog, encode_entry
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WriteAheadLog
 
 LOG = bytes(range(16))
 OTHER = bytes(range(1, 17))
@@ -45,8 +45,28 @@ def facts(first: int, count: int = 1) -> list[Audited]:
     return [Audited(first + i, DeliveryRestored(first + i)) for i in range(count)]
 
 
+class _WriterMedium(DiskMedium):
+    """A writer's medium that closes, with itself, every file opened of it: a test
+    keeps the files, and closes only the medium."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self._files: list[WriteAheadLog] = []
+
+    @override
+    def open(self, name: str, base: int = 0) -> WriteAheadLog:
+        self._files.append(super().open(name, base))
+        return self._files[-1]
+
+    @override
+    def close(self) -> None:
+        for file in self._files:
+            file.close()
+        super().close()
+
+
 def writer(path: Path) -> tuple[DiskMedium, AuditLog]:
-    medium = DiskMedium(path)
+    medium = _WriterMedium(path)
     audit = AuditLog(medium.open(AUDIT))
     audit.recover(LOG)
     audit.finish(LOG)
@@ -225,7 +245,7 @@ def test_another_log_id_sets_problem(tmp_path: Path) -> None:
     assert _lsns(follower.poll()) == [1]
     medium.close()
     os.unlink(os.path.join(tmp_path, AUDIT))
-    medium = DiskMedium(tmp_path)
+    medium = _WriterMedium(tmp_path)
     audit = AuditLog(medium.open(AUDIT))
     audit.recover(OTHER)
     audit.finish(OTHER)
@@ -263,7 +283,7 @@ def test_a_vanished_audit_after_reading_sets_problem(tmp_path: Path) -> None:
 
 
 def test_a_log_that_is_not_an_audit_sets_problem(tmp_path: Path) -> None:
-    medium = DiskMedium(tmp_path)
+    medium = _WriterMedium(tmp_path)
     file = medium.open(AUDIT)
     list(file.recover())
     file.append(RecordType.AUDIT, b"\x00x")  # no header first
@@ -287,7 +307,7 @@ def test_no_audit_file_yet_returns_nothing(tmp_path: Path) -> None:
 
 
 def test_an_empty_audit_file_returns_nothing(tmp_path: Path) -> None:
-    medium = DiskMedium(tmp_path)
+    medium = _WriterMedium(tmp_path)
     medium.open(AUDIT)  # created, the header not yet written
     follower = _reader(tmp_path)
     assert follower.poll() == []
@@ -711,7 +731,7 @@ def test_a_write_that_breaks_its_order_partway_and_is_rewritten_is_read_whole(
     medium.close()
     whole = os.path.getsize(path)
     broken = [Audited(n, DeliveryRestored(n)) for n in (10, 11, 9)]
-    medium = DiskMedium(tmp_path)
+    medium = _WriterMedium(tmp_path)
     file = medium.open(AUDIT)
     list(file.recover())
     for payload in write_records([encode_entry(a) for a in broken]):

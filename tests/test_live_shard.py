@@ -113,6 +113,7 @@ def audit_writer(data: Path) -> Iterator[AuditLog]:
     try:
         yield audit
     finally:
+        audit.close()
         medium.close()
 
 
@@ -122,6 +123,12 @@ def restored(*lsns: int) -> list[Audited]:
 
 def lsns_of(rows: Iterable[str]) -> list[int]:
     return [json.loads(line)["lsn"] for line in rows]
+
+
+KEEPALIVE = 10 * WAIT
+"""A stream's keepalive in a test that means "woken": a follower wakes at its
+keepalive by itself, so one shorter than `wait_until`'s patience would repair a
+lost wake-up before the test could fail on it."""
 
 
 def wait_until(predicate: Callable[[], object], timeout: float = WAIT) -> None:

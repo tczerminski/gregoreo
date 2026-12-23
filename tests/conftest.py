@@ -1,4 +1,8 @@
+import gc
+import os
+import stat
 import sys
+from collections.abc import Iterator
 
 import pytest
 
@@ -42,3 +46,42 @@ def pytest_configure() -> None:
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for test in {item.function for item in items if isinstance(item, pytest.Function)}:
         check_drawn_types(test)
+
+
+# A test closes the files it opened (tests/test_leaks.py). A record file is a
+# bare descriptor: nothing closes it when its object goes, and Python warns of
+# nothing, unlike for `open()` or a socket. One test left 1,754 of them, and
+# `select` in a later test refused its own descriptor, 1024 or more. Options were
+# a finaliser with a ResourceWarning on the record file (production code for the
+# tests' sake, reported at whichever test runs when it is collected) or this: the
+# test that leaves one fails, by the file's name. Directories are not counted: a
+# reader's medium holds one. Nor are the environment's own files (sys.prefix):
+# matplotlib keeps its fonts open on purpose.
+@pytest.fixture(autouse=True)
+def _files_closed() -> Iterator[None]:
+    def opened() -> dict[tuple[str, int, int], str]:
+        found = {}
+        for fd in os.listdir("/proc/self/fd"):
+            try:
+                status = os.stat(f"/proc/self/fd/{fd}")
+                path = os.readlink(f"/proc/self/fd/{fd}")
+            except FileNotFoundError:
+                continue  # closed since the listing, which itself was one
+            if stat.S_ISREG(status.st_mode) and not path.startswith(sys.prefix):
+                found[fd, status.st_dev, status.st_ino] = path
+        return found
+
+    before = opened()
+    yield
+    left = [path for file, path in opened().items() if file not in before]
+    assert not left, f"{len(left)} files left open, the first {left[0]}"
+
+
+# What the last tests left in reference cycles is collected while a test can
+# still be failed for it. pytest collects at the end of the process too, and in
+# one process that fails the run; a pytest-xdist worker has sent its last report
+# by then, and the warning is lost.
+@pytest.fixture(scope="session", autouse=True)
+def _garbage_collected_before_the_last_report() -> Iterator[None]:
+    yield
+    gc.collect()
