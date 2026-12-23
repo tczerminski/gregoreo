@@ -27,11 +27,11 @@ from gregoreo.facts.domain import (
     DomainEvent,
     DropReason,
     ErrorValue,
-    HALeaderChanged,
     Labels,
     RetentionForced,
     Sample,
     SampleAppended,
+    ScrapingLeaderChanged,
     SeriesDefined,
     SeriesDropped,
     SeriesId,
@@ -181,7 +181,7 @@ _DEFINITION_EVENTS = st.builds(
     _VALUES,
 )
 _HA_EVENTS = st.builds(
-    lambda leader, t, v: [HALeaderChanged("c", None, leader, t), *sample_events(0, t, v)],
+    lambda leader, t, v: [ScrapingLeaderChanged("c", None, leader, t), *sample_events(0, t, v)],
     _TEXT,
     _TIMESTAMPS,
     _VALUES,

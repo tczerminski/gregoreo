@@ -1029,7 +1029,7 @@ def _sweep_history(root: Path, ops: FileOps) -> None:
                 Receipts(),
                 Clock(1_000),
                 retention=None,
-                ha=None,
+                scrapers=None,
             )
             try:
                 for i, value in enumerate(_SWEEP_VALUES):
@@ -1061,7 +1061,7 @@ def _sweep_decisions(root: Path) -> tuple[Counter[Any], Counter[Any], int]:
             Clock(1_000),
             segment_size=64 << 20,
             retention=None,
-            ha=None,
+            scrapers=None,
         )
         try:
             wal = Counter(

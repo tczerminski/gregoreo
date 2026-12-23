@@ -19,9 +19,9 @@ from gregoreo.facts.domain import (
     Delivery,
     DeliveryFailing,
     DeliveryRestored,
-    HAConfigApplied,
     Labels,
     RetentionForced,
+    ScrapersConfigApplied,
     SegmentCompacted,
     SeriesId,
 )
@@ -30,9 +30,9 @@ from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
-    HAConfigEntry,
     OperatorDropEntry,
     RetentionEntry,
+    ScrapersConfigEntry,
     SegmentCompactedEntry,
     TTLDropEntry,
 )
@@ -589,7 +589,7 @@ def test_the_timeline_holds_only_facts_of_no_check_and_no_alert() -> None:
         TTLDropEntry(5, 9_100, 2, SeriesId(3), SeriesId(4)),
         RetentionEntry(6, RetentionForced(0, 100, "ttl", 9_200)),
         SegmentCompactedEntry(10, SegmentCompacted(100, 200, b"\x01" * 32, 512)),
-        HAConfigEntry(11, HAConfigApplied(None, 9_300)),
+        ScrapersConfigEntry(11, ScrapersConfigApplied(None, 9_300)),
         leader(13),
     )
     check_facts = (config(3, "cpu@v1"), firing(7), delivered(8, delivery(7)), quarantined(12))
@@ -624,7 +624,7 @@ def test_the_timeline_keeps_each_entrys_place_in_the_audit() -> None:
     assert view.timeline_positions(4, 2) == [(41, 1), (40, 0)]
 
 
-def test_an_ha_leader_change_inside_an_episode_is_also_in_its_facts() -> None:
+def test_an_scraping_leader_change_inside_an_episode_is_also_in_its_facts() -> None:
     change = leader(10)
     view = fold(
         config(3, "cpu@v1"),

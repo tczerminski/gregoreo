@@ -67,8 +67,8 @@ from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
-    HALeaderEntry,
     PhaseEntry,
+    ScrapingLeaderEntry,
     TransitionEntry,
 )
 from gregoreo.facts.domain.checks.base import Alert, Cause
@@ -490,7 +490,7 @@ class ShardView:
                 # Its open alerts are quarantined here: the check no longer decides.
                 for episode in self._open_by_identity.get(identity, {}).values():
                     episode.facts.append(held)
-            case HALeaderEntry():
+            case ScrapingLeaderEntry():
                 held = _held(entry)
                 for episode in self._open.values():
                     episode.facts.append(held)

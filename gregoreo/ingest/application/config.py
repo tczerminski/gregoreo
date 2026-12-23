@@ -48,7 +48,7 @@ from gregoreo.facts.domain.checks import (
     Duration,
     Samples,
 )
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 
 DEFAULT_TTL_MS = 15 * 24 * 3600 * 1000
 DEFAULT_SEGMENT_SIZE = 64 << 20
@@ -69,7 +69,7 @@ class Config:
     segment_size: int
     checks: tuple[DecidingProjection, ...]
     # None: HA off, every sample passes as it is (docs/adr/0034).
-    ha: HAConfig | None = None
+    scrapers: ScrapersConfig | None = None
 
 
 def load_config(directory: str | Path) -> Config:
@@ -89,8 +89,8 @@ def load_config(directory: str | Path) -> Config:
                     return int(number) * _UNITS_MS[unit]
         raise ValueError(f"{tenant}: {value!r} is not a duration like '15d' (units ms, s, m, h, d)")
 
-    def _ha(value: object) -> HAConfig:
-        """The `ha` object: each key optional, with HAConfig's default (docs/adr/0035).
+    def _scrapers(value: object) -> ScrapersConfig:
+        """The `ha` object: each key optional, with ScrapersConfig's default (docs/adr/0035).
 
         An object only, `null` refused: with no `ha` key HA is off. Options were
         `null` as a second way to say "off" (two spellings of one setting, where
@@ -102,7 +102,7 @@ def load_config(directory: str | Path) -> Config:
         unknown = sorted(set(value) - {"cluster_label", "replica_label", "failover_timeout"})
         if unknown:
             raise ValueError(f"{tenant}: unknown key {', '.join(map(repr, unknown))} in 'ha'")
-        default = HAConfig()
+        default = ScrapersConfig()
         labels = {"cluster_label": default.cluster_label, "replica_label": default.replica_label}
         for key in labels:
             if key in value:
@@ -113,12 +113,12 @@ def load_config(directory: str | Path) -> Config:
         if "failover_timeout" in value:
             failover_timeout_ms = _duration(value["failover_timeout"])
         try:
-            return HAConfig(
+            return ScrapersConfig(
                 cluster_label=labels["cluster_label"],
                 replica_label=labels["replica_label"],
                 failover_timeout_ms=failover_timeout_ms,
             )
-        except ValueError as e:  # HAConfig's own rules: names that differ, not __name__
+        except ValueError as e:  # ScrapersConfig's own rules: names that differ, not __name__
             raise ValueError(f"{tenant}: 'ha': {e}") from None
 
     def _only(values: Mapping[str, object], allowed: set[str], path: Path) -> None:
@@ -318,8 +318,8 @@ def load_config(directory: str | Path) -> Config:
             )
         names[check.name] = path
         checks.append(check)
-    ha = _ha(values["ha"]) if "ha" in values else None
-    return Config(Retention(ttl, max_disk, future_margin), segment_size, tuple(checks), ha)
+    scrapers = _scrapers(values["ha"]) if "ha" in values else None
+    return Config(Retention(ttl, max_disk, future_margin), segment_size, tuple(checks), scrapers)
 
 
 def _is_int(value: object) -> TypeIs[int]:

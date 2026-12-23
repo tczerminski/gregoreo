@@ -22,11 +22,11 @@ from gregoreo.facts.domain.audit import (
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
     DropCause,
-    HAConfigEntry,
-    HALeaderEntry,
     OperatorDropEntry,
     PhaseEntry,
     RetentionEntry,
+    ScrapersConfigEntry,
+    ScrapingLeaderEntry,
     SegmentCompactedEntry,
     TransitionEntry,
     TTLDropEntry,
@@ -46,18 +46,18 @@ from gregoreo.facts.infrastructure.event_log import (
     decode_delivered,
     decode_delivery_failing,
     decode_delivery_restored,
-    decode_ha_config_applied,
-    decode_ha_leader_changed,
     decode_retention_forced,
+    decode_scrapers_config_applied,
+    decode_scraping_leader_changed,
     decode_segment_compacted,
     encode_check_quarantined,
     encode_config,
     encode_delivered,
     encode_delivery_failing,
     encode_delivery_restored,
-    encode_ha_config_applied,
-    encode_ha_leader_changed,
     encode_retention_forced,
+    encode_scrapers_config_applied,
+    encode_scraping_leader_changed,
     encode_segment_compacted,
 )
 from gregoreo.facts.infrastructure.phase_entry_codec import (
@@ -96,8 +96,8 @@ class AuditKind(IntEnum):
     SERIES_DROPPED_TTL = 4
     RETENTION_FORCED = 5
     DELIVERED = 6
-    HA_LEADER_CHANGED = 7
-    HA_CONFIG_APPLIED = 8
+    SCRAPING_LEADER_CHANGED = 7
+    SCRAPERS_CONFIG_APPLIED = 8
     CHECK_QUARANTINED = 9
     DELIVERY_FAILING = 10
     DELIVERY_RESTORED = 11
@@ -124,8 +124,8 @@ _AT = struct.Struct("<q")
 _COUNT = struct.Struct("<I")
 # SERIES_DROPPED_TTL: AT|COUNT|LOWEST|HIGHEST.
 _TTL = struct.Struct("<qIQQ")
-# HA_LEADER_CHANGED: the WAL's change payload, then the causing sample's
-# LABELS and VALUE (NaN kept bit for bit). HA_CONFIG_APPLIED: the WAL's payload.
+# SCRAPING_LEADER_CHANGED: the WAL's change payload, then the causing sample's
+# LABELS and VALUE (NaN kept bit for bit). SCRAPERS_CONFIG_APPLIED: the WAL's payload.
 # SERIES_PHASE_CHANGED: phase_entry_codec.py.
 # CHECK_QUARANTINED, DELIVERY_FAILING, DELIVERY_RESTORED: the WAL's payloads,
 # as the facts' own records hold them (event_log.py). Why the WAL's payload
@@ -148,8 +148,8 @@ _KINDS: dict[type, AuditKind] = {
     RetentionEntry: AuditKind.RETENTION_FORCED,
     SegmentCompactedEntry: AuditKind.SEGMENT_COMPACTED,
     DeliveredEntry: AuditKind.DELIVERED,
-    HALeaderEntry: AuditKind.HA_LEADER_CHANGED,
-    HAConfigEntry: AuditKind.HA_CONFIG_APPLIED,
+    ScrapingLeaderEntry: AuditKind.SCRAPING_LEADER_CHANGED,
+    ScrapersConfigEntry: AuditKind.SCRAPERS_CONFIG_APPLIED,
     CheckQuarantinedEntry: AuditKind.CHECK_QUARANTINED,
     DeliveryFailingEntry: AuditKind.DELIVERY_FAILING,
     DeliveryRestoredEntry: AuditKind.DELIVERY_RESTORED,
@@ -216,14 +216,14 @@ def encode_body(entry: AuditEntry) -> bytes:
                 return encode_segment_compacted(entry.compacted)
             case DeliveredEntry():
                 return encode_delivered(entry.delivered)
-            case HALeaderEntry():
+            case ScrapingLeaderEntry():
                 return (
-                    encode_ha_leader_changed(entry.change)
+                    encode_scraping_leader_changed(entry.change)
                     + encode_labels(entry.sample.labels)
                     + _VALUE.pack(entry.sample.value)
                 )
-            case HAConfigEntry():
-                return encode_ha_config_applied(entry.applied)
+            case ScrapersConfigEntry():
+                return encode_scrapers_config_applied(entry.applied)
             case CheckQuarantinedEntry():
                 return encode_check_quarantined(entry.fact)
             case DeliveryFailingEntry():
@@ -323,14 +323,14 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
                 entry = SegmentCompactedEntry(lsn, decode_segment_compacted(body))
             case AuditKind.DELIVERED:
                 entry = DeliveredEntry(lsn, decode_delivered(body))
-            case AuditKind.HA_LEADER_CHANGED:
-                change, pos = decode_ha_leader_changed(body, 0)
+            case AuditKind.SCRAPING_LEADER_CHANGED:
+                change, pos = decode_scraping_leader_changed(body, 0)
                 labels, pos = decode_labels(body, pos)
                 (value,) = _unpack(_VALUE, body, pos)
                 _end(pos + _VALUE.size)
-                entry = HALeaderEntry(lsn, change, DecidingSample(labels, value))
-            case AuditKind.HA_CONFIG_APPLIED:
-                entry = HAConfigEntry(lsn, decode_ha_config_applied(body))
+                entry = ScrapingLeaderEntry(lsn, change, DecidingSample(labels, value))
+            case AuditKind.SCRAPERS_CONFIG_APPLIED:
+                entry = ScrapersConfigEntry(lsn, decode_scrapers_config_applied(body))
             case AuditKind.CHECK_QUARANTINED:
                 entry = CheckQuarantinedEntry(lsn, decode_check_quarantined(body))
             case AuditKind.DELIVERY_FAILING:

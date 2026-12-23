@@ -2,7 +2,7 @@ from collections.abc import Callable, Iterable
 
 from gregoreo.facts.domain import Projection
 from gregoreo.facts.domain.checks import MalformedState
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
@@ -23,7 +23,7 @@ def open_tenant_store(
     `TenantLog` over `medium` (a `DiskMedium` in production, docs/adr/0039):
     segments of `config.segment_size`, the series catalog, a snapshot at each
     segment's start and the audit log (docs/adr/0025, 0027, 0031).
-    `config.retention` is the TTL and disk limit (docs/adr/0029), `config.ha`
+    `config.retention` is the TTL and disk limit (docs/adr/0029), `config.scrapers`
     the HA pairs policy (docs/adr/0034), and `config.checks` the projections
     the store runs, before `projections`.
 
@@ -60,7 +60,7 @@ def open_tenant_store(
         notifier,
         clock,
         retention=config.retention,
-        ha=config.ha,
+        scrapers=config.scrapers,
     )
 
 
@@ -72,7 +72,7 @@ def open_memory_store(
     *,
     segment_size: int = 64 << 20,
     retention: Retention | None = None,
-    ha: HAConfig | None = None,
+    scrapers: ScrapersConfig | None = None,
 ) -> TimeSeriesStore:
     """`open_tenant_store` over a memory medium, with each setting its own argument.
 
@@ -84,7 +84,7 @@ def open_memory_store(
     (`Silent`). `projections` are stateful as a `Config`'s checks are (see
     `open_tenant_store`): give each store its own. Closing the store writes
     nothing, so leaving a `with` block after a simulated crash only closes
-    handles. `ha`: the tenant's HA pairs policy (docs/adr/0034); None, the
+    handles. `scrapers`: the tenant's HA pairs policy (docs/adr/0034); None, the
     default, is HA off.
 
     A test seam of the crash model (ADR 0023, ADR 0024): nothing in gregoreo
@@ -98,7 +98,7 @@ def open_memory_store(
         notifier,
         clock,
         retention=retention,
-        ha=ha,
+        scrapers=scrapers,
     )
 
 
@@ -109,7 +109,7 @@ def open_store_over(
     clock: Callable[[], int] | None,
     *,
     retention: Retention | None,
-    ha: HAConfig | None,
+    scrapers: ScrapersConfig | None,
 ) -> TimeSeriesStore:
     """The builder behind both roots: a store over a log already made.
 
@@ -128,8 +128,12 @@ def open_store_over(
     """
     try:
         if clock is None:
-            return TimeSeriesStore(log, projections, notifier, retention=retention, ha=ha)
-        return TimeSeriesStore(log, projections, notifier, clock, retention=retention, ha=ha)
+            return TimeSeriesStore(
+                log, projections, notifier, retention=retention, scrapers=scrapers
+            )
+        return TimeSeriesStore(
+            log, projections, notifier, clock, retention=retention, scrapers=scrapers
+        )
     except MalformedState as error:
         log.close()
         # A check's section in the snapshot is not what a check writes, or

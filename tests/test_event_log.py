@@ -23,13 +23,13 @@ from gregoreo.facts.domain import (
     DomainEvent,
     DropReason,
     ErrorValue,
-    HAConfigApplied,
-    HALeaderChanged,
     Labels,
     QuarantineCause,
     Recorded,
     Sample,
     SampleAppended,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
     SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
@@ -37,22 +37,22 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Alert
 from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.event_log import (
     HASH_SIZE,
     RecordType,
     decode_check_quarantined,
     decode_delivery_failing,
     decode_delivery_restored,
-    decode_ha_config_applied,
     decode_record,
+    decode_scrapers_config_applied,
     decode_segment_compacted,
     decode_series_dropped,
     encode_check_quarantined,
     encode_delivery_failing,
     encode_delivery_restored,
     encode_events,
-    encode_ha_config_applied,
+    encode_scrapers_config_applied,
     encode_segment_compacted,
     encode_series_dropped,
     pack_fact,
@@ -374,21 +374,21 @@ def test_a_damaged_series_dropped_record_is_corruption(payload: bytes, match: st
 HA_CHANGE = b"\x02"
 
 
-def test_ha_codes_are_the_ones_the_spec_fixes() -> None:
+def test_scraping_codes_are_the_ones_the_spec_fixes() -> None:
     # Stored codes: changing one would change what an existing log means.
-    assert (EntryType.HA_LEADER_CHANGED, RecordType.HA_CONFIG_APPLIED) == (2, 17)
+    assert (EntryType.SCRAPING_LEADER_CHANGED, RecordType.SCRAPERS_CONFIG_APPLIED) == (2, 17)
 
 
 @pytest.mark.parametrize(
     "change",
     [
-        HALeaderChanged("prod-eu", None, "prometheus-0", 1_000),
-        HALeaderChanged("prød", "prometheus-0", "prometheus-1", 2**64 - 1),
-        HALeaderChanged("", "", "b", 0),
+        ScrapingLeaderChanged("prod-eu", None, "prometheus-0", 1_000),
+        ScrapingLeaderChanged("prød", "prometheus-0", "prometheus-1", 2**64 - 1),
+        ScrapingLeaderChanged("", "", "b", 0),
     ],
 )
 def test_a_leader_change_round_trips_next_to_the_samples_it_lets_in(
-    change: HALeaderChanged,
+    change: ScrapingLeaderChanged,
 ) -> None:
     # The change goes into the same EVENTS record as its sample (one CRC,
     # one sync): durable together or not at all.
@@ -405,17 +405,17 @@ def test_a_leader_change_round_trips_next_to_the_samples_it_lets_in(
 
 
 def test_a_leader_change_is_laid_out_as_documented() -> None:
-    payload = encode_events([HALeaderChanged("c", "a", "b", 7)]).data
+    payload = encode_events([ScrapingLeaderChanged("c", "a", "b", 7)]).data
     assert payload == HA_CHANGE + struct.pack("<QB", 7, 1) + _str(b"c") + _str(b"b") + _str(b"a")
-    payload = encode_events([HALeaderChanged("c", None, "b", 7)]).data
+    payload = encode_events([ScrapingLeaderChanged("c", None, "b", 7)]).data
     assert payload == HA_CHANGE + struct.pack("<QB", 7, 0) + _str(b"c") + _str(b"b")
 
 
 def test_a_leader_change_that_cannot_be_written_is_refused() -> None:
     with pytest.raises(ValueError, match="can't be encoded"):
-        encode_events([HALeaderChanged("c", None, "b", -1)])
+        encode_events([ScrapingLeaderChanged("c", None, "b", -1)])
     with pytest.raises(ValueError, match="string too long"):
-        encode_events([HALeaderChanged("c" * 0x10000, None, "b", 1)])
+        encode_events([ScrapingLeaderChanged("c" * 0x10000, None, "b", 1)])
 
 
 def _change(
@@ -436,7 +436,7 @@ def _change(
 
 def test_the_control_for_the_damaged_leader_changes_is_valid() -> None:
     [recorded] = decode_record(0, RecordType.EVENTS, _change())
-    assert recorded.event == HALeaderChanged("c", "a", "b", 7)
+    assert recorded.event == ScrapingLeaderChanged("c", "a", "b", 7)
 
 
 @pytest.mark.parametrize(
@@ -462,32 +462,36 @@ def test_a_damaged_leader_change_is_corruption(payload: bytes, match: str) -> No
 @pytest.mark.parametrize(
     "event",
     [
-        HAConfigApplied(HAConfig(), 1_700_000_000_000),
-        HAConfigApplied(HAConfig("ćluster", "replica", 2**64 - 1), -5),
-        HAConfigApplied(None, 0),
+        ScrapersConfigApplied(ScrapersConfig(), 1_700_000_000_000),
+        ScrapersConfigApplied(ScrapersConfig("ćluster", "replica", 2**64 - 1), -5),
+        ScrapersConfigApplied(None, 0),
     ],
 )
-def test_ha_config_applied_round_trips(event: HAConfigApplied) -> None:
-    payload = encode_ha_config_applied(event)
-    assert decode_ha_config_applied(payload) == event
-    assert [r.event for r in decode_record(4096, RecordType.HA_CONFIG_APPLIED, payload)] == [event]
+def test_scrapers_config_applied_round_trips(event: ScrapersConfigApplied) -> None:
+    payload = encode_scrapers_config_applied(event)
+    assert decode_scrapers_config_applied(payload) == event
+    assert [r.event for r in decode_record(4096, RecordType.SCRAPERS_CONFIG_APPLIED, payload)] == [
+        event
+    ]
 
 
-def test_ha_config_applied_is_laid_out_as_documented() -> None:
-    assert encode_ha_config_applied(HAConfigApplied(HAConfig("c", "r", 5), 9)) == (
-        struct.pack("<qB", 9, 1) + _str(b"c") + _str(b"r") + struct.pack("<Q", 5)
+def test_scrapers_config_applied_is_laid_out_as_documented() -> None:
+    assert encode_scrapers_config_applied(
+        ScrapersConfigApplied(ScrapersConfig("c", "r", 5), 9)
+    ) == (struct.pack("<qB", 9, 1) + _str(b"c") + _str(b"r") + struct.pack("<Q", 5))
+    assert encode_scrapers_config_applied(ScrapersConfigApplied(None, 9)) == struct.pack(
+        "<qB", 9, 0
     )
-    assert encode_ha_config_applied(HAConfigApplied(None, 9)) == struct.pack("<qB", 9, 0)
 
 
-def test_an_ha_config_that_cannot_be_written_is_refused() -> None:
+def test_an_scrapers_config_that_cannot_be_written_is_refused() -> None:
     with pytest.raises(ValueError, match="string too long"):
-        encode_ha_config_applied(HAConfigApplied(HAConfig("c" * 0x10000), 0))
+        encode_scrapers_config_applied(ScrapersConfigApplied(ScrapersConfig("c" * 0x10000), 0))
     with pytest.raises(ValueError, match="can't be encoded"):
-        encode_ha_config_applied(HAConfigApplied(None, 2**63))
+        encode_scrapers_config_applied(ScrapersConfigApplied(None, 2**63))
 
 
-def _ha_config(
+def _scrapers_config(
     flag: int = 1, cluster: bytes = b"c", replica: bytes = b"r", timeout: int = 5, tail: bytes = b""
 ) -> bytes:
     body = struct.pack("<qB", 9, flag)
@@ -496,29 +500,31 @@ def _ha_config(
     return body + tail
 
 
-def test_the_control_for_the_damaged_ha_configs_is_valid() -> None:
-    assert decode_ha_config_applied(_ha_config()) == HAConfigApplied(HAConfig("c", "r", 5), 9)
+def test_the_control_for_the_damaged_scrapers_configs_is_valid() -> None:
+    assert decode_scrapers_config_applied(_scrapers_config()) == ScrapersConfigApplied(
+        ScrapersConfig("c", "r", 5), 9
+    )
 
 
 @pytest.mark.parametrize(
     ("payload", "match"),
     [
-        (_ha_config()[:7], "^truncated HA config record$"),  # cut inside AT
-        (_ha_config()[:8], "^truncated HA config$"),  # no flag
-        (_ha_config(flag=2), "bad HA config flag 2"),
-        (_ha_config()[:-1], "^truncated HA config$"),  # timeout cut
-        (_ha_config(replica=b"\xff"), "bad string"),
-        (_ha_config(flag=0, tail=b"\x00"), "trailing bytes in HA config record"),
-        (_ha_config(tail=b"\x00"), "trailing bytes in HA config record"),
-        (_ha_config(replica=b"c"), "HA config not as we write them: .*must differ"),
-        (_ha_config(timeout=0), "HA config not as we write them: .*failover_timeout"),
+        (_scrapers_config()[:7], "^truncated HA config record$"),  # cut inside AT
+        (_scrapers_config()[:8], "^truncated HA config$"),  # no flag
+        (_scrapers_config(flag=2), "bad HA config flag 2"),
+        (_scrapers_config()[:-1], "^truncated HA config$"),  # timeout cut
+        (_scrapers_config(replica=b"\xff"), "bad string"),
+        (_scrapers_config(flag=0, tail=b"\x00"), "trailing bytes in HA config record"),
+        (_scrapers_config(tail=b"\x00"), "trailing bytes in HA config record"),
+        (_scrapers_config(replica=b"c"), "HA config not as we write them: .*must differ"),
+        (_scrapers_config(timeout=0), "HA config not as we write them: .*failover_timeout"),
     ],
 )
-def test_a_damaged_ha_config_record_is_corruption(payload: bytes, match: str) -> None:
+def test_a_damaged_scrapers_config_record_is_corruption(payload: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
-        decode_ha_config_applied(payload)
+        decode_scrapers_config_applied(payload)
     with pytest.raises(WALCorrupted):
-        _recovered(RecordType.HA_CONFIG_APPLIED, payload)
+        _recovered(RecordType.SCRAPERS_CONFIG_APPLIED, payload)
 
 
 # --- Problems as facts: a quarantined check, failing and restored delivery ---

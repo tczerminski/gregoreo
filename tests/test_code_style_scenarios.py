@@ -1184,7 +1184,7 @@ _WRITE_PATH = {
     ("gregoreo/facts/domain/checks/series_phase_machine.py", "SeriesPhaseMachine._wait"): (1, 1),
     # `_decides`, `_scratchpad` and the decisions' sort key.
     ("gregoreo/ingest/application/deciding.py", "Deciding.decide"): (3, 3),
-    ("gregoreo/facts/domain/ha.py", "ScrapingScratchpad.decide"): (0, 0),
+    ("gregoreo/facts/domain/scraping.py", "ScrapingScratchpad.decide"): (0, 0),
     ("gregoreo/ingest/application/store.py", "TimeSeriesStore._dispatch"): (3, 3),
     ("gregoreo/facts/infrastructure/decision_codec.py", "CanonicalOrder.place"): (0, 0),
     ("gregoreo/facts/infrastructure/tenant_log.py", "TenantLog.append_encoded"): (0, 0),

@@ -26,7 +26,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Cause, Check, Duration, SeriesPhase
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.tenant_log import (
@@ -88,13 +88,13 @@ def store_on(
     segment_size: int = 1 << 20,
     retention: Retention | None = None,
     log: Callable[..., EventLog[Encoded]] = TenantLog,
-    ha: HAConfig | None = None,
+    scrapers: ScrapersConfig | None = None,
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: LOG)
     try:
         return with_log(
             TimeSeriesStore(
-                tenant, list(checks), notifier, clock=clock, retention=retention, ha=ha
+                tenant, list(checks), notifier, clock=clock, retention=retention, scrapers=scrapers
             ),
             tenant,
             m,

@@ -31,13 +31,13 @@ from gregoreo.facts.domain import (
     Delivered,
     DropReason,
     ErrorValue,
-    HALeaderChanged,
     Labels,
     Projection,
     QuarantineCause,
     Recorded,
     Sample,
     SampleAppended,
+    ScrapingLeaderChanged,
     SeriesDefined,
     SeriesDropped,
     SeriesId,
@@ -66,8 +66,8 @@ from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 from gregoreo.facts.domain.events import DomainEvent
-from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.projection import Observer
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -367,13 +367,13 @@ def test_nothing_recorded_for_a_duplicate() -> None:
 def test_nothing_recorded_for_a_non_leader_s_sample() -> None:
     pair = {**CPU, "gregoreo_cluster": "c1"}
     m = MemoryMedium()
-    with _open(m, [Check("hot", CPU, 50.0)], ha=HAConfig(failover_timeout_ms=250)) as s:
+    with _open(m, [Check("hot", CPU, 50.0)], scrapers=ScrapersConfig(failover_timeout_ms=250)) as s:
         s.append({**pair, "__replica__": "a"}, 1, 10.0)  # a leads, nothing decided
         result = s.append_batch([({**pair, "__replica__": "b"}, 2, 99.0)])
         assert result.not_leader == (0,)
     assert _decisions(m) == []
-    assert [type(e.event) for e in _log(m) if isinstance(e.event, HALeaderChanged)] == [
-        HALeaderChanged
+    assert [type(e.event) for e in _log(m) if isinstance(e.event, ScrapingLeaderChanged)] == [
+        ScrapingLeaderChanged
     ]
 
 

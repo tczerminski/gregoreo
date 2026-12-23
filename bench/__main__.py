@@ -112,7 +112,7 @@ def main() -> None:
         out = run_stack(
             STACK_PRESETS[args.preset],
             args.protocol,
-            ha=args.ha,
+            scraping_cluster=args.ha,
             segment_size=args.segment_size,
             ttl_ms=args.ttl_ms,
         )

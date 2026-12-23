@@ -36,8 +36,8 @@ from gregoreo.facts.domain.events import (
     ConfigApplied,
     DeliveryFailing,
     DeliveryRestored,
-    HAConfigApplied,
-    HALeaderChanged,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
 )
 from gregoreo.facts.domain.snapshot import ManifestEntry
 from gregoreo.query.application.series_feed import Block, Cataloged, Columns, Rolled
@@ -227,8 +227,8 @@ class State:
                     case (  # pragma: no branch (every event kind is a case)
                         Delivered()
                         | ConfigApplied()
-                        | HALeaderChanged()
-                        | HAConfigApplied()
+                        | ScrapingLeaderChanged()
+                        | ScrapersConfigApplied()
                         | CheckQuarantined()
                         | DeliveryFailing()
                         | DeliveryRestored()

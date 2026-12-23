@@ -26,7 +26,7 @@ from gregoreo.query.application.evidence import (
 from gregoreo.query.application.facts import (
     CheckQuarantinedRow,
     FactRow,
-    HALeaderChangedRow,
+    ScrapingLeaderChangedRow,
     TransitionRow,
 )
 from gregoreo.query.application.strips import (
@@ -511,7 +511,7 @@ def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two() -> None:
         "failure": {"lsn": 2, "labels": {}, "timestamp": 200, "value": 1.0},
         "error": "E: x",
     }
-    leader: HALeaderChangedRow = {
+    leader: ScrapingLeaderChangedRow = {
         "kind": "ha_leader_changed",
         "lsn": 3,
         "at": 300,
@@ -593,7 +593,7 @@ def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail() -> None:
         "failure": {"lsn": 2, "labels": {}, "timestamp": 200, "value": 1.0},
         "error": "E: x",
     }
-    leader: HALeaderChangedRow = {
+    leader: ScrapingLeaderChangedRow = {
         "kind": "ha_leader_changed",
         "lsn": 3,
         "at": 300,

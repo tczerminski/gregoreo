@@ -16,8 +16,6 @@ from gregoreo.facts.domain import (
     DomainEvent,
     DropReason,
     ErrorValue,
-    HAConfigApplied,
-    HALeaderChanged,
     Labels,
     Projection,
     QuarantineCause,
@@ -25,6 +23,8 @@ from gregoreo.facts.domain import (
     RetentionForced,
     Sample,
     SampleAppended,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
     SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
@@ -43,9 +43,9 @@ from gregoreo.facts.domain.checks import (
     SeriesPhaseChanged,
 )
 from gregoreo.facts.domain.events import holds
-from gregoreo.facts.domain.ha import HAConfig, HALeaders, ScrapingScratchpad
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.domain.problems import Problem, Problems, StatusView
+from gregoreo.facts.domain.scraping import ScrapersConfig, ScrapingLeaders, ScrapingScratchpad
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.ingest.application.admission import Admitted, BatchResult, admit
 from gregoreo.ingest.application.config import Retention
@@ -93,7 +93,7 @@ class Log(Protocol):
             ConfigApplied,
             RetentionForced,
             SeriesDropped,
-            HAConfigApplied,
+            ScrapersConfigApplied,
             CheckQuarantined,
             DeliveryFailing,
             DeliveryRestored,
@@ -278,7 +278,7 @@ class EventLog[Encoded](Log, Protocol):
     series don't fit one record, one Recorded per record, each a whole
     SeriesDropped of some of the series, in ID order (docs/adr/0030), and a
     note too big to leave room for a single series in any record is
-    ValueError before anything is written; a HAConfigApplied as one; a
+    ValueError before anything is written; a ScrapersConfigApplied as one; a
     CheckQuarantined, DeliveryFailing or DeliveryRestored as one, or
     ValueError before anything is written if it doesn't fit one record; a
     SegmentCompacted as one, or ValueError before anything is written if it
@@ -381,7 +381,7 @@ class TimeSeriesStore:
         clock: Callable[[], int] = _wall_ms,
         config_sha: str = "",
         retention: Retention | None = None,
-        ha: HAConfig | None = None,
+        scrapers: ScrapersConfig | None = None,
         *,
         read_only: bool = False,
     ) -> None:
@@ -393,7 +393,7 @@ class TimeSeriesStore:
         what is too old to keep (docs/adr/0029); checks decide in data time
         only. `config_sha` is the commit the checks came from, "" when none
         is known (checks built in code). `retention`: the tenant's TTL and
-        disk limit, None to keep everything. `ha`: the tenant's HA pairs
+        disk limit, None to keep everything. `scrapers`: the tenant's HA pairs
         policy (docs/adr/0034), None for HA off.
 
         `read_only`: `gregoreo verify`'s store. It recovers the log and replays
@@ -425,11 +425,13 @@ class TimeSeriesStore:
         def _admit(
             samples: Iterable[tuple[Mapping[str, str], int, float]],
             registry: RecordScratchpad,
-            ha: ScrapingScratchpad,
+            scraping: ScrapingScratchpad,
             deciding: Deciding,
         ) -> tuple[Admitted, Callable[[], Iterator[tuple[int, list[int]]]]]:
             """The batch admitted with the log's encoder, and the write of it."""
-            admitted = admit(samples, registry, ha, log.encode, deciding.decide, deciding.undo)
+            admitted = admit(
+                samples, registry, scraping, log.encode, deciding.decide, deciding.undo
+            )
             return admitted, lambda: log.append_encoded(admitted.encoded)
 
         self._log: Log = log
@@ -988,9 +990,9 @@ class TimeSeriesStore:
         # change against the leader it replaces and every later snapshot's
         # leaders against the replay. The cost: an `observe` per replayed
         # sample, a dict lookup when HA is off.
-        self._ha = HALeaders(None)
+        self._scraping_leaders = ScrapingLeaders(None)
         if (first := self._log.first_snapshot()) is not None:
-            self._ha.restore(first.ha_leaders, first.ha_config)
+            self._scraping_leaders.restore(first.scraping_leaders, first.scrapers_config)
         # docs/adr/0027. With a snapshot at LSN L, everything before L is
         # replayed only for what the snapshot doesn't hold: the registry,
         # projections that aren't checks, and checks it has no section for
@@ -1044,7 +1046,7 @@ class TimeSeriesStore:
                 and type(entry.event) not in DATA_EVENTS
                 and entry.cause is None
             ):
-                if isinstance(entry.event, HALeaderChanged):
+                if isinstance(entry.event, ScrapingLeaderChanged):
                     pending = len(facts)
                 facts.append(self._fact(entry))
             match entry.event:
@@ -1186,8 +1188,8 @@ class TimeSeriesStore:
         # that never had one is HA off, so a store that never had HA writes
         # none. Before the ConfigApplied, though either order would do: the
         # two are independent, and neither decides anything at its LSN.
-        if ha != self._ha.config:
-            applied = HAConfigApplied(ha, self._clock())
+        if scrapers != self._scraping_leaders.config:
+            applied = ScrapersConfigApplied(scrapers, self._clock())
             [entry] = self._log.append(applied)
             self._dispatch(entry)
             self._audit([Audited(entry.lsn, applied)])
@@ -1354,18 +1356,21 @@ class TimeSeriesStore:
         # docs/adr/0049. The applied checks decide each sample on the side
         # first (Deciding), so its decisions are written in its unit.
         deciding = Deciding(self._checks_by_id, self._applied, self._routes)
-        registry, ha = self._registry.scratchpad(*_bounds()), self._ha.scratchpad()
-        admitted, write = self._admit(samples, registry, ha, deciding)
+        registry, scraping = (
+            self._registry.scratchpad(*_bounds()),
+            self._scraping_leaders.scratchpad(),
+        )
+        admitted, write = self._admit(samples, registry, scraping, deciding)
         lsns: list[int | None] = [None] * admitted.count
         if admitted.accepted:
             facts: list[Audited] = []
             for position, event_lsns in write():
                 index, events, sample = admitted.accepted[position]
-                # [HALeaderChanged?, SeriesDefined?, SampleAppended, decisions...]
+                # [ScrapingLeaderChanged?, SeriesDefined?, SampleAppended, decisions...]
                 at = next(i for i, e in enumerate(events) if isinstance(e, SampleAppended))
                 lsns[index] = event_lsns[at]  # the sample's own, not its last decision's
                 for i, (event, lsn) in enumerate(zip(events, event_lsns, strict=True)):
-                    if isinstance(event, HALeaderChanged):
+                    if isinstance(event, ScrapingLeaderChanged):
                         facts.append(Audited(lsn, event, sample=sample))
                     # A check whose decide raised at the sample: out before it
                     # applies it, now that it is durable, as if apply had raised.
@@ -1574,8 +1579,8 @@ class TimeSeriesStore:
             self._config,
             # Both, always: their defaults mean HA off and no leaders, so a
             # snapshot without them would say so silently (docs/adr/0034).
-            ha_config=self._ha.config,
-            ha_leaders=self._ha.table(),
+            scrapers_config=self._scraping_leaders.config,
+            scraping_leaders=self._scraping_leaders.table(),
             problems=self._problems.state(),
             # A start that replays from here holds each series' newest from
             # these (SeriesRegistry.restore_newest), as live holds it.
@@ -2166,7 +2171,9 @@ class TimeSeriesStore:
             match entry.event:
                 case SampleAppended(series_id, _) if series_id not in wanted:
                     continue
-                case Delivered() | HALeaderChanged() | HAConfigApplied() if is_observer(projection):
+                case Delivered() | ScrapingLeaderChanged() | ScrapersConfigApplied() if is_observer(
+                    projection
+                ):
                     continue  # as live: these go to plain projections only
                 case (
                     CheckQuarantined()
@@ -2255,7 +2262,9 @@ class TimeSeriesStore:
                 # docs/adr/0034. Its cluster's `last_seen`, if its series
                 # carries the cluster label of the HA config in force: what
                 # makes replay rebuild what decide saw live.
-                self._ha.observe(self._registry.labels_of(series_id), sample.timestamp)
+                self._scraping_leaders.observe(
+                    self._registry.labels_of(series_id), sample.timestamp
+                )
                 # On replay, a sample before the hot tail reaches no check:
                 # checks warm up from the hot tail (see __init__, and
                 # subscribe for the same rule live). Only a check warming up
@@ -2337,12 +2346,12 @@ class TimeSeriesStore:
                 self._made += closings(
                     entry.lsn, entry.event, self._checks_by_id.values(), self._applied, gone
                 )
-            case HALeaderChanged() | HAConfigApplied():
+            case ScrapingLeaderChanged() | ScrapersConfigApplied():
                 # docs/adr/0034. Then, as a Delivered, to every projection
                 # that isn't an Observer: checks are unaware of HA (they see
                 # one series per pair), and touching every check at every
                 # leader change would drain them all for nothing.
-                self._ha.apply(entry.event)
+                self._scraping_leaders.apply(entry.event)
                 _apply_to([p for p in self._projections if not is_observer(p)])
             case CheckQuarantined() | DeliveryFailing() | DeliveryRestored():
                 # Live, every fact is written by _record, which applied it to

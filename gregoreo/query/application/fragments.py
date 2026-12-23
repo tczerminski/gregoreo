@@ -53,11 +53,11 @@ from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
-    HAConfigEntry,
-    HALeaderEntry,
     OperatorDropEntry,
     PhaseEntry,
     RetentionEntry,
+    ScrapersConfigEntry,
+    ScrapingLeaderEntry,
     SegmentCompactedEntry,
     TransitionEntry,
     TTLDropEntry,
@@ -541,8 +541,8 @@ def delta_fragments(
                 | TTLDropEntry()
                 | RetentionEntry()
                 | SegmentCompactedEntry()
-                | HALeaderEntry()
-                | HAConfigEntry()
+                | ScrapingLeaderEntry()
+                | ScrapersConfigEntry()
                 | PhaseEntry()
             ):
                 return []

@@ -1124,7 +1124,7 @@ baseline does. Not a range read (`read_series`).
 [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
 
 **Leader (HA).** The one replica of a cluster whose samples are kept now.
-State, not a label; every change is a `HALeaderChanged` fact, decided from
+State, not a label; every change is a `ScrapingLeaderChanged` fact, decided from
 sample timestamps (another replica takes over after the leader is silent
 for `failover_timeout_ms`). → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md)
 
@@ -1692,13 +1692,13 @@ earlier in the batch, and it decides through the check's one pure step
 (`Check._decide`), the same step `apply` uses. The registry's
 (`RecordScratchpad`, made by `SeriesRegistry.scratchpad()`) holds
 definitions and duplicates (`record`), the check's precedent. The
-scraping leader's (`ScrapingScratchpad`, made by `HALeaders.scratchpad()`)
+scraping leader's (`ScrapingScratchpad`, made by `ScrapingLeaders.scratchpad()`)
 holds the leaders' elections and `last_seen` moves (`decide`). "Batch"
 stays the word for the samples one request carries.
 → [ADR 0066](adr/0066-names-in-the-code-are-the-glossarys-terms.md),
 [`checks/scratchpad.py`](../gregoreo/facts/domain/checks/scratchpad.py),
 [`ingest/domain/registry.py`](../gregoreo/ingest/domain/registry.py),
-[`facts/domain/ha.py`](../gregoreo/facts/domain/ha.py)
+[`facts/domain/scraping.py`](../gregoreo/facts/domain/scraping.py)
 
 **Second look (`SecondLook`, `judge`, `TRANSITIONS`).** The machine both
 `query` followers judge each poll with: FOLLOWING, DOUBTING (a *doubt*)

@@ -47,9 +47,9 @@ from gregoreo.facts.domain import (
     DeliveryFailing,
     DeliveryRestored,
     DropReason,
-    HAConfigApplied,
-    HALeaderChanged,
     RetentionForced,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
     SegmentCompacted,
     SeriesDropped,
 )
@@ -65,10 +65,10 @@ from gregoreo.facts.domain.audit import (
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
     DropCause,
-    HAConfigEntry,
-    HALeaderEntry,
     OperatorDropEntry,
     RetentionEntry,
+    ScrapersConfigEntry,
+    ScrapingLeaderEntry,
     SegmentCompactedEntry,
     TransitionEntry,
     TTLDropEntry,
@@ -147,14 +147,14 @@ def _delivered(audited: Audited, event: Delivered) -> DeliveredEntry:
     return DeliveredEntry(audited.lsn, event)
 
 
-def _ha_leader(audited: Audited, event: HALeaderChanged) -> HALeaderEntry:
+def _scraping_leader(audited: Audited, event: ScrapingLeaderChanged) -> ScrapingLeaderEntry:
     if audited.sample is None:
         raise ValueError(f"an HA leader change at LSN {audited.lsn} without its sample")
-    return HALeaderEntry(audited.lsn, event, audited.sample)
+    return ScrapingLeaderEntry(audited.lsn, event, audited.sample)
 
 
-def _ha_config(audited: Audited, event: HAConfigApplied) -> HAConfigEntry:
-    return HAConfigEntry(audited.lsn, event)
+def _scrapers_config(audited: Audited, event: ScrapersConfigApplied) -> ScrapersConfigEntry:
+    return ScrapersConfigEntry(audited.lsn, event)
 
 
 def _check_quarantined(audited: Audited, event: CheckQuarantined) -> CheckQuarantinedEntry:
@@ -231,8 +231,8 @@ AUDITED: Mapping[type, _Encoder] = _from_rows(
     _row(RetentionForced, _retention),
     _row(SegmentCompacted, _segment_compacted),
     _row(Delivered, _delivered),
-    _row(HALeaderChanged, _ha_leader),
-    _row(HAConfigApplied, _ha_config),
+    _row(ScrapingLeaderChanged, _scraping_leader),
+    _row(ScrapersConfigApplied, _scrapers_config),
     _row(CheckQuarantined, _check_quarantined),
     _row(DeliveryFailing, _delivery_failing),
     _row(DeliveryRestored, _delivery_restored),

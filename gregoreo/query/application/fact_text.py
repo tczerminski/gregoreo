@@ -18,8 +18,8 @@ from gregoreo.query.application.facts import (
     DeliveredRow,
     DeliveryFailingRow,
     FactRow,
-    HAConfigAppliedRow,
     LabelsObject,
+    ScrapersConfigAppliedRow,
     TransitionRow,
 )
 from gregoreo.query.application.svg import STATE_GLYPHS
@@ -151,7 +151,7 @@ def parts(row: Row) -> list[str]:
             str(row["error"]),
         ]
 
-    def _ha_config(row: HAConfigAppliedRow) -> list[str]:
+    def _scrapers_config(row: ScrapersConfigAppliedRow) -> list[str]:
         policy = row["config"]
         if policy is None:
             return ["HA config:", "off"]
@@ -184,7 +184,7 @@ def parts(row: Row) -> list[str]:
             case "ha_leader_changed":
                 return [f"HA {row['cluster']}:", f"leader {row['previous']} → {row['leader']}"]
             case "ha_config_applied":
-                return _ha_config(row)
+                return _scrapers_config(row)
             case "check_quarantined":
                 return _quarantined(row)
             case "delivery_failing":

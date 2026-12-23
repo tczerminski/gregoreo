@@ -22,12 +22,12 @@ from bench.memlog import MemoryEventLog
 from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
-    HALeaderChanged,
     Labels,
     OutOfOrderSample,
     Recorded,
     Sample,
     SampleAppended,
+    ScrapingLeaderChanged,
     SeriesDefined,
     SeriesId,
 )
@@ -44,7 +44,7 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.event_log import (
@@ -1223,11 +1223,11 @@ SIZE = 200
 # 2 ms, so a replica silent for a few batches is taken over from (every
 # batch is a ms); a longer one; HA off, which keeps the leaders; and another
 # cluster label, which the pair's samples lack, so they are rejected.
-HA_CONFIGS = [
-    HAConfig(failover_timeout_ms=2),
-    HAConfig(failover_timeout_ms=4),
+SCRAPERS_CONFIGS = [
+    ScrapersConfig(failover_timeout_ms=2),
+    ScrapersConfig(failover_timeout_ms=4),
     None,
-    HAConfig(cluster_label="pair", failover_timeout_ms=2),
+    ScrapersConfig(cluster_label="pair", failover_timeout_ms=2),
 ]
 
 
@@ -1276,7 +1276,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         self.media = [MemoryMedium(), MemoryMedium()]
         self.notifiers = [Notifier(), Notifier()]
         self.config = 1
-        self.ha = 0
+        self.scrapers = 0
         self.t = 0
         self.stores: list[TimeSeriesStore] = []
         # Every check object each store was given, at its start or by a
@@ -1376,7 +1376,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
                 n,
                 segment_size=SIZE,
                 log=log,
-                ha=HA_CONFIGS[self.ha],
+                scrapers=SCRAPERS_CONFIGS[self.scrapers],
             )
             for m, n, log, configured in zip(
                 self.media, self.notifiers, (TenantLog, Reference), checks, strict=True
@@ -1540,8 +1540,10 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         for store in self.stores:
             store.deliver()
 
-    @rule(config=st.integers(0, len(CONFIGS) - 1), ha=st.integers(0, len(HA_CONFIGS) - 1))
-    def restart(self, config: int, ha: int = 0) -> None:
+    @rule(
+        config=st.integers(0, len(CONFIGS) - 1), scrapers=st.integers(0, len(SCRAPERS_CONFIGS) - 1)
+    )
+    def restart(self, config: int, scrapers: int = 0) -> None:
         # The live answer is what a restart at the same moment answers
         # (live equals restart, ADR 0029): the clock (self.t) doesn't move across it. Exact, on
         # each store; the retention machine inherits it, where retention
@@ -1550,7 +1552,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         for store in self.stores:
             store.close()
         self.config = config
-        self.ha = ha
+        self.scrapers = scrapers
         self.job = None  # closed with the stores; the restart resolves its `.col`
         self.start()
         assert [restart_tools.latest(store) for store in self.stores] == before
@@ -1732,7 +1734,9 @@ def test_snapshot_and_full_replay_agree_on_leaders() -> None:
     machine.the_same()
     for store in machine.stores:
         assert restart_tools.leaders(store)[0] == {"c1": ("b", 5), "c2": ("b", 2)}
-        changes = [r.event for r in log_of(store).replay(0) if isinstance(r.event, HALeaderChanged)]
+        changes = [
+            r.event for r in log_of(store).replay(0) if isinstance(r.event, ScrapingLeaderChanged)
+        ]
         assert [(c.cluster, c.previous, c.leader) for c in changes] == [
             ("c1", None, "a"),
             ("c2", None, "b"),

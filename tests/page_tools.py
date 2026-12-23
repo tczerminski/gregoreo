@@ -16,8 +16,8 @@ from gregoreo.facts.domain import (
     Delivered,
     DeliveryFailing,
     DeliveryRestored,
-    HAConfigApplied,
     RetentionForced,
+    ScrapersConfigApplied,
     SegmentCompacted,
 )
 from gregoreo.facts.domain.audit import (
@@ -25,14 +25,14 @@ from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
-    HAConfigEntry,
     OperatorDropEntry,
     RetentionEntry,
+    ScrapersConfigEntry,
     SegmentCompactedEntry,
     TTLDropEntry,
 )
 from gregoreo.facts.domain.checks.base import Cause
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.series import SeriesId
 from gregoreo.query.adapters.http.query_http import Reply, respond
 from gregoreo.query.application.live_shard import LiveShard
@@ -249,7 +249,7 @@ def shown(page: str) -> str:
 
 
 EVERY_KIND: tuple[AuditEntry, ...] = (
-    HAConfigEntry(1, HAConfigApplied(HAConfig(), 10)),
+    ScrapersConfigEntry(1, ScrapersConfigApplied(ScrapersConfig(), 10)),
     config(2, "cpu@v1", "mem@m1"),
     firing(3),
     delivered(4, delivery(3, reference="ref-3")),
@@ -268,7 +268,7 @@ EVERY_KIND: tuple[AuditEntry, ...] = (
     removed(16, version="v1"),
     firing(16, version="v2", cause=Cause.CONFIG),
     OperatorDropEntry(17, 170, "gone", (WEB,)),
-    HAConfigEntry(18, HAConfigApplied(None, 180)),
+    ScrapersConfigEntry(18, ScrapersConfigApplied(None, 180)),
 )
 """An entry of every kind of the AuditEntry union that is a fact row: every
 kind but those facts.py names in NOT_FACT_ROWS (a series' lifecycle edges,

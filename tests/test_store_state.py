@@ -26,7 +26,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Alert, Check, CheckRemoved, Duration
 from gregoreo.facts.domain.checks.series_state import SeriesState
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest.application import TimeSeriesStore
@@ -38,7 +38,7 @@ CPU = {"__name__": "cpu"}
 A, B = {**CPU, "host": "a"}, {**CPU, "host": "b"}
 MEM = {"__name__": "mem"}
 PAIR = {"__name__": "ha", "gregoreo_cluster": "eu", "__replica__": "r1"}
-HA = HAConfig()
+HA = ScrapersConfig()
 
 
 def _checks() -> list[Check]:
@@ -75,7 +75,7 @@ def _store(
         clock,
         segment_size=segment_size,
         retention=retention,
-        ha=HA,
+        scrapers=HA,
     )
 
 
@@ -140,7 +140,7 @@ def test_the_snapshot_holds_every_part_of_the_state(store: TimeSeriesStore) -> N
     assert taken.last_timestamps == times
     assert taken.config is not None
     assert set(taken.config.identities) == {hot.identity, held.identity}
-    assert (taken.ha_config, taken.ha_leaders) == (HA, {"eu": ("r1", 3)})
+    assert (taken.scrapers_config, taken.scraping_leaders) == (HA, {"eu": ("r1", 3)})
     assert [p.lsn for p in taken.problems] == [p.id for p in store.problems()]
     assert len(taken.problems) == 1  # delivery is failing
     assert {sid: x for sid, (x, _) in taken.newest_samples.items()} == {
@@ -262,13 +262,13 @@ def test_a_snapshot_changed_by_its_holder_leaves_the_store_as_it_was(
     store: TimeSeriesStore,
 ) -> None:
     taken = store.snapshot(0)
-    for part in (taken.checks, taken.last_timestamps, taken.ha_leaders, taken.newest_samples):
+    for part in (taken.checks, taken.last_timestamps, taken.scraping_leaders, taken.newest_samples):
         assert part
         part.clear()
     again = store.snapshot(0)
     assert again.checks
     assert again.last_timestamps
-    assert again.ha_leaders
+    assert again.scraping_leaders
     assert again.newest_samples
     # And the store decides as before: late, a duplicate, not the leader's.
     result = store.append_batch(

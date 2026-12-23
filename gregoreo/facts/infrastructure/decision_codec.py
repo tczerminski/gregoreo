@@ -1,6 +1,6 @@
 """A check's decisions as entries of their sample's EVENTS record.
 
-A sample and the decisions it caused are one unit, `[HALeaderChanged?,
+A sample and the decisions it caused are one unit, `[ScrapingLeaderChanged?,
 SeriesDefined?, SampleAppended, decisions...]`, written in one record under
 one CRC and one sync, so they are durable together or not at all. Options
 were a DECISIONS record after the batch's records (one more sync per batch

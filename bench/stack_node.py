@@ -8,7 +8,7 @@ same way: the harness POSTs every scrape as remote write to `/api/v1/write`
 at VictoriaMetrics alike. Decoding snappy and protobuf in Python is part of
 what gregoreo costs, so it is measured, not skipped.
 
-`--ha` turns on HA pairs with the default policy (`HAConfig()`: cluster
+`--ha` turns on HA pairs with the default policy (`ScrapersConfig()`: cluster
 label `gregoreo_cluster`, replica label `__replica__`, 30 s failover), what
 `bench stack --ha` sends.
 
@@ -26,7 +26,7 @@ from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.workload import Workload
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, Debounce, Duration
 from gregoreo.facts.domain.checks.base import Notification
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.ingest import open_tenant_store
@@ -118,7 +118,7 @@ def main() -> None:
             Retention(args.ttl_ms),
             args.segment_size,
             tuple(scaled(r, args.scrape * 1000) for r in rules),
-            HAConfig() if args.ha else None,
+            ScrapersConfig() if args.ha else None,
         )
         with DiskMedium(args.wal, base_of) as medium:
             store = open_tenant_store(medium, config, notifier)

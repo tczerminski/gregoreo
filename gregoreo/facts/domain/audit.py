@@ -28,10 +28,10 @@ from gregoreo.facts.domain.events import (
     DeliveryRestored,
     DomainEvent,
     DropReason,
-    HAConfigApplied,
-    HALeaderChanged,
     RetentionForced,
     SampleAppended,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
     SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
@@ -271,7 +271,7 @@ class DeliveredEntry:
 
 
 @dataclass(frozen=True, slots=True)
-class HALeaderEntry:
+class ScrapingLeaderEntry:
     """An HA cluster's leader changed (docs/adr/0034): which cluster, from whom
     to whom, at which sample time. Reads on its own: "replica a went silent,
     b took over at 03:12" is the answer to why an alert resolved then.
@@ -289,16 +289,16 @@ class HALeaderEntry:
     """
 
     lsn: int
-    change: HALeaderChanged
+    change: ScrapingLeaderChanged
     sample: DecidingSample
 
 
 @dataclass(frozen=True, slots=True)
-class HAConfigEntry:
+class ScrapersConfigEntry:
     """The HA policy changed, or HA was turned on or off (docs/adr/0034)."""
 
     lsn: int
-    applied: HAConfigApplied
+    applied: ScrapersConfigApplied
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,8 +342,8 @@ type AuditEntry = (
     | RetentionEntry
     | SegmentCompactedEntry
     | DeliveredEntry
-    | HALeaderEntry
-    | HAConfigEntry
+    | ScrapingLeaderEntry
+    | ScrapersConfigEntry
     | CheckQuarantinedEntry
     | DeliveryFailingEntry
     | DeliveryRestoredEntry

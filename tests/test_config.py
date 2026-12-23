@@ -8,7 +8,7 @@ import pytest
 from gregoreo.facts.domain import Delivered
 from gregoreo.facts.domain.checks import Check, Duration, Notification, Samples
 from gregoreo.facts.domain.delivery import Receipt
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest import open_memory_store
@@ -137,28 +137,30 @@ def test_bad_tenant_file_is_rejected_with_the_file_name(
 # --- HA (docs/adr/0034) ---------------------------------------------------------------
 
 
-def test_no_ha_key_means_ha_is_off(tmp_path: Path) -> None:
+def test_no_scrapers_key_accepts_every_sample(tmp_path: Path) -> None:
     write(tmp_path, "tenant.json", {"retention": "1d"})
-    assert load_config(tmp_path).ha is None
-    assert load_config(tmp_path / "nothing-here").ha is None
+    assert load_config(tmp_path).scrapers is None
+    assert load_config(tmp_path / "nothing-here").scrapers is None
 
 
-def test_an_empty_ha_object_takes_every_default(tmp_path: Path) -> None:
+def test_an_empty_scrapers_object_takes_every_default(tmp_path: Path) -> None:
     # The defaults of ADR 0035: the cluster label is kept, so it is ours
     # (gregoreo_), the replica label is never stored, so it is __x__.
     write(tmp_path, "tenant.json", {"ha": {}})
-    assert load_config(tmp_path).ha == HAConfig("gregoreo_cluster", "__replica__", 30_000)
+    assert load_config(tmp_path).scrapers == ScrapersConfig(
+        "gregoreo_cluster", "__replica__", 30_000
+    )
 
 
-def test_each_ha_key_has_its_own_default(tmp_path: Path) -> None:
+def test_each_scrapers_key_has_its_own_default(tmp_path: Path) -> None:
     write(tmp_path, "tenant.json", {"ha": {"cluster_label": "pair"}})
-    assert load_config(tmp_path).ha == HAConfig("pair", "__replica__", 30_000)
+    assert load_config(tmp_path).scrapers == ScrapersConfig("pair", "__replica__", 30_000)
     write(tmp_path, "tenant.json", {"ha": {"replica_label": "replica", "failover_timeout": "1m"}})
-    assert load_config(tmp_path).ha == HAConfig("gregoreo_cluster", "replica", 60_000)
+    assert load_config(tmp_path).scrapers == ScrapersConfig("gregoreo_cluster", "replica", 60_000)
 
 
 @pytest.mark.parametrize(
-    ("ha", "match"),
+    ("scrapers", "match"),
     [
         ({"failover": "30s"}, r"tenant.json: unknown key 'failover' in 'ha'"),
         ({"cluster_label": "x", "replica_label": "x"}, r"tenant.json: 'ha': .*must differ"),
@@ -174,8 +176,10 @@ def test_each_ha_key_has_its_own_default(tmp_path: Path) -> None:
         ([], r"tenant.json: 'ha' must be an object"),
     ],
 )
-def test_a_bad_ha_section_is_rejected(tmp_path: Path, ha: dict[str, object], match: str) -> None:
-    write(tmp_path, "tenant.json", {"ha": ha})
+def test_a_bad_scrapers_section_is_rejected(
+    tmp_path: Path, scrapers: dict[str, object], match: str
+) -> None:
+    write(tmp_path, "tenant.json", {"ha": scrapers})
     with pytest.raises(ValueError, match=match):
         load_config(tmp_path)
 

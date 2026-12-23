@@ -20,13 +20,13 @@ from hypothesis.stateful import invariant
 
 from gregoreo.facts.domain import (
     DropReason,
-    HALeaderChanged,
     Labels,
     Projection,
     Recorded,
     RetentionForced,
     Sample,
     SampleAppended,
+    ScrapingLeaderChanged,
     SeriesDefined,
     SeriesDropped,
     SeriesId,
@@ -1112,7 +1112,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
                     n,
                     clock=lambda: self.t,
                     retention=Retention(_MACHINE_TTL),
-                    ha=snap.HA_CONFIGS[self.ha],
+                    scrapers=snap.SCRAPERS_CONFIGS[self.scrapers],
                 ),
                 log,
                 m,
@@ -1381,8 +1381,8 @@ def test_retention_keeps_leaders_after_their_records_age_out() -> None:
     machine.teardown()
 
 
-def _changes(store: TimeSeriesStore) -> list[HALeaderChanged]:
-    return [r.event for r in log_of(store).replay(0) if isinstance(r.event, HALeaderChanged)]
+def _changes(store: TimeSeriesStore) -> list[ScrapingLeaderChanged]:
+    return [r.event for r in log_of(store).replay(0) if isinstance(r.event, ScrapingLeaderChanged)]
 
 
 def _churn(log: type[TenantLog], limit: int | None) -> tuple[int, list[Any], list[int]]:
@@ -1544,13 +1544,13 @@ def test_a_subscribe_then_a_roll_restores_its_section_at_the_next_start() -> Non
         for _ in range(4):
             machine.deliver()
             machine.the_same()
-        machine.restart(config=0, ha=0)
+        machine.restart(config=0, scrapers=0)
         machine.the_same()
         machine.subscribe()
         machine.the_same()
         machine.deliver()
         machine.the_same()
-        machine.restart(config=5, ha=0)
+        machine.restart(config=5, scrapers=0)
         machine.the_same()
     finally:
         machine.teardown()

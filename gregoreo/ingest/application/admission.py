@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from gregoreo.facts.domain import DomainEvent, Labels, OutOfOrderSample, Sample
 from gregoreo.facts.domain.audit import DecidingSample
 from gregoreo.facts.domain.checks.decisions import Decision
-from gregoreo.facts.domain.ha import ScrapingScratchpad
+from gregoreo.facts.domain.scraping import ScrapingScratchpad
 from gregoreo.ingest.domain.registry import RecordScratchpad
 
 
@@ -72,14 +72,14 @@ class BatchResult:
 def admit[Encoded](
     samples: Iterable[tuple[Mapping[str, str], int, float]],
     registry: RecordScratchpad,
-    ha: ScrapingScratchpad,
+    scraping: ScrapingScratchpad,
     encode: Callable[[Sequence[DomainEvent]], Encoded],
     decide: Callable[[list[DomainEvent], Labels], list[Decision]] | None = None,
     undo: Callable[[], None] | None = None,
 ) -> Admitted[Encoded]:
     """Admit each sample of a batch, or refuse it, changing no state.
 
-    `registry` and `ha` are the registry's and the leaders' scratchpads, which
+    `registry` and `scraping` are the registry's and the leaders' scratchpads, which
     the caller discards or applies; `encode` is the log's encoder;
     `decide` what the checks decide for a sample's events, written after
     them in its unit, and `undo` its taking back (Deciding), None for none.
@@ -117,7 +117,7 @@ def admit[Encoded](
             rejected.append((index, ValueError(f"label {empty!r} has an empty value")))
             continue
         try:
-            stripped, change = ha.decide(labels, timestamp)
+            stripped, change = scraping.decide(labels, timestamp)
         except ValueError as error:  # one of the two HA labels alone
             rejected.append((index, error))
             continue
@@ -129,13 +129,13 @@ def admit[Encoded](
         try:
             events = registry.record(Labels.of(stripped), Sample(timestamp, value))
         except (OutOfOrderSample, ValueError) as error:
-            ha.undo()
+            scraping.undo()
             rejected.append((index, error))
             continue
         if not events:
             # A duplicate (RecordScratchpad): accepted, but nothing to write
             # or show checks, which have seen it once already.
-            ha.undo()
+            scraping.undo()
             duplicates.append(index)
             continue
         if change is not None:
@@ -149,7 +149,7 @@ def admit[Encoded](
             encoded.append(encode(events))
         except ValueError as error:
             registry.undo()  # its definition must not be used by later samples
-            ha.undo()  # nor its election or takeover
+            scraping.undo()  # nor its election or takeover
             if undo is not None:
                 undo()  # nor its decisions
             rejected.append((index, error))

@@ -59,9 +59,9 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     DeliveryFailing,
     DeliveryRestored,
-    HAConfigApplied,
-    HALeaderChanged,
     SampleAppended,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
     SeriesDefined,
 )
 from gregoreo.facts.domain.audit import (
@@ -70,9 +70,9 @@ from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
-    HAConfigEntry,
-    HALeaderEntry,
     PhaseEntry,
+    ScrapersConfigEntry,
+    ScrapingLeaderEntry,
     TransitionEntry,
 )
 from gregoreo.facts.domain.checks import AlertChanged, Cause, Notification, SeriesPhaseChanged
@@ -360,7 +360,7 @@ class Gregoreo:
         host_alias: str,
         *,
         checks: tuple[dict[str, Any], ...] = (),
-        ha: Mapping[str, Any] | None = None,
+        scrapers: Mapping[str, Any] | None = None,
         answer: Callable[[Message, str], tuple[int, bytes] | None] | None = None,
         segment_size: int = 2048,
         compact: bool = False,
@@ -372,8 +372,8 @@ class Gregoreo:
         # each segment begins with a snapshot (HA's leaders, the checks'
         # states) that recovery checks against the replay.
         tenant: dict[str, Any] = {"segment_size": segment_size}
-        if ha is not None:
-            tenant["ha"] = ha
+        if scrapers is not None:
+            tenant["ha"] = scrapers
         (directory / "tenant.json").write_text(json.dumps(tenant))
         (directory / "checks").mkdir()
         for check in (NEVER, *checks):
@@ -897,8 +897,8 @@ def assert_events(contents: WALContents, expected: dict[str, int]) -> None:
 _FACTS = {
     ConfigApplied: (ConfigEntry, "config"),
     Delivered: (DeliveredEntry, "delivered"),
-    HALeaderChanged: (HALeaderEntry, "change"),
-    HAConfigApplied: (HAConfigEntry, "applied"),
+    ScrapingLeaderChanged: (ScrapingLeaderEntry, "change"),
+    ScrapersConfigApplied: (ScrapersConfigEntry, "applied"),
     CheckQuarantined: (CheckQuarantinedEntry, "fact"),
     DeliveryFailing: (DeliveryFailingEntry, "fact"),
     DeliveryRestored: (DeliveryRestoredEntry, "fact"),
@@ -940,7 +940,7 @@ def assert_audit_agrees_with_the_wal(contents: WALContents) -> None:
         kind = next(e for e, (a, _) in _FACTS.items() if isinstance(entry, a))
         audited_facts.append((entry.lsn, getattr(entry, _FACTS[kind][1])))
     assert audited_facts == wal_facts
-    for change in (e for e in contents.audit if isinstance(e, HALeaderEntry)):
+    for change in (e for e in contents.audit if isinstance(e, ScrapingLeaderEntry)):
         series, timestamp, value = contents.sample_at[
             min(lsn for lsn in contents.sample_at if lsn > change.lsn)
         ]

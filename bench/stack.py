@@ -104,11 +104,11 @@ PROTOCOLS = ("remote_write", "text")
 # -remoteWrite.maxRowsPerBlock (10,000), or Prometheus' (this): the smaller
 # of the two real senders' requests, so per-request costs are not hidden.
 SAMPLES_PER_REQUEST = 2000
-# The HA pair's labels, gregoreo's defaults (HAConfig, ADR 0035).
-HA_CLUSTER = "bench"
-HA_CLUSTER_LABEL = "gregoreo_cluster"
-HA_REPLICA_LABEL = "__replica__"
-HA_REPLICAS = ("r0", "r1")
+# The HA pair's labels, gregoreo's defaults (ScrapersConfig, ADR 0035).
+SCRAPING_CLUSTER = "bench"
+CLUSTER_LABEL = "gregoreo_cluster"
+REPLICA_LABEL = "__replica__"
+REPLICAS = ("r0", "r1")
 
 
 @dataclass(frozen=True)
@@ -119,7 +119,7 @@ class StackConfig:
     interval: int = 0  # vmalert's evaluation interval, s
     tuned: bool = False
     protocol: str = "remote_write"  # how the harness sends: one of PROTOCOLS
-    ha: bool = False  # two replicas of one HA cluster send every scrape
+    scraping_cluster: bool = False  # two replicas of one HA cluster send every scrape
     # gregoreo only, None for its defaults (64 MiB, 15 days). Small segments
     # and a short TTL make the run roll, snapshot and delete (ADR 0014, "Disk
     # medium (2026-12-12)"); the defaults never roll in a quick run.
@@ -137,7 +137,7 @@ class StackConfig:
         tail += "-text" if self.protocol == "text" else ""
         tail += f"-seg{self.segment_size}" if self.segment_size is not None else ""
         tail += f"-ttl{self.ttl_ms}ms" if self.ttl_ms is not None else ""
-        return f"{self.system}-n{self.n}-k{self.k}{tail}{'-ha' if self.ha else ''}"
+        return f"{self.system}-n{self.n}-k{self.k}{tail}{'-ha' if self.scraping_cluster else ''}"
 
     @property
     def tail_s(self) -> int:
@@ -431,15 +431,15 @@ class _Sender:
         self, base_url: str, workload: Workload, protocol: str, replica: str | None
     ) -> None:
         self.protocol = protocol
-        ha = {HA_CLUSTER_LABEL: HA_CLUSTER, HA_REPLICA_LABEL: replica} if replica else {}
+        member = {CLUSTER_LABEL: SCRAPING_CLUSTER, REPLICA_LABEL: replica} if replica else {}
         if protocol == "text":
             self.url = f"{base_url}/api/v1/import/prometheus"
-            self.prefixes = [_selector(labels | ha) for labels in workload.labels]
+            self.prefixes = [_selector(labels | member) for labels in workload.labels]
         else:
             self.url = f"{base_url}/api/v1/write"
             # Sorted by name, as Prometheus sends them.
             self.labels = [
-                tuple(sorted({"__name__": METRIC, **labels, **ha}.items()))
+                tuple(sorted({"__name__": METRIC, **labels, **member}.items()))
                 for labels in workload.labels
             ]
 
@@ -477,7 +477,13 @@ def _send(requests: list[urllib.request.Request]) -> None:
 
 
 def _drive(
-    base_url: str, workload: Workload, ticks: int, meter: Meter, protocol: str, *, ha: bool
+    base_url: str,
+    workload: Workload,
+    ticks: int,
+    meter: Meter,
+    protocol: str,
+    *,
+    scraping_cluster: bool,
 ) -> tuple[float, dict[str, Any]]:
     """Send every scrape to `base_url` in real time; measure from WARMUP_S to the end.
 
@@ -498,7 +504,7 @@ def _drive(
     measured cost, a second copy of everything received and thrown away,
     is the same.
     """
-    replicas = HA_REPLICAS if ha else (None,)
+    replicas = REPLICAS if scraping_cluster else (None,)
     senders = [_Sender(base_url, workload, protocol, r) for r in replicas]
     t0 = time.time() + LEAD_S
     late = []
@@ -547,7 +553,7 @@ def run_vm(
     ]
     if cfg.tuned:
         vm_args.append(f"-search.latencyOffset={delay}s")
-    if cfg.ha:
+    if cfg.scraping_cluster:
         # VictoriaMetrics' HA pair. It has no leader election: both replicas'
         # samples are stored, and its documented setup is to make the two
         # copies one series, by dropping the replica label on ingestion
@@ -556,7 +562,7 @@ def run_vm(
         # instead drops a follower's samples before they are written
         # (ADR 0034). Options were sending VictoriaMetrics one copy only
         # (not an HA pair, it would skip the cost of the second copy) or this.
-        (d / "relabel.yml").write_text(f"- action: labeldrop\n  regex: {HA_REPLICA_LABEL}\n")
+        (d / "relabel.yml").write_text(f"- action: labeldrop\n  regex: {REPLICA_LABEL}\n")
         vm_args += [
             f"-relabelConfig={d / 'relabel.yml'}",
             f"-dedup.minScrapeInterval={SCRAPE_S}s",
@@ -591,7 +597,9 @@ def run_vm(
             wait_healthy(f"http://127.0.0.1:{alert_port}")
 
         meter = Meter({name: p.pid for name, p in procs.items()})
-        t0, row = _drive(vm_url, workload, ticks, meter, cfg.protocol, ha=cfg.ha)
+        t0, row = _drive(
+            vm_url, workload, ticks, meter, cfg.protocol, scraping_cluster=cfg.scraping_cluster
+        )
         if receiver is not None:
             row |= _summarize(match_detections(workload, t0, SCRAPE_S, receiver.alerts()))
         for name, p in procs.items():
@@ -626,7 +634,7 @@ def run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> d
         f"--wal={d / 'wal'}",
         f"--out={out}",
     ]
-    if cfg.ha:
+    if cfg.scraping_cluster:
         args.append("--ha")
     if cfg.segment_size is not None:
         args.append(f"--segment-size={cfg.segment_size}")
@@ -638,7 +646,12 @@ def run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> d
             wait_healthy(f"http://127.0.0.1:{port}")
             meter = Meter({"gregoreo": procs["gregoreo"].pid})
             t0, row = _drive(
-                f"http://127.0.0.1:{port}", workload, ticks, meter, cfg.protocol, ha=cfg.ha
+                f"http://127.0.0.1:{port}",
+                workload,
+                ticks,
+                meter,
+                cfg.protocol,
+                scraping_cluster=cfg.scraping_cluster,
             )
             if procs["gregoreo"].poll() is not None:
                 raise RuntimeError(f"gregoreo exited early, see {d}")
@@ -659,7 +672,7 @@ def run_plan(
     preset: StackPreset,
     protocol: str = "remote_write",
     *,
-    ha: bool = False,
+    scraping_cluster: bool = False,
     segment_size: int | None = None,
     ttl_ms: int | None = None,
 ) -> list[StackConfig]:
@@ -668,7 +681,7 @@ def run_plan(
     VictoriaMetrics has no segments or TTL of ours, so its rows stay as they
     are, and a run with small segments still compares with its usual baseline.
     """
-    plan = [replace(c, protocol=protocol, ha=ha) for c in preset.plan()]
+    plan = [replace(c, protocol=protocol, scraping_cluster=scraping_cluster) for c in preset.plan()]
     return [
         replace(c, segment_size=segment_size, ttl_ms=ttl_ms) if c.system == "gregoreo" else c
         for c in plan
@@ -679,14 +692,20 @@ def run_stack(
     preset: StackPreset,
     protocol: str = "remote_write",
     *,
-    ha: bool = False,
+    scraping_cluster: bool = False,
     segment_size: int | None = None,
     ttl_ms: int | None = None,
 ) -> Path:
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     out = RESULTS / f"stack-{stamp}"
     out.mkdir(parents=True)
-    plan = run_plan(preset, protocol, ha=ha, segment_size=segment_size, ttl_ms=ttl_ms)
+    plan = run_plan(
+        preset,
+        protocol,
+        scraping_cluster=scraping_cluster,
+        segment_size=segment_size,
+        ttl_ms=ttl_ms,
+    )
     # Not checked: outside a checkout git fails and prints nothing, and the run
     # goes on with an empty commit.
     commit = subprocess.run(
@@ -707,7 +726,7 @@ def run_stack(
         "warmup_s": WARMUP_S,
         "seed": SEED,
         "protocol": protocol,
-        "ha": ha,
+        "ha": scraping_cluster,
         "gregoreo_segment_size": segment_size,
         "gregoreo_ttl_ms": ttl_ms,
         "samples_per_request": SAMPLES_PER_REQUEST,

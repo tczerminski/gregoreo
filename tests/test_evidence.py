@@ -30,9 +30,9 @@ from gregoreo.facts.domain import (
     DeliveryRestored,
     DropReason,
     ErrorValue,
-    HAConfigApplied,
     Labels,
     RetentionForced,
+    ScrapersConfigApplied,
     SegmentCompacted,
     SeriesId,
 )
@@ -41,16 +41,16 @@ from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
-    HAConfigEntry,
     OperatorDropEntry,
     PhaseEntry,
     RetentionEntry,
+    ScrapersConfigEntry,
     SegmentCompactedEntry,
     TTLDropEntry,
 )
 from gregoreo.facts.domain.checks import Check, Samples
 from gregoreo.facts.domain.checks.base import Cause
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.status_json import error_text, number
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -819,11 +819,13 @@ def test_number_is_a_number_unless_json_has_none() -> None:
 # Context: what happened beside the alert, marked as such.
 
 
-def test_an_ha_leader_change_is_context_and_its_nan_sample_a_string(data: Path) -> None:
+def test_an_scraping_leader_change_is_context_and_its_nan_sample_a_string(data: Path) -> None:
     """Replica y takes over with a staleness marker (NaN) while the alert is open:
     a fact every open alert of the shard shows, and about none of them."""
     cluster = {"gregoreo_cluster": "eu"}
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL, ha=HAConfig()) as store:
+    with open_disk_store(
+        data, [hot()], Receipts(), lambda: WALL, scrapers=ScrapersConfig()
+    ) as store:
         store.append({**A, **cluster, "__replica__": "x"}, 1_000, 0.95)
         store.append({**A, **cluster, "__replica__": "y"}, 40_000, math.nan)
     with explored(data) as explorer:
@@ -1302,8 +1304,8 @@ def test_every_shard_fact_kind_reads_on_its_own() -> None:
     """The kinds a short test can't make a store write (TTL, retention,
     compaction), each with its kind-specific fields and no position."""
     view = fold(
-        HAConfigEntry(1, HAConfigApplied(HAConfig(), 10)),
-        HAConfigEntry(2, HAConfigApplied(None, 20)),
+        ScrapersConfigEntry(1, ScrapersConfigApplied(ScrapersConfig(), 10)),
+        ScrapersConfigEntry(2, ScrapersConfigApplied(None, 20)),
         TTLDropEntry(3, 30, 2, SeriesId(4), SeriesId(9)),
         RetentionEntry(4, RetentionForced(0, 100, "ttl", 40)),
         SegmentCompactedEntry(5, SegmentCompacted(0, 100, bytes(range(32)), 4096)),

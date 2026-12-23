@@ -2,7 +2,7 @@
 
 One test per rule of the policy, then properties over arbitrary streams.
 The store's part (decide before the registry, undo on a refusal, replay)
-is in tests/test_ha_store.py; here the policy runs on its own, the way the
+is in tests/test_scraping_store.py; here the policy runs on its own, the way the
 store drives it: a scratchpad decides, then each accepted change is applied and
 each accepted sample observed, as live and replay both do.
 """
@@ -14,16 +14,16 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from gregoreo.facts.domain import HAConfigApplied, HALeaderChanged, Labels
-from gregoreo.facts.domain.ha import (
-    HAConfig,
-    HALeaders,
+from gregoreo.facts.domain import Labels, ScrapersConfigApplied, ScrapingLeaderChanged
+from gregoreo.facts.domain.scraping import (
     MissingClusterLabel,
     MissingReplicaLabel,
+    ScrapersConfig,
+    ScrapingLeaders,
 )
 
 TIMEOUT = 30_000
-CONFIG = HAConfig(failover_timeout_ms=TIMEOUT)
+CONFIG = ScrapersConfig(failover_timeout_ms=TIMEOUT)
 
 
 def _sample(replica: str | None, cluster: str | None = "prod", **extra: str) -> dict[str, str]:
@@ -36,8 +36,8 @@ def _sample(replica: str | None, cluster: str | None = "prod", **extra: str) -> 
 
 
 def _accept(
-    leaders: HALeaders, labels: dict[str, str], t: int
-) -> tuple[dict[str, str] | None, HALeaderChanged | None]:
+    leaders: ScrapingLeaders, labels: dict[str, str], t: int
+) -> tuple[dict[str, str] | None, ScrapingLeaderChanged | None]:
     """Decide one sample in a batch of its own; apply what is accepted, as the store does."""
     stripped, change = leaders.scratchpad().decide(labels, t)
     if change is not None:
@@ -51,15 +51,15 @@ def _accept(
 
 
 def test_elects_first_replica() -> None:
-    leaders = HALeaders(CONFIG)
+    leaders = ScrapingLeaders(CONFIG)
     stripped, change = _accept(leaders, _sample("a"), 1_000)
-    assert change == HALeaderChanged("prod", None, "a", 1_000)
+    assert change == ScrapingLeaderChanged("prod", None, "a", 1_000)
     assert stripped is not None
     assert leaders.table() == {"prod": ("a", 1_000)}
 
 
 def test_accepts_leader_and_moves_last_seen() -> None:
-    leaders = HALeaders(CONFIG)
+    leaders = ScrapingLeaders(CONFIG)
     _accept(leaders, _sample("a"), 1_000)
     stripped, change = _accept(leaders, _sample("a"), 16_000)
     assert (stripped is not None, change) == (True, None)
@@ -72,17 +72,17 @@ def test_accepts_leader_and_moves_last_seen() -> None:
 
 
 def test_drops_non_leader_within_timeout() -> None:
-    leaders = HALeaders(CONFIG)
+    leaders = ScrapingLeaders(CONFIG)
     _accept(leaders, _sample("a"), 1_000)
     assert _accept(leaders, _sample("b"), 3_000) == (None, None)
     assert leaders.table() == {"prod": ("a", 1_000)}  # a drop moves nothing
 
 
 def test_takes_over_strictly_after_timeout() -> None:
-    leaders = HALeaders(CONFIG)
+    leaders = ScrapingLeaders(CONFIG)
     _accept(leaders, _sample("a"), 1_000)
     stripped, change = _accept(leaders, _sample("b"), 1_000 + TIMEOUT + 1)
-    assert change == HALeaderChanged("prod", "a", "b", 1_000 + TIMEOUT + 1)
+    assert change == ScrapingLeaderChanged("prod", "a", "b", 1_000 + TIMEOUT + 1)
     assert stripped is not None
     assert leaders.table() == {"prod": ("b", 1_000 + TIMEOUT + 1)}
     # The old leader is now a non-leader like any other.
@@ -90,28 +90,28 @@ def test_takes_over_strictly_after_timeout() -> None:
 
 
 def test_does_not_take_over_at_exactly_timeout() -> None:
-    leaders = HALeaders(CONFIG)
+    leaders = ScrapingLeaders(CONFIG)
     _accept(leaders, _sample("a"), 1_000)
     assert _accept(leaders, _sample("b"), 1_000 + TIMEOUT) == (None, None)
     assert leaders.table() == {"prod": ("a", 1_000)}
 
 
 def test_passes_samples_without_either_label() -> None:
-    leaders = HALeaders(CONFIG)
+    leaders = ScrapingLeaders(CONFIG)
     labels = _sample(None, cluster=None)
     assert _accept(leaders, labels, 1_000) == (labels, None)
     assert leaders.table() == {}
 
 
 def test_rejects_replica_without_cluster() -> None:
-    leaders = HALeaders(CONFIG)
+    leaders = ScrapingLeaders(CONFIG)
     with pytest.raises(MissingClusterLabel, match=r"^replica label without a cluster label$"):
         leaders.scratchpad().decide(_sample("a", cluster=None), 1_000)
     assert leaders.table() == {}
 
 
 def test_rejects_cluster_without_replica() -> None:
-    leaders = HALeaders(CONFIG)
+    leaders = ScrapingLeaders(CONFIG)
     with pytest.raises(MissingReplicaLabel, match=r"^cluster label without a replica label$"):
         leaders.scratchpad().decide(_sample(None), 1_000)
     assert leaders.table() == {}
@@ -125,20 +125,20 @@ def test_both_refusals_are_value_errors() -> None:
 
 
 def test_strips_only_the_replica_label() -> None:
-    leaders = HALeaders(CONFIG)
+    leaders = ScrapingLeaders(CONFIG)
     stripped, _ = _accept(leaders, _sample("a"), 1_000)
     assert stripped == {"__name__": "cpu", "instance": "web-1", "gregoreo_cluster": "prod"}
 
 
 def test_undo_restores_leader_and_last_seen() -> None:
-    leaders = HALeaders(CONFIG)
+    leaders = ScrapingLeaders(CONFIG)
     _accept(leaders, _sample("a"), 1_000)
     scratchpad = leaders.scratchpad()
 
     # The leader's sample, taken back: the next decision sees the old last_seen.
     scratchpad.decide(_sample("a"), 20_000)
     scratchpad.undo()
-    assert scratchpad.decide(_sample("b"), 1_000 + TIMEOUT + 1)[1] == HALeaderChanged(
+    assert scratchpad.decide(_sample("b"), 1_000 + TIMEOUT + 1)[1] == ScrapingLeaderChanged(
         "prod", "a", "b", 1_000 + TIMEOUT + 1
     )
     # A takeover, taken back: "a" leads again within this batch.
@@ -148,7 +148,7 @@ def test_undo_restores_leader_and_last_seen() -> None:
     # An election in a new cluster, taken back: the next replica is elected.
     scratchpad.decide(_sample("x", cluster="dev"), 5_000)
     scratchpad.undo()
-    assert scratchpad.decide(_sample("y", cluster="dev"), 6_000)[1] == HALeaderChanged(
+    assert scratchpad.decide(_sample("y", cluster="dev"), 6_000)[1] == ScrapingLeaderChanged(
         "dev", None, "y", 6_000
     )
     # Undo never touches what is applied: the scratchpad is all on the side.
@@ -156,7 +156,7 @@ def test_undo_restores_leader_and_last_seen() -> None:
 
 
 def test_undo_takes_back_only_the_last_decision() -> None:
-    leaders = HALeaders(CONFIG)
+    leaders = ScrapingLeaders(CONFIG)
     _accept(leaders, _sample("a"), 1_000)
     scratchpad = leaders.scratchpad()
     scratchpad.decide(_sample("a"), 9_000)
@@ -164,13 +164,13 @@ def test_undo_takes_back_only_the_last_decision() -> None:
     scratchpad.undo()
     # last_seen is the scratchpad's 9_000 again, not 20_000 nor the applied 1_000.
     assert scratchpad.decide(_sample("b"), 9_000 + TIMEOUT) == (None, None)
-    assert scratchpad.decide(_sample("b"), 9_000 + TIMEOUT + 1)[1] == HALeaderChanged(
+    assert scratchpad.decide(_sample("b"), 9_000 + TIMEOUT + 1)[1] == ScrapingLeaderChanged(
         "prod", "a", "b", 9_000 + TIMEOUT + 1
     )
 
 
 def test_undo_of_a_pass_or_a_drop_changes_nothing() -> None:
-    leaders = HALeaders(CONFIG)
+    leaders = ScrapingLeaders(CONFIG)
     _accept(leaders, _sample("a"), 1_000)
     scratchpad = leaders.scratchpad()
     scratchpad.decide(_sample("a"), 9_000)
@@ -183,7 +183,7 @@ def test_undo_of_a_pass_or_a_drop_changes_nothing() -> None:
 
 
 def test_undo_twice_or_before_any_decision_is_a_bug() -> None:
-    scratchpad = HALeaders(CONFIG).scratchpad()
+    scratchpad = ScrapingLeaders(CONFIG).scratchpad()
     with pytest.raises(RuntimeError, match="nothing to undo"):
         scratchpad.undo()
     scratchpad.decide(_sample("a"), 1_000)
@@ -193,7 +193,7 @@ def test_undo_twice_or_before_any_decision_is_a_bug() -> None:
 
 
 def test_a_refused_decision_leaves_nothing_to_undo() -> None:
-    scratchpad = HALeaders(CONFIG).scratchpad()
+    scratchpad = ScrapingLeaders(CONFIG).scratchpad()
     scratchpad.decide(_sample("a"), 1_000)
     with pytest.raises(MissingReplicaLabel):
         scratchpad.decide(_sample(None), 2_000)
@@ -202,8 +202,10 @@ def test_a_refused_decision_leaves_nothing_to_undo() -> None:
 
 
 def test_a_scratchpad_sees_its_own_earlier_decisions() -> None:
-    scratchpad = HALeaders(CONFIG).scratchpad()
-    assert scratchpad.decide(_sample("a"), 1_000)[1] == HALeaderChanged("prod", None, "a", 1_000)
+    scratchpad = ScrapingLeaders(CONFIG).scratchpad()
+    assert scratchpad.decide(_sample("a"), 1_000)[1] == ScrapingLeaderChanged(
+        "prod", None, "a", 1_000
+    )
     assert scratchpad.decide(_sample("b"), 2_000) == (None, None)
     assert scratchpad.decide(_sample("a"), 20_000)[1] is None
     assert scratchpad.decide(_sample("b"), 20_000 + TIMEOUT) == (None, None)
@@ -211,7 +213,7 @@ def test_a_scratchpad_sees_its_own_earlier_decisions() -> None:
 
 def test_a_scratchpad_reads_the_leaders_as_they_are_now() -> None:
     # Not as they were when the scratchpad was made: a copy would cost every cluster.
-    leaders = HALeaders(CONFIG)
+    leaders = ScrapingLeaders(CONFIG)
     scratchpad = leaders.scratchpad()
     _accept(leaders, _sample("a"), 1_000)
     assert scratchpad.decide(_sample("b"), 2_000) == (None, None)
@@ -220,19 +222,19 @@ def test_a_scratchpad_reads_the_leaders_as_they_are_now() -> None:
 
 
 def test_two_clusters_are_independent() -> None:
-    leaders = HALeaders(CONFIG)
+    leaders = ScrapingLeaders(CONFIG)
     _accept(leaders, _sample("a", cluster="eu"), 1_000)
     _accept(leaders, _sample("a", cluster="us"), 1_000)
     _accept(leaders, _sample("a", cluster="eu"), 100_000)  # eu's leader stays alive
     # us's leader went silent: b takes over there, and eu is untouched.
     _, change = _accept(leaders, _sample("b", cluster="us"), 100_000)
-    assert change == HALeaderChanged("us", "a", "b", 100_000)
+    assert change == ScrapingLeaderChanged("us", "a", "b", 100_000)
     assert _accept(leaders, _sample("b", cluster="eu"), 100_001) == (None, None)
     assert leaders.table() == {"eu": ("a", 100_000), "us": ("b", 100_000)}
 
 
 def test_config_none_passes_everything() -> None:
-    leaders = HALeaders(None)
+    leaders = ScrapingLeaders(None)
     for labels in (_sample("a"), _sample("a", cluster=None), _sample(None), _sample(None, None)):
         assert leaders.scratchpad().decide(labels, 1_000) == (labels, None)
         leaders.observe(Labels.of(labels), 1_000)
@@ -240,20 +242,22 @@ def test_config_none_passes_everything() -> None:
 
 
 def test_other_label_names_are_used_when_configured() -> None:
-    leaders = HALeaders(HAConfig("cluster", "replica", 1))
+    leaders = ScrapingLeaders(ScrapersConfig("cluster", "replica", 1))
     labels = {"__name__": "cpu", "cluster": "c", "replica": "r", "__replica__": "kept"}
     stripped, change = _accept(leaders, labels, 5)
     assert stripped == {"__name__": "cpu", "cluster": "c", "__replica__": "kept"}
-    assert change == HALeaderChanged("c", None, "r", 5)
-    assert _accept(leaders, {**labels, "replica": "s"}, 7)[1] == HALeaderChanged("c", "r", "s", 7)
+    assert change == ScrapingLeaderChanged("c", None, "r", 5)
+    assert _accept(leaders, {**labels, "replica": "s"}, 7)[1] == ScrapingLeaderChanged(
+        "c", "r", "s", 7
+    )
 
 
 # --- applying, observing, restoring (what replay and snapshots use) -----------------------
 
 
 def test_observe_moves_last_seen_only_for_a_cluster_with_a_leader() -> None:
-    leaders = HALeaders(CONFIG)
-    leaders.apply(HALeaderChanged("prod", None, "a", 1_000))
+    leaders = ScrapingLeaders(CONFIG)
+    leaders.apply(ScrapingLeaderChanged("prod", None, "a", 1_000))
     leaders.observe(Labels.of(_strip(_sample("a"))), 5_000)
     leaders.observe(Labels.of(_strip(_sample("a"))), 4_000)  # older: last_seen stays
     leaders.observe(Labels.of({"__name__": "cpu"}), 9_000)  # no cluster label
@@ -264,31 +268,31 @@ def test_observe_moves_last_seen_only_for_a_cluster_with_a_leader() -> None:
 
 
 def test_a_leader_change_sets_last_seen_to_its_time() -> None:
-    leaders = HALeaders(CONFIG)
-    leaders.apply(HALeaderChanged("prod", None, "a", 1_000))
+    leaders = ScrapingLeaders(CONFIG)
+    leaders.apply(ScrapingLeaderChanged("prod", None, "a", 1_000))
     leaders.observe(Labels.of(_strip(_sample("a"))), 9_000)
-    leaders.apply(HALeaderChanged("prod", "a", "b", 50_000))
+    leaders.apply(ScrapingLeaderChanged("prod", "a", "b", 50_000))
     assert leaders.table() == {"prod": ("b", 50_000)}
 
 
-def _config(leaders: HALeaders) -> HAConfig | None:
+def _config(leaders: ScrapingLeaders) -> ScrapersConfig | None:
     """The leaders' config, read afresh after a fact changed it."""
     return leaders.config
 
 
 def test_a_config_applied_changes_the_policy_and_keeps_the_leaders() -> None:
-    leaders = HALeaders(None)
-    leaders.apply(HAConfigApplied(CONFIG, 0))
+    leaders = ScrapingLeaders(None)
+    leaders.apply(ScrapersConfigApplied(CONFIG, 0))
     assert leaders.config == CONFIG
     _accept(leaders, _sample("a"), 1_000)
-    leaders.apply(HAConfigApplied(None, 0))
+    leaders.apply(ScrapersConfigApplied(None, 0))
     assert _config(leaders) is None
     assert leaders.table() == {"prod": ("a", 1_000)}
     assert leaders.scratchpad().decide(_sample("b"), 2_000) == (_sample("b"), None)
 
 
 def test_restore_replaces_table_and_config() -> None:
-    leaders = HALeaders(None)
+    leaders = ScrapingLeaders(None)
     _accept(leaders, _sample("a"), 1_000)
     table = {"prod": ("b", 7_000)}
     leaders.restore(table, CONFIG)
@@ -298,7 +302,7 @@ def test_restore_replaces_table_and_config() -> None:
 
 
 def test_table_is_a_copy() -> None:
-    leaders = HALeaders(CONFIG)
+    leaders = ScrapingLeaders(CONFIG)
     _accept(leaders, _sample("a"), 1_000)
     leaders.table()["prod"] = ("z", 0)
     assert leaders.table() == {"prod": ("a", 1_000)}
@@ -307,8 +311,8 @@ def test_table_is_a_copy() -> None:
 # --- the configuration and the event refuse what the policy can't mean -------------------
 
 
-def test_ha_config_defaults_follow_adr_0035() -> None:
-    assert HAConfig() == HAConfig("gregoreo_cluster", "__replica__", 30_000)
+def test_scrapers_config_defaults_follow_adr_0035() -> None:
+    assert ScrapersConfig() == ScrapersConfig("gregoreo_cluster", "__replica__", 30_000)
 
 
 @pytest.mark.parametrize(
@@ -323,16 +327,16 @@ def test_ha_config_defaults_follow_adr_0035() -> None:
         ({"failover_timeout_ms": 2**64}, "failover_timeout"),
     ],
 )
-def test_ha_config_refuses_what_has_no_meaning(
+def test_scrapers_config_refuses_what_has_no_meaning(
     kwargs: dict[str, int] | dict[str, str], match: str
 ) -> None:
     with pytest.raises(ValueError, match=match):
-        HAConfig(**kwargs)
+        ScrapersConfig(**kwargs)
 
 
 def test_a_leader_change_changes_the_leader() -> None:
     with pytest.raises(ValueError, match="previous leader is the new one"):
-        HALeaderChanged("prod", "a", "a", 1)
+        ScrapingLeaderChanged("prod", "a", "a", 1)
 
 
 # --- properties ------------------------------------------------------------------
@@ -351,11 +355,11 @@ def _strip(labels: dict[str, str]) -> dict[str, str]:
 
 def _run(
     timeout: int, stream: list[tuple[str, str, int]], batch_size: int
-) -> tuple[list[tuple[dict[str, str] | None, HALeaderChanged | None]], HALeaders]:
+) -> tuple[list[tuple[dict[str, str] | None, ScrapingLeaderChanged | None]], ScrapingLeaders]:
     """Decide the stream in batches of `batch_size`, applying each batch afterwards
     as the store does. Returns the decisions and the leaders."""
-    leaders = HALeaders(HAConfig(failover_timeout_ms=timeout))
-    decisions: list[tuple[dict[str, str] | None, HALeaderChanged | None]] = []
+    leaders = ScrapingLeaders(ScrapersConfig(failover_timeout_ms=timeout))
+    decisions: list[tuple[dict[str, str] | None, ScrapingLeaderChanged | None]] = []
     for start in range(0, len(stream), batch_size):
         scratchpad = leaders.scratchpad()
         decided = [
@@ -391,18 +395,18 @@ def test_one_leader_per_cluster_and_only_its_samples_are_accepted(
 def test_a_takeover_happens_only_strictly_after_the_timeout(
     timeout: int, stream: list[tuple[str, str, int]]
 ) -> None:
-    leaders = HALeaders(HAConfig(failover_timeout_ms=timeout))
+    leaders = ScrapingLeaders(ScrapersConfig(failover_timeout_ms=timeout))
     for cluster, replica, t in stream:
         before = leaders.table().get(cluster)
         stripped, change = _accept(leaders, _sample(replica, cluster=cluster), t)
         if before is None:
-            assert change == HALeaderChanged(cluster, None, replica, t)
+            assert change == ScrapingLeaderChanged(cluster, None, replica, t)
             continue
         leader, last_seen = before
         if replica == leader:
             assert (stripped is not None, change) == (True, None)
         elif t > last_seen + timeout:
-            assert change == HALeaderChanged(cluster, leader, replica, t)
+            assert change == ScrapingLeaderChanged(cluster, leader, replica, t)
         else:
             assert (stripped, change) == (None, None)
 
@@ -435,7 +439,7 @@ def test_replaying_the_accepted_stream_gives_the_same_leaders(
     # Replay sees only what was written: the changes, and the accepted
     # samples without their replica label. It must arrive at the same table.
     decisions, live = _run(timeout, stream, 1)
-    replayed = HALeaders(HAConfig(failover_timeout_ms=timeout))
+    replayed = ScrapingLeaders(ScrapersConfig(failover_timeout_ms=timeout))
     for (_, _, t), (stripped, change) in zip(stream, decisions, strict=True):
         if change is not None:
             replayed.apply(change)
@@ -504,15 +508,15 @@ def test_decide_then_undo_is_never_deciding(
         *,
         undo: bool,
     ) -> tuple[
-        list[tuple[dict[str, str] | None, HALeaderChanged | None]], dict[str, tuple[str, int]]
+        list[tuple[dict[str, str] | None, ScrapingLeaderChanged | None]], dict[str, tuple[str, int]]
     ]:
         # The same batches either way: a refused sample is decided and
         # undone, or skipped as if it had never been there.
-        leaders = HALeaders(HAConfig(failover_timeout_ms=timeout))
-        decisions: list[tuple[dict[str, str] | None, HALeaderChanged | None]] = []
+        leaders = ScrapingLeaders(ScrapersConfig(failover_timeout_ms=timeout))
+        decisions: list[tuple[dict[str, str] | None, ScrapingLeaderChanged | None]] = []
         for start in range(0, len(stream), batch_size):
             scratchpad = leaders.scratchpad()
-            kept: list[tuple[tuple[dict[str, str] | None, HALeaderChanged | None], int]] = []
+            kept: list[tuple[tuple[dict[str, str] | None, ScrapingLeaderChanged | None], int]] = []
             for c, r, t, refused in stream[start : start + batch_size]:
                 if refused:
                     if undo:

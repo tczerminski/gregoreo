@@ -15,10 +15,15 @@ from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant
 
-from gregoreo.facts.domain import HAConfigApplied, HALeaderChanged, SampleAppended, SeriesDefined
+from gregoreo.facts.domain import (
+    SampleAppended,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
+    SeriesDefined,
+)
 from gregoreo.facts.domain.checks import Check, Notification, Samples
 from gregoreo.facts.domain.delivery import Receipt
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application.store import TimeSeriesStore
 from tests.drawn_types import rule
@@ -64,14 +69,16 @@ def _outcomes(store: TimeSeriesStore, batch: Batch) -> list[tuple[Any, ...]]:
     ]
 
 
-_DATA = SeriesDefined | SampleAppended | HALeaderChanged | HAConfigApplied
+_DATA = SeriesDefined | SampleAppended | ScrapingLeaderChanged | ScrapersConfigApplied
 
 
 def _data(store: TimeSeriesStore) -> list[Any]:
     """The data events in order, the HA leader changes and configuration included
     (an HA configuration without its wall-clock time: when each store opened)."""
     return [
-        dataclasses.replace(r.event, at=0) if isinstance(r.event, HAConfigApplied) else r.event
+        dataclasses.replace(r.event, at=0)
+        if isinstance(r.event, ScrapersConfigApplied)
+        else r.event
         for r in tenant_log(store).replay(0)
         if isinstance(r.event, _DATA)
     ]
@@ -98,7 +105,7 @@ _SAMPLE = st.tuples(
     st.sampled_from([10.0, 60.0, 99.0]),
     st.sampled_from(_SENDERS),
 )
-_HA = HAConfig(failover_timeout_ms=3)
+_HA = ScrapersConfig(failover_timeout_ms=3)
 
 
 def _labels(host: int, sender: str) -> dict[str, str]:
@@ -130,7 +137,7 @@ class CutsChangeNothing(RuleBasedStateMachine):
         super().__init__()
         self.recorders = [_Recorder(), _Recorder()]
         self.a, self.b = (
-            open_test_store(MemoryMedium(), _checks(), r, ha=_HA) for r in self.recorders
+            open_test_store(MemoryMedium(), _checks(), r, scrapers=_HA) for r in self.recorders
         )
         self.t = 0
 

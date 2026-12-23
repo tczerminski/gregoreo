@@ -14,14 +14,14 @@ from gregoreo.facts.domain import (
     DomainEvent,
     DropReason,
     ErrorValue,
-    HAConfigApplied,
-    HALeaderChanged,
     Labels,
     QuarantineCause,
     Recorded,
     RetentionForced,
     Sample,
     SampleAppended,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
     SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
@@ -30,7 +30,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import Alert
 from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure import decision_codec
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.facts.infrastructure.wire import (
@@ -98,7 +98,7 @@ class RecordType(IntEnum):
     # The HA policy changed: label names and failover timeout, or off
     # (docs/adr/0034). A record of its own, like CONFIG_APPLIED, not an
     # entry in EVENTS: it is written when the store opens, with no sample.
-    HA_CONFIG_APPLIED = 17
+    SCRAPERS_CONFIG_APPLIED = 17
     # Problems as facts: a check was quarantined, delivery started failing,
     # delivery works again. Records of their own, like RETENTION_FORCED, not
     # entries in EVENTS: none is part of a sample's batch, and each is
@@ -202,15 +202,15 @@ _RETENTION = struct.Struct("<QQq")
 # are there before it builds anything.
 _DROP_HEAD = struct.Struct("<Bq")
 _SERIES_ID = struct.Struct("<Q")
-# HA_LEADER_CHANGED entry: AT|HAS_PREVIOUS, then CLUSTER, LEADER, and
+# SCRAPING_LEADER_CHANGED entry: AT|HAS_PREVIOUS, then CLUSTER, LEADER, and
 # PREVIOUS only when HAS_PREVIOUS is 1; strings u16 length + UTF-8. AT is a
 # sample's timestamp, so unsigned like a sample's. A flag rather than an
 # empty string for "none": "" is a string a label value can be, and a
 # decoder can refuse a flag that is neither 0 nor 1.
-_HA_CHANGE = struct.Struct("<QB")
-# An HA config, in HA_CONFIG_APPLIED records and snapshots alike: ON u8, then
+_SCRAPING_LEADER_CHANGE = struct.Struct("<QB")
+# An HA config, in SCRAPERS_CONFIG_APPLIED records and snapshots alike: ON u8, then
 # for 1 CLUSTER_LABEL, REPLICA_LABEL (strings) and FAILOVER_TIMEOUT_MS u64;
-# for 0 (HA off) nothing. HA_CONFIG_APPLIED payload: AT i64 (wall clock,
+# for 0 (HA off) nothing. SCRAPERS_CONFIG_APPLIED payload: AT i64 (wall clock,
 # like CONFIG_APPLIED's), then the config.
 _AT = struct.Struct("<q")
 _U64 = struct.Struct("<Q")
@@ -338,8 +338,10 @@ def encode_events(events: Sequence[DomainEvent | Decision]) -> Encoded:
                 return _U8.pack(EntryType.SAMPLE) + packed
             case SeriesDefined(series_id, labels):
                 return _U8.pack(EntryType.DEFINITION) + encode_definition(series_id, labels)
-            case HALeaderChanged():
-                return _U8.pack(EntryType.HA_LEADER_CHANGED) + encode_ha_leader_changed(event)
+            case ScrapingLeaderChanged():
+                return _U8.pack(EntryType.SCRAPING_LEADER_CHANGED) + encode_scraping_leader_changed(
+                    event
+                )
             case SeriesPhaseChanged():
                 return _U8.pack(EntryType.SERIES_PHASE_CHANGED) + decision_codec.encode(event, back)
             case AlertChanged():
@@ -447,37 +449,37 @@ def decode_retention_forced(payload: bytes) -> RetentionForced:
     return _decode_retention_forced(payload)
 
 
-def encode_ha_leader_changed(change: HALeaderChanged) -> bytes:
+def encode_scraping_leader_changed(change: ScrapingLeaderChanged) -> bytes:
     """A leader change's entry, without its TYPE byte: shared with the audit,
     whose entry is the same bytes. ValueError if it can't be stored."""
     try:
-        head = _HA_CHANGE.pack(change.at, change.previous is not None)
+        head = _SCRAPING_LEADER_CHANGE.pack(change.at, change.previous is not None)
     except struct.error as error:  # a negative or huge timestamp
         raise ValueError(f"leader change can't be encoded: {error}") from None
     previous = b"" if change.previous is None else encode_str(change.previous)
     return head + encode_str(change.cluster) + encode_str(change.leader) + previous
 
 
-def decode_ha_leader_changed(payload: bytes, pos: int) -> tuple[HALeaderChanged, int]:
-    """The change `encode_ha_leader_changed` wrote at `pos`, and where it ends;
+def decode_scraping_leader_changed(payload: bytes, pos: int) -> tuple[ScrapingLeaderChanged, int]:
+    """The change `encode_scraping_leader_changed` wrote at `pos`, and where it ends;
     WALCorrupted otherwise."""
-    if pos + _HA_CHANGE.size > len(payload):
+    if pos + _SCRAPING_LEADER_CHANGE.size > len(payload):
         raise WALCorrupted("truncated leader change")
-    at, has_previous = _HA_CHANGE.unpack_from(payload, pos)
+    at, has_previous = _SCRAPING_LEADER_CHANGE.unpack_from(payload, pos)
     if has_previous > 1:
         raise WALCorrupted(f"bad previous-leader flag {has_previous}")
-    cluster, pos = decode_str(payload, pos + _HA_CHANGE.size)
+    cluster, pos = decode_str(payload, pos + _SCRAPING_LEADER_CHANGE.size)
     leader, pos = decode_str(payload, pos)
     previous = None
     if has_previous:
         previous, pos = decode_str(payload, pos)
     try:
-        return HALeaderChanged(cluster, previous, leader, at), pos
+        return ScrapingLeaderChanged(cluster, previous, leader, at), pos
     except ValueError as error:
         raise WALCorrupted(f"leader change not as we write them: {error}") from None
 
 
-def encode_ha_config(config: HAConfig | None) -> bytes:
+def encode_scrapers_config(config: ScrapersConfig | None) -> bytes:
     """ON, then the config's fields when on: the bytes records and snapshots share."""
     if config is None:
         return _U8.pack(0)
@@ -486,14 +488,14 @@ def encode_ha_config(config: HAConfig | None) -> bytes:
             _U8.pack(1),
             encode_str(config.cluster_label),
             encode_str(config.replica_label),
-            _U64.pack(config.failover_timeout_ms),  # below 2**64: HAConfig checks it
+            _U64.pack(config.failover_timeout_ms),  # below 2**64: ScrapersConfig checks it
         )
     )
 
 
-def decode_ha_config(payload: bytes, pos: int) -> tuple[HAConfig | None, int]:
-    """The config `encode_ha_config` wrote at `pos`, and where it ends; WALCorrupted
-    otherwise, also for one HAConfig refuses (two equal names, a timeout of 0)."""
+def decode_scrapers_config(payload: bytes, pos: int) -> tuple[ScrapersConfig | None, int]:
+    """The config `encode_scrapers_config` wrote at `pos`, and where it ends; WALCorrupted
+    otherwise, also for one ScrapersConfig refuses (two equal names, a timeout of 0)."""
     if pos + _U8.size > len(payload):
         raise WALCorrupted("truncated HA config")
     (on,) = _U8.unpack_from(payload, pos)
@@ -508,30 +510,30 @@ def decode_ha_config(payload: bytes, pos: int) -> tuple[HAConfig | None, int]:
         raise WALCorrupted("truncated HA config")
     (timeout,) = _U64.unpack_from(payload, pos)
     try:
-        return HAConfig(cluster_label, replica_label, timeout), pos + _U64.size
+        return ScrapersConfig(cluster_label, replica_label, timeout), pos + _U64.size
     except ValueError as error:
         raise WALCorrupted(f"HA config not as we write them: {error}") from None
 
 
-def encode_ha_config_applied(event: HAConfigApplied) -> bytes:
-    """An HA_CONFIG_APPLIED payload; ValueError if it can't be one. Always far
+def encode_scrapers_config_applied(event: ScrapersConfigApplied) -> bytes:
+    """An SCRAPERS_CONFIG_APPLIED payload; ValueError if it can't be one. Always far
     below a record: two label names and a few numbers."""
     try:
         at = _AT.pack(event.at)
     except struct.error as error:
         raise ValueError(f"HA config can't be encoded: {error}") from None
-    return at + encode_ha_config(event.config)
+    return at + encode_scrapers_config(event.config)
 
 
-def decode_ha_config_applied(payload: bytes) -> HAConfigApplied:
-    """The event `encode_ha_config_applied` wrote; WALCorrupted otherwise."""
+def decode_scrapers_config_applied(payload: bytes) -> ScrapersConfigApplied:
+    """The event `encode_scrapers_config_applied` wrote; WALCorrupted otherwise."""
     if len(payload) < _AT.size:
         raise WALCorrupted("truncated HA config record")
     (at,) = _AT.unpack_from(payload)
-    config, pos = decode_ha_config(payload, _AT.size)
+    config, pos = decode_scrapers_config(payload, _AT.size)
     if pos != len(payload):
         raise WALCorrupted("trailing bytes in HA config record")
-    return HAConfigApplied(config, at)
+    return ScrapersConfigApplied(config, at)
 
 
 def pack_fact[
@@ -540,7 +542,7 @@ def pack_fact[
         ConfigApplied,
         RetentionForced,
         SeriesDropped,
-        HAConfigApplied,
+        ScrapersConfigApplied,
         CheckQuarantined,
         DeliveryFailing,
         DeliveryRestored,
@@ -556,8 +558,8 @@ def pack_fact[
         return [(RecordType.DELIVERY_FAILING, encode_delivery_failing(event), event)]
     if isinstance(event, DeliveryRestored):
         return [(RecordType.DELIVERY_RESTORED, encode_delivery_restored(event), event)]
-    if isinstance(event, HAConfigApplied):
-        return [(RecordType.HA_CONFIG_APPLIED, encode_ha_config_applied(event), event)]
+    if isinstance(event, ScrapersConfigApplied):
+        return [(RecordType.SCRAPERS_CONFIG_APPLIED, encode_scrapers_config_applied(event), event)]
     if isinstance(event, ConfigApplied):
         return [(RecordType.CONFIG_APPLIED, encode_config(event), event)]
     if isinstance(event, RetentionForced):
@@ -945,8 +947,8 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
             yield Recorded(lsn, _decode_segment_compacted(payload))
         case RecordType.SERIES_DROPPED:
             yield Recorded(lsn, decode_series_dropped(payload))
-        case RecordType.HA_CONFIG_APPLIED:
-            yield Recorded(lsn, decode_ha_config_applied(payload))
+        case RecordType.SCRAPERS_CONFIG_APPLIED:
+            yield Recorded(lsn, decode_scrapers_config_applied(payload))
         case RecordType.CHECK_QUARANTINED:
             yield Recorded(lsn, decode_quarantine_at(lsn, payload))
         case RecordType.DELIVERY_FAILING:
@@ -985,8 +987,8 @@ def _decode_entry_at(payload: bytes, pos: int) -> tuple[DomainEvent | Decision, 
             event = SampleAppended(SeriesId(series_id), Sample(timestamp, value))
         case EntryType.DEFINITION:
             event, pos = decode_definition(payload, pos)
-        case EntryType.HA_LEADER_CHANGED:
-            event, pos = decode_ha_leader_changed(payload, pos)
+        case EntryType.SCRAPING_LEADER_CHANGED:
+            event, pos = decode_scraping_leader_changed(payload, pos)
         case EntryType.SERIES_PHASE_CHANGED | EntryType.ALERT_CHANGED:
             event, back, pos = decision_codec.decode(etype, payload, pos)
         case _:

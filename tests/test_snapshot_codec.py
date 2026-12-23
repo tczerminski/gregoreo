@@ -37,8 +37,8 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.base import MalformedState
 from gregoreo.facts.domain.checks.phases import Window
-from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.open_alerts import OpenAlerts
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.event_log import (
@@ -421,8 +421,8 @@ def _snapshot(**kw: Any) -> Snapshot:
         open_alerts=alerts.snapshot(),
         last_timestamps={SeriesId(1): 10, SeriesId(2): 2**64 - 1},
         config=ConfigApplied("abc123", ("a@v1", "b@v1"), 1_700_000_000_000),
-        ha_config=HAConfig("gregoreo_cluster", "__replica__", 30_000),
-        ha_leaders={"prod-eu": ("prometheus-0", 1_000), "prød": ("b", 2**64 - 1)},
+        scrapers_config=ScrapersConfig("gregoreo_cluster", "__replica__", 30_000),
+        scraping_leaders={"prod-eu": ("prometheus-0", 1_000), "prød": ("b", 2**64 - 1)},
         problems=(Recorded(3000, _QUARANTINED), Recorded(3500, _FAILING)),
     )
     fields.update(kw)
@@ -441,8 +441,8 @@ def _empty() -> Snapshot:
         _snapshot(config=None, delivered=-1),
         # HA off, with the leaders it had while on: kept, so turning it on
         # again starts from them (docs/adr/0034).
-        _snapshot(ha_config=None),
-        _snapshot(ha_leaders={}),
+        _snapshot(scrapers_config=None),
+        _snapshot(scraping_leaders={}),
         # The open problems (problems as facts): none, a quarantine without a
         # cause, a failing delivery of an alert (a group, the empty one).
         _snapshot(problems=()),
@@ -483,14 +483,14 @@ def test_encoding_is_deterministic_whatever_the_dict_order() -> None:
     a = _snapshot(checks={"a@v1": b"1", "b@v1": b"2"})
     b = _snapshot(checks={"b@v1": b"2", "a@v1": b"1"})
     assert snapshot_codec.encode(a) == snapshot_codec.encode(b)
-    a = _snapshot(ha_leaders={"x": ("a", 1), "y": ("b", 2)})
-    b = _snapshot(ha_leaders={"y": ("b", 2), "x": ("a", 1)})
+    a = _snapshot(scraping_leaders={"x": ("a", 1), "y": ("b", 2)})
+    b = _snapshot(scraping_leaders={"y": ("b", 2), "x": ("a", 1)})
     assert snapshot_codec.encode(a) == snapshot_codec.encode(b)
 
 
-def test_a_snapshot_has_no_ha_section_unless_given_one() -> None:
+def test_a_snapshot_has_no_scrapers_section_unless_given_one() -> None:
     # What every snapshot was before HA: HA off, no leaders.
-    assert (_empty().ha_config, _empty().ha_leaders) == (None, {})
+    assert (_empty().scrapers_config, _empty().scraping_leaders) == (None, {})
 
 
 def test_a_snapshot_has_no_problems_unless_given_them() -> None:
@@ -542,7 +542,7 @@ def test_an_unencodable_snapshot_is_a_value_error() -> None:
     with pytest.raises(ValueError, match="not a notification: 'not a notification'"):
         snapshot_codec.encode(_snapshot(pending=("not a notification",)))
     with pytest.raises(ValueError, match="snapshot can't be encoded"):
-        snapshot_codec.encode(_snapshot(ha_leaders={"c": ("a", -1)}))
+        snapshot_codec.encode(_snapshot(scraping_leaders={"c": ("a", -1)}))
 
 
 # --- bytes the encoder never writes: each is refused, none decodes to something else ---
@@ -559,7 +559,7 @@ _ZERO = struct.pack("<I", 0)
 _LABELS_NONE = _ZERO
 
 
-_NO_HA = b"\x00"
+_NO_SCRAPERS = b"\x00"
 
 
 def _stream(body: bytes, version: int = 6) -> list[bytes]:
@@ -573,7 +573,7 @@ def _body(
     decided: bytes = _ZERO,
     closed: bytes = _ZERO,
     pending: bytes = _ZERO,
-    ha: bytes = _NO_HA,
+    scrapers: bytes = _NO_SCRAPERS,
     leaders: bytes = _ZERO,
     problems: bytes = _ZERO,
     pos: bytes = _POS,
@@ -587,14 +587,14 @@ def _body(
         + decided
         + closed
         + pending
-        + ha
+        + scrapers
         + leaders
         + problems
         + manifest
     )
 
 
-def _ha(cluster: bytes = b"c", replica: bytes = b"r", timeout: int = 5) -> bytes:
+def _scrapers(cluster: bytes = b"c", replica: bytes = b"r", timeout: int = 5) -> bytes:
     raw = [struct.pack("<H", len(name)) + name for name in (cluster, replica)]
     return b"\x01" + b"".join(raw) + struct.pack("<Q", timeout)
 
@@ -603,20 +603,20 @@ def _leader(cluster: str, leader: str = "a", last_seen: int = 1) -> bytes:
     return _str(cluster) + _str(leader) + struct.pack("<Q", last_seen)
 
 
-def test_the_crafted_ha_section_is_valid() -> None:
+def test_the_crafted_scrapers_section_is_valid() -> None:
     # The control for the HA cases below.
     snapshot = snapshot_codec.decode(
-        _stream(_body(ha=_ha(), leaders=_n(2, _leader("x"), _leader("y", "b", 2))))
+        _stream(_body(scrapers=_scrapers(), leaders=_n(2, _leader("x"), _leader("y", "b", 2))))
     )
-    assert snapshot.ha_config == HAConfig("c", "r", 5)
-    assert snapshot.ha_leaders == {"x": ("a", 1), "y": ("b", 2)}
+    assert snapshot.scrapers_config == ScrapersConfig("c", "r", 5)
+    assert snapshot.scraping_leaders == {"x": ("a", 1), "y": ("b", 2)}
 
 
-def test_a_snapshot_of_the_format_before_ha_is_refused() -> None:
+def test_a_snapshot_of_the_format_before_scraping_leaders_is_refused() -> None:
     # No legacy formats (the project's rule): version 1 had no HA section, and
     # is refused by its number, not misread as a body cut short.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 1"):
-        snapshot_codec.decode(_stream(_body()[: -len(_NO_HA + _ZERO * 3)], version=1))
+        snapshot_codec.decode(_stream(_body()[: -len(_NO_SCRAPERS + _ZERO * 3)], version=1))
 
 
 def test_a_snapshot_of_the_format_before_problems_is_refused() -> None:
@@ -713,17 +713,20 @@ def test_bytes_the_encoder_never_writes_are_corruption(payloads: list[bytes]) ->
     ("body", "match"),
     [
         (
-            _body(ha=b"", leaders=b"", problems=b"", manifest=b""),
+            _body(scrapers=b"", leaders=b"", problems=b"", manifest=b""),
             "truncated HA config",
         ),  # the body ends before it
-        (_body(ha=b"\x02"), "bad HA config flag 2"),
+        (_body(scrapers=b"\x02"), "bad HA config flag 2"),
         (
-            _body(ha=_ha()[:-1], leaders=b"", problems=b"", manifest=b""),
+            _body(scrapers=_scrapers()[:-1], leaders=b"", problems=b"", manifest=b""),
             "truncated HA config",
         ),  # timeout cut
-        (_body(ha=_ha(replica=b"c")), "HA config not as we write them: .*must differ"),
-        (_body(ha=_ha(timeout=0)), "HA config not as we write them: .*failover_timeout"),
-        (_body(ha=_ha(cluster=b"\xff")), "bad string"),
+        (_body(scrapers=_scrapers(replica=b"c")), "HA config not as we write them: .*must differ"),
+        (
+            _body(scrapers=_scrapers(timeout=0)),
+            "HA config not as we write them: .*failover_timeout",
+        ),
+        (_body(scrapers=_scrapers(cluster=b"\xff")), "bad string"),
         (_body(leaders=b""), "truncated snapshot"),
         (_body(leaders=_n(2, _leader("y"), _leader("x"))), "HA leaders not sorted or not unique"),
         (_body(leaders=_n(2, _leader("x"), _leader("x", "b"))), "HA leaders not sorted"),
@@ -731,7 +734,7 @@ def test_bytes_the_encoder_never_writes_are_corruption(payloads: list[bytes]) ->
         (_body(leaders=_n(1, _str("x")), problems=b"", manifest=b""), "truncated string"),
     ],
 )
-def test_a_damaged_ha_section_is_corruption(body: bytes, match: str) -> None:
+def test_a_damaged_scrapers_section_is_corruption(body: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         snapshot_codec.decode(_stream(body))
 

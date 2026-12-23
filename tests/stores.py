@@ -18,17 +18,17 @@ from gregoreo.facts.domain import (
     DeliveryFailing,
     DeliveryRestored,
     DomainEvent,
-    HAConfigApplied,
     Projection,
     Recorded,
     RetentionForced,
+    ScrapersConfigApplied,
     SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
 from gregoreo.facts.domain.checks.base import DecidingProjection
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_codec import decode_audit_record, decode_write
@@ -89,7 +89,7 @@ def open_test_store(
     *,
     segment_size: int = 64 << 20,
     retention: Retention | None = None,
-    ha: HAConfig | None = None,
+    scrapers: ScrapersConfig | None = None,
 ) -> TimeSeriesStore:
     """`open_memory_store`'s store, on any medium, with its log kept: `log_of`.
 
@@ -99,7 +99,9 @@ def open_test_store(
     append to, roll or delete from its log) or this.
     """
     log = TenantLog(medium, segment_size)
-    store = ingest.open_store_over(log, projections, notifier, clock, retention=retention, ha=ha)
+    store = ingest.open_store_over(
+        log, projections, notifier, clock, retention=retention, scrapers=scrapers
+    )
     return with_log(store, log, medium)
 
 
@@ -120,7 +122,7 @@ def open_test_tenant_store(
         clock,
         segment_size=config.segment_size,
         retention=config.retention,
-        ha=config.ha,
+        scrapers=config.scrapers,
     )
 
 
@@ -132,7 +134,7 @@ def open_disk_store(
     *,
     segment_size: int = 64 << 20,
     retention: Retention | None = None,
-    ha: HAConfig | None = None,
+    scrapers: ScrapersConfig | None = None,
 ) -> TimeSeriesStore:
     """A store on `directory` (made if missing), with the arguments the removed
     `open_store` took (ADR 0039).
@@ -157,7 +159,7 @@ def open_disk_store(
             clock,
             segment_size=segment_size,
             retention=retention,
-            ha=ha,
+            scrapers=scrapers,
         )
     except BaseException:
         medium.close()
@@ -489,7 +491,7 @@ class FullReplay:
             ConfigApplied,
             RetentionForced,
             SeriesDropped,
-            HAConfigApplied,
+            ScrapersConfigApplied,
             CheckQuarantined,
             DeliveryFailing,
             DeliveryRestored,
@@ -642,7 +644,12 @@ def open_keeping_store(
     log = KeepingLog(medium, config.segment_size, new_log_id=lambda: log_id)
     try:
         store = TimeSeriesStore(
-            log, config.checks, notifier, clock, retention=config.retention, ha=config.ha
+            log,
+            config.checks,
+            notifier,
+            clock,
+            retention=config.retention,
+            scrapers=config.scrapers,
         )
     except BaseException:
         log.close()
@@ -684,7 +691,7 @@ def open_full_read_store(
     """
     log = TenantLog(medium, config.segment_size, new_log_id=lambda: log_id, full_read=True)
     store = ingest.open_store_over(
-        log, config.checks, notifier, clock, retention=config.retention, ha=config.ha
+        log, config.checks, notifier, clock, retention=config.retention, scrapers=config.scrapers
     )
     return with_log(store, log, medium)
 

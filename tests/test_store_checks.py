@@ -6,7 +6,7 @@ from typing import Any, override
 
 import pytest
 
-from gregoreo.facts.domain import HALeaderChanged, Projection, SampleAppended, SeriesId
+from gregoreo.facts.domain import Projection, SampleAppended, ScrapingLeaderChanged, SeriesId
 from gregoreo.facts.domain.checks import (
     Alert,
     AlertTransition,
@@ -19,7 +19,7 @@ from gregoreo.facts.domain.checks import (
     SeriesState,
 )
 from gregoreo.facts.domain.events import DomainEvent, Recorded
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import SegmentInfo, TenantLog
 from gregoreo.ingest import open_memory_store
@@ -476,7 +476,7 @@ def _segments(m: MemoryMedium) -> list[SegmentInfo]:
 # The time-lapse's HA pair (docs/adr/0034): a leader silent for more than
 # 250 ms is taken over from; the pair is a cpu series, so the checks see
 # the leader's stream.
-_HA = HAConfig(failover_timeout_ms=250)
+_HA = ScrapersConfig(failover_timeout_ms=250)
 _PAIR = {"__name__": "cpu", "gregoreo_cluster": "c1"}
 
 
@@ -582,7 +582,7 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(*, compacting: bool) -> 
     def opened(
         medium: MemoryMedium, checks: Iterable[Projection] = (), notifier: Notifier | None = None
     ) -> TimeSeriesStore:
-        return open_test_store(medium, checks, notifier, segment_size=_SEGMENT, ha=_HA)
+        return open_test_store(medium, checks, notifier, segment_size=_SEGMENT, scrapers=_HA)
 
     compacted, bit, decided, changes = [], 0, 0, []
     with opened(m) as store:
@@ -610,7 +610,9 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(*, compacting: bool) -> 
             # roll: subscribe warms up from the same hot tail.
             assert log_of(store).hot_tail_start() == hot
             changes += [
-                r.lsn < hot for r in log_of(store).replay(0) if isinstance(r.event, HALeaderChanged)
+                r.lsn < hot
+                for r in log_of(store).replay(0)
+                if isinstance(r.event, ScrapingLeaderChanged)
             ]
             model = _model(log_of(store).replay(0), hot, checkpoint)
             # Whether the rule bit here: a whole-log warm-up would differ.

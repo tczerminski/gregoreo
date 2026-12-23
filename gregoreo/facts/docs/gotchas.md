@@ -175,7 +175,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **You might expect:** a `CheckScratchpad` or `ScrapingScratchpad` made before a `restore`
   to decide from what was restored.
 - **What happens:** it decides from the tables it was made over, which
-  `Check.restore` and `HALeaders.restore` rebind. Nothing in the store
+  `Check.restore` and `ScrapingLeaders.restore` rebind. Nothing in the store
   reaches this: it restores only while it starts, and a scratchpad lives inside
   one `append_batch`.
 - **Why:** a scratchpad is an overlay of tentative decisions on the state it was
@@ -183,7 +183,7 @@ root [gotchas](../../../docs/gotchas.md).
   from costing every tracked series. Refilling the tables in place would
   make `restore` pay for a case no caller has.
 - **Where:** `gregoreo/facts/domain/checks/scratchpad.py`,
-  `gregoreo/facts/domain/ha.py`.
+  `gregoreo/facts/domain/scraping.py`.
 
 ### A check that raises only while deciding is quarantined at that sample
 

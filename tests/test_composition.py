@@ -24,7 +24,7 @@ from gregoreo.facts.domain import (
     TooOld,
 )
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, segment_name
@@ -231,7 +231,7 @@ def _memory_root(
         clock,
         segment_size=config.segment_size,
         retention=config.retention,
-        ha=config.ha,
+        scrapers=config.scrapers,
     )
 
 
@@ -324,9 +324,9 @@ def test_a_root_forwards_the_retention(
     assert [type(error) for _, error in result.rejected] == refused
 
 
-def test_a_root_forwards_the_ha_policy(root: Root, clock: Clock | None) -> None:
+def test_a_root_forwards_the_scrapers_policy(root: Root, clock: Clock | None) -> None:
     # HA on: the pair's replica label is removed. Off, it would be stored.
-    config = Config(Retention(KEEP_ALL), 64 << 20, (), HAConfig())
+    config = Config(Retention(KEEP_ALL), 64 << 20, (), ScrapersConfig())
     stored = {**CPU, "gregoreo_cluster": "eu"}
     with root(MemoryMedium(), config, Refusing(), clock) as store:
         store.append({**stored, "__replica__": "a"}, 1, 0.5)

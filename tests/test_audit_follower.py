@@ -21,11 +21,11 @@ from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
-    HAConfigEntry,
-    HALeaderEntry,
     OperatorDropEntry,
     PhaseEntry,
     RetentionEntry,
+    ScrapersConfigEntry,
+    ScrapingLeaderEntry,
     SegmentCompactedEntry,
     TransitionEntry,
     TTLDropEntry,
@@ -79,8 +79,8 @@ def _lsns(
         | RetentionEntry
         | SegmentCompactedEntry
         | DeliveredEntry
-        | HALeaderEntry
-        | HAConfigEntry
+        | ScrapingLeaderEntry
+        | ScrapersConfigEntry
         | CheckQuarantinedEntry
         | DeliveryFailingEntry
         | DeliveryRestoredEntry

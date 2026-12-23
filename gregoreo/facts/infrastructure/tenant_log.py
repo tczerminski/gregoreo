@@ -19,12 +19,12 @@ from gregoreo.facts.domain import (
     DeliveryFailing,
     DeliveryRestored,
     DomainEvent,
-    HAConfigApplied,
-    HALeaderChanged,
     Labels,
     Recorded,
     RetentionForced,
     SampleAppended,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
     SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
@@ -32,8 +32,8 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
 from gregoreo.facts.domain.events import holds
-from gregoreo.facts.domain.ha import HALeaders
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
+from gregoreo.facts.domain.scraping import ScrapingLeaders
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
@@ -364,7 +364,7 @@ class TenantLog:
           - a change to the leader the cluster has already;
           - a later snapshot whose HA config or leaders are not the replay's.
 
-        Why here, as _Lineage is for series, and not in HALeaders.apply: this
+        Why here, as _Lineage is for series, and not in ScrapingLeaders.apply: this
         knows the events came from a medium and reports WALCorrupted before the
         store acted on any of them, and the domain keeps `apply` a plain
         function of what it is told. The cost: the leaders are replayed twice
@@ -372,13 +372,13 @@ class TenantLog:
         """
 
         def __init__(self, first: Snapshot, lineage: _Lineage) -> None:
-            self._leaders = HALeaders(first.ha_config)
-            self._leaders.restore(first.ha_leaders, first.ha_config)
+            self._leaders = ScrapingLeaders(first.scrapers_config)
+            self._leaders.restore(first.scraping_leaders, first.scrapers_config)
             self._lineage = lineage
 
         def check(self, entry: Recorded[DomainEvent]) -> None:
             match entry.event:
-                case HALeaderChanged(cluster, previous, leader) as change:
+                case ScrapingLeaderChanged(cluster, previous, leader) as change:
                     held = self._leaders.table().get(cluster)
                     current = held[0] if held is not None else None
                     if leader == current:
@@ -392,7 +392,7 @@ class TenantLog:
                             f"{previous!r}, but the leader is {current!r}"
                         )
                     self._leaders.apply(change)
-                case HAConfigApplied() as applied:
+                case ScrapersConfigApplied() as applied:
                     self._leaders.apply(applied)
                 case SampleAppended(series_id, sample):
                     # Checked by _Lineage first: the series is alive.
@@ -402,12 +402,12 @@ class TenantLog:
 
         def agree(self, start: int, snapshot: Snapshot) -> None:
             """WALCorrupted if segment `start`'s snapshot disagrees with the replay to it."""
-            if snapshot.ha_config != self._leaders.config:
+            if snapshot.scrapers_config != self._leaders.config:
                 raise WALCorrupted(
                     f"the HA config in segment {start}'s snapshot disagrees with the log "
                     "replayed up to it"
                 )
-            if snapshot.ha_leaders != self._leaders.table():
+            if snapshot.scraping_leaders != self._leaders.table():
                 raise WALCorrupted(
                     f"the HA leaders in segment {start}'s snapshot disagree with the log "
                     "replayed up to it"
@@ -691,7 +691,7 @@ class TenantLog:
             ConfigApplied,
             RetentionForced,
             SeriesDropped,
-            HAConfigApplied,
+            ScrapersConfigApplied,
             CheckQuarantined,
             DeliveryFailing,
             DeliveryRestored,
@@ -1895,7 +1895,7 @@ class TenantLog:
             lacks: a log we wrote never fails it, and damage is damage wherever.
             """
             for i, r in enumerate(events):
-                if not isinstance(r.event, HALeaderChanged):
+                if not isinstance(r.event, ScrapingLeaderChanged):
                     continue
                 after = [type(e.event) for e in events[i + 1 : i + 3]]
                 if after[:1] != [SampleAppended] and after != [SeriesDefined, SampleAppended]:

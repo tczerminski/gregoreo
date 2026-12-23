@@ -40,7 +40,7 @@ import gregoreo.facts.infrastructure.wal as wal_module
 from gregoreo.facts.domain import SampleAppended, SeriesDefined
 from gregoreo.facts.domain.checks import AlertTransition, Check, Notification
 from gregoreo.facts.domain.delivery import Receipt
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.remote_write import http_ingest
@@ -856,20 +856,22 @@ def test_the_loop_does_not_wait_while_there_is_a_col_to_write(waits: list[float 
 
 
 @pytest.mark.parametrize(
-    ("ha", "line"),
+    ("scrapers", "line"),
     [
         (None, 'm{a="1"}'),
         # HA on, and a replica's sample: the one path that removes a label
         # (the replica label, ADR 0034) on its way into the store.
-        (HAConfig(), 'm{a="1",gregoreo_cluster="c",__replica__="r1"}'),
+        (ScrapersConfig(), 'm{a="1",gregoreo_cluster="c",__replica__="r1"}'),
     ],
 )
-def test_cached_label_sets_are_not_changed_by_writing(ha: HAConfig | None, line: str) -> None:
+def test_cached_label_sets_are_not_changed_by_writing(
+    scrapers: ScrapersConfig | None, line: str
+) -> None:
     """The text parser's cache outlives a request, and its label dicts go to the
     store as they are: nothing on the way may change them, or the next
     request with that label set would get other labels."""
     parser = TextParser()
-    with open_memory_store(MemoryMedium(), ha=ha) as store:
+    with open_memory_store(MemoryMedium(), scrapers=scrapers) as store:
         samples, _ = parser.parse(f"{line} 1 1\n", now_ms=0)
         [(labels, _, _)] = samples
         sent = dict(labels)

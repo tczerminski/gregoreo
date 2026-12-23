@@ -93,7 +93,7 @@ class Deciding:
         )
 
     def decide(self, events: list[DomainEvent], labels: Labels) -> list[Decision]:
-        """The decisions of one unit (`[HALeaderChanged?, SeriesDefined?,
+        """The decisions of one unit (`[ScrapingLeaderChanged?, SeriesDefined?,
         SampleAppended]`, `labels` its series' as stored), in canonical order."""
 
         def _deciding(projection: Projection) -> DecidingProjection | None:

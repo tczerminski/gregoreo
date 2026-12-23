@@ -19,7 +19,7 @@ Whatever stores the payloads (one record each, with its own CRC) owns
 detecting damage inside one; this owns the whole.
 
 Body: LSN|DELIVERED, CONFIG, CHECKS, LAST_TIMESTAMPS (each with its series'
-newest sample, if held), OPEN_ALERTS, PENDING, HA_CONFIG, HA_LEADERS,
+newest sample, if held), OPEN_ALERTS, PENDING, SCRAPERS_CONFIG, SCRAPING_LEADERS,
 PROBLEMS, MANIFEST. Every collection is a u32 count and its items, written
 sorted (pending: in decision order; the manifest: oldest segment first), and
 the decoder refuses anything unsorted or duplicated, so decoding is exact:
@@ -58,11 +58,11 @@ from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     decode_delivery_failing,
-    decode_ha_config,
     decode_quarantine_at,
+    decode_scrapers_config,
     encode_check_quarantined,
     encode_delivery_failing,
-    encode_ha_config,
+    encode_scrapers_config,
 )
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.facts.infrastructure.wire import (
@@ -112,8 +112,8 @@ _I64 = struct.Struct("<q")
 # included, so `latest` answers after a restart with the bits it had live.
 _STAMP = struct.Struct("<QQB")  # SERIES_ID|TIMESTAMP|HAS_SAMPLE
 _HELD = struct.Struct("<dQ")  # VALUE_BITS|LSN
-# HA_CONFIG: event_log.encode_ha_config's bytes, as in an HA_CONFIG_APPLIED
-# record (one format). HA_LEADERS: COUNT, then per cluster, ascending by
+# SCRAPERS_CONFIG: event_log.encode_scrapers_config's bytes, as in an SCRAPERS_CONFIG_APPLIED
+# record (one format). SCRAPING_LEADERS: COUNT, then per cluster, ascending by
 # name: CLUSTER, LEADER (strings) and LAST_SEEN, a sample timestamp (u64).
 _LAST_SEEN = struct.Struct("<Q")
 _DECIDED = struct.Struct("<qB")  # LSN|STATE (after the identity and the group)
@@ -253,8 +253,11 @@ def encode(snapshot: Snapshot) -> list[bytes]:
             parts += [encode_str(identity), _I64.pack(lsn)]
         parts.append(_COUNT.pack(len(snapshot.pending)))
         parts += (_encode_notification(n) for n in snapshot.pending)
-        parts += [encode_ha_config(snapshot.ha_config), _COUNT.pack(len(snapshot.ha_leaders))]
-        for cluster, (leader, last_seen) in sorted(snapshot.ha_leaders.items()):
+        parts += [
+            encode_scrapers_config(snapshot.scrapers_config),
+            _COUNT.pack(len(snapshot.scraping_leaders)),
+        ]
+        for cluster, (leader, last_seen) in sorted(snapshot.scraping_leaders.items()):
             parts += [encode_str(cluster), encode_str(leader), _LAST_SEEN.pack(last_seen)]
         parts.append(_COUNT.pack(len(snapshot.problems)))
         for entry in sorted(snapshot.problems, key=lambda entry: entry.lsn):
@@ -411,7 +414,7 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
 
     pending = r.items(_decode_notification)
 
-    ha_config, r.pos = decode_ha_config(r.data, r.pos)
+    scrapers_config, r.pos = decode_scrapers_config(r.data, r.pos)
     leaders = r.items(lambda: (r.string(), (r.string(), r.unpack(_LAST_SEEN)[0])))
     _strictly_ascending([cluster for cluster, _ in leaders], "HA leaders")
     problems = r.items(_decode_problem)
@@ -449,7 +452,7 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
         OpenAlertsState(tuple(decided_entries), tuple(closed)),
         {SeriesId(series_id): timestamp for series_id, timestamp, _ in timestamps},
         config,
-        ha_config,
+        scrapers_config,
         dict(leaders),
         tuple(problems),
         {SeriesId(series_id): held for series_id, _, held in timestamps if held is not None},

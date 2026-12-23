@@ -32,7 +32,7 @@ from gregoreo.facts.domain.checks import (
     Notification,
     Samples,
 )
-from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.event_log import Encoded
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -88,12 +88,16 @@ def open_store(
     segment_size: int = 32,
     log_id: bytes = LOG_A,
     log: Callable[..., EventLog[Encoded]] = TenantLog,
-    ha: HAConfig | None = None,
+    scrapers: ScrapersConfig | None = None,
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: log_id)
     try:
         store = TimeSeriesStore(
-            tenant, default_checks() if checks is None else checks, notifier, clock=lambda: 0, ha=ha
+            tenant,
+            default_checks() if checks is None else checks,
+            notifier,
+            clock=lambda: 0,
+            scrapers=scrapers,
         )
     except BaseException:
         tenant.close()
@@ -217,7 +221,7 @@ def held(store: TimeSeriesStore, oldest: int | None = None) -> list[tuple[Any, .
 def leaders(store: TimeSeriesStore) -> tuple[Any, ...]:
     """Who leads each HA cluster since when, and by which configuration."""
     snapshot = snapshot_now(store)
-    return snapshot.ha_leaders, snapshot.ha_config
+    return snapshot.scraping_leaders, snapshot.scrapers_config
 
 
 def warming_from(check: Check, since: int) -> Check:
