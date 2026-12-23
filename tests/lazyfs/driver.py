@@ -95,7 +95,7 @@ from gregoreo.__main__ import ready  # noqa: E402
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps  # noqa: E402
 from gregoreo.facts.infrastructure.tenant_log import base_of  # noqa: E402
 from gregoreo.facts.infrastructure.wal import encode_record  # noqa: E402
-from gregoreo.ingest import open_tenant_store  # noqa: E402
+from gregoreo.ingest import open_store  # noqa: E402
 from gregoreo.ingest.adapters.remote_write.http_ingest import serve  # noqa: E402
 from gregoreo.ingest.application.config import load_config  # noqa: E402
 from gregoreo.ingest.application.delivery import Refusing  # noqa: E402
@@ -228,7 +228,7 @@ def ingest_mutant(argv: list[str]) -> None:
     args = parser.parse_args(argv)
     ops = MUTANTS[os.environ[MUTANT]]()
     with DiskMedium(args.data, base_of, ops=ops) as medium:
-        store = open_tenant_store(medium, load_config(args.config), Refusing())
+        store = open_store(medium, load_config(args.config), Refusing())
         # __main__'s own `ready`: the listening line, and SIGTERM stopping
         # the server as in production (the final start terminates it and
         # expects 0). And its compactor: the run waits for a `.col` (COL_CUTS),

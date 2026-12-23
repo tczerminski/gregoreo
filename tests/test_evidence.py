@@ -109,7 +109,7 @@ from tests.explain_store import (
     Switch,
     hot,
     nanny,
-    tenant,
+    shard_config,
     warm,
 )
 from tests.hypothesis_profiles import examples
@@ -204,7 +204,7 @@ def test_a_sample_opened_episode_with_a_matching_config_is_explained_whole(data:
         store.append(A, 1_000, 0.5)
         opened = store.append(A, 2_000, 0.95)
         closed = store.append(A, 3_000, 0.1)
-    with explored(data, tenant(hot())) as explorer:
+    with explored(data, shard_config(hot())) as explorer:
         episode = only_episode(explorer)
         found = explain(explorer, episode)
         first, second = episode.deliveries
@@ -440,7 +440,7 @@ def test_a_drifted_config_gives_no_definition_and_says_why(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     identity = f"hot@{hot().version}"
-    with explored(data, tenant(hot(0.8))) as explorer:
+    with explored(data, shard_config(hot(0.8))) as explorer:
         found = explain(explorer, only_episode(explorer))
     assert found["definitions"] == {
         identity: {"definition": None, "source": None, "note": NOT_RECORDED.format(identity)}
@@ -466,7 +466,7 @@ def test_an_identity_that_no_longer_runs_still_gets_its_definition_by_hash(data:
     with open_disk_store(data, [], Receipts(), lambda: WALL):
         pass
     identity = f"hot@{hot().version}"
-    with explored(data, tenant(hot())) as explorer:
+    with explored(data, shard_config(hot())) as explorer:
         found = explain(explorer, only_episode(explorer))
     assert found["definitions"] == {
         identity: {"definition": hot().definition(), "source": "config", "note": None}
@@ -483,7 +483,7 @@ def test_each_decision_names_the_identity_that_made_it_and_only_its_definition(d
     with open_disk_store(data, [hot(0.9)], Receipts(), lambda: WALL):
         pass
     old, new = f"hot@{hot(0.5).version}", f"hot@{hot(0.9).version}"
-    with explored(data, tenant(hot(0.9))) as explorer:
+    with explored(data, shard_config(hot(0.9))) as explorer:
         found = explain(explorer, only_episode(explorer))
     assert (found["opened"]["lsn"], found["opened"]["identity"]) == (opened, old)
     assert found["opened"]["inputs"] == [{"labels": A, "value": 0.6, "timestamp": 1_000}]
@@ -606,7 +606,7 @@ def test_a_config_opened_episode_has_no_inputs(data: Path) -> None:
         store.append(A, 1_000, 0.95)
     with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
         pass
-    with explored(data, tenant(hot(), warm())) as explorer:
+    with explored(data, shard_config(hot(), warm())) as explorer:
         episode = only_episode(explorer, "warm")
         found = explain(explorer, episode)
         config_lsn = explorer.view.check_facts("warm")[0].lsn
@@ -632,7 +632,7 @@ def test_a_version_change_continues_the_episode_and_shows_the_config_that_made_i
     with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL):
         pass
     old, new = f"hot@{hot().version}", f"hot@{hot(0.8).version}"
-    with explored(data, tenant(hot(0.8))) as explorer:
+    with explored(data, shard_config(hot(0.8))) as explorer:
         episode = only_episode(explorer)
         found = explain(explorer, episode)
     change = found["facts"][1]["lsn"]
@@ -854,7 +854,7 @@ def test_a_quarantine_freezes_the_alert_from_its_failed_lsn(data: Path) -> None:
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         failed = store.append(A, 2_000, math.nan)
-    with explored(data, tenant(nanny())) as explorer:
+    with explored(data, shard_config(nanny())) as explorer:
         episode = only_episode(explorer, "nanny")
         found = explain(explorer, episode)
     quarantine = found["facts"][1]
@@ -1080,7 +1080,7 @@ def test_a_check_lists_its_episodes_newest_first_with_its_definition(data: Path)
         first = store.append(A, 1_000, 0.95)
         store.append(A, 2_000, 0.1)
         second = store.append(A, 3_000, 0.95)
-    with explored(data, tenant(hot())) as explorer:
+    with explored(data, shard_config(hot())) as explorer:
         found = check(explorer.view, "hot", explorer.definition)
         facts = explorer.view.check_facts("hot")
         positions = explorer.view.check_positions("hot")
@@ -1121,7 +1121,7 @@ def test_a_dead_check_keeps_its_definitions_by_identity_and_its_period_ends(data
         store.append(A, 1_000, 0.95)
     with open_disk_store(data, [], Receipts(), lambda: WALL):
         pass
-    with explored(data, tenant(hot(0.8))) as explorer:
+    with explored(data, shard_config(hot(0.8))) as explorer:
         found = check(explorer.view, "hot", explorer.definition)
     assert found is not None
     assert found["section"] == "dead"
@@ -1433,7 +1433,7 @@ def test_an_explorer_of_a_missing_directory_refuses(tmp_path: Path) -> None:
 
 
 def test_a_definition_is_the_configs_check_of_that_identity() -> None:
-    config = tenant(hot(), warm())
+    config = shard_config(hot(), warm())
 
     class Quiet(AuditSource):
         last_offsets: Sequence[int] = ()

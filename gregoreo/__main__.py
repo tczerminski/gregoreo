@@ -6,7 +6,7 @@
 
 The process's composition (docs/adr/0039, "`python -m gregoreo ingest`"): the
 tenant's config from `--config` (`load_config`), its log on a `DiskMedium` in
-`--data`, the store over both (`open_tenant_store`) with the `Refusing`
+`--data`, the store over both (`open_store`) with the `Refusing`
 notifier, the loop that serves HTTP (`serve`), and the segment compaction
 beside it (`disk_compactor`: a child process builds, the loop writes between
 requests; docs/adr/0040). One tenant per process.
@@ -129,7 +129,7 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import LogNotCreated, base_of
 from gregoreo.facts.infrastructure.wal import WALCorrupted
-from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import IngestServer, serve
 from gregoreo.ingest.application.config import Config, load_config
 from gregoreo.ingest.application.delivery import Refusing
@@ -478,7 +478,7 @@ def main(
             raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
         with medium:
             try:
-                store = open_tenant_store(medium, config, Refusing())
+                store = open_store(medium, config, Refusing())
             except OSError as error:
                 # Writability is found by trying, here: the first file the
                 # store creates (or a file it must open for writing). Options

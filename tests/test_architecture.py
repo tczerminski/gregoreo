@@ -669,8 +669,8 @@ def test_facts_domain_imports_no_infrastructure(tmp_path: Path) -> None:
             "if TYPE_CHECKING:\n    from gregoreo.ingest.infrastructure import w\n",
             "gregoreo.ingest.infrastructure",
         ),
-        ("from gregoreo.ingest import open_tenant_store\n", "gregoreo.ingest"),
-        ("from .. import open_tenant_store\n", "gregoreo.ingest"),
+        ("from gregoreo.ingest import open_store\n", "gregoreo.ingest"),
+        ("from .. import open_store\n", "gregoreo.ingest"),
     ],
 )
 def test_an_application_imports_no_infrastructure_and_no_facade(

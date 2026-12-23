@@ -90,17 +90,22 @@ def store_on(
     log: Callable[..., EventLog[Encoded]] = TenantLog,
     scrapers: ScrapersConfig | None = None,
 ) -> TimeSeriesStore:
-    tenant = log(m, segment_size, new_log_id=lambda: LOG)
+    shard_log = log(m, segment_size, new_log_id=lambda: LOG)
     try:
         return with_log(
             TimeSeriesStore(
-                tenant, list(checks), notifier, clock=clock, retention=retention, scrapers=scrapers
+                shard_log,
+                list(checks),
+                notifier,
+                clock=clock,
+                retention=retention,
+                scrapers=scrapers,
             ),
-            tenant,
+            shard_log,
             m,
         )
     except BaseException:
-        tenant.close()
+        shard_log.close()
         raise
 
 

@@ -444,7 +444,7 @@ PAST_MAX_IN_THE_TENANT = [
 
 
 @pytest.mark.parametrize(("content", "message"), PAST_MAX_IN_THE_TENANT)
-def test_a_number_past_the_largest_float_in_the_tenant_file_reads_as_before(
+def test_a_number_past_the_largest_float_in_the_shard_file_reads_as_before(
     tmp_path: Path, content: str, message: str
 ) -> None:
     path = tmp_path / "tenant.json"

@@ -60,7 +60,18 @@ from gregoreo.query.domain.episodes import Position
 from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import DOWN, WEB, config, firing, fold, leader, quarantined, writes
 from tests.board_tools import one, segment_states, strips, tree
-from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
+from tests.explain_store import (
+    TEMP,
+    WALL,
+    A,
+    B,
+    NanBuggy,
+    Receipts,
+    Switch,
+    hot,
+    nanny,
+    shard_config,
+)
 from tests.hypothesis_profiles import examples
 from tests.page_tools import apply_swaps, every_kind, real_store, shown, structure
 from tests.stores import open_disk_store, spy
@@ -215,7 +226,7 @@ def test_a_subscribed_check_is_dead(tmp_path: Path) -> None:
 def test_every_page_renders_from_a_real_store(tmp_path: Path) -> None:
     data = tmp_path / "data"
     real_store(data)
-    with explored(data, tenant(hot(), nanny())) as explorer:
+    with explored(data, shard_config(hot(), nanny())) as explorer:
         view = explorer.view
         page = page_of(view)
         episodes = [
@@ -266,7 +277,7 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path: 
     assert opened is not None
     with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
         store.append(A, 2_000, 0.5)
-    with explored(data, tenant(hot(), hot(0.8))) as explorer:
+    with explored(data, shard_config(hot(), hot(0.8))) as explorer:
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
     assert found is not None
@@ -427,7 +438,7 @@ def hostile_store(data: Path, text: str) -> None:
 
 
 def all_pages(data: Path) -> list[str]:
-    with explored(data, tenant(hot())) as explorer:
+    with explored(data, shard_config(hot())) as explorer:
         view = explorer.view
         out = [page_of(view, definition=explorer.definition)]
         for name in view.checks():

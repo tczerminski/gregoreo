@@ -72,7 +72,7 @@ def test_loaded_check_has_the_version_of_the_same_check_built_in_code(tmp_path: 
     assert flap.version == Check("flap", {}, 1.0, debounce=Samples(3)).version
 
 
-def test_tenant_defaults(tmp_path: Path) -> None:
+def test_shard_defaults(tmp_path: Path) -> None:
     config = load_config(tmp_path)
     assert config == Config(Retention(15 * DAY_MS), 64 << 20, ())
     assert config.retention.max_disk_bytes is None
@@ -80,7 +80,7 @@ def test_tenant_defaults(tmp_path: Path) -> None:
     assert load_config(tmp_path).retention.ttl_ms == 15 * 24 * 3600 * 1000
 
 
-def test_tenant_file_sets_retention_and_segment_size(tmp_path: Path) -> None:
+def test_shard_file_sets_retention_and_segment_size(tmp_path: Path) -> None:
     write(
         tmp_path, "tenant.json", {"retention": "36h", "max_disk_bytes": 1000, "segment_size": 4096}
     )
@@ -89,7 +89,7 @@ def test_tenant_file_sets_retention_and_segment_size(tmp_path: Path) -> None:
     assert config.segment_size == 4096
 
 
-def test_tenant_file_sets_the_future_margin(tmp_path: Path) -> None:
+def test_shard_file_sets_the_future_margin(tmp_path: Path) -> None:
     write(tmp_path, "tenant.json", {"future_margin": "30s"})
     assert load_config(tmp_path).retention == Retention(15 * DAY_MS, None, 30_000)
 
@@ -104,7 +104,7 @@ def test_durations_have_a_unit(tmp_path: Path, text: str, ms: int) -> None:
 
 
 @pytest.mark.parametrize(
-    "tenant",
+    "shard",
     [
         {"retention": "15"},
         {"retention": "d"},
@@ -126,10 +126,10 @@ def test_durations_have_a_unit(tmp_path: Path, text: str, ms: int) -> None:
         '{"segment_size": ' + "1" * 4301 + "}",  # json.dumps can't write it either
     ],
 )
-def test_bad_tenant_file_is_rejected_with_the_file_name(
-    tmp_path: Path, tenant: dict[str, object]
+def test_bad_shard_file_is_rejected_with_the_file_name(
+    tmp_path: Path, shard: dict[str, object]
 ) -> None:
-    write(tmp_path, "tenant.json", tenant)
+    write(tmp_path, "tenant.json", shard)
     with pytest.raises(ValueError, match=r"/tenant\.json: "):
         load_config(tmp_path)
 

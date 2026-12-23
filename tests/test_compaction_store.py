@@ -61,7 +61,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
-from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.application.config import Config, Retention
@@ -79,8 +79,8 @@ from tests.stores import (
     memory_events,
     open_full_read_store,
     open_keeping_store,
+    open_test_configured_store,
     open_test_store,
-    open_test_tenant_store,
     read_segment,
     spy,
     tenant_log,
@@ -107,10 +107,10 @@ def store_on(
     projections: Iterable[Projection] = (),
     log: Callable[..., EventLog[Encoded]] = TenantLog,
 ) -> TimeSeriesStore:
-    tenant = log(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
+    shard_log = log(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
     return with_log(
-        TimeSeriesStore(tenant, projections, clock=clock or Clock(0), retention=retention),
-        tenant,
+        TimeSeriesStore(shard_log, projections, clock=clock or Clock(0), retention=retention),
+        shard_log,
         m,
     )
 
@@ -708,15 +708,15 @@ def test_a_segment_with_decisions_compacts_reads_as_before_and_is_deleted() -> N
     m, clock = MemoryMedium(), Clock(0)
     # The log held here, not read back from the store, which holds it without
     # its encoding (its port, Log): this writes past the store.
-    tenant = TenantLog(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
+    shard_log = TenantLog(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
     store = with_log(
-        TimeSeriesStore(tenant, clock=clock, retention=Retention(ttl_ms=10)), tenant, m
+        TimeSeriesStore(shard_log, clock=clock, retention=Retention(ttl_ms=10)), shard_log, m
     )
     store.append_batch(batch_at(1))
     # Into the active segment, past the store's admission: the write path
     # does not record decisions yet, and the log holds them as it will. After
     # a batch: the series' ID, above the batch's, is then defined after theirs.
-    list(tenant.append_encoded([TenantLog.encode(_decided_unit(t)) for t in (1, 2)]))
+    list(shard_log.append_encoded([TenantLog.encode(_decided_unit(t)) for t in (1, 2)]))
     for t in (2, 3):
         store.append_batch(batch_at(t))
     before = list(log_of(store).replay(0))
@@ -898,7 +898,7 @@ class TimeLapse:
         oracle = None
         if any(n.startswith("wal/") for n in self.media[0].names()):
             oracle = (copied(self.media[0]), copy.deepcopy(self.notifiers[0]))
-        subject = open_test_tenant_store(
+        subject = open_test_configured_store(
             self.media[0], self._config(), self.notifiers[0], self.clock, projections=[self.forced]
         )
         if oracle is not None:
@@ -1218,7 +1218,7 @@ class TimeLapse:
         # live). A notifier that is up, so the copy's start delivers what it
         # owes quietly, to nobody.
         if self.checkpoints % self.reopen_every == 0:
-            reopened = open_tenant_store(
+            reopened = open_store(
                 _copy_medium(self.media[0]), self._config(), restart_tools.Notifier(), Clock(now)
             )
             try:

@@ -6,10 +6,10 @@ Builds a data directory on a `DiskMedium` in a temporary directory:
 deterministic 15 s scrapes of S series (`scrape`), segments of 1 MiB, a TTL
 of a year (longer than any run, so retention deletes nothing), until N
 segments are closed. Closes it. Then R times, each in a fresh child
-process (`--child`), opens it with `open_tenant_store` and writes one
+process (`--child`), opens it with `open_store` and writes one
 more scrape, and measures:
 
-- `start_s`: the wall time of `open_tenant_store`, recovery whole;
+- `start_s`: the wall time of `open_store`, recovery whole;
 - `first_write_s`: from before that open to the first batch acknowledged
   (synced): what a supervisor's restart costs the senders;
 - `rss_mib`: the child's peak resident memory (`ru_maxrss`), the
@@ -22,7 +22,7 @@ Prints one JSON line: the median of each measure over the R runs, its
 spread ([min, max]), the raw runs, and `gregoreo`, the file the child
 imported the package from.
 
-Only what master has too (`open_tenant_store`, `DiskMedium` with its `ops`,
+Only what master has too (`open_store`, `DiskMedium` with its `ops`,
 `Config`, `Notifier`, `base_of`), so the same file, copied into a checkout
 of master and run there with that checkout as the working directory,
 measures the start before local recovery. Run from here, `python -m` puts this
@@ -59,7 +59,7 @@ from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
-from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest import open_store
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.delivery import Notifier
 
@@ -163,7 +163,7 @@ def build(data: Path, closed: int, series: int, segment_size: int) -> int:
     i = 0
     clock = lambda: EPOCH + i * SCRAPE  # noqa: E731 - the scrape's own time
     with DiskMedium(data, base_of) as medium:
-        store = open_tenant_store(medium, _config(segment_size), _Nobody(), clock)
+        store = open_store(medium, _config(segment_size), _Nobody(), clock)
         try:
             while closed_segments(os.listdir(data / "wal")) < closed:
                 store.append_batch(scrape(i, series))
@@ -180,7 +180,7 @@ def child(data: Path, at: int, series: int, segment_size: int) -> dict[str, Any]
     clock = lambda: EPOCH + at * SCRAPE  # noqa: E731 - the written scrape's time
     t0 = time.perf_counter()
     with DiskMedium(data, base_of, ops=ops) as medium:
-        store = open_tenant_store(medium, _config(segment_size), _Nobody(), clock)
+        store = open_store(medium, _config(segment_size), _Nobody(), clock)
         try:
             started = time.perf_counter()
             result = store.append_batch(scrape(at, series))

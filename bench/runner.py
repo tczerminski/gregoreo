@@ -32,7 +32,7 @@ from gregoreo.facts.domain.checks import Alert, AlertTransition, Check
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
-from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import (
     DEFAULT_SEGMENT_SIZE,
@@ -208,7 +208,7 @@ def bench_store(
         with (
             tempfile.TemporaryDirectory(prefix="gregoreo-bench-") as d,
             DiskMedium(d, base_of) as medium,
-            open_tenant_store(
+            open_store(
                 medium, config, notifier if notifier is not None else Silent(), lambda: 0
             ) as store,
         ):

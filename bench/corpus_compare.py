@@ -69,7 +69,7 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType, decode_segment_header
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, parse_records
-from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import WRITE_PATH, IngestServer, serve
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application.config import Config, Retention
@@ -338,7 +338,7 @@ def _replay(corpus: Corpus, segment_size: int, data: Path) -> None:
         raise SystemExit(70)  # ends serve's thread, not the benchmark
 
     with DiskMedium(data, base_of) as medium:
-        store = open_tenant_store(medium, config, Refusing())
+        store = open_store(medium, config, Refusing())
         # serve owns the store from here and closes it when it returns.
         thread = threading.Thread(
             target=serve,

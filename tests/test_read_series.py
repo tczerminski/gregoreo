@@ -65,9 +65,9 @@ def _store(
     retention: Retention | None = None,
     log: type[TenantLog] = TenantLog,
 ) -> TimeSeriesStore:
-    tenant = log(m, segment_size, new_log_id=lambda: LOG)
+    shard_log = log(m, segment_size, new_log_id=lambda: LOG)
     return with_log(
-        TimeSeriesStore(tenant, (), clock=clock or Clock(0), retention=retention), tenant, m
+        TimeSeriesStore(shard_log, (), clock=clock or Clock(0), retention=retention), shard_log, m
     )
 
 

@@ -24,7 +24,7 @@ tenant per process, one `ingest` per data directory.
   Prometheus remote write at `/api/v1/write`, decoded by hand
   (`remote_write.py`, `snappy.py`), the text import at
   `/api/v1/import/prometheus`, and `GET /status` (`status.py`).
-- `__init__.py`: the composition roots, `open_tenant_store` and
+- `__init__.py`: the composition roots, `open_store` and
   `open_memory_store`, and the builder both go through, `open_store_over`.
 - `docs/`: the gotchas about admission, delivery inside `ingest` and
   compaction ([gotchas.md](docs/gotchas.md)).

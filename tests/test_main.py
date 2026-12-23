@@ -31,7 +31,7 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted, parse_records
-from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import load_config
 from gregoreo.ingest.application.delivery import Refusing
@@ -183,7 +183,7 @@ def test_data_directory_in_use_exits_2_and_changes_nothing(
 ) -> None:
     with (
         DiskMedium(data, base_of) as medium,
-        open_tenant_store(medium, load_config(config), Refusing()),
+        open_store(medium, load_config(config), Refusing()),
     ):
         before = tree(tmp_path)
         err = refused(capsys, ingest_argv(config, data))
@@ -260,7 +260,7 @@ def test_a_system_call_failing_while_the_store_opens_exits_70(
     line: str,
 ) -> None:
     """A log failure, as under a batch: fail-stop's code, one line, never "None"."""
-    monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(error))
+    monkeypatch.setattr("gregoreo.__main__.open_store", _raises(error))
     err = refused(capsys, ingest_argv(config, data), code=70)
     assert err == f"data directory {data}: {line}\n"
 
@@ -298,7 +298,7 @@ def test_a_read_only_data_directory_exits_2(
     # operator's to fix (a read-only mount for --data), and a supervisor
     # restarting on 70 would loop on it.
     error = OSError(errno.EROFS, "Read-only file system")
-    target = "DiskMedium" if where == "medium" else "open_tenant_store"
+    target = "DiskMedium" if where == "medium" else "open_store"
     monkeypatch.setattr(f"gregoreo.__main__.{target}", _raises(error))
     err = refused(capsys, ingest_argv(config, data))
     assert err == f"data directory {data}: Read-only file system\n"
@@ -345,7 +345,7 @@ def test_a_corrupted_log_exits_65_with_one_line(
 ) -> None:
     # EX_DATAERR, not 70: a restart can't repair it, so a supervisor must
     # be able to tell it from a disk failure and stop (ADR 0039).
-    monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(WALCorrupted("bad CRC")))
+    monkeypatch.setattr("gregoreo.__main__.open_store", _raises(WALCorrupted("bad CRC")))
     err = refused(capsys, ingest_argv(config, data), code=65)
     assert err == f"data directory {data}: corrupted log: bad CRC\n"
     with DiskMedium(data, base_of):  # the medium was closed: the lock is free
@@ -358,7 +358,7 @@ def test_ingest_lets_an_unexpected_error_through(
     # Not an OSError, not the log's: a bug, with its traceback, which Python
     # turns into exit 1 (the module docstring's "anything else"). The medium
     # is closed on the way out: the directory's lock is free again.
-    monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(RuntimeError("a bug")))
+    monkeypatch.setattr("gregoreo.__main__.open_store", _raises(RuntimeError("a bug")))
     with pytest.raises(RuntimeError, match="a bug"):
         main(ingest_argv(config, data))
     with DiskMedium(data, base_of):
@@ -765,7 +765,7 @@ def test_sigterm_closes_store_and_medium_and_returns_0(
     # The store and the medium are closed: the directory is free, and holds the sample.
     with (
         DiskMedium(data, base_of) as medium,
-        open_tenant_store(medium, load_config(config), Refusing()) as store,
+        open_store(medium, load_config(config), Refusing()) as store,
     ):
         assert [
             (dict(labels.pairs), sample.timestamp) for _, labels, sample in store.latest({})
@@ -794,7 +794,7 @@ def test_ingest_compacts_what_the_last_run_left(config: Path, data: Path) -> Non
     (config / "tenant.json").write_text(json.dumps({"segment_size": 1024}))
     with (
         DiskMedium(data, base_of) as medium,
-        open_tenant_store(medium, load_config(config), Refusing()) as store,
+        open_store(medium, load_config(config), Refusing()) as store,
     ):
         now = int(time.time() * 1000)
         for t in range(100):
@@ -843,7 +843,7 @@ def test_ingest_end_to_end(config: Path, data: Path) -> None:
 
     with (
         DiskMedium(data, base_of) as medium,
-        open_tenant_store(medium, load_config(config), Refusing()) as store,
+        open_store(medium, load_config(config), Refusing()) as store,
     ):
         found = {
             (dict(labels.pairs)["host"], s.timestamp, s.value) for _, labels, s in store.latest({})

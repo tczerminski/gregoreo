@@ -698,7 +698,7 @@ The same composition as `ingest`, with a notifier that prints:
 ```python
 import time
 
-from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest import open_store
 from gregoreo.ingest.application.config import load_config
 from gregoreo.facts.domain import Receipt
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -714,7 +714,7 @@ class Print:
 # A fresh Config per store: its checks keep their alert state (ADR 0039).
 with (
     DiskMedium("data", base_of) as medium,
-    open_tenant_store(medium, load_config("config"), Print()) as store,
+    open_store(medium, load_config("config"), Print()) as store,
 ):
     # Timestamps are ms; one older than the TTL, or 10 min ahead, is refused.
     store.append({"__name__": "cpu", "host": "a"}, timestamp=int(time.time() * 1000), value=0.95)

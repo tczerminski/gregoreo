@@ -228,7 +228,7 @@ def three_seconds_in(tmp_path_factory: pytest.TempPathFactory) -> Board.Alert:
     start's label and the opening's would cross at the least width (672
     px), so the two are one tick, on the wide chart and on the phone."""
     from gregoreo.query import open_live_shard
-    from tests.explain_store import WALL, A, Receipts, hot, tenant
+    from tests.explain_store import WALL, A, Receipts, hot, shard_config
     from tests.stores import open_disk_store
     from tests.test_status_board import Board
 
@@ -239,7 +239,7 @@ def three_seconds_in(tmp_path_factory: pytest.TempPathFactory) -> Board.Alert:
     with open_disk_store(data, [hot()], Receipts(), lambda: next(clock)) as store:
         for at, value in written["a"]:
             store.append(A, at, value)
-    with open_live_shard(data, tenant(hot())) as live:
+    with open_live_shard(data, shard_config(hot())) as live:
         for _ in range(10_000):
             live.tick()
             if live.shard()["reader"]["caught_up"]:
@@ -294,7 +294,7 @@ def over_midnight(tmp_path_factory: pytest.TempPathFactory) -> Board.Alert:
     of a 720 px screen): the start's and the opening's, dated, 33 px apart,
     the resolve's and the end's 9 px or more, with a clock word on the end's."""
     from gregoreo.query import open_live_shard
-    from tests.explain_store import WALL, A, Receipts, hot, tenant
+    from tests.explain_store import WALL, A, Receipts, hot, shard_config
     from tests.stores import open_disk_store
     from tests.test_status_board import Board
 
@@ -306,7 +306,7 @@ def over_midnight(tmp_path_factory: pytest.TempPathFactory) -> Board.Alert:
     with open_disk_store(data, [hot()], Receipts(), lambda: next(clock)) as store:
         for at, value in written["a"]:
             store.append(A, at, value)
-    with open_live_shard(data, tenant(hot())) as live:
+    with open_live_shard(data, shard_config(hot())) as live:
         for _ in range(10_000):
             live.tick()
             if live.shard()["reader"]["caught_up"]:

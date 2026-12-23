@@ -1283,13 +1283,13 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old: int)
 # --- crash sweeps (docs/adr/0024): every crash recovers to "no fact" or "fact" ------
 
 
-def _tenant_checks() -> list[Projection]:
+def _shard_checks() -> list[Projection]:
     return [BuggyCheck(), Check("cpu_high", CPU, 0.9)]
 
 
 def _live_quarantine(medium: MemoryMedium) -> None:
     """A check quarantined live, through the segments and the audit."""
-    with _open("tenant", medium, _tenant_checks(), RecordingNotifier()) as store:
+    with _open("tenant", medium, _shard_checks(), RecordingNotifier()) as store:
         write(store)
         store.append(CPU, 4, 1.0)
 
@@ -1299,13 +1299,13 @@ def _warm_up_quarantine(medium: MemoryMedium) -> None:
     which raises warming up in the recovery replay: recovery's missing fact."""
     with _open("tenant", medium, [], RecordingNotifier()) as store:
         write(store)
-    with _open("tenant", medium, _tenant_checks(), RecordingNotifier()):
+    with _open("tenant", medium, _shard_checks(), RecordingNotifier()):
         pass
 
 
 def _audit_of_a_restart(medium: MemoryMedium) -> tuple[list[Any], list[Any], TimeSeriesStore]:
     """(audit, log, store) after a restart with the buggy check configured."""
-    with _open("tenant", medium, _tenant_checks(), RecordingNotifier()) as store:
+    with _open("tenant", medium, _shard_checks(), RecordingNotifier()) as store:
         return list(store.audit()), _logged(medium), store
 
 

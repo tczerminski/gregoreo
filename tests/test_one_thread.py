@@ -29,7 +29,7 @@ from gregoreo.__main__ import ready
 from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
-from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import PATH, serve
 from gregoreo.ingest.application.config import load_config
 from gregoreo.ingest.application.delivery import Refusing
@@ -228,7 +228,7 @@ def broken_ingest(argv: list[str]) -> None:
     parser.add_argument("--port", type=int, required=True)
     args = parser.parse_args(argv)
     with DiskMedium(args.data, base_of, ops=BrokenDisk()) as medium:
-        store = open_tenant_store(medium, load_config(args.config), Refusing())
+        store = open_store(medium, load_config(args.config), Refusing())
         serve(
             store,
             port=args.port,

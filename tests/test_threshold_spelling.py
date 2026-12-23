@@ -27,7 +27,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import load_config
 from tests.medium_tools import files, segments
-from tests.stores import compact_inline, copied, log_of, memory_events, open_test_tenant_store
+from tests.stores import compact_inline, copied, log_of, memory_events, open_test_configured_store
 from tests.test_retention import Clock
 
 pytestmark = pytest.mark.timelapse
@@ -76,7 +76,7 @@ def test_a_threshold_respelled_at_every_restart_is_one_check_over_days(tmp_path:
         [check] = config.checks
         assert isinstance(check, Check)
         identities.append(check.identity)
-        return open_test_tenant_store(medium, config, sent, clock)
+        return open_test_configured_store(medium, config, sent, clock)
 
     def written_since(lsn: int) -> list[object]:
         return [r.event for r in memory_events(copied(medium)) if r.lsn >= lsn]

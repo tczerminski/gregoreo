@@ -80,7 +80,7 @@ from gregoreo.facts.domain.delivery import Delivered, Receipt
 from gregoreo.facts.domain.events import ConfigApplied, Recorded
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of
-from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import (
     WRITE_PATH,
     Refused,
@@ -332,7 +332,7 @@ NEVER = {"type": "threshold", "name": "never", "matcher": {"__name__": "up_test"
 class Gregoreo:
     """gregoreo serving on 0.0.0.0 on a free port, in a thread, on a store the test reads back.
 
-    The store is what `ingest` runs: `open_tenant_store` over a `DiskMedium`
+    The store is what `ingest` runs: `open_store` over a `DiskMedium`
     in the test's directory (`data/`, apart from the config, as `--config`
     and `--data` are): segments, the series catalog, a snapshot per
     segment, the hash chain and the audit log, all on real files, fsynced.
@@ -371,10 +371,10 @@ class Gregoreo:
         # 2 KiB segments by default, so a test's traffic rolls at least one:
         # each segment begins with a snapshot (the scraping leaders, the checks'
         # states) that recovery checks against the replay.
-        tenant: dict[str, Any] = {"segment_size": segment_size}
+        shard: dict[str, Any] = {"segment_size": segment_size}
         if scrapers is not None:
-            tenant["scrapers"] = scrapers
-        (directory / "tenant.json").write_text(json.dumps(tenant))
+            shard["scrapers"] = scrapers
+        (directory / "tenant.json").write_text(json.dumps(shard))
         (directory / "checks").mkdir()
         for check in (NEVER, *checks):
             (directory / "checks" / f"{check['name']}.json").write_text(json.dumps(check))
@@ -402,7 +402,7 @@ class Gregoreo:
     def _open(self, medium: DiskMedium, notifier: Notifier) -> TimeSeriesStore:
         # The config loaded again for each store, as each process would: a
         # check holds its alerts' state, so two stores must never share one.
-        return open_tenant_store(medium, load_config(self.directory), notifier)
+        return open_store(medium, load_config(self.directory), notifier)
 
     def unavailable_for(self, seconds: float) -> None:
         """Answer every write 503 for `seconds`, before it reaches the store."""

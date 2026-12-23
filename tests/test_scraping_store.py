@@ -77,13 +77,14 @@ def _open(
     log: Callable[..., EventLog[Encoded]] = TenantLog,
     clock: Callable[[], int] = lambda: 7,
 ) -> TimeSeriesStore:
-    tenant = log(m, segment_size, new_log_id=lambda: LOG_ID)
+    shard_log = log(m, segment_size, new_log_id=lambda: LOG_ID)
     try:
         return with_log(
-            TimeSeriesStore(tenant, list(checks), notifier, clock=clock, scrapers=scrapers), tenant
+            TimeSeriesStore(shard_log, list(checks), notifier, clock=clock, scrapers=scrapers),
+            shard_log,
         )
     except BaseException:
-        tenant.close()
+        shard_log.close()
         raise
 
 
@@ -519,10 +520,10 @@ def _with_change(change: ScrapingLeaderChanged) -> MemoryMedium:
     m = MemoryMedium()
     # The log held here, not read back from the store: the store holds it
     # without its encoding (its port, Log), and this writes past the store.
-    tenant = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)
-    with with_log(TimeSeriesStore(tenant, clock=lambda: 7, scrapers=SCRAPERS), tenant) as s:
+    shard_log = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)
+    with with_log(TimeSeriesStore(shard_log, clock=lambda: 7, scrapers=SCRAPERS), shard_log) as s:
         s.append(_sent("eu", "a"), 1, 1.0)
-        list(tenant.append_encoded([tenant.encode([change])]))
+        list(shard_log.append_encoded([shard_log.encode([change])]))
     return m.crash()
 
 
@@ -591,14 +592,14 @@ def _change_then(
     gives, then a record of each of the rest: written as the store never would.
     `series` is eu's series ID, `unused` one no series has."""
     m = MemoryMedium()
-    tenant = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)  # held, as in _with_change
-    with with_log(TimeSeriesStore(tenant, clock=lambda: 7, scrapers=SCRAPERS), tenant) as s:
+    shard_log = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)  # held, as in _with_change
+    with with_log(TimeSeriesStore(shard_log, clock=lambda: 7, scrapers=SCRAPERS), shard_log) as s:
         s.append(_sent("eu", "a"), 1, 1.0)
         [(series, _, _)] = s.latest({})
         first, *rest = after(series, SeriesId(series + 1))
         # One write per record: a write of several is one record (group commit).
         for events in [[change, *first], *rest]:
-            list(tenant.append_encoded([tenant.encode(events)]))
+            list(shard_log.append_encoded([shard_log.encode(events)]))
     return m.crash()
 
 

@@ -38,7 +38,7 @@ from gregoreo.query.application.live_shard import (
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.domain.episodes import group_key
 from gregoreo.query.infrastructure.series_follower import LogFollower
-from tests.explain_store import WALL, A, B, Receipts, hot, tenant
+from tests.explain_store import WALL, A, B, Receipts, hot, shard_config
 from tests.stores import open_disk_store
 from tests.test_series_cache_follower import DOUBT_NOTE
 
@@ -136,7 +136,7 @@ def wait_until(predicate: Callable[[], object], timeout: float = 10.0) -> None:
 def test_every_answer_is_the_evidence_contracts_with_its_lsn(tmp_path: Path) -> None:
     data = tmp_path / "data"
     first, second, _ = fired(data)
-    config = tenant(hot())
+    config = shard_config(hot())
     expected = fresh(data, config)
     view = expected.view
     with live_of(data, config) as live:
@@ -364,7 +364,7 @@ def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_p
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.1)
-    with open_explorer(data, tenant(hot())) as explorer, open_series_cache(data) as cache:
+    with open_explorer(data, shard_config(hot())) as explorer, open_series_cache(data) as cache:
         charts: list[SeriesAnswer | None] = []
 
         class Hooked:
@@ -401,7 +401,7 @@ def test_a_batch_ingest_writes_after_the_cache_poll_is_not_folded_before_its_ser
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.1)
-    with open_explorer(data, tenant(hot())) as explorer, open_series_cache(data) as cache:
+    with open_explorer(data, shard_config(hot())) as explorer, open_series_cache(data) as cache:
 
         class Racing:
             problem = None
@@ -494,7 +494,7 @@ def test_a_transient_io_error_never_stops_query(tmp_path: Path, ticks: int, erro
     ):
         cache = SeriesCache(LogFollower(series_medium))
         cache.poll()
-        live = LiveShard(Explorer(AuditFollower(audit_medium), tenant(hot())), cache)
+        live = LiveShard(Explorer(AuditFollower(audit_medium), shard_config(hot())), cache)
         live.tick()
         with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
             opened = store.append(B, 2_000, 0.99)
@@ -510,7 +510,7 @@ def test_a_transient_io_error_never_stops_query(tmp_path: Path, ticks: int, erro
         reader = live.shard()["reader"]
         assert reader["audit_doubt"] is None, reader
         assert reader["series_doubt"] is None, reader
-        expected = fresh(data, tenant(hot()))
+        expected = fresh(data, shard_config(hot()))
         assert {k: v for k, v in live.shard().items() if k != "reader"} == shard(expected.view)
         chart = _chart(live, "hot", KEY_B, opened)
         assert (chart["points"], chart["note"]) == ([(2_000, 0.99)], None)
@@ -536,7 +536,7 @@ def test_a_chart_says_the_last_series_poll_failed_while_it_is_in_doubt(tmp_path:
     ):
         cache = SeriesCache(LogFollower(series_medium))
         cache.poll()
-        live = LiveShard(Explorer(AuditFollower(audit_medium), tenant(hot())), cache)
+        live = LiveShard(Explorer(AuditFollower(audit_medium), shard_config(hot())), cache)
         live.tick()
         with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
             opened = store.append(B, 2_000, 0.99)

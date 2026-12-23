@@ -311,15 +311,15 @@ def _open(
     log: Callable[[Medium], TenantLog] | None = None,
     store: Callable[..., TimeSeriesStore] | None = None,
 ) -> TimeSeriesStore:
-    tenant = (log or _local)(m)
+    shard_log = (log or _local)(m)
     try:
         opened = (store or scenario.store)(
-            tenant, _checks(), restart_tools.down(), clock=clock, retention=scenario.retention
+            shard_log, _checks(), restart_tools.down(), clock=clock, retention=scenario.retention
         )
     except BaseException:
-        tenant.close()
+        shard_log.close()
         raise
-    return with_log(opened, tenant, m)
+    return with_log(opened, shard_log, m)
 
 
 class _Boundaries:

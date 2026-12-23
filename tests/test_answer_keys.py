@@ -38,7 +38,7 @@ from gregoreo.query.application.evidence import (
     timeline,
 )
 from gregoreo.query.application.live_shard import LiveShard, delta_text
-from tests.explain_store import WALL, NanBuggy, Switch, hot, nanny, tenant
+from tests.explain_store import WALL, NanBuggy, Switch, hot, nanny, shard_config
 from tests.page_tools import EVERY_KIND, answered, every_kind
 from tests.stores import open_disk_store
 
@@ -391,7 +391,7 @@ def seen(tmp_path_factory: pytest.TempPathFactory) -> Seen:
     _story(data)
     found = Seen({}, [])
     evidences: list[EvidenceAnswer] = []
-    with open_live_shard(data, tenant(hot(0.9), nanny())) as live:
+    with open_live_shard(data, shard_config(hot(0.9), nanny())) as live:
         _answers(found, live, evidences)
     with open_series_log(data) as log:
         for answer in evidences:

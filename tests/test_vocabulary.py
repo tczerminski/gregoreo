@@ -56,7 +56,7 @@ from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.page_parts import alert_href, check_href
 from gregoreo.query.domain.episodes import ClosedBy
 from tests.board_tools import Node, badges, css_blocks, one, tree
-from tests.explain_store import WALL, A, B, NanBuggy, Receipts, hot, tenant, warm
+from tests.explain_store import WALL, A, B, NanBuggy, Receipts, hot, shard_config, warm
 from tests.marble import PHASE_WORDS as MARBLE_PHASES
 from tests.page_tools import answered
 from tests.stores import open_disk_store
@@ -152,7 +152,7 @@ def closings(tmp_path_factory: pytest.TempPathFactory) -> Closings:
         store.append(C, 4_000, 0.95)
     with open_disk_store(data, [warm()], Receipts(), lambda: WALL):
         pass
-    with open_live_shard(data, tenant(hot(), warm())) as live:
+    with open_live_shard(data, shard_config(hot(), warm())) as live:
         _caught_up(live)
         found = Closings(live)
     assert set(found.closed_by.values()) == {"sample", "drop", "removed", None}, found.closed_by
@@ -532,7 +532,7 @@ def test_an_ended_quarantines_crumb_carries_no_marker(tmp_path: Path) -> None:
         store.append(A, 2_000, math.nan)  # nanny raises: quarantined
     with open_disk_store(data, [warm()], Receipts(), lambda: WALL):
         pass  # a config without nanny closes its episode
-    with open_live_shard(data, tenant(warm())) as live:
+    with open_live_shard(data, shard_config(warm())) as live:
         _caught_up(live)
         [episode], _, _ = live.snapshot(lambda view: list(view.episodes("nanny")))
         assert episode.closed_by == "removed", episode.closed_by

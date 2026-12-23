@@ -33,7 +33,7 @@ def warm() -> Check:
     return Check("warm", TEMP, 0.5, independent_by=["host"])
 
 
-def tenant(*checks: Check) -> Config:
+def shard_config(*checks: Check) -> Config:
     return Config(Retention(15 * 86_400_000), 64 << 20, checks)
 
 

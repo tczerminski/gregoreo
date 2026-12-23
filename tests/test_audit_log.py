@@ -744,7 +744,7 @@ def _audited_medium() -> MemoryMedium:
     """A log of LOG_A with a decision, a drop and its closing in the audit, the
     drop's write last (nothing is delivered)."""
     m = MemoryMedium()
-    with restart_tools.open_store(m, [_hot()], restart_tools.down()) as s:
+    with restart_tools.open_restarted_store(m, [_hot()], restart_tools.down()) as s:
         s.append(host("a"), 1, 99.0)
         s.drop_series({"host": "a"}, "gone")
     return m.crash()
@@ -988,7 +988,7 @@ def _without_segments(m: MemoryMedium) -> MemoryMedium:
 def _configured() -> MemoryMedium:
     """A log of one segment, no samples: the audit holds the config only."""
     m = MemoryMedium()
-    with restart_tools.open_store(m, [_hot()], restart_tools.down()):
+    with restart_tools.open_restarted_store(m, [_hot()], restart_tools.down()):
         pass
     return m.crash()
 
@@ -1014,7 +1014,7 @@ def test_an_audit_with_entries_beside_a_segment_never_begun_is_refused() -> None
 
 def test_an_unfinished_audit_write_but_no_segments_is_refused() -> None:
     m = MemoryMedium()
-    with restart_tools.open_store(m, [], restart_tools.down()):
+    with restart_tools.open_restarted_store(m, [], restart_tools.down()):
         pass
     m = _without_segments(m.crash())
     _append_audit(m, encode_audit_record(more=True, chunk=bytes(CHUNK)))
@@ -1026,7 +1026,7 @@ def test_an_audit_beside_a_catalog_never_finished_is_refused() -> None:
     # with it there an unfinished one is damage, refused before the
     # generation is deleted as a crash creating the log would be.
     m = MemoryMedium()
-    with restart_tools.open_store(m, [], restart_tools.down()):
+    with restart_tools.open_restarted_store(m, [], restart_tools.down()):
         pass
     m = _without_segments(m.crash())
     [name] = [n for n in m.names() if n.endswith(".catalog")]
@@ -1051,14 +1051,18 @@ def test_a_torn_audit_tail_is_cut_and_caught_up() -> None:
     # roll after the drop, the drop's phase closing would be the snapshot's
     # to know, and no crash leaves that state.
     m = MemoryMedium()
-    with restart_tools.open_store(m, [_hot()], restart_tools.down(), segment_size=1 << 20) as s:
+    with restart_tools.open_restarted_store(
+        m, [_hot()], restart_tools.down(), segment_size=1 << 20
+    ) as s:
         s.append(host("a"), 1, 99.0)
         s.drop_series({"host": "a"}, "gone")
         audit = list(s.audit())
     m = m.crash()
     *_, last = _audit_records(m)
     m.replace(AUDIT, [*m.content(AUDIT)[:-1], TORN])  # the last entry's write was torn
-    with restart_tools.open_store(m, [_hot()], restart_tools.down(), segment_size=1 << 20) as s:
+    with restart_tools.open_restarted_store(
+        m, [_hot()], restart_tools.down(), segment_size=1 << 20
+    ) as s:
         assert list(s.audit()) == audit
     assert _audit_records(m)[-1] == last
 

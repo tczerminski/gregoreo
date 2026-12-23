@@ -48,7 +48,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import WALCorrupted
-from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.verify import verify_log
@@ -62,7 +62,7 @@ from tests.stores import (
     log_of,
     open_disk_store,
     open_full_read_store,
-    open_test_tenant_store,
+    open_test_configured_store,
     read_segment,
     tenant_log,
     whole_records,
@@ -259,14 +259,14 @@ def test_start_reads_constant_in_the_ttl() -> None:
 def _refused(m: MemoryMedium, match: str) -> None:
     before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match=match):
-        open_tenant_store(m, _config(), restart_tools.down(), Clock())
+        open_store(m, _config(), restart_tools.down(), Clock())
     assert medium_tools.files(m) == before
 
 
 def test_the_base_log_starts() -> None:
     # Every refusal below is of one change to this log, which starts as it is.
     m = copied(_base().m)
-    open_tenant_store(m, _config(), restart_tools.down(), Clock()).close()
+    open_store(m, _config(), restart_tools.down(), Clock()).close()
 
 
 def test_refuses_a_segment_missing_from_the_middle() -> None:
@@ -535,7 +535,7 @@ def test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone(
     name = segment_name(base.older[2])
     assert other.m.size(name) == m.size(name)
     m.replace(name, other.m.content(name), base_of(name))
-    open_tenant_store(copied(m), _config(), restart_tools.down(), Clock()).close()
+    open_store(copied(m), _config(), restart_tools.down(), Clock()).close()
     before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match=f"segment {base.older[2]} does not follow"):
         verify_log(m, None)
@@ -844,7 +844,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         return Config(retention, MACHINE_SIZE, tuple(checks))
 
     def _open(self, m: Medium) -> TimeSeriesStore:
-        return open_test_tenant_store(m, self._config(), restart_tools.down(), self.clock)
+        return open_test_configured_store(m, self._config(), restart_tools.down(), self.clock)
 
     def _reopen(self) -> None:
         self.store.close()

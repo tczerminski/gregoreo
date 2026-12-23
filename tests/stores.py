@@ -105,7 +105,7 @@ def open_test_store(
     return with_log(store, log, medium)
 
 
-def open_test_tenant_store(
+def open_test_configured_store(
     medium: Medium,
     config: Config,
     notifier: Notifier,
@@ -113,7 +113,7 @@ def open_test_tenant_store(
     *,
     projections: Iterable[Projection] = (),
 ) -> TimeSeriesStore:
-    """`open_tenant_store`'s store, built by `open_test_store` with the config's
+    """`open_store`'s store, built by `open_test_store` with the config's
     settings, so its log is kept: `log_of`."""
     return open_test_store(
         medium,
@@ -632,7 +632,7 @@ def open_keeping_store(
     clock: Callable[[], int],
     log_id: bytes,
 ) -> TimeSeriesStore:
-    """`open_tenant_store`'s store, on a KeepingLog: the never-compacting twin.
+    """`open_store`'s store, on a KeepingLog: the never-compacting twin.
 
     `log_id`: the subject's (`store.log_id`), for a new log. A `.col`'s
     header carries its log's id, so the physical hash in each
@@ -680,7 +680,7 @@ def open_full_read_store(
     clock: Callable[[], int],
     log_id: bytes,
 ) -> TimeSeriesStore:
-    """`open_tenant_store`'s store on a full-read TenantLog: the local start's oracle.
+    """`open_store`'s store on a full-read TenantLog: the local start's oracle.
 
     The twin of `open_keeping_store`: the same settings, on `TenantLog(...,
     full_read=True)`, which reads every retained segment, checks the chain

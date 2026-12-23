@@ -42,7 +42,7 @@ from gregoreo.query.application.series_cache import (
 )
 from gregoreo.query.application.series_feed import Columns
 from gregoreo.query.infrastructure.series_follower import LogFollower
-from tests.explain_store import WALL, Receipts, hot, tenant
+from tests.explain_store import WALL, Receipts, hot, shard_config
 from tests.explain_store import A as TEMP_A
 from tests.stores import after_each_roll, compact_inline, open_disk_store, tenant_log
 from tests.test_chart_reads import CPU, A, B, Spying, explained, fill, ingest, tree
@@ -176,7 +176,7 @@ def test_an_episode_chart_reads_through_the_cache(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         for t, v in [(1_000, 0.5), (2_000, 0.95), (3_000, 0.97), (4_000, 0.1)]:
             store.append(TEMP_A, t, v)
-    found = explained(data, tenant(hot()))
+    found = explained(data, shard_config(hot()))
     with open_series_cache(data) as cache, open_series_log(data) as log:
         slow = episode_chart(log, found, 5_000)
         assert slow["points"]  # the episode's series, not an empty chart

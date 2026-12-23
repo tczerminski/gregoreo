@@ -10,7 +10,7 @@ from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 
 
-def open_tenant_store(
+def open_store(
     medium: Medium,
     config: Config,
     notifier: Notifier,
@@ -47,13 +47,13 @@ def open_tenant_store(
     The store does not own `medium`: closing the store closes the log's
     files, and whoever opened the medium closes it (a `DiskMedium` releases
     its directory lock then), typically `with DiskMedium(...) as medium,
-    open_tenant_store(medium, ...) as store:`. Options were the store taking
+    open_store(medium, ...) as store:`. Options were the store taking
     ownership, with a flag (then the `Medium` port needs a `close` that
     `MemoryMedium` doesn't have, and every caller must know which way the
     flag points), or this: one rule, the opener closes, as for any file.
     """
     if notifier is None:
-        raise TypeError("open_tenant_store needs a notifier; ingest uses Refusing")
+        raise TypeError("open_store needs a notifier; ingest uses Refusing")
     return open_store_over(
         TenantLog(medium, config.segment_size),
         [*config.checks, *projections],
@@ -74,15 +74,15 @@ def open_memory_store(
     retention: Retention | None = None,
     scrapers: ScrapersConfig | None = None,
 ) -> TimeSeriesStore:
-    """`open_tenant_store` over a memory medium, with each setting its own argument.
+    """`open_store` over a memory medium, with each setting its own argument.
 
     For tests and the model (docs/adr/0023): the same builder as
-    `open_tenant_store` (`open_store_over`), so the two roots can't drift
+    `open_store` (`open_store_over`), so the two roots can't drift
     apart, but no `Config`, because the tests that use it need what a
     config can't say: no retention at all (`retention` None keeps
     everything and refuses no sample for its age) and no notifier
     (`Silent`). `projections` are stateful as a `Config`'s checks are (see
-    `open_tenant_store`): give each store its own. Closing the store writes
+    `open_store`): give each store its own. Closing the store writes
     nothing, so leaving a `with` block after a simulated crash only closes
     handles. `scrapers`: the tenant's scrapers' config (docs/adr/0034); with None,
     the default, every sample passes as it is.
@@ -154,6 +154,6 @@ __all__ = [
     "Notifier",
     "TimeSeriesStore",
     "open_memory_store",
+    "open_store",
     "open_store_over",
-    "open_tenant_store",
 ]
