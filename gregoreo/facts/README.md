@@ -20,8 +20,9 @@ share only what is in this package.
 - `infrastructure/`: the log's formats and their versions (the record
   file, the segment's EVENTS, the snapshot, the `.col`, the catalog, the
   audit), the medium they are written on (`medium.py`, `disk_medium.py`),
-  the log's one reading (`tenant_log.py`, `TenantLog`, over
+  the log's one reading (`log_reader.py`, `LogReader`, over
   `segments.py`, `catalog.py` and `log_checks.py`, and `layout_read.py`),
+  the log written (`tenant_log.py`, `TenantLog`, over that reader),
   and the audit's follower with its second look (`audit_follower.py`,
   `second_look.py`). Which file holds which format:
   [formats.md](docs/formats.md).
@@ -39,12 +40,21 @@ the [ADRs](../../docs/adr/README.md).
 
 The package writes nothing on its own. A fact is written to the WAL by
 `ingest`, the only writer (ADR 0032), and read back by every process
-through the same types and the same `TenantLog`. The one exception to
-"read-only" is `TenantLog` itself, until `tenant_log.py` is split into a
-reader and a writer (ADR 0065): `ingest` opens it as the writer, and
-every other process, `verify` and the readers beside `ingest` open it, and
-its `DiskMedium`, with `read_only=True`, which creates, writes and syncs
-nothing.
+through the same types and the same `LogReader`, which has no method that
+writes. Who opens a log how:
+
+- `ingest` opens `TenantLog`, the writer: it reads the log through a
+  `LogReader` and takes over what that found, its open files included.
+  It holds the directory's lock.
+- `query`, and `verify` for the log's layout, open a `LogReader`.
+- `verify`'s full read is a read-only store's, so it opens
+  `TenantLog(full_read=True, read_only=True)`: that log creates and
+  repairs nothing.
+
+Every process but `ingest` opens its `DiskMedium` with `read_only=True`,
+which creates, writes and syncs nothing. `TenantLog` itself is the
+package's one exception to "writes nothing", until it moves to `ingest`
+(ADR 0065).
 
 ## Running and testing
 

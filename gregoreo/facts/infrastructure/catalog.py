@@ -2,7 +2,8 @@
 generation read whole and checked.
 
 Bytes and records only: which generation is current, when one is written and
-what the log says of its entries is the log's business (tenant_log.py).
+what the log says of its entries is the log's business (log_reader.py,
+tenant_log.py).
 """
 
 import hashlib

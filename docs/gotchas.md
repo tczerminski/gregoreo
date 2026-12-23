@@ -577,8 +577,8 @@ test here, and to the Rust port, which is tested against this version.
 - **Also:** `TenantLog.delete_segment` refuses a segment still in the
   manifest, so a test deletes through `tests.stores.forget` or
   `delete_oldest`, which append the fact first; a reference log that keeps
-  deleted segments (`KeepingLog`, `KeepAll`) overrides `_expected_file` or
-  `_check_files`.
+  deleted segments (`KeepingLog`, `KeepAll`) is opened with `keeps_segs=True`,
+  a test seam.
 - **Values:** a snapshot keeps newest samples' IEEE bits, NaN payloads
   included, and `Snapshot.__eq__` is false for any NaN (NaN != NaN):
   compare value bits.

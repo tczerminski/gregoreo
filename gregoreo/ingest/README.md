@@ -42,8 +42,8 @@ after each WAL write and before the write is acknowledged. It reads its
 config from `--config`. Every other process reads what it writes, read-only.
 
 `ingest` does not know the `.col` format (ADR 0065), with three
-allow-listed exceptions: `TenantLog` still reads `.col` on a full read, until
-it is split into a reader and a writer, and `compactor.py` and
+allow-listed exceptions: `TenantLog` still checks and skims a `.col` it seals or
+deletes, until the log's writer is split from it, and `compactor.py` and
 `build_child.py` import the build until `compact` runs as its own process.
 
 ## Ports and adapters

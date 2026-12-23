@@ -5,8 +5,9 @@ from gregoreo.facts.domain.checks import MalformedState
 from gregoreo.facts.domain.checks.base import DecidingProjection
 from gregoreo.facts.domain.layout import Layout, went
 from gregoreo.facts.infrastructure.layout_read import read_layout
+from gregoreo.facts.infrastructure.log_reader import LogNotCreated, LogReader
 from gregoreo.facts.infrastructure.medium import Medium
-from gregoreo.facts.infrastructure.tenant_log import LogNotCreated, TenantLog
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config
@@ -135,7 +136,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
         it costs what a start costs, twice per pass at most.
         """
         try:
-            return read_layout(TenantLog(medium, read_only=True))
+            return read_layout(LogReader(medium))
         except FileNotFoundError:
             return _MOVING
         except WALCorrupted:
@@ -154,7 +155,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     # worst loss there is) or this.
     def _verify_pass() -> tuple[VerifyReport, dict[int, tuple[str, bool]]]:
         """One full read under a read-only store: the report and the segments it read
-        whose file went since (TenantLog.gone), or what refused it."""
+        whose file went since (LogReader.gone), or what refused it."""
         # Fresh checks for each pass: a check is stateful (see open_store),
         # and a pass that failed half way has fed them. Options were asking for a
         # config per pass (a factory in the signature, for what a copy does) or

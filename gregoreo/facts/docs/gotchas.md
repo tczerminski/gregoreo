@@ -382,7 +382,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **Why:** start time and memory no longer grow with the TTL, and once old
   segments are in cold storage a start fetches none of them. Decided: option (b), on condition of exhaustive testing; a local start is
   held to a full read at every step of an equivalence machine.
-- **Where:** `TenantLog.recover`, `_check_files`; ADR [0042](../../../docs/adr/0042-local-recovery.md)
+- **Where:** `LogReader.recover`, `_check_files`; ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("What a local start trusts"); `test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone`.
 
 ### Damage in an older segment is found by its first reader, not at start
@@ -394,7 +394,7 @@ root [gotchas](../../../docs/gotchas.md).
   physical hash and its chain are not: those are `verify`'s.
 - **Why:** "verified when read", the same rule cold segments will follow
   once they are fetched on read.
-- **Where:** `TenantLog._file`, ADR [0042](../../../docs/adr/0042-local-recovery.md);
+- **Where:** `RetainedSegments.file`, ADR [0042](../../../docs/adr/0042-local-recovery.md);
   `test_a_damaged_older_segment_is_found_by_its_first_reader`.
 
 ### Every retained segment holds a file descriptor
@@ -412,7 +412,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **Why:** older segments are opened once and read on demand through the
   open file; opening them on demand instead is a change of its own, due
   before cold storage. On master too.
-- **Where:** `TenantLog.recover` (`self._files`), ADR
+- **Where:** `LogReader.recover`, `RetainedSegments`, ADR
   [0042](../../../docs/adr/0042-local-recovery.md) "Measurements".
 
 ### The audit log is still read whole at every start
@@ -535,7 +535,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **Why:** it is the order a `.col` stores its blocks in, so a `.col` is read
   in one pass over its index, and a `.seg` is sorted into it. One order for
   both forms is what lets a test compare a store with its compacted self.
-- **Where:** `TenantLog.read_series` in `gregoreo/facts/infrastructure/tenant_log.py`,
+- **Where:** `RetainedSegments.read_series` in `gregoreo/facts/infrastructure/segments.py`,
   `tests/test_read_series.py`.
 
 ### A range read checks only what it reads

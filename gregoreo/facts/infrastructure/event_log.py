@@ -311,7 +311,7 @@ class Encoded:
     newest: int | None = None
 
 
-# The payload codec of WAL records, used by the log (tenant_log.py), the audit
+# The payload codec of WAL records, used by the log (log_reader.py, tenant_log.py), the audit
 # log and the snapshot codec. Functions over bytes, not a log class: what
 # writes the records decides where they go (the active segment, the catalog,
 # the audit), and functions only know the format. The single-file log that

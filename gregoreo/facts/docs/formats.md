@@ -28,10 +28,11 @@ How the files are read and written:
   memory medium for tests; `facts/infrastructure/disk_medium.py` is the same port
   over one data directory (ADR [0023](../../../docs/adr/0023-core-first-over-a-storage-medium.md),
   [0039](../../../docs/adr/0039-the-disk-medium.md)).
-- `facts/infrastructure/tenant_log.py` (`TenantLog`) is the log's one reading of
+- `facts/infrastructure/log_reader.py` (`LogReader`) is the log's one reading of
   those files: segments, catalog and audit, a local start or a full read.
-  `facts/infrastructure/segments.py` names a segment's file and reads its
-  records in order, and `facts/infrastructure/log_checks.py` holds the rules
+  `facts/infrastructure/tenant_log.py` (`TenantLog`) writes them, over that
+  reader. `facts/infrastructure/segments.py` names a segment's file, reads its
+  records in order and holds the segments a log retains (`RetainedSegments`), and `facts/infrastructure/log_checks.py` holds the rules
   the log obeys as it is read.
   `facts/infrastructure/layout_read.py` reads the log's layout as a start does.
 - `facts/infrastructure/audit_follower.py` follows `audit.log` from a process that

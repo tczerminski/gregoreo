@@ -468,9 +468,9 @@ def seg_manifest_entry(
 ) -> ManifestEntry:
     """A closed `.seg`'s manifest entry, its size its range (segments.base_of). Here, beside
     the checks that refuse a `.seg` entry of any other size, encoding and decoding. Not on
-    `ManifestEntry`: its docstring keeps the medium's rule out of the domain. Not in the log, its
-    only caller, which is over its line ceiling; the `TenantLog` split moves this to the log's
-    manifest part anyway. Cost accepted until then: a public codec name that only the log calls."""
+    `ManifestEntry`: its docstring keeps the medium's rule out of the domain. Not in the log
+    either: its reader (LogReader, a segment read) and its writer (TenantLog, one rolled) both
+    build the entry, and must build the same."""
     return ManifestEntry(
         start,
         end,

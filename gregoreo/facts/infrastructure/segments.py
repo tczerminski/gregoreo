@@ -3,7 +3,8 @@
 The names its two forms go by (`.seg`, and `.col` once compacted), the frame
 around its events, `SegmentReader`, which reads one segment's records, and
 `RetainedSegments`, the ones a log retains and the reads over them. No file is
-opened here: which segments there are is the log's business (tenant_log.py).
+opened here: which segments there are is the log's business (log_reader.py finds
+them, tenant_log.py changes them).
 """
 
 import contextlib
