@@ -223,9 +223,17 @@ def _until(condition: Callable[[], object], what: str) -> None:
         time.sleep(0.01)
 
 
+def _readable(output: compactor.Build | int) -> bool:
+    """Whether `output` has data, or ended, within WAIT. By `poll`: `select`
+    refuses a descriptor of 1024 or more, whoever left the others open."""
+    poller = select.poll()
+    poller.register(output, select.POLLIN)
+    return bool(poller.poll(WAIT * 1000))
+
+
 def _ready(build: compactor.Build) -> None:
     """Wait for the build's output, as the serve loop does."""
-    assert select.select([build], [], [], WAIT)[0], "no output, and no end of it"
+    assert _readable(build), "no output, and no end of it"
 
 
 def _step_as_served(store: TimeSeriesStore, job: compactor.Compactor) -> None:
@@ -234,7 +242,7 @@ def _step_as_served(store: TimeSeriesStore, job: compactor.Compactor) -> None:
     def step() -> bool:
         output = job.waits_on()
         if output is not None:
-            assert select.select([output], [], [], WAIT)[0], "the build says nothing"
+            assert _readable(output), "the build says nothing"
         job.step()
         return job.state is compactor.Compactor.State.IDLE and store.compactable() is None
 
