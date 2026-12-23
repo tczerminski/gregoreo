@@ -14,7 +14,6 @@ from dataclasses import replace
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    CompactionFailed,
     ConfigApplied,
     Delivered,
     DeliveryFailing,
@@ -67,12 +66,12 @@ from gregoreo.facts.infrastructure.segments import (
     NO_HASH,
     RetainedSegments,
     SegmentInfo,
-    compacted_name,
     segment_events,
     segment_name,
 )
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
+from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE
 from gregoreo.facts.infrastructure.wire import EntryType
+from gregoreo.ingest.infrastructure.compaction import Compaction
 
 
 # Which log a file belongs to (LOG_ID_SIZE, event_log): random, made with
@@ -114,26 +113,6 @@ class LogWriter:
     next generation without them (docs/adr/0030).
     """
 
-    class Compaction:
-        """The `.col` being written (begin, write, seal), one at a time.
-
-        `hash`: the physical hash of the records appended so far, kept as they
-        are written, as the active segment's chain hash is; `end`: the COL_END
-        payload once appended; `sealed`: the physical hash, once seal checked it;
-        `size`: the bytes appended so far, as the medium counts them (each
-        record's header and payload), what its SegmentCompacted says; `first`:
-        the first record appended, (offset, type, payload), its COL_HEADER if
-        the builder's records are right.
-        """
-
-        def __init__(self, start: int, file: RecordFile) -> None:
-            self.start, self.file = start, file
-            self.hash = hashlib.sha256()
-            self.end: bytes | None = None
-            self.sealed: bytes | None = None
-            self.size = 0
-            self.first: tuple[int, int, bytes] | None = None
-
     def __init__(
         self,
         medium: Medium,
@@ -141,6 +120,7 @@ class LogWriter:
         new_log_id: Callable[[], bytes] = _random_log_id,
         *,
         new_reader: Callable[[Medium, OpenLog | None], LogReader] = _locked_reader,
+        new_compaction: Callable[[Medium, int], Compaction] = Compaction,
     ) -> None:
         """`new_reader` makes what reads and checks the log: a reader for every
         `recover`, as one reads once, and one over the files a creation has just
@@ -156,6 +136,11 @@ class LogWriter:
         refuse the log, and a `.col` that something else committed ends in a
         KeyError here, not in WALCorrupted. Not refused, only said: no process
         passes a reader, and a writable DiskMedium holds the directory's lock.
+
+        `new_compaction` makes the job that writes a segment's `.col`. A test
+        seam too: the reference log that keeps every `.seg` passes one that
+        writes its `.col` elsewhere and retires nothing (tests/stores.py's
+        KeepingLog), so the rest of a compaction is this code's for it as well.
         """
         # Positive, so a segment that reached the limit holds a record and the
         # next one starts elsewhere: with 0 an empty segment would "roll" to
@@ -235,7 +220,9 @@ class LogWriter:
         # reference log that keeps the `.seg`, tests/stores.py's KeepingLog,
         # keeps the fact too). Filled by recovery and by `append`.
         self._facts: dict[int, SegmentCompacted] = {}
-        self._compaction: LogWriter.Compaction | None = None
+        # The open compaction, one at a time.
+        self._new_compaction = new_compaction
+        self._compaction: Compaction | None = None
         # The closed segments retained, oldest first, each as the next roll's
         # snapshot will name it (docs/adr/0042, "The manifest: a snapshot
         # section" and "Every deletion is a fact before its file goes"): the
@@ -589,120 +576,28 @@ class LogWriter:
         )
 
     def begin_compaction(self, start: int) -> None:
-        """Create segment `start`'s `.col`, empty, beside its `.seg`; ValueError
-        unless `start` is the compactable one."""
+        """Create segment `start`'s `.col`, empty, beside its `.seg` (Compaction);
+        ValueError unless `start` is the compactable one."""
         self._ready()
         if start != (compactable := self.compactable()):
             raise ValueError(f"segment {start} is not the compactable one ({compactable})")
-        # Holds by construction: recovery deletes every `.col` no fact names,
-        # one job is open at a time, and an abort or a delete removes its
-        # file. Checked anyway, before the file is opened: a `.col` already
-        # there would get the builder's records after whatever it holds, and
-        # its seal checks only the records this log appended. RuntimeError,
-        # not WALCorrupted, as for delete_segment's guards: the file is not
-        # known to be damaged, this code is wrong. Options were opening it
-        # and checking it holds no record (a recover, which on a disk may
-        # cut a torn tail: a change to a file this code can't account for)
-        # or this, a listing.
-        name = compacted_name(start)
-        if name in self._medium.names():
-            raise RuntimeError(f"{name} already holds something; no job may write to it")
-        file = self._medium.open(name)
-        with closed_on_failure(file):
-            list(file.recover())  # a new file: no records; sets its end
-        self._compaction = LogWriter.Compaction(start, file)
+        self._compaction = self._new_compaction(self._medium, start)
 
-    def _open_compaction(self) -> LogWriter.Compaction:
+    def _open_compaction(self) -> Compaction:
         if self._compaction is None:
             raise ValueError("no compaction is open")
         return self._compaction
 
     def write_compaction(self, records: Sequence[tuple[int, bytes]]) -> None:
-        """Append (type, payload) records, as the builder made them, to the open `.col`.
-
-        In slices, between batches, so no batch waits behind a whole
-        segment's writes (docs/adr/0040, "Who builds, who writes, who
-        commits"). Nothing after
-        COL_END: ValueError, before anything of the slice is written.
-
-        Each append is synced, as every append on the medium is (one sync
-        per record, docs/adr/0003): the medium has no unsynced append, and
-        the `.col` is a record file so as to need no new medium capability
-        (docs/adr/0040). Options were an
-        unsynced append plus one sync at the seal (a capability both media,
-        FileOps and the sweeps would have to model) or this, which costs a
-        sync per `.col` record: 13 to 14 for an 8 MiB segment of real data
-        (about 46 at the 64 MiB default, extrapolated), between batches
-        (docs/adr/0040, "Measurements").
-        """
-        c = self._open_compaction()
-        if c.end is not None or any(t == RecordType.COL_END for t, _ in records[:-1]):
-            raise ValueError(f"records after the end of segment {c.start}'s .col")
-        for rtype, payload in records:
-            offset = c.file.append(rtype, payload)
-            c.size += HEADER_SIZE + len(payload)
-            if c.first is None:
-                c.first = (offset, rtype, payload)
-            # The physical hash over every record before COL_END, as written
-            # (compacted.py): kept here, from the offsets this file gave, so
-            # the seal checks the file without reading it back.
-            if rtype == RecordType.COL_END:
-                c.end = payload
-            else:
-                hash_record(c.hash, offset, rtype, payload)
+        """Append (type, payload) records, as the builder made them, to the open `.col`
+        (Compaction.write)."""
+        self._open_compaction().write(records)
 
     def seal_compaction(self) -> tuple[bytes, int]:
-        """The open `.col`'s physical hash and size in bytes, once it is complete: its
-        last record COL_END, carrying the hash of the records before it as this
-        log wrote them. CompactionFailed otherwise (the builder's records, not
-        the medium, are wrong; the `.seg` stays, and the caller aborts).
-
-        Durable already: each record was synced as it was appended (see
-        write_compaction), so the seal is a check, not a sync. The size is
-        what this log counted as it appended (HEADER_SIZE plus the payload,
-        per record), not a read of the medium: what its SegmentCompacted
-        then says, and what a start checks the file against.
-        """
+        """The open `.col`'s physical hash and size in bytes, once it is complete and of
+        the segment the manifest lists; CompactionFailed otherwise (Compaction.seal)."""
         c = self._open_compaction()
-        # No first record means nothing appended, so no end either: one refusal.
-        if c.end is None or c.first is None:
-            raise CompactionFailed(f"the .col of segment {c.start} has no end")
-        try:
-            stored = compacted.end_hash(c.end)
-        except WALCorrupted as error:
-            raise CompactionFailed(
-                f"the .col of segment {c.start} has a bad end: {error}"
-            ) from None
-        if stored != c.hash.digest():
-            raise CompactionFailed(f"the .col of segment {c.start} does not hash to its end")
-        # The segment the builder read is the one the manifest lists: its
-        # chain hash, which the `.col`'s header carries, is the entry's. A
-        # local start never read a segment older than the hot tail (it
-        # checked name, form and size), and the builder's child is often its
-        # first reader: a same-size replacement (another history's segment)
-        # would otherwise be committed as this segment and its `.seg`
-        # deleted, the damage then found only by `verify`. Refused, the job
-        # is aborted and the `.seg` stays, for `verify` to name. Options
-        # were checking at the fact's append (_check_compacted: a caller's
-        # bug there, a ValueError, where this is the data's), leaving it to
-        # `verify` (what this did) or this, with both hashes at hand.
-        try:
-            chain = compacted.read_header(c.first).chain_hash
-        except WALCorrupted as error:
-            raise CompactionFailed(f"the .col of segment {c.start}: {error}") from None
-        listed = self._manifest.get(c.start)
-        if listed is None:
-            # A RetentionForced removed it since begin: the store cancels the
-            # job with the delete (TimeSeriesStore._delete_segment), so only
-            # a caller driving the log alone gets here.
-            raise CompactionFailed(f"segment {c.start} left the manifest: nothing to commit")
-        if chain != listed.chain_hash:
-            raise CompactionFailed(
-                f"the .col of segment {c.start} is of another segment: "
-                "its chain hash is not the one the manifest lists"
-            )
-        c.sealed = stored
-        return stored, c.size
+        return c.seal(self._manifest.get(c.start))
 
     def retire_segment(self, start: int) -> None:
         """Delete segment `start`'s `.seg` once its sealed `.col` is committed by a
@@ -721,13 +616,10 @@ class LogWriter:
         fact = self._facts.get(start)
         if fact is None or fact.physical_hash != c.sealed:
             raise ValueError(f"no durable SegmentCompacted of segment {start} with its .col's hash")
-        # Switched before the delete, as a catalog generation is (see
-        # compact_catalog): a delete that fails leaves a `.seg` for the
-        # next recovery to delete by the fact, never a log reading a file
-        # it was deleting.
+        # No job any more before the `.seg`'s delete, which may fail: the
+        # segment is its `.col`'s by then (Compaction.retire).
         self._compaction = None
-        self._segments.hold_by_col(start, c.file)  # opened and recovered by begin
-        self._medium.delete(segment_name(start))
+        c.retire(self._segments)
 
     def abort_compaction(self) -> None:
         """Close and delete the open `.col`, if any: a failed or cancelled compaction.
@@ -745,8 +637,7 @@ class LogWriter:
         if c.start in self._facts:
             raise ValueError(f"the compaction of segment {c.start} is committed; retire it")
         self._compaction = None
-        c.file.close()
-        self._medium.delete(compacted_name(c.start))
+        c.abort()
 
     def size(self) -> int:
         """Bytes on the medium, every segment and the catalog: what a disk limit counts."""
@@ -1137,7 +1028,7 @@ class LogWriter:
     def close(self) -> None:
         self._segments.close()
         if self._compaction is not None:
-            self._compaction.file.close()
+            self._compaction.close()
         if self._catalog is not None:
             self._catalog.close()
         if self._audit is not None:

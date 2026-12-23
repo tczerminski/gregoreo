@@ -14,10 +14,11 @@ shard per process, one `ingest` per data directory.
   admission (`admission.py`), the checks' decisions on it (`deciding.py`),
   delivery inside `ingest` with its `Notifier` port (`delivery.py`), and
   the shard's config (`config.py`, `load_config`).
-- `infrastructure/`: the log's writer (`log_writer.py`, `LogWriter`),
-  segment compaction, a step between two requests (`compactor.py`), and the child process that builds each `.col` and
-  frames it on standard output (`build_child.py`; the build itself is in
-  `gregoreo/facts`).
+- `infrastructure/`: the log's writer (`log_writer.py`, `LogWriter`) and
+  the `.col` it has open (`compaction.py`, `Compaction`); segment
+  compaction, a step between two requests (`compactor.py`), and the child
+  process that builds each `.col` and frames it on standard output
+  (`build_child.py`; the build itself is in `gregoreo/facts`).
 - `adapters/remote_write/`: the one loop, on the one thread, that serves
   a request at a time and fails stop on a log failure (`http_ingest.py`,
   `serve`):
@@ -41,10 +42,10 @@ catalog, a snapshot at each segment's start, and `audit.log`, written
 after each WAL write and before the write is acknowledged. It reads its
 config from `--config`. Every other process reads what it writes, read-only.
 
-`ingest` does not know the `.col` format (ADR 0065), with three
-allow-listed exceptions, all until `compact` runs as its own process: `LogWriter`
-checks and skims a `.col` it seals or deletes, and `compactor.py` and
-`build_child.py` import the build.
+`ingest` does not know the `.col` format (ADR 0065), with four
+allow-listed exceptions of its own, all until `compact` runs as its own
+process: `compaction.py` writes and seals a `.col`, `log_writer.py` skims one
+it deletes, and `compactor.py` and `build_child.py` import the build.
 
 ## Ports and adapters
 
