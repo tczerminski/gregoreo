@@ -471,8 +471,7 @@ class TenantLog:
         self._dropped: int | None = None
         # The first replayed segment's snapshot, read by recover (the oldest
         # retained with `full_read`, H in a local start): what the store
-        # seeds the scraping leaders from, and recovery checks them from
-        # (docs/adr/0034).
+        # seeds the scraping leaders from, and recovery checks them from (docs/adr/0034).
         self._first: Snapshot | None = None
         # Set by finish_recovery, after recover's events have all been read:
         # only then are the active segment's hash and events start known and
@@ -1630,14 +1629,13 @@ class TenantLog:
             # of the replay, unless a fact in the active segment deleted it.
             entry = self._listed.get(start)
             self._newest[start] = None if entry is None else entry.newest_timestamp
-        # docs/adr/0034. The first replayed segment's snapshot too, now,
-        # before any event: the store seeds the scraping leaders and each series'
-        # newest sample from it before it replays, and _replay checks every
-        # leader change from it. Strictly, as _replay reads a closed segment;
-        # only its head is read here. In a local start that is H's: the
-        # leaders' seed is trusted as every other snapshot field is (docs/adr/0042,
-        # "What a local start trusts"), and `verify` checks it against the
-        # snapshots before it.
+        # docs/adr/0034. The first replayed segment's snapshot too, now, before any
+        # event: the store seeds the scraping leaders and each series' newest sample
+        # from it before it replays, and _replay checks every leader change from it.
+        # Strictly, as _replay reads a closed segment; only its head is read here.
+        # In a local start that is H's: the leaders' seed is trusted as every other
+        # snapshot field is (docs/adr/0042, "What a local start trusts"), and
+        # `verify` checks it against the snapshots before it.
         first = self._replayed[0]
         if first == next(reversed(self._files)):
             self._first = snapshot
