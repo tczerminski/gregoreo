@@ -5,7 +5,14 @@ import hashlib
 
 import pytest
 
-from gregoreo.facts.domain import Labels, RetentionForced, SampleAppended, SeriesDefined, SeriesId
+from gregoreo.facts.domain import (
+    Labels,
+    RetentionForced,
+    SampleAppended,
+    SeriesDefined,
+    SeriesDropped,
+    SeriesId,
+)
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.catalog import (
     CatalogHeader,
@@ -29,7 +36,7 @@ from tests.log_tools import delete_first as _delete
 from tests.log_tools import recovered as _recovered
 from tests.log_tools import segment_definitions as _segment_definitions
 from tests.log_tools import segment_file as _segment
-from tests.stores import events_from, open_test_store, whole_records, writer_of
+from tests.stores import events_from, log_of, open_test_store, whole_records, writer_of
 from tests.stores import forget as _forget
 from tests.test_compacted import with_offsets
 
@@ -110,6 +117,31 @@ def test_a_repaired_definition_lets_its_segment_go() -> None:
     _delete(log, log.segments()[0].start)
     assert _segment(0) not in m.names()
     assert [e.series_id for e in _catalog(m).values()] == [1]
+    store.close()
+
+
+def test_a_repaired_drop_takes_its_series_out_of_the_catalog() -> None:
+    m = MemoryMedium()
+    with open_memory_store(m, segment_size=64) as s:
+        s.append(CPU, 1, 1.0)
+        s.append(MEM, 1, 1.0)
+        s.drop_series(CPU, "gone")
+    *held, drop = whole_records(m, CATALOG)
+    assert drop[1] == RecordType.CATALOG_DROPS
+    m.replace(CATALOG, held)  # the drop never got there
+    store = open_test_store(m, segment_size=64)
+    dropped = next(r.lsn for r in log_of(store).replay(0) if isinstance(r.event, SeriesDropped))
+    log = writer_of(store)
+    t = 2
+    while log.segments()[0].start <= dropped:
+        store.append(MEM, t, 1.0)
+        t += 1
+        if len(log.segments()) > 1:
+            _delete(log, log.segments()[0].start)
+    assert log.compact_catalog(3) is True
+    [generation] = medium_tools.generations(m)
+    left = [r for r in whole_records(m, generation) if r[1] == RecordType.DEFINITIONS]
+    assert [e.series_id for _, rtype, p in left for _, e in decode_catalog(rtype, p)] == [2]
     store.close()
 
 
