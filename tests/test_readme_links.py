@@ -152,13 +152,19 @@ def test_the_readme_has_links_to_check() -> None:
         ("Quick start", "quick-start"),
         ("Why write-path alerting?", "why-write-path-alerting"),
         ("`verify`: the full check a start skips", "verify-the-full-check-a-start-skips"),
-        ("HA pairs of scrapers", "ha-pairs-of-scrapers"),
+        ("Scraping clusters", "scraping-clusters"),
         ("[ADR 0040](adr/0040.md) and .col", "adr-0040-and-col"),
         ("snake_case and kebab-case", "snake_case-and-kebab-case"),
     ],
 )
 def test_slugs_follow_githubs_rules(heading: str, expected: str) -> None:
     assert slug(heading) == expected
+
+
+def test_the_features_page_describes_scraping_clusters_under_their_name() -> None:
+    found = anchors(ROOT / "docs/features.md")
+    assert "scraping-clusters" in found
+    assert "ha-pairs-of-scrapers" not in found
 
 
 def test_a_code_span_that_wraps_hides_its_brackets_and_keeps_the_links_after_it(

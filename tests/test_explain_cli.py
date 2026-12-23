@@ -232,7 +232,7 @@ def test_the_text_marks_derived_claims_and_context(
         f"blocked     decisions at LSN {opened} wait behind the failing delivery"
         f" (derived from the fact at LSN {blocked['fact']})"
     ) in lines
-    assert any(" ha_leader_changed (context) " in line and '"NaN"' in line for line in lines)
+    assert any(" scraping_leader_changed (context) " in line and '"NaN"' in line for line in lines)
     assert "deliveries  none" in lines
     assert "frozen" not in out.lower(), out
     code, out, _ = run(capsys, "nanny", "--group", episode.group_key, "--data", str(data), "--json")

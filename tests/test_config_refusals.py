@@ -435,10 +435,10 @@ PAST_MAX_IN_THE_TENANT = [
     ('{"future_margin": 1e400}', f"inf {TENANT_DURATION}"),
     ('{"max_disk_bytes": 1e400}', "'max_disk_bytes' must be a positive integer"),
     ('{"segment_size": 1e400}', "'segment_size' must be a positive integer"),
-    ('{"ha": 1e400}', "'ha' must be an object"),
-    ('{"ha": {"cluster_label": 1e400}}', "'ha.cluster_label' must be a string"),
-    ('{"ha": {"replica_label": 1e400}}', "'ha.replica_label' must be a string"),
-    ('{"ha": {"failover_timeout": 1e400}}', f"inf {TENANT_DURATION}"),
+    ('{"scrapers": 1e400}', "'scrapers' must be an object"),
+    ('{"scrapers": {"cluster_label": 1e400}}', "'scrapers.cluster_label' must be a string"),
+    ('{"scrapers": {"replica_label": 1e400}}', "'scrapers.replica_label' must be a string"),
+    ('{"scrapers": {"failover_timeout": 1e400}}', f"inf {TENANT_DURATION}"),
     ("1e400", "expected a JSON object"),
 ]
 

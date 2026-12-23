@@ -373,7 +373,7 @@ class Gregoreo:
         # states) that recovery checks against the replay.
         tenant: dict[str, Any] = {"segment_size": segment_size}
         if scrapers is not None:
-            tenant["ha"] = scrapers
+            tenant["scrapers"] = scrapers
         (directory / "tenant.json").write_text(json.dumps(tenant))
         (directory / "checks").mkdir()
         for check in (NEVER, *checks):

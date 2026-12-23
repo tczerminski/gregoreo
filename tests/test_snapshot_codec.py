@@ -714,22 +714,28 @@ def test_bytes_the_encoder_never_writes_are_corruption(payloads: list[bytes]) ->
     [
         (
             _body(scrapers=b"", leaders=b"", problems=b"", manifest=b""),
-            "truncated HA config",
+            "truncated scrapers' config",
         ),  # the body ends before it
-        (_body(scrapers=b"\x02"), "bad HA config flag 2"),
+        (_body(scrapers=b"\x02"), "bad scrapers' config flag 2"),
         (
             _body(scrapers=_scrapers()[:-1], leaders=b"", problems=b"", manifest=b""),
-            "truncated HA config",
+            "truncated scrapers' config",
         ),  # timeout cut
-        (_body(scrapers=_scrapers(replica=b"c")), "HA config not as we write them: .*must differ"),
+        (
+            _body(scrapers=_scrapers(replica=b"c")),
+            "scrapers' config not as we write them: .*must differ",
+        ),
         (
             _body(scrapers=_scrapers(timeout=0)),
-            "HA config not as we write them: .*failover_timeout",
+            "scrapers' config not as we write them: .*failover_timeout",
         ),
         (_body(scrapers=_scrapers(cluster=b"\xff")), "bad string"),
         (_body(leaders=b""), "truncated snapshot"),
-        (_body(leaders=_n(2, _leader("y"), _leader("x"))), "HA leaders not sorted or not unique"),
-        (_body(leaders=_n(2, _leader("x"), _leader("x", "b"))), "HA leaders not sorted"),
+        (
+            _body(leaders=_n(2, _leader("y"), _leader("x"))),
+            "scraping leaders not sorted or not unique",
+        ),
+        (_body(leaders=_n(2, _leader("x"), _leader("x", "b"))), "scraping leaders not sorted"),
         (_body(leaders=_n(1, _leader("x")[:-1])), "truncated snapshot"),
         (_body(leaders=_n(1, _str("x")), problems=b"", manifest=b""), "truncated string"),
     ],

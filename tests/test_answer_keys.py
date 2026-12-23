@@ -84,10 +84,12 @@ ROWS = {
         FACTS, "SegmentCompactedRow", f"{HEAD} start end physical_hash size", HEAD_OPTIONAL
     ),
     "delivered": _part(FACTS, "DeliveredRow", f"{HEAD} up_to deliveries", HEAD_OPTIONAL),
-    "ha_leader_changed": _part(
+    "scraping_leader_changed": _part(
         FACTS, "ScrapingLeaderChangedRow", f"{HEAD} cluster previous leader sample", HEAD_OPTIONAL
     ),
-    "ha_config_applied": _part(FACTS, "ScrapersConfigAppliedRow", f"{HEAD} config", HEAD_OPTIONAL),
+    "scrapers_config_applied": _part(
+        FACTS, "ScrapersConfigAppliedRow", f"{HEAD} config", HEAD_OPTIONAL
+    ),
     "check_quarantined": _part(
         FACTS, "CheckQuarantinedRow", f"{HEAD} identity failed_lsn failure error", HEAD_OPTIONAL
     ),
@@ -192,8 +194,8 @@ NESTED: dict[str, dict[str, tuple[str, str]]] = {
         "position": ("PositionObject", "one"),
     },
     "delivered": {"deliveries": ("RoundDelivery", "list")},
-    "ha_leader_changed": {"sample": ("InputSample", "one")},
-    "ha_config_applied": {"config": ("ScrapersPolicy", "one")},
+    "scraping_leader_changed": {"sample": ("InputSample", "one")},
+    "scrapers_config_applied": {"config": ("ScrapersPolicy", "one")},
     "check_quarantined": {"failure": ("FailureObject", "one")},
     "delivery_failing": {"notification": ("FailingNotification", "one")},
     "Change": {"difference": ("Difference", "list")},

@@ -142,6 +142,18 @@ def test_the_page_leads_back_to_the_status_page_and_says_its_lsn(
     assert f"as of LSN {lsns[-1]}" in said, said
 
 
+def test_the_heading_names_the_facts_the_timeline_holds(
+    dropped: tuple[Path, list[int]],
+) -> None:
+    data, lsns = dropped
+    [heading] = page(data, lsns[-1] + 1).by_id("timeline").tagged("h2")
+    assert heading.attrs["title"] == (
+        "the facts of no one check or alert: drops, retention, compaction, scraping leaders,"
+        " delivery trouble, configs that change no check; a check's and an alert's facts are"
+        " on their pages"
+    )
+
+
 @pytest.mark.parametrize("value", ["abc", "", "-1", "01", "1.5", "+2", "9" * 30])
 def test_a_malformed_before_is_the_bad_address_page(
     dropped: tuple[Path, list[int]], value: str

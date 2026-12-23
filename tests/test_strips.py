@@ -512,7 +512,7 @@ def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two() -> None:
         "error": "E: x",
     }
     leader: ScrapingLeaderChangedRow = {
-        "kind": "ha_leader_changed",
+        "kind": "scraping_leader_changed",
         "lsn": 3,
         "at": 300,
         "clock": "data",
@@ -536,7 +536,7 @@ def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two() -> None:
         ("ok", 500, 1_000),
     ]
     drawn = episode_strip(found, 0, 1_000, 800)
-    assert "HA leader a → b (context)" in drawn
+    assert "scraping leader a → b (context)" in drawn
     assert_every_state_segment_has_text(drawn)
 
 
@@ -594,7 +594,7 @@ def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail() -> None:
         "error": "E: x",
     }
     leader: ScrapingLeaderChangedRow = {
-        "kind": "ha_leader_changed",
+        "kind": "scraping_leader_changed",
         "lsn": 3,
         "at": 300,
         "clock": "data",

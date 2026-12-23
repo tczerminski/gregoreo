@@ -1135,7 +1135,7 @@ EVENT_KINDS = {
     "check_quarantined",
     "delivery_failing",
     "delivery_restored",
-    "ha_leader_changed",
+    "scraping_leader_changed",
 }
 """The fact kinds the event lane draws (with each delivery): a config change
 is the version lane's."""
@@ -1180,7 +1180,7 @@ KIND_WORDS = {
     "check_quarantined": "quarantined",
     "delivery_failing": "delivery failing",
     "delivery_restored": "delivery restored",
-    "ha_leader_changed": "HA leader",
+    "scraping_leader_changed": "scraping leader",
     "delivery": "delivered",
 }
 """What an event icon's title calls its fact: the words the legend gave it."""
@@ -1339,7 +1339,7 @@ def test_every_kind_of_event_has_an_icon_that_names_its_fact(board: Board) -> No
         | {"error": "E: x", "failure": None},
         {**wall, "kind": "delivery_failing", "lsn": decision["lsn"] + 4, "error": "down"},
         {**wall, "kind": "delivery_restored", "lsn": decision["lsn"] + 5},
-        {**wall, "kind": "ha_leader_changed", "lsn": decision["lsn"] + 6}
+        {**wall, "kind": "scraping_leader_changed", "lsn": decision["lsn"] + 6}
         | {"previous": "n1", "leader": "n2"},
     ]
     every = e | {"facts": rows}

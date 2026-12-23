@@ -503,7 +503,7 @@ def test_verify_refuses_an_audit_leading_the_log() -> None:
 
 def test_verify_refuses_a_snapshot_whose_scraping_leaders_disagree() -> None:
     m, start = _damaged("scraping_leaders")
-    _refuses(m, start, "HA leaders in segment")
+    _refuses(m, start, "the scraping leaders in segment")
 
 
 def test_verify_refuses_a_check_section_not_of_its_type() -> None:

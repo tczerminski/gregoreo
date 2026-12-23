@@ -487,7 +487,7 @@ def test_scrapers_config_applied_is_laid_out_as_documented() -> None:
 def test_an_scrapers_config_that_cannot_be_written_is_refused() -> None:
     with pytest.raises(ValueError, match="string too long"):
         encode_scrapers_config_applied(ScrapersConfigApplied(ScrapersConfig("c" * 0x10000), 0))
-    with pytest.raises(ValueError, match="can't be encoded"):
+    with pytest.raises(ValueError, match=r"^scrapers' config can't be encoded"):
         encode_scrapers_config_applied(ScrapersConfigApplied(None, 2**63))
 
 
@@ -509,15 +509,15 @@ def test_the_control_for_the_damaged_scrapers_configs_is_valid() -> None:
 @pytest.mark.parametrize(
     ("payload", "match"),
     [
-        (_scrapers_config()[:7], "^truncated HA config record$"),  # cut inside AT
-        (_scrapers_config()[:8], "^truncated HA config$"),  # no flag
-        (_scrapers_config(flag=2), "bad HA config flag 2"),
-        (_scrapers_config()[:-1], "^truncated HA config$"),  # timeout cut
+        (_scrapers_config()[:7], "^truncated scrapers' config record$"),  # cut inside AT
+        (_scrapers_config()[:8], "^truncated scrapers' config$"),  # no flag
+        (_scrapers_config(flag=2), "bad scrapers' config flag 2"),
+        (_scrapers_config()[:-1], "^truncated scrapers' config$"),  # timeout cut
         (_scrapers_config(replica=b"\xff"), "bad string"),
-        (_scrapers_config(flag=0, tail=b"\x00"), "trailing bytes in HA config record"),
-        (_scrapers_config(tail=b"\x00"), "trailing bytes in HA config record"),
-        (_scrapers_config(replica=b"c"), "HA config not as we write them: .*must differ"),
-        (_scrapers_config(timeout=0), "HA config not as we write them: .*failover_timeout"),
+        (_scrapers_config(flag=0, tail=b"\x00"), "trailing bytes in scrapers' config record"),
+        (_scrapers_config(tail=b"\x00"), "trailing bytes in scrapers' config record"),
+        (_scrapers_config(replica=b"c"), "scrapers' config not as we write them: .*must differ"),
+        (_scrapers_config(timeout=0), "scrapers' config not as we write them: .*failover_timeout"),
     ],
 )
 def test_a_damaged_scrapers_config_record_is_corruption(payload: bytes, match: str) -> None:

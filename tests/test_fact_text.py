@@ -12,6 +12,8 @@ from gregoreo.query.application.fact_text import glyph, title, words
 from gregoreo.query.application.facts import (
     CheckQuarantinedRow,
     FactHead,
+    ScrapersConfigAppliedRow,
+    ScrapingLeaderChangedRow,
     TransitionRow,
     TTLDropRow,
 )
@@ -91,6 +93,38 @@ def test_a_delivery_sent_again_says_how_often_and_a_bare_quarantine_has_no_sampl
     assert words(quarantine) == "quarantined cpu@v1 from LSN 4: E: x"
     # Coloured as the check axis' quarantined state, by its state class.
     assert glyph(quarantine) == ("◐", "st-quarantined")
+
+
+def test_a_scraping_leader_change_names_its_cluster_and_both_replicas() -> None:
+    row: ScrapingLeaderChangedRow = {
+        **HEAD,
+        "kind": "scraping_leader_changed",
+        "cluster": "eu",
+        "previous": "a",
+        "leader": "b",
+        "sample": {"labels": {"__name__": "up"}, "value": 1.0, "timestamp": 300},
+    }
+    assert words(row) == "scraping cluster eu: leader a → b"
+    assert glyph(row) == ("⇄", "muted")
+
+
+def test_a_scrapers_config_says_its_labels_and_timeout_or_that_it_is_off() -> None:
+    row: ScrapersConfigAppliedRow = {
+        **HEAD,
+        "kind": "scrapers_config_applied",
+        "config": {
+            "cluster_label": "gregoreo_cluster",
+            "replica_label": "__replica__",
+            "failover_timeout_ms": 30_000,
+        },
+    }
+    assert words(row) == (
+        "scrapers' config: cluster label gregoreo_cluster, replica label __replica__,"
+        " failover after 30000 ms"
+    )
+    assert glyph(row) == ("⇄", "muted")
+    row["config"] = None
+    assert words(row) == "scrapers' config: off"
 
 
 def test_titles_say_their_clock_or_that_there_is_none() -> None:

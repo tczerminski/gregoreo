@@ -578,7 +578,9 @@ def test_a_change_without_its_sample_in_the_log_refuses_to_open() -> None:
     m = _with_change(change)
     lsn = _raw_lsn(m, change)
     assert _audited_to(m) < lsn  # the audit lags: the change is the catch-up's
-    restart_tools.refuses(m, f"an HA leader change at LSN {lsn} without its sample", opener=_open)
+    restart_tools.refuses(
+        m, f"a scraping leader change at LSN {lsn} without its sample", opener=_open
+    )
 
 
 def _change_then(
@@ -620,7 +622,7 @@ def test_a_change_not_followed_by_its_sample_in_its_record_is_refused(
     change = ScrapingLeaderChanged("eu", "a", "b", 2)
     m = _change_then(change, after)
     restart_tools.refuses(
-        m, f"an HA leader change at LSN {_raw_lsn(m, change)} without its sample", opener=_open
+        m, f"a scraping leader change at LSN {_raw_lsn(m, change)} without its sample", opener=_open
     )
 
 
@@ -652,13 +654,17 @@ def _damage_newest_snapshot(m: MemoryMedium, **change: Any) -> None:
 def test_snapshot_leaders_disagree_with_replay() -> None:
     m = _rolled()
     _damage_newest_snapshot(m, scraping_leaders={"eu": ("b", 3)})
-    restart_tools.refuses(m, "leaders .* disagree", opener=_open, segment_size=32)
+    restart_tools.refuses(
+        m, "the scraping leaders in segment .* disagree", opener=_open, segment_size=32
+    )
 
 
 def test_snapshot_scrapers_config_disagrees_with_replay() -> None:
     m = _rolled()
     _damage_newest_snapshot(m, scrapers_config=ScrapersConfig(failover_timeout_ms=31_000))
-    restart_tools.refuses(m, "HA config .* disagrees", opener=_open, segment_size=32)
+    restart_tools.refuses(
+        m, "the scrapers' config in segment .* disagrees", opener=_open, segment_size=32
+    )
 
 
 @pytest.mark.parametrize("full_read", [True, False])

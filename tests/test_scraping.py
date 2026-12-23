@@ -318,11 +318,17 @@ def test_scrapers_config_defaults_follow_adr_0035() -> None:
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
-        ({"cluster_label": ""}, "label names must not be empty"),
-        ({"replica_label": ""}, "label names must not be empty"),
+        ({"cluster_label": ""}, "^the cluster label and the replica label must not be empty$"),
+        ({"replica_label": ""}, "^the cluster label and the replica label must not be empty$"),
         ({"cluster_label": "x", "replica_label": "x"}, "must differ"),
-        ({"cluster_label": "__name__"}, "can't be '__name__'"),
-        ({"replica_label": "__name__"}, "can't be '__name__'"),
+        (
+            {"cluster_label": "__name__"},
+            "^neither the cluster label nor the replica label can be '__name__'$",
+        ),
+        (
+            {"replica_label": "__name__"},
+            "^neither the cluster label nor the replica label can be '__name__'$",
+        ),
         ({"failover_timeout_ms": 0}, "failover_timeout"),
         ({"failover_timeout_ms": 2**64}, "failover_timeout"),
     ],

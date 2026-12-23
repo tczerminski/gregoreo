@@ -834,7 +834,7 @@ def test_an_scraping_leader_change_is_context_and_its_nan_sample_a_string(data: 
     [transition, change] = found["facts"]
     assert transition["role"] == "cause"
     assert change == {
-        "kind": "ha_leader_changed",
+        "kind": "scraping_leader_changed",
         "lsn": change["lsn"],
         "at": 40_000,
         "clock": "data",
@@ -1324,7 +1324,7 @@ def test_every_shard_fact_kind_reads_on_its_own() -> None:
     ][::-1]
     assert rows == [
         {
-            "kind": "ha_config_applied",
+            "kind": "scrapers_config_applied",
             "lsn": 1,
             "at": 10,
             "clock": "wall",
@@ -1334,7 +1334,7 @@ def test_every_shard_fact_kind_reads_on_its_own() -> None:
                 "failover_timeout_ms": 30_000,
             },
         },
-        {"kind": "ha_config_applied", "lsn": 2, "at": 20, "clock": "wall", "config": None},
+        {"kind": "scrapers_config_applied", "lsn": 2, "at": 20, "clock": "wall", "config": None},
         {
             "kind": "ttl_drop",
             "lsn": 3,

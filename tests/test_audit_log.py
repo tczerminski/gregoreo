@@ -1258,7 +1258,11 @@ def test_scraping_facts_are_audited_and_read_on_their_own(
             struct.pack("<QB", 1, 1) + b"".join(struct.pack("<H", 1) + b"a" for _ in range(3)),
             "not as we write them",
         ),
-        (AuditKind.SCRAPERS_CONFIG_APPLIED, struct.pack("<qB", 0, 3), "bad HA config flag 3"),
+        (
+            AuditKind.SCRAPERS_CONFIG_APPLIED,
+            struct.pack("<qB", 0, 3),
+            "bad scrapers' config flag 3",
+        ),
         (AuditKind.SCRAPERS_CONFIG_APPLIED, struct.pack("<qB", 0, 0) + b"x", "trailing bytes"),
     ],
 )
@@ -1308,7 +1312,7 @@ def test_an_scraping_leader_change_handed_over_without_its_sample_is_not_encoded
     # Why a refusal and not an empty sample: an entry that hides that its cause
     # is unknown is worse than a write that fails loudly (the drop's labels
     # are refused the same way).
-    with pytest.raises(ValueError, match=r"^an HA leader change at LSN 1 without its sample$"):
+    with pytest.raises(ValueError, match=r"^a scraping leader change at LSN 1 without its sample$"):
         encode_entry(Audited(1, ScrapingLeaderChanged("eu", None, "a", 1)))
 
 
