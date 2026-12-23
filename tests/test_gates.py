@@ -13,8 +13,9 @@ import re
 import shlex
 import tomllib
 from collections import Counter
+from itertools import pairwise
 
-from tests.test_ci_partition import collected, pytest_arguments
+from tests.test_ci_partition import WORKFLOWS, collected, parse, pytest_arguments
 from tests.test_vulture_gate import ROOT, compose_gates
 
 SUITE = (
@@ -97,3 +98,30 @@ def test_pytest_xdist_is_in_the_dev_group_only() -> None:
         if any(re.match(r"pytest-xdist\b", str(requirement)) for requirement in requirements)
     ]
     assert holding == ["dev"]
+
+
+def test_a_hung_gate_prints_its_stacks_before_ci_cancels_the_job() -> None:
+    # The limit runs from the hung test's own start, which may be late in the
+    # job: at most half the job's timeout leaves the other half to get there.
+    limit = PROJECT["tool"]["pytest"]["ini_options"]["faulthandler_timeout"]
+    job = parse((WORKFLOWS / "ci.yml").read_text())["jobs"]["test"]
+    assert 0 < 2 * limit <= 60 * int(job["timeout-minutes"])
+
+
+def test_the_nightly_time_lapses_have_a_limit_above_their_longest_test() -> None:
+    # The gates' limit would print stacks in the middle of a sound time-lapse.
+    longest = 1414  # seconds, measured
+    nightly = parse((WORKFLOWS / "nightly.yml").read_text())
+    [arguments] = [
+        arguments
+        for job in nightly["jobs"].values()
+        for step in job["steps"]
+        for arguments in pytest_arguments(step.get("run") or "")
+        if "timelapse" in arguments
+    ]
+    limits = [
+        int(value.removeprefix("faulthandler_timeout="))
+        for option, value in pairwise(arguments)
+        if option == "-o" and value.startswith("faulthandler_timeout=")
+    ]
+    assert [limit > longest for limit in limits] == [True], limits
