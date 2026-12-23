@@ -1,0 +1,1004 @@
+"""`LogReader`: a log read by a class that cannot write.
+
+What it answers is held to what the scenario wrote, never to another class's
+answer; what it touches is seen at the medium's port (`medium_tools.PortSpy`)
+and in the bytes. Then the hand-over: the reader owns every file it opened
+until `take_over` or `take_begun` gives them away, and whoever owns a file
+closes it, whatever failed.
+
+`TenantLog` is the writer here, composed over a reader: the last part holds
+that what it opened is closed after a failure at any call of the port.
+"""
+
+import contextlib
+import dataclasses
+import itertools
+import os
+import shutil
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, nullcontext
+from functools import partial
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, NamedTuple, override
+
+import pytest
+
+from gregoreo import ingest
+from gregoreo.facts.domain import (
+    DropReason,
+    Labels,
+    Recorded,
+    SampleAppended,
+    SegmentCompacted,
+    SeriesDefined,
+    SeriesDropped,
+    SeriesId,
+)
+from gregoreo.facts.domain.events import DomainEvent
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.catalog import catalog_name
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.medium import TORN, Medium, MemoryMedium, Torn
+from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
+from gregoreo.facts.infrastructure.tenant_log import LogNotCreated, TenantLog, empty_snapshot
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
+from gregoreo.query.application.chart import LogRefused
+from gregoreo.query.infrastructure.series_log import LogSeries
+from gregoreo.verify import verify_log
+from tests.disk_faults import CachingOps, for_each_syscall_failure
+from tests.faults import for_each_failure
+from tests.medium_tools import PortSpy, files
+from tests.stores import (
+    compact_inline,
+    copied,
+    delete_oldest,
+    forget,
+    read_segment,
+    tenant_log,
+    with_log,
+)
+
+if TYPE_CHECKING:
+    from gregoreo.facts.infrastructure.log_reader import LogReader
+
+SIZE = 256
+LOG = bytes(range(16))
+HOSTS = ({"__name__": "cpu", "host": "a"}, {"__name__": "cpu", "host": "b"})
+MEDIA = ["memory", "disk"]
+
+type Sample = tuple[int, int, int, float]  # LSN, series ID, timestamp, value
+
+
+def _reader(medium: Medium, **options: bool) -> LogReader:
+    from gregoreo.facts.infrastructure.log_reader import LogReader
+
+    return LogReader(medium, **options)
+
+
+def _open(kind: str, root: Path) -> AbstractContextManager[MemoryMedium | DiskMedium]:
+    """A medium that lets itself be written: a reader is not held back by it."""
+    return DiskMedium(root, base_of) if kind == "disk" else nullcontext(MemoryMedium())
+
+
+def _held(medium: MemoryMedium | DiskMedium, root: Path) -> dict[str, Any]:
+    """All the medium holds, byte for byte (record for record in memory)."""
+    return files(medium) if isinstance(medium, MemoryMedium) else _tree(root)
+
+
+def _tree(root: Path) -> dict[str, bytes | None]:
+    return {
+        str(path.relative_to(root)): path.read_bytes() if path.is_file() else None
+        for path in root.rglob("*")
+    }
+
+
+def _samples(events: Iterator[Recorded[DomainEvent]] | list[Recorded[DomainEvent]]) -> list[Sample]:
+    return [
+        (r.lsn, r.event.series_id, r.event.sample.timestamp, r.event.sample.value)
+        for r in events
+        if isinstance(r.event, SampleAppended)
+    ]
+
+
+def _segment_starts(medium: Medium) -> list[int]:
+    return sorted({int(name[4:-4]) for name in medium.names() if name.startswith("wal/")})
+
+
+# --- the logs read ---------------------------------------------------------------
+
+
+class Written(NamedTuple):
+    """What a scenario did: the samples the store acknowledged, the segments it
+    compacted, and how many bytes of a torn write follow the last record."""
+
+    samples: list[Sample]
+    compacted: set[int]
+    torn: int
+
+
+def _store(
+    medium: Medium, clock: Callable[[], int], retention: Retention | None = None
+) -> TimeSeriesStore:
+    log = TenantLog(medium, SIZE, new_log_id=lambda: LOG)
+    store = ingest.open_store_over(log, (), None, clock, retention=retention, scrapers=None)
+    return with_log(store, log, medium)
+
+
+def _batch(t: int) -> list[tuple[dict[str, str], int, float]]:
+    return [(labels, t, t + i / 4) for i, labels in enumerate(HOSTS)]
+
+
+def _write(medium: MemoryMedium | DiskMedium, case: str, root: Path) -> Written:
+    samples: list[Sample] = []
+    done: set[int] = set()
+
+    def write(store: TimeSeriesStore, t: int) -> None:
+        for i, lsn in enumerate(store.append_batch(_batch(t)).lsns):
+            assert lsn is not None
+            samples.append((lsn, i + 1, t, t + i / 4))
+
+    with _store(medium, lambda: 1_000) as store:
+        for t in range(1, 2 if case == "one segment" else 19):
+            write(store, t)
+        if case in ("compacted", "deleted"):
+            for _ in range(2):
+                start = compact_inline(store)
+                assert start is not None
+                done.add(start)
+            write(store, 19)
+        if case == "deleted":
+            delete_oldest(tenant_log(store))
+            write(store, 20)
+    if case != "torn":
+        return Written(samples, done, 0)
+    active = segment_name(_segment_starts(medium)[-1])
+    if isinstance(medium, MemoryMedium):
+        medium.tear(active)
+    else:
+        with (root / active).open("ab") as file:
+            file.write(bytes(TORN.size))
+    return Written(samples, done, TORN.size)
+
+
+CASES = ["one segment", "rolled", "compacted", "deleted", "torn"]
+
+
+def _newest(samples: list[Sample]) -> int | None:
+    return max((t for _, _, t, _ in samples), default=None)
+
+
+@pytest.mark.parametrize("locked", [False, True], ids=["beside a writer", "locked"])
+@pytest.mark.parametrize("full_read", [False, True], ids=["local", "full"])
+@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize("kind", MEDIA)
+def test_a_reader_answers_what_was_written_and_changes_nothing(
+    tmp_path: Path, kind: str, case: str, *, full_read: bool, locked: bool
+) -> None:
+    with _open(kind, tmp_path) as medium:
+        written = _write(medium, case, tmp_path)
+        before = _held(medium, tmp_path)
+        starts = _segment_starts(medium)
+        assert (len(starts) > 4) == (case != "one segment")
+        assert (starts[0] > 0) == (case == "deleted")
+        spy = PortSpy(medium)
+        log = _reader(spy, full_read=full_read, locked=locked)
+
+        snapshot, events = log.recover()
+        replayed = starts if full_read else starts[-2:]
+        assert log.replay_starts() == replayed
+
+        def before_lsn(lsn: int) -> dict[int, int]:
+            """Each series' newest sample time below `lsn`."""
+            return {sid: t for at, sid, t, _ in written.samples if at < lsn}
+
+        assert (snapshot.lsn, snapshot.last_timestamps) == (starts[-1], before_lsn(starts[-1]))
+        first = log.first_snapshot()
+        assert (first.lsn, first.last_timestamps) == (replayed[0], before_lsn(replayed[0]))
+
+        read = list(events)
+        assert _samples(read) == [s for s in written.samples if s[0] >= replayed[0]]
+        defined = [r.event for r in read if isinstance(r.event, SeriesDefined)]
+        assert [(d.series_id, d.labels) for d in defined] == [
+            (i, Labels.of(labels)) for i, labels in enumerate(HOSTS, 1)
+        ]
+        entries = [e for _, e in log.catalog_entries()]
+        assert entries == defined
+
+        def inside(start: int, end: int) -> list[Sample]:
+            return [s for s in written.samples if start <= s[0] < end]
+
+        name = {s: compacted_name(s) if s in written.compacted else segment_name(s) for s in starts}
+        end = starts[-1] + medium.size(name[starts[-1]]) - written.torn
+        closed = list(itertools.pairwise(starts))
+        assert log.replayed_to() == end
+        assert log.log_id == LOG
+        assert log.gone() == {}
+        assert [
+            (e.start, e.end, e.newest_timestamp, e.compacted, e.size) for e in log.manifest()
+        ] == [
+            (s, e, _newest(inside(s, e)), s in written.compacted, medium.size(name[s]))
+            for s, e in closed
+        ]
+        if not written.torn:  # the active one's end waits for the cut
+            assert [
+                (s.start, s.end, s.name, s.newest_timestamp, s.compacted) for s in log.segments()
+            ] == [
+                (s, e, name[s], _newest(inside(s, e)), s in written.compacted)
+                for s, e in [*closed, (starts[-1], end)]
+            ]
+        for start, stop in [*closed, (starts[-1], end)]:
+            head = log.snapshot_of(start)
+            assert (head.lsn, head.last_timestamps) == (start, before_lsn(start))
+            assert list(log.segment_series(start, [2, 1], 0, 100)) == [
+                (sid, t, v) for sid in (1, 2) for _, s, t, v in inside(start, stop) if s == sid
+            ]
+        log.close()
+        assert spy.changes == []
+        assert spy.left_open == []
+        assert _held(medium, tmp_path) == before
+
+
+# --- nothing changes, and every file is closed, whatever is read -----------------
+
+
+MODES = [
+    {"full_read": full_read, "locked": locked}
+    for full_read in (False, True)
+    for locked in (False, True)
+]
+
+
+def _outcome(medium: Medium, **options: bool) -> tuple[Exception | None, list[Sample]]:
+    """One whole read: its refusal, or None and the samples. At the port no call
+    that changes a file, and every file closed once the reader is."""
+    spy = PortSpy(medium)
+    log = _reader(spy, **options)
+    refusal: Exception | None = None
+    samples: list[Sample] = []
+    try:
+        samples = _samples(log.recover()[1])
+    except (WALCorrupted, LogNotCreated) as error:
+        refusal = error
+    log.close()
+    log.close()  # twice is harmless
+    assert spy.changes == [], options
+    assert spy.left_open == [], (options, refusal)
+    return refusal, samples
+
+
+def _create(medium: Medium) -> None:
+    log = TenantLog(medium, SIZE, new_log_id=lambda: LOG)
+    try:
+        for _ in log.recover()[1]:
+            pass
+        log.finish_recovery()
+    finally:
+        log.close()
+
+
+def test_a_log_half_created_in_memory_is_no_log_and_is_left_as_found() -> None:
+    said: set[str] = set()
+
+    def check(medium: MemoryMedium) -> None:
+        before = files(medium)
+        for options in MODES:
+            refusal, samples = _outcome(medium, **options)
+            assert samples == []
+            assert refusal is None or isinstance(refusal, LogNotCreated)
+            said.add(str(refusal))
+        assert files(medium) == before
+
+    assert for_each_failure(_create, check, deletes=True) > 4
+    assert said == {
+        "the log is not created yet: no complete catalog generation",
+        "the log is not created yet: no segment",
+        "the log is not created yet: segment 0 has no complete snapshot, "
+        "and nothing was ever acknowledged in it",
+        "None",  # created: the last write of a creation is its snapshot's end
+    }
+
+
+def test_a_log_half_created_on_disk_is_no_log_and_is_left_as_found() -> None:
+    def create(ops: CachingOps) -> None:
+        with DiskMedium(ops.root, base_of, ops=ops) as medium:
+            _create(medium)
+
+    def check(root: Path) -> None:
+        for read_only in (False, True):
+            with DiskMedium(root, base_of, read_only=read_only) as medium:
+                before = _tree(root)
+                for options in MODES:
+                    refusal, samples = _outcome(medium, **options)
+                    assert samples == []
+                    assert refusal is None or isinstance(refusal, LogNotCreated)
+                assert _tree(root) == before
+
+    assert for_each_syscall_failure(create, check) > 15
+
+
+class History:
+    """A store's whole life, small enough for a crash at each of its writes: rolls,
+    compactions, a series dropped, segments deleted past the TTL and a new
+    catalog generation without the dropped series."""
+
+    def __init__(self) -> None:
+        self.acknowledged: list[Sample] = []
+
+    def __call__(self, medium: MemoryMedium) -> None:
+        self.acknowledged.clear()
+        now = 0
+        with _store(medium, lambda: now, retention=Retention(ttl_ms=12)) as store:
+            for t in range(1, 41):
+                now = t
+                hosts = _batch(t) if t < 4 else _batch(t)[:1]  # "b" falls silent
+                for i, lsn in enumerate(store.append_batch(hosts).lsns):
+                    assert lsn is not None
+                    self.acknowledged.append((lsn, i + 1, t, t + i / 4))
+                if t % 4 == 0:
+                    compact_inline(store)
+
+
+def _crash_states() -> list[MemoryMedium]:
+    """The history cut at each of its writes, clean and torn, then whole."""
+    states: list[MemoryMedium] = []
+    for_each_failure(History(), states.append, deletes=True)
+    return states
+
+
+def test_the_history_reaches_every_state_a_reader_may_find() -> None:
+    # What the sweeps below rest on: without these, they would prove less.
+    names = [m.names() for m in _crash_states()]
+    both = [
+        {n[:-4] for n in found if n.endswith(".seg")}
+        & {n[:-4] for n in found if n.endswith(".col")}
+        for found in names
+    ]
+    assert any(both)
+    assert any(sum(n.endswith(".catalog") for n in found) > 1 for found in names)
+    assert catalog_name(0) not in names[-1]
+    assert segment_name(0) not in names[-1]
+    assert any(n.endswith(".col") for n in names[-1])
+
+
+def test_a_reader_changes_nothing_after_a_crash_at_any_write() -> None:
+    history = History()
+
+    def check(medium: MemoryMedium) -> None:
+        before = files(medium)
+        starts = _segment_starts(medium)
+        for options in MODES:
+            refusal, samples = _outcome(medium, **options)
+            if isinstance(refusal, LogNotCreated):
+                assert history.acknowledged == []
+                continue
+            assert refusal is None, (options, refusal)
+            first = starts[0] if options["full_read"] else starts[-1]
+            # At most the write the crash hit, durable and not acknowledged, is more.
+            known = [s for s in history.acknowledged if s[0] >= first]
+            assert [s for s in samples if s[0] >= first][: len(known)] == known
+        assert files(medium) == before
+
+    assert for_each_failure(history, check, deletes=True) > 100
+
+
+def _damaged(medium: MemoryMedium) -> Iterator[tuple[str, MemoryMedium]]:
+    """Each file of the log damaged at each of its records: the record's bytes
+    wrong, the file cut there; and each file gone, or holding another's records."""
+    for name in medium.names():
+        records = medium.content(name)
+        for i, record in enumerate(records):
+            assert not isinstance(record, Torn)
+            wrong = Torn(HEADER_SIZE + len(record[2]))
+            for how, left in {
+                "wrong": [*records[:i], wrong, *records[i + 1 :]],
+                "cut": records[:i],
+            }.items():
+                m = copied(medium)
+                m.replace(name, left, base_of(name))
+                yield f"{name} {how} at {i}", m
+        m = copied(medium)
+        m.delete(name)
+        yield f"{name} gone", m
+        m = copied(medium)
+        other = next(n for n in medium.names() if n != name)
+        m.replace(name, medium.content(other), base_of(name))
+        yield f"{name} holding {other}", m
+
+
+def test_a_reader_that_refuses_a_damaged_log_leaves_it_and_closes_every_file(
+    tmp_path: Path,
+) -> None:
+    whole = MemoryMedium()
+    _write(whole, "deleted", tmp_path)
+    refusals: dict[str, set[str]] = {}
+    for what, medium in _damaged(whole):
+        before = files(medium)
+        for options in MODES:
+            refusal, _ = _outcome(medium, **options)
+            if refusal is not None:
+                kind = "catalog" if what.startswith("series.") else what[:4]
+                refusals.setdefault(kind, set()).add(type(refusal).__name__)
+        assert files(medium) == before, what
+    # The catalog, the audit and the segments: each has refused.
+    assert refusals == {
+        "catalog": {"WALCorrupted"},
+        "audi": {"WALCorrupted"},
+        "wal/": {"WALCorrupted"},
+    }
+
+
+def test_a_reader_leaves_a_damaged_log_on_disk_as_it_found_it(tmp_path: Path) -> None:
+    # The same through real files, by bytes: a medium that may write, so nothing
+    # but the reader keeps them as they are.
+    whole = tmp_path / "whole"
+    whole.mkdir()
+    with DiskMedium(whole, base_of) as medium:
+        _write(medium, "deleted", whole)
+        names = medium.names()
+    refused = 0
+    for i, name in enumerate(names):
+        data = (whole / name).read_bytes()
+        flipped = bytearray(data)
+        flipped[len(data) // 2] ^= 0xFF
+        for how, left in {"flip": bytes(flipped), "cut": data[:-1], "gone": None}.items():
+            root = tmp_path / f"{i}-{how}"
+            shutil.copytree(whole, root)
+            (root / name).unlink()
+            if left is not None:
+                (root / name).write_bytes(left)
+            with DiskMedium(root, base_of) as medium:
+                before = _tree(root)
+                for options in MODES:
+                    refused += isinstance(_outcome(medium, **options)[0], WALCorrupted)
+                assert _tree(root) == before, (name, how)
+    assert refused > len(names)
+
+
+def _each_failure(
+    prepare: Callable[[], MemoryMedium],
+    act: Callable[[PortSpy, Callable[[], None]], Callable[[], None]],
+) -> int:
+    """Fail call 1, 2, 3, ... of what `act` does until it ends with none failed, on a
+    fresh medium each time; after each, what it built is closed, and then no
+    file is open. How many calls had their failure.
+
+    `act(spy, arm)` calls `arm()` where the failures begin, swallows the one
+    that comes, and gives the close of what it built."""
+
+    def closed_after(n: int) -> bool:
+        """Whether call `n` was reached, once everything is closed."""
+        spy = PortSpy(prepare())
+        close = act(spy, lambda: spy.fail_at(n))
+        reached = not spy.failure_pending
+        spy.fail_at(0)  # the close itself is not failed
+        close()
+        assert spy.left_open == [], f"call {n} failed" if reached else "nothing failed"
+        return reached
+
+    return next(n - 1 for n in itertools.count(1) if not closed_after(n))
+
+
+@pytest.mark.parametrize("options", MODES, ids=str)
+def test_a_reader_closes_every_file_after_a_failure_at_any_call(options: dict[str, bool]) -> None:
+    states = _crash_states()
+
+    def act(spy: PortSpy, arm: Callable[[], None]) -> Callable[[], None]:
+        log = _reader(spy, **options)
+        arm()
+        with contextlib.suppress(OSError, LogNotCreated):
+            for _ in log.recover()[1]:
+                pass
+        assert spy.changes == []
+        return log.close
+
+    failed = [_each_failure(partial(copied, m), act) for m in states]
+    assert max(failed) >= 15
+
+
+# --- the hand-over -----------------------------------------------------------------
+
+
+def _rolled(tmp_path: Path, case: str = "deleted") -> MemoryMedium:
+    medium = MemoryMedium()
+    _write(medium, case, tmp_path)
+    return medium
+
+
+@pytest.mark.parametrize("full_read", [False, True], ids=["local", "full"])
+def test_take_over_is_refused_until_every_event_was_read_and_a_second_time(
+    tmp_path: Path, *, full_read: bool
+) -> None:
+    log = _reader(_rolled(tmp_path), full_read=full_read, locked=True)
+    with pytest.raises(RuntimeError):
+        log.take_over()
+    events = log.recover()[1]
+    with pytest.raises(RuntimeError):
+        log.take_over()
+    next(events)
+    with pytest.raises(RuntimeError):
+        log.take_over()
+    assert _samples(events)  # refused, and the read goes on
+    found = log.take_over()
+    from gregoreo.facts.infrastructure.log_reader import LogReader
+
+    assert type(found) is LogReader.Found
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(found, dataclasses.fields(found)[0].name, None)
+    with pytest.raises(RuntimeError):
+        log.take_over()
+
+
+def test_a_refused_log_is_not_taken_over(tmp_path: Path) -> None:
+    medium = _rolled(tmp_path)
+    active = segment_name(_segment_starts(medium)[-1])
+    # The active segment damaged before its last record: refused by the replay.
+    *records, last = medium.content(active)
+    medium.replace(active, [*records[:-1], TORN, last], base_of(active))
+    log = _reader(medium, locked=True)
+    with pytest.raises(WALCorrupted):
+        for _ in log.recover()[1]:
+            pass
+    with pytest.raises(RuntimeError):
+        log.take_over()
+    with pytest.raises(RuntimeError):
+        log.take_begun()
+    log.close()
+
+
+@pytest.mark.parametrize("full_read", [False, True], ids=["local", "full"])
+def test_the_taker_closes_what_the_reader_opened(tmp_path: Path, *, full_read: bool) -> None:
+    medium = _rolled(tmp_path)
+    spy = PortSpy(medium)
+    log = _reader(spy, full_read=full_read, locked=True)
+    for _ in log.recover()[1]:
+        pass
+    # One handle for each file of the log: what is taken over, and no more.
+    assert sorted(spy.left_open) == medium.names()
+    log.take_over()
+    log.close()
+    assert sorted(spy.left_open) == medium.names()
+
+
+def _begun_states() -> dict[str, MemoryMedium]:
+    """A creation cut short, by what it left."""
+    whole = MemoryMedium()
+    _create(whole)
+    catalog = whole.content(catalog_name(0))
+    head = whole.content(segment_name(0))
+    partial = MemoryMedium()
+    partial.replace(catalog_name(0), catalog[:1])
+    no_audit = MemoryMedium()
+    no_audit.replace(catalog_name(0), catalog)
+    no_segment = copied(whole)
+    no_segment.delete(segment_name(0))
+    no_snapshot = copied(whole)
+    no_snapshot.replace(segment_name(0), head[:1])
+    return {
+        "nothing": MemoryMedium(),
+        "partial catalog": partial,
+        "no audit": no_audit,
+        "no segment": no_segment,
+        "no snapshot": no_snapshot,
+    }
+
+
+# What is taken open, for the creation to go on writing: a whole first
+# generation, and the audit if it is there. A partial generation is only a name
+# to delete, as a segment without its snapshot is.
+_TAKEN = {
+    "nothing": [],
+    "partial catalog": [],
+    "no audit": [catalog_name(0)],
+    "no segment": [AUDIT, catalog_name(0)],
+    "no snapshot": [AUDIT, catalog_name(0)],
+}
+
+
+@pytest.mark.parametrize("state", list(_TAKEN))
+@pytest.mark.parametrize("locked", [False, True], ids=["beside a writer", "locked"])
+def test_what_a_creation_left_is_taken_once_after_its_refusal(state: str, *, locked: bool) -> None:
+    from gregoreo.facts.infrastructure.log_reader import LogReader
+
+    medium = _begun_states()[state]
+    before = files(medium)
+    spy = PortSpy(medium)
+    log = _reader(spy, locked=locked)
+    with pytest.raises(RuntimeError):
+        log.take_begun()
+    with pytest.raises(LogNotCreated):
+        log.recover()
+    with pytest.raises(RuntimeError):
+        log.take_over()
+    begun = log.take_begun()
+    assert type(begun) is LogReader.Begun
+    with pytest.raises(RuntimeError):
+        log.take_begun()
+    log.close()
+    assert sorted(spy.left_open) == _TAKEN[state]
+    assert spy.changes == []
+    assert files(medium) == before
+
+
+def test_a_log_that_is_there_was_not_begun(tmp_path: Path) -> None:
+    log = _reader(_rolled(tmp_path), locked=True)
+    events = log.recover()[1]
+    with pytest.raises(RuntimeError):
+        log.take_begun()
+    for _ in events:
+        pass
+    with pytest.raises(RuntimeError):
+        log.take_begun()
+    log.close()
+
+
+@pytest.mark.parametrize("state", list(_TAKEN))
+def test_a_start_creates_the_log_whatever_a_creation_left(state: str) -> None:
+    # The files a creation makes, in its order, and nothing left of the one before.
+    medium = _begun_states()[state]
+    with _store(medium, lambda: 1_000) as store:
+        store.append_batch(_batch(1))
+    assert medium.names() == [AUDIT, catalog_name(0), segment_name(0)]
+    refusal, samples = _outcome(medium, full_read=True)
+    assert refusal is None
+    assert [s[1:] for s in samples] == [(1, 1, 1.0), (2, 1, 1.25)]
+
+
+# --- the writer's reads after it took over -------------------------------------------
+
+
+@pytest.mark.parametrize("kind", MEDIA)
+def test_the_writer_s_reads_see_every_change_it_made(tmp_path: Path, kind: str) -> None:
+    # The log restarted, so its segments were found by a reader; then changed
+    # by the writer: each read sees them as they are now, in whichever form.
+    with _open(kind, tmp_path) as medium:
+        written = list(_write(medium, "rolled", tmp_path).samples)
+        with _store(medium, lambda: 1_000) as store:
+            log = tenant_log(store)
+
+            def reads_agree() -> None:
+                first = _segment_starts(medium)[0]
+                kept = [s for s in written if s[0] >= first]
+                assert _samples(log.replay(0)) == kept
+                read = list(log.read_series([1, 2], 0, 100))
+                assert sorted(read) == sorted((sid, t, v) for _, sid, t, v in kept)
+                hot = log.hot_tail_start()
+                assert hot == _segment_starts(medium)[-2]
+                assert _samples(log.replay(hot)) == [s for s in kept if s[0] >= hot]
+
+            def write(t: int) -> None:
+                for i, lsn in enumerate(store.append_batch(_batch(t)).lsns):
+                    assert lsn is not None
+                    written.append((lsn, i + 1, t, t + i / 4))
+
+            reads_agree()
+            write(30)
+            reads_agree()
+            active, t = _segment_starts(medium)[-1], 31
+            while _segment_starts(medium)[-1] == active:
+                write(t)
+                t += 1
+            reads_agree()
+            start = compact_inline(store)
+            assert start == 0
+            assert segment_name(0) not in medium.names()
+            reads_agree()
+            delete_oldest(log)
+            assert compacted_name(0) not in medium.names()
+            reads_agree()
+            delete_oldest(log)  # one held as its `.seg`
+            write(t)
+            reads_agree()
+
+
+# --- `locked`: who else may change the files ------------------------------------------
+
+
+@pytest.mark.parametrize("which", ["closed", "active"])
+@pytest.mark.parametrize("kind", MEDIA)
+def test_a_file_gone_during_a_full_read_is_noted_beside_a_writer(
+    tmp_path: Path, kind: str, which: str
+) -> None:
+    with _open(kind, tmp_path) as medium:
+        written = _write(medium, "rolled", tmp_path)
+        start = _segment_starts(medium)[1 if which == "closed" else -1]
+        log = _reader(medium, full_read=True)
+        events = log.recover()[1]
+        medium.delete(segment_name(start))
+        assert _samples(events) == written.samples  # read whole by its open handle
+        assert log.gone() == {start: (segment_name(start), False)}
+        log.close()
+
+
+@pytest.mark.parametrize("kind", MEDIA)
+def test_a_file_gone_during_a_locked_full_read_is_refused(tmp_path: Path, kind: str) -> None:
+    # Nothing else deletes under the lock: a file gone is a file lost.
+    with _open(kind, tmp_path) as medium:
+        _write(medium, "rolled", tmp_path)
+        start = _segment_starts(medium)[1]
+        log = _reader(medium, full_read=True, locked=True)
+        events = log.recover()[1]
+        medium.delete(segment_name(start))
+        with pytest.raises(WALCorrupted, match=f"segment {start}: the manifest lists"):
+            for _ in events:
+                pass
+        log.close()
+
+
+@pytest.mark.parametrize("full_read", [False, True], ids=["local", "full"])
+def test_a_col_committed_after_the_listing_is_read_late_beside_a_writer(
+    tmp_path: Path, *, full_read: bool
+) -> None:
+    medium = _rolled(tmp_path, "rolled")
+    with _store(medium, lambda: 1_000) as store:
+        spy = PortSpy(medium)
+        log = _reader(spy, full_read=full_read)
+        events = log.recover()[1]
+        assert compact_inline(store) == 0
+        facts = [r.event for r in events if isinstance(r.event, SegmentCompacted)]
+        assert [f.start for f in facts] == [0]  # the pass read the fact
+        assert log.segments()[0].compacted
+        assert log.manifest()[0].compacted
+        assert log.gone() == {}
+        assert list(log.segment_series(0, [1], 0, 100))
+        log.close()
+        assert spy.left_open == []
+        assert spy.changes == []
+
+
+def test_a_col_committed_after_the_listing_is_refused_under_the_lock(tmp_path: Path) -> None:
+    # No one commits under the lock: a fact whose `.col` was not listed names a
+    # file that is missing.
+    medium = _rolled(tmp_path, "rolled")
+    with _store(medium, lambda: 1_000) as store:
+        log = _reader(medium, full_read=True, locked=True)
+        events = log.recover()[1]
+        assert compact_inline(store) == 0
+        with pytest.raises(
+            WALCorrupted, match=r"segment 0 was compacted, but its \.col is missing"
+        ):
+            for _ in events:
+                pass
+        log.close()
+
+
+# --- the public names ----------------------------------------------------------------
+
+
+def test_the_reader_s_public_names_are_these_and_none_writes(tmp_path: Path) -> None:
+    # By hand, and closed: a method that writes has no place here, so a new
+    # name is a decision. Of an instance, whose public attributes count too.
+    log = _reader(_rolled(tmp_path))
+    assert [name for name in dir(log) if not name.startswith("_")] == [
+        "Begun",
+        "Found",
+        "catalog_entries",
+        "close",
+        "first_snapshot",
+        "gone",
+        "log_id",
+        "manifest",
+        "recover",
+        "replay_starts",
+        "replayed_to",
+        "segment_series",
+        "segments",
+        "snapshot_of",
+        "take_begun",
+        "take_over",
+    ]
+    log.close()
+
+
+@pytest.mark.parametrize(
+    "read", ["first_snapshot", "replay_starts", "catalog_entries", "replayed_to"]
+)
+def test_a_reader_refuses_its_answers_before_it_read(tmp_path: Path, read: str) -> None:
+    log = _reader(_rolled(tmp_path))
+    with pytest.raises(RuntimeError):
+        getattr(log, read)()
+    log.close()
+
+
+# --- `keeps_segs`: the reference log's files --------------------------------------------
+
+
+@pytest.mark.parametrize("locked", [False, True], ids=["beside a writer", "locked"])
+def test_a_compacted_segment_held_by_its_seg_is_read_only_when_told(
+    tmp_path: Path, *, locked: bool
+) -> None:
+    # What the equivalence tests' reference leaves: the fact durable, the
+    # `.seg` kept, no `.col`. To any other reader that is a `.col` lost.
+    medium = _rolled(tmp_path, "rolled")
+    seg = medium.content(segment_name(0))
+    with _store(medium, lambda: 1_000) as store:
+        assert compact_inline(store) == 0
+    medium.delete(compacted_name(0))
+    medium.replace(segment_name(0), seg)
+    refusal, _ = _outcome(medium, full_read=True, locked=locked)
+    assert str(refusal) == "segment 0 was compacted, but its .col is missing"
+    for full_read in (False, True):
+        log = _reader(medium, full_read=full_read, locked=locked, keeps_segs=True)
+        for _ in log.recover()[1]:
+            pass
+        assert (log.segments()[0].name, log.segments()[0].compacted) == (segment_name(0), False)
+        assert log.manifest()[0].compacted  # the fact's word, as the subject's log says it
+        log.close()
+
+
+def test_a_deleted_segment_kept_is_read_only_when_told(tmp_path: Path) -> None:
+    # Its fact in a segment closed since: no crash leaves it there.
+    medium = _rolled(tmp_path, "rolled")
+    with _store(medium, lambda: 1_000) as store:
+        forget(tenant_log(store), 0)
+    kept = medium.content(segment_name(0))
+    with _store(medium, lambda: 1_000) as store:
+        t, active = 30, _segment_starts(medium)[-1]
+        while _segment_starts(medium)[-1] == active:
+            store.append_batch(_batch(t))
+            t += 1
+    if segment_name(0) in medium.names():
+        medium.delete(segment_name(0))
+    medium.replace(segment_name(0), kept)
+    refusal, _ = _outcome(medium, full_read=True, locked=True)
+    assert str(refusal).startswith("segment 0 is on the medium, yet the manifest doesn't list it")
+    refusal, samples = _outcome(medium, full_read=True, locked=True, keeps_segs=True)
+    assert refusal is None
+    assert samples[0][1:] == (1, 1, 1.0)
+
+
+# --- one owner closes every file, whatever failed -----------------------------------------
+
+
+def _recovered(medium: Medium, segment_size: int = 1) -> TenantLog:
+    log = TenantLog(medium, segment_size, new_log_id=lambda: LOG)
+    for _ in log.recover()[1]:
+        pass
+    log.finish_recovery()
+    return log
+
+
+def test_a_start_closes_every_file_after_a_failure_at_any_call() -> None:
+    # On what a crash left, repairs included; the first state is no log at all.
+    def act(spy: PortSpy, arm: Callable[[], None]) -> Callable[[], None]:
+        log = TenantLog(spy, SIZE, new_log_id=lambda: LOG)
+        arm()
+        with contextlib.suppress(OSError):
+            for _ in log.recover()[1]:
+                pass
+            log.finish_recovery()
+        return log.close
+
+    states = _crash_states()
+    assert states[0].names() == [catalog_name(0)]
+    failed = [_each_failure(partial(copied, m), act) for m in [MemoryMedium(), *states]]
+    assert min(failed) > 5
+
+
+def _dropped_and_gone(tmp_path: Path) -> MemoryMedium:
+    """A log whose catalog has a definition to lose: a series dropped, the drop's
+    segment deleted since."""
+    medium = _rolled(tmp_path, "rolled")
+    log = _recovered(medium)
+    log.append(SeriesDropped((SeriesId(2),), DropReason.TTL, "", 0))
+    log.audit([])
+    dropped_in = log.segments()[-1].start
+    assert log.roll(empty_snapshot)
+    log.append(SeriesDropped((SeriesId(1),), DropReason.TTL, "", 0))
+    log.audit([])
+    assert log.roll(empty_snapshot)
+    while log.segments()[0].start <= dropped_in:
+        delete_oldest(log)
+        log.audit([])
+    log.close()
+    return medium
+
+
+def _roll(log: TenantLog, _medium: Medium) -> None:
+    assert log.roll(empty_snapshot)
+
+
+def _generation(log: TenantLog, _medium: Medium) -> None:
+    assert log.compact_catalog(log.next_series_id())
+
+
+def _begin_and_write(log: TenantLog, medium: Medium) -> compacted.Built:
+    built = compacted.build(LOG, 0, read_segment(medium, 0))
+    log.begin_compaction(0)
+    log.write_compaction(built.records)
+    return built
+
+
+def _abort(log: TenantLog, medium: Medium) -> None:
+    _begin_and_write(log, medium)
+    log.abort_compaction()
+
+
+def _compact(log: TenantLog, medium: Medium) -> None:
+    built = _begin_and_write(log, medium)
+    physical_hash, size = log.seal_compaction()
+    assert physical_hash == built.physical_hash
+    log.append(SegmentCompacted(0, log.segments()[0].end, physical_hash, size))
+    log.retire_segment(0)
+
+
+def _delete(log: TenantLog, _medium: Medium) -> None:
+    delete_oldest(log)
+
+
+@pytest.mark.parametrize(
+    ("act", "prepare"),
+    [
+        (_roll, lambda p: _rolled(p, "rolled")),
+        (_generation, _dropped_and_gone),
+        (_begin_and_write, lambda p: _rolled(p, "rolled")),
+        (_abort, lambda p: _rolled(p, "rolled")),
+        (_compact, lambda p: _rolled(p, "rolled")),
+        (_delete, lambda p: _rolled(p, "deleted")),
+    ],
+    ids=["roll", "catalog generation", "begun compaction", "abort", "compaction", "delete"],
+)
+def test_a_writer_closes_every_file_after_a_failure_at_any_call(
+    tmp_path: Path,
+    act: Callable[[TenantLog, Medium], object],
+    prepare: Callable[[Path], MemoryMedium],
+) -> None:
+    before = prepare(tmp_path)
+
+    def acted(spy: PortSpy, arm: Callable[[], None]) -> Callable[[], None]:
+        log = _recovered(spy)
+        log.audit([])
+        arm()  # after the start, whose failures are the test's above
+        with contextlib.suppress(OSError):
+            act(log, before)
+        return log.close
+
+    assert _each_failure(lambda: copied(before), acted) > 2
+
+
+class _Descriptors(FileOps):
+    """The system calls as they are, the descriptors open kept."""
+
+    def __init__(self) -> None:
+        self.open_paths: dict[int, str] = {}
+
+    @override
+    def open(self, path: str | os.PathLike[str], flags: int, mode: int = 0o644) -> int:
+        fd = super().open(path, flags, mode)
+        self.open_paths[fd] = os.fspath(path)
+        return fd
+
+    @override
+    def close(self, fd: int) -> None:
+        super().close(fd)
+        del self.open_paths[fd]
+
+
+@pytest.mark.parametrize("damaged", ["catalog", "audit", "segment"])
+def test_a_damaged_log_read_again_and_again_holds_no_descriptor(
+    tmp_path: Path, damaged: str
+) -> None:
+    # `query` reads the log for as long as it runs, `verify` again after each
+    # refusal: a file left open by each read ends in EMFILE.
+    with DiskMedium(tmp_path, base_of) as medium:
+        _write(medium, "rolled", tmp_path)
+        names = medium.names()
+    name = {
+        "catalog": catalog_name(0),
+        "audit": AUDIT,
+        "segment": max(n for n in names if n.startswith("wal/")),
+    }[damaged]
+    data = bytearray((tmp_path / name).read_bytes())
+    data[HEADER_SIZE] ^= 0xFF  # the first record's payload, more records after it
+    (tmp_path / name).write_bytes(data)
+    ops = _Descriptors()
+    with DiskMedium(tmp_path, base_of, ops=ops, read_only=True) as medium:
+        for _ in range(3):
+            with pytest.raises(LogRefused):
+                LogSeries(medium).layout()
+            with pytest.raises(WALCorrupted):
+                verify_log(medium, None)
+        assert list(ops.open_paths.values()) == [str(tmp_path)]
+    assert ops.open_paths == {}

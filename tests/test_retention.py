@@ -1008,8 +1008,9 @@ class KeepAll(snap.Reference):
 
     Its recovery finds every segment it was told to delete still there, the
     facts that removed them from the manifest in segments long closed: the
-    leftovers a full read tolerates (_check_files) are every one of those,
-    not only the active segment's.
+    leftovers a full read of a log that keeps its `.seg` files tolerates
+    (`keeps_segs`, which KeepingLog passes) are every one of those, not only
+    the active segment's.
 
     A delete told of the open job's segment cancels the job, as the
     subject's delete does: the store forgets it in both.
@@ -1021,16 +1022,11 @@ class KeepAll(snap.Reference):
 
         def __init__(self, *args: Any, gone: list[int], **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
-            # Not `_gone`: TenantLog has its own (a read-only full read's files gone).
             self._first_kept = gone
 
         @override
         def segments(self) -> list[SegmentInfo]:
             return [s for s in super().segments() if s.start >= self._first_kept[0]]
-
-        @override
-        def _check_files(self, leftovers: set[int]) -> None:
-            super()._check_files(leftovers | {s for s in self._files if s < self._first_kept[0]})
 
         @override
         def delete_segment(self, start: int) -> None:

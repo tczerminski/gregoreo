@@ -755,21 +755,15 @@ def test_the_private_methods_tests_override_are_listed() -> None:
     # The census of a blind spot ADR 0070 names: an override of a private
     # method of gregoreo's, which `SLF` accepts. Each row is a test tied to a
     # private name; the list only shrinks. A new row is a new tie: drive the
-    # public API instead, or record why not before adding the row. The
-    # `TenantLog` rows go with the `TenantLog` split.
+    # public API instead, or record why not before adding the row.
     found = private_overrides(package(), {**package("tests"), **package("bench")})
     assert found == [
         "tests/containers/conftest.py Logged._read_body (Handler)",
         "tests/containers/conftest.py Logged._reply (Handler)",
-        "tests/stores.py KeepingLog._expected_file (TenantLog)",
-        "tests/stores.py KeepingLog._resolve_compacted (TenantLog)",
         "tests/test_chart_reads.py Deleting._ended (LogSeries)",
         "tests/test_chart_reads.py Removing._ended (LogSeries)",
         "tests/test_decisions_recorded.py BuggyOn66._decide (Check)",
         "tests/test_phases.py SkippingMachine._step (SeriesPhaseMachine)",
-        "tests/test_retention.py Log._check_files (TenantLog)",
-        "tests/test_verify.py Interleaved._check_files (TenantLog)",
-        "tests/test_verify.py Interleaved._replay (TenantLog)",
     ], "\n".join(found)
 
 

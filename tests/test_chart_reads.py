@@ -17,7 +17,7 @@ import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from os import PathLike
 from pathlib import Path
-from typing import Any, override
+from typing import TYPE_CHECKING, Any, override
 
 import pytest
 from hypothesis import HealthCheck, event, given, settings
@@ -58,6 +58,9 @@ from tests.stores import (
     tenant_log,
 )
 from tests.test_retention import Clock
+
+if TYPE_CHECKING:
+    from gregoreo.facts.infrastructure.log_reader import LogReader
 
 SIZE = 256
 TTL = 1_000
@@ -384,7 +387,7 @@ def test_a_segment_retention_deletes_after_it_was_read_is_accepted(data: Path) -
 
         class Deleting(LogSeries):
             @override
-            def _ended(self, log: TenantLog) -> dict[int, bool]:
+            def _ended(self, log: LogReader) -> dict[int, bool]:
                 if not done:
                     done.append(_retention_deletes_the_oldest(store, clock))
                 return super()._ended(log)
@@ -450,7 +453,7 @@ def test_an_rm_of_the_active_segment_after_it_was_read_is_a_note(data: Path) -> 
 
     class Removing(LogSeries):
         @override
-        def _ended(self, log: TenantLog) -> dict[int, bool]:
+        def _ended(self, log: LogReader) -> dict[int, bool]:
             (data / active).unlink()
             return super()._ended(log)
 
@@ -548,12 +551,14 @@ def test_the_read_writes_nothing_and_takes_no_lock_beside_the_writer(data: Path)
 
 def test_the_layout_is_the_manifest_a_local_start_reads(data: Path) -> None:
     # The read verify compares before and after a pass, and the chart after one.
+    from gregoreo.facts.infrastructure.log_reader import LogReader
+
     store, _ = _busy(data)
     entries = tuple((e.start, e.compacted) for e in tenant_log(store).manifest())
     active = tenant_log(store).segments()[-1].start
     store.close()
     with DiskMedium(data, base_of, read_only=True) as medium:
-        assert read_layout(TenantLog(medium, read_only=True)) == Layout(entries, active)
+        assert read_layout(LogReader(medium)) == Layout(entries, active)
         assert verify_log(medium, None).start == entries[0][0]
 
 
@@ -563,14 +568,16 @@ def test_the_layout_is_the_manifest_a_local_start_reads(data: Path) -> None:
 @pytest.fixture
 def segment_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """The segments read for a series, by start, as `segment_series` is asked."""
-    asked: list[int] = []
-    real = TenantLog.segment_series
+    from gregoreo.facts.infrastructure.log_reader import LogReader
 
-    def spy(self: TenantLog, start: int, *args: Any) -> Iterator[tuple[int, int, float]]:
+    asked: list[int] = []
+    real = LogReader.segment_series
+
+    def spy(self: LogReader, start: int, *args: Any) -> Iterator[tuple[int, int, float]]:
         asked.append(start)
         return real(self, start, *args)
 
-    monkeypatch.setattr(TenantLog, "segment_series", spy)
+    monkeypatch.setattr(LogReader, "segment_series", spy)
     return asked
 
 
@@ -643,7 +650,9 @@ def _memory_log(times: range = range(0, 400, 10)) -> MemoryMedium:
 
 
 def test_the_log_refuses_its_reads_before_recovery() -> None:
-    log = TenantLog(_memory_log(), SIZE)
+    from gregoreo.facts.infrastructure.log_reader import LogReader
+
+    log = LogReader(_memory_log())
     with pytest.raises(RuntimeError, match="recover first"):
         log.catalog_entries()
     with pytest.raises(RuntimeError, match="recover first"):
@@ -652,8 +661,10 @@ def test_the_log_refuses_its_reads_before_recovery() -> None:
 
 
 def test_a_segments_snapshot_is_read_whatever_its_form_and_reading_state() -> None:
+    from gregoreo.facts.infrastructure.log_reader import LogReader
+
     m = _memory_log()
-    log = TenantLog(m, SIZE, read_only=True)
+    log = LogReader(m)
     for _ in log.recover()[1]:
         pass
     starts = log.replay_starts()
@@ -663,13 +674,17 @@ def test_a_segments_snapshot_is_read_whatever_its_form_and_reading_state() -> No
     for start in [*older, hot_, active]:
         assert log.snapshot_of(start).lsn == start
     # Read again after: the files read the same, the hot tail's included.
-    assert list(log.read_series([1], 0, 1_000)) == list(log.read_series([1], 0, 1_000))
+    series = [list(log.segment_series(start, [1], 0, 1_000)) for start in [*older, hot_]]
+    assert all(series)
+    assert [list(log.segment_series(s, [1], 0, 1_000)) for s in [*older, hot_]] == series
     log.close()
 
 
 def test_a_segment_without_a_whole_snapshot_is_refused_when_its_snapshot_is_asked() -> None:
+    from gregoreo.facts.infrastructure.log_reader import LogReader
+
     m = _memory_log()
-    log = TenantLog(m, SIZE, read_only=True)
+    log = LogReader(m)
     for _ in log.recover()[1]:
         pass
     oldest = log.segments()[0].start

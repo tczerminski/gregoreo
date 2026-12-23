@@ -33,10 +33,10 @@ from gregoreo.facts.domain.checks.base import MalformedState
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.facts.domain.series import Sample
+from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.catalog import (
-    CatalogDrop,
     CatalogHeader,
     catalog_name,
     decode_catalog,
@@ -666,23 +666,27 @@ def beside_ingest(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         def __init__(
             self, medium: Medium, *args: Any, full_read: bool = False, **kwargs: Any
         ) -> None:
-            super().__init__(medium, *args, full_read=full_read, **kwargs)
+            # The active segment is read last: its last record given, every
+            # record was, and nothing was checked against the files yet.
+            def read(name: str) -> None:
+                assert spy.listed is not None
+                if name == max(n for n in spy.listed if n.startswith("wal/")):
+                    state.act("read")
+
+            spy = medium_tools.PortSpy(medium, read)
+            super().__init__(spy if full_read else medium, *args, full_read=full_read, **kwargs)
             self._interleaved = full_read
             state.passes += full_read
 
         @override
-        def _replay(
-            self, catalog: dict[int, SeriesDefined | CatalogDrop]
-        ) -> Iterator[Recorded[DomainEvent]]:
-            if self._interleaved:
-                state.act("opened")
-            yield from super()._replay(catalog)
+        def recover(self) -> tuple[Snapshot, Iterator[Recorded[DomainEvent]]]:
+            snapshot, events = super().recover()
 
-        @override
-        def _check_files(self, leftovers: set[int]) -> None:
-            if self._interleaved:
-                state.act("read")
-            super()._check_files(leftovers)
+            def opened() -> Iterator[Recorded[DomainEvent]]:
+                state.act("opened")
+                yield from events
+
+            return snapshot, opened() if self._interleaved else events
 
     monkeypatch.setattr("gregoreo.verify.TenantLog", Interleaved)
     return state
@@ -923,7 +927,9 @@ class _Watched:
 
 @pytest.fixture
 def full_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    """verify's logs mark on a `_Shared` medium whether they read it whole."""
+    """verify's logs mark on a `_Shared` medium whether they read it whole: the
+    store's a full read, its reader of the manifest a local one."""
+    from gregoreo.facts.infrastructure.log_reader import LogReader
 
     class Marking(TenantLog):
         def __init__(
@@ -933,7 +939,14 @@ def full_reads(monkeypatch: pytest.MonkeyPatch) -> None:
                 medium.full = full_read
             super().__init__(medium, *args, full_read=full_read, **kwargs)
 
+    class MarkingReader(LogReader):
+        def __init__(self, medium: Medium, *, full_read: bool = False, **kwargs: Any) -> None:
+            if isinstance(medium, _Shared):
+                medium.full = full_read
+            super().__init__(medium, full_read=full_read, **kwargs)
+
     monkeypatch.setattr("gregoreo.verify.TenantLog", Marking)
+    monkeypatch.setattr("gregoreo.verify.LogReader", MarkingReader)
 
 
 def _serving() -> tuple[MemoryMedium, TimeSeriesStore, Clock]:

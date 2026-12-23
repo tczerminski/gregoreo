@@ -36,7 +36,7 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType, hash_record
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.segments import base_of, segment_name
-from gregoreo.facts.infrastructure.tenant_log import ColFound, TenantLog
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
@@ -326,9 +326,9 @@ class KeepingLog(TenantLog):
     so it returns that hash (and the `.col`'s size) or refuses as it would;
     the SegmentCompacted fact is checked and appended as TenantLog does, so
     the manifest says `.col` and its size as the subject's does;
-    `retire_segment` keeps the `.seg`; and recovery (`_resolve_compacted`)
-    keeps the `.seg` a fact names, with no `.col` beside it, and checks a
-    compacted entry against that `.seg` (`_expected_file`).
+    `retire_segment` keeps the `.seg`; and recovery is told so (`keeps_segs`):
+    the `.seg` a fact names holds the segment when no `.col` is beside it, and
+    a compacted entry is checked against that `.seg`, at its own size.
 
     `size()` counts each compacted segment at the size its `.col` would
     have, so a disk limit (Retention.max_disk_bytes) forces the same
@@ -345,7 +345,7 @@ class KeepingLog(TenantLog):
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
+        super().__init__(*args, **kwargs, keeps_segs=True)
         # Start -> the bytes its `.col` would take: as the medium counts a
         # record file (HEADER_SIZE plus payload, per record).
         self._col_sizes: dict[int, int] = {}
@@ -405,23 +405,6 @@ class KeepingLog(TenantLog):
         # TenantLog's is (its partial `.col` is resolved at the next start).
         self._compaction = None
         super().close()
-
-    @override
-    def _resolve_compacted(
-        self, start: int, has_seg: bool, col: ColFound | None, fact: SegmentCompacted | None
-    ) -> str:
-        # A fact naming a `.seg` with no `.col`: what this log always leaves.
-        if fact is not None and has_seg and col is None:
-            return "seg"
-        return super()._resolve_compacted(start, has_seg=has_seg, col=col, fact=fact)
-
-    @override
-    def _expected_file(self, entry: ManifestEntry) -> tuple[str, int]:
-        # A compacted entry is still its `.seg` here, at the `.seg`'s size;
-        # the entry keeps the `.col`'s, as the subject's does.
-        if entry.compacted:
-            return segment_name(entry.start), entry.end - entry.start
-        return super()._expected_file(entry)
 
     @override
     def size(self) -> int:

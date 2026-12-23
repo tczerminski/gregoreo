@@ -59,11 +59,14 @@ the tree (so `from gregoreo.ingest import infrastructure` is an import of
    library, lazy or not; inside an adapter, another one is allowed only
    inside a function (lazy), so the core and the launcher load without it.
 9. The single writer. Outside `gregoreo/ingest/` and `__main__.py` (which
-   wires the `ingest` role), every call of `TenantLog` or `DiskMedium` (an
-   `ast.Call` whose callee's name is one of them, so a docstring is not one)
-   passes `read_only=True`. `ALLOWED_WRITERS` names the modules that
-   implement the writable mode; an entry whose module defines no
-   `read_only` parameter is stale, and refused. Known limits, by name
+   wires the `ingest` role), every call of `DiskMedium` (an `ast.Call` whose
+   callee's name is it, so a docstring is not one) passes `read_only=True`,
+   and a log is opened as a `LogReader`, which has no method that writes:
+   no call of `TenantLog`, whatever it passes. `ALLOWED_WRITERS` names the
+   modules that implement the writable mode; an entry whose module defines
+   no `read_only` parameter is stale, and refused. `ALLOWED_LOGS` names the
+   module whose store still needs a `TenantLog`: only as a full read, read
+   only; an entry whose module opens none is stale. Known limits, by name
    only: an alias (`from … import DiskMedium as DM; DM(path)`) and a
    dynamic import (`importlib.import_module`) are not seen.
 10. Each package present (`facts`, `verify`, each process that exists) has
@@ -124,7 +127,7 @@ RULES = {
     6: "only a composition root imports a process's adapters",
     7: "an adapter imports no other adapter",
     8: "only the standard library, or another module lazily in an adapter",
-    9: "outside ingest, the log and the medium open with read_only=True",
+    9: "outside ingest, a medium opens with read_only=True and a log as a LogReader",
     10: "each package has a README.md and docs/, every other directory is a package",
     11: "a term is defined only in the root glossary",
     12: "ingest does not know the .col format",
@@ -144,11 +147,23 @@ ALLOWED_WRITERS = {
     "gregoreo/facts/infrastructure/wal.py": _SPLIT,
     "gregoreo/facts/infrastructure/disk_medium.py": _SPLIT,
 }
+# The modules outside ingest/ that open a TenantLog, for a full read, read only.
+ALLOWED_LOGS = {
+    "gregoreo/verify/__init__.py": (
+        "ADR 0065: verify's store reads through a TenantLog until the store's port splits"
+    ),
+}
 COL = ("gregoreo.facts.infrastructure.column_codec", "gregoreo.facts.infrastructure.compacted")
 # The modules a path from ingest to COL may go through.
 COL_ALLOWED = {
     "gregoreo/facts/infrastructure/tenant_log.py": (
         "ADR 0065: TenantLog still reads .col on a full read until its reader/writer split"
+    ),
+    "gregoreo/facts/infrastructure/log_reader.py": (
+        "ADR 0065: ingest's start reads its .col files until compact is its own process"
+    ),
+    "gregoreo/facts/infrastructure/segments.py": (
+        "ADR 0065: ingest reads the segments it keeps as .col until compact is its own process"
     ),
     "gregoreo/ingest/infrastructure/compactor.py": (
         "ADR 0065: compaction is scheduled inside ingest until compact is its own process"
@@ -324,24 +339,41 @@ def _imports(name: str, targets: list[str], source: str) -> list[str]:
 
 
 def _writers(sources: dict[str, str]) -> list[str]:
-    """Rule 9: outside ingest, `TenantLog` and `DiskMedium` are opened read-only."""
+    """Rule 9: outside ingest, a `DiskMedium` is opened read-only and a log as a `LogReader`."""
+
+    def passes_true(call: ast.Call, name: str) -> bool:
+        return any(
+            keyword.arg == name
+            and isinstance(keyword.value, ast.Constant)
+            and keyword.value.value is True
+            for keyword in call.keywords
+        )
+
     allowed = {_name(Path(path)) for path in ALLOWED_WRITERS}
+    logs = {_name(Path(path)): path for path in ALLOWED_LOGS}
+    stale = dict(ALLOWED_LOGS)
     wrong = []
     for name, source in sources.items():
         if _under(name, "gregoreo.ingest") or name == "gregoreo.__main__" or name in allowed:
             continue
         for node in ast.walk(ast.parse(source)):
             match node:
-                case ast.Call(func=ast.Name(id=callee) | ast.Attribute(attr=callee)) if callee in (
-                    "TenantLog",
-                    "DiskMedium",
-                ) and not any(
-                    keyword.arg == "read_only"
-                    and isinstance(keyword.value, ast.Constant)
-                    and keyword.value.value is True
-                    for keyword in node.keywords
+                case ast.Call(func=ast.Name(id=callee) | ast.Attribute(attr=callee)) if (
+                    callee == "DiskMedium" and not passes_true(node, "read_only")
                 ):
-                    what = f"calls {callee} without read_only=True on line {node.lineno}"
+                    what = f"calls DiskMedium without read_only=True on line {node.lineno}"
+                    wrong.append(_line(name, what, 9))
+                case ast.Call(func=ast.Name(id=callee) | ast.Attribute(attr=callee)) if (
+                    callee == "TenantLog"
+                ):
+                    if (
+                        name in logs
+                        and passes_true(node, "full_read")
+                        and passes_true(node, "read_only")
+                    ):
+                        stale.pop(logs[name], None)
+                        continue
+                    what = f"opens a TenantLog, not a LogReader, on line {node.lineno}"
                     wrong.append(_line(name, what, 9))
     for path, reason in ALLOWED_WRITERS.items():
         tree = ast.parse(sources.get(_name(Path(path)), ""))
@@ -353,6 +385,9 @@ def _writers(sources: dict[str, str]) -> list[str]:
         ):
             what = f"a stale exception, it defines no read_only parameter ({reason})"
             wrong.append(_line(path, what, 9))
+    for path, reason in stale.items():
+        what = f"a stale exception, it opens no TenantLog for a full read ({reason})"
+        wrong.append(_line(path, what, 9))
     return wrong
 
 
@@ -448,7 +483,12 @@ def test_every_module_of_the_package_is_scanned() -> None:
 
 
 def test_every_exception_names_its_adr() -> None:
-    reasons = [*COMPOSITION_ROOTS.values(), *ALLOWED_WRITERS.values(), *COL_ALLOWED.values()]
+    reasons = [
+        *COMPOSITION_ROOTS.values(),
+        *ALLOWED_WRITERS.values(),
+        *ALLOWED_LOGS.values(),
+        *COL_ALLOWED.values(),
+    ]
     assert all(reason.startswith("ADR 0065: ") for reason in reasons)
 
 
@@ -463,9 +503,15 @@ CLEAN = {
     "gregoreo/__main__.py": "",
     "gregoreo/query/__init__.py": "",
     "gregoreo/compact/__init__.py": "",
-    "gregoreo/verify/__init__.py": "",
+    "gregoreo/verify/__init__.py": "log = TenantLog(medium, full_read=True, read_only=True)\n",
     "gregoreo/facts/infrastructure/tenant_log.py": (
         "from gregoreo.facts.infrastructure.compacted import Built\n" + WRITABLE
+    ),
+    "gregoreo/facts/infrastructure/log_reader.py": (
+        "from gregoreo.facts.infrastructure.compacted import Built\n"
+    ),
+    "gregoreo/facts/infrastructure/segments.py": (
+        "from gregoreo.facts.infrastructure.compacted import Built\n"
     ),
     "gregoreo/facts/infrastructure/wal.py": WRITABLE,
     "gregoreo/facts/infrastructure/disk_medium.py": WRITABLE,
@@ -866,10 +912,38 @@ def test_a_writable_medium_in_a_module_beside_the_allowed_writers_is_refused(
     ]
 
 
-def test_a_writable_log_outside_ingest_is_refused(tmp_path: Path) -> None:
-    source = "import os\n\nlog = TenantLog(medium, full_read=True)\n"
-    assert _lines(tmp_path, {"gregoreo/verify/x.py": source}) == [
-        _call("gregoreo.verify.x", "TenantLog", 3)
+def _log_opened(module: str, line: int) -> str:
+    return f"{module}: opens a TenantLog, not a LogReader, on line {line} (rule 9: {RULES[9]})"
+
+
+@pytest.mark.parametrize(
+    "module",
+    ["gregoreo.query.x", "gregoreo.compact.x", "gregoreo.verify.x", "gregoreo.facts.domain.x"],
+)
+@pytest.mark.parametrize("arguments", ["medium", "medium, full_read=True, read_only=True"])
+def test_a_tenant_log_outside_ingest_is_refused_read_only_too(
+    tmp_path: Path, module: str, arguments: str
+) -> None:
+    source = f"import os\n\nlog = TenantLog({arguments})\n"
+    assert _lines(tmp_path, {module.replace(".", "/") + ".py": source}) == [_log_opened(module, 3)]
+
+
+@pytest.mark.parametrize(
+    "arguments", ["medium, read_only=True", "medium, full_read=True", "medium, full_read=whole"]
+)
+def test_verify_opens_a_tenant_log_only_for_its_store_s_full_read(
+    tmp_path: Path, arguments: str
+) -> None:
+    path = "gregoreo/verify/__init__.py"
+    source = f"{CLEAN[path]}log = TenantLog({arguments})\n"
+    assert _lines(tmp_path, {path: source}) == [_log_opened("gregoreo.verify", 2)]
+
+
+def test_an_allowed_log_no_module_opens_is_stale(tmp_path: Path) -> None:
+    path = "gregoreo/verify/__init__.py"
+    assert _lines(tmp_path, {path: "log = LogReader(medium)\n"}) == [
+        f"{path}: a stale exception, it opens no TenantLog for a full read"
+        f" ({ALLOWED_LOGS[path]}) (rule 9: {RULES[9]})"
     ]
 
 
@@ -877,7 +951,9 @@ def test_a_writable_log_outside_ingest_is_refused(tmp_path: Path) -> None:
     ("module", "source"),
     [
         ("gregoreo/query/x.py", "m = DiskMedium(path, base_of, read_only=True)\n"),
+        ("gregoreo/query/x.py", "log = LogReader(medium, full_read=True)\n"),
         ("gregoreo/ingest/x.py", "m = DiskMedium(path, base_of)\n"),
+        ("gregoreo/ingest/x.py", "log = TenantLog(medium)\n"),
         ("gregoreo/__main__.py", "m = DiskMedium(data, base_of)\n"),
         ("gregoreo/query/x.py", '"""Opens DiskMedium(path, base_of) read-only."""\n'),
     ],

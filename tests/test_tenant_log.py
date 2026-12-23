@@ -1403,9 +1403,7 @@ def _after_recover() -> list[str]:
 
 
 def test_the_reads_documented_after_recover_are_found() -> None:
-    assert {"catalog_entries", "first_snapshot", "replay_starts", "snapshot_of"} <= set(
-        _after_recover()
-    )
+    assert {"first_snapshot", "replay_starts"} <= set(_after_recover())
 
 
 @pytest.mark.parametrize("read", _after_recover())
