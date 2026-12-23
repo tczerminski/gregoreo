@@ -33,6 +33,7 @@ from gregoreo.facts.domain.audit import ScrapersConfigEntry, ScrapingLeaderEntry
 from gregoreo.facts.domain.checks import Alert, Check, Samples
 from gregoreo.facts.domain.scraping import MissingClusterLabel, MissingReplicaLabel, ScrapersConfig
 from gregoreo.facts.infrastructure import snapshot_codec
+from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType, decode_record
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
@@ -562,12 +563,13 @@ def _raw_lsn(m: MemoryMedium, change: ScrapingLeaderChanged) -> int:
 
 
 def _audited_to(m: MemoryMedium) -> int:
-    log = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)
-    log.recover()  # the audit's position only: the replay isn't consumed
+    # From the audit itself: the log around it is refused before it could answer.
+    audit = AuditLog(m.open(AUDIT))
     try:
-        return log.audited_to()
+        audit.recover(LOG_ID)
+        return audit.last
     finally:
-        log.close()
+        audit.close()
 
 
 def test_a_change_without_its_sample_in_the_log_refuses_to_open() -> None:

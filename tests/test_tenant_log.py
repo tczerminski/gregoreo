@@ -1376,13 +1376,14 @@ def test_begin_compaction_takes_only_the_compactable_segment() -> None:
 
 @pytest.mark.parametrize("read", ["audited_to", "read_audit"])
 def test_reading_the_audit_before_recovery_is_refused(read: str) -> None:
-    # The audit is opened by `recover`: before it there is no audit to read,
-    # and the call says so instead of failing on a missing file object.
+    # The audit is the log's once every event was read: before that there is no
+    # audit to read, and the call says so instead of failing on a missing file
+    # object. The calls between, and the other answers: tests/test_log_reader.py.
     m = MemoryMedium()
     rolled_log(m)
     before = medium_tools.files(m)
     log = TenantLog(m)
-    with pytest.raises(RuntimeError, match="recover first"):
+    with pytest.raises(RuntimeError, match="read every recovered event"):
         getattr(log, read)()
     assert medium_tools.files(m) == before
 

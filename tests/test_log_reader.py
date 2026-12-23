@@ -40,8 +40,9 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.medium import TORN, Medium, MemoryMedium, Torn
+from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
-from gregoreo.facts.infrastructure.tenant_log import LogNotCreated, TenantLog, empty_snapshot
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, empty_snapshot
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
@@ -532,12 +533,7 @@ def test_take_over_is_refused_until_every_event_was_read_and_a_second_time(
 
 
 def test_a_refused_log_is_not_taken_over(tmp_path: Path) -> None:
-    medium = _rolled(tmp_path)
-    active = segment_name(_segment_starts(medium)[-1])
-    # The active segment damaged before its last record: refused by the replay.
-    *records, last = medium.content(active)
-    medium.replace(active, [*records[:-1], TORN, last], base_of(active))
-    log = _reader(medium, locked=True)
+    log = _reader(_with_a_damaged_end(_rolled(tmp_path)), locked=True)
     with pytest.raises(WALCorrupted):
         for _ in log.recover()[1]:
             pass
@@ -691,6 +687,209 @@ def test_the_writer_s_reads_see_every_change_it_made(tmp_path: Path, kind: str) 
             delete_oldest(log)  # one held as its `.seg`
             write(t)
             reads_agree()
+
+
+# --- no answer before it is known --------------------------------------------------------
+
+
+# Each answer a log gives only once every event was read, in values a test can
+# write by hand. A generator's refusal may come with its first item.
+ANSWERS: dict[str, Callable[[TenantLog], object]] = {
+    "audited_to": lambda log: log.audited_to(),
+    "read_audit": lambda log: [(type(e).__name__, e.lsn) for e in log.read_audit()],
+    "hot_tail_start": lambda log: log.hot_tail_start(),
+    "compactable": lambda log: log.compactable(),
+    "segments": lambda log: [(s.start, s.end, s.name) for s in log.segments()],
+    "manifest": lambda log: [(e.start, e.end, e.compacted) for e in log.manifest()],
+    "replay": lambda log: _samples(log.replay(0)),
+}
+NOT_YET = "read every recovered event"
+
+
+def _two_compacted(tmp_path: Path) -> tuple[MemoryMedium, dict[str, object]]:
+    """A log whose two oldest segments are compacted, and its answers, from the
+    scenario and the files' sizes."""
+    medium = MemoryMedium()
+    samples = list(_write(medium, "rolled", tmp_path).samples)
+    starts = _segment_starts(medium)
+    facts: list[int] = []
+    with _store(medium, lambda: 1_000) as store:
+        for start in starts[:2]:
+            # A fact goes to the log's end: past the active segment's last byte.
+            facts.append(starts[-1] + medium.size(segment_name(starts[-1])))
+            assert compact_inline(store) == start
+    assert _segment_starts(medium) == starts  # no roll moved the facts
+    names = [*map(compacted_name, starts[:2]), *map(segment_name, starts[2:])]
+    ends = [*starts[1:], starts[-1] + medium.size(names[-1])]
+    return medium, {
+        "audited_to": facts[-1],
+        "read_audit": [("SegmentCompactedEntry", lsn) for lsn in facts],
+        "hot_tail_start": starts[-2],
+        "compactable": starts[2],
+        "segments": list(zip(starts, ends, names, strict=True)),
+        "manifest": [
+            (start, end, i < 2)
+            for i, (start, end) in enumerate(zip(starts[:-1], ends[:-1], strict=True))
+        ],
+        "replay": samples,
+    }
+
+
+@pytest.mark.parametrize("name", list(ANSWERS))
+def test_a_log_answers_only_once_every_event_was_read(tmp_path: Path, name: str) -> None:
+    # An empty value, None or a stray IndexError would be read as an answer: "no
+    # segment to compact" when there is one.
+    medium, answers = _two_compacted(tmp_path)
+    before = files(medium)
+    log = TenantLog(medium, SIZE)
+    with pytest.raises(RuntimeError, match=NOT_YET):
+        ANSWERS[name](log)
+    events = log.recover()[1]
+    with pytest.raises(RuntimeError, match=NOT_YET):
+        ANSWERS[name](log)
+    read = [next(events)]
+    with pytest.raises(RuntimeError, match=NOT_YET):
+        ANSWERS[name](log)
+    # Refused, and nothing lost by it: the read goes on, and then it answers.
+    read += events
+    assert _samples(read) == [s for s in _all(answers) if s[0] >= log.replay_starts()[0]]
+    assert ANSWERS[name](log) == answers[name]
+    log.close()
+    assert files(medium) == before
+
+
+def _all(answers: dict[str, object]) -> list[Sample]:
+    samples = answers["replay"]
+    assert isinstance(samples, list)
+    return samples
+
+
+@pytest.mark.parametrize("name", list(ANSWERS))
+def test_a_log_recovered_again_does_not_answer_from_its_last_read(
+    tmp_path: Path, name: str
+) -> None:
+    medium, answers = _two_compacted(tmp_path)
+    log = TenantLog(medium, SIZE)
+    for _ in log.recover()[1]:
+        pass
+    events = log.recover()[1]
+    with pytest.raises(RuntimeError, match=NOT_YET):
+        ANSWERS[name](log)
+    for _ in events:
+        pass
+    assert ANSWERS[name](log) == answers[name]
+    log.close()
+
+
+def _with_a_damaged_end(medium: MemoryMedium) -> MemoryMedium:
+    """Refused by the replay: its active segment damaged before its last record."""
+    active = segment_name(_segment_starts(medium)[-1])
+    *records, last = medium.content(active)
+    medium.replace(active, [*records[:-1], TORN, last], base_of(active))
+    return medium
+
+
+def _without_a_segment(medium: MemoryMedium) -> MemoryMedium:
+    """Refused after its last event, by the files' check against the manifest."""
+    medium.delete(segment_name(_segment_starts(medium)[2]))
+    return medium
+
+
+REFUSED = pytest.mark.parametrize("refused", [_with_a_damaged_end, _without_a_segment])
+
+
+@REFUSED
+@pytest.mark.parametrize("name", list(ANSWERS))
+def test_a_refused_log_answers_nothing(
+    tmp_path: Path, name: str, refused: Callable[[MemoryMedium], MemoryMedium]
+) -> None:
+    log = TenantLog(refused(_two_compacted(tmp_path)[0]), SIZE)
+    with pytest.raises(WALCorrupted):
+        for _ in log.recover()[1]:
+            pass
+    with pytest.raises(RuntimeError, match=NOT_YET):
+        ANSWERS[name](log)
+    log.close()
+
+
+READER_ANSWERS: dict[str, Callable[[LogReader], object]] = {
+    "manifest": lambda log: [(e.start, e.end, e.compacted) for e in log.manifest()],
+    "log_id": lambda log: log.log_id,
+}
+
+
+@pytest.mark.parametrize("full_read", [False, True], ids=["local", "full"])
+@pytest.mark.parametrize("name", list(READER_ANSWERS))
+def test_a_reader_answers_only_once_every_event_was_read(
+    tmp_path: Path, name: str, *, full_read: bool
+) -> None:
+    medium, answers = _two_compacted(tmp_path)
+    log = _reader(medium, full_read=full_read)
+    with pytest.raises(RuntimeError, match=NOT_YET):
+        READER_ANSWERS[name](log)
+    events = log.recover()[1]
+    with pytest.raises(RuntimeError, match=NOT_YET):
+        READER_ANSWERS[name](log)
+    next(events)
+    with pytest.raises(RuntimeError, match=NOT_YET):
+        READER_ANSWERS[name](log)
+    for _ in events:
+        pass
+    assert READER_ANSWERS[name](log) == (answers | {"log_id": LOG})[name]
+    log.close()
+
+
+@REFUSED
+@pytest.mark.parametrize("name", list(READER_ANSWERS))
+def test_a_reader_that_refused_the_log_answers_nothing(
+    tmp_path: Path, name: str, refused: Callable[[MemoryMedium], MemoryMedium]
+) -> None:
+    log = _reader(refused(_two_compacted(tmp_path)[0]))
+    with pytest.raises(WALCorrupted):
+        for _ in log.recover()[1]:
+            pass
+    with pytest.raises(RuntimeError, match=NOT_YET):
+        READER_ANSWERS[name](log)
+    log.close()
+
+
+@pytest.mark.parametrize("name", ["segments", "manifest", "log_id"])
+def test_a_reader_answers_nothing_of_a_log_taken_over(tmp_path: Path, name: str) -> None:
+    # The state is the writer's, which changes it: the reader's would be stale.
+    # The message may be the one of a log not read yet, or say who has it.
+    reads = READER_ANSWERS | {"segments": lambda log: log.segments()}
+    log = _reader(_two_compacted(tmp_path)[0], locked=True)
+    for _ in log.recover()[1]:
+        pass
+    assert reads[name](log)
+    log.take_over()
+    with pytest.raises(RuntimeError, match=f"{NOT_YET}|taken over"):
+        reads[name](log)
+
+
+def test_what_recover_alone_makes_known_is_answered_during_the_replay(tmp_path: Path) -> None:
+    # `query` picks its series from the catalog before it drains, and the store
+    # is handed the first snapshot: not refused, and right from the first event.
+    medium, _ = _two_compacted(tmp_path)
+    starts = _segment_starts(medium)
+    for log in (_reader(medium), TenantLog(medium, SIZE)):
+        events = log.recover()[1]
+        for _ in range(2):
+            assert log.replay_starts() == starts[-2:]
+            assert log.first_snapshot().lsn == starts[-2]
+            next(events)
+        log.close()
+    reader = _reader(medium)
+    events = reader.recover()[1]
+    for _ in range(2):
+        entries = [entry for _, entry in reader.catalog_entries()]
+        assert [e.labels for e in entries if isinstance(e, SeriesDefined)] == [
+            Labels.of(labels) for labels in HOSTS
+        ]
+        # One the replay skips: a replayed one's file is known once it was read.
+        assert reader.snapshot_of(0).lsn == 0
+        next(events)
+    reader.close()
 
 
 # --- `locked`: who else may change the files ------------------------------------------

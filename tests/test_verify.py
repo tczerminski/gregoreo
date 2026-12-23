@@ -51,8 +51,9 @@ from gregoreo.facts.infrastructure.medium import (
     MemoryMedium,
     MemoryRecordFile,
 )
+from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
-from gregoreo.facts.infrastructure.tenant_log import LogNotCreated, TenantLog
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
