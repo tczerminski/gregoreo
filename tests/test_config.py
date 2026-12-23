@@ -296,6 +296,13 @@ def test_a_config_directory_that_can_t_be_searched_is_refused(tmp_path: Path, he
         config.chmod(0o700)
 
 
+def test_a_shard_file_that_is_a_symlink_loads(tmp_path: Path) -> None:
+    # A mounted config's usual form: only a symlink that leads nowhere is refused.
+    write(tmp_path, "mounted.json", {"retention": "90d"})
+    (tmp_path / "shard.json").symlink_to(tmp_path / "mounted.json")
+    assert load_config(tmp_path).retention.ttl_ms == 90 * DAY_MS
+
+
 GOOD = {"type": "threshold", "name": "cpu", "matcher": {}, "threshold": 0.9}
 
 
