@@ -4,7 +4,7 @@ random history on a real disk store.
 The store (`ingest`'s, in this process) takes samples that fire and resolve
 alerts in groups, config changes that add, remove, re-add and re-version
 checks, drops, a check that raises on a NaN (a quarantine), a notifier that
-goes down and comes back (a delivery problem), HA leader changes, and a
+goes down and comes back (a delivery problem), scraping leader changes, and a
 check added with `subscribe` (a test tool, in no config). Beside it, `query`'s
 `LiveShard` follows audit.log read-only, a bounded chunk per tick, and its
 audit reads can fail once or twice (an OSError at the next read, or after a
@@ -440,7 +440,7 @@ class ShardMachine(RuleBasedStateMachine):
         )
         event(f"an episode continued across a version change: {continued}")
         leaders = any(isinstance(e, ScrapingLeaderEntry) for e in view.timeline(None, 10**6))
-        event(f"HA leader change folded: {leaders}")
+        event(f"scraping leader change folded: {leaders}")
         event(f"sections: {sorted({s.section for s in checks.values()})}")
 
     def _problems(self, view: ShardView) -> None:

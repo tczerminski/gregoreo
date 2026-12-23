@@ -1,6 +1,6 @@
 """Stores opened on a `MemoryMedium`, restarted, and compared, for tests.
 
-Shared by the snapshot, retention, drop, HA, audit and decision tests: open a
+Shared by the snapshot, retention, drop, scraping, audit and decision tests: open a
 store as the snapshot tests do (`open_store`), show that a recovery refuses
 and repairs nothing (`refuses`), and compare what a restart rebuilds with
 what the store held (`state`, `checked`, `latest`, `held`, `leaders`).
@@ -219,7 +219,7 @@ def held(store: TimeSeriesStore, oldest: int | None = None) -> list[tuple[Any, .
 
 
 def leaders(store: TimeSeriesStore) -> tuple[Any, ...]:
-    """Who leads each HA cluster since when, and by which configuration."""
+    """Who leads each scraping cluster since when, and by which configuration."""
     snapshot = snapshot_now(store)
     return snapshot.scraping_leaders, snapshot.scrapers_config
 

@@ -325,7 +325,7 @@ def test_a_root_forwards_the_retention(
 
 
 def test_a_root_forwards_the_scrapers_policy(root: Root, clock: Clock | None) -> None:
-    # HA on: the pair's replica label is removed. Off, it would be stored.
+    # The replica label is removed. With no scrapers' config it would be stored.
     config = Config(Retention(KEEP_ALL), 64 << 20, (), ScrapersConfig())
     stored = {**CPU, "gregoreo_cluster": "eu"}
     with root(MemoryMedium(), config, Refusing(), clock) as store:

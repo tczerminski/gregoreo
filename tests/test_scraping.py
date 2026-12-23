@@ -1,4 +1,4 @@
-"""HA pairs: one leader per cluster, decided from sample timestamps (docs/adr/0034).
+"""Scraping clusters: one leader per cluster, decided from sample timestamps (docs/adr/0034).
 
 One test per rule of the policy, then properties over arbitrary streams.
 The store's part (decide before the registry, undo on a refusal, replay)
@@ -119,7 +119,7 @@ def test_rejects_cluster_without_replica() -> None:
 
 def test_both_refusals_are_value_errors() -> None:
     # The store reports a ValueError per sample as a 400 reason, as it does
-    # an out-of-order sample: one except clause, not one per HA error.
+    # an out-of-order sample: one except clause, not one per scraper label error.
     assert issubclass(MissingClusterLabel, ValueError)
     assert issubclass(MissingReplicaLabel, ValueError)
 
@@ -261,8 +261,8 @@ def test_observe_moves_last_seen_only_for_a_cluster_with_a_leader() -> None:
     leaders.observe(Labels.of(_strip(_sample("a"))), 5_000)
     leaders.observe(Labels.of(_strip(_sample("a"))), 4_000)  # older: last_seen stays
     leaders.observe(Labels.of({"__name__": "cpu"}), 9_000)  # no cluster label
-    # A cluster with no leader: no accepted sample under HA ever had it, so
-    # there is no last_seen to move (a series kept from before HA was on).
+    # A cluster with no leader: no accepted sample ever had it under the scrapers'
+    # config, so there is no last_seen to move (a series kept from before it).
     leaders.observe(Labels.of(_strip(_sample("x", cluster="old"))), 9_000)
     assert leaders.table() == {"prod": ("a", 5_000)}
 
@@ -435,7 +435,7 @@ def test_decisions_depend_on_sample_timestamps_only(
 
 
 def _no_clock(*_args: object) -> NoReturn:
-    raise AssertionError("the HA policy read a clock")
+    raise AssertionError("the scrapers' config read a clock")
 
 
 @given(_TIMEOUTS, _STREAM)

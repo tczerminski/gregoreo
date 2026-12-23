@@ -180,7 +180,7 @@ _DEFINITION_EVENTS = st.builds(
     _TIMESTAMPS,
     _VALUES,
 )
-_HA_EVENTS = st.builds(
+_LEADER_EVENTS = st.builds(
     lambda leader, t, v: [ScrapingLeaderChanged("c", None, leader, t), *sample_events(0, t, v)],
     _TEXT,
     _TIMESTAMPS,
@@ -241,7 +241,7 @@ def _in_time_order(steps: list[Any]) -> list[Any]:
 
 
 _STEPS = st.lists(
-    st.lists(_SAMPLE_EVENTS | _DEFINITION_EVENTS | _HA_EVENTS, min_size=1, max_size=6) | _FACTS,
+    st.lists(_SAMPLE_EVENTS | _DEFINITION_EVENTS | _LEADER_EVENTS, min_size=1, max_size=6) | _FACTS,
     min_size=1,
     max_size=8,
 ).map(_in_time_order)
@@ -1472,7 +1472,7 @@ def _decided(draw: st.DrawFn) -> list[Any]:
     return [*head, *sample, *draw(_decisions(series))]
 
 
-_UNITS = st.one_of(_decided(), _decided(), _SAMPLE_EVENTS, _DEFINITION_EVENTS, _HA_EVENTS)
+_UNITS = st.one_of(_decided(), _decided(), _SAMPLE_EVENTS, _DEFINITION_EVENTS, _LEADER_EVENTS)
 
 
 @st.composite

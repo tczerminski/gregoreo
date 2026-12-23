@@ -37,8 +37,8 @@ from tests.stores import copied, holds, log_of, memory_events, open_test_store, 
 CPU = {"__name__": "cpu"}
 A, B = {**CPU, "host": "a"}, {**CPU, "host": "b"}
 MEM = {"__name__": "mem"}
-PAIR = {"__name__": "ha", "gregoreo_cluster": "eu", "__replica__": "r1"}
-HA = ScrapersConfig()
+SCRAPED = {"__name__": "ha", "gregoreo_cluster": "eu", "__replica__": "r1"}
+SCRAPERS = ScrapersConfig()
 
 
 def _checks() -> list[Check]:
@@ -67,7 +67,7 @@ def _store(
     clock: Callable[[], int] = lambda: 10,
     retention: Retention | None = None,
 ) -> TimeSeriesStore:
-    """Checks, HA, and a notifier that is down: something in every field."""
+    """Checks, a scrapers' config, and a notifier that is down: something in every field."""
     return open_test_store(
         m,
         _checks(),
@@ -75,12 +75,12 @@ def _store(
         clock,
         segment_size=segment_size,
         retention=retention,
-        scrapers=HA,
+        scrapers=SCRAPERS,
     )
 
 
 def _write(store: TimeSeriesStore, t: int) -> None:
-    store.append_batch([(A, t, 0.95), (B, t, 0.5), (PAIR, t, float(t))])
+    store.append_batch([(A, t, 0.95), (B, t, 0.5), (SCRAPED, t, float(t))])
 
 
 def _rows(store: TimeSeriesStore, matcher: Mapping[str, str]) -> list[tuple[int, int, float]]:
@@ -95,7 +95,7 @@ def m() -> MemoryMedium:
 
 @pytest.fixture
 def store(m: MemoryMedium) -> Iterator[TimeSeriesStore]:
-    """Three batches in one segment: series 1 is A, 2 is B, 3 the HA pair's."""
+    """Three batches in one segment: series 1 is A, 2 is B, 3 the scraping cluster's."""
     with _store(m) as store:
         for t in (1, 2, 3):
             _write(store, t)
@@ -140,7 +140,7 @@ def test_the_snapshot_holds_every_part_of_the_state(store: TimeSeriesStore) -> N
     assert taken.last_timestamps == times
     assert taken.config is not None
     assert set(taken.config.identities) == {hot.identity, held.identity}
-    assert (taken.scrapers_config, taken.scraping_leaders) == (HA, {"eu": ("r1", 3)})
+    assert (taken.scrapers_config, taken.scraping_leaders) == (SCRAPERS, {"eu": ("r1", 3)})
     assert [p.lsn for p in taken.problems] == [p.id for p in store.problems()]
     assert len(taken.problems) == 1  # delivery is failing
     assert {sid: x for sid, (x, _) in taken.newest_samples.items()} == {
@@ -272,7 +272,7 @@ def test_a_snapshot_changed_by_its_holder_leaves_the_store_as_it_was(
     assert again.newest_samples
     # And the store decides as before: late, a duplicate, not the leader's.
     result = store.append_batch(
-        [(A, 1, 0.5), (A, 3, 0.95), ({**PAIR, "__replica__": "r2"}, 4, 1.0)]
+        [(A, 1, 0.5), (A, 3, 0.95), ({**SCRAPED, "__replica__": "r2"}, 4, 1.0)]
     )
     assert [type(e).__name__ for _, e in result.rejected] == ["SampleConflict"]
     assert (result.duplicates, result.not_leader) == ((1,), (2,))
@@ -290,11 +290,11 @@ def test_a_snapshot_taken_does_not_follow_the_store(store: TimeSeriesStore) -> N
 
 
 def test_held_is_every_sample_in_memory_by_series_then_time(store: TimeSeriesStore) -> None:
-    pair = Labels.of({"__name__": "ha", "gregoreo_cluster": "eu"})
+    scraped = Labels.of({"__name__": "ha", "gregoreo_cluster": "eu"})
     assert store.held({}) == [
         *((SeriesId(1), Labels.of(A), Sample(t, 0.95)) for t in (1, 2, 3)),
         *((SeriesId(2), Labels.of(B), Sample(t, 0.5)) for t in (1, 2, 3)),
-        *((SeriesId(3), pair, Sample(t, float(t))) for t in (1, 2, 3)),
+        *((SeriesId(3), scraped, Sample(t, float(t))) for t in (1, 2, 3)),
     ]
 
 

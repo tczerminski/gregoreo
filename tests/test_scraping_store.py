@@ -1,8 +1,8 @@
-"""HA pairs in the store: decided in the write path, replayed, recovered and checked
+"""Scraping clusters in the store: decided in the write path, replayed, recovered and checked
 (docs/adr/0034).
 
-The rule in one line: an HA pair gives checks one series and one stream, the
-leader's; every leader change and every HA configuration is a fact in the
+The rule in one line: a scraping cluster gives checks one series and one
+stream, the leader's; every leader change and every scrapers' config is a fact in the
 log, so a restart, from any crash point and after any retention, leads every
 cluster exactly as the live store did.
 """
@@ -53,23 +53,23 @@ from tests.stores import (
 )
 
 CPU = {"__name__": "cpu"}
-HA = ScrapersConfig()  # the defaults: gregoreo_cluster, __replica__, 30 s
+SCRAPERS = ScrapersConfig()  # the defaults: gregoreo_cluster, __replica__, 30 s
 LOG_ID = bytes(16)
 
 
-def _pair(cluster: str, replica: str, **extra: str) -> dict[str, str]:
-    """A sample's labels as a member of an HA pair sends them."""
+def _sent(cluster: str, replica: str, **extra: str) -> dict[str, str]:
+    """A sample's labels as a replica of a scraping cluster sends them."""
     return {**CPU, **extra, "gregoreo_cluster": cluster, "__replica__": replica}
 
 
 def _stored(cluster: str, **extra: str) -> Labels:
-    """The series the pair's samples become: the replica label gone, the cluster kept."""
+    """The series the cluster's samples become: the replica label gone, the cluster kept."""
     return Labels.of({**CPU, **extra, "gregoreo_cluster": cluster})
 
 
 def _open(
     m: MemoryMedium,
-    scrapers: ScrapersConfig | None = HA,
+    scrapers: ScrapersConfig | None = SCRAPERS,
     checks: Iterable[Projection] = (),
     notifier: Notifier | None = None,
     *,
@@ -100,15 +100,15 @@ def _leaders(store: TimeSeriesStore) -> dict[str, tuple[str, int]]:
 
 
 def test_scraping_cluster_gives_one_series_and_one_stream() -> None:
-    # ADR 0034's example: replicas 3 s apart, a scrape every 15 s. Without HA
-    # a check counting 3 samples would fire on a@0, b@3, a@15, from two
+    # ADR 0034's example: replicas 3 s apart, a scrape every 15 s. Without a
+    # scrapers' config a check counting 3 samples would fire on a@0, b@3, a@15, from two
     # sources; with it, it fires on the leader's third scrape, at 30 s.
     notifier = restart_tools.Notifier()
     hot = Check("hot", CPU, 50.0, debounce=Samples(3))
     scrapes = sorted([(t, "a") for t in (0, 15, 30, 45)] + [(t + 3, "b") for t in (0, 15, 30)])
     with _open(MemoryMedium(), checks=[hot], notifier=notifier) as s:
         results = [
-            s.append_batch([(_pair("prod-eu", r, instance="web-1"), t * 1_000, 99.0)])
+            s.append_batch([(_sent("prod-eu", r, instance="web-1"), t * 1_000, 99.0)])
             for t, r in scrapes
         ]
         assert [r.not_leader for r in results] == [(), (0,), (), (0,), (), (0,), ()]
@@ -127,7 +127,7 @@ def test_change_and_its_samples_share_one_record() -> None:
     # change would be a non-leader's in the log.
     m = MemoryMedium()
     with _open(m) as s:
-        lsns = s.append_batch([(_pair("eu", "a"), 1_000, 1.0), (_pair("eu", "a"), 2_000, 2.0)]).lsns
+        lsns = s.append_batch([(_sent("eu", "a"), 1_000, 1.0), (_sent("eu", "a"), 2_000, 2.0)]).lsns
     [segment] = medium_tools.segments(m)
     [record] = [r for r in whole_records(m, segment) if r[1] == RecordType.EVENTS]
     entries = list(decode_record(*record))
@@ -142,13 +142,13 @@ def test_change_and_its_samples_share_one_record() -> None:
 
 
 def test_rejected_sample_elects_no_leader() -> None:
-    # eu's series has a sample from while HA was off; replica a's first
-    # sample is older, so the registry refuses it: no leader, no event.
+    # eu's series has a sample from a time of no scrapers' config; replica
+    # a's first sample is older, so the registry refuses it: no leader, no event.
     m = MemoryMedium()
     with _open(m, scrapers=None) as s:
         s.append({**CPU, "gregoreo_cluster": "eu"}, 10, 1.0)
     with _open(m.crash()) as s:
-        result = s.append_batch([(_pair("eu", "a"), 9, 1.0)])
+        result = s.append_batch([(_sent("eu", "a"), 9, 1.0)])
         assert [type(e) for _, e in result.rejected] == [OutOfOrderSample]
         assert _leaders(s) == {}
         assert _logged(s, ScrapingLeaderChanged) == []
@@ -156,18 +156,18 @@ def test_rejected_sample_elects_no_leader() -> None:
 
 def test_a_refused_sample_takes_over_nothing() -> None:
     # A takeover whose sample the registry refuses is undone: the leader
-    # stays. Series y got a sample at 30 while HA was off, which moved no
-    # last_seen; b's at 20 is past a's 10 + 1, but out of order on y.
+    # stays. Series y got a sample at 30 with no scrapers' config, which
+    # moved no last_seen; b's at 20 is past a's 10 + 1, but out of order on y.
     fast = ScrapersConfig(failover_timeout_ms=1)
     m = MemoryMedium()
     with _open(m, scrapers=fast) as s:
-        s.append(_pair("eu", "a", host="x"), 10, 1.0)
+        s.append(_sent("eu", "a", host="x"), 10, 1.0)
     m = m.crash()
     with _open(m, scrapers=None) as s:
         s.append({**CPU, "host": "y", "gregoreo_cluster": "eu"}, 30, 1.0)
     m = m.crash()
     with _open(m, scrapers=fast) as s:
-        result = s.append_batch([(_pair("eu", "b", host="y"), 20, 1.0)])
+        result = s.append_batch([(_sent("eu", "b", host="y"), 20, 1.0)])
         assert [type(e) for _, e in result.rejected] == [OutOfOrderSample]
         assert _leaders(s) == {"eu": ("a", 10)}
         assert _logged(s, ScrapingLeaderChanged) == [ScrapingLeaderChanged("eu", None, "a", 10)]
@@ -179,7 +179,7 @@ def test_a_sample_with_one_of_the_two_labels_is_rejected() -> None:
             [
                 ({**CPU, "__replica__": "a"}, 1, 1.0),
                 ({**CPU, "gregoreo_cluster": "eu"}, 1, 1.0),
-                (CPU, 1, 1.0),  # neither: not HA, passes as it is
+                (CPU, 1, 1.0),  # neither: no scraping cluster's, passes as it is
             ]
         )
         assert [(i, type(e)) for i, e in result.rejected] == [
@@ -198,8 +198,8 @@ def test_a_sample_with_one_of_the_two_labels_is_rejected() -> None:
 
 def test_a_non_leader_s_sample_is_answered_as_accepted() -> None:
     with _open(MemoryMedium()) as s:
-        s.append(_pair("eu", "a"), 1, 1.0)
-        result = s.append_batch([(_pair("eu", "b"), 2, 1.0)])
+        s.append(_sent("eu", "a"), 1, 1.0)
+        result = s.append_batch([(_sent("eu", "b"), 2, 1.0)])
     assert result.not_leader == (0,)
     assert result.lsns == (None,)
     assert answer(result, []) == (204, b"")
@@ -207,13 +207,13 @@ def test_a_non_leader_s_sample_is_answered_as_accepted() -> None:
 
 def test_a_duplicate_elects_no_leader() -> None:
     # Replay never sees a duplicate, so live must not count one (docs/adr/0034).
-    # A cluster's series written while HA was off has no leader; the same
-    # sample sent again by a replica, now with HA on, is a duplicate.
+    # A cluster's series written with no scrapers' config has no leader;
+    # the same sample sent again by a replica, now with one, is a duplicate.
     m = MemoryMedium()
     with _open(m, scrapers=None) as s:
         s.append({**CPU, "gregoreo_cluster": "eu"}, 5, 1.0)
     with _open(m.crash()) as s:
-        result = s.append_batch([(_pair("eu", "a"), 5, 1.0)])
+        result = s.append_batch([(_sent("eu", "a"), 5, 1.0)])
         assert result.duplicates == (0,)
         assert _leaders(s) == {}
         assert _logged(s, ScrapingLeaderChanged) == []
@@ -221,7 +221,7 @@ def test_a_duplicate_elects_no_leader() -> None:
 
 def test_resending_a_batch_that_elected_changes_nothing() -> None:
     m = MemoryMedium()
-    batch = [(_pair("eu", "a"), 1, 1.0), (_pair("eu", "b"), 2, 1.0), (_pair("us", "x"), 3, 1.0)]
+    batch = [(_sent("eu", "a"), 1, 1.0), (_sent("eu", "b"), 2, 1.0), (_sent("us", "x"), 3, 1.0)]
     with _open(m) as s:
         first = s.append_batch(batch)
         table, files = _leaders(s), medium_tools.files(m)
@@ -236,19 +236,19 @@ def test_resending_a_batch_that_elected_changes_nothing() -> None:
 
 
 def test_a_takeover_by_a_duplicate_is_undone() -> None:
-    # The duplicate that would take over: eu's series y gets a sample while
-    # HA is off, so it moves no last_seen; b sends that same sample, past
-    # the timeout, once HA is on again.
+    # The duplicate that would take over: eu's series y gets a sample with
+    # no scrapers' config, so it moves no last_seen; b sends that same sample, past
+    # the timeout, once the config is back.
     m = MemoryMedium()
     fast = ScrapersConfig(failover_timeout_ms=5)
     with _open(m, scrapers=fast) as s:
-        s.append(_pair("eu", "a", host="x"), 10, 1.0)
+        s.append(_sent("eu", "a", host="x"), 10, 1.0)
     m = m.crash()
     with _open(m, scrapers=None) as s:
         s.append({**CPU, "host": "y", "gregoreo_cluster": "eu"}, 100, 1.0)
     m = m.crash()
     with _open(m, scrapers=fast) as s:
-        result = s.append_batch([(_pair("eu", "b", host="y"), 100, 1.0)])
+        result = s.append_batch([(_sent("eu", "b", host="y"), 100, 1.0)])
         assert result.duplicates == (0,)
         assert _leaders(s) == {"eu": ("a", 10)}
     with _open(m.crash(), scrapers=fast) as s:
@@ -257,10 +257,10 @@ def test_a_takeover_by_a_duplicate_is_undone() -> None:
 
 def test_failover_in_one_cluster_leaves_the_other_alone() -> None:
     with _open(MemoryMedium(), scrapers=ScrapersConfig(failover_timeout_ms=10)) as s:
-        s.append_batch([(_pair("eu", "a"), 1, 1.0), (_pair("us", "x"), 1, 1.0)])
+        s.append_batch([(_sent("eu", "a"), 1, 1.0), (_sent("us", "x"), 1, 1.0)])
         # eu's a goes silent; us's x keeps sending.
         for t in range(2, 30):
-            s.append_batch([(_pair("eu", "b"), t, 1.0), (_pair("us", "x"), t, 1.0)])
+            s.append_batch([(_sent("eu", "b"), t, 1.0), (_sent("us", "x"), t, 1.0)])
         assert _leaders(s) == {"eu": ("b", 29), "us": ("x", 29)}
         assert _logged(s, ScrapingLeaderChanged) == [
             ScrapingLeaderChanged("eu", None, "a", 1),
@@ -271,55 +271,55 @@ def test_failover_in_one_cluster_leaves_the_other_alone() -> None:
 
 def test_no_scrapers_config_lets_both_labels_through() -> None:
     with _open(MemoryMedium(), scrapers=None) as s:
-        s.append(_pair("eu", "a"), 1, 1.0)
-        s.append(_pair("eu", "b"), 1, 1.0)
-        assert len(definitions(s)) == 2  # two series: HA is what merges them
+        s.append(_sent("eu", "a"), 1, 1.0)
+        s.append(_sent("eu", "b"), 1, 1.0)
+        assert len(definitions(s)) == 2  # two series: the config is what merges them
         assert _leaders(s) == {}
         assert _logged(s, ScrapersConfigApplied) == []  # off, as an empty log: nothing to record
 
 
-# --- the HA configuration, a fact in the log -----------------------------------------
+# --- the scrapers' config, a fact in the log -----------------------------------------
 
 
 def test_scrapers_config_change_is_recorded_and_replay_uses_the_old_one() -> None:
     m = MemoryMedium()
     with _open(m) as s:
-        s.append(_pair("eu", "a"), 1_000, 1.0)
-        s.append(_pair("eu", "a"), 5_000, 1.0)
+        s.append(_sent("eu", "a"), 1_000, 1.0)
+        s.append(_sent("eu", "a"), 5_000, 1.0)
     other = ScrapersConfig(cluster_label="pair")
     m = m.crash()
     with _open(m, scrapers=other) as s:
-        assert [e.config for e in _logged(s, ScrapersConfigApplied)] == [HA, other]
+        assert [e.config for e in _logged(s, ScrapersConfigApplied)] == [SCRAPERS, other]
         # Replayed with the label in force then: a's newest sample, at 5 s,
         # carries gregoreo_cluster, which `pair` would not have found.
         assert _leaders(s) == {"eu": ("a", 5_000)}
         assert restart_tools.snapshot_now(s).scrapers_config == other
         assert [e.applied.config for e in s.audit() if isinstance(e, ScrapersConfigEntry)] == [
-            HA,
+            SCRAPERS,
             other,
         ]
     m = m.crash()
     with _open(m, scrapers=other) as s:
         assert len(_logged(s, ScrapersConfigApplied)) == 2  # the same again: nothing new
     with _open(m.crash(), scrapers=None) as s:
-        assert [e.config for e in _logged(s, ScrapersConfigApplied)] == [HA, other, None]
+        assert [e.config for e in _logged(s, ScrapersConfigApplied)] == [SCRAPERS, other, None]
         assert _leaders(s) == {"eu": ("a", 5_000)}  # kept while off (ADR 0034)
 
 
 def test_scrapers_config_applied_carries_the_clock() -> None:
     with _open(MemoryMedium(), clock=lambda: 1_234) as s:
         [applied] = _logged(s, ScrapersConfigApplied)
-    assert applied == ScrapersConfigApplied(HA, 1_234)
+    assert applied == ScrapersConfigApplied(SCRAPERS, 1_234)
 
 
 def test_a_snapshot_holds_the_leaders_and_the_config() -> None:
-    # Both fields default to "HA off, no leaders": a snapshot the store left
+    # Both fields default to "no scrapers' config, no leaders": a snapshot the store left
     # them out of would say so silently. Restarting from the newest snapshot
     # alone (the older segments gone) must lead as before.
     m = MemoryMedium()
     with _open(m, segment_size=32) as s:
-        s.append_batch([(_pair("eu", "a"), 1_000, 1.0), (_pair("us", "x"), 1_000, 1.0)])
-        s.append(_pair("eu", "a"), 2_000, 1.0)
+        s.append_batch([(_sent("eu", "a"), 1_000, 1.0), (_sent("us", "x"), 1_000, 1.0)])
+        s.append(_sent("eu", "a"), 2_000, 1.0)
         table, config = restart_tools.leaders(s)
     m = m.crash()
     *older, newest = medium_tools.segments(m)
@@ -330,7 +330,7 @@ def test_a_snapshot_holds_the_leaders_and_the_config() -> None:
         == (table, config)
         == (
             {"eu": ("a", 2_000), "us": ("x", 1_000)},
-            HA,
+            SCRAPERS,
         )
     )
     # Deleted as retention deletes them, each a fact first: a segment gone
@@ -368,7 +368,7 @@ def _failover(m: MemoryMedium, tables: list[Any], written: list[Any]) -> None:
         tables.append(_leaders(s))
         written.append(0)
         for batch in _FAILOVER:
-            result = s.append_batch([(_pair(c, r, host="web"), t, float(t)) for c, r, t in batch])
+            result = s.append_batch([(_sent(c, r, host="web"), t, float(t)) for c, r, t in batch])
             tables.append(_leaders(s))
             written.append(written[-1] + sum(lsn is not None for lsn in result.lsns))
 
@@ -405,7 +405,7 @@ def _bits(value: float) -> bytes:
 def _scraping_entries(
     store: TimeSeriesStore,
 ) -> list[tuple[int, ScrapingLeaderChanged, Labels, bytes]]:
-    """The audit's HA leader entries, comparable with NaN: LSN, change, labels, value bits."""
+    """The audit's scraping leader entries, comparable with NaN: LSN, change, labels, value bits."""
     return [
         (e.lsn, e.change, e.sample.labels, _bits(e.sample.value))
         for e in store.audit()
@@ -416,7 +416,7 @@ def _scraping_entries(
 def test_an_election_and_a_takeover_are_audited_with_their_sample() -> None:
     with _open(MemoryMedium(), scrapers=_FAST) as s:
         for batch in _FAILOVER:
-            s.append_batch([(_pair(c, r, host="web"), t, float(t)) for c, r, t in batch])
+            s.append_batch([(_sent(c, r, host="web"), t, float(t)) for c, r, t in batch])
         entries = [e for e in s.audit() if isinstance(e, ScrapingLeaderEntry)]
         assert [e.change for e in entries] == [
             ScrapingLeaderChanged("eu", None, "a", 1),
@@ -431,12 +431,12 @@ def test_an_election_and_a_takeover_are_audited_with_their_sample() -> None:
     # the sample at its own index, never a neighbour's. A rejected sample
     # first shifts the indices, so an off-by-one would show too.
     with _open(MemoryMedium(), scrapers=_FAST) as s:
-        s.append_batch([(_pair("eu", "a"), 1, 1.5), (_pair("us", "x"), 1, 2.5)])
+        s.append_batch([(_sent("eu", "a"), 1, 1.5), (_sent("us", "x"), 1, 2.5)])
         s.append_batch(
             [
                 ({**CPU, "__replica__": "z"}, 100, 9.0),  # rejected: no cluster label
-                (_pair("eu", "b"), 100, 3.5),
-                (_pair("us", "y"), 100, 4.5),
+                (_sent("eu", "b"), 100, 3.5),
+                (_sent("us", "y"), 100, 4.5),
             ]
         )
         held = [(change, labels, bits) for _, change, labels, bits in _scraping_entries(s)]
@@ -453,7 +453,7 @@ def test_a_nan_sample_that_elects_is_audited_with_its_bits() -> None:
     # takes as its cause, but which can elect a leader.
     [stale] = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))
     with _open(MemoryMedium()) as s:
-        s.append(_pair("eu", "a"), 1, stale)
+        s.append(_sent("eu", "a"), 1, stale)
         [(_, change, labels, bits)] = _scraping_entries(s)
     assert change == ScrapingLeaderChanged("eu", None, "a", 1)
     assert labels == _stored("eu")
@@ -492,7 +492,7 @@ _TWO_CHANGES = [
 def _two_changes(m: MemoryMedium) -> None:
     with _open(m, scrapers=_FAST, segment_size=64) as s:
         for batch in _TWO_CHANGES:
-            s.append_batch([(_pair(c, r, host="web"), t, float(t)) for c, r, t in batch])
+            s.append_batch([(_sent(c, r, host="web"), t, float(t)) for c, r, t in batch])
 
 
 def test_two_changes_in_one_record_are_caught_up_as_live() -> None:
@@ -520,8 +520,8 @@ def _with_change(change: ScrapingLeaderChanged) -> MemoryMedium:
     # The log held here, not read back from the store: the store holds it
     # without its encoding (its port, Log), and this writes past the store.
     tenant = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)
-    with with_log(TimeSeriesStore(tenant, clock=lambda: 7, scrapers=HA), tenant) as s:
-        s.append(_pair("eu", "a"), 1, 1.0)
+    with with_log(TimeSeriesStore(tenant, clock=lambda: 7, scrapers=SCRAPERS), tenant) as s:
+        s.append(_sent("eu", "a"), 1, 1.0)
         list(tenant.append_encoded([tenant.encode([change])]))
     return m.crash()
 
@@ -592,8 +592,8 @@ def _change_then(
     `series` is eu's series ID, `unused` one no series has."""
     m = MemoryMedium()
     tenant = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)  # held, as in _with_change
-    with with_log(TimeSeriesStore(tenant, clock=lambda: 7, scrapers=HA), tenant) as s:
-        s.append(_pair("eu", "a"), 1, 1.0)
+    with with_log(TimeSeriesStore(tenant, clock=lambda: 7, scrapers=SCRAPERS), tenant) as s:
+        s.append(_sent("eu", "a"), 1, 1.0)
         [(series, _, _)] = s.latest({})
         first, *rest = after(series, SeriesId(series + 1))
         # One write per record: a write of several is one record (group commit).
@@ -630,7 +630,7 @@ def _rolled() -> MemoryMedium:
     m = MemoryMedium()
     with _open(m, segment_size=32) as s:
         for t in (1, 2, 3):
-            s.append(_pair("eu", "a"), t, 1.0)
+            s.append(_sent("eu", "a"), t, 1.0)
     m = m.crash()
     assert len(medium_tools.segments(m)) > 2
     return m
@@ -686,8 +686,8 @@ def test_the_first_snapshot_is_the_first_replayed_segment_s(*, full_read: bool) 
 def test_a_store_on_disk_restores_its_leaders_after_a_restart(tmp_path: Path) -> None:
     path = tmp_path / "data"
     with open_disk_store(path, scrapers=_FAST) as s:
-        s.append(_pair("eu", "a"), 1, 1.0)
-        s.append(_pair("eu", "b"), 40, 1.0)
+        s.append(_sent("eu", "a"), 1, 1.0)
+        s.append(_sent("eu", "b"), 40, 1.0)
         table = _leaders(s)
     with open_disk_store(path, scrapers=_FAST) as s:
         assert _leaders(s) == table == {"eu": ("b", 40)}
@@ -696,15 +696,15 @@ def test_a_store_on_disk_restores_its_leaders_after_a_restart(tmp_path: Path) ->
 
 def test_the_memory_root_passes_scrapers_on() -> None:
     with open_test_store(MemoryMedium(), scrapers=_FAST) as s:
-        s.append(_pair("eu", "a"), 1, 1.0)
+        s.append(_sent("eu", "a"), 1, 1.0)
         assert _leaders(s) == {"eu": ("a", 1)}
 
 
-def test_the_bench_log_takes_an_scrapers_config() -> None:
+def test_the_bench_log_takes_a_scrapers_config() -> None:
     log = MemoryEventLog()  # keeps no snapshot: its first_snapshot returns None
     with with_log(TimeSeriesStore(log, scrapers=_FAST), log) as s:
         assert s.append_batch(
-            [(_pair("eu", "a"), 1, 1.0), (_pair("eu", "b"), 2, 1.0)]
+            [(_sent("eu", "a"), 1, 1.0), (_sent("eu", "b"), 2, 1.0)]
         ).not_leader == (1,)
 
 
@@ -733,8 +733,8 @@ def test_the_first_snapshot_is_known_only_once_recovered() -> None:
 
 
 def test_an_empty_replica_label_is_dropped_before_scraping_leaders() -> None:
-    # `__replica__=""` is no label (ADR 0037): both decoders drop it, so HA
-    # sees a lone cluster label, refused as it always was, with its message.
+    # `__replica__=""` is no label (ADR 0037): both decoders drop it, so the
+    # scraping leaders see a lone cluster label, refused as it always was, with its message.
     line = 'cpu{gregoreo_cluster="eu",__replica__=""} 1 1'
     from_text, errors = TextParser().parse(line, now_ms=0)
     assert errors == []
@@ -751,9 +751,9 @@ def test_an_empty_replica_label_is_dropped_before_scraping_leaders() -> None:
 
 def test_an_empty_scraper_label_from_the_api_is_refused_before_scraping_leaders() -> None:
     # The direct API skips the decoders; the store's guard refuses the
-    # sample before HA decides, so it elects nothing and needs no undo.
+    # sample before the scraping leaders decide, so it elects nothing and needs no undo.
     with _open(MemoryMedium()) as s:
-        result = s.append_batch([(_pair("eu", ""), 1, 1.0), (_pair("", "a"), 1, 1.0)])
+        result = s.append_batch([(_sent("eu", ""), 1, 1.0), (_sent("", "a"), 1, 1.0)])
         assert [(i, str(e)) for i, e in result.rejected] == [
             (0, "label '__replica__' has an empty value"),
             (1, "label 'gregoreo_cluster' has an empty value"),

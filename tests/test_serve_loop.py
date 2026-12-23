@@ -859,7 +859,7 @@ def test_the_loop_does_not_wait_while_there_is_a_col_to_write(waits: list[float 
     ("scrapers", "line"),
     [
         (None, 'm{a="1"}'),
-        # HA on, and a replica's sample: the one path that removes a label
+        # A scrapers' config, and a replica's sample: the one path that removes a label
         # (the replica label, ADR 0034) on its way into the store.
         (ScrapersConfig(), 'm{a="1",gregoreo_cluster="c",__replica__="r1"}'),
     ],
@@ -879,7 +879,7 @@ def test_cached_label_sets_are_not_changed_by_writing(
         again, _ = parser.parse(f"{line} 2 2\n", now_ms=0)
         assert again[0][0] is labels
         assert labels == sent
-        # The sample was written (HA on: the replica label stripped), so the
+        # The sample was written (the replica label stripped), so the
         # path that could change the dict was taken.
         stored = [dict(found.pairs) for _, found, _ in store.latest({"__name__": "m"})]
         assert stored == [{k: v for k, v in sent.items() if k != "__replica__"}]

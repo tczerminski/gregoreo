@@ -134,7 +134,7 @@ def test_bad_tenant_file_is_rejected_with_the_file_name(
         load_config(tmp_path)
 
 
-# --- HA (docs/adr/0034) ---------------------------------------------------------------
+# --- the scrapers' config (docs/adr/0034) ---------------------------------------
 
 
 def test_no_scrapers_key_accepts_every_sample(tmp_path: Path) -> None:

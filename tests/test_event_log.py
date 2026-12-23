@@ -369,9 +369,10 @@ def test_a_damaged_series_dropped_record_is_corruption(payload: bytes, match: st
         _recovered(RecordType.SERIES_DROPPED, payload)
 
 
-# --- HA: a leader change in an EVENTS record, the HA config as its own (docs/adr/0034) ---
+# --- a scraping leader change in an EVENTS record, the scrapers' config as its own
+# (docs/adr/0034) ---
 
-HA_CHANGE = b"\x02"
+LEADER_CHANGE = b"\x02"
 
 
 def test_scraping_codes_are_the_ones_the_spec_fixes() -> None:
@@ -406,9 +407,11 @@ def test_a_leader_change_round_trips_next_to_the_samples_it_lets_in(
 
 def test_a_leader_change_is_laid_out_as_documented() -> None:
     payload = encode_events([ScrapingLeaderChanged("c", "a", "b", 7)]).data
-    assert payload == HA_CHANGE + struct.pack("<QB", 7, 1) + _str(b"c") + _str(b"b") + _str(b"a")
+    assert payload == LEADER_CHANGE + struct.pack("<QB", 7, 1) + _str(b"c") + _str(b"b") + _str(
+        b"a"
+    )
     payload = encode_events([ScrapingLeaderChanged("c", None, "b", 7)]).data
-    assert payload == HA_CHANGE + struct.pack("<QB", 7, 0) + _str(b"c") + _str(b"b")
+    assert payload == LEADER_CHANGE + struct.pack("<QB", 7, 0) + _str(b"c") + _str(b"b")
 
 
 def test_a_leader_change_that_cannot_be_written_is_refused() -> None:
@@ -426,7 +429,7 @@ def _change(
     previous: bytes | None = b"a",
 ) -> bytes:
     return (
-        HA_CHANGE
+        LEADER_CHANGE
         + struct.pack("<QB", at, flag)
         + _str(cluster)
         + _str(leader)
@@ -484,7 +487,7 @@ def test_scrapers_config_applied_is_laid_out_as_documented() -> None:
     )
 
 
-def test_an_scrapers_config_that_cannot_be_written_is_refused() -> None:
+def test_a_scrapers_config_that_cannot_be_written_is_refused() -> None:
     with pytest.raises(ValueError, match="string too long"):
         encode_scrapers_config_applied(ScrapersConfigApplied(ScrapersConfig("c" * 0x10000), 0))
     with pytest.raises(ValueError, match=r"^scrapers' config can't be encoded"):

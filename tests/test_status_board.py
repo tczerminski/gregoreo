@@ -1320,8 +1320,8 @@ def test_a_wall_marks_dashed_tick_stands_under_its_icons_centre(board: Board) ->
 
 def test_every_kind_of_event_has_an_icon_that_names_its_fact(board: Board) -> None:
     """Every kind `strips.events` draws (a decision with and without inputs,
-    a removal, a quarantine, a failing and a restored delivery, an HA
-    leader change, a delivery) gets the facts list's symbol for it, and its
+    a removal, a quarantine, a failing and a restored delivery, a
+    scraping leader change, a delivery) gets the facts list's symbol for it, and its
     icon's title names its fact."""
     from gregoreo.query.application.alert_page import CHART_WIDTH
     from gregoreo.query.application.strips import episode_strip, events, placed

@@ -73,8 +73,8 @@ _DATA = SeriesDefined | SampleAppended | ScrapingLeaderChanged | ScrapersConfigA
 
 
 def _data(store: TimeSeriesStore) -> list[Any]:
-    """The data events in order, the HA leader changes and configuration included
-    (an HA configuration without its wall-clock time: when each store opened)."""
+    """The data events in order, the scraping leader changes and scrapers' configs
+    included (a config without its wall-clock time: when each store opened)."""
     return [
         dataclasses.replace(r.event, at=0)
         if isinstance(r.event, ScrapersConfigApplied)
@@ -95,7 +95,7 @@ def _decided(store: TimeSeriesStore, recorder: _Recorder) -> list[Any]:
 # Hosts h0-h2, a time a little before or after the machine's clock, a value
 # on either side of both checks' thresholds: samples that define series,
 # repeat samples (duplicates), go back in time and conflict (rejections).
-# And who sent it (docs/adr/0034): no HA pair, replica a or b of cluster
+# And who sent it (docs/adr/0034): no scraping cluster, replica a or b of cluster
 # prod, or a sender with the cluster label alone (rejected); a replica
 # silent for two sends is taken over from, so leaders change often.
 _SENDERS = ["", "a", "b", "lone"]
@@ -105,7 +105,7 @@ _SAMPLE = st.tuples(
     st.sampled_from([10.0, 60.0, 99.0]),
     st.sampled_from(_SENDERS),
 )
-_HA = ScrapersConfig(failover_timeout_ms=3)
+_SCRAPERS = ScrapersConfig(failover_timeout_ms=3)
 
 
 def _labels(host: int, sender: str) -> dict[str, str]:
@@ -121,8 +121,8 @@ class CutsChangeNothing(RuleBasedStateMachine):
     """Store A gets a group of samples as one batch; store B gets the same samples
     cut wherever Hypothesis cuts them. Same checks, same input.
 
-    Equal: the data events in order (HA leader changes and configuration
-    included), every decided transition with the sample that caused it, each
+    Equal: the data events in order (scraping leader changes and
+    scrapers' configs included), every decided transition with the sample that caused it, each
     sample's outcome, and what was delivered by the end.
 
     Not compared, because the cuts legitimately change them: `Delivered`
@@ -137,7 +137,8 @@ class CutsChangeNothing(RuleBasedStateMachine):
         super().__init__()
         self.recorders = [_Recorder(), _Recorder()]
         self.a, self.b = (
-            open_test_store(MemoryMedium(), _checks(), r, scrapers=_HA) for r in self.recorders
+            open_test_store(MemoryMedium(), _checks(), r, scrapers=_SCRAPERS)
+            for r in self.recorders
         )
         self.t = 0
 

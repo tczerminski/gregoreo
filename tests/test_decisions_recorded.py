@@ -365,11 +365,11 @@ def test_nothing_recorded_for_a_duplicate() -> None:
 
 
 def test_nothing_recorded_for_a_non_leader_s_sample() -> None:
-    pair = {**CPU, "gregoreo_cluster": "c1"}
+    cluster = {**CPU, "gregoreo_cluster": "c1"}
     m = MemoryMedium()
     with _open(m, [Check("hot", CPU, 50.0)], scrapers=ScrapersConfig(failover_timeout_ms=250)) as s:
-        s.append({**pair, "__replica__": "a"}, 1, 10.0)  # a leads, nothing decided
-        result = s.append_batch([({**pair, "__replica__": "b"}, 2, 99.0)])
+        s.append({**cluster, "__replica__": "a"}, 1, 10.0)  # a leads, nothing decided
+        result = s.append_batch([({**cluster, "__replica__": "b"}, 2, 99.0)])
         assert result.not_leader == (0,)
     assert _decisions(m) == []
     assert [type(e.event) for e in _log(m) if isinstance(e.event, ScrapingLeaderChanged)] == [

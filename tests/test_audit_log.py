@@ -1199,10 +1199,10 @@ def test_an_entry_a_layout_can_t_hold_is_refused_before_it_is_written() -> None:
         )
 
 
-# --- HA (docs/adr/0034) ---------------------------------------------------------------
+# --- scraping clusters (docs/adr/0034) ---------------------------------------
 
 
-_HA_SAMPLE = DecidingSample(Labels.of({"__name__": "cpu", "gregoreo_cluster": "prod-eu"}), 0.5)
+_SCRAPED_SAMPLE = DecidingSample(Labels.of({"__name__": "cpu", "gregoreo_cluster": "prod-eu"}), 0.5)
 
 
 def test_scraping_audit_kinds_are_the_ones_the_spec_fixes() -> None:
@@ -1215,13 +1215,13 @@ def test_scraping_audit_kinds_are_the_ones_the_spec_fixes() -> None:
         (
             ScrapingLeaderChanged("prod-eu", "a", "b", 33_000),
             ScrapingLeaderEntry(
-                4096, ScrapingLeaderChanged("prod-eu", "a", "b", 33_000), _HA_SAMPLE
+                4096, ScrapingLeaderChanged("prod-eu", "a", "b", 33_000), _SCRAPED_SAMPLE
             ),
         ),
         (
             ScrapingLeaderChanged("prod-eu", None, "a", 1_000),
             ScrapingLeaderEntry(
-                4096, ScrapingLeaderChanged("prod-eu", None, "a", 1_000), _HA_SAMPLE
+                4096, ScrapingLeaderChanged("prod-eu", None, "a", 1_000), _SCRAPED_SAMPLE
             ),
         ),
         (
@@ -1236,7 +1236,7 @@ def test_scraping_facts_are_audited_and_read_on_their_own(
 ) -> None:
     # "Why did this alert resolve at 03:12": replica a went silent, b took
     # over at 33 s. The entry says so without the WAL record it came from.
-    assert encode_entry(Audited(4096, event, sample=_HA_SAMPLE)) == entry
+    assert encode_entry(Audited(4096, event, sample=_SCRAPED_SAMPLE)) == entry
     [record] = write_records([entry])
     assert decode_write(record[1:]) == [entry]
 
@@ -1248,7 +1248,7 @@ def test_scraping_facts_are_audited_and_read_on_their_own(
         (
             AuditKind.SCRAPING_LEADER_CHANGED,
             encode_body(
-                ScrapingLeaderEntry(0, ScrapingLeaderChanged("c", None, "a", 1), _HA_SAMPLE)
+                ScrapingLeaderEntry(0, ScrapingLeaderChanged("c", None, "a", 1), _SCRAPED_SAMPLE)
             )
             + b"x",
             "trailing bytes in audit entry",
@@ -1308,7 +1308,7 @@ def test_scraping_leader_entry_without_its_sample_is_refused() -> None:
     restart_tools.refuses(m, "truncated", checks=[_hot()])
 
 
-def test_an_scraping_leader_change_handed_over_without_its_sample_is_not_encoded() -> None:
+def test_a_scraping_leader_change_handed_over_without_its_sample_is_not_encoded() -> None:
     # Why a refusal and not an empty sample: an entry that hides that its cause
     # is unknown is worse than a write that fails loudly (the drop's labels
     # are refused the same way).
@@ -1320,7 +1320,7 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
     from gregoreo.facts.domain.audit import PhaseEntry
 
     # Written by the store: the change at its own LSN, before the sample it
-    # let in and what that sample decided; the HA config applied at the
+    # let in and what that sample decided; the scrapers' config applied at the
     # start before it; the delivery round last. Nothing else is needed to
     # read "a leads eu from 1 ms". The sample's decisions are its series'
     # phase entry, then its alert's transition (docs/adr/0049).

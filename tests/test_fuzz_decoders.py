@@ -643,22 +643,22 @@ def test_retention_shaped_payload_decodes_exactly_or_is_corruption(payload: byte
     _decodes_exactly_or_refuses(payload, RecordType.RETENTION_FORCED)
 
 
-# --- HA (docs/adr/0034) ---
+# --- scraping clusters (docs/adr/0034) ---
 
-_HA_NAMES = st.text(min_size=1, max_size=6) | st.just("__name__")
+_SCRAPER_LABELS = st.text(min_size=1, max_size=6) | st.just("__name__")
 _SCRAPERS_CONFIGS = (
-    st.tuples(_HA_NAMES, _HA_NAMES, st.integers(1, 2**64 - 1))
+    st.tuples(_SCRAPER_LABELS, _SCRAPER_LABELS, st.integers(1, 2**64 - 1))
     .filter(lambda t: t[0] != t[1] and "__name__" not in t[:2])
     .map(lambda t: ScrapersConfig(*t))
 )
-_HA_CHANGES = (
+_LEADER_CHANGES = (
     st.tuples(st.text(max_size=6), st.none() | st.text(max_size=3), st.text(max_size=3), _U64)
     .filter(lambda t: t[1] != t[2])
     .map(lambda t: ScrapingLeaderChanged(*t))
 )
 
 
-@given(st.lists(_HA_CHANGES, min_size=1, max_size=4))
+@given(st.lists(_LEADER_CHANGES, min_size=1, max_size=4))
 def test_a_valid_leader_change_round_trips(
     changes: list[ScrapingLeaderChanged],
 ) -> None:
@@ -677,7 +677,7 @@ def test_a_valid_scrapers_config_record_round_trips(config: ScrapersConfig | Non
 
 @st.composite
 def _scrapers_config_payload(draw: st.DrawFn) -> bytes:
-    """Bytes shaped like an SCRAPERS_CONFIG_APPLIED payload: AT|ON, then the labels and timeout.
+    """Bytes shaped like a SCRAPERS_CONFIG_APPLIED payload: AT|ON, then the labels and timeout.
 
     A flag past 1, names as raw bytes (not always UTF-8, sometimes equal,
     empty or __name__), a timeout of 0, cut short or with bytes after it.
@@ -2013,7 +2013,7 @@ _AUDIT_ENTRIES = st.one_of(
     st.builds(
         ScrapingLeaderEntry,
         _U64,
-        _HA_CHANGES,
+        _LEADER_CHANGES,
         st.builds(DecidingSample, _LABELS, st.floats(allow_nan=False)),
     ),
     st.builds(
@@ -2391,8 +2391,8 @@ def test_a_damaged_zstd_frame_decodes_or_is_refused(
     _decodes_or_is_refused_as_encoded(bytes(frame), "zstd")
 
 
-@given(_U64, _HA_CHANGES, _LABELS, st.integers(0, 2**64 - 1))
-def test_an_scraping_leader_entry_keeps_any_value_bit_for_bit(
+@given(_U64, _LEADER_CHANGES, _LABELS, st.integers(0, 2**64 - 1))
+def test_a_scraping_leader_entry_keeps_any_value_bit_for_bit(
     lsn: int, change: ScrapingLeaderChanged, labels: Labels, bits: int
 ) -> None:
     # NaN included, with any payload: a staleness marker can elect, so the

@@ -819,7 +819,7 @@ def test_number_is_a_number_unless_json_has_none() -> None:
 # Context: what happened beside the alert, marked as such.
 
 
-def test_an_scraping_leader_change_is_context_and_its_nan_sample_a_string(data: Path) -> None:
+def test_a_scraping_leader_change_is_context_and_its_nan_sample_a_string(data: Path) -> None:
     """Replica y takes over with a staleness marker (NaN) while the alert is open:
     a fact every open alert of the shard shows, and about none of them."""
     cluster = {"gregoreo_cluster": "eu"}

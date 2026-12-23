@@ -205,7 +205,7 @@ def test_the_json_round_trips_to_the_evidence(
 def test_the_text_marks_derived_claims_and_context(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    """A quarantined, blocked alert with an HA leader change inside it: each
+    """A quarantined, blocked alert with a scraping leader change inside it: each
     derived line names the fact it rests on, the context row is marked. The
     quarantine is said with the domain's word, in the text and the JSON."""
     data = tmp_path / "data"

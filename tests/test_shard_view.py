@@ -624,7 +624,7 @@ def test_the_timeline_keeps_each_entrys_place_in_the_audit() -> None:
     assert view.timeline_positions(4, 2) == [(41, 1), (40, 0)]
 
 
-def test_an_scraping_leader_change_inside_an_episode_is_also_in_its_facts() -> None:
+def test_a_scraping_leader_change_inside_an_episode_is_also_in_its_facts() -> None:
     change = leader(10)
     view = fold(
         config(3, "cpu@v1"),

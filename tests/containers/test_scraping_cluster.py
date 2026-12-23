@@ -1,4 +1,5 @@
-"""An HA pair of real Prometheus servers writing to gregoreo (ADR 0034; ADR 0024, Real senders).
+"""A scraping cluster of two real Prometheus servers writing to gregoreo (ADR 0034;
+ADR 0024, Real senders).
 
 Both replicas scrape the same target and send the same series, told apart
 only by `__replica__` in their `external_labels`; both carry
@@ -41,10 +42,10 @@ pytestmark = pytest.mark.containers
 FAILED = "prometheus_remote_storage_samples_failed_total"
 CLUSTER = {"gregoreo_cluster": "it"}
 # 3 s, not the default 30 s, so a failover happens within the test.
-HA = {"failover_timeout": "3s"}
+SCRAPERS = {"failover_timeout": "3s"}
 # The restart scenario's own timeout. With 3 s, an outage plus p0's send lag
 # (a slow runner, Prometheus' backoff, a replay at start) past 3 s of sample
-# time lets p1's backlog take over for real, which is HA working, not a
+# time lets p1's backlog take over for real, which is the failover working, not a
 # restart bug. 30 s leaves the restart well inside it, so the assertion
 # reads only what the restart did: a lost leader would be a second election.
 RESTART_POLICY = {"failover_timeout": "30s"}
@@ -76,7 +77,7 @@ def _changes(contents: WALContents) -> list[tuple[str | None, str]]:
 
 
 def _checks_of_the_log(gregoreo: Gregoreo, contents: WALContents) -> None:
-    """What every HA test asserts about the log itself.
+    """What every scraping cluster test asserts about the log itself.
 
     Every sample gregoreo acknowledged from the leader of its time is in the
     WAL (a follower's are answered 204 and dropped, by design); a segment
@@ -100,7 +101,7 @@ def test_scraping_cluster_of_prometheus_gives_one_stream(
     gregoreo = gregoreo_server(scrapers=RESTART_POLICY)
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
     follower = _replica(prometheus, metrics_target, gregoreo, "p1")
-    eventually(lambda: len(_acked_from(gregoreo, "p1")) >= 4, what="the pair writing")
+    eventually(lambda: len(_acked_from(gregoreo, "p1")) >= 4, what="both replicas writing")
 
     # A restart in the middle: the leader comes back from the log (from
     # the snapshots, then replay), so p0 still leads and
@@ -114,7 +115,7 @@ def test_scraping_cluster_of_prometheus_gives_one_stream(
             len(_acked_from(gregoreo, "p0")) >= before[0] + 4
             and len(_acked_from(gregoreo, "p1")) >= before[1] + 4
         ),
-        what="the pair writing after the restart",
+        what="both replicas writing after the restart",
     )
 
     # The follower's samples are dropped, and answered 204: it counts no failure.
@@ -140,7 +141,7 @@ def test_failover_when_the_leader_container_stops(
     metrics_target: MetricsTarget,
     prometheus: Callable[[str], Sender],
 ) -> None:
-    gregoreo = gregoreo_server(scrapers=HA)
+    gregoreo = gregoreo_server(scrapers=SCRAPERS)
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
     _replica(prometheus, metrics_target, gregoreo, "p1")
 
@@ -177,7 +178,7 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
     # samples, a failover, and the check resolving on the new leader's. The
     # WAL holds exactly these facts, and the audit holds each at its LSN.
     hot = {"type": "threshold", "name": "hot", "matcher": {"__name__": GAUGE}, "threshold": 1}
-    gregoreo = gregoreo_server(checks=(hot,), scrapers=HA)
+    gregoreo = gregoreo_server(checks=(hot,), scrapers=SCRAPERS)
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
     _replica(prometheus, metrics_target, gregoreo, "p1")
 
@@ -196,7 +197,7 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
     eventually(lambda: states() == [Alert.State.FIRING, Alert.State.OK], what="OK delivered")
 
     contents = gregoreo.read_back()
-    # One series of the gauge (the pair's samples are one stream), and `hot`
+    # One series of the gauge (the cluster's samples are one stream), and `hot`
     # has no debounce: p0's 5.0 takes OK -> FIRING and p1's 0.0 FIRING -> OK,
     # two edges, each moving the one alert, two alert changes. The samples
     # at or below 1 stay OK and record nothing.
@@ -227,7 +228,7 @@ def test_misconfigured_replica_without_cluster_is_rejected_loudly(
 ) -> None:
     # Only `__replica__`, no cluster label: refused (400, ADR 0034), so
     # Prometheus counts every sample failed and gregoreo stores none of them.
-    gregoreo = gregoreo_server(scrapers=HA)
+    gregoreo = gregoreo_server(scrapers=SCRAPERS)
     config = prometheus_config(metrics_target, gregoreo, external_labels={"__replica__": "p0"})
     sender = prometheus(config)
     first = eventually(lambda: sender.metric(FAILED), what="failed samples")

@@ -439,8 +439,8 @@ def _empty() -> Snapshot:
         _snapshot(),
         _empty(),
         _snapshot(config=None, delivered=-1),
-        # HA off, with the leaders it had while on: kept, so turning it on
-        # again starts from them (docs/adr/0034).
+        # No scrapers' config, with the leaders of the last one: kept, so
+        # setting it again starts from them (docs/adr/0034).
         _snapshot(scrapers_config=None),
         _snapshot(scraping_leaders={}),
         # The open problems (problems as facts): none, a quarantine without a
@@ -489,7 +489,7 @@ def test_encoding_is_deterministic_whatever_the_dict_order() -> None:
 
 
 def test_a_snapshot_has_no_scrapers_section_unless_given_one() -> None:
-    # What every snapshot was before HA: HA off, no leaders.
+    # What every snapshot was before scraping clusters: no scrapers' config, no leaders.
     assert (_empty().scrapers_config, _empty().scraping_leaders) == (None, {})
 
 
@@ -604,7 +604,7 @@ def _leader(cluster: str, leader: str = "a", last_seen: int = 1) -> bytes:
 
 
 def test_the_crafted_scrapers_section_is_valid() -> None:
-    # The control for the HA cases below.
+    # The control for the scrapers' cases below.
     snapshot = snapshot_codec.decode(
         _stream(_body(scrapers=_scrapers(), leaders=_n(2, _leader("x"), _leader("y", "b", 2))))
     )
@@ -613,7 +613,7 @@ def test_the_crafted_scrapers_section_is_valid() -> None:
 
 
 def test_a_snapshot_of_the_format_before_scraping_leaders_is_refused() -> None:
-    # No legacy formats (the project's rule): version 1 had no HA section, and
+    # No legacy formats (the project's rule): version 1 had no scrapers' section, and
     # is refused by its number, not misread as a body cut short.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 1"):
         snapshot_codec.decode(_stream(_body()[: -len(_NO_SCRAPERS + _ZERO * 3)], version=1))

@@ -452,14 +452,14 @@ def test_scraping_cluster_run_sends_two_replicas(recorder: _Recorder, tmp_path: 
             assert labels["gregoreo_cluster"] == stack.SCRAPING_CLUSTER
             replicas.setdefault(labels.pop("__replica__"), []).append((labels, ts, value))
     # Two replicas, each with every sample of both stacks' runs, the same
-    # samples: an HA pair scrapes the same targets.
+    # samples: a scraping cluster's replicas scrape the same targets.
     assert sorted(replicas) == ["r0", "r1"]
     assert len(replicas["r0"]) == 2 * 3 * 100
     assert sorted(replicas["r0"], key=repr) == sorted(replicas["r1"], key=repr)
 
     vm_args, node_args = _Proc.started
-    # VictoriaMetrics has no leader: an HA pair there is the replica label
-    # dropped on ingestion and the two copies deduplicated per scrape interval.
+    # VictoriaMetrics has no leader: a scraping cluster there is the replica
+    # label dropped on ingestion and the two copies deduplicated per scrape interval.
     assert f"-dedup.minScrapeInterval={stack.SCRAPE_S}s" in vm_args
     [relabel] = [a.split("=", 1)[1] for a in vm_args if a.startswith("-relabelConfig=")]
     text = (tmp_path / "vm" / "relabel.yml").read_text()

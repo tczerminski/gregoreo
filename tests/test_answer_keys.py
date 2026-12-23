@@ -296,8 +296,8 @@ B = {"__name__": "temp", "host": "b"}
 
 
 def _story(data: Path) -> None:
-    """A real store's audit with every fact kind a short run makes: an HA
-    leader change, delivered rounds, a delivery that fails and is restored,
+    """A real store's audit with every fact kind a short run makes: a
+    scraping leader change, delivered rounds, a delivery that fails and is restored,
     an operator drop closing an episode, a config change closing another
     (with its difference), a quarantine with its alert open, and a delivery
     failing at the end, an open problem that blocks an open alert."""

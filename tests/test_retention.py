@@ -1070,7 +1070,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     A `quiet` batch has h0 alone: the other hosts' series fall silent, and
     past the TTL a roll drops them (docs/adr/0030), on both stores alike.
 
-    HA pairs as in the snapshot machine, with leaders that must outlive the
+    Scraping clusters as in the snapshot machine, with leaders that must outlive the
     segments their changes were in: only the snapshots carry them past
     retention (docs/adr/0034).
 
@@ -1080,10 +1080,10 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     compare with the reference's through what they expand to.
     """
 
-    # Not cpu: a pair's series has a sample only when its leader sends, so
+    # Not cpu: a cluster's series has a sample only when its leader sends, so
     # it is often silent, and a silent series seen by checks breaks warm-up
     # (see quiet). The leaders are what is tested here, not the checks.
-    PAIR: ClassVar[dict[str, str]] = {"__name__": "ha"}
+    SCRAPED: ClassVar[dict[str, str]] = {"__name__": "ha"}
 
     def __init__(self) -> None:
         # KeepAll's `gone`, kept here as the media are: a restart's new log
@@ -1140,9 +1140,9 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         value=st.sampled_from([10.0, 99.0]),
     )
     @override
-    def pair(self, cluster: str, replica: str, late: int, value: float) -> None:
+    def replica_sends(self, cluster: str, replica: str, late: int, value: float) -> None:
         batch = self._batch([value] * 3)
-        batch.append(self._pair_sample(cluster, replica, late, value))
+        batch.append(self._replica_sample(cluster, replica, late, value))
         for store in self.stores:
             store.append_batch(batch)
 
@@ -1363,8 +1363,8 @@ def test_retention_keeps_leaders_after_their_records_age_out() -> None:
     # subject knows it from its oldest snapshot alone, and leads as the
     # reference does, which still has the change in its log.
     machine = RetentionEquivalence()
-    machine.pair("c1", "a", 0, 10.0)
-    machine.pair("c1", "a", 0, 10.0)
+    machine.replica_sends("c1", "a", 0, 10.0)
+    machine.replica_sends("c1", "a", 0, 10.0)
     for _ in range(12):
         machine.append([99.0, 10.0, 60.0])
         machine.the_same()
@@ -1375,7 +1375,7 @@ def test_retention_keeps_leaders_after_their_records_age_out() -> None:
     assert [(c.cluster, c.leader) for c in _changes(reference)] == [("c1", "a")]
     assert restart_tools.leaders(subject) == restart_tools.leaders(reference)
     assert restart_tools.leaders(subject)[0] == {"c1": ("a", 2)}
-    machine.pair("c1", "b", 0, 10.0)  # long after a's last: b takes over, on both
+    machine.replica_sends("c1", "b", 0, 10.0)  # long after a's last: b takes over, on both
     machine.the_same()
     assert restart_tools.leaders(subject)[0]["c1"][0] == "b"
     machine.teardown()

@@ -1219,10 +1219,10 @@ def _sub() -> Check:
 
 SIZE = 200
 
-# The HA configurations a restart picks from (docs/adr/0034): a timeout of
+# The scrapers' configs a restart picks from (docs/adr/0034): a timeout of
 # 2 ms, so a replica silent for a few batches is taken over from (every
-# batch is a ms); a longer one; HA off, which keeps the leaders; and another
-# cluster label, which the pair's samples lack, so they are rejected.
+# batch is a ms); a longer one; none, which keeps the leaders; and another
+# cluster label, which the replicas' samples lack, so they are rejected.
 SCRAPERS_CONFIGS = [
     ScrapersConfig(failover_timeout_ms=2),
     ScrapersConfig(failover_timeout_ms=4),
@@ -1251,10 +1251,10 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     the subject's checks reach by their own path (a warm-up from the hot
     tail, or a snapshot section that carries one).
 
-    HA pairs too (docs/adr/0034): two clusters of replicas a and b send
+    Scraping clusters too (docs/adr/0034): two clusters of replicas a and b send
     samples now and then, a little late or on time, so leaders are elected,
     silent ones taken over from, late samples refused (electing nothing),
-    and restarts change the HA configuration. Both stores lead every
+    and restarts change the scrapers' config. Both stores lead every
     cluster alike, and their snapshots, which carry the leaders, are the
     same bytes.
 
@@ -1268,8 +1268,8 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     restarts, warms up, decides and audits as one that never did.
     """
 
-    # The pair's series: cpu, so the checks see the leader's stream.
-    PAIR: ClassVar[dict[str, str]] = CPU
+    # The clusters' series: cpu, so the checks see the leader's stream.
+    SCRAPED: ClassVar[dict[str, str]] = CPU
 
     def __init__(self) -> None:
         super().__init__()
@@ -1410,14 +1410,16 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         late=st.integers(0, 1),
         value=st.sampled_from([10.0, 99.0]),
     )
-    def pair(self, cluster: str, replica: str, late: int, value: float) -> None:
+    def replica_sends(self, cluster: str, replica: str, late: int, value: float) -> None:
         self.t += 1
-        batch = [self._pair_sample(cluster, replica, late, value)]
+        batch = [self._replica_sample(cluster, replica, late, value)]
         for store in self.stores:
             store.append_batch(batch)
 
-    def _pair_sample(self, cluster: str, replica: str, late: int, value: float) -> tuple[Any, ...]:
-        labels = {**self.PAIR, "gregoreo_cluster": cluster, "__replica__": replica}
+    def _replica_sample(
+        self, cluster: str, replica: str, late: int, value: float
+    ) -> tuple[Any, ...]:
+        labels = {**self.SCRAPED, "gregoreo_cluster": cluster, "__replica__": replica}
         return labels, self.t - late, value
 
     @rule()
@@ -1720,15 +1722,15 @@ def test_the_state_machine_splits_alerts_by_host_on_both_paths() -> None:
 
 
 def test_snapshot_and_full_replay_agree_on_leaders() -> None:
-    # What the pair rule is there for: an election, a takeover after a
-    # silence, a refused late sample, across restarts that change the HA
-    # configuration, on both paths alike.
+    # What the replica_sends rule is there for: an election, a takeover after a
+    # silence, a refused late sample, across restarts that change the
+    # scrapers' config, on both paths alike.
     machine = SnapshotEquivalence()
-    machine.pair("c1", "a", 0, 99.0)
-    machine.pair("c2", "b", 0, 10.0)
+    machine.replica_sends("c1", "a", 0, 99.0)
+    machine.replica_sends("c2", "b", 0, 10.0)
     for _ in range(3):
-        machine.pair("c1", "b", 0, 99.0)  # a is silent: b takes over c1
-    machine.pair("c1", "a", 1, 10.0)  # late and a non-leader's: dropped
+        machine.replica_sends("c1", "b", 0, 99.0)  # a is silent: b takes over c1
+    machine.replica_sends("c1", "a", 1, 10.0)  # late and a non-leader's: dropped
     machine.the_same()
     machine.restart(1, 1)  # from the snapshots, with a longer timeout
     machine.the_same()
@@ -1742,9 +1744,9 @@ def test_snapshot_and_full_replay_agree_on_leaders() -> None:
             ("c2", None, "b"),
             ("c1", "a", "b"),
         ]
-    machine.restart(1, 2)  # HA off: the leaders stay
-    machine.restart(1, 3)  # another cluster label: the pair's samples are refused
-    machine.pair("c1", "b", 0, 99.0)
+    machine.restart(1, 2)  # no scrapers' config: the leaders stay
+    machine.restart(1, 3)  # another cluster label: the replicas' samples are refused
+    machine.replica_sends("c1", "b", 0, 99.0)
     machine.the_same()
     for store in machine.stores:
         assert restart_tools.leaders(store)[0] == {"c1": ("b", 5), "c2": ("b", 2)}
