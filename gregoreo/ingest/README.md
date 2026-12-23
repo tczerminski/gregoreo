@@ -55,7 +55,9 @@ deletes, until the log's writer is split from it, and `compactor.py` and
   stays owed and `/status` shows `delivery_failing` (ADR 0039).
 - Inside: the store's log port, `EventLog[Encoded]`
   (`application/store.py`), which `TenantLog` implements; the encoding is
-  the log's own, bound once when the store is made.
+  the log's own, bound once when the store is made. Given a log that can
+  only be read (`ReadableLog`, a `LogReader`), the store recovers and
+  answers, and refuses every write: `verify` uses it so.
 
 ## SLA and failure behaviour
 

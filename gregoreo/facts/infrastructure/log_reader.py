@@ -8,7 +8,7 @@ create, is handed to the writer (`take_over`, `take_begun`).
 """
 
 import hashlib
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Generator, Iterator, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
 
@@ -23,6 +23,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
     SeriesId,
 )
+from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.domain.events import holds
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
@@ -750,6 +751,32 @@ class LogReader:
         in one retained segment
         (RetainedSegments.segment_series)."""
         return self._known().segments.segment_series(start, series_ids, start_ts, end_ts)
+
+    def hot_tail_start(self) -> int:
+        """Once every event was read: where the hot tail starts
+        (RetainedSegments.hot_tail_start)."""
+        return self._known().segments.hot_tail_start()
+
+    def audited_to(self) -> int:
+        """Once every event was read: the audit's last SOURCE_LSN (-1: none)."""
+        return self._known().audit.last
+
+    def read_audit(self) -> Iterator[AuditEntry]:
+        """Once every event was read: every audit entry, in file order."""
+        return self._known().audit.read()
+
+    def replay(self, start: int) -> Generator[Recorded[DomainEvent]]:
+        """Once every event was read: what a store replays when it starts at segment
+        `start` (RetainedSegments.replay)."""
+        found = self._known()
+        yield from found.segments.replay(start, found.catalog.read())
+
+    def read_series(
+        self, series_ids: Collection[int], start_ts: int, end_ts: int
+    ) -> Iterator[tuple[int, int, float]]:
+        """Once every event was read: the retained samples of `series_ids` in
+        [start_ts, end_ts) (RetainedSegments.read_series)."""
+        return self._known().segments.read_series(series_ids, start_ts, end_ts)
 
     def close(self) -> None:
         """Close every file still this reader's; a second close is nothing."""

@@ -20,8 +20,8 @@ nothing but `gregoreo/__main__.py` imports it. Terms are defined in the
 ## Reads and writes
 
 It reads the log in `--data` through a read-only `DiskMedium`: every record
-through a read-only `TenantLog` under a read-only store, the layout through a
-`LogReader`. No lock, no sync, no file created or
+through a `LogReader(full_read=True)` under a store that takes no writes, the
+layout through a local `LogReader`. No lock, no sync, no file created or
 deleted. So it runs beside `ingest`. It writes one line to stdout or stderr.
 
 ## Ports and adapters

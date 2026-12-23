@@ -114,6 +114,9 @@ def open_store_over(
     """The builder behind both roots: a store over a log already made.
 
     It closes `log` when it fails; the store it returns closes it afterwards.
+    `log` is the writing log's own type, not the store's port: there, a log
+    that lost one of `EventLog`'s methods would still pass as a `ReadableLog`,
+    and the store would silently take no writes. Here it is a type error.
     No setting has a default, so a root that forgets one is a type error,
     not a store without retention or a scrapers' config.
 

@@ -48,10 +48,8 @@ writes. Who opens a log how:
 - `ingest` opens `TenantLog`, the writer: it reads the log through a
   `LogReader` and takes over what that found, its open files included.
   It holds the directory's lock.
-- `query`, and `verify` for the log's layout, open a `LogReader`.
-- `verify`'s full read is a read-only store's, so it opens
-  `TenantLog(full_read=True, read_only=True)`: that log creates and
-  repairs nothing.
+- `query` and `verify` open a `LogReader`. `verify`'s full read gives one
+  to a store, which then takes no writes.
 
 Every process but `ingest` opens its `DiskMedium` with `read_only=True`,
 which creates, writes and syncs nothing. `TenantLog` itself is the

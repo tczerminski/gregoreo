@@ -2,7 +2,7 @@
 
 `verify_log` reads every retained segment of the log, in both forms (a
 `.seg` and a compacted `.col`), with the code that wrote it: a full read
-(`TenantLog(full_read=True)`, the tests' oracle) under a read-only store.
+(`LogReader(full_read=True)`, the tests' oracle) under a read-only store.
 So it accepts exactly what a full-read start accepts.
 
 ## What is checked
