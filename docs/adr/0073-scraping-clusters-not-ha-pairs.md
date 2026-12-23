@@ -45,9 +45,10 @@ And for the former key `ha` in `tenant.json`:
   when both are there.
 - **A message of its own** ("renamed to `scrapers`"). Refused for the same
   reason: code for a reader who does not exist.
-- **Refused as any unknown key (chosen)**: `unknown key 'ha'`. The config is
-  strict already (ADR 0026), so an old file fails loudly and is never read as
-  "no scrapers' config".
+- **Refused as any unknown key (chosen)**: `unknown key 'ha'`. The loader
+  refuses every unknown key already (`gregoreo/ingest/application/config.py`,
+  "Why strict"), so an old file fails loudly and is never read as "no
+  scrapers' config".
 
 ## Decision
 

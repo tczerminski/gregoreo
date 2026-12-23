@@ -230,7 +230,7 @@ Prometheus, as external labels:
 global:
   external_labels:
     gregoreo_cluster: prod-eu   # the same on every replica
-    __replica__: prometheus-0   # prometheus-1 on the other
+    __replica__: prometheus-0   # its own on each: prometheus-1, ...
 ```
 
 In vmagent, as labels it adds to everything it sends:
@@ -238,7 +238,7 @@ In vmagent, as labels it adds to everything it sends:
 ```sh
 vmagent -remoteWrite.url=http://gregoreo:8428/api/v1/write \
   -remoteWrite.label=gregoreo_cluster=prod-eu \
-  -remoteWrite.label=__replica__=vmagent-0   # vmagent-1 on the other
+  -remoteWrite.label=__replica__=vmagent-0   # its own on each: vmagent-1, ...
 ```
 
 The replica label is removed before the series is stored, so the
