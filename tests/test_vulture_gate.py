@@ -278,10 +278,17 @@ def test_vulture_has_no_configuration_but_the_gates_command() -> None:
     assert "vulture" not in tool, tool["vulture"]
 
 
-def test_compose_gates_run_the_gate_command() -> None:
+def compose_gates() -> list[str]:
+    """The lines of compose.yaml's `gates` service, its script's among them,
+    without the comments."""
     text = (ROOT / "compose.yaml").read_text()
     gates = text[text.index("\n  gates:\n") : text.index("\n  dev:\n")]
-    assert GATE in [line.strip() for line in gates.splitlines()]
+    return [line.strip() for line in gates.splitlines() if not line.strip().startswith("#")]
+
+
+def test_compose_gates_run_the_gate_command() -> None:
+    text = (ROOT / "compose.yaml").read_text()
+    assert GATE in compose_gates()
     runs = [line.strip() for line in text.splitlines() if "vulture" in line.split("#")[0]]
     assert runs == [GATE]
 

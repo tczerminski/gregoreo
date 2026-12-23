@@ -40,7 +40,7 @@ import shlex
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -289,14 +289,14 @@ def test_the_path_filter_reads_globs_as_github_does() -> None:
     assert not _path_matches(["gregoreo/**", "!gregoreo/application/**"], "gregoreo/application/x")
 
 
-def _pytest_arguments(command: str) -> list[list[str]]:
+def pytest_arguments(command: str) -> list[list[str]]:
     """The arguments of every `pytest` in a shell command, up to a pipe or `&&`."""
     found = []
     for line in command.splitlines():
         tokens = shlex.split(line, comments=True)
         for n, token in enumerate(tokens):
             if " " in token and "pytest" in token:
-                found += _pytest_arguments(token)
+                found += pytest_arguments(token)
             elif token == "pytest" or token.endswith("/pytest"):  # noqa: S105 (a command-line token, no secret)
                 rest = []
                 for argument in tokens[n + 1 :]:
@@ -316,7 +316,7 @@ def _jobs(workflow: Mapping[str, Any]) -> dict[str, list[list[str]]]:
         commands = []
         for step in job.get("steps") or []:
             assert "PYTEST_ADDOPTS" not in (step.get("env") or {}), f"job {name}: PYTEST_ADDOPTS"
-            found = _pytest_arguments(step.get("run") or "")
+            found = pytest_arguments(step.get("run") or "")
             if found:
                 # Which runs a step runs in is read from `on` alone; a
                 # condition of its own changes the count, and
@@ -356,6 +356,11 @@ def _collected(arguments: tuple[str, ...]) -> frozenset[str]:
     return frozenset(line for line in run.stdout.splitlines() if "::" in line)
 
 
+def collected(arguments: Iterable[str]) -> frozenset[str]:
+    """The tests `pytest <arguments>` runs; asked once per selection."""
+    return _collected(tuple(a for a in arguments if a not in _OUTPUT_ONLY))
+
+
 def _container_tests(arguments: list[str]) -> frozenset[str]:
     """The container tests a job's `pytest <arguments>` runs."""
     markers = [arguments[n + 1] for n, a in enumerate(arguments) if a == "-m"]
@@ -367,12 +372,12 @@ def _container_tests(arguments: list[str]) -> frozenset[str]:
             f"-m {expression!r} is not modelled; extend the test"
         )
         return frozenset()
-    return _collected(tuple(a for a in arguments if a not in _OUTPUT_ONLY))
+    return collected(arguments)
 
 
 @functools.cache
 def _all_container_tests() -> frozenset[str]:
-    return _collected(("-m", "containers"))
+    return collected(("-m", "containers"))
 
 
 def _runs(event: str, changed: str | None = None) -> Counter[Any]:
