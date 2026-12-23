@@ -45,6 +45,7 @@ from tests.explain_store import A as TEMP_A
 from tests.stores import after_each_roll, compact_inline, open_disk_store, writer_of
 from tests.test_chart_reads import CPU, A, B, Spying, explained, fill, ingest, tree
 from tests.test_retention import Clock
+from tests.traced_memory import tracing
 
 C = {**CPU, "host": "c"}
 
@@ -518,8 +519,7 @@ def test_the_bytes_counted_are_the_bytes_held(data: Path) -> None:
     with ingest(data, clock, retention=False, segment_size=200_000) as store:
         fill(store, clock, range(0, 60_000, 10), hosts="abcdefgh")
         assert len(writer_of(store).segments()) >= 5
-    tracemalloc.start()
-    try:
+    with tracing():
         before = tracemalloc.get_traced_memory()[0]
         with open_series_cache(data) as cache:
             hot = tracemalloc.get_traced_memory()[0] - before
@@ -530,8 +530,6 @@ def test_the_bytes_counted_are_the_bytes_held(data: Path) -> None:
             cold = tracemalloc.get_traced_memory()[0] - middle
             assert cache.cold_bytes > 0
             assert 0.75 * cold <= cache.cold_bytes <= 1.25 * cold
-    finally:
-        tracemalloc.stop()
 
 
 # --- what a chart reads, as the history grows: operation counts -----------------------
