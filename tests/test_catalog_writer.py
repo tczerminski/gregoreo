@@ -29,7 +29,7 @@ from tests.log_tools import delete_first as _delete
 from tests.log_tools import recovered as _recovered
 from tests.log_tools import segment_definitions as _segment_definitions
 from tests.log_tools import segment_file as _segment
-from tests.stores import events_from, whole_records
+from tests.stores import events_from, open_test_store, whole_records, writer_of
 from tests.stores import forget as _forget
 from tests.test_compacted import with_offsets
 
@@ -94,6 +94,23 @@ def test_crash_between_wal_and_catalog_is_reconciled() -> None:
         _recovered(m)
         assert list(_catalog(m).values()) == [SeriesDefined(SeriesId(1), Labels.of(CPU))]
         assert _catalog(m) == _segment_definitions(m)
+
+
+def test_a_repaired_definition_lets_its_segment_go() -> None:
+    # A deletion asks whether the catalog holds what the segment defines: what a
+    # start's repair appended counts, though no write of this process did it.
+    m = MemoryMedium()
+    with open_memory_store(m, segment_size=64) as s:
+        s.append(CPU, 1, 1.0)
+    m.replace(CATALOG, m.content(CATALOG)[:-1])  # its definition never got there
+    store = open_test_store(m, segment_size=64)
+    for t in (2, 3, 4):
+        store.append(CPU, t, float(t))
+    log = writer_of(store)
+    _delete(log, log.segments()[0].start)
+    assert _segment(0) not in m.names()
+    assert [e.series_id for e in _catalog(m).values()] == [1]
+    store.close()
 
 
 def test_catalog_ahead_of_the_log_is_corruption() -> None:

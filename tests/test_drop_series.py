@@ -6,6 +6,7 @@ restart, and an alert it held open is closed by the drop, which says so.
 
 import contextlib
 import dataclasses
+import itertools
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
@@ -901,6 +902,30 @@ def test_a_crash_after_the_new_generation_and_before_the_old_delete_keeps_the_ne
         with store_on(m, clock) as s:
             assert _hosts(s) == {"b": SeriesId(2)}
         assert medium_tools.generations(m.crash()) == [new]
+
+
+def test_a_drop_that_left_the_catalog_leaves_it_once() -> None:
+    m, _, _ = _aged_out_drop()
+    log = _log_only(m)
+    assert log.compact_catalog(3) is True
+    after = medium_tools.files(m)
+    assert log.compact_catalog(3) is False
+    assert medium_tools.files(m) == after
+
+
+def test_a_generation_whose_old_file_stays_is_the_catalog_from_its_end_on() -> None:
+    # The old file's delete fails, an I/O error, and the process lives on: the
+    # new header has promised the IDs below 7, so none may be handed out.
+    for n in itertools.count(1):
+        spy = medium_tools.PortSpy(_aged_out_drop()[0])
+        log = _log_only(spy)
+        assert log.next_series_id() == 3
+        spy.fail_at(n)
+        with pytest.raises(OSError, match="injected at") as failure:
+            log.compact_catalog(7)
+        if "delete" in str(failure.value):
+            assert log.next_series_id() == 7
+            return
 
 
 def test_compaction_refuses_a_next_series_id_already_handed_out_before_writing() -> None:
