@@ -70,7 +70,7 @@ class Audited:
     order of its `series_ids`; the registry forgets them at the drop, so
     the store takes them just before. `drop`: for a decision caused by a
     drop, that drop, for its reason and note (the decision names neither).
-    `sample`: for an HA leader change, the sample that caused it (its stored
+    `sample`: for a scraping leader change, the sample that caused it (its stored
     labels and value; the WAL event holds neither); for a recorded decision
     (SeriesPhaseChanged, AlertChanged), the sample that decided it.
     `timestamp`: for a recorded decision a sample caused, that sample's
@@ -272,7 +272,7 @@ class DeliveredEntry:
 
 @dataclass(frozen=True, slots=True)
 class ScrapingLeaderEntry:
-    """An HA cluster's leader changed (docs/adr/0034): which cluster, from whom
+    """A scraping cluster's leader changed (docs/adr/0034): which cluster, from whom
     to whom, at which sample time. Reads on its own: "replica a went silent,
     b took over at 03:12" is the answer to why an alert resolved then.
 
@@ -295,7 +295,7 @@ class ScrapingLeaderEntry:
 
 @dataclass(frozen=True, slots=True)
 class ScrapersConfigEntry:
-    """The HA policy changed, or HA was turned on or off (docs/adr/0034)."""
+    """The scrapers' config changed, or was added or taken away (docs/adr/0034)."""
 
     lsn: int
     applied: ScrapersConfigApplied

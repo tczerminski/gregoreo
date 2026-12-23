@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from gregoreo.facts.domain.delivery import Delivered
 
     # Only for ScrapersConfigApplied's annotation, which Python 3.14 evaluates
-    # lazily too: facts/domain/scraping.py imports the HA events from here.
+    # lazily too: facts/domain/scraping.py imports the scraping events from here.
     from gregoreo.facts.domain.scraping import ScrapersConfig
 
 
@@ -209,7 +209,7 @@ class SeriesDropped:
 
 @dataclass(frozen=True, slots=True)
 class ScrapingLeaderChanged:
-    """From the sample at `at` on, `leader` is the replica of HA cluster `cluster`
+    """From the sample at `at` on, `leader` is the replica of scraping cluster `cluster`
     whose samples are accepted (docs/adr/0034).
 
     `previous` is the leader it replaces, None for a cluster's first.
@@ -237,8 +237,8 @@ class ScrapingLeaderChanged:
 
 @dataclass(frozen=True, slots=True)
 class ScrapersConfigApplied:
-    """The HA policy the store runs from now on: label names and failover timeout,
-    or None for HA off (docs/adr/0034).
+    """The scrapers' config the store runs from now on: label names and failover
+    timeout, or None when there is none and every sample passes as it is (docs/adr/0034).
 
     A fact in the log, like ConfigApplied (docs/adr/0026), because it decides
     what gets written: which label is stripped, whose samples are dropped.

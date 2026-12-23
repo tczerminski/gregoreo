@@ -95,7 +95,7 @@ class RecordType(IntEnum):
     # One store write's audit entries, or a part of them: FLAG|stream
     # (facts/infrastructure/audit_log.py). Only in audit.log, after its header.
     AUDIT = 16
-    # The HA policy changed: label names and failover timeout, or off
+    # The scrapers' config changed: label names and failover timeout, or none
     # (docs/adr/0034). A record of its own, like CONFIG_APPLIED, not an
     # entry in EVENTS: it is written when the store opens, with no sample.
     SCRAPERS_CONFIG_APPLIED = 17
@@ -208,9 +208,9 @@ _SERIES_ID = struct.Struct("<Q")
 # empty string for "none": "" is a string a label value can be, and a
 # decoder can refuse a flag that is neither 0 nor 1.
 _SCRAPING_LEADER_CHANGE = struct.Struct("<QB")
-# An HA config, in SCRAPERS_CONFIG_APPLIED records and snapshots alike: ON u8, then
+# A scrapers' config, in SCRAPERS_CONFIG_APPLIED records and snapshots alike: ON u8, then
 # for 1 CLUSTER_LABEL, REPLICA_LABEL (strings) and FAILOVER_TIMEOUT_MS u64;
-# for 0 (HA off) nothing. SCRAPERS_CONFIG_APPLIED payload: AT i64 (wall clock,
+# for 0 (no scrapers' config) nothing. SCRAPERS_CONFIG_APPLIED payload: AT i64 (wall clock,
 # like CONFIG_APPLIED's), then the config.
 _AT = struct.Struct("<q")
 _U64 = struct.Struct("<Q")
@@ -516,7 +516,7 @@ def decode_scrapers_config(payload: bytes, pos: int) -> tuple[ScrapersConfig | N
 
 
 def encode_scrapers_config_applied(event: ScrapersConfigApplied) -> bytes:
-    """An SCRAPERS_CONFIG_APPLIED payload; ValueError if it can't be one. Always far
+    """A SCRAPERS_CONFIG_APPLIED payload; ValueError if it can't be one. Always far
     below a record: two label names and a few numbers."""
     try:
         at = _AT.pack(event.at)

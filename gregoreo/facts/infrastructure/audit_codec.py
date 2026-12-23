@@ -163,7 +163,7 @@ def kind_of(entry: AuditEntry) -> AuditKind:
 def encode_body(entry: AuditEntry) -> bytes:
     """An entry's body, the bytes after SOURCE_LSN|KIND; never empty.
 
-    Config, forced retention, delivery rounds, both HA facts and the three
+    Config, forced retention, delivery rounds, both scraping facts and the three
     problem facts as the WAL's own payloads and entries (event_log.py):
     already self-contained (a leader change names its cluster and replicas,
     not IDs), so one format, not two.

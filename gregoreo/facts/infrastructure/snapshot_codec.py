@@ -72,7 +72,7 @@ from gregoreo.facts.infrastructure.wire import (
     encode_str,
 )
 
-# 2 since the HA section (docs/adr/0034), 3 since the problems section
+# 2 since the scraping section (docs/adr/0034), 3 since the problems section
 # (docs/adr/0038), 4 since the newest samples and the manifest
 # (docs/adr/0042), 5 since a series state holds COUNT, the samples in its
 # running window (checks/series_phase_machine.py), 6 since a check's decisions are
@@ -112,7 +112,7 @@ _I64 = struct.Struct("<q")
 # included, so `latest` answers after a restart with the bits it had live.
 _STAMP = struct.Struct("<QQB")  # SERIES_ID|TIMESTAMP|HAS_SAMPLE
 _HELD = struct.Struct("<dQ")  # VALUE_BITS|LSN
-# SCRAPERS_CONFIG: event_log.encode_scrapers_config's bytes, as in an SCRAPERS_CONFIG_APPLIED
+# SCRAPERS_CONFIG: event_log.encode_scrapers_config's bytes, as in a SCRAPERS_CONFIG_APPLIED
 # record (one format). SCRAPING_LEADERS: COUNT, then per cluster, ascending by
 # name: CLUSTER, LEADER (strings) and LAST_SEEN, a sample timestamp (u64).
 _LAST_SEEN = struct.Struct("<Q")

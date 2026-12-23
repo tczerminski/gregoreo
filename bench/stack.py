@@ -104,7 +104,7 @@ PROTOCOLS = ("remote_write", "text")
 # -remoteWrite.maxRowsPerBlock (10,000), or Prometheus' (this): the smaller
 # of the two real senders' requests, so per-request costs are not hidden.
 SAMPLES_PER_REQUEST = 2000
-# The HA pair's labels, gregoreo's defaults (ScrapersConfig, ADR 0035).
+# The scraping cluster's labels, gregoreo's defaults (ScrapersConfig, ADR 0035).
 SCRAPING_CLUSTER = "bench"
 CLUSTER_LABEL = "gregoreo_cluster"
 REPLICA_LABEL = "__replica__"
@@ -119,7 +119,7 @@ class StackConfig:
     interval: int = 0  # vmalert's evaluation interval, s
     tuned: bool = False
     protocol: str = "remote_write"  # how the harness sends: one of PROTOCOLS
-    scraping_cluster: bool = False  # two replicas of one HA cluster send every scrape
+    scraping_cluster: bool = False  # two replicas of one scraping cluster send every scrape
     # gregoreo only, None for its defaults (64 MiB, 15 days). Small segments
     # and a short TTL make the run roll, snapshot and delete (ADR 0014, "Disk
     # medium (2026-12-12)"); the defaults never roll in a quick run.
@@ -422,7 +422,7 @@ def _disk_mib(path: Path) -> float:
 
 
 class _Sender:
-    """One sender's requests for a scrape: a Prometheus, or one replica of an HA pair.
+    """One sender's requests for a scrape: a Prometheus, or one replica of a scraping cluster.
 
     The label sets are built once, here: they are the same every scrape,
     and building them is the harness's cost, not either stack's.
@@ -555,14 +555,14 @@ def run_vm(
     if cfg.tuned:
         vm_args.append(f"-search.latencyOffset={delay}s")
     if cfg.scraping_cluster:
-        # VictoriaMetrics' HA pair. It has no leader election: both replicas'
+        # VictoriaMetrics fed by a scraping cluster. It has no leader election: both replicas'
         # samples are stored, and its documented setup is to make the two
         # copies one series, by dropping the replica label on ingestion
         # (-relabelConfig), then keep one sample per series per interval
         # (-dedup.minScrapeInterval, set to the scrape interval). gregoreo
         # instead drops a follower's samples before they are written
         # (ADR 0034). Options were sending VictoriaMetrics one copy only
-        # (not an HA pair, it would skip the cost of the second copy) or this.
+        # (not a scraping cluster, it would skip the cost of the second copy) or this.
         (d / "relabel.yml").write_text(f"- action: labeldrop\n  regex: {REPLICA_LABEL}\n")
         vm_args += [
             f"-relabelConfig={d / 'relabel.yml'}",

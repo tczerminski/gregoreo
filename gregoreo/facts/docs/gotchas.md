@@ -29,7 +29,8 @@ root [gotchas](../../../docs/gotchas.md).
   that opens the wait counts as the first, so at a 15 s scrape it fires 30 s
   after the first sample above, at a 1 s scrape 2 s after. The real time
   changes with everything that changes how often a series is sampled:
-  - **an HA pair** whose replicas both get through (no `ha` config, ADR
+  - **a scraping cluster** of two whose replicas both get through (no
+    `scrapers` key in `tenant.json`, ADR
     [0034](../../../docs/adr/0034-ha-pairs-a-leader-per-cluster.md)): two interleaved
     streams fill the count about twice as fast, on values from two
     sources;
@@ -76,7 +77,7 @@ root [gotchas](../../../docs/gotchas.md).
   closed segment onward (the "hot tail"), on subscribe and on restart alike.
   Older samples are still stored and readable; they just don't reach checks.
   Series definitions and drops below the hot tail come from the catalog,
-  HA leaders from the hot tail's snapshot, and both then from the hot tail
+  scraping leaders from the hot tail's snapshot, and both then from the hot tail
   itself. A check restored from a snapshot keeps its saved memory.
 - **Consequence:** a check with a long window (say a `debounce` longer than a
   segment's span) may start without the history that would let it fire at
@@ -375,7 +376,7 @@ root [gotchas](../../../docs/gotchas.md).
   - a `.col` whose blocks don't hash to its fact, or that breaks the chain;
   - catalog entries for segments older than the hot tail that disagree with
     them;
-  - an older snapshot whose HA leaders or manifest disagree with its log.
+  - an older snapshot whose scraping leaders or manifest disagree with its log.
 - **What to do:** run `gregoreo verify` after anything that touched the disk
   (a restore, a disk error, a copy).
 - **Why:** start time and memory no longer grow with the TTL, and once old

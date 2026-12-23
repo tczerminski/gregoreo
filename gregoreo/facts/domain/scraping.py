@@ -1,11 +1,11 @@
-"""HA pairs: one leader per cluster, decided from sample timestamps (docs/adr/0034).
+"""Scraping clusters: one leader per cluster, decided from sample timestamps (docs/adr/0034).
 
-Terms (docs/adr/0034's, exactly):
-- cluster: a group of interchangeable scrapers, the value of the cluster
+Terms (docs/glossary.md), "cluster", "replica" and "leader" for short:
+- scraping cluster: a group of interchangeable scrapers, the value of the cluster
   label, the same on every member; kept on the series;
-- replica: one member, the value of the replica label, different on every
+- scraper replica: one member, the value of the replica label, different on every
   member; removed before the series is identified;
-- leader: the one replica of a cluster whose samples are accepted now.
+- scraping leader: the one replica of a cluster whose samples are accepted now.
   State, not a label, and every change of it is a ScrapingLeaderChanged.
 
 Pure domain: no I/O and no clock. Time is the sample's timestamp (ADR
@@ -31,7 +31,7 @@ from gregoreo.facts.domain.labels import Labels
 
 @dataclass(frozen=True, slots=True)
 class ScrapersConfig:
-    """The HA policy: which labels name the cluster and the replica, and how long
+    """The scrapers' config: which labels name the cluster and the replica, and how long
     a leader may be silent before another replica takes over.
 
     Defaults follow ADR 0035's rule for labels gregoreo defines: the cluster
@@ -68,7 +68,7 @@ class ScrapersConfig:
 
 class MissingClusterLabel(ValueError):
     """A replica label without a cluster label: passed, it would keep two series,
-    one per replica, the very thing HA is for."""
+    one per replica, the very thing a leader per cluster prevents."""
 
     def __init__(self) -> None:
         super().__init__("replica label without a cluster label")
@@ -76,8 +76,8 @@ class MissingClusterLabel(ValueError):
 
 class MissingReplicaLabel(ValueError):
     """A cluster label without a replica label: option (a) of ADR 0034, rejected
-    so that every accepted sample carrying the cluster label came through the
-    HA filter, and replay rebuilds `last_seen` from exactly those samples."""
+    so that every accepted sample carrying the cluster label came from the
+    leader, and replay rebuilds `last_seen` from exactly those samples."""
 
     def __init__(self) -> None:
         super().__init__("cluster label without a replica label")
@@ -105,7 +105,7 @@ class ScrapingLeaders:
         return ScrapingScratchpad(self, self._table)
 
     def apply(self, event: ScrapingLeaderChanged | ScrapersConfigApplied) -> None:
-        """Take a durable fact: a leader change, or another HA config.
+        """Take a durable fact: a leader change, or another scrapers' config.
 
         A change sets `last_seen` to its own time: the new leader's sample at
         `at` is the newest the cluster has seen from it.
@@ -116,8 +116,8 @@ class ScrapingLeaders:
         replica that was not even sending) or keeping them (this): a leader
         no longer sending is replaced by the timeout rule anyway, by the
         first sample of another replica strictly after `last_seen +
-        failover_timeout`, and HA turned off and on again
-        starts from leaders whose `last_seen` stopped moving while it was off.
+        failover_timeout`, and a scrapers' config taken away and put back
+        starts from leaders whose `last_seen` stopped moving in between.
 
         Two costs, accepted:
         - the replica label renamed, its values changing with it, and the
@@ -126,7 +126,7 @@ class ScrapingLeaders:
           gap longer than `failover_timeout` by up to one scrape interval
           (the first sample to take over is the first strictly after it);
         - a row for a cluster value no longer sent is never pruned (also
-          those kept while HA is off), so it stays in every snapshot. A row
+          those kept while there is no scrapers' config), so it stays in every snapshot. A row
           is two short strings and a number per cluster ever seen.
         """
         match event:
@@ -143,7 +143,7 @@ class ScrapingLeaders:
         cluster's leader (a sample with only that label is rejected, ADR 0034
         option (a)), so the stored series need not say which replica sent it.
         A cluster with no leader is left alone: no sample of it was accepted
-        under HA, as for a series kept from before HA was turned on.
+        under a scrapers' config, as for a series kept from before there was one.
         """
         if self._config is None:
             return
@@ -158,7 +158,7 @@ class ScrapingLeaders:
         return dict(self._table)
 
     def restore(self, table: Mapping[str, tuple[str, int]], config: ScrapersConfig | None) -> None:
-        """Take back a snapshot's leaders and HA config, replacing what was held."""
+        """Take back a snapshot's leaders and scrapers' config, replacing what was held."""
         self._table = dict(table)
         self._config = config
 
@@ -194,7 +194,7 @@ class ScrapingScratchpad:
         (None, None) for a non-leader's sample to drop.
 
         MissingClusterLabel or MissingReplicaLabel for a sample with only one
-        of the two labels. With HA off, or neither label, the sample passes
+        of the two labels. With no scrapers' config, or neither label, the sample passes
         as it is.
         """
         self._undo = None

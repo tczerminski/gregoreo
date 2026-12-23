@@ -14,7 +14,7 @@ spans.
   "removed" after a removal closed it;
 - events: the decisions (with their inputs), the deliveries (with how
   often each went out), delivery failing and restored, quarantines, and
-  HA leader changes (muted: context, not cause).
+  scraping leader changes (muted: context, not cause).
 
 Where a fact lands on a data-time axis. A transition carries data time; a
 config, a quarantine, a delivery or a removal carries wall time or none,

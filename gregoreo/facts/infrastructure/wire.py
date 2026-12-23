@@ -29,7 +29,7 @@ class EntryType(IntEnum):
 
     SAMPLE = 0
     DEFINITION = 1
-    # A new leader for an HA cluster (docs/adr/0034): an entry, not a record
+    # A new leader for a scraping cluster (docs/adr/0034): an entry, not a record
     # type, so it shares the record, the CRC and the sync of the sample it
     # lets in.
     SCRAPING_LEADER_CHANGED = 2

@@ -134,7 +134,7 @@ class Log(Protocol):
         """Once `recover` was called: the snapshot the replayed events follow,
         None if the log keeps none (it then holds every event).
 
-        What HA state is seeded from (docs/adr/0034): the leaders come from
+        What the scraping leaders are seeded from (docs/adr/0034): the leaders come from
         their changes and the samples after them, and only the first
         replayed snapshot is followed by every event that moved them since.
         In a local start that is the hot tail's, trusted as every snapshot
@@ -386,15 +386,15 @@ class TimeSeriesStore:
         read_only: bool = False,
     ) -> None:
         """Rebuilds the registry and all projections from the log, records the
-        config and the HA config if they changed, then delivers whatever is owed.
+        config and the scrapers' config if they changed, then delivers whatever is owed.
 
         `clock` gives wall time in ms. It stamps when a notification went
         out and when a config was applied, and with `retention` it says
         what is too old to keep (docs/adr/0029); checks decide in data time
         only. `config_sha` is the commit the checks came from, "" when none
         is known (checks built in code). `retention`: the tenant's TTL and
-        disk limit, None to keep everything. `scrapers`: the tenant's HA pairs
-        policy (docs/adr/0034), None for HA off.
+        disk limit, None to keep everything. `scrapers`: the tenant's
+        scrapers' config (docs/adr/0034), None when it has none.
 
         `read_only`: `gregoreo verify`'s store. It recovers the log and replays
         it as any start does, the snapshot restores included (so a section a
@@ -980,8 +980,8 @@ class TimeSeriesStore:
         # wants the whole retained log reads it through `read_series`.
         starts = self._log.replay_starts()
         entries = self._log.replay(starts[0]) if starts else iter(())
-        # docs/adr/0034. Each HA cluster's leader, from the oldest snapshot
-        # on, replaying every leader change, HA config and sample after it
+        # docs/adr/0034. Each scraping cluster's leader, from the oldest snapshot
+        # on, replaying every leader change, scrapers' config and sample after it
         # (in _dispatch), never restored from the newest snapshot. Options
         # were the newest (what checks do: faster, but `last_seen` would
         # need the samples before it too, and nothing would check that the
@@ -989,7 +989,7 @@ class TimeSeriesStore:
         # path for live and replay, and the log (TenantLog) checks every
         # change against the leader it replaces and every later snapshot's
         # leaders against the replay. The cost: an `observe` per replayed
-        # sample, a dict lookup when HA is off.
+        # sample, a dict lookup when there is no scrapers' config.
         self._scraping_leaders = ScrapingLeaders(None)
         if (first := self._log.first_snapshot()) is not None:
             self._scraping_leaders.restore(first.scraping_leaders, first.scrapers_config)
@@ -1010,7 +1010,7 @@ class TimeSeriesStore:
         # replay meets them; their decisions come with every other one.
         audited_to = self._log.audited_to()
         facts: list[Audited] = []
-        # An HA leader change's fact waits here for its cause, the sample
+        # A scraping leader change's fact waits here for its cause, the sample
         # right after it: its index in `facts`. The live path knows the
         # sample when it writes the change; replay meets the change first,
         # then the sample's SeriesDefined (if it defined its series), then
@@ -1101,7 +1101,7 @@ class TimeSeriesStore:
         # first write (the audit's catch-up below).
         self._log.finish_recovery()
         # The replay loop is over: from here on the store writes as a live
-        # one does (the HA config, the config, delivery's facts below).
+        # one does (the scrapers' config, the config, delivery's facts below).
         self._live = True
         # IDs are never reused (docs/adr/0030): the log may hold series it
         # didn't replay (dropped, with their drop's segment gone), whose IDs
@@ -1182,11 +1182,11 @@ class TimeSeriesStore:
         if self._unaudited:
             self._audit([])
 
-        # docs/adr/0034. As for the checks below: written when the HA config
+        # docs/adr/0034. As for the checks below: written when the scrapers' config
         # differs from the one the log last applied, so replay decides with
         # the config in force then, whatever tenant.json says today. A log
-        # that never had one is HA off, so a store that never had HA writes
-        # none. Before the ConfigApplied, though either order would do: the
+        # that never had one is read as none, so a store that never had one writes
+        # nothing. Before the ConfigApplied, though either order would do: the
         # two are independent, and neither decides anything at its LSN.
         if scrapers != self._scraping_leaders.config:
             applied = ScrapersConfigApplied(scrapers, self._clock())
@@ -1577,7 +1577,7 @@ class TimeSeriesStore:
             self._open.snapshot(),
             self._registry.last_timestamps(),
             self._config,
-            # Both, always: their defaults mean HA off and no leaders, so a
+            # Both, always: their defaults mean no scrapers' config and no leaders, so a
             # snapshot without them would say so silently (docs/adr/0034).
             scrapers_config=self._scraping_leaders.config,
             scraping_leaders=self._scraping_leaders.table(),
@@ -2260,7 +2260,7 @@ class TimeSeriesStore:
         match entry.event:
             case SampleAppended(series_id, sample):
                 # docs/adr/0034. Its cluster's `last_seen`, if its series
-                # carries the cluster label of the HA config in force: what
+                # carries the cluster label of the scrapers' config in force: what
                 # makes replay rebuild what decide saw live.
                 self._scraping_leaders.observe(
                     self._registry.labels_of(series_id), sample.timestamp
@@ -2272,7 +2272,7 @@ class TimeSeriesStore:
                 # a section for sits out (_hold) until the snapshot's LSN,
                 # the active segment's start, which is at or past the hot
                 # tail's. A local start replays none (docs/adr/0042); in a
-                # full read the registry, HA and plain projections get it.
+                # full read the registry, the scraping leaders and plain projections get it.
                 cold = entry.lsn < self._hot_tail
                 # docs/adr/0049. What each check decided, taken at every
                 # sample so no outbox piles up, and held to the record (the
@@ -2348,8 +2348,8 @@ class TimeSeriesStore:
                 )
             case ScrapingLeaderChanged() | ScrapersConfigApplied():
                 # docs/adr/0034. Then, as a Delivered, to every projection
-                # that isn't an Observer: checks are unaware of HA (they see
-                # one series per pair), and touching every check at every
+                # that isn't an Observer: checks are unaware of scrapers (they
+                # see one series per target), and touching every check at every
                 # leader change would drain them all for nothing.
                 self._scraping_leaders.apply(entry.event)
                 _apply_to([p for p in self._projections if not is_observer(p)])

@@ -68,7 +68,7 @@ class MemoryEventLog(EventLog[int]):
 
     @override
     def first_snapshot(self) -> None:
-        return None  # nothing kept, so nothing to seed HA leaders from
+        return None  # nothing kept, so nothing to seed scraping leaders from
 
     @override
     def replay_starts(self) -> list[int]:

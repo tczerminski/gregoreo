@@ -292,7 +292,7 @@ class SeriesRegistry:
                             # come and go) would grow the index without bound.
                             del self._postings[pair]
             case _:
-                pass  # deliveries, configs, HA and problem facts hold no series
+                pass  # deliveries, configs, scraping and problem facts hold no series
 
 
 class RecordScratchpad:

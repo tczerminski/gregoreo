@@ -82,7 +82,7 @@ class PositionObject(TypedDict):
 
 
 class InputSample(TypedDict):
-    """A sample that decided (`inputs`), or an HA leader change's sample."""
+    """A sample that decided (`inputs`), or a scraping leader change's sample."""
 
     labels: LabelsObject
     value: Number

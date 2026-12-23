@@ -24,7 +24,7 @@ def open_tenant_store(
     segments of `config.segment_size`, the series catalog, a snapshot at each
     segment's start and the audit log (docs/adr/0025, 0027, 0031).
     `config.retention` is the TTL and disk limit (docs/adr/0029), `config.scrapers`
-    the HA pairs policy (docs/adr/0034), and `config.checks` the projections
+    the scrapers' config (docs/adr/0034), and `config.checks` the projections
     the store runs, before `projections`.
 
     A config other than the one the log last applied recovers as on the
@@ -84,8 +84,8 @@ def open_memory_store(
     (`Silent`). `projections` are stateful as a `Config`'s checks are (see
     `open_tenant_store`): give each store its own. Closing the store writes
     nothing, so leaving a `with` block after a simulated crash only closes
-    handles. `scrapers`: the tenant's HA pairs policy (docs/adr/0034); None, the
-    default, is HA off.
+    handles. `scrapers`: the tenant's scrapers' config (docs/adr/0034); with None,
+    the default, every sample passes as it is.
 
     A test seam of the crash model (ADR 0023, ADR 0024): nothing in gregoreo
     calls it. Tests that need only the store open it with this, some crash
@@ -115,7 +115,7 @@ def open_store_over(
 
     It closes `log` when it fails; the store it returns closes it afterwards.
     No setting has a default, so a root that forgets one is a type error,
-    not a store without retention or HA.
+    not a store without retention or a scrapers' config.
 
     Public for tests that make the log themselves, to read it beside the
     store or to open it over real files, and want the store built as the

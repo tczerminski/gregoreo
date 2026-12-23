@@ -58,7 +58,7 @@ the fact to this episode:
   removal, the config of its version change, a quarantine of its identity,
   a DeliveryFailing naming one of its decisions) or ends a problem that
   named it (the DeliveryRestored after that DeliveryFailing).
-- `"context"`: because it happened while the alert was open. An HA leader
+- `"context"`: because it happened while the alert was open. A scraping leader
   change joins every open episode of the shard; it is often why an alert
   closed, but it is about none of them.
 

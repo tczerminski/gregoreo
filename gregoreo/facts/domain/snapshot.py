@@ -69,13 +69,13 @@ class Snapshot:
     (-1 for none), as in Delivered.up_to. `last_timestamps`: the newest sample
     time per series, for the out-of-order guard. `config`: the last
     ConfigApplied, whose identities are the checks that were running.
-    `scrapers_config`: the HA policy in force (None: off), and `scraping_leaders`: each
-    HA cluster's (leader, last_seen), ScrapingLeaders.table() (docs/adr/0034).
+    `scrapers_config`: the scrapers' config in force (None: there is none), and `scraping_leaders`: each
+    scraping cluster's (leader, last_seen), ScrapingLeaders.table() (docs/adr/0034).
     Both survive retention only here: the changes and samples they came
     from age out with their segments.
 
-    The HA fields have defaults, HA off and no leaders, which is also what a
-    log that never had HA holds; the store fills them from its ScrapingLeaders.
+    The two have defaults, no scrapers' config and no leaders, which is also what
+    a log that never had a scrapers' config holds; the store fills them from its ScrapingLeaders.
 
     `problems`: the open problems, each as the fact that opened it, recorded
     (Problems.state): a CheckQuarantined or a DeliveryFailing, below `lsn`.

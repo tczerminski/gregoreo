@@ -32,13 +32,13 @@ What it holds, and the rule for each:
   holds) is on its check.
 - **Problems, through `Problems` itself** (see `_problem_fact`).
 - **Evidence in the episode.** Besides its transitions, an episode holds
-  the facts that explain it: the HA leader changes while it was open (often
+  the facts that explain it: the scraping leader changes while it was open (often
   why it closed), a quarantine of its identity while it was open (it was
   quarantined there: the check is blind), the DeliveryFailing that names one of its
   decisions and the DeliveryRestored that ended it, and, for a removal or a version change,
   the config that made it.
 - **The timeline**: the facts that belong to no check and no alert, and the
-  shard-wide ones an episode also shows (HA leader changes, the notifier's
+  shard-wide ones an episode also shows (scraping leader changes, the notifier's
   problem facts).
 - **Positions.** Every entry held, on the timeline, a check or an episode,
   carries its place in audit.log: (offset, index), the offset of its write
@@ -48,7 +48,7 @@ Pending state is not here: no fact records it yet, and the view says
 only what a fact says.
 
 Cost: `apply` is O(1) amortized per entry, plus the episodes it touches (a
-removal closes its identity's open ones, a quarantine joins them, an HA
+removal closes its identity's open ones, a quarantine joins them, a scraping
 leader change joins every open one, a DeliveryRestored joins those whose
 delivery failed) and a config's identities. The answers are built when asked, from
 mutable records inside: rebuilding an immutable Episode at every fact would
@@ -524,7 +524,7 @@ class ShardView:
                 # story. The entry still takes its index in its write above.
                 pass
             case _:
-                # Drops, retention, compaction, HA config, and a Delivered of
+                # Drops, retention, compaction, scrapers' config, and a Delivered of
                 # no deliveries (a round whose notifications nobody was to be
                 # told of: a position, but a fact, and no fact is hidden).
                 _place(entry)

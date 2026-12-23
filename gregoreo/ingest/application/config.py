@@ -68,7 +68,7 @@ class Config:
     retention: Retention
     segment_size: int
     checks: tuple[DecidingProjection, ...]
-    # None: HA off, every sample passes as it is (docs/adr/0034).
+    # None: no `scrapers` key, every sample passes as it is (docs/adr/0034).
     scrapers: ScrapersConfig | None = None
 
 
