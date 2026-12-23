@@ -1,5 +1,6 @@
 import json
 import subprocess
+import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from email.message import Message
 from pathlib import Path
@@ -189,9 +190,11 @@ def test_the_stack_node_keeps_one_replica_of_a_scraping_cluster_when_asked(
 
     def serve(store: TimeSeriesStore, **options: Any) -> None:
         sent = {"__name__": "m", "gregoreo_cluster": "bench"}
+        now = int(time.time() * 1000)  # as the bench sends: an older one is past the TTL
         result = store.append_batch(
-            [({**sent, "__replica__": "r0"}, 1, 1.0), ({**sent, "__replica__": "r1"}, 2, 1.0)]
+            [({**sent, "__replica__": replica}, now, 1.0) for replica in ("r0", "r1")]
         )
+        assert result.rejected == ()
         dropped.append(result.not_leader)
         store.close()
         options["compactor"].close()
