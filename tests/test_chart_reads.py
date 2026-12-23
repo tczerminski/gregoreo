@@ -649,6 +649,10 @@ def _memory_log(times: range = range(0, 400, 10)) -> MemoryMedium:
     return m
 
 
+def _starts(m: MemoryMedium) -> list[int]:
+    return sorted(base_of(name) for name in m.names() if name.startswith("wal/"))
+
+
 def test_the_log_refuses_its_reads_before_recovery() -> None:
     from gregoreo.facts.infrastructure.log_reader import LogReader
 
@@ -668,7 +672,7 @@ def test_a_segments_snapshot_is_read_whatever_its_form_and_reading_state() -> No
     for _ in log.recover()[1]:
         pass
     starts = log.replay_starts()
-    *older, hot_, active = [s.start for s in log.segments()]
+    *older, hot_, active = _starts(m)
     assert starts == [hot_, active]
     assert older
     for start in [*older, hot_, active]:
@@ -687,7 +691,7 @@ def test_a_segment_without_a_whole_snapshot_is_refused_when_its_snapshot_is_aske
     log = LogReader(m)
     for _ in log.recover()[1]:
         pass
-    oldest = log.segments()[0].start
+    oldest = _starts(m)[0]
     name = segment_name(oldest)
     m.replace(name, m.content(name)[:1], oldest)  # the header only: frames fine, no snapshot
     with pytest.raises(WALCorrupted, match=f"segment {oldest} has no complete snapshot"):

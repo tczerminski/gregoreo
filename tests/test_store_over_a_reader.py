@@ -7,14 +7,14 @@ reader doesn't know the answer.
 
 Then the store given a `LogReader`. It tells from the log it is given that it
 may not write: no argument says so, so none can say the opposite. It recovers
-and answers as over the writing log, every public method that writes is
-refused, and no call at the medium's port changes a file
+and answers as over the writing log, every public method that writes, or that
+says what only a store that writes knows, is refused, and no call at the medium's port changes a file
 (`medium_tools.PortSpy`), whatever a start would have written.
 """
 
 import inspect
 import itertools
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, override
@@ -33,6 +33,7 @@ from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segm
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from tests.medium_tools import PortSpy, files
 from tests.restart_tools import Notifier, down
 from tests.stores import compact_inline, copied, delete_oldest, forget, tenant_log, with_log
@@ -54,8 +55,7 @@ HOSTS = ({**CPU, "host": "a"}, {**CPU, "host": "b"})
 MEDIA = ["memory", "disk"]
 MODES = pytest.mark.parametrize("full_read", [False, True], ids=["local", "full"])
 NOT_YET = "read every recovered event first"
-NO_WRITES = "a read-only store takes no writes"
-REFUSED = f"^{NO_WRITES}$"
+REFUSED = "^a read-only store takes no writes$"
 
 type Written = tuple[int, int, int, float]  # LSN, series ID, timestamp, value
 
@@ -277,16 +277,20 @@ ANSWERS: dict[str, Callable[[TimeSeriesStore], object]] = {
     "problems": lambda store: store.problems(),
     "audit": lambda store: list(store.audit()),
 }
-# What the compactor asks to know its next job. A store that writes nothing may
-# refuse to say, in the words it refuses a write.
+# What the compactor asks to know its next job: a store that writes nothing has none.
 FOR_THE_COMPACTOR: dict[str, Callable[[TimeSeriesStore], object]] = {
     "log_id": lambda store: store.log_id,
     "compactable": lambda store: store.compactable(),
     "compaction_backlog": lambda store: store.compaction_backlog(),
 }
-# Not held here to either: they say what is owed, which a start works out after
-# its repairs, so past the point where a store over a reader stops.
-OF_WHAT_IS_OWED = {"pending", "status_view", "snapshot"}
+# What is owed is worked out by a start that may write. An empty answer would say
+# that nothing is, when a notification may be.
+OF_WHAT_IS_OWED: dict[str, Callable[[TimeSeriesStore], object]] = {
+    "pending": lambda store: store.pending,
+    "status_view": lambda store: store.status_view(),
+    "snapshot": lambda store: store.snapshot(0),
+}
+OF_A_WRITER = FOR_THE_COMPACTOR | OF_WHAT_IS_OWED
 WRITES: dict[str, Callable[[TimeSeriesStore], object]] = {
     "append": lambda store: store.append(HOSTS[0], 50, 1.0),
     "append_batch": lambda store: store.append_batch([(HOSTS[0], 50, 1.0)]),
@@ -308,16 +312,9 @@ ANY_ARGUMENT: dict[str, Callable[[TimeSeriesStore], object]] = {
 NEITHER = {"Held", "close"}
 
 
-def _answer_or_refusal(ask: Callable[[TimeSeriesStore], object], store: TimeSeriesStore) -> object:
-    try:
-        return ask(store)
-    except RuntimeError as error:
-        return str(error)
-
-
 def test_every_public_name_of_the_store_is_known_to_answer_or_to_write() -> None:
     public = {name for name in dir(TimeSeriesStore) if not name.startswith("_")}
-    assert public == {*ANSWERS, *FOR_THE_COMPACTOR, *OF_WHAT_IS_OWED, *WRITES, *NEITHER}
+    assert public == {*ANSWERS, *OF_A_WRITER, *WRITES, *NEITHER}
 
 
 def test_no_argument_says_whether_a_store_writes() -> None:
@@ -339,7 +336,6 @@ def test_a_store_over_a_reader_answers_as_over_the_writing_log(
         log = TenantLog(medium, SIZE, full_read=full_read)
         with TimeSeriesStore(log, (_hot(),), None, lambda: 1_000) as store:
             expected = {name: ask(store) for name, ask in ANSWERS.items()}
-            jobs = {name: ask(store) for name, ask in FOR_THE_COMPACTOR.items()}
         assert _held(medium, tmp_path) == before  # nothing was due: the same log for both
 
         spy = PortSpy(medium)
@@ -348,8 +344,6 @@ def test_a_store_over_a_reader_answers_as_over_the_writing_log(
             LogReader(spy, full_read=full_read), (_hot(),), notifier, lambda: 1_000
         ) as store:
             assert {name: ask(store) for name, ask in ANSWERS.items()} == expected
-            for name, ask in FOR_THE_COMPACTOR.items():
-                assert _answer_or_refusal(ask, store) in (jobs[name], NO_WRITES), name
             # And what the scenario says, whatever the writing log's store answers.
             newest = written[-2:]
             assert [(s.timestamp, s.value) for _, _, s in store.latest({})] == [
@@ -368,7 +362,7 @@ def test_a_store_over_a_reader_answers_as_over_the_writing_log(
         assert _held(medium, tmp_path) == before
 
 
-@pytest.mark.parametrize("name", [*WRITES, *ANY_ARGUMENT])
+@pytest.mark.parametrize("name", [*OF_A_WRITER, *WRITES, *ANY_ARGUMENT])
 def test_a_store_over_a_reader_refuses_every_write(tmp_path: Path, name: str) -> None:
     medium = MemoryMedium()
     _write(medium, "mixed", tmp_path)
@@ -377,10 +371,34 @@ def test_a_store_over_a_reader_refuses_every_write(tmp_path: Path, name: str) ->
     with TimeSeriesStore(LogReader(spy), (_hot(),), None, lambda: 1_000) as store:
         answers = {ask: ANSWERS[ask](store) for ask in ANSWERS}
         with pytest.raises(RuntimeError, match=REFUSED):
-            (WRITES | ANY_ARGUMENT)[name](store)
+            (OF_A_WRITER | WRITES | ANY_ARGUMENT)[name](store)
         assert {ask: ANSWERS[ask](store) for ask in ANSWERS} == answers
     assert spy.changes == []
     assert files(medium) == before
+
+
+def test_a_refused_batch_is_not_read(tmp_path: Path) -> None:
+    # Refused before anything is asked for: a batch may be an iterator, which
+    # its caller could still give to a store that writes; nor is the time read.
+    medium = MemoryMedium()
+    _write(medium, "mixed", tmp_path)
+    asked: list[str] = []
+
+    def clock() -> int:
+        asked.append("the time")
+        return 1_000
+
+    def batch() -> Iterator[tuple[dict[str, str], int, float]]:
+        asked.append("a sample")
+        yield HOSTS[0], 50, 1.0
+
+    with TimeSeriesStore(
+        LogReader(medium), (_hot(),), None, clock, retention=Retention(ttl_ms=1_000)
+    ) as store:
+        asked.clear()  # the read's own
+        with pytest.raises(RuntimeError, match=REFUSED):
+            store.append_batch(batch())
+    assert asked == []
 
 
 class _Broken(Check):

@@ -177,6 +177,23 @@ def _write(medium: MemoryMedium | DiskMedium, case: str, root: Path) -> Written:
 CASES = ["one segment", "rolled", "compacted", "deleted", "torn"]
 
 
+def _handed_over(
+    log: LogReader, *, torn: bool = False
+) -> tuple[bytes, list[tuple[int, int, str, int | None, bool]]]:
+    """The log's ID and its segments (start, end, name, newest sample, compacted),
+    from what the reader leaves a writer; the files, the taker's to close, are closed.
+    No segments if the active one is `torn`: its end waits for the cut."""
+    found = log.take_over()
+    try:
+        segments = [] if torn else found.segments.infos()
+        return found.log_id, [
+            (s.start, s.end, s.name, s.newest_timestamp, s.compacted) for s in segments
+        ]
+    finally:
+        for file in (found.segments, found.catalog, found.audit):
+            file.close()
+
+
 def _newest(samples: list[Sample]) -> int | None:
     return max((t for _, _, t, _ in samples), default=None)
 
@@ -225,7 +242,6 @@ def test_a_reader_answers_what_was_written_and_changes_nothing(
         end = starts[-1] + medium.size(name[starts[-1]]) - written.torn
         closed = list(itertools.pairwise(starts))
         assert log.replayed_to() == end
-        assert log.log_id == LOG
         assert log.gone() == {}
         assert [
             (e.start, e.end, e.newest_timestamp, e.compacted, e.size) for e in log.manifest()
@@ -233,20 +249,20 @@ def test_a_reader_answers_what_was_written_and_changes_nothing(
             (s, e, _newest(inside(s, e)), s in written.compacted, medium.size(name[s]))
             for s, e in closed
         ]
-        if not written.torn:  # the active one's end waits for the cut
-            assert [
-                (s.start, s.end, s.name, s.newest_timestamp, s.compacted) for s in log.segments()
-            ] == [
-                (s, e, name[s], _newest(inside(s, e)), s in written.compacted)
-                for s, e in [*closed, (starts[-1], end)]
-            ]
         for start, stop in [*closed, (starts[-1], end)]:
             head = log.snapshot_of(start)
             assert (head.lsn, head.last_timestamps) == (start, before_lsn(start))
             assert list(log.segment_series(start, [2, 1], 0, 100)) == [
                 (sid, t, v) for sid in (1, 2) for _, s, t, v in inside(start, stop) if s == sid
             ]
-        log.close()
+        assert _handed_over(log, torn=bool(written.torn)) == (
+            LOG,
+            [
+                (s, e, name[s], _newest(inside(s, e)), s in written.compacted)
+                for s, e in [*closed, (starts[-1], end)]
+                if not written.torn
+            ],
+        )
         assert spy.changes == []
         assert spy.left_open == []
         assert _held(medium, tmp_path) == before
@@ -1115,8 +1131,6 @@ def test_a_refused_log_answers_nothing(
 # Given the reader and the hot tail's start.
 READER_ANSWERS: dict[str, Callable[[LogReader, int], object]] = {
     "manifest": lambda log, _hot: [(e.start, e.end, e.compacted) for e in log.manifest()],
-    "log_id": lambda log, _hot: log.log_id,
-    "segments": lambda log, _hot: [(s.start, s.end, s.name) for s in log.segments()],
     "gone": lambda log, _hot: log.gone(),
     # Of the hot tail, whose samples the replay reads. One it skips is not
     # pinned: a reader may refuse it too, by the one rule.
@@ -1132,7 +1146,6 @@ def test_a_reader_answers_only_once_every_event_was_read(
     medium, answers = _two_compacted(tmp_path)
     [hot, active] = _segment_starts(medium)[-2:]
     known = answers | {
-        "log_id": LOG,
         "segment_series": sorted(
             (sid, t, v) for lsn, sid, t, v in _all(answers) if hot <= lsn < active
         ),
@@ -1168,9 +1181,7 @@ def test_a_reader_that_refused_the_log_answers_nothing(
     log.close()
 
 
-@pytest.mark.parametrize(
-    "name", ["segments", "manifest", "log_id", "segment_series", "snapshot_of", "catalog_entries"]
-)
+@pytest.mark.parametrize("name", ["manifest", "segment_series", "snapshot_of", "catalog_entries"])
 def test_a_reader_answers_nothing_of_a_log_taken_over(tmp_path: Path, name: str) -> None:
     # The state is the writer's, which changes it: the reader's would be stale.
     # The message may be the one of a log not read yet, or say who has it.
@@ -1382,11 +1393,11 @@ def test_a_col_committed_after_the_listing_is_read_late_beside_a_writer(
         assert compact_inline(store) == 0
         facts = [r.event for r in events if isinstance(r.event, SegmentCompacted)]
         assert [f.start for f in facts] == [0]  # the pass read the fact
-        assert log.segments()[0].compacted
         assert log.manifest()[0].compacted
         assert log.gone() == {}
         assert list(log.segment_series(0, [1], 0, 100))
-        log.close()
+        _, [(_, _, name, _, compacted), *_] = _handed_over(log)
+        assert (name, compacted) == (compacted_name(0), True)
         assert spy.left_open == []
         assert spy.changes == []
 
@@ -1423,7 +1434,6 @@ def test_the_reader_s_public_names_are_these_and_none_writes(tmp_path: Path) -> 
         "first_snapshot",
         "gone",
         "hot_tail_start",
-        "log_id",
         "manifest",
         "read_audit",
         "read_series",
@@ -1432,7 +1442,6 @@ def test_the_reader_s_public_names_are_these_and_none_writes(tmp_path: Path) -> 
         "replay_starts",
         "replayed_to",
         "segment_series",
-        "segments",
         "snapshot_of",
         "take_begun",
         "take_over",
@@ -1471,9 +1480,9 @@ def test_a_compacted_segment_held_by_its_seg_is_read_only_when_told(
         log = _reader(medium, full_read=full_read, locked=locked, keeps_segs=True)
         for _ in log.recover()[1]:
             pass
-        assert (log.segments()[0].name, log.segments()[0].compacted) == (segment_name(0), False)
         assert log.manifest()[0].compacted  # the fact's word, as the subject's log says it
-        log.close()
+        _, [(_, _, name, _, compacted), *_] = _handed_over(log)
+        assert (name, compacted) == (segment_name(0), False)
 
 
 def test_a_compacted_segment_with_neither_form_is_refused_for_its_col(tmp_path: Path) -> None:
