@@ -277,12 +277,30 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             restarted.close()
 
 
+class SecondShare(SeriesCacheMachine):
+    """The same machine; its own name gives its run other histories."""
+
+
+class ThirdShare(SeriesCacheMachine):
+    """The same machine, a third time."""
+
+
 # 25 in the fast gate, where a unit test guards each race found at more
 # examples; the deep run (tests/hypothesis_profiles.py) runs 300 or more.
-SeriesCacheMachine.TestCase.settings = settings(
-    max_examples=examples(25),
-    stateful_step_count=40,
-    deadline=None,
-    suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
-)
+# In three runs, which the gates' workers share: in one, this was the longest
+# test of the gate but one (32 s of 115). A run's first example is always the
+# simplest history, which does nothing, so each run has one example more than
+# its third, 27 in all. The cost: a run varies only the histories it has drawn
+# itself, and derandomized (CI) the three draw from seeds of their own, not
+# the one run's.
+SHARES = (SeriesCacheMachine, SecondShare, ThirdShare)
+for machine in SHARES:
+    machine.TestCase.settings = settings(
+        max_examples=examples(25) // len(SHARES) + 1,
+        stateful_step_count=40,
+        deadline=None,
+        suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
+    )
 test_the_series_cache_is_the_oracle_at_every_step = SeriesCacheMachine.TestCase
+test_the_series_cache_is_the_oracle_at_every_step_second_share = SecondShare.TestCase
+test_the_series_cache_is_the_oracle_at_every_step_third_share = ThirdShare.TestCase
