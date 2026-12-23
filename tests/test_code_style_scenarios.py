@@ -868,11 +868,11 @@ def test_the_exemptions_are_counted() -> None:
     # the package overrides another's, so "an override" counts none.
     why, _, _ = classify(package(), package("tests"))
     assert why == {
-        "decorated": 5,
+        "decorated": 4,
         "overridden by a test class": 9,
         "loose": 2,
         "module or class level": 14,
-        "two callers": 122,
+        "two callers": 116,
     }, dict(why)
 
 

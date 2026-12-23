@@ -25,11 +25,10 @@ The ceilings:
   list read from it); then 8 fewer when the decision ledger took a
   sample's LSN and event instead of its entry, and the three refusals
   that only narrowed the entry went. Its split follows the TLA+ spec;
-- `tenant_log.py`: 2838: the 2819 it had, then 9 more from the same folds
-  and 13 from the same typing, then 3 fewer when the codec took over
-  building a closed `.seg`'s manifest entry. The growth is indentation (a folded line
-  wraps), refusals and annotations, no new behaviour; the ceilings still
-  forbid new behaviour in either until its split;
+- `tenant_log.py`: 2273, the size it had once the helpers around its class
+  moved out: 2838 before, less the 565 lines that went with `segments.py`,
+  `catalog.py` and `log_checks.py`. The class itself is split next, into a
+  reader and a writer; the ceiling forbids new behaviour in it until then;
 - `audit_log.py`: 600, the new-module bound, once the scanner moved to
   `gregoreo/facts/infrastructure/audit_scanner.py` and the codec to
   `gregoreo/facts/infrastructure/audit_codec.py` (it had reached 806);
@@ -40,6 +39,8 @@ The ceilings:
   also 600 (it had reached 689, the aggregate and the machine in one class);
 - every module of `gregoreo/` added with check decisions recorded in the
   WAL (ADR 0049), listed by name: 600 each;
+- the modules `tenant_log.py`'s helpers moved to (a segment's file, the
+  catalog, the checks of a log as it is read), listed by name: 600 each;
 - every module of `deliver`'s hexagon (ADR 0065), listed by name: 600 each.
 """
 
@@ -54,7 +55,7 @@ SPLIT_DUE = {
     # (indentation) and from the strict type check (refusals, annotations,
     # the reasons of its pragmas, the log port's encoding): no new behaviour.
     "gregoreo/ingest/application/store.py": 2513 - 60 + 11 + 26 + 2 + 35 + 2 + 10 - 8,
-    "gregoreo/facts/infrastructure/tenant_log.py": 2819 + 9 + 13 - 3,
+    "gregoreo/facts/infrastructure/tenant_log.py": 2838 - 565,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
     # The series' state of the one kind of check, held at the size it had
     # when it moved to a module of its own.
@@ -76,6 +77,10 @@ NEW_MODULES = [
     "gregoreo/facts/infrastructure/decision_codec.py",
     "gregoreo/facts/infrastructure/phase_entry_codec.py",
     "gregoreo/facts/infrastructure/wire.py",
+    # The helpers of `tenant_log.py`, moved out of it.
+    "gregoreo/facts/infrastructure/segments.py",
+    "gregoreo/facts/infrastructure/catalog.py",
+    "gregoreo/facts/infrastructure/log_checks.py",
     # deliver's hexagon (ADR 0065).
     "gregoreo/deliver/domain/owed.py",
     "gregoreo/deliver/domain/lifecycle.py",
