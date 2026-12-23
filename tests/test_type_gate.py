@@ -166,7 +166,7 @@ PRAGMAS = [
     "gregoreo/facts/infrastructure/audit_codec.py: case DeliveryRestoredEntry():  # pragma: no branch (the fourteen kinds are every entry)",
     "gregoreo/facts/infrastructure/audit_scanner.py: ):  # pragma: no branch (the three decision kinds are every decision)",
     "gregoreo/facts/infrastructure/column_codec.py: if not isinstance(exponent, int):  # pragma: no cover (finite: refused above)",
-    "gregoreo/facts/infrastructure/tenant_log.py: if reader is None:  # pragma: no cover (`starts` holds the active segment at least)",
+    "gregoreo/facts/infrastructure/log_reader.py: if reader is None:  # pragma: no cover (`starts` holds the active segment at least)",
     "gregoreo/facts/infrastructure/wal.py: if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)",
     "gregoreo/ingest/adapters/remote_write/http_ingest.py: def exit_process() -> NoReturn:  # pragma: no cover (it would end the test run)",
     "gregoreo/ingest/application/store.py: ):  # pragma: no branch (the fourteen kinds are every event)",

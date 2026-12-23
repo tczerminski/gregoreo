@@ -25,10 +25,13 @@ The ceilings:
   list read from it); then 8 fewer when the decision ledger took a
   sample's LSN and event instead of its entry, and the three refusals
   that only narrowed the entry went. Its split follows the TLA+ spec;
-- `tenant_log.py`: 2273, the size it had once the helpers around its class
-  moved out: 2838 before, less the 565 lines that went with `segments.py`,
-  `catalog.py` and `log_checks.py`. The class itself is split next, into a
-  reader and a writer; the ceiling forbids new behaviour in it until then;
+- `tenant_log.py`: 1152: 2838, less the 565 lines of the helpers around its
+  class (`segments.py`, `catalog.py`, `log_checks.py`), less the 1121 that
+  went with the reading of a log (`log_reader.py`, `open_log.py`) and the
+  retained segments (`segments.py`): what is left is the writer;
+- `log_reader.py`: 964, the size it had when the read moved to it: over the
+  new-module bound, because the replay is one pass whose checks share its
+  state, and closures of it (ADR 0066); about half of it is comments and docstrings;
 - `audit_log.py`: 600, the new-module bound, once the scanner moved to
   `gregoreo/facts/infrastructure/audit_scanner.py` and the codec to
   `gregoreo/facts/infrastructure/audit_codec.py` (it had reached 806);
@@ -39,8 +42,9 @@ The ceilings:
   also 600 (it had reached 689, the aggregate and the machine in one class);
 - every module of `gregoreo/` added with check decisions recorded in the
   WAL (ADR 0049), listed by name: 600 each;
-- the modules `tenant_log.py`'s helpers moved to (a segment's file, the
-  catalog, the checks of a log as it is read), listed by name: 600 each;
+- the modules `tenant_log.py`'s helpers moved to (the segments, the
+  catalog, the checks of a log as it is read, its opening), listed by name:
+  600 each;
 - every module of `deliver`'s hexagon (ADR 0065), listed by name: 600 each.
 """
 
@@ -55,7 +59,8 @@ SPLIT_DUE = {
     # (indentation) and from the strict type check (refusals, annotations,
     # the reasons of its pragmas, the log port's encoding): no new behaviour.
     "gregoreo/ingest/application/store.py": 2513 - 60 + 11 + 26 + 2 + 35 + 2 + 10 - 8,
-    "gregoreo/facts/infrastructure/tenant_log.py": 2838 - 565,
+    "gregoreo/facts/infrastructure/tenant_log.py": 2838 - 565 - 1121,
+    "gregoreo/facts/infrastructure/log_reader.py": 964,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
     # The series' state of the one kind of check, held at the size it had
     # when it moved to a module of its own.
@@ -81,6 +86,7 @@ NEW_MODULES = [
     "gregoreo/facts/infrastructure/segments.py",
     "gregoreo/facts/infrastructure/catalog.py",
     "gregoreo/facts/infrastructure/log_checks.py",
+    "gregoreo/facts/infrastructure/open_log.py",
     # deliver's hexagon (ADR 0065).
     "gregoreo/deliver/domain/owed.py",
     "gregoreo/deliver/domain/lifecycle.py",
