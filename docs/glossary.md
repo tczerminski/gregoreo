@@ -763,7 +763,7 @@ location (the file and a JSON pointer), a message, a hint and a link to
 the ADR behind the rule. Also written as SARIF for pull-request
 annotations. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
-**Disk limit (`max_disk_bytes`).** An optional cap on a tenant's bytes on
+**Disk limit (`max_disk_bytes`).** An optional cap on a shard's bytes on
 disk. Over it, the oldest closed segment is deleted even within its TTL,
 recorded first as a `RetentionForced`. A target, not a quota: the active
 segment is never deleted. Off by default.
@@ -1056,7 +1056,7 @@ write and the text import for samples today, files for definitions.
 "Decision 7: one ingest port"
 
 **Ingest (`python -m gregoreo ingest`; code name `_ingest` in `__main__.py`).** The process that ingests, writes,
-runs checks, delivers and compacts, for one tenant. The *write* side of
+runs checks, delivers and compacts, for one shard. The *write* side of
 ADR 0032; the query process is the other. Called `serve` before 2026-12-13
 (ADR 0032's amendment); the HTTP function `http_ingest.serve` keeps its name.
 Its memory is meant to be O(series + checks) with no samples: check
@@ -1530,7 +1530,7 @@ list and applies the TTL. Reads `.col` blocks through the index, `.seg`
 by scanning. Not `latest`. → [ADR 0040](adr/0040-compacted-segments.md), "The read API"
 
 **Record.** The WAL's unit: a header (`CHECKSUM | LEN | LSN | TYPE`, the CRC
-seeded with the LSN and type) and a payload of at most 64 KiB. Every file of a tenant (`.seg`,
+seeded with the LSN and type) and a payload of at most 64 KiB. Every file of a shard (`.seg`,
 `.col`, catalog, audit) is a sequence of records.
 → [ADR 0002](adr/0002-wal-record-format.md)
 
@@ -1668,7 +1668,7 @@ storing. "Replica" where the context is clear. Not a *node* of gregoreo.
 → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md), [ADR 0073](adr/0073-scraping-clusters-not-ha-pairs.md)
 
 **Scrapers' config (`ScrapersConfig`, `ScrapersConfigApplied`; the `scrapers`
-key of `tenant.json`).** Which labels name the *scraping cluster* and the
+key of `shard.json`).** Which labels name the *scraping cluster* and the
 *scraper replica*, and how long a *scraping leader* may be silent before
 another replica takes over. Every change of it is a fact. With none, every
 sample passes as it is. → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md), [ADR 0073](adr/0073-scraping-clusters-not-ha-pairs.md)
@@ -1826,15 +1826,24 @@ after the request in hand; a log failure ends the process there
 → [ADR 0072](adr/0072-ingest-has-one-thread.md), [`http_ingest.py`](../gregoreo/ingest/adapters/remote_write/http_ingest.py)
 
 **Shard.** One WAL and its one writer, `ingest`: the unit that orders
-facts. Every page of the shard explorer is one shard's. Today a shard is
-one *tenant*, one to one; the two words stay apart because a tenant is the
-unit of config and retention, and a shard the unit of the log. → [ADR
-0032](adr/0032-serve-and-query-are-separate-processes.md)
+facts. It has one config, one TTL and one clock: a data directory and the
+config repo that goes with it. One `ingest` per shard; two retention
+policies mean two shards. It is also the namespace of check names: a
+check's name is unique within its shard. Every page of the shard explorer
+is one shard's. → [ADR 0074](adr/0074-shard-not-tenant.md),
+[ADR 0032](adr/0032-serve-and-query-are-separate-processes.md),
+[ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md),
+[ADR 0029](adr/0029-retention-ttl-per-tenant.md)
 
 **Shard id (planned).** A shard's number in a cluster: its StatefulSet
 ordinal. Resolved to an address through the StatefulSet's headless
 Service, with no central index. Part of every fact's *provenance* on an
 *aggregating shard*. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md)
+
+**Shard time (planned).** How far a shard's clock has reached, by facts
+only: data time moves with a *watermark*, wall time with a *wall-clock
+tick*; a sample moves neither. Its rise (time advance) is how an operator
+learns that time passed with no data. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 5.3
 
 **Shard timeline.** The status page's list of facts that belong to no one
 check or alert: scraping leader changes, delivery failing and restored, drops,
@@ -1922,9 +1931,9 @@ escapes) to make the canonical bytes; it never repairs a value.
 
 **Staleness (`stale_after`, planned).** In continuous aggregation across
 series, the data-time silence after which a series drops out of an
-aggregate: when the tenant's data time minus the series' last sample
+aggregate: when the shard's data time minus the series' last sample
 exceeds it. A parameter each check states, not an implicit lookback; the
-drop is processed as tenant time advances, so it replays the same, and the
+drop is processed as shard time advances, so it replays the same, and the
 evidence names it. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
 **Status board.** What the explorer's pages are: each answers one question
@@ -1974,21 +1983,6 @@ centre stays on its fact). A wider screen draws the picture wider, never
 taller. → `query/application/svg_parts.py`,
 [gotcha](../gregoreo/query/docs/gotchas.md#an-svg-with-a-viewbox-scales-its-text-with-the-screen)
 
-**Tenant.** One log, one config, one TTL: a data directory and the config
-repo that goes with it. One `ingest` per tenant. Two retention policies
-mean two tenants. A tenant is also the namespace of check names: a check's
-name is unique within its tenant. Today it has exactly one *shard*. Later,
-not decided: several tenants behind one endpoint, one directory each, the
-tenant chosen at ingestion by an HTTP path or a header such as
-`X-Scope-OrgID`.
-→ [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md),
-[ADR 0029](adr/0029-retention-ttl-per-tenant.md)
-
-**Tenant time (planned).** How far a tenant's clock has reached, by facts
-only: data time moves with a *watermark*, wall time with a *wall-clock
-tick*; a sample moves neither. Its rise (time advance) is how an operator
-learns that time passed with no data. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 5.3
-
 **Tentative decision.** A *decision* a check's *scratchpad* returns for a sample
 not yet durable, so it can be written in the same record as its sample.
 After the record is durable, `apply` decides the same one again and
@@ -2014,7 +2008,7 @@ which gregoreo itself runs through. →
 **Tier, tiered retention (planned).** A tier is one resolution of
 aggregates (for example 5 min or 1 h) that `downsample` writes and `query`
 reads: derived files, rebuilt from the raw segments while those exist.
-Tiered retention is a per-tenant option, not the default: raw data kept
+Tiered retention is a per-shard option, not the default: raw data kept
 for a replay window of N days, the tiers longer. Past the window what is
 lost is replaying old samples through other rules; the audit log still
 holds every past decision. → [ADR 0019](adr/0019-retention-wal-truth-within-retention-history-to-plugins.md#amendment-2026-12-13-downsampling-is-derived-data-on-the-read-side)
@@ -2047,7 +2041,7 @@ checked against their bound every hour; `verify_log` runs at the end.
 killed and the job given up; the segment stays a `.seg` and is retried
 after `RETRY_AFTER_S`. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Too old (`TooOld`).** A sample older than its tenant's TTL: refused at
+**Too old (`TooOld`).** A sample older than its shard's TTL: refused at
 admission, since retention would delete it right away.
 → [ADR 0029](adr/0029-retention-ttl-per-tenant.md),
 [`facts/domain/series.py`](../gregoreo/facts/domain/series.py)
@@ -2076,8 +2070,8 @@ none: it is itself the fact applied. Its encoding is `BACK` (u16), and
 compaction's trigger (a batch's end, a job's end or `ingest`'s start,
 when the compactor looks for a segment to build). → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
-**TTL (`Retention.ttl_ms`).** How long a tenant keeps its data, 15 days by
-default (`"retention"` in `tenant.json`). Samples older than the wall clock
+**TTL (`Retention.ttl_ms`).** How long a shard keeps its data, 15 days by
+default (`"retention"` in `shard.json`). Samples older than the wall clock
 minus the TTL are refused at ingestion, skipped by reads, and deleted with
 their segments at a roll. → [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
 
@@ -2117,7 +2111,7 @@ ended. → [ADR 0040](adr/0040-compacted-segments.md), "The hot tail";
 
 **Wall-clock tick (`WallClockTicked`, planned).** A fact in the log that says "the wall clock
 read T", reported to `ingest` by `deliver`, for example every 10 s per
-tenant. The wall clock may decide only which facts are written to the
+shard. The wall clock may decide only which facts are written to the
 log (a sample admitted at the gate, a TTL `SeriesDropped`, a tick); no
 decision computed from the log reads a clock, and a check sees wall time
 only as a fact's content. Today `ingest` still decides TTL drops itself
@@ -2128,18 +2122,18 @@ edge processes. Escalation ("nobody
 acknowledged in 15 min") is a check over delivery facts timed by these
 ticks, never by a timer, so it replays and backtests like any decision.
 Not the *watermark*: a tick measures how much time has passed for people,
-the watermark how much data has arrived; a silent tenant still gets
+the watermark how much data has arrived; a silent shard still gets
 ticks. A tick is a data event (`DATA_EVENTS`), not audited: an effect
 it triggers carries its time T in its own audit entry.
 → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md), "Decision 5: wall-clock ticks";
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
-**Watermark (planned).** A fact in the log that says a tenant's data time
+**Watermark (planned).** A fact in the log that says a shard's data time
 has reached T, so no samples older than T minus the allowed lateness are
 expected. It is how gregoreo can tell that data time passed with no
 samples arriving, which `absent` and late samples depend on. It decides
-that a series is absent while the tenant's data time moves on; a wholly
-silent tenant moves no data time, so noticing it needs *wall-clock ticks*.
+that a series is absent while the shard's data time moves on; a wholly
+silent shard moves no data time, so noticing it needs *wall-clock ticks*.
 Deterministic, because it is in the WAL: a replay sees time advance at
 the same records live did. Not the *wall-clock tick*: the watermark
 measures how much data has arrived, a tick how much time has passed for

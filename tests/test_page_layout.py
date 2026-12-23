@@ -688,7 +688,7 @@ def one_group(tmp_path_factory: pytest.TempPathFactory) -> list[Board.Alert]:
     one still open. The board's checks all group by host."""
     from gregoreo.facts.domain.checks import Check
     from gregoreo.query import open_live_shard
-    from tests.explain_store import TEMP, WALL, Receipts, tenant
+    from tests.explain_store import TEMP, WALL, Receipts, shard_config
     from tests.stores import open_disk_store
     from tests.test_status_board import Board
 
@@ -703,7 +703,7 @@ def one_group(tmp_path_factory: pytest.TempPathFactory) -> list[Board.Alert]:
             labels = {**TEMP, "host": "a"}
             store.append(labels, WALL + i * 15_000, value)
             written.setdefault("a", []).append((WALL + i * 15_000, value))
-    with open_live_shard(data, tenant(solo())) as live:
+    with open_live_shard(data, shard_config(solo())) as live:
         for _ in range(10_000):
             live.tick()
             if live.shard()["reader"]["caught_up"]:

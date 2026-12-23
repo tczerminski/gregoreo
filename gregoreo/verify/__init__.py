@@ -40,7 +40,7 @@ class VerifyReport:
     framing and not their contents. On the report, not
     only in the CLI's line, so every caller learns what was checked from
     what it gets back. Options were a bool (this: what the caller chose,
-    which decides what a start of that tenant would check), the config
+    which decides what a start of that shard would check), the config
     itself (a report would then hold stateful checks) or the number of
     sections restored (it says more, but ties the report to the store's
     insides for what the caller needs as yes or no).
@@ -150,12 +150,12 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     # segment beside a catalog of definitions is corruption (65) to both.
     # Options were "no segment" (what this was: `verify` said "no log",
     # exit 2, where `ingest` refused the same directory as corrupted, so a
-    # wrapper tolerating 2 for tenants not created yet passed over the
+    # wrapper tolerating 2 for shards not created yet passed over the
     # worst loss there is) or this.
     def _verify_pass() -> tuple[VerifyReport, dict[int, tuple[str, bool]]]:
         """One full read under a read-only store: the report and the segments it read
         whose file went since (TenantLog.gone), or what refused it."""
-        # Fresh checks for each pass: a check is stateful (see open_tenant_store),
+        # Fresh checks for each pass: a check is stateful (see open_store),
         # and a pass that failed half way has fed them. Options were asking for a
         # config per pass (a factory in the signature, for what a copy does) or
         # copying the given one's checks, unused until here (this).

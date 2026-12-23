@@ -156,7 +156,7 @@ class SeriesRegistry:
         """Decide the events of several samples before any of them is applied.
 
         With bounds, a sample older than `oldest` or newer than `newest` is
-        refused (TooOld, TooFarInFuture): the tenant's retention window.
+        refused (TooOld, TooFarInFuture): the shard's retention window.
         """
         return RecordScratchpad(self, self._by_labels, self._last, oldest, newest)
 

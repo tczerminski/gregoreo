@@ -84,7 +84,7 @@ from tests.board_tools import (
     use_targets,
     view_box,
 )
-from tests.explain_store import A, B, Receipts, hot, tenant, warm
+from tests.explain_store import A, B, Receipts, hot, shard_config, warm
 from tests.marble import Marble, check_spec, run
 from tests.page_tools import answered, apply_swaps, shown
 from tests.stores import open_disk_store
@@ -524,7 +524,7 @@ def test_the_owed_count_is_ingests_pending_count(tmp_path: Path, name: str) -> N
     """Known totals: the board's owed count, from the audit alone, equals what
     ingest's own status view holds pending for the same writes."""
     from tests.board_store import Pager
-    from tests.explain_store import A, hot, tenant
+    from tests.explain_store import A, hot, shard_config
     from tests.stores import open_disk_store
 
     up, values = KNOWN_TOTALS[name]
@@ -537,7 +537,7 @@ def test_the_owed_count_is_ingests_pending_count(tmp_path: Path, name: str) -> N
             store.append(A, 1_000 * (i + 1), value)
         pending = store.status_view().pending
     assert pending >= 1
-    with open_live_shard(data, tenant(hot())) as live:
+    with open_live_shard(data, shard_config(hot())) as live:
         for _ in range(100):
             live.tick()
         html = _get(live, "/")
@@ -613,7 +613,7 @@ def test_a_check_removed_during_an_outage_owes_what_ingest_owes(tmp_path: Path, 
         store.append(A, 10_000, 0.1)
         pending = store.status_view().pending
     assert pending >= 1
-    assert _banner_owed(data, tenant(hot(), *checks)) == pending, name
+    assert _banner_owed(data, shard_config(hot(), *checks)) == pending, name
 
 
 def test_two_decisions_at_one_lsn_owe_only_the_one_not_told(tmp_path: Path) -> None:
@@ -626,7 +626,7 @@ def test_two_decisions_at_one_lsn_owe_only_the_one_not_told(tmp_path: Path) -> N
         store.append(A, 1_000, 0.95)
         pending = store.status_view().pending
     assert pending == 1
-    assert _banner_owed(data, tenant(hot(), warm())) == pending
+    assert _banner_owed(data, shard_config(hot(), warm())) == pending
 
 
 def test_a_version_back_and_forth_in_one_outage_owes_what_ingest_owes(tmp_path: Path) -> None:
@@ -643,7 +643,7 @@ def test_a_version_back_and_forth_in_one_outage_owes_what_ingest_owes(tmp_path: 
         store.append(A, 3_000, 0.95)
         pending = store.status_view().pending
     assert pending >= 2
-    assert _banner_owed(data, tenant(hot(), hot(0.8))) == pending
+    assert _banner_owed(data, shard_config(hot(), hot(0.8))) == pending
 
 
 def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_sent(
@@ -660,7 +660,7 @@ def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_s
         store.append(A, 1_000, 0.95)
         assert store.status_view().pending == 1
     [told] = notifier.told
-    with open_live_shard(data, tenant(hot(), warm())) as live:
+    with open_live_shard(data, shard_config(hot(), warm())) as live:
         for _ in range(100):
             live.tick()
         pages = {name: tree(_get(live, check_href(name))) for name in ("hot", "warm")}
@@ -687,7 +687,7 @@ def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(
         store.append(B, 1_000, 0.7)
     with open_disk_store(data, [hot(0.99), warm()], _Calls({1}), _wall()) as store:
         assert store.status_view().pending == 1
-    config = tenant(hot(0.99), warm())
+    config = shard_config(hot(0.99), warm())
     with open_live_shard(data, config) as live:
         for _ in range(100):
             live.tick()
@@ -2545,7 +2545,7 @@ def two_versions(tmp_path: Path) -> EvidenceAnswer:
     opens it at 1 s, hot at 0.8 takes over with a sample at 2 s."""
     from gregoreo.query.application.evidence import evidence
     from tests.explain_store import WALL, A, Receipts, hot
-    from tests.explain_store import tenant as tenant_of
+    from tests.explain_store import shard_config as shard_of
     from tests.stores import open_disk_store
     from tests.test_evidence import explored
 
@@ -2555,7 +2555,7 @@ def two_versions(tmp_path: Path) -> EvidenceAnswer:
     assert opened is not None
     with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
         store.append(A, 2_000, 0.5)
-    with explored(data, tenant_of(hot(), hot(0.8))) as explorer:
+    with explored(data, shard_of(hot(), hot(0.8))) as explorer:
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
     assert found is not None

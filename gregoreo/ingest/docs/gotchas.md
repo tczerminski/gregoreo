@@ -1,9 +1,9 @@
 # Gotchas: ingest
 
 Behaviour of `ingest` that is correct, deliberate, and still likely to
-surprise you: admission, delivery as it runs inside `ingest` today, and
-compaction, which `ingest` schedules and commits. Each entry says what you
-might expect, what happens instead, why, and where the decision is
+surprise you: admission, configuration, delivery as it runs inside `ingest`
+today, and compaction, which `ingest` schedules and commits. Each entry says
+what you might expect, what happens instead, why, and where the decision is
 recorded. A gotcha that spans packages stays in the root
 [gotchas](../../../docs/gotchas.md).
 
@@ -20,7 +20,7 @@ recorded. A gotcha that spans packages stays in the root
   workers at once, and a newer block can overtake an older one.
 - **Why:** checks replay deterministically only over ordered input. Late
   samples are planned through a watermark, a fact in the log saying how far
-  a tenant's data time has reached, with its own ADR and benchmark (ADR
+  a shard's data time has reached, with its own ADR and benchmark (ADR
   [0044](../../../docs/adr/0044-the-check-language-and-the-config-compiler.md), "Decision
   4: the watermark").
 - **Where:** [docs/features.md](../../../docs/features.md#pointing-prometheus-and-vmagent-at-gregoreo), ADR [0033](../../../docs/adr/0033-remote-write-ingestion.md).
@@ -160,6 +160,29 @@ recorded. A gotcha that spans packages stays in the root
   `gregoreo/ingest/adapters/remote_write/http_ingest.py`, ADR
   [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("Known limit").
 
+## Configuration
+
+### A leftover `tenant.json`, or a config that can't be read, stops every command
+
+- **You might expect:** a file `ingest` doesn't use to be ignored, and settings
+  it can't open to mean the defaults, as a missing `shard.json` does.
+- **What happens:** `ingest`, `query`, `verify` and `explain` exit 2 when the
+  directory given to `--config` holds the name `tenant.json`: an empty file, a
+  directory or a symlink to nothing, and also beside a good `shard.json`. They
+  exit 2 as well when `shard.json` is a symlink to nothing, or when the
+  directory has no search permission; the error may then name `tenant.json`,
+  the first name looked for, though no such file is there.
+- **Why:** every key is optional, so the start would succeed on the defaults,
+  and the default TTL of 15 days would delete, at the next roll, what a longer
+  one kept.
+- **What is not refused:** a missing `shard.json` (the defaults), and any other
+  name, `Tenant.json` and `tenant.json.bak` among them.
+- **Watch out:** the rule covers the settings only. A `checks` directory that
+  can't be listed still loads as no checks.
+- **What to do:** rename `tenant.json` to `shard.json`; the keys are the same.
+- **Where:** `load_config` in `gregoreo/ingest/application/config.py`, ADR
+  [0074](../../../docs/adr/0074-shard-not-tenant.md).
+
 ## Delivery
 
 ### A notification can arrive twice
@@ -245,7 +268,7 @@ recorded. A gotcha that spans packages stays in the root
   retention: each logs one WARNING (logger
   `gregoreo.ingest.infrastructure.compactor`) and nothing else. No fact in the log,
   no `/status` problem, no fail-stop. The `.seg` stays, valid, and is tried
-  again once 60 s have passed, in an idle tenant too. If retention deleted the
+  again once 60 s have passed, in an idle shard too. If retention deleted the
   segment meanwhile, there is nothing to retry: the next segment starts at
   once, with no delay.
 - **The WARNING is one line:** of what a failed child wrote on its standard
@@ -361,3 +384,29 @@ recorded. A gotcha that spans packages stays in the root
   that fails (`/dev/full`) covers a size below the buffer's and one above.
 - **Where:** `gregoreo/ingest/infrastructure/build_child.py` (`main`),
   `tests/test_build_child.py` (`test_a_build_that_cannot_be_written_is_a_failed_build`).
+
+### A compaction's child stopped before its exec stops `ingest` too
+
+- **What happened:** a process test sent SIGSTOP to the build child as soon as
+  it saw it, and now and then `ingest` ignored SIGTERM until the test's timeout.
+- **Why:** `subprocess` starts the child with `vfork`, which holds the parent in
+  the kernel until the child runs its own program. For that moment `ingest`
+  serves nothing, and a signal waits. It is not lost: once the child went on,
+  `ingest` exited 0 every time. The moment is short, and only a stop aimed at
+  the new child makes it long. `fork` has no such wait, and copies `ingest`'s
+  page tables at every compaction instead.
+- **Rule:** a test that stops or counts the child takes it for the child only
+  once `/proc/<pid>/cmdline` names `build_child`; until then it shows `ingest`'s.
+- **Where:** `child_build` in `gregoreo/ingest/infrastructure/compactor.py`,
+  `tests/test_one_thread.py` (`_held_compaction`).
+
+### Two samples of one series can fall in one millisecond
+
+- **What happened:** a process test stamped each request with the time now, and
+  now and then `ingest` answered 400 instead of 204.
+- **Why:** a request over loopback takes about a fifth of a millisecond, and a
+  timestamp counts whole ones. The second sample is not later than the first,
+  so it is refused, as it should be.
+- **Rule:** a test's timestamps rise by construction (one start plus a counter),
+  never by the clock.
+- **Where:** `tests/test_one_thread.py` (`_send`).

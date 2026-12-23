@@ -157,7 +157,7 @@ How to run the tests there, and which suites need CI:
 ```sh
 git clone https://github.com/tczerminski/gregoreo.git && cd gregoreo
 mkdir -p config/checks data
-cat > config/tenant.json <<'JSON'
+cat > config/shard.json <<'JSON'
 {
   "retention": "15d"
 }
@@ -380,7 +380,7 @@ Each line in detail in [docs/features.md](docs/features.md).
   [0073](docs/adr/0073-scraping-clusters-not-ha-pairs.md)).
 - **Audit log**: every decision with the sample that caused it, never
   deleted ([ADR 0031](docs/adr/0031-audit-log.md)).
-- **Retention**: a TTL per tenant, a disk limit, series drops, each
+- **Retention**: a TTL per shard, a disk limit, series drops, each
   deletion a fact first ([ADR 0029](docs/adr/0029-retention-ttl-per-tenant.md),
   [0030](docs/adr/0030-dropping-series.md)).
 - **Segment compaction** to a lossless columnar `.col`

@@ -5,7 +5,9 @@
   a threshold check's definition holds an evaluation-semantics number, by
   [0056](0056-evaluation-semantics-number.md); amended 2026-12-20: the
   threshold hashed and the threshold compared are one float, and the config
-  refuses an integer threshold a float cannot hold exactly
+  refuses an integer threshold a float cannot hold exactly; amended
+  2026-12-23 by [0074](0074-shard-not-tenant.md) (the settings file is
+  `shard.json`)
 - Date: 2026-12-10
 - Refines: [0006](0006-at-least-once-delivery.md) (what is owed after a
   config change), [0017](0017-delivered-is-a-domain-event.md) (Delivered is
@@ -232,3 +234,10 @@ before this change), restarted with the config rewritten to its nearest
 float (the same identity), is quarantined for a `DecisionMismatch` on
 replay. Accepted: nothing is deployed, and the alternative would keep two
 values for one check.
+
+## Amendment (2026-12-23): the settings file is `shard.json`
+
+ADR [0074](0074-shard-not-tenant.md). The config this ADR describes is a
+shard's, the only word now for what was also called a tenant. Its settings
+file, beside `checks/`, was `tenant.json` and is `shard.json`, with the same
+keys. A directory that still holds `tenant.json` is refused by name.

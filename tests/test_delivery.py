@@ -26,7 +26,7 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from tests.faults import for_each_failure
 from tests.stores import disk_events, memory_events, open_disk_store
-from tests.test_drop_series import store_on as _tenant_store
+from tests.test_drop_series import store_on as _shard_store
 from tests.test_retention import Clock
 
 FIRING = Alert.State.FIRING
@@ -521,7 +521,7 @@ def test_the_facts_are_audited_in_lsn_order_with_their_batch() -> None:
 
     m = MemoryMedium()
     checks = [Buggy("buggy", CPU, 0.9), *healthy()]
-    with _tenant_store(m, Clock(5), checks, FlakyNotifier(fail_on_calls=(2,))) as store:
+    with _shard_store(m, Clock(5), checks, FlakyNotifier(fail_on_calls=(2,))) as store:
         [_, poisoned] = store.append_batch([(CPU, 1, 0.1), (CPU, 2, 666.0)]).lsns
         assert poisoned is not None
         entries = list(store.audit())
@@ -540,7 +540,7 @@ def test_the_facts_are_audited_in_lsn_order_with_their_batch() -> None:
     assert {e.lsn for e in entries[1:5]} == {poisoned}
     assert poisoned < entries[5].lsn
     # And a restart's catch-up leaves them as they are.
-    with _tenant_store(m.crash(), Clock(5), healthy(), FlakyNotifier(down=True)) as store:
+    with _shard_store(m.crash(), Clock(5), healthy(), FlakyNotifier(down=True)) as store:
         assert list(store.audit())[: len(entries)] == entries
 
 

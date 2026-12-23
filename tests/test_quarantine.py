@@ -663,7 +663,7 @@ def _open(
 ) -> TimeSeriesStore:
     """A store over one segment that never rolls ("unrolled": a restart replays
     every event, from no state), or over segments that roll and snapshot
-    every few batches ("tenant": a restart starts from a snapshot)."""
+    every few batches ("rolled": a restart starts from a snapshot)."""
     default = 64 << 20 if kind == "unrolled" else _SEGMENT
     full_read = kw.pop("full_read", False)
     log = TenantLog(medium, kw.pop("segment_size", default), full_read=full_read)
@@ -701,7 +701,7 @@ def _state(store: TimeSeriesStore) -> tuple[Any, ...]:
     )
 
 
-KINDS = ["unrolled", "tenant"]
+KINDS = ["unrolled", "rolled"]
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -717,7 +717,7 @@ def test_an_environmental_error_stays_quarantined_at_the_same_lsn_after_restart(
     store.append(CPU, 1, 1.0)  # both fire, owed
     with _bad_environment():
         poisoned = written(store, CPU, 2, 0.1)  # flaky raises; cpu_high resolves
-    for t in range(3, 9):  # rolls, for "tenant": the restart is from a snapshot
+    for t in range(3, 9):  # rolls, for "rolled": the restart is from a snapshot
         store.append(CPU, t, 1.0 if t % 2 else 0.1)
     live = _state(store)
     assert live[0] == [(Flaky().identity, poisoned, ErrorValue("MemoryError", "out of memory"))]
@@ -728,7 +728,7 @@ def test_an_environmental_error_stays_quarantined_at_the_same_lsn_after_restart(
     assert _state(restarted) == live
     assert len(_of(medium, CheckQuarantined)) == 1  # the fact was there: none appended
     # It never applied L or anything after it, also warming up behind a
-    # snapshot taken after L ("tenant"): taken out at L, not at the snapshot.
+    # snapshot taken after L ("rolled"): taken out at L, not at the snapshot.
     assert flaky.applied
     assert max(flaky.applied) < poisoned
 
@@ -860,7 +860,7 @@ def test_a_restart_past_the_failing_fact_s_segment_keeps_the_problem_open() -> N
 
     def store_on(m: MemoryMedium) -> TimeSeriesStore:
         return _open(
-            "tenant",
+            "rolled",
             m,
             [Check("cpu_high", CPU, 0.9)],
             Down(),
@@ -887,7 +887,7 @@ def _flaky_on(
     medium: MemoryMedium, now: list[int], check: Projection | None = None, segment_size: int = 64
 ) -> TimeSeriesStore:
     return _open(
-        "tenant",
+        "rolled",
         medium,
         [check or Flaky()],
         None,
@@ -963,7 +963,7 @@ def test_a_quarantine_older_than_the_hot_tail_is_obeyed_and_not_derived_again() 
     # one F opened. The medium after the restart is what a restart in a good
     # environment leaves: nothing but what any restart writes.
     medium = MemoryMedium()
-    store = _open("tenant", medium, [Flaky()], segment_size=64)
+    store = _open("rolled", medium, [Flaky()], segment_size=64)
     before = [written(store, CPU, t, 0.5) for t in (1, 2)]  # where an L' could be
     with _bad_environment():
         failed = written(store, CPU, 3, 1.0)  # L
@@ -978,7 +978,7 @@ def test_a_quarantine_older_than_the_hot_tail_is_obeyed_and_not_derived_again() 
     for bad in (False, True):
         m = medium.crash() if bad else copy_of(medium)
         with _bad_environment() if bad else contextlib.nullcontext():
-            store = _open("tenant", m, [Flaky()], segment_size=64)
+            store = _open("rolled", m, [Flaky()], segment_size=64)
         assert [q.lsn for q in store.quarantined] == [failed]
         assert _of(m, CheckQuarantined) == [fact]  # no new fact
         [now] = store.problems()
@@ -998,7 +998,7 @@ def test_a_check_held_by_the_snapshot_is_restored_then_taken_out_at_its_fact() -
     # fact, before applying L.
     medium, t = MemoryMedium(), 0
     # Big enough that the segment after S holds the rest without rolling.
-    store = _open("tenant", medium, [Flaky()], segment_size=400)
+    store = _open("rolled", medium, [Flaky()], segment_size=400)
     while len(log_of(store).segments()) == 1:  # until the first roll: S
         t += 1
         store.append(CPU, t, 0.5)
@@ -1011,7 +1011,7 @@ def test_a_check_held_by_the_snapshot_is_restored_then_taken_out_at_its_fact() -
     assert Flaky().identity in snapshot.checks
     assert snapshot.lsn <= between[0]
     check = Flaky()
-    store = _open("tenant", medium, [check], segment_size=400)
+    store = _open("rolled", medium, [check], segment_size=400)
     assert check.applied == between
     assert [q.lsn for q in store.quarantined] == [failed]
     assert len(_of(medium, CheckQuarantined)) == 1
@@ -1072,11 +1072,11 @@ def test_replay_opens_no_problem_for_an_unconfigured_identity(kind: str) -> None
     store.append(CPU, 1, 0.5)
     with _bad_environment():
         store.subscribe(Flaky())
-    for t in range(2, 8):  # rolls, for "tenant": the fact is in a snapshot
+    for t in range(2, 8):  # rolls, for "rolled": the fact is in a snapshot
         store.append(CPU, t, 0.5)
     store.close()
     medium = medium.crash()
-    if kind == "tenant":
+    if kind == "rolled":
         snapshot = TenantLog(copy_of(medium), _SEGMENT).recover()[0]
         assert [type(p.event) for p in snapshot.problems] == [CheckQuarantined]
     _Watching.seen = []
@@ -1116,21 +1116,21 @@ def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(k
     # Run 1, live: the check decides at L' and after, then raises at L (fact
     # F1). Delivery is down, so its decisions in [L', L) are owed.
     #
-    # Segments of _WIDE for "tenant": a check warms up from the hot tail only
+    # Segments of _WIDE for "rolled": a check warms up from the hot tail only
     # (docs/adr/0040, "The hot tail"), so replay meets L' only while L' is in
     # the last two segments. At _SEGMENT the first batch's delivery facts roll
     # the log at once, and L' is two segments back by the restart. Still rolled
     # after L, as at _SEGMENT: the check has no section in the newest snapshot,
     # so it warms up rather than being restored.
     medium = MemoryMedium()
-    wide: dict[str, Any] = {"segment_size": _WIDE} if kind == "tenant" else {}
+    wide: dict[str, Any] = {"segment_size": _WIDE} if kind == "rolled" else {}
     store = _open(kind, medium, [Flaky()], Down(), **wide)
     early = written(store, CPU, 1, 0.95)  # L': fires
     store.append(CPU, 2, 0.5)  # resolves
     with _bad_environment():
         failed = written(store, CPU, 3, 1.0)  # L
-    # "tenant" still restarts from a snapshot: the log rolled.
-    assert len(log_of(store).segments()) == (2 if kind == "tenant" else 1)
+    # "rolled" still restarts from a snapshot: the log rolled.
+    assert len(log_of(store).segments()) == (2 if kind == "rolled" else 1)
     assert log_of(store).hot_tail_start() <= early
     store.close()
     [first] = _of(medium, CheckQuarantined)
@@ -1176,7 +1176,7 @@ def test_a_snapshot_section_of_a_check_quarantined_before_it_is_not_restored() -
     # a section there is not to be trusted, so the check warms up and is
     # quarantined at L like any other, rather than restored and run.
     medium = MemoryMedium()
-    store = _open("tenant", medium, [Flaky()])
+    store = _open("rolled", medium, [Flaky()])
     store.append(CPU, 1, 0.5)
     with _bad_environment():
         poisoned = written(store, CPU, 2, 1.0)
@@ -1194,7 +1194,7 @@ def test_a_snapshot_section_of_a_check_quarantined_before_it_is_not_restored() -
     snapshot = TenantLog(copy_of(medium), _SEGMENT).recover()[0]
     assert newest.endswith(f"{snapshot.lsn:020d}.seg")
     assert Flaky().identity in snapshot.checks
-    store = _open("tenant", medium, [Flaky()])
+    store = _open("rolled", medium, [Flaky()])
     assert [q.lsn for q in store.quarantined] == [poisoned]
 
 
@@ -1236,7 +1236,7 @@ def test_a_quarantine_no_retained_record_reaches_is_obeyed_still() -> None:
 @pytest.mark.parametrize("past", [0, 1])
 def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past: int) -> None:
     medium = MemoryMedium()
-    _open("tenant", medium, [Check("cpu_high", CPU, 0.9)]).close()
+    _open("rolled", medium, [Check("cpu_high", CPU, 0.9)]).close()
     medium = medium.crash()
     log = TenantLog(medium, _SEGMENT)
     list(log.recover()[1])
@@ -1250,7 +1250,7 @@ def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past: in
     medium.tear(active)
     before = files_of(medium)
     with pytest.raises(WALCorrupted, match="not below its own"):
-        _open("tenant", medium, [Check("cpu_high", CPU, 0.9)])
+        _open("rolled", medium, [Check("cpu_high", CPU, 0.9)])
     assert files_of(medium) == before
 
 
@@ -1261,7 +1261,7 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old: int)
     # threshold state counted its window's samples (4), or before decisions
     # were entries of their sample's record (5).
     medium = MemoryMedium()
-    store = _open("tenant", medium, [Check("cpu_high", CPU, 0.9)])
+    store = _open("rolled", medium, [Check("cpu_high", CPU, 0.9)])
     for t in range(1, 6):
         store.append(CPU, t, 1.0)
     store.close()
@@ -1276,20 +1276,20 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old: int)
     medium.replace(newest, entries, base_of(newest))
     before = files_of(medium)
     with pytest.raises(WALCorrupted, match=f"unknown snapshot version {old}"):
-        _open("tenant", medium, [Check("cpu_high", CPU, 0.9)])
+        _open("rolled", medium, [Check("cpu_high", CPU, 0.9)])
     assert files_of(medium) == before
 
 
 # --- crash sweeps (docs/adr/0024): every crash recovers to "no fact" or "fact" ------
 
 
-def _tenant_checks() -> list[Projection]:
+def _shard_checks() -> list[Projection]:
     return [BuggyCheck(), Check("cpu_high", CPU, 0.9)]
 
 
 def _live_quarantine(medium: MemoryMedium) -> None:
     """A check quarantined live, through the segments and the audit."""
-    with _open("tenant", medium, _tenant_checks(), RecordingNotifier()) as store:
+    with _open("rolled", medium, _shard_checks(), RecordingNotifier()) as store:
         write(store)
         store.append(CPU, 4, 1.0)
 
@@ -1297,15 +1297,15 @@ def _live_quarantine(medium: MemoryMedium) -> None:
 def _warm_up_quarantine(medium: MemoryMedium) -> None:
     """The poison written while no check ran; then a config with the buggy check,
     which raises warming up in the recovery replay: recovery's missing fact."""
-    with _open("tenant", medium, [], RecordingNotifier()) as store:
+    with _open("rolled", medium, [], RecordingNotifier()) as store:
         write(store)
-    with _open("tenant", medium, _tenant_checks(), RecordingNotifier()):
+    with _open("rolled", medium, _shard_checks(), RecordingNotifier()):
         pass
 
 
 def _audit_of_a_restart(medium: MemoryMedium) -> tuple[list[Any], list[Any], TimeSeriesStore]:
     """(audit, log, store) after a restart with the buggy check configured."""
-    with _open("tenant", medium, _tenant_checks(), RecordingNotifier()) as store:
+    with _open("rolled", medium, _shard_checks(), RecordingNotifier()) as store:
         return list(store.audit()), _logged(medium), store
 
 
@@ -1429,7 +1429,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
         # start reads, and `Seen` is held to every entry live saw since its
         # own start, which a local start (the hot tail alone) doesn't replay.
         checks = [*_MACHINE_CONFIGS[self.config](), seen]
-        return _open("tenant", medium, checks, notifier, full_read=full_read)
+        return _open("rolled", medium, checks, notifier, full_read=full_read)
 
     def _batch(self, values: list[float]) -> list[Any]:
         self.t += 1

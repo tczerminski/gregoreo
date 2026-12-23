@@ -1,6 +1,6 @@
-"""A tenant's configuration, read from a directory of JSON files.
+"""A shard's configuration, read from a directory of JSON files.
 
-    <dir>/tenant.json     the tenant's settings, every key optional:
+    <dir>/shard.json      the shard's settings, every key optional:
 
         {
           "retention": "15d",
@@ -87,7 +87,9 @@ def load_config(directory: str | Path) -> Config:
                     and int(number) > 0
                 ):
                     return int(number) * _UNITS_MS[unit]
-        raise ValueError(f"{tenant}: {value!r} is not a duration like '15d' (units ms, s, m, h, d)")
+        raise ValueError(
+            f"{settings}: {value!r} is not a duration like '15d' (units ms, s, m, h, d)"
+        )
 
     def _scrapers(value: object) -> ScrapersConfig:
         """The `scrapers` object: each key optional, with ScrapersConfig's default (docs/adr/0035).
@@ -98,16 +100,18 @@ def load_config(directory: str | Path) -> Config:
         slip in review) or one spelling (this).
         """
         if not isinstance(value, dict):
-            raise ValueError(f"{tenant}: 'scrapers' must be an object")
+            raise ValueError(f"{settings}: 'scrapers' must be an object")
         unknown = sorted(set(value) - {"cluster_label", "replica_label", "failover_timeout"})
         if unknown:
-            raise ValueError(f"{tenant}: unknown key {', '.join(map(repr, unknown))} in 'scrapers'")
+            raise ValueError(
+                f"{settings}: unknown key {', '.join(map(repr, unknown))} in 'scrapers'"
+            )
         default = ScrapersConfig()
         labels = {"cluster_label": default.cluster_label, "replica_label": default.replica_label}
         for key in labels:
             if key in value:
                 if not isinstance(value[key], str):
-                    raise ValueError(f"{tenant}: 'scrapers.{key}' must be a string")
+                    raise ValueError(f"{settings}: 'scrapers.{key}' must be a string")
                 labels[key] = value[key]
         failover_timeout_ms = default.failover_timeout_ms
         if "failover_timeout" in value:
@@ -119,7 +123,7 @@ def load_config(directory: str | Path) -> Config:
                 failover_timeout_ms=failover_timeout_ms,
             )
         except ValueError as e:  # ScrapersConfig's own rules: names that differ, not __name__
-            raise ValueError(f"{tenant}: 'scrapers': {e}") from None
+            raise ValueError(f"{settings}: 'scrapers': {e}") from None
 
     def _only(values: Mapping[str, object], allowed: set[str], path: Path) -> None:
         unknown = sorted(set(values) - allowed)
@@ -128,7 +132,34 @@ def load_config(directory: str | Path) -> Config:
 
     directory = Path(directory)
 
-    # Read in two phases, the tenant's file, then each check's file; each
+    def _is_there(path: Path) -> bool:
+        """Whether the directory holds this name; an OSError when nobody can tell.
+
+        Only FileNotFoundError says "not there". Path.exists() answers False for
+        any OSError: a directory without search permission, or a symlink whose
+        target is gone (a mounted config's files are symlinks), would load as
+        "no settings", the defaults, whose TTL deletes at the next roll what a
+        longer one kept. os.path.lexists() sees the symlink and still hides the
+        permission. Reading the file and catching FileNotFoundError takes the
+        dangling symlink for no file.
+        """
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return False
+        return True
+
+    # The settings file's former name (docs/adr/0074), refused whatever it holds
+    # and before any other file is read. Every key is optional, so a start that
+    # ignored it would run on the defaults, and the default TTL of 15 days would
+    # delete, at the next roll, what a longer one kept. Options were ignoring it
+    # (that loss), reading it as an alias (nothing is deployed, and two names
+    # need a rule for when both are there) or refusing it (this).
+    former = directory / "tenant.json"
+    if _is_there(former):
+        raise ValueError(f"{former}: was renamed, use 'shard.json'")
+
+    # Read in two phases, the shard's file, then each check's file; each
     # closure sits right before the phase that calls it.
     class PastMax(float):
         """A JSON number past the largest float: infinity, told apart from the token `Infinity`."""
@@ -165,10 +196,12 @@ def load_config(directory: str | Path) -> Config:
             raise ValueError(f"{path}: expected a JSON object")
         return value
 
-    tenant = directory / "tenant.json"
-    values = _read_object(tenant) if tenant.exists() else {}
+    settings = directory / "shard.json"
+    values = _read_object(settings) if _is_there(settings) else {}
     _only(
-        values, {"retention", "max_disk_bytes", "segment_size", "future_margin", "scrapers"}, tenant
+        values,
+        {"retention", "max_disk_bytes", "segment_size", "future_margin", "scrapers"},
+        settings,
     )
     ttl = _duration(values["retention"]) if "retention" in values else DEFAULT_TTL_MS
     # A duration like the TTL, and positive like it: a margin of 0 would
@@ -187,7 +220,7 @@ def load_config(directory: str | Path) -> Config:
         if value is None:
             return None
         if not _is_int(value) or value <= 0:
-            raise ValueError(f"{tenant}: {key!r} must be a positive integer")
+            raise ValueError(f"{settings}: {key!r} must be a positive integer")
         return value
 
     max_disk = _optional_positive_int("max_disk_bytes")

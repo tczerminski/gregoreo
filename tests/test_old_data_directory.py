@@ -107,7 +107,7 @@ def test_the_audit_header_carries_its_format_version() -> None:
         == struct.pack("<B", AUDIT_FORMAT_VERSION) + restart_tools.LOG_A
     )
     m = MemoryMedium()
-    with restart_tools.open_store(m, []) as s:
+    with restart_tools.open_restarted_store(m, []) as s:
         s.append(CPU, 1, 1.0)
     first = whole_records(m, AUDIT)[0]
     assert first[1:] == (
@@ -134,7 +134,7 @@ def test_an_audit_of_an_unknown_format_version_is_refused() -> None:
     # At a start, as found: refused, the medium byte for byte as it was.
     for version in unknown:
         m = MemoryMedium()
-        with restart_tools.open_store(m, [_hot()]) as s:
+        with restart_tools.open_restarted_store(m, [_hot()]) as s:
             s.append({**CPU, "host": "a"}, 1, 99.0)
         m = m.crash()
         entries = m.content(AUDIT)

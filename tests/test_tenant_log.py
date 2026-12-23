@@ -1,4 +1,4 @@
-"""A tenant's log: WAL segments and the series catalog over a medium (docs/adr/0025)."""
+"""A shard's log: WAL segments and the series catalog over a medium (docs/adr/0025)."""
 
 import hashlib
 import inspect

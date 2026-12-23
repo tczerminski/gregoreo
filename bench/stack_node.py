@@ -30,7 +30,7 @@ from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
-from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import IngestServer, serve
 from gregoreo.ingest.application.config import (
     DEFAULT_SEGMENT_SIZE,
@@ -126,7 +126,7 @@ def main() -> None:
             ScrapersConfig() if args.scraping_cluster else None,
         )
         with DiskMedium(args.wal, base_of) as medium:
-            store = open_tenant_store(medium, config, notifier)
+            store = open_store(medium, config, notifier)
             # serve closes the store when it returns, and the compactor's child.
             serve(store, port=args.port, ready=ready, compactor=disk_compactor(store, args.wal))
     finally:

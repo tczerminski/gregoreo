@@ -31,9 +31,9 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted, parse_records
-from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.config import load_config
+from gregoreo.ingest.application.config import Config, Retention, load_config
 from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.verify import LogKeptMoving
 from tests.background import in_background
@@ -67,8 +67,12 @@ def tree(path: Path) -> list[tuple[str, int, int]]:
 
 
 def refused(capsys: pytest.CaptureFixture[str], argv: list[str], code: int = 2) -> str:
-    """Run `main` expecting a refusal: exit `code` and exactly one line on stderr."""
-    assert main(argv) == code
+    """Run `main` expecting a refusal: exit `code` and exactly one line on stderr.
+
+    An `ingest` that starts instead is told to stop as it installs its signal
+    handlers, so it fails here with its 0 rather than serve and never return.
+    """
+    assert main(argv, on_signal=lambda number, handler: handler(number, None)) == code
     out, err = capsys.readouterr()
     assert out == ""
     assert err.count("\n") == 1, err
@@ -118,15 +122,15 @@ def test_invalid_config_exits_2_and_creates_nothing(
 def test_unreadable_config_exits_2_and_creates_nothing(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
 ) -> None:
-    (config / "tenant.json").write_text("{}")
-    (config / "tenant.json").chmod(0)
+    (config / "shard.json").write_text("{}")
+    (config / "shard.json").chmod(0)
     try:
         before = tree(tmp_path)
         err = refused(capsys, ingest_argv(config, data))
-        assert str(config / "tenant.json") in err
+        assert str(config / "shard.json") in err
         assert tree(tmp_path) == before
     finally:
-        (config / "tenant.json").chmod(0o644)
+        (config / "shard.json").chmod(0o644)
 
 
 def test_bad_data_directory_exits_2_and_creates_nothing(
@@ -183,7 +187,7 @@ def test_data_directory_in_use_exits_2_and_changes_nothing(
 ) -> None:
     with (
         DiskMedium(data, base_of) as medium,
-        open_tenant_store(medium, load_config(config), Refusing()),
+        open_store(medium, load_config(config), Refusing()),
     ):
         before = tree(tmp_path)
         err = refused(capsys, ingest_argv(config, data))
@@ -260,7 +264,7 @@ def test_a_system_call_failing_while_the_store_opens_exits_70(
     line: str,
 ) -> None:
     """A log failure, as under a batch: fail-stop's code, one line, never "None"."""
-    monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(error))
+    monkeypatch.setattr("gregoreo.__main__.open_store", _raises(error))
     err = refused(capsys, ingest_argv(config, data), code=70)
     assert err == f"data directory {data}: {line}\n"
 
@@ -298,7 +302,7 @@ def test_a_read_only_data_directory_exits_2(
     # operator's to fix (a read-only mount for --data), and a supervisor
     # restarting on 70 would loop on it.
     error = OSError(errno.EROFS, "Read-only file system")
-    target = "DiskMedium" if where == "medium" else "open_tenant_store"
+    target = "DiskMedium" if where == "medium" else "open_store"
     monkeypatch.setattr(f"gregoreo.__main__.{target}", _raises(error))
     err = refused(capsys, ingest_argv(config, data))
     assert err == f"data directory {data}: Read-only file system\n"
@@ -322,7 +326,7 @@ def test_a_file_named_wal_in_the_data_directory_exits_2_and_creates_nothing(
 def test_data_in_the_config_directory_exits_2_and_creates_nothing(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, inside: str
 ) -> None:
-    # The config is the tenant's reviewed repo (ADR 0026): data must never
+    # The config is the shard's reviewed repo (ADR 0026): data must never
     # land in it, so --data equal to --config or inside it is refused,
     # symlinks resolved, before anything is opened.
     if inside == "same":
@@ -345,7 +349,7 @@ def test_a_corrupted_log_exits_65_with_one_line(
 ) -> None:
     # EX_DATAERR, not 70: a restart can't repair it, so a supervisor must
     # be able to tell it from a disk failure and stop (ADR 0039).
-    monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(WALCorrupted("bad CRC")))
+    monkeypatch.setattr("gregoreo.__main__.open_store", _raises(WALCorrupted("bad CRC")))
     err = refused(capsys, ingest_argv(config, data), code=65)
     assert err == f"data directory {data}: corrupted log: bad CRC\n"
     with DiskMedium(data, base_of):  # the medium was closed: the lock is free
@@ -358,7 +362,7 @@ def test_ingest_lets_an_unexpected_error_through(
     # Not an OSError, not the log's: a bug, with its traceback, which Python
     # turns into exit 1 (the module docstring's "anything else"). The medium
     # is closed on the way out: the directory's lock is free again.
-    monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(RuntimeError("a bug")))
+    monkeypatch.setattr("gregoreo.__main__.open_store", _raises(RuntimeError("a bug")))
     with pytest.raises(RuntimeError, match="a bug"):
         main(ingest_argv(config, data))
     with DiskMedium(data, base_of):
@@ -378,6 +382,43 @@ def test_a_real_corrupted_data_directory_exits_65(
 def contents(path: Path) -> dict[str, bytes]:
     """Every file under `path`, by name, with its bytes."""
     return {str(p.relative_to(path)): p.read_bytes() for p in path.rglob("*") if p.is_file()}
+
+
+def test_ingest_refuses_the_settings_file_s_former_name_and_keeps_what_its_ttl_kept(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
+) -> None:
+    # Samples 60 days old, written under a TTL of 90 days, and a config that
+    # still says so under the file's former name. A start that ignored the
+    # file would run on the default TTL, 15 days, and delete them at its
+    # first roll.
+    day = 24 * 3600 * 1000
+    first = int(time.time() * 1000) - 60 * day
+    settings = {"retention": "90d", "segment_size": 1024}
+    ninety_days = Config(Retention(90 * day), 1024, ())
+    sent = [(first + i, i / 100) for i in range(100)]
+    with (
+        DiskMedium(data, base_of) as medium,
+        open_store(medium, ninety_days, Refusing()) as store,
+    ):
+        for timestamp, value in sent:
+            store.append({"__name__": "temp"}, timestamp, value)
+    # More than the two newest segments, which no TTL deletes.
+    assert len(list((data / "wal").glob("*.seg"))) > 3
+    (config / "tenant.json").write_text(json.dumps(settings))
+    before, listed = contents(tmp_path), tree(tmp_path)
+    err = refused(capsys, ingest_argv(config, data))
+    former = config / "tenant.json"
+    assert err == f"config directory {config}: {former}: was renamed, use 'shard.json'\n"
+    assert contents(tmp_path) == before
+    assert tree(tmp_path) == listed
+    # Renamed, as the refusal says: the config is read, and every sample answers.
+    former.rename(config / "shard.json")
+    with (
+        DiskMedium(data, base_of) as medium,
+        open_store(medium, load_config(config), Refusing()) as store,
+    ):
+        kept = store.read_series({"__name__": "temp"}, 0, first + day)
+        assert [(s.timestamp, s.value) for _, _, s in kept] == sent
 
 
 def test_ingest_exits_65_on_a_missing_middle_segment_and_changes_nothing(
@@ -401,6 +442,36 @@ def test_ingest_exits_65_on_a_missing_middle_segment_and_changes_nothing(
     err = refused(capsys, ingest_argv(config, data), code=65)
     assert err.startswith(f"data directory {data}: corrupted log: segment {middle}: ")
     assert contents(data) == before
+
+
+@pytest.mark.parametrize("command", [["verify"], ["explain", "hot"], ["query", "--port", "0"]])
+def test_every_reader_refuses_the_settings_file_s_former_name_as_ingest_does(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path, command: list[str]
+) -> None:
+    _written(data)
+    before, listed = contents(data), tree(data)
+    former = config / "tenant.json"
+    former.write_text("{}")
+    err = refused(capsys, [*command, "--config", str(config), "--data", str(data)])
+    assert err == f"config directory {config}: {former}: was renamed, use 'shard.json'\n"
+    assert contents(data) == before
+    assert tree(data) == listed
+
+
+def test_ingest_refuses_a_config_directory_it_can_t_search_and_changes_nothing(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+) -> None:
+    # Its settings are there or not, nobody can tell: never "no settings".
+    _written(data)
+    before, listed = contents(data), tree(data)
+    config.chmod(0o600)
+    try:
+        err = refused(capsys, ingest_argv(config, data))
+    finally:
+        config.chmod(0o700)
+    assert err.startswith(f"config directory {config}: Permission denied")
+    assert contents(data) == before
+    assert tree(data) == listed
 
 
 # --- `verify`: the full read, read-only (docs/adr/0042, "`gregoreo verify`") ------------
@@ -561,7 +632,7 @@ def test_verify_of_a_log_that_lost_every_segment_exits_65_as_ingest_does(
 ) -> None:
     # wal/ emptied (or not mounted), the catalog and the audit log still
     # there: everything acknowledged is gone. Not "no log" (2), which a
-    # wrapper may tolerate for a tenant not created yet: corruption, in the
+    # wrapper may tolerate for a shard not created yet: corruption, in the
     # words a start uses, and the directory left as found.
     _written(data)
     for segment in (data / "wal").iterdir():
@@ -765,7 +836,7 @@ def test_sigterm_closes_store_and_medium_and_returns_0(
     # The store and the medium are closed: the directory is free, and holds the sample.
     with (
         DiskMedium(data, base_of) as medium,
-        open_tenant_store(medium, load_config(config), Refusing()) as store,
+        open_store(medium, load_config(config), Refusing()) as store,
     ):
         assert [
             (dict(labels.pairs), sample.timestamp) for _, labels, sample in store.latest({})
@@ -791,10 +862,10 @@ def test_ingest_says_it_listens_once_its_signal_handlers_are_there(
 
 def test_ingest_compacts_what_the_last_run_left(config: Path, data: Path) -> None:
     # No request comes: the closed segments of the run before are enough.
-    (config / "tenant.json").write_text(json.dumps({"segment_size": 1024}))
+    (config / "shard.json").write_text(json.dumps({"segment_size": 1024}))
     with (
         DiskMedium(data, base_of) as medium,
-        open_tenant_store(medium, load_config(config), Refusing()) as store,
+        open_store(medium, load_config(config), Refusing()) as store,
     ):
         now = int(time.time() * 1000)
         for t in range(100):
@@ -843,7 +914,7 @@ def test_ingest_end_to_end(config: Path, data: Path) -> None:
 
     with (
         DiskMedium(data, base_of) as medium,
-        open_tenant_store(medium, load_config(config), Refusing()) as store,
+        open_store(medium, load_config(config), Refusing()) as store,
     ):
         found = {
             (dict(labels.pairs)["host"], s.timestamp, s.value) for _, labels, s in store.latest({})

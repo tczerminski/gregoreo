@@ -1,8 +1,7 @@
 """Stores on real files, for tests: the composition root over a `DiskMedium`.
 
-The single-file log (`open_store`) is gone; every test that ran on a file
-now runs on the one write path, `TenantLog` over a `DiskMedium` in the
-test's directory.
+Every test that runs on files runs on the one write path, `TenantLog` over a
+`DiskMedium` in the test's directory (ADR 0039).
 """
 
 import os
@@ -105,7 +104,7 @@ def open_test_store(
     return with_log(store, log, medium)
 
 
-def open_test_tenant_store(
+def open_test_configured_store(
     medium: Medium,
     config: Config,
     notifier: Notifier,
@@ -113,7 +112,7 @@ def open_test_tenant_store(
     *,
     projections: Iterable[Projection] = (),
 ) -> TimeSeriesStore:
-    """`open_tenant_store`'s store, built by `open_test_store` with the config's
+    """`open_store`'s store, built by `open_test_store` with the config's
     settings, so its log is kept: `log_of`."""
     return open_test_store(
         medium,
@@ -136,13 +135,12 @@ def open_disk_store(
     retention: Retention | None = None,
     scrapers: ScrapersConfig | None = None,
 ) -> TimeSeriesStore:
-    """A store on `directory` (made if missing), with the arguments the removed
-    `open_store` took (ADR 0039).
+    """A store on `directory` (made if missing), its settings given one by one.
 
     The tests' opener (`open_test_store`, the root's builder as a test
-    builds it), with the settings one by one, for the reason
-    `open_memory_store` takes them so: a `Config` always has a retention,
-    and these tests need none.
+    builds it). One by one, not as the `Config` that `open_store` takes, for
+    the reason `open_memory_store` takes them so: a `Config` always has a
+    retention, and these tests need none.
 
     The store owns its `DiskMedium` here, unlike in production: closing the
     store releases the directory, so a test reopens the same path the way a
@@ -632,7 +630,7 @@ def open_keeping_store(
     clock: Callable[[], int],
     log_id: bytes,
 ) -> TimeSeriesStore:
-    """`open_tenant_store`'s store, on a KeepingLog: the never-compacting twin.
+    """`open_store`'s store, on a KeepingLog: the never-compacting twin.
 
     `log_id`: the subject's (`store.log_id`), for a new log. A `.col`'s
     header carries its log's id, so the physical hash in each
@@ -680,7 +678,7 @@ def open_full_read_store(
     clock: Callable[[], int],
     log_id: bytes,
 ) -> TimeSeriesStore:
-    """`open_tenant_store`'s store on a full-read TenantLog: the local start's oracle.
+    """`open_store`'s store on a full-read TenantLog: the local start's oracle.
 
     The twin of `open_keeping_store`: the same settings, on `TenantLog(...,
     full_read=True)`, which reads every retained segment, checks the chain

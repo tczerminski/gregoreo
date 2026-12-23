@@ -1,4 +1,4 @@
-"""Retention: a tenant keeps its data for a TTL, then segments go (docs/adr/0029).
+"""Retention: a shard keeps its data for a TTL, then segments go (docs/adr/0029).
 
 The rule in one line: retention changes no decision but one. A store that
 deletes segments past its TTL notifies exactly what a store that keeps
@@ -137,9 +137,10 @@ def _store(
     segment_size: int = 32,
     log: Callable[..., EventLog[Encoded]] = TenantLog,
 ) -> TimeSeriesStore:
-    tenant = log(m, segment_size, new_log_id=lambda: LOG)
+    shard_log = log(m, segment_size, new_log_id=lambda: LOG)
     return with_log(
-        TimeSeriesStore(tenant, projections, notifier, clock=clock, retention=retention), tenant
+        TimeSeriesStore(shard_log, projections, notifier, clock=clock, retention=retention),
+        shard_log,
     )
 
 
@@ -454,7 +455,7 @@ def _restarted_latest(m: MemoryMedium, now: int, retention: Retention) -> list[A
 
 
 @pytest.mark.parametrize(("now", "kept"), [(1100, True), (1101, False)])
-def test_an_idle_tenants_latest_is_what_a_restart_answers(now: int, *, kept: bool) -> None:
+def test_an_idle_shards_latest_is_what_a_restart_answers(now: int, *, kept: bool) -> None:
     # No write after the sample, so no roll and no eviction: the TTL passes
     # in silence. At the cutoff exactly (1100 - 100 = 1000) the sample is
     # kept, one ms later it is not, live and restarted alike: the restart's
@@ -612,7 +613,7 @@ def test_a_series_past_the_ttl_is_dropped_at_the_next_roll() -> None:
         assert [labels for _, labels, _ in s.latest(CPU)] == [Labels.of(_host("b"))]
 
 
-def test_a_quiet_tenant_s_closing_is_delivered_before_the_rolling_call_returns() -> None:
+def test_a_quiet_shard_s_closing_is_delivered_before_the_rolling_call_returns() -> None:
     clock, notifier = Clock(1000), restart_tools.Notifier()
     hot = [Check("hot", CPU, 50.0)]
     with _store(MemoryMedium(), clock, Retention(ttl_ms=100), hot, notifier) as s:
@@ -1160,7 +1161,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         for store in self.stores:
             store.append_batch(batch)
 
-    # The tenant writes nothing for a few ms: no roll, so no eviction, while
+    # The shard writes nothing for a few ms: no roll, so no eviction, while
     # the TTL's cutoff moves past samples still in memory. A restart then
     # (the inherited rule compares `latest` across it) must answer as the
     # live store did (live equals restart, ADR 0029).

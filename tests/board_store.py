@@ -45,7 +45,7 @@ from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.problems import StatusView
 from gregoreo.ingest.application.config import Config
 from gregoreo.ingest.application.delivery import NotifierUnavailable
-from tests.explain_store import TEMP, WALL, NanBuggy, Receipts, hot, nanny, tenant, warm
+from tests.explain_store import TEMP, WALL, NanBuggy, Receipts, hot, nanny, shard_config, warm
 from tests.stores import open_disk_store
 
 T0 = 1_734_000_000_000
@@ -103,7 +103,7 @@ above with a NaN among them (`patient` fires on the tenth), four below
 
 def board_config() -> Config:
     """A config that defines every version the board runs."""
-    return tenant(hot(), warm(), nanny(), slow(), patient(), minute())
+    return shard_config(hot(), warm(), nanny(), slow(), patient(), minute())
 
 
 class Pager(Receipts):

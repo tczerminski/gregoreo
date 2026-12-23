@@ -74,7 +74,7 @@ class RecordType(IntEnum):
     # number at the time: 6 to 9 were laid out for the records above first.
     CONFIG_APPLIED = 10
     # Retention deleted a segment before its TTL had passed, because of the
-    # tenant's disk limit (docs/adr/0029). In a segment, like any event.
+    # shard's disk limit (docs/adr/0029). In a segment, like any event.
     RETENTION_FORCED = 11
     # Whole series were dropped, by TTL or by an operator (docs/adr/0030).
     # In a segment, like any event.

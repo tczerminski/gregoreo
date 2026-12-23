@@ -1,7 +1,7 @@
 """Stores opened on a `MemoryMedium`, restarted, and compared, for tests.
 
 Shared by the snapshot, retention, drop, scraping, audit and decision tests: open a
-store as the snapshot tests do (`open_store`), show that a recovery refuses
+store as the snapshot tests do (`open_restarted_store`), show that a recovery refuses
 and repairs nothing (`refuses`), and compare what a restart rebuilds with
 what the store held (`state`, `checked`, `latest`, `held`, `leaders`).
 """
@@ -48,7 +48,7 @@ LOG_A, LOG_B = bytes(16), bytes([1]) * 16
 
 
 def default_checks() -> list[Any]:
-    """`open_store`'s checks unless it is given others."""
+    """`open_restarted_store`'s checks unless it is given others."""
     return [
         Check("hot", CPU, threshold=50.0, debounce=Duration(2), resolve_debounce=Duration(2)),
         Check("flappy", CPU, threshold=50.0, debounce=Samples(2)),
@@ -80,7 +80,7 @@ def down() -> Notifier:
     return n
 
 
-def open_store(
+def open_restarted_store(
     m: MemoryMedium,
     checks: Iterable[Projection] | None = None,
     notifier: Notifier | None = None,
@@ -90,19 +90,19 @@ def open_store(
     log: Callable[..., EventLog[Encoded]] = TenantLog,
     scrapers: ScrapersConfig | None = None,
 ) -> TimeSeriesStore:
-    tenant = log(m, segment_size, new_log_id=lambda: log_id)
+    shard_log = log(m, segment_size, new_log_id=lambda: log_id)
     try:
         store = TimeSeriesStore(
-            tenant,
+            shard_log,
             default_checks() if checks is None else checks,
             notifier,
             clock=lambda: 0,
             scrapers=scrapers,
         )
     except BaseException:
-        tenant.close()
+        shard_log.close()
         raise
-    return with_log(store, tenant, m)
+    return with_log(store, shard_log, m)
 
 
 def refuses(
@@ -113,11 +113,11 @@ def refuses(
 ) -> None:
     """Recovery refuses with WALCorrupted, repairing nothing.
 
-    `opener`: how the store is opened, `open_store` by default; the composition
+    `opener`: how the store is opened, `open_restarted_store` by default; the composition
     root for damage only it reports as corruption (a snapshot's)."""
     before = files(m)
     with pytest.raises(WALCorrupted, match=match):
-        (opener or open_store)(m, **kwargs)
+        (opener or open_restarted_store)(m, **kwargs)
     assert files(m) == before
 
 

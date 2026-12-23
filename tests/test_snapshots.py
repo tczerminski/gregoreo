@@ -118,7 +118,7 @@ def _copy_file(src: MemoryMedium, dst: MemoryMedium, name: str) -> None:
 def _rolled(log_id: bytes = LOG_A, values: Sequence[float] = (1.0, 2.0, 3.0)) -> MemoryMedium:
     """A log of several segments: at 32 bytes each append rolls."""
     m = MemoryMedium()
-    with restart_tools.open_store(m, [], log_id=log_id) as s:
+    with restart_tools.open_restarted_store(m, [], log_id=log_id) as s:
         for t, value in enumerate(values, 1):
             s.append(CPU, t, value)
     m = m.crash()
@@ -138,7 +138,7 @@ def test_restoring_from_snapshots_equals_replaying_everything(seed: int) -> None
     sent = []
     for m, size in ((a, 1 << 30), (b, 512)):
         notifier = Notifier(seed, rate=0.1)
-        with restart_tools.open_store(
+        with restart_tools.open_restarted_store(
             m, restart_tools.per_host(), notifier, segment_size=size
         ) as s:
             for batch in restart_tools.workload(seed):
@@ -149,7 +149,9 @@ def test_restoring_from_snapshots_equals_replaying_everything(seed: int) -> None
 
     def reopened(m: MemoryMedium, size: int) -> tuple[Any, ...]:
         checks = restart_tools.per_host()
-        with restart_tools.open_store(m, checks, restart_tools.down(), segment_size=size) as s:
+        with restart_tools.open_restarted_store(
+            m, checks, restart_tools.down(), segment_size=size
+        ) as s:
             return restart_tools.state(s, checks, lsns=False)
 
     expected = reopened(a, 1 << 30)
@@ -184,13 +186,13 @@ def test_restart_mid_count_window_equals_live() -> None:
 
     live_m, restarted_m = MemoryMedium(), MemoryMedium()
     live, restarted = Notifier(), Notifier()
-    with restart_tools.open_store(live_m, checks(), live) as s:
+    with restart_tools.open_restarted_store(live_m, checks(), live) as s:
         history(s)
         s.append(CPU, 7, 60.0)
-    with restart_tools.open_store(restarted_m, checks(), restarted) as s:
+    with restart_tools.open_restarted_store(restarted_m, checks(), restarted) as s:
         history(s)
     hot = checks()
-    with restart_tools.open_store(restarted_m, hot, restarted) as s:
+    with restart_tools.open_restarted_store(restarted_m, hot, restarted) as s:
         events = list(log_of(s).replay(0))
         [cpu] = [
             r.event.series_id
@@ -224,7 +226,7 @@ def test_new_segment_begins_with_a_complete_snapshot() -> None:
         Check("hot", CPU, 50.0),
         Check("flappy", CPU, 50.0, debounce=Samples(1)),
     ]
-    with restart_tools.open_store(m, checks, notifier=restart_tools.down()) as s:
+    with restart_tools.open_restarted_store(m, checks, notifier=restart_tools.down()) as s:
         first = s.append(CPU, 1, 99.0)  # rolls: the record is past 64 bytes
         identities = sorted(c.identity for c in checks)
     # The config's record and the sample's batch filled the first segment
@@ -263,15 +265,15 @@ def test_new_segment_begins_with_a_complete_snapshot() -> None:
 
 def test_a_snapshot_spans_several_records_in_order() -> None:
     m = MemoryMedium()
-    with restart_tools.open_store(m, [], segment_size=1 << 20) as s:
+    with restart_tools.open_restarted_store(m, [], segment_size=1 << 20) as s:
         s.append_batch([({**CPU, "host": str(h)}, 1, 1.0) for h in range(5_000)])
     m = m.crash()
-    with restart_tools.open_store(m, [], segment_size=1 << 20) as s:
+    with restart_tools.open_restarted_store(m, [], segment_size=1 << 20) as s:
         before = len(log_of(s).segments())
         s.deliver()  # the store's roll, after its delivery round
         assert len(log_of(s).segments()) == before
     m = m.crash()
-    with restart_tools.open_store(m, [], segment_size=1) as s:  # past the limit now: roll
+    with restart_tools.open_restarted_store(m, [], segment_size=1) as s:  # past the limit now: roll
         log = tenant_log(s)
         assert len(log.segments()) == before
         s.deliver()
@@ -285,7 +287,7 @@ def test_a_snapshot_spans_several_records_in_order() -> None:
 
 def _big(m: MemoryMedium) -> None:
     # 5,000 series: their newest times alone take more than one 64 KiB record.
-    with restart_tools.open_store(m, [], segment_size=1 << 16) as s:
+    with restart_tools.open_restarted_store(m, [], segment_size=1 << 16) as s:
         s.append_batch([({**CPU, "host": str(h)}, 1, 1.0) for h in range(5_000)])
 
 
@@ -307,7 +309,7 @@ def test_crash_inside_a_snapshot_drops_the_new_segment() -> None:
                 _big(m)
             m = m.crash()
             assert newest in m.names()  # a header and part of the snapshot
-            with restart_tools.open_store(m, [], segment_size=1 << 16) as s:
+            with restart_tools.open_restarted_store(m, [], segment_size=1 << 16) as s:
                 assert len(s.latest(CPU)) == 5_000
                 # Dropped, and the segment before it active again. Still
                 # full, it rolls at the next delivery (a start rolls
@@ -330,7 +332,7 @@ def test_empty_newest_segment_is_dropped() -> None:
         m = m.crash()
         newest = medium_tools.segments(m)[-1]
         assert m.content(newest) in ([], [TORN])
-        with restart_tools.open_store(m, [], segment_size=1 << 16) as s:
+        with restart_tools.open_restarted_store(m, [], segment_size=1 << 16) as s:
             assert len(s.latest(CPU)) == 5_000
             assert newest not in m.names()
             s.deliver()  # a start rolls nothing: the next delivery does
@@ -344,11 +346,11 @@ def test_a_crash_creating_the_log_starts_it_again() -> None:
             m = MemoryMedium()
             m.fail_after(n, torn=torn)
             with pytest.raises(SimulatedCrash):
-                restart_tools.open_store(m, [])
+                restart_tools.open_restarted_store(m, [])
             m = m.crash()
-            with restart_tools.open_store(m, [], log_id=LOG_B) as s:
+            with restart_tools.open_restarted_store(m, [], log_id=LOG_B) as s:
                 s.append(CPU, 1, 1.0)
-            with restart_tools.open_store(m.crash(), [], log_id=LOG_B) as s:
+            with restart_tools.open_restarted_store(m.crash(), [], log_id=LOG_B) as s:
                 assert [x.timestamp for _, _, x in s.latest(CPU)] == [1]
             # The id of the catalog generation if it was written whole, else
             # a new one: a generation without its end is no generation.
@@ -373,7 +375,9 @@ class Buggy(Check):
 
 def test_quarantined_check_has_no_section_and_warms_up() -> None:
     m = MemoryMedium()
-    with restart_tools.open_store(m, [Buggy("buggy", CPU, 50.0), Check("hot", CPU, 50.0)]) as s:
+    with restart_tools.open_restarted_store(
+        m, [Buggy("buggy", CPU, 50.0), Check("hot", CPU, 50.0)]
+    ) as s:
         bad = s.append(CPU, 1, 13.0)
         s.append(CPU, 2, 99.0)
         [quarantine] = s.quarantined
@@ -384,7 +388,7 @@ def test_quarantined_check_has_no_section_and_warms_up() -> None:
     assert list(snapshot.checks) == [hot.identity]
 
     checks = [Buggy("buggy", CPU, 50.0), Check("hot", CPU, 50.0)]
-    with restart_tools.open_store(m.crash(), checks) as s:
+    with restart_tools.open_restarted_store(m.crash(), checks) as s:
         # It warmed up from the log and met its bug at the same record.
         assert [(q.projection, q.lsn) for q in s.quarantined] == [(checks[0], bad)]
         state = checks[1].state(SeriesId(1))
@@ -446,13 +450,13 @@ def test_a_check_without_a_codec_warms_up() -> None:
     # everything but the samples before the hot tail.
     m = MemoryMedium()
     live = Plain()
-    with restart_tools.open_store(m, [live]) as s:
+    with restart_tools.open_restarted_store(m, [live]) as s:
         s.append(CPU, 1, 1.0)
         s.append(CPU, 2, 1.0)
         seen = list(live.seen)
         defined = {r.lsn for r in log_of(s).replay(0) if isinstance(r.event, SeriesDefined)}
     plain = Plain()
-    with restart_tools.open_store(m.crash(), [plain]) as s:
+    with restart_tools.open_restarted_store(m.crash(), [plain]) as s:
         hot = log_of(s).hot_tail_start()
         expected = [lsn for lsn in seen if lsn >= hot or lsn in defined]
         assert expected != seen  # a sample before the hot tail was held back
@@ -461,7 +465,7 @@ def test_a_check_without_a_codec_warms_up() -> None:
 
 def test_out_of_order_guard_survives_deleted_samples() -> None:
     m = MemoryMedium()
-    with restart_tools.open_store(m, []) as s:
+    with restart_tools.open_restarted_store(m, []) as s:
         s.append(CPU, 5, 1.0)
         s.append(CPU, 6, 1.0)
         s.append({"__name__": "mem"}, 1, 1.0)
@@ -472,7 +476,7 @@ def test_out_of_order_guard_survives_deleted_samples() -> None:
     while len(log.segments()) > 1:
         delete_oldest(log)
     log.close()
-    with restart_tools.open_store(m, []) as s:
+    with restart_tools.open_restarted_store(m, []) as s:
         assert s.latest(CPU) == []  # every sample of the series is gone...
         with pytest.raises(OutOfOrderSample):
             s.append(CPU, 6, 2.0)  # ...and still nothing at or before 6 gets in
@@ -482,10 +486,12 @@ def test_out_of_order_guard_survives_deleted_samples() -> None:
 def test_a_config_announcement_pending_in_a_snapshot_survives() -> None:
     # An announcement has no value (no sample decided it); owed, it is in the snapshot.
     m = MemoryMedium()
-    with restart_tools.open_store(m, [], notifier=restart_tools.down()) as s:
+    with restart_tools.open_restarted_store(m, [], notifier=restart_tools.down()) as s:
         s.append(CPU, 1, 99.0)
     m = m.crash()
-    with restart_tools.open_store(m, [Check("hot", CPU, 50.0)], restart_tools.down()) as s:
+    with restart_tools.open_restarted_store(
+        m, [Check("hot", CPU, 50.0)], restart_tools.down()
+    ) as s:
         [announced] = s.pending
         assert isinstance(announced, AlertTransition)
         assert announced.value is None
@@ -495,7 +501,9 @@ def test_a_config_announcement_pending_in_a_snapshot_survives() -> None:
         restart_tools.plain(n)
         for n in medium_tools.snapshot_of(m, medium_tools.segments(m)[-1]).pending
     ] == [restart_tools.plain(announced)]
-    with restart_tools.open_store(m, [Check("hot", CPU, 50.0)], restart_tools.down()) as s:
+    with restart_tools.open_restarted_store(
+        m, [Check("hot", CPU, 50.0)], restart_tools.down()
+    ) as s:
         assert [restart_tools.plain(n) for n in s.pending] == [restart_tools.plain(announced)]
 
 
@@ -506,7 +514,7 @@ def test_snapshot_holds_what_went_out_but_the_position_does_not_cover() -> None:
     m = MemoryMedium()
     notifier = Notifier(fail_on=(2,))
     checks = [Check("a", CPU, 50.0), Check("b", CPU, 50.0)]
-    with restart_tools.open_store(m, checks, notifier) as s:
+    with restart_tools.open_restarted_store(m, checks, notifier) as s:
         # The store's snapshot, as it hands it to the log at each roll check.
         taken: list[Callable[[int], Snapshot]] = []
         roll = log_of(s).roll
@@ -522,7 +530,7 @@ def test_snapshot_holds_what_went_out_but_the_position_does_not_cover() -> None:
         snapshot = taken[-1](0)
     assert [(n.check, n.lsn) for n in snapshot.pending] == [("a", lsn), ("b", lsn)]
     checks = [Check("a", CPU, 50.0), Check("b", CPU, 50.0)]
-    with restart_tools.open_store(m.crash(), checks, restart_tools.down()) as s:
+    with restart_tools.open_restarted_store(m.crash(), checks, restart_tools.down()) as s:
         assert [(n.check, n.lsn) for n in s.pending] == [("a", lsn), ("b", lsn)]
 
 
@@ -533,12 +541,12 @@ def test_a_section_that_is_not_the_check_type_s_is_corruption() -> None:
             return b"\x01"  # a count of 1 and nothing after it
 
     m = MemoryMedium()
-    with restart_tools.open_store(m, [BadSection("hot", CPU, 50.0)]) as s:
+    with restart_tools.open_restarted_store(m, [BadSection("hot", CPU, 50.0)]) as s:
         s.append(CPU, 1, 1.0)
     m = m.crash()
     # The domain says what is wrong with the bytes...
     with pytest.raises(MalformedState):
-        restart_tools.open_store(m, [Check("hot", CPU, 50.0)])
+        restart_tools.open_restarted_store(m, [Check("hot", CPU, 50.0)])
     # ...and opening a store reports it as what it is: a damaged log.
     before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match="snapshot"):
@@ -576,13 +584,13 @@ def _forge_times_of_an_undefined_series(s: TimeSeriesStore) -> None:
 
 def test_a_snapshot_naming_an_undefined_series_is_refused() -> None:
     m = MemoryMedium()
-    with restart_tools.open_store(m, []) as s:
+    with restart_tools.open_restarted_store(m, []) as s:
         _forge_times_of_an_undefined_series(s)
         s.append(CPU, 1, 1.0)
     m = m.crash()
     # Damage in the snapshot, like a check section that isn't its type's...
     with pytest.raises(MalformedState, match="undefined series"):
-        restart_tools.open_store(m, [])
+        restart_tools.open_restarted_store(m, [])
     # ...so opening a store reports it as corruption, changing nothing.
     before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match=r"snapshot: .*undefined series 99"):
@@ -597,14 +605,14 @@ def _section_not_its_type_s() -> MemoryMedium:
             return b"\x01"  # a count of 1 and nothing after it
 
     m = MemoryMedium()
-    with restart_tools.open_store(m, [BadSection("hot", CPU, 50.0)]) as s:
+    with restart_tools.open_restarted_store(m, [BadSection("hot", CPU, 50.0)]) as s:
         s.append(CPU, 1, 1.0)
     return m.crash()
 
 
 def _undefined_series() -> MemoryMedium:
     m = MemoryMedium()
-    with restart_tools.open_store(m, []) as s:
+    with restart_tools.open_restarted_store(m, []) as s:
         _forge_times_of_an_undefined_series(s)
         s.append(CPU, 1, 1.0)
     return m.crash()
@@ -727,11 +735,11 @@ def test_a_replaced_segment_breaks_the_hash_chain() -> None:
 
 def test_segments_from_two_forks_are_corruption() -> None:
     base = MemoryMedium()
-    with restart_tools.open_store(base, []) as s:
+    with restart_tools.open_restarted_store(base, []) as s:
         s.append(CPU, 1, 1.0)
     a, b = medium_tools.fork(base)
     for m, value in ((a, 2.0), (b, 3.0)):
-        with restart_tools.open_store(m, []) as s:
+        with restart_tools.open_restarted_store(m, []) as s:
             s.append(CPU, 2, value)
             s.append(CPU, 3, value)  # both rolled twice since the fork
     assert medium_tools.segments(a) == medium_tools.segments(b)
@@ -741,13 +749,13 @@ def test_segments_from_two_forks_are_corruption() -> None:
 
 def test_forks_alone_each_recover() -> None:
     base = MemoryMedium()
-    with restart_tools.open_store(base, []) as s:
+    with restart_tools.open_restarted_store(base, []) as s:
         s.append(CPU, 1, 1.0)
     for m, value in zip(medium_tools.fork(base), (2.0, 3.0), strict=True):
-        with restart_tools.open_store(m, []) as s:
+        with restart_tools.open_restarted_store(m, []) as s:
             s.append(CPU, 2, value)
             s.append(CPU, 3, value)
-        with restart_tools.open_store(m.crash(), []) as s:
+        with restart_tools.open_restarted_store(m.crash(), []) as s:
             assert [x.value for _, _, x in s.latest(CPU)] == [value]
 
 
@@ -872,11 +880,11 @@ def _stale_and_partial(m: MemoryMedium) -> tuple[str, str, str]:
 def test_recovery_keeps_the_newest_whole_generation_and_deletes_the_others() -> None:
     m = _rolled()
     _, current, _ = _stale_and_partial(m)
-    with restart_tools.open_store(m, []) as s:
+    with restart_tools.open_restarted_store(m, []) as s:
         s.append(CPU, 9, 9.0)  # cataloged in the generation recovery kept
     m = m.crash()
     assert medium_tools.generations(m) == [current]
-    with restart_tools.open_store(m, []) as s:
+    with restart_tools.open_restarted_store(m, []) as s:
         assert [x.value for _, _, x in s.latest(CPU)] == [9.0]
 
 
@@ -910,11 +918,11 @@ def test_torn_tails_are_cut_once_recovery_passes() -> None:
     newest = medium_tools.segments(m)[-1]
     m.tear(CATALOG)
     m.tear(newest)
-    with restart_tools.open_store(m, []) as s:
+    with restart_tools.open_restarted_store(m, []) as s:
         s.append(CPU, 9, 9.0)  # writes after both tails were cut
     m = m.crash()
     assert all(TORN not in m.content(name) for name in m.names())
-    with restart_tools.open_store(m, []) as s:
+    with restart_tools.open_restarted_store(m, []) as s:
         assert [x.value for _, _, x in s.latest(CPU)] == [9.0]
 
 
@@ -987,7 +995,7 @@ def _scenario_values() -> list[float]:
 
 def _run(m: MemoryMedium, returned: list[int], notifier: Notifier) -> TimeSeriesStore:
     returned.clear()
-    store = restart_tools.open_store(m, notifier=notifier)
+    store = restart_tools.open_restarted_store(m, notifier=notifier)
     for t, value in enumerate(_scenario_values(), 1):
         store.append(CPU, t, value)
         returned.append(t)
@@ -1012,8 +1020,10 @@ def test_every_write_failure_during_rolls_and_snapshots_recovers() -> None:
         # replaying the whole log does.
         checks, full = restart_tools.default_checks(), restart_tools.default_checks()
         with (
-            restart_tools.open_store(a, checks, restart_tools.down()) as subject,
-            restart_tools.open_store(b, full, restart_tools.down(), log=FullReplay) as ref,
+            restart_tools.open_restarted_store(a, checks, restart_tools.down()) as subject,
+            restart_tools.open_restarted_store(
+                b, full, restart_tools.down(), log=FullReplay
+            ) as ref,
         ):
             assert restart_tools.state(subject, checks) == restart_tools.state(ref, full)
             assert restart_tools.held(subject) == restart_tools.held(ref)
@@ -1047,7 +1057,7 @@ def _both(m: MemoryMedium, checks: Callable[[], Sequence[Check]]) -> tuple[Any, 
     out = []
     for medium, log in ((a, TenantLog), (b, FullReplay)):
         given = checks()
-        with restart_tools.open_store(medium, given, restart_tools.down(), log=log) as s:
+        with restart_tools.open_restarted_store(medium, given, restart_tools.down(), log=log) as s:
             owed = [restart_tools.plain(n) for n in s.pending]
             out.append((owed, restart_tools.checked(s, given)))
     return tuple(out)
@@ -1061,14 +1071,14 @@ def test_a_closing_supersedes_owed_decisions_held_in_a_snapshot() -> None:
         return [Check("hot", CPU, 50.0)]
 
     m = MemoryMedium()
-    with restart_tools.open_store(m, hot(), restart_tools.down()) as s:
+    with restart_tools.open_restarted_store(m, hot(), restart_tools.down()) as s:
         fired = s.append(CPU, 1, 99.0)
         s.append(CPU, 2, 99.0)  # rolls: the snapshot holds the owed FIRING
     m = m.crash()
     assert [n.lsn for n in medium_tools.snapshot_of(m, medium_tools.segments(m)[-1]).pending] == [
         fired
     ]
-    with restart_tools.open_store(m, [], restart_tools.down()) as s:
+    with restart_tools.open_restarted_store(m, [], restart_tools.down()) as s:
         [closing] = s.pending
         assert isinstance(closing, CheckRemoved)
     m = m.crash()
@@ -1081,7 +1091,7 @@ def test_a_closing_supersedes_owed_decisions_held_in_a_snapshot() -> None:
 
 def test_a_subscribed_check_owes_nothing_across_a_restart() -> None:
     m = MemoryMedium()
-    with restart_tools.open_store(m, [], restart_tools.down()) as s:
+    with restart_tools.open_restarted_store(m, [], restart_tools.down()) as s:
         s.append(CPU, 1, 1.0)
         s.subscribe(Check("hot", CPU, 50.0))
         s.append(CPU, 2, 99.0)  # owed live, and in the snapshot of this roll
@@ -1107,7 +1117,9 @@ def test_decisions_at_one_lsn_go_out_in_the_same_order_live_and_replayed() -> No
         ]
 
     m = MemoryMedium()
-    with restart_tools.open_store(m, checks(), restart_tools.down(), segment_size=1 << 20) as s:
+    with restart_tools.open_restarted_store(
+        m, checks(), restart_tools.down(), segment_size=1 << 20
+    ) as s:
         s.append_batch([({**CPU, "host": "h0"}, 1, 99.0), ({**CPU, "host": "h1"}, 1, 99.0)])
         live = [restart_tools.plain(n) for n in s.pending]
     assert [p[1] for p in live] == ["a", "a", "b"]
@@ -1370,7 +1382,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     def start(self) -> None:
         checks = self._checks()
         self.stores = [
-            restart_tools.open_store(
+            restart_tools.open_restarted_store(
                 m,
                 configured,
                 n,
@@ -1837,7 +1849,9 @@ def test_a_check_held_until_its_snapshot_is_asked_nothing_before_its_restore() -
     # of the store's checks, so nothing replay does before that LSN (a drain,
     # a drop's closings, a mismatch) reaches it. Its first call is `restore`.
     m = MemoryMedium()
-    with restart_tools.open_store(m, [Check("hot", CPU, 50.0)], restart_tools.down()) as s:
+    with restart_tools.open_restarted_store(
+        m, [Check("hot", CPU, 50.0)], restart_tools.down()
+    ) as s:
         s.append(CPU, 1, 99.0)
         s.append({**CPU, "host": "a"}, 2, 99.0)
         s.drop_series({"host": "a"}, "gone")
@@ -1848,7 +1862,7 @@ def test_a_check_held_until_its_snapshot_is_asked_nothing_before_its_restore() -
         in medium_tools.snapshot_of(m, medium_tools.segments(m)[-1]).checks
     )
     asked = _Asked()
-    with restart_tools.open_store(m, [asked], restart_tools.down()):
+    with restart_tools.open_restarted_store(m, [asked], restart_tools.down()):
         pass
     assert asked.asked[0] == "restore", asked.asked
 
@@ -1860,7 +1874,9 @@ def test_a_check_back_from_its_hold_keeps_its_configured_place() -> None:
     # series defined in a batch goes to the checks in that order, so two
     # checks raising at its first sample are quarantined in that order.
     m = MemoryMedium()
-    with restart_tools.open_store(m, [Buggy("held", CPU, 50.0)], restart_tools.down()) as s:
+    with restart_tools.open_restarted_store(
+        m, [Buggy("held", CPU, 50.0)], restart_tools.down()
+    ) as s:
         s.append(CPU, 1, 99.0)
         s.append(CPU, 2, 10.0)
         s.append(CPU, 3, 10.0)
@@ -1869,6 +1885,6 @@ def test_a_check_back_from_its_hold_keeps_its_configured_place() -> None:
         in medium_tools.snapshot_of(m, medium_tools.segments(m)[-1]).checks
     )
     checks = [Buggy("held", CPU, 50.0), Buggy("new", CPU, 50.0)]
-    with restart_tools.open_store(m.crash(), checks, restart_tools.down()) as s:
+    with restart_tools.open_restarted_store(m.crash(), checks, restart_tools.down()) as s:
         s.append({**CPU, "host": "b"}, 4, 13.0)
         assert [q.projection for q in s.quarantined] == checks

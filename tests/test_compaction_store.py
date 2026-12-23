@@ -61,7 +61,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
-from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.application.config import Config, Retention
@@ -79,8 +79,8 @@ from tests.stores import (
     memory_events,
     open_full_read_store,
     open_keeping_store,
+    open_test_configured_store,
     open_test_store,
-    open_test_tenant_store,
     read_segment,
     spy,
     tenant_log,
@@ -107,10 +107,10 @@ def store_on(
     projections: Iterable[Projection] = (),
     log: Callable[..., EventLog[Encoded]] = TenantLog,
 ) -> TimeSeriesStore:
-    tenant = log(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
+    shard_log = log(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
     return with_log(
-        TimeSeriesStore(tenant, projections, clock=clock or Clock(0), retention=retention),
-        tenant,
+        TimeSeriesStore(shard_log, projections, clock=clock or Clock(0), retention=retention),
+        shard_log,
         m,
     )
 
@@ -708,15 +708,15 @@ def test_a_segment_with_decisions_compacts_reads_as_before_and_is_deleted() -> N
     m, clock = MemoryMedium(), Clock(0)
     # The log held here, not read back from the store, which holds it without
     # its encoding (its port, Log): this writes past the store.
-    tenant = TenantLog(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
+    shard_log = TenantLog(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
     store = with_log(
-        TimeSeriesStore(tenant, clock=clock, retention=Retention(ttl_ms=10)), tenant, m
+        TimeSeriesStore(shard_log, clock=clock, retention=Retention(ttl_ms=10)), shard_log, m
     )
     store.append_batch(batch_at(1))
     # Into the active segment, past the store's admission: the write path
     # does not record decisions yet, and the log holds them as it will. After
     # a batch: the series' ID, above the batch's, is then defined after theirs.
-    list(tenant.append_encoded([TenantLog.encode(_decided_unit(t)) for t in (1, 2)]))
+    list(shard_log.append_encoded([TenantLog.encode(_decided_unit(t)) for t in (1, 2)]))
     for t in (2, 3):
         store.append_batch(batch_at(t))
     before = list(log_of(store).replay(0))
@@ -898,7 +898,7 @@ class TimeLapse:
         oracle = None
         if any(n.startswith("wal/") for n in self.media[0].names()):
             oracle = (copied(self.media[0]), copy.deepcopy(self.notifiers[0]))
-        subject = open_test_tenant_store(
+        subject = open_test_configured_store(
             self.media[0], self._config(), self.notifiers[0], self.clock, projections=[self.forced]
         )
         if oracle is not None:
@@ -1067,7 +1067,7 @@ class TimeLapse:
             list(store.audit()),
             store.status_view(),
             # Whole: what a restart answers, the live store answers too
-            # (live equals restart, ADR 0029). Before it, a sample past the TTL in an idle tenant
+            # (live equals restart, ADR 0029). Before it, a sample past the TTL in an idle shard
             # and one in a segment a disk limit deleted were filtered here.
             store.latest({}),
             [
@@ -1218,13 +1218,13 @@ class TimeLapse:
         # live). A notifier that is up, so the copy's start delivers what it
         # owes quietly, to nobody.
         if self.checkpoints % self.reopen_every == 0:
-            reopened = open_tenant_store(
+            reopened = open_store(
                 _copy_medium(self.media[0]), self._config(), restart_tools.Notifier(), Clock(now)
             )
             try:
                 assert subject.latest({}) == reopened.latest({})
                 # The whole log through the read API, as `latest`: what a
-                # restart answers, no tolerance (an idle tenant's segments
+                # restart answers, no tolerance (an idle shard's segments
                 # past the TTL are not deleted until a roll, and the read
                 # leaves their samples out as a restart's eviction does);
                 # and the model's samples from where retention promises to
@@ -1401,7 +1401,7 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
     hours = 24 * days
     # `latest` against a reopened copy every 6th hour here, every hour in
     # the long run and in the drawn variants: those are where it matters
-    # (gaps leave a tenant idle past its TTL, a disk limit deletes within
+    # (gaps leave a shard idle past its TTL, a disk limit deletes within
     # the TTL), and their logs are small; this one's are a day of data, and
     # an hourly reopen of it would cost CI about 30 s (TimeLapse).
     lapse = lapse_type(ttl=_DAY, segment_size=96 << 10, seed=7, reopen_every=6 if days == 2 else 1)

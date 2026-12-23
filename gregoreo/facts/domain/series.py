@@ -22,7 +22,7 @@ class SampleConflict(ValueError):
 # sample is written. ValueError, like any other sample the store refuses
 # on its own and reports per sample.
 class TooOld(ValueError):
-    """Older than the tenant's TTL: retention would delete it right away."""
+    """Older than the shard's TTL: retention would delete it right away."""
 
 
 class TooFarInFuture(ValueError):

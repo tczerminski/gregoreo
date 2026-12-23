@@ -3,7 +3,7 @@
 The write side (ADR 0032, ADR 0065): the only process that writes the WAL.
 It takes samples in over HTTP, runs every check on them in the write path,
 and acknowledges a write only once it and its decisions are synced. One
-tenant per process, one `ingest` per data directory.
+shard per process, one `ingest` per data directory.
 
 ## What it holds
 
@@ -13,7 +13,7 @@ tenant per process, one `ingest` per data directory.
 - `application/`: the store (`store.py`, `TimeSeriesStore`), a batch's
   admission (`admission.py`), the checks' decisions on it (`deciding.py`),
   delivery inside `ingest` with its `Notifier` port (`delivery.py`), and
-  the tenant's config (`config.py`, `load_config`).
+  the shard's config (`config.py`, `load_config`).
 - `infrastructure/`: segment compaction, a step between two requests
   (`compactor.py`), and the child process that builds each `.col` and
   frames it on standard output (`build_child.py`; the build itself is in
@@ -24,10 +24,10 @@ tenant per process, one `ingest` per data directory.
   Prometheus remote write at `/api/v1/write`, decoded by hand
   (`remote_write.py`, `snappy.py`), the text import at
   `/api/v1/import/prometheus`, and `GET /status` (`status.py`).
-- `__init__.py`: the composition roots, `open_tenant_store` and
+- `__init__.py`: the composition roots, `open_store` and
   `open_memory_store`, and the builder both go through, `open_store_over`.
-- `docs/`: the gotchas about admission, delivery inside `ingest` and
-  compaction ([gotchas.md](docs/gotchas.md)).
+- `docs/`: the gotchas about admission, configuration, delivery inside
+  `ingest` and compaction ([gotchas.md](docs/gotchas.md)).
 
 Terms are defined in the [glossary](../../docs/glossary.md), decisions in
 the [ADRs](../../docs/adr/README.md), the shared language and the log's
@@ -35,7 +35,7 @@ formats in [gregoreo/facts](../facts/README.md).
 
 ## Reads and writes
 
-It writes the tenant's log in `--data` through `TenantLog` (in
+It writes the shard's log in `--data` through `TenantLog` (in
 `gregoreo/facts`), opened as the writer: the WAL's segments, the series
 catalog, a snapshot at each segment's start, and `audit.log`, written
 after each WAL write and before the write is acknowledged. It reads its

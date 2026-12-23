@@ -100,7 +100,7 @@ IGNORES = [
     # what the annotations already rule out is what the test checks.
     "tests/test_audit_log.py: encode_entry(Audited(0, Escalated()))  # type: ignore[arg-type]",
     "tests/test_composition.py: Refusing().notify(Delivered(0))  # type: ignore[arg-type]",
-    "tests/test_composition.py: open_tenant_store(medium, _config(), None)  # type: ignore[arg-type]",
+    "tests/test_composition.py: open_store(medium, _config(), None)  # type: ignore[arg-type]",
     'tests/test_corpus.py: CorpusSeries((("a", 1),), (1,), (0,)),  # type: ignore[arg-type]  # not a string',
     'tests/test_corpus.py: CorpusSeries((("a", "b"),), (1,), (1.0,)),  # type: ignore[arg-type]  # a float is not bits',
     'tests/test_corpus.py: write_corpus(tmp_path / "c", Corpus(meta, ()))  # type: ignore[arg-type]',

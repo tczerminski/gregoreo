@@ -65,9 +65,9 @@ def _store(
     retention: Retention | None = None,
     log: type[TenantLog] = TenantLog,
 ) -> TimeSeriesStore:
-    tenant = log(m, segment_size, new_log_id=lambda: LOG)
+    shard_log = log(m, segment_size, new_log_id=lambda: LOG)
     return with_log(
-        TimeSeriesStore(tenant, (), clock=clock or Clock(0), retention=retention), tenant, m
+        TimeSeriesStore(shard_log, (), clock=clock or Clock(0), retention=retention), shard_log, m
     )
 
 
@@ -488,7 +488,7 @@ def test_the_store_resolves_the_matcher_and_leaves_dropped_series_out() -> None:
 
 
 def test_the_store_answers_what_a_restart_answers_past_the_ttl() -> None:
-    # Live equals restart (ADR 0029, amendment): an idle tenant's
+    # Live equals restart (ADR 0029, amendment): an idle shard's
     # segments past the TTL are not deleted until a roll, but the store
     # reads none of their samples, as a store restarted now replays them and
     # evicts. The log's read is a plain read with no clock: it returns them.

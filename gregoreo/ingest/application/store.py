@@ -392,8 +392,8 @@ class TimeSeriesStore:
         out and when a config was applied, and with `retention` it says
         what is too old to keep (docs/adr/0029); checks decide in data time
         only. `config_sha` is the commit the checks came from, "" when none
-        is known (checks built in code). `retention`: the tenant's TTL and
-        disk limit, None to keep everything. `scrapers`: the tenant's
+        is known (checks built in code). `retention`: the shard's TTL and
+        disk limit, None to keep everything. `scrapers`: the shard's
         scrapers' config (docs/adr/0034), None when it has none.
 
         `read_only`: `gregoreo verify`'s store. It recovers the log and replays
@@ -1184,7 +1184,7 @@ class TimeSeriesStore:
 
         # docs/adr/0034. As for the checks below: written when the scrapers' config
         # differs from the one the log last applied, so replay decides with
-        # the config in force then, whatever tenant.json says today. A log
+        # the config in force then, whatever shard.json says today. A log
         # that never had one is read as none, so a store that never had one writes
         # nothing. Before the ConfigApplied, though either order would do: the
         # two are independent, and neither decides anything at its LSN.
@@ -1279,7 +1279,7 @@ class TimeSeriesStore:
         #       recovery bug would hide;
         #   (d) no roll at start (this): a restart is the live store at that
         #       moment, and the full segment rolls at the next batch, as live.
-        # What it gives up: an idle tenant's TTL pass waits for its next
+        # What it gives up: an idle shard's TTL pass waits for its next
         # batch after a restart, as it does live; reads are bounded by the
         # clock (evict_before above) either way.
         self._deliver_round()
@@ -1401,7 +1401,7 @@ class TimeSeriesStore:
 
         Then the log may roll, starting a segment with a snapshot: here,
         after the round, so the snapshot holds what the round changed. After
-        a roll, retention deletes what is past the tenant's TTL.
+        a roll, retention deletes what is past the shard's TTL.
         """
 
         # The phases: the closures (the round's retention, a sibling for each
@@ -1449,7 +1449,7 @@ class TimeSeriesStore:
             hold their state, the snapshot holds what is owed, delivered and
             open, and the catalog every series. Options were data time alone
             (the newest sample seen as "now": one sample from a skewed clock
-            would delete a tenant's history) or wall time alone (this, with
+            would delete a shard's history) or wall time alone (this, with
             ingestion bounds keeping data time near it).
             """
             now = self._clock()
@@ -1550,7 +1550,7 @@ class TimeSeriesStore:
             # whose marks already name the new hot tail, live and on replay.
             self._registry.roll(start)
         if rolled and self._retention is not None and _retain(self._retention):
-            # A TTL drop's closings are queued; a tenant that stopped writing
+            # A TTL drop's closings are queued; a shard that stopped writing
             # would keep a dead alert FIRING until its next write, and that
             # is exactly when TTL drops happen. So one more round, here.
             # Options were leaving them to the next call (the wait above),
@@ -2013,7 +2013,7 @@ class TimeSeriesStore:
         # The bound at read time, by the predicate a start's eviction uses
         # (SeriesRegistry.evict_before keeps a sample at the cutoff, and so
         # does `latest`'s `oldest`). Options were a tick that evicts while a
-        # tenant is idle (the store has no thread; an idle delivery tick is
+        # shard is idle (the store has no thread; an idle delivery tick is
         # a later project of its own) or this: eviction stays what it was,
         # a way to free memory at a roll, and no read depends on when it ran.
         oldest = None if self._retention is None else self._clock() - self._retention.ttl_ms
@@ -2052,7 +2052,7 @@ class TimeSeriesStore:
         # and the retention; the log is storage and answers what it holds.
         # Options were the log taking a cutoff argument (every caller of the
         # log would have to know to pass it), the log reading a clock (a
-        # second place retention's rule lives), or no bound (an idle tenant, whose
+        # second place retention's rule lives), or no bound (an idle shard, whose
         # segments past the TTL wait for the next roll to be deleted, would
         # answer with them, and a restart, which evicts on start, without:
         # the store's answer would depend on when it last rolled).

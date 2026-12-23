@@ -14,7 +14,7 @@ from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.evidence import evidence
 from gregoreo.query.application.page_parts import alert_href
 from tests.board_tools import Node, one, tree
-from tests.explain_store import WALL, A, B, Receipts, hot, tenant
+from tests.explain_store import WALL, A, B, Receipts, hot, shard_config
 from tests.stores import open_disk_store
 from tests.test_evidence import explored
 from tests.test_fragments import CHART
@@ -124,7 +124,7 @@ def test_a_version_changed_twice_says_from_and_until_in_order(tmp_path: Path) ->
         store.append(A, 2_000, 0.95)
     with open_disk_store(data, [hot(0.85)], Receipts(), lambda: WALL) as store:
         store.append(A, 3_000, 0.5)
-    with explored(data, tenant(hot(), hot(0.8), hot(0.85))) as explorer:
+    with explored(data, shard_config(hot(), hot(0.8), hot(0.85))) as explorer:
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
         assert found is not None

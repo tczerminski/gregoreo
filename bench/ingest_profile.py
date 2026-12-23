@@ -45,7 +45,7 @@ from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
-from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application.config import (
@@ -130,7 +130,7 @@ def profile(
     now = EPOCH + SCRAPE * len(requests)
     with tempfile.TemporaryDirectory(dir=scratch) as d, DiskMedium(Path(d), base_of) as medium:
         config = Config(Retention(DEFAULT_TTL_MS), DEFAULT_SEGMENT_SIZE, ())
-        store = open_tenant_store(medium, config, _Nobody(), lambda: now)
+        store = open_store(medium, config, _Nobody(), lambda: now)
         try:
             t0 = time.perf_counter()
             profiler.enable()

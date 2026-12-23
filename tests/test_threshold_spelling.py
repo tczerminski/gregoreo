@@ -27,7 +27,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import load_config
 from tests.medium_tools import files, segments
-from tests.stores import compact_inline, copied, log_of, memory_events, open_test_tenant_store
+from tests.stores import compact_inline, copied, log_of, memory_events, open_test_configured_store
 from tests.test_retention import Clock
 
 pytestmark = pytest.mark.timelapse
@@ -51,10 +51,10 @@ class Sent:
 
 
 def _configure(directory: Path, threshold: str) -> None:
-    """The tenant's files: a TTL of a day, small segments, one check whose
+    """The shard's files: a TTL of a day, small segments, one check whose
     threshold is written exactly as `threshold`."""
     (directory / "checks").mkdir(parents=True, exist_ok=True)
-    (directory / "tenant.json").write_text(json.dumps({"retention": "1d", "segment_size": 8192}))
+    (directory / "shard.json").write_text(json.dumps({"retention": "1d", "segment_size": 8192}))
     check = json.dumps({"type": "threshold", "name": "cpu_high", "matcher": CPU, "threshold": 0})
     (directory / "checks" / "cpu.json").write_text(
         check.replace('"threshold": 0', f'"threshold": {threshold}')
@@ -76,7 +76,7 @@ def test_a_threshold_respelled_at_every_restart_is_one_check_over_days(tmp_path:
         [check] = config.checks
         assert isinstance(check, Check)
         identities.append(check.identity)
-        return open_test_tenant_store(medium, config, sent, clock)
+        return open_test_configured_store(medium, config, sent, clock)
 
     def written_since(lsn: int) -> list[object]:
         return [r.event for r in memory_events(copied(medium)) if r.lsn >= lsn]

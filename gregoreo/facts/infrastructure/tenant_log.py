@@ -1,4 +1,4 @@
-"""A tenant's log: WAL segments and the series catalog over a medium (docs/adr/0025),
+"""A shard's log: WAL segments and the series catalog over a medium (docs/adr/0025),
 each segment beginning with a header and a snapshot (docs/adr/0027), a closed
 one kept as a `.seg` or compacted to a `.col` (segment compaction)."""
 
@@ -81,7 +81,7 @@ _SERIES_ID = struct.Struct("<Q")
 
 # Which log a file belongs to (LOG_ID_SIZE, event_log): random, made with
 # the log's first segment, in every segment header and the catalog header
-# (docs/adr/0027). Random rather than the tenant's name: a tenant re-created
+# (docs/adr/0027). Random rather than the shard's name: a shard re-created
 # under the same name, or a copy restored next to the original, shares the
 # name but not the history, and mixing their files must be refused.
 #

@@ -132,7 +132,7 @@ class RetentionForced:
     these, written before its file goes (docs/adr/0042, "Every deletion is a
     fact before its file goes"), and names exactly one segment, the oldest closed one
     (TenantLog.append refuses any other). `reason` says why: "ttl" when its
-    newest sample passed the tenant's TTL, "max_disk_bytes" when the disk
+    newest sample passed the shard's TTL, "max_disk_bytes" when the disk
     limit forced it within the TTL. `at` is wall clock, ms, like
     ConfigApplied.at. The name is older than the TTL reason: it was written
     only for forced deletions until every deletion had to be a fact.
@@ -242,7 +242,7 @@ class ScrapersConfigApplied:
 
     A fact in the log, like ConfigApplied (docs/adr/0026), because it decides
     what gets written: which label is stripped, whose samples are dropped.
-    Replay must decide with the one in force then, not today's tenant.json.
+    Replay must decide with the one in force then, not today's shard.json.
     `at` is wall clock, ms, like ConfigApplied.at: when it was applied, not
     something a replay decides again.
     """

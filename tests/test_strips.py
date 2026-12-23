@@ -39,7 +39,18 @@ from gregoreo.query.application.strips import (
 )
 from gregoreo.query.application.svg import GLYPH_WIDTH
 from tests.board_tools import tree
-from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
+from tests.explain_store import (
+    TEMP,
+    WALL,
+    A,
+    B,
+    NanBuggy,
+    Receipts,
+    Switch,
+    hot,
+    nanny,
+    shard_config,
+)
 from tests.page_tools import segments
 from tests.stores import open_disk_store
 from tests.test_evidence import explored, only_episode
@@ -82,7 +93,7 @@ def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data: Path) -> N
     with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
         store.append(A, 2_000, 0.85)
         store.append(A, 3_000, 0.5)
-    found = explained(data, config=tenant(hot(0.8)))
+    found = explained(data, config=shard_config(hot(0.8)))
     old, new = f"hot@{hot().version}", f"hot@{hot(0.8).version}"
     drawn = episode_strip(found, 0, 10_000, 800)
     shown = re.findall(
@@ -130,7 +141,7 @@ def test_the_version_bands_lie_in_the_version_lane(data: Path) -> None:
     with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
         store.append(A, 2_000, 0.85)
         store.append(A, 3_000, 0.5)
-    drawn = episode_strip(explained(data, config=tenant(hot(0.8))), 0, 10_000, 800)
+    drawn = episode_strip(explained(data, config=shard_config(hot(0.8))), 0, 10_000, 800)
     bands = re.findall(
         r'<g class="band"><title>[^<]*</title><rect x="[^"]*" y="([^"]*)"[^>]*height="([^"]*)"',
         drawn,
@@ -171,7 +182,7 @@ def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data: Path) -> None:
         store.append(A, 4_000, 0.95)  # a version change, then a removal closing
     with open_disk_store(data, [], notifier, lambda: WALL):
         pass
-    with explored(data, tenant(hot(0.8))) as explorer:
+    with explored(data, shard_config(hot(0.8))) as explorer:
         view = explorer.view
         drawn = [
             episode_strip(found, 0, 10_000, 800)
@@ -201,7 +212,7 @@ def test_a_wall_clock_fact_is_drawn_as_placed_and_says_where(data: Path) -> None
     with open_disk_store(data, [hot(0.8)], notifier, lambda: WALL) as store:
         notifier.up = True
         store.append(A, 2_000, 0.5)
-    found = explained(data, config=tenant(hot(0.8)))
+    found = explained(data, config=shard_config(hot(0.8)))
     drawn = episode_strip(found, 0, 10_000, 800)
     walls = re.findall(r'<g class="mark[^"]*wall"[^>]*><title>([^<]*)</title>', drawn)
     assert walls
@@ -223,7 +234,7 @@ def test_a_quarantine_lays_frozen_over_the_firing_alert(data: Path) -> None:
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         store.append(A, 2_000, math.nan)
-    found = explained(data, "nanny", tenant(nanny()))
+    found = explained(data, "nanny", shard_config(nanny()))
     states = assert_every_state_segment_has_text(episode_strip(found, 0, 10_000, 800))
     assert [s["class"] for s in states] == ["seg s-ok", "seg s-firing", "seg s-quarantined"]
     assert "quarantined" in states[-1]["title"]
@@ -685,7 +696,7 @@ def test_a_quarantine_by_a_lagging_group_never_moves_frozen_back_along_the_axis(
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, DAY + 1_000, 0.95)
         store.append(B, 1_000, math.nan)
-    found = explained(data, "nanny", tenant(nanny()))
+    found = explained(data, "nanny", shard_config(nanny()))
     facts = placed(found)
     [quarantine] = [row for _, row in facts if row["kind"] == "check_quarantined"]
     assert quarantine["failure"] is not None

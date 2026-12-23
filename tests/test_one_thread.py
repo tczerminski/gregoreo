@@ -29,7 +29,7 @@ from gregoreo.__main__ import ready
 from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
-from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import PATH, serve
 from gregoreo.ingest.application.config import load_config
 from gregoreo.ingest.application.delivery import Refusing
@@ -42,6 +42,7 @@ pytestmark = pytest.mark.process
 
 WAIT = 30  # seconds: only ever reached when a test is already failing
 BROKEN = "GREGOREO_TEST_BROKEN"  # names a file: once it exists, the disk has failed
+START_MS = int(time.time() * 1000)  # read once: see _send
 
 
 @pytest.fixture
@@ -49,7 +50,7 @@ def config(tmp_path: Path) -> Path:
     """Segments so small that a few requests make one to compact; no check."""
     directory = tmp_path / "config"
     directory.mkdir()
-    (directory / "tenant.json").write_text('{"segment_size": 1024}')
+    (directory / "shard.json").write_text('{"segment_size": 1024}')
     return directory
 
 
@@ -98,9 +99,20 @@ def _sockets(process: IngestProcess) -> int:
 
 
 def _send(process: IngestProcess, sender: int, n: int) -> None:
-    """One request of one sample, value `n`, which must be answered 204."""
+    """One request of one sample, value `n`, which must be answered 204. A sender's
+    `n` rises from each request to its next."""
     labels = {"__name__": "load", "sender": str(sender)}
-    assert process.write([series(labels, int(time.time() * 1000), n)]) == 204
+    # Not the time now: a request takes a fifth of a millisecond, and a series'
+    # second sample with the timestamp of its first is refused (400).
+    assert process.write([series(labels, START_MS + n, n)]) == 204
+
+
+def _builds(pid: int) -> bool:
+    """Whether the process runs a compaction's build: False too if it is gone."""
+    try:
+        return b"build_child" in Path(f"/proc/{pid}/cmdline").read_bytes()
+    except FileNotFoundError, ProcessLookupError:
+        return False
 
 
 def _settled(child: int) -> str | None:
@@ -110,16 +122,19 @@ def _settled(child: int) -> str | None:
 
 
 def _held_compaction(process: IngestProcess) -> tuple[int, int]:
-    """Write until a compaction builds, and stop its child: the child's pid, and how
-    many requests it took. That build now never ends by itself."""
+    """Write, as a sender no test uses, until a compaction builds, and stop its child:
+    the child's pid, and how many requests it took. That build now never ends by itself."""
     sent = 0
 
     def held() -> int | None:
         nonlocal sent
-        _send(process, 0, sent)
+        _send(process, -1, sent)
         sent += 1
         for child in map(int, filter(str.isdigit, os.listdir("/proc"))):
-            if _status(child, "PPid") == str(process.proc.pid):
+            # Only once it runs its own program: subprocess starts it with vfork, which
+            # holds ingest in the kernel until the child's exec, so a child stopped
+            # before that stops ingest too. Until then its command line is ingest's.
+            if _status(child, "PPid") == str(process.proc.pid) and _builds(child):
                 # One that ended first is a zombie (Z) or gone (""): the next one, then.
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(child, signal.SIGSTOP)
@@ -228,7 +243,7 @@ def broken_ingest(argv: list[str]) -> None:
     parser.add_argument("--port", type=int, required=True)
     args = parser.parse_args(argv)
     with DiskMedium(args.data, base_of, ops=BrokenDisk()) as medium:
-        store = open_tenant_store(medium, load_config(args.config), Refusing())
+        store = open_store(medium, load_config(args.config), Refusing())
         serve(
             store,
             port=args.port,

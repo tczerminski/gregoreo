@@ -30,7 +30,7 @@ from gregoreo.query import open_live_shard, open_series_log
 from gregoreo.query.application.chart import SeriesAnswer, episode_chart
 from gregoreo.query.application.evidence import shard
 from gregoreo.query.application.live_shard import LiveShard, ReadShardAnswer
-from tests.explain_store import Receipts, hot, tenant
+from tests.explain_store import Receipts, hot, shard_config
 from tests.stores import (
     after_each_roll,
     before_each_delete,
@@ -139,7 +139,7 @@ class Ingest:
 @contextmanager
 def beside(data: Path, writes_per_poll: int) -> Iterator[tuple[Ingest, LiveShard]]:
     data.mkdir()
-    with open_live_shard(data, tenant(hot()), writes_per_poll=writes_per_poll) as live:
+    with open_live_shard(data, shard_config(hot()), writes_per_poll=writes_per_poll) as live:
         ticks = []
 
         def tick() -> None:
@@ -197,7 +197,7 @@ def test_query_started_mid_history_catches_up_beside_ingest(tmp_path: Path) -> N
         for step in range(30):
             ingest.scrape(_values(step))
         ingest.compact()
-        with open_live_shard(data, tenant(hot()), writes_per_poll=1) as late:
+        with open_live_shard(data, shard_config(hot()), writes_per_poll=1) as late:
             for step in range(30, 45):
                 late.tick()  # one chunk of its catch-up per write
                 ingest.scrape(_values(step))

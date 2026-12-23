@@ -428,26 +428,26 @@ def test_a_number_past_the_largest_float_in_another_check_key_reads_as_before(
     assert _refusal(tmp_path, content) == f"c.json: {message}"
 
 
-TENANT_DURATION = "is not a duration like '15d' (units ms, s, m, h, d)"
-PAST_MAX_IN_THE_TENANT = [
-    ('{"retention": 1e400}', f"inf {TENANT_DURATION}"),
-    ('{"retention": -1e400}', f"-inf {TENANT_DURATION}"),
-    ('{"future_margin": 1e400}', f"inf {TENANT_DURATION}"),
+SHARD_DURATION = "is not a duration like '15d' (units ms, s, m, h, d)"
+PAST_MAX_IN_THE_SHARD_FILE = [
+    ('{"retention": 1e400}', f"inf {SHARD_DURATION}"),
+    ('{"retention": -1e400}', f"-inf {SHARD_DURATION}"),
+    ('{"future_margin": 1e400}', f"inf {SHARD_DURATION}"),
     ('{"max_disk_bytes": 1e400}', "'max_disk_bytes' must be a positive integer"),
     ('{"segment_size": 1e400}', "'segment_size' must be a positive integer"),
     ('{"scrapers": 1e400}', "'scrapers' must be an object"),
     ('{"scrapers": {"cluster_label": 1e400}}', "'scrapers.cluster_label' must be a string"),
     ('{"scrapers": {"replica_label": 1e400}}', "'scrapers.replica_label' must be a string"),
-    ('{"scrapers": {"failover_timeout": 1e400}}', f"inf {TENANT_DURATION}"),
+    ('{"scrapers": {"failover_timeout": 1e400}}', f"inf {SHARD_DURATION}"),
     ("1e400", "expected a JSON object"),
 ]
 
 
-@pytest.mark.parametrize(("content", "message"), PAST_MAX_IN_THE_TENANT)
-def test_a_number_past_the_largest_float_in_the_tenant_file_reads_as_before(
+@pytest.mark.parametrize(("content", "message"), PAST_MAX_IN_THE_SHARD_FILE)
+def test_a_number_past_the_largest_float_in_the_shard_file_reads_as_before(
     tmp_path: Path, content: str, message: str
 ) -> None:
-    path = tmp_path / "tenant.json"
+    path = tmp_path / "shard.json"
     path.write_text(content)
     with pytest.raises(ValueError, match=f"^{re.escape(str(path))}: ") as refused:
         load_config(tmp_path)

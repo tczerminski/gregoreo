@@ -29,7 +29,7 @@ from tests.stores import whole_records
 def files(m: MemoryMedium) -> dict[str, Any]:
     """Everything the medium holds, to show a refusal changed nothing.
 
-    Each file's entries, not its base: the base is a tenant log's file name's
+    Each file's entries, not its base: the base is a log's file name's
     (`base_of`), as on disk, and a file's first record starts at it."""
     return {name: m.content(name) for name in m.names()}
 

@@ -26,7 +26,7 @@ from typing import Any
 
 from gregoreo.query import open_explorer
 from gregoreo.query.application.evidence import EvidenceAnswer, evidence
-from tests.explain_store import WALL, A, Receipts, hot, tenant
+from tests.explain_store import WALL, A, Receipts, hot, shard_config
 from tests.stores import open_disk_store
 
 FIXTURE = Path(__file__).parent / "fixtures" / "evidence-example.json"
@@ -40,7 +40,7 @@ def example(data: Path, threshold: float) -> EvidenceAnswer:
         store.append(A, WALL, 0.95)
     with open_disk_store(data, [hot(threshold)], Receipts(), lambda: WALL + 60_000) as store:
         store.append(A, WALL + 120_000, 0.5)
-    with open_explorer(data, tenant(hot(threshold))) as explorer:
+    with open_explorer(data, shard_config(hot(threshold))) as explorer:
         explorer.refresh()
         [episode] = explorer.view.episodes("hot")
         found = evidence(

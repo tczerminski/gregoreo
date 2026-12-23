@@ -51,7 +51,7 @@ from gregoreo.query.application.chart import (
 from gregoreo.query.application.evidence import EvidenceAnswer, evidence
 from gregoreo.query.infrastructure.series_log import LogSeries
 from gregoreo.verify import verify_log
-from tests.explain_store import WALL, Receipts, hot, tenant, warm
+from tests.explain_store import WALL, Receipts, hot, shard_config, warm
 from tests.explain_store import A as TEMP_A
 from tests.stores import (
     compact_inline,
@@ -783,7 +783,7 @@ def test_an_episodes_chart_is_its_series_around_its_decisions(data: Path) -> Non
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         for t, v in [(1_000, 0.5), (2_000, 0.95), (3_000, 0.97), (4_000, 0.1), (900_000, 0.2)]:
             store.append(TEMP_A, t, v)
-    found = explained(data, tenant(hot()))
+    found = explained(data, shard_config(hot()))
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
     assert answer == {
@@ -801,7 +801,7 @@ def test_a_config_opened_episode_is_charted_by_its_matcher_and_group(data: Path)
         store.append(TEMP_A, 1_000, 0.95)
     with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
         pass
-    found = explained(data, tenant(hot(), warm()), "warm")
+    found = explained(data, shard_config(hot(), warm()), "warm")
     assert found["opened"]["inputs"] == []
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
@@ -820,7 +820,7 @@ def test_a_config_opened_episode_selects_its_series_by_subset(data: Path) -> Non
         store.append({**NODE, "host": "b"}, 1_000, 0.1)
     with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
         pass
-    found = explained(data, tenant(hot(), warm()), "warm")
+    found = explained(data, shard_config(hot(), warm()), "warm")
     assert found["opened"]["inputs"] == []
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
@@ -835,7 +835,7 @@ def test_a_group_of_two_series_is_not_guessed(data: Path) -> None:
         store.append({**NODE, "instance": "y:9100"}, 1_000, 0.97)
     with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
         pass
-    found = explained(data, tenant(hot(), warm()), "warm")
+    found = explained(data, shard_config(hot(), warm()), "warm")
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
     assert answer["series"] is None

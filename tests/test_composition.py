@@ -1,4 +1,4 @@
-"""The composition root: `open_tenant_store` over a medium, from a tenant's config.
+"""The composition root: `open_store` over a medium, from a shard's config.
 
 docs/adr/0039, "One composition root" and "`ingest`'s notifier is `Refusing`".
 One write path: the same root over a `DiskMedium` (what `ingest` runs) and a
@@ -29,7 +29,7 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, segment_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted
-from gregoreo.ingest import Notifier, TimeSeriesStore, open_memory_store, open_tenant_store
+from gregoreo.ingest import Notifier, TimeSeriesStore, open_memory_store, open_store
 from gregoreo.ingest.adapters.remote_write.status import render_status
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.delivery import NotifierUnavailable, Refusing
@@ -57,14 +57,14 @@ def _segments(medium: DiskMedium | MemoryMedium) -> list[int]:
     return [base_of(n) for n in medium.names() if n.startswith("wal/")]
 
 
-def test_open_tenant_store_runs_retention_and_rolls_from_the_config(tmp_path: Path) -> None:
+def test_open_store_runs_retention_and_rolls_from_the_config(tmp_path: Path) -> None:
     # A TTL of 20 ms and 512-byte segments, both from the config: the log
     # rolls as it fills, and retention, after each roll, deletes the
     # segments whose newest sample is past the TTL, on disk.
     clock = Clock()
     config = _config(Check("cpu_high", CPU, 0.9), ttl_ms=20, segment_size=512)
     with DiskMedium(tmp_path, base_of) as medium:
-        with open_tenant_store(medium, config, Refusing(), clock) as store:
+        with open_store(medium, config, Refusing(), clock) as store:
             for t in range(1, 101):
                 clock.now = t
                 store.append(CPU, t, 0.95 if t == 100 else 0.5)
@@ -94,9 +94,9 @@ def test_the_store_does_not_close_the_medium(tmp_path: Path) -> None:
     # Whoever opened the medium closes it (gregoreo/ingest/__init__.py): after the
     # store is closed, the directory is still locked and still usable.
     with DiskMedium(tmp_path, base_of) as medium:
-        open_tenant_store(medium, _config(), Refusing(), lambda: 1_000).close()
+        open_store(medium, _config(), Refusing(), lambda: 1_000).close()
         assert medium.names()
-        with open_tenant_store(medium, _config(), Refusing(), lambda: 1_000) as store:
+        with open_store(medium, _config(), Refusing(), lambda: 1_000) as store:
             assert store.append(CPU, 1, 0.5) is not None
 
 
@@ -117,7 +117,7 @@ def test_refusing_keeps_alerts_pending_and_status_shows_delivery_failing(tmp_pat
 
     with (
         DiskMedium(tmp_path, base_of) as medium,
-        open_tenant_store(medium, config(), Refusing(), lambda: 1_000) as store,
+        open_store(medium, config(), Refusing(), lambda: 1_000) as store,
     ):
         store.append(CPU, 1, 0.95)  # fires
         [owed] = store.pending
@@ -135,7 +135,7 @@ def test_refusing_keeps_alerts_pending_and_status_shows_delivery_failing(tmp_pat
     # A restart still owes it: nothing was lost.
     with (
         DiskMedium(tmp_path, base_of) as medium,
-        open_tenant_store(medium, config(), Refusing(), lambda: 2_000) as store,
+        open_store(medium, config(), Refusing(), lambda: 2_000) as store,
     ):
         assert store.pending == (owed,)
         assert [p.kind for p in store.status_view().problems] == ["delivery_failing"]
@@ -143,7 +143,7 @@ def test_refusing_keeps_alerts_pending_and_status_shows_delivery_failing(tmp_pat
 
 def _run(medium: Medium, config: Config, batches: range) -> None:
     clock = Clock(1_000)
-    with open_tenant_store(medium, config, Refusing(), clock) as store:
+    with open_store(medium, config, Refusing(), clock) as store:
         for t in batches:
             store.append(CPU, t, 0.95 if t % 7 == 0 else 0.5)
 
@@ -191,7 +191,7 @@ def test_a_notifier_of_none_is_refused_and_the_directory_is_left_as_found(tmp_pa
     # building anything.
     with DiskMedium(tmp_path, base_of) as medium:
         with pytest.raises(TypeError, match="needs a notifier"):
-            open_tenant_store(medium, _config(), None)  # type: ignore[arg-type]
+            open_store(medium, _config(), None)  # type: ignore[arg-type]
         assert medium.names() == []
 
 
@@ -223,7 +223,7 @@ def _memory_root(
     *,
     projections: Iterable[Projection] = (),
 ) -> TimeSeriesStore:
-    """`open_memory_store`, called as `open_tenant_store` is."""
+    """`open_memory_store`, called as `open_store` is."""
     return open_memory_store(
         medium,
         [*config.checks, *projections],
@@ -238,7 +238,7 @@ def _memory_root(
 type Root = Callable[..., TimeSeriesStore]
 
 
-@pytest.fixture(params=[open_tenant_store, _memory_root], ids=["tenant", "memory"])
+@pytest.fixture(params=[open_store, _memory_root], ids=["open_store", "open_memory_store"])
 def root(request: pytest.FixtureRequest) -> Root:
     opener: Root = request.param
     return opener
@@ -353,14 +353,14 @@ def _refused_start_leaks_nothing(
     with DiskMedium(directory, base_of) as medium:
         before = len(os.listdir("/dev/fd"))
         with pytest.raises(error, match=match):
-            open_tenant_store(medium, config, Refusing(), Clock(NOW), projections=projections)
+            open_store(medium, config, Refusing(), Clock(NOW), projections=projections)
         assert len(os.listdir("/dev/fd")) == before
 
 
 def test_a_start_refused_by_the_log_closes_its_files(tmp_path: Path) -> None:
     with (
         DiskMedium(tmp_path, base_of) as medium,
-        open_tenant_store(medium, _config(), Refusing(), Clock(NOW)) as store,
+        open_store(medium, _config(), Refusing(), Clock(NOW)) as store,
     ):
         for t in range(1, 4):
             store.append(CPU, t, 0.5)
@@ -380,7 +380,7 @@ def test_a_start_interrupted_in_its_replay_closes_the_log_s_files(tmp_path: Path
 
     with (
         DiskMedium(tmp_path, base_of) as medium,
-        open_tenant_store(medium, _config(), Refusing(), Clock(NOW)) as store,
+        open_store(medium, _config(), Refusing(), Clock(NOW)) as store,
     ):
         store.append(CPU, 1, 0.5)
     _refused_start_leaks_nothing(tmp_path, "while replaying", KeyboardInterrupt, [Interrupted()])
@@ -395,7 +395,7 @@ def test_a_start_refused_by_a_check_s_snapshot_closes_the_log_s_files(tmp_path: 
     config = _config(Truncated("cpu_high", CPU, 0.9), segment_size=512)
     with (
         DiskMedium(tmp_path, base_of) as medium,
-        open_tenant_store(medium, config, Refusing(), Clock(NOW)) as store,
+        open_store(medium, config, Refusing(), Clock(NOW)) as store,
     ):
         for t in range(1, 101):
             store.append(CPU, t, 0.5)

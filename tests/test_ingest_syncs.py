@@ -118,7 +118,7 @@ def test_the_module_runs_as_a_program(monkeypatch: pytest.MonkeyPatch) -> None:
     def opened(*_args: object) -> NoReturn:
         raise Measured
 
-    monkeypatch.setattr(ingest, "open_tenant_store", opened)
+    monkeypatch.setattr(ingest, "open_store", opened)
     monkeypatch.delitem(sys.modules, "bench.ingest_syncs")
     with pytest.raises(Measured):
         runpy.run_module("bench.ingest_syncs", run_name="__main__")
