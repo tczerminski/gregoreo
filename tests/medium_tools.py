@@ -164,6 +164,7 @@ class PortSpy:
     - `changes`: the calls that change a file, or may: a create, an append, a
       cut, a delete, a `recover` that cuts a torn tail itself. What a reader
       must never make, whether or not it changed a byte this time.
+    - `calls`: every call, a `close` included, in order.
     - `left_open`: the files opened and not closed yet, one name per handle.
     - `fail_at(n)`: the n-th call from now raises EIO before it has any effect
       (a read's at its first record), once: the process lives on, as after a
@@ -182,6 +183,7 @@ class PortSpy:
         self._until_failure = 0
         self.on_read_whole = on_read_whole
         self.changes: list[str] = []
+        self.calls: list[str] = []
         self.left_open: list[str] = []
         self.listed: list[str] | None = None
 
@@ -194,6 +196,7 @@ class PortSpy:
 
     def called(self, call: str, *, change: bool = False) -> None:
         """Count one call, named in full; raises if it is the one to fail."""
+        self.calls.append(call)
         if change:
             self.changes.append(call)
         if self._until_failure:

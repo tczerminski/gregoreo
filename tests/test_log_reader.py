@@ -1624,6 +1624,191 @@ def test_a_writer_closes_every_file_after_a_failure_at_any_call(
     assert _each_failure(lambda: copied(before), acted) > 2
 
 
+def _roles(spy: PortSpy, before: list[str]) -> list[str]:
+    """The calls the spy saw, each file by its role among those there `before`, and
+    a call repeated on one file once, with a star."""
+    segments = sorted(name for name in before if name.endswith(".seg"))
+    roles = {segments[0]: "oldest .seg", segments[-1]: "active .seg", AUDIT: "audit"}
+    roles |= {name: "catalog" for name in before if name.endswith(".catalog")}
+
+    def role(call: str) -> str:
+        verb, _, name = call.partition(" ")
+        new = f"new {name.rpartition('.')[2]}"
+        return f"{verb} {roles.get(name, new)}" if name else verb
+
+    return [
+        call + ("*" if len(list(same)) > 1 else "")
+        for call, same in itertools.groupby(map(role, spy.calls))
+    ]
+
+
+_COL_WRITTEN = ["names", "open new col", "recover new col", "append new col*"]
+
+
+def _commit(log: LogWriter, medium: Medium) -> None:
+    _begin_and_write(log, medium)
+    log.append(SegmentCompacted(0, log.segments()[0].end, *log.seal_compaction()))
+    log.audit([])
+
+
+def _delete_a_begun_one(log: LogWriter, medium: Medium) -> None:
+    _begin_and_write(log, medium)
+    delete_oldest(log)
+
+
+def _delete_a_committed_one(log: LogWriter, medium: Medium) -> None:
+    _commit(log, medium)
+    delete_oldest(log)
+
+
+@pytest.mark.parametrize(
+    ("act", "prepare", "expected"),
+    [
+        (
+            _roll,
+            lambda p: _rolled(p, "rolled"),
+            ["open new seg", "recover new seg", "append new seg*"],
+        ),
+        (
+            _generation,
+            _dropped_and_gone,
+            [
+                "read catalog",
+                "open new catalog",
+                "recover new catalog",
+                "append new catalog*",
+                "close catalog",
+                "delete catalog",
+            ],
+        ),
+        (
+            _abort,
+            lambda p: _rolled(p, "rolled"),
+            [*_COL_WRITTEN, "close new col", "delete new col"],
+        ),
+        (
+            _compact,
+            lambda p: _rolled(p, "rolled"),
+            [*_COL_WRITTEN, "append active .seg", "close oldest .seg", "delete oldest .seg"],
+        ),
+        (
+            _delete_a_begun_one,
+            lambda p: _rolled(p, "rolled"),
+            [
+                *_COL_WRITTEN,
+                "append active .seg",
+                "close new col",
+                "delete new col",
+                "close oldest .seg",
+                "delete oldest .seg",
+            ],
+        ),
+        (
+            _delete_a_committed_one,
+            lambda p: _rolled(p, "rolled"),
+            [
+                *_COL_WRITTEN,
+                "append active .seg*",
+                "close oldest .seg",
+                "delete oldest .seg",
+                "close new col",
+                "delete new col",
+            ],
+        ),
+    ],
+    ids=["roll", "catalog generation", "abort", "compaction", "delete begun", "delete committed"],
+)
+def test_a_writer_s_jobs_call_the_medium_in_this_order(
+    tmp_path: Path,
+    act: Callable[[LogWriter, Medium], object],
+    prepare: Callable[[Path], MemoryMedium],
+    expected: list[str],
+) -> None:
+    # The whole new file, then what the old one's end depends on, then the old
+    # file: closed, then deleted. Every other order is a crash that loses a log,
+    # or a call more on every medium.
+    medium = prepare(tmp_path)
+    spy = PortSpy(medium)
+    log = _recovered(spy)
+    log.audit([])
+    before = medium.names()
+    spy.calls.clear()
+    act(log, medium)
+    assert _roles(spy, before) == expected
+    log.close()
+
+
+_CATALOG, _HEAD = catalog_name(0), segment_name(0)
+_CATALOG_MADE = [f"open {_CATALOG}", f"recover {_CATALOG}", *[f"append {_CATALOG}"] * 2]
+_CATALOG_READ = [f"open {_CATALOG}", f"recover {_CATALOG}"]
+_AUDIT_OPENED = [f"open {AUDIT}", f"recover {AUDIT}"]
+_AUDIT_MADE = [*_AUDIT_OPENED, f"cut_tail {AUDIT}", f"append {AUDIT}"]
+_HEAD_MADE = [f"open {_HEAD}", f"recover {_HEAD}", *[f"append {_HEAD}"] * 3]
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        ("nothing", [*_CATALOG_MADE, *_AUDIT_MADE]),
+        (
+            "partial catalog",
+            [
+                *_CATALOG_READ,
+                f"close {_CATALOG}",
+                f"delete {_CATALOG}",
+                *_CATALOG_MADE,
+                *_AUDIT_MADE,
+            ],
+        ),
+        ("no audit", [*_CATALOG_READ, *_AUDIT_MADE]),
+        ("no segment", [*_CATALOG_READ, *_AUDIT_OPENED, f"cut_tail {AUDIT}"]),
+        (
+            "no snapshot",
+            [
+                *_CATALOG_READ,
+                *_AUDIT_OPENED,
+                f"open {_HEAD}",
+                f"recover {_HEAD}",
+                f"close {_HEAD}",
+                f"delete {_HEAD}",
+                f"cut_tail {AUDIT}",
+            ],
+        ),
+    ],
+)
+def test_a_creation_calls_the_medium_in_this_order(state: str, expected: list[str]) -> None:
+    # The catalog, the audit, the first segment: a crash leaves a state the
+    # next start goes on from, and what is there already is not made again.
+    spy = PortSpy(_begun_states()[state])
+    log = LogWriter(spy, SIZE, new_log_id=lambda: LOG)
+    log.recover()
+    assert spy.calls == ["names", *expected, *_HEAD_MADE]
+    log.close()
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["closed", "recovered again"])
+@pytest.mark.parametrize("state", list(_TAKEN))
+def test_a_creation_that_failed_leaves_no_file_open(state: str, *, again: bool) -> None:
+    # Until a reader has them, the files are the log's: the catalog's first
+    # generation, made here or taken over from a creation cut short, the audit
+    # and the segment. Closed by `close`, and by a second recovery, which goes
+    # on from what the failed one left and holds each file once.
+    def act(spy: PortSpy, arm: Callable[[], None]) -> Callable[[], None]:
+        log = LogWriter(spy, SIZE, new_log_id=lambda: LOG)
+        arm()
+        try:
+            log.recover()
+        except OSError:
+            if again:
+                for _ in log.recover()[1]:
+                    pass
+                log.finish_recovery()
+                assert sorted(spy.left_open) == [AUDIT, _CATALOG, _HEAD]
+        return log.close
+
+    assert _each_failure(lambda: _begun_states()[state], act) > 7
+
+
 class _Descriptors(FileOps):
     """The system calls as they are, the descriptors open kept."""
 
