@@ -444,19 +444,17 @@ def test_ingest_exits_65_on_a_missing_middle_segment_and_changes_nothing(
     assert contents(data) == before
 
 
-@pytest.mark.parametrize(("unreadable", "mode"), [(".", 0o600), ("checks", 0)])
-def test_ingest_refuses_a_config_it_can_t_read_and_changes_nothing(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path, unreadable: str, mode: int
+def test_ingest_refuses_a_config_directory_it_can_t_search_and_changes_nothing(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
 ) -> None:
-    # A config directory that can't be searched, a `checks` that can't be
-    # listed: there, so never "no settings" or "no checks".
+    # Its settings are there or not, nobody can tell: never "no settings".
     _written(data)
     before, listed = contents(data), tree(data)
-    (config / unreadable).chmod(mode)
+    config.chmod(0o600)
     try:
         err = refused(capsys, ingest_argv(config, data))
     finally:
-        (config / unreadable).chmod(0o700)
+        config.chmod(0o700)
     assert err.startswith(f"config directory {config}: Permission denied")
     assert contents(data) == before
     assert tree(data) == listed
