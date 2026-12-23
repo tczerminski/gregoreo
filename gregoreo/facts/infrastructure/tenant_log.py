@@ -1114,11 +1114,11 @@ class TenantLog:
         self._active.cut_tail()
         audit.finish(self._log_id)
         # A newest segment without a whole snapshot goes first. The catalog's
-        # other generations, a partial newer one and a stale
-        # older one, go with the torn tails: like them, a repair, so only
-        # once nothing can refuse the log any more. So does the form of a
-        # segment that doesn't hold it (FilesCheck.settle_forms): a `.seg` whose `.col`
-        # was committed, a `.col` that never was.
+        # other generations, a partial newer one and a stale older one, go with
+        # the torn tails: like them, a repair, so only once nothing can refuse
+        # the log any more. So does the form of a segment that doesn't hold it
+        # (FilesCheck.settle_forms): a `.seg` whose `.col` was committed, a
+        # `.col` that never was.
         for name in self._stale:
             self._medium.delete(name)
         # Repaired only now, every check passed: options were per record as

@@ -246,13 +246,13 @@ class FilesCheck:
 
         Called after the replay. With `full_read`, a retained entry's range,
         chain hash and newest time are the read's by construction (each was
-        built from the read, and every later snapshot had to agree), and
-        what is left to the files is presence and size; without the lock
-        too (`verify`), a file it read whole and that is gone now is returned
-        instead (_read_whole_beside_a_writer). A local start read
-        only the hot tail, so for an older segment presence, form and size
-        are all it checks: a segment replaced by another of the same size
-        and form passes, and `verify` (the full read) catches it.
+        built from the read, and every later snapshot had to agree), and what is
+        left to the files is presence and size; without the lock too (`verify`),
+        a file it read whole and that is gone now is returned instead
+        (_read_whole_beside_a_writer). A local start read only the hot tail, so
+        for an older segment presence, form and size are all it checks: a
+        segment replaced by another of the same size and form passes, and
+        `verify` (the full read) catches it.
         """
 
         def _expected_file(entry: ManifestEntry) -> tuple[str, int]:
@@ -301,14 +301,13 @@ class FilesCheck:
         # The active segment is in no manifest, so the loop above never looks
         # for it. Under the lock nothing else does either: `ingest` never
         # removes it, but gone all the same (an operator's `rm`) it is not
-        # refused, and the start appends to a file without a name, which is
-        # lost with its handle. `verify`
-        # read it whole and may find it gone: noted as any other segment it
-        # read, and held to the log as it is now by the caller, which no fact
-        # can satisfy while the log still ends there (`went`). Options were
-        # not looking (what this did: the active segment rm'ed after the
-        # pass read it, its last records lost, and `verify` said all was
-        # well) or this.
+        # refused, and the start appends to a file without a name, which is lost
+        # with its handle. `verify` read it whole and may find it gone: noted as
+        # any other segment it read, and held to the log as it is now by the
+        # caller, which no fact can satisfy while the log still ends there
+        # (`went`). Options were not looking (what this did: the active segment
+        # rm'ed after the pass read it, its last records lost, and `verify` said
+        # all was well) or this.
         name = segment_name(active)
         if _read_whole_beside_a_writer(active) and name not in names:
             gone[active] = (name, False)

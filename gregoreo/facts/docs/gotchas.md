@@ -382,7 +382,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **Why:** start time and memory no longer grow with the TTL, and once old
   segments are in cold storage a start fetches none of them. Decided: option (b), on condition of exhaustive testing; a local start is
   held to a full read at every step of an equivalence machine.
-- **Where:** `LogReader.recover`, `_check_files`; ADR [0042](../../../docs/adr/0042-local-recovery.md)
+- **Where:** `LogReader.recover`, `FilesCheck.check_files`; ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("What a local start trusts"); `test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone`.
 
 ### Damage in an older segment is found by its first reader, not at start
