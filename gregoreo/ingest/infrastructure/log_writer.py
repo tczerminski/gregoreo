@@ -114,11 +114,11 @@ class LogWriter:
     ) -> None:
         """`new_reader` makes what reads and checks the log: a reader for every
         `recover`, as one reads once, and one over the files a creation has just
-        made. A test seam (docs/adr/0070), set by no process: an oracle passes a
-        reader that reads every retained segment (`full_read`), the reference
-        log one that keeps every `.seg` (`keeps_segs`). Options were those
-        modes as arguments here too, only to be handed on, or this: how a log
-        is read is its reader's alone.
+        made. An injected option (docs/adr/0070): gregoreo runs with the
+        default; in the tests an oracle passes a reader that reads every
+        retained segment (`full_read`), the reference log one that keeps every
+        `.seg` (`keeps_segs`). Options were those modes as arguments here too,
+        only to be handed on, or this: how a log is read is its reader's alone.
 
         The reader must be `locked`, as the default is. One that is not allows
         for a writer beside it, and this log is that writer: a full read then
@@ -127,10 +127,11 @@ class LogWriter:
         KeyError here, not in WALCorrupted. Not refused, only said: no process
         passes a reader, and a writable DiskMedium holds the directory's lock.
 
-        `new_compaction` makes the job that writes a segment's `.col`. A test
-        seam too: the reference log that keeps every `.seg` passes one that
-        writes its `.col` elsewhere and retires nothing (tests/stores.py's
-        KeepingLog), so the rest of a compaction is this code's for it as well.
+        `new_compaction` makes the job that writes a segment's `.col`. An
+        injected option too: the reference log that keeps every `.seg` passes
+        one that writes its `.col` elsewhere and retires nothing
+        (tests/stores.py's KeepingLog), so the rest of a compaction is this
+        code's for it as well.
         """
         # Positive, so a segment that reached the limit holds a record and the
         # next one starts elsewhere: with 0 an empty segment would "roll" to
@@ -142,10 +143,8 @@ class LogWriter:
         # The segments retained: found by the reader, taken over from it, changed
         # by every roll, compaction and deletion. Empty until then.
         self._segments = RetainedSegments(b"")
-        # The catalog, taken over from the reader too; and, while a log is being
-        # created, its first generation's file, until a reader has it.
+        # The catalog, taken over from the reader too.
         self._catalog: CatalogWriter | None = None
-        self._first_generation: RecordFile | None = None
         # The files recovery found stale (other catalog generations, a
         # segment's other form, a segment without a snapshot), to delete once
         # it has passed (LogReader.Found).
@@ -157,7 +156,8 @@ class LogWriter:
         # were rereading the segment at the roll (64 MiB of reads per roll,
         # but a hash that is plainly of what the medium holds) or this, a
         # hash update per append over bytes just written anyway. Every write
-        # to a segment goes through _write or _start_segment, which keep it.
+        # to a segment goes through _write, which keeps it, or _start_segment,
+        # which gives the new segment's.
         self._hash = hashlib.sha256()
         # Where the active segment's events begin (after its snapshot).
         self._events_start = 0
@@ -246,12 +246,11 @@ class LogWriter:
 
         Every read asks here first, whatever it reads: this log then holds
         nothing yet, and an empty answer reads as a true one ("no segment to
-        compact", when there is one). The segments are asked too: a creation
-        that failed half way leaves files to close and no segment. Options
-        were an assert at each use (a check `python -O` drops, and an
-        AssertionError for a caller's out-of-order call) or this: one refusal,
-        and the type checker then knows both are there."""
-        if self._catalog is None or self._audit is None or not self._segments:
+        compact", when there is one). Options were an assert at each use (a
+        check `python -O` drops, and an AssertionError for a caller's
+        out-of-order call) or this: one refusal, and the type checker then
+        knows both are there."""
+        if self._catalog is None or self._audit is None:
             raise RuntimeError("read every recovered event first")
         return self._catalog, self._audit
 
@@ -453,14 +452,19 @@ class LogWriter:
             old, start, self._hash.digest(), self._segments.newest_timestamp(old)
         )
         head = replace(snapshot(start), manifest=(*self._manifest.values(), closing))
-        self._start_segment(start, closing.chain_hash, head)
+        file, self._hash = self._start_segment(self._log_id, start, closing.chain_hash, head)
+        self._segments.add(start, file)
+        self._events_start = file.end
         self._manifest[old] = closing
         return True
 
-    def _start_segment(self, start: int, prev_hash: bytes, snapshot: Snapshot) -> None:
-        """Header, snapshot and its end, each synced; only then does the segment
-        take events. A crash before the end leaves a newest segment without
-        one, which recovery deletes (it holds no events)."""
+    def _start_segment(
+        self, log_id: bytes, start: int, prev_hash: bytes, snapshot: Snapshot
+    ) -> tuple[RecordFile, hashlib._Hash]:
+        """A new segment's file, open, and the hash of its records so far: header,
+        snapshot and its end, each synced; only then does the segment take
+        events. A crash before the end leaves a newest segment without one, which
+        recovery deletes (it holds no events)."""
         if snapshot.lsn != start:
             raise ValueError(f"snapshot at {snapshot.lsn} for a segment at {start}")
         payloads = snapshot_codec.encode(snapshot)  # ValueError before anything is written
@@ -469,7 +473,7 @@ class LogWriter:
         records = [
             (
                 RecordType.SEGMENT_HEADER,
-                encode_segment_header(SegmentHeader(self._log_id, start, prev_hash)),
+                encode_segment_header(SegmentHeader(log_id, start, prev_hash)),
             ),
             *((RecordType.SNAPSHOT, p) for p in payloads),
             (RecordType.SNAPSHOT_END, b""),
@@ -478,9 +482,7 @@ class LogWriter:
             list(file.recover())  # empty; sets its end
             for rtype, payload in records:
                 hash_record(hasher, file.append(rtype, payload), rtype, payload)
-        self._segments.add(start, file)
-        self._hash = hasher
-        self._events_start = file.end
+        return file, hasher
 
     def segments(self) -> list[SegmentInfo]:
         """Retained segments, oldest first; the last one is active."""
@@ -764,38 +766,37 @@ class LogWriter:
         def _create() -> OpenLog:
             """The log's first files, made on what a start cut short left of them."""
             begun = self._reader.take_begun()
-            # This log's from here on, so `close` closes them whatever fails.
-            self._log_id = begun.log_id
-            self._first_generation, self._audit = begun.catalog, begun.audit
-            for name in begun.delete:
-                self._medium.delete(name)
-            if self._first_generation is None:
-                # A new log: nothing in it can refuse it, so its first
-                # generation is written now, before its first segment.
-                self._log_id = self._new_log_id()
-                self._first_generation = write_generation(self._medium, self._log_id, 0, 0, [])
-            # Then the audit's header, if a crash came before it was durable.
-            if self._audit is None:
-                self._audit = AuditLog(self._medium.open(AUDIT))
-                self._audit.recover(self._log_id)
-            self._audit.finish(self._log_id)
-            snapshot = empty_snapshot(0)
-            self._segments = RetainedSegments(self._log_id)
-            self._start_segment(0, NO_HASH, snapshot)
-            created = OpenLog(
+            # Holds each file from the moment it is there, so all of them are
+            # closed whatever fails, until the reader has them.
+            log = OpenLog(
                 self._medium,
-                self._log_id,
+                begun.log_id,
                 begun.generation,
-                self._first_generation,
-                self._audit,
-                self._segments,
-                snapshot,
+                begun.catalog,
+                begun.audit,
                 stale=list(begun.stale),
             )
-            # The reader's again, until it has read them.
-            self._segments, self._first_generation = RetainedSegments(b""), None
-            self._audit = None
-            return created
+            try:
+                for name in begun.delete:
+                    self._medium.delete(name)
+                if log.catalog is None:
+                    # A new log: nothing in it can refuse it, so its first
+                    # generation is written now, before its first segment.
+                    log.log_id = self._new_log_id()
+                    log.catalog = write_generation(self._medium, log.log_id, 0, 0, [])
+                # Then the audit's header, if a crash came before it was durable.
+                if log.audit is None:
+                    log.audit = AuditLog(self._medium.open(AUDIT))
+                    log.audit.recover(log.log_id)
+                log.audit.finish(log.log_id)
+                log.snapshot = empty_snapshot(0)
+                log.segments = RetainedSegments(log.log_id)
+                file, _ = self._start_segment(log.log_id, 0, NO_HASH, log.snapshot)
+                log.segments.add(0, file)
+            except BaseException:
+                log.close()
+                raise
+            return log
 
         def _taken_over(events: Iterator[Recorded[DomainEvent]]) -> Iterator[Recorded[DomainEvent]]:
             """The events, then what the reader found is this log's."""
@@ -813,8 +814,7 @@ class LogWriter:
         # From the medium each time: a log recovered before (a second store over
         # it) is read again, by a reader of its own, and the files held close.
         self.close()
-        self._segments, self._audit = RetainedSegments(b""), None
-        self._catalog, self._first_generation = None, None
+        self._segments, self._catalog, self._audit = RetainedSegments(b""), None, None
         # Nor is it recovered any more, or compacting: a write before
         # finish_recovery would go past a torn tail not cut yet, and the open
         # job's `.col` is a leftover now, which this recovery deletes.
@@ -904,8 +904,6 @@ class LogWriter:
             self._compaction.close()
         if self._catalog is not None:
             self._catalog.close()
-        if self._first_generation is not None:
-            self._first_generation.close()
         if self._audit is not None:
             self._audit.close()
         self._reader.close()
