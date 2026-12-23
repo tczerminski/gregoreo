@@ -38,7 +38,8 @@ formats in [gregoreo/facts](../facts/README.md).
 ## Reads and writes
 
 It writes the shard's log in `--data` through `LogWriter`
-(`infrastructure/log_writer.py`), the only class that writes it: the WAL's segments, the series
+(`infrastructure/log_writer.py`), the only class that writes it (ADR
+[0075](../../docs/adr/0075-a-log-reader-and-a-log-writer.md)): the WAL's segments, the series
 catalog, a snapshot at each segment's start, and `audit.log`, written
 after each WAL write and before the write is acknowledged. It reads its
 config from `--config`. Every other process reads what it writes, read-only.
@@ -46,7 +47,9 @@ config from `--config`. Every other process reads what it writes, read-only.
 `ingest` does not know the `.col` format (ADR 0065), with four
 allow-listed exceptions of its own, all until `compact` runs as its own
 process: `compaction.py` writes and seals a `.col`, `log_writer.py` skims one
-it deletes, and `compactor.py` and `build_child.py` import the build.
+it deletes, and `compactor.py` and `build_child.py` import the build. Two more
+are in `gregoreo/facts`, as `ingest` reads its log through them:
+`log_reader.py` and `segments.py`.
 
 ## Ports and adapters
 

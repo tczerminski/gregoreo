@@ -42,7 +42,8 @@ the [ADRs](../../docs/adr/README.md).
 The package writes nothing on its own. A fact is written to the WAL by
 `ingest`, the only writer (ADR 0032), and read back by every process
 through the same types and the same `LogReader`, which has no method that
-writes. Who opens a log how:
+writes (ADR [0075](../../docs/adr/0075-a-log-reader-and-a-log-writer.md)). Who
+opens a log how:
 
 - `ingest` opens `LogWriter`, its own class and the only one that writes: it
   reads the log through a `LogReader` and takes over what that found, its
