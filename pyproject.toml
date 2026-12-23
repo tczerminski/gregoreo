@@ -33,10 +33,13 @@ addopts = '--cov --cov-report=term-missing -m "not containers and not process an
 # until it becomes the bug it warned of.
 filterwarnings = ["error"]
 # A test that hangs prints every thread's stack once it has run this long
-# (pytest's own faulthandler, no dependency), so a hung gate says where it
-# waits. It does not stop the test. Above the longest single test, a
-# time-lapse (the five of `-m timelapse` take about 28 minutes together).
-faulthandler_timeout = 1800
+# (pytest's own faulthandler, no dependency). CI cancels the gates' job after
+# 30 minutes, and a hung gate must say where it waits before that. The time
+# runs from the hung test's own start, which may be late in the job, so 600 s
+# and not something just under the 30 minutes. It only prints and stops
+# nothing: a sound test that takes longer (a deep property test, say) costs a
+# stack in the log. The gate's longest takes about 47 s.
+faulthandler_timeout = 600
 markers = [
     "containers: real Prometheus and vmagent in containers (docs/adr/0024, Real senders)",
     "process: starts and kills real `python -m gregoreo` processes: ingest, query, deliver",

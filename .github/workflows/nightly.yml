@@ -42,8 +42,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # In the gates' image (compose.yaml, docs/adr/0052), so a night's
       # failure reproduces in the `dev` service on the same CPython.
+      # faulthandler_timeout: the longest of them ran 1414 s, so at
+      # pyproject.toml's 600 s a sound one would print its stacks as if it hung.
       - name: Long time-lapses
-        run: docker compose --profile dev run --rm dev uv run --locked pytest -m timelapse --no-cov -v
+        run: docker compose --profile dev run --rm dev uv run --locked pytest -m timelapse --no-cov -v -o faulthandler_timeout=1800
 
   deep:
     # Every property test with the deep Hypothesis profile
