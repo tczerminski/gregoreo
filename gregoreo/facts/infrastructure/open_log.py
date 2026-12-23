@@ -105,7 +105,7 @@ class OpenLog:
         # settled): read from the `.seg` while there is one (docs/adr/0040,
         # "Recovery": both hold the same records, and only a fact read later
         # says which holds), through its `.col` otherwise. Which one holds is
-        # settled once the whole log was read (LogReader.recover, `_settle_forms`).
+        # settled once the whole log was read (FilesCheck.settle_forms).
         segs, cols = _starts(names, SEGMENT_SUFFIX), _starts(names, COL_SUFFIX)
         starts = sorted(segs | cols)
         # Only a closed segment is ever compacted: a newest one without a

@@ -21,8 +21,9 @@ share only what is in this package.
   file, the segment's EVENTS, the snapshot, the `.col`, the catalog, the
   audit), the medium they are written on (`medium.py`, `disk_medium.py`),
   the log's one reading (`open_log.py`, `OpenLog`, the files opened, and
-  `log_reader.py`, `LogReader`, the replay; both over `segments.py`,
-  `catalog.py` and `log_checks.py`; and `layout_read.py`),
+  `log_reader.py`, `LogReader`, the replay, and `files_check.py`,
+  `FilesCheck`, the files held to what the replay said; over
+  `segments.py`, `catalog.py` and `log_checks.py`; and `layout_read.py`),
   the log written (`tenant_log.py`, `TenantLog`, over that reader),
   and the audit's follower with its second look (`audit_follower.py`,
   `second_look.py`). Which file holds which format:

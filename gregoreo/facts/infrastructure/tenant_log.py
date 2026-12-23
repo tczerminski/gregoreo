@@ -1116,7 +1116,7 @@ class TenantLog:
         # other generations, a partial newer one and a stale
         # older one, go with the torn tails: like them, a repair, so only
         # once nothing can refuse the log any more. So does the form of a
-        # segment that doesn't hold it (_settle_forms): a `.seg` whose `.col`
+        # segment that doesn't hold it (FilesCheck.settle_forms): a `.seg` whose `.col`
         # was committed, a `.col` that never was.
         for name in self._stale:
             self._medium.delete(name)
