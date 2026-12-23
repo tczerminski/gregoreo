@@ -1,3 +1,4 @@
+import contextlib
 from collections.abc import Callable, Generator, Iterable, Iterator
 from typing import Protocol, runtime_checkable
 
@@ -92,6 +93,23 @@ class Medium(Protocol):
     def size(self, name: str) -> int:
         """Bytes in the file, record headers included."""
         ...
+
+
+@contextlib.contextmanager
+def closed_on_failure(file: RecordFile) -> Iterator[None]:
+    """Close `file` if the block raises: a file just opened, until it has an owner.
+
+    A log closes the files it keeps. One it opened and is still reading, or
+    writing the first records of, it doesn't keep yet, so a failure there (a
+    refusal, a failed sync) would leave the descriptor open: one per read of
+    a damaged log, in `query` for as long as it runs. Options were a list of
+    every file ever opened, closed at the end (a second owner of each) or
+    this, around the few calls between an open and the owner."""
+    try:
+        yield
+    except BaseException:
+        file.close()
+        raise
 
 
 class SimulatedCrash(Exception):

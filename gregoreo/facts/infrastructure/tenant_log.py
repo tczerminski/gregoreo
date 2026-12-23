@@ -2,6 +2,7 @@
 each segment beginning with a header and a snapshot (docs/adr/0027), a closed
 one kept as a `.seg` or compacted to a `.col` (segment compaction)."""
 
+import contextlib
 import hashlib
 import itertools
 import os
@@ -70,7 +71,7 @@ from gregoreo.facts.infrastructure.log_checks import (
     advance,
     manifest_refusal,
 )
-from gregoreo.facts.infrastructure.medium import Medium, RecordFile
+from gregoreo.facts.infrastructure.medium import Medium, RecordFile, closed_on_failure
 from gregoreo.facts.infrastructure.segments import (
     COL_SUFFIX,
     FRAMING,
@@ -609,7 +610,6 @@ class TenantLog:
             raise ValueError(f"snapshot at {snapshot.lsn} for a segment at {start}")
         payloads = snapshot_codec.encode(snapshot)  # ValueError before anything is written
         file = self._medium.open(segment_name(start), start)
-        list(file.recover())  # empty; sets its end
         hasher = hashlib.sha256()
         records = [
             (
@@ -619,8 +619,10 @@ class TenantLog:
             *((RecordType.SNAPSHOT, p) for p in payloads),
             (RecordType.SNAPSHOT_END, b""),
         ]
-        for rtype, payload in records:
-            hash_record(hasher, file.append(rtype, payload), rtype, payload)
+        with closed_on_failure(file):
+            list(file.recover())  # empty; sets its end
+            for rtype, payload in records:
+                hash_record(hasher, file.append(rtype, payload), rtype, payload)
         self._files[start] = file
         self._newest[start] = None
         self._hash = hasher
@@ -730,7 +732,8 @@ class TenantLog:
         if name in self._medium.names():
             raise RuntimeError(f"{name} already holds something; no job may write to it")
         file = self._medium.open(name)
-        list(file.recover())  # a new file: no records; sets its end
+        with closed_on_failure(file):
+            list(file.recover())  # a new file: no records; sets its end
         self._compaction = TenantLog.Compaction(start, file)
 
     def _open_compaction(self) -> TenantLog.Compaction:
@@ -1066,12 +1069,12 @@ class TenantLog:
         # catalog from the moment its end is durable, so a delete that
         # fails (an I/O error, not a crash) leaves a stale file for the next
         # recovery, never a log still appending to the file it was deleting.
-        catalog.close()
         self._catalog, self._generation = file, (lsn, next_series_id)
         self._cataloged = {lsn for lsn, _ in kept}
         for drop in leaving:
             del self._drops[drop]
         self._next_series_id = max(self._next_series_id, next_series_id)
+        catalog.close()
         self._medium.delete(old)
         return True
 
@@ -1083,14 +1086,15 @@ class TenantLog:
     ) -> RecordFile:
         """A whole generation, each record synced: header, base, then its end."""
         file = self._medium.open(catalog_name(lsn))
-        list(file.recover())  # a new file: no records; sets its end
-        header = CatalogHeader(self._log_id, next_series_id)
-        file.append(RecordType.CATALOG_HEADER, encode_catalog_header(header))
-        hasher, count = hashlib.sha256(), 0
-        for rtype, payload in catalog_records(entries):
-            hash_record(hasher, file.append(rtype, payload), rtype, payload)
-            count += 1
-        file.append(RecordType.CATALOG_END, encode_catalog_end(count, hasher.digest()))
+        with closed_on_failure(file):
+            list(file.recover())  # a new file: no records; sets its end
+            header = CatalogHeader(self._log_id, next_series_id)
+            file.append(RecordType.CATALOG_HEADER, encode_catalog_header(header))
+            hasher, count = hashlib.sha256(), 0
+            for rtype, payload in catalog_records(entries):
+                hash_record(hasher, file.append(rtype, payload), rtype, payload)
+                count += 1
+            file.append(RecordType.CATALOG_END, encode_catalog_end(count, hasher.digest()))
         return file
 
     def recover(self) -> tuple[Snapshot, Iterator[Recorded[DomainEvent]]]:
@@ -1237,8 +1241,12 @@ class TenantLog:
                 file = self._medium.open(catalog_name(lsn))
                 # Not cut: the chosen one is cut at the end of _replay, the
                 # others are deleted there.
-                records = list(file.recover(cut=False))
+                with closed_on_failure(file):
+                    records = list(file.recover(cut=False))
                 if any(rtype == RecordType.CATALOG_END for _, rtype, _ in records[1:]):
+                    # The log's from here on, so `close` closes it whatever the
+                    # checks below refuse.
+                    self._catalog = file
                     break
                 file.close()
                 partial.append((lsn, records))
@@ -1273,17 +1281,16 @@ class TenantLog:
             # start after a crash in a compaction.
             stale = []
             for older in (g for g in generations if g < lsn):
-                held = self._medium.open(catalog_name(older))
-                head = held.recover(cut=False)
-                stale.append((older, list(itertools.islice(head, 1))))
-                head.close()
-                held.close()
+                with contextlib.closing(self._medium.open(catalog_name(older))) as held:
+                    head = held.recover(cut=False)
+                    stale.append((older, list(itertools.islice(head, 1))))
+                    head.close()
             for other, begun in (*partial, *stale):
                 # As for a partial newest segment: one of another log is never
                 # deleted as ours. A crash before its header leaves no records.
                 if begun and decode_catalog_header(*begun[0][1:]).log_id != self._log_id:
                     raise WALCorrupted(f"catalog generation {other} belongs to another log")
-            self._catalog, self._generation = file, (lsn, header.next_series_id)
+            self._generation = (lsn, header.next_series_id)
             self._stale = [catalog_name(g) for g in generations if g != lsn]
             return catalog
 
@@ -1298,12 +1305,14 @@ class TenantLog:
             for lsn, entry in catalog.items()
             if isinstance(entry, CatalogDrop)
         }
-        self._files = {
-            s: self._medium.open(segment_name(s), s)
-            if s in segs
-            else self._medium.open(compacted_name(s))
-            for s in starts
-        }
+        # One by one, not a dict built and then kept: an open that fails leaves
+        # those before it with the log, which closes them.
+        for s in starts:
+            self._files[s] = (
+                self._medium.open(segment_name(s), s)
+                if s in segs
+                else self._medium.open(compacted_name(s))
+            )
         self._cols, self._beside, self._found = cols - segs, cols & segs, {}
         self._newest = dict.fromkeys(starts)
 
@@ -1928,7 +1937,8 @@ class TenantLog:
                     col = ColFound(fact.physical_hash)
                 if start in self._beside or start in late:
                     col, file = _read_beside(start, fact, known_chains.get(start))
-                form = self._resolve_compacted(start, has_seg=start in segs, col=col, fact=fact)
+                with contextlib.nullcontext() if file is None else closed_on_failure(file):
+                    form = self._resolve_compacted(start, has_seg=start in segs, col=col, fact=fact)
                 if form == "col" and file is not None:
                     # In place: the key keeps its position among the segments.
                     seg, self._files[start] = self._files[start], file
@@ -1959,13 +1969,10 @@ class TenantLog:
             but of other records is not this segment.
             """
             file = self._medium.open(compacted_name(start))
-            try:
+            # Refused: the handle goes with the refusal, not left open for
+            # the process (or the test) that recovers again.
+            with closed_on_failure(file):
                 return _what_is_beside(file, start, fact, chain), file
-            except BaseException:
-                # Refused: the handle goes with the refusal, not left open for
-                # the process (or the test) that recovers again.
-                file.close()
-                raise
 
         def _what_is_beside(
             file: RecordFile, start: int, fact: SegmentCompacted | None, chain: bytes | None
