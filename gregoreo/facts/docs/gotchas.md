@@ -412,7 +412,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **Why:** older segments are opened once and read on demand through the
   open file; opening them on demand instead is a change of its own, due
   before cold storage. On master too.
-- **Where:** `LogReader.recover`, `RetainedSegments`, ADR
+- **Where:** `OpenLog.open`, `RetainedSegments`, ADR
   [0042](../../../docs/adr/0042-local-recovery.md) "Measurements".
 
 ### The audit log is still read whole at every start

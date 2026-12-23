@@ -29,7 +29,8 @@ How the files are read and written:
   over one data directory (ADR [0023](../../../docs/adr/0023-core-first-over-a-storage-medium.md),
   [0039](../../../docs/adr/0039-the-disk-medium.md)).
 - `facts/infrastructure/log_reader.py` (`LogReader`) is the log's one reading of
-  those files: segments, catalog and audit, a local start or a full read.
+  those files: segments, catalog and audit, a local start or a full read;
+  `facts/infrastructure/open_log.py` (`OpenLog`) opens them for it.
   `facts/infrastructure/tenant_log.py` (`TenantLog`) writes them, over that
   reader. `facts/infrastructure/segments.py` names a segment's file, reads its
   records in order and holds the segments a log retains (`RetainedSegments`), and `facts/infrastructure/log_checks.py` holds the rules

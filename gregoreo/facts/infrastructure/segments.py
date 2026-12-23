@@ -3,7 +3,7 @@
 The names its two forms go by (`.seg`, and `.col` once compacted), the frame
 around its events, `SegmentReader`, which reads one segment's records, and
 `RetainedSegments`, the ones a log retains and the reads over them. No file is
-opened here: which segments there are is the log's business (log_reader.py finds
+opened here: which segments there are is the log's business (open_log.py finds
 them, tenant_log.py changes them).
 """
 
@@ -346,6 +346,48 @@ class RetainedSegments:
             raise WALCorrupted(f"the .col of segment {start} says it starts at {header.start}")
         return header
 
+    def col_records(self, file: RecordFile, start: int) -> list[tuple[int, int, bytes]]:
+        """The records of `file`, a `.col` of segment `start` that must be whole, read
+        strict, its header checked. Not only a retained one's: also one found beside its
+        `.seg`, which may not hold the segment.
+
+        Strict, as a closed segment: nothing is written to a `.col` after
+        its COL_END, so invalid bytes in one recovery keeps are damage, and
+        a strict read is not synced (docs/adr/0039), so a start doesn't
+        flush the drive once per `.col`.
+        """
+        records = list(file.recover(strict=True, cut=False))
+        if not records:
+            raise WALCorrupted(f"the .col of segment {start} is empty")
+        self.check_col_header(records[0], start)
+        return records
+
+    def recover_head(self, start: int, *, strict: bool) -> Snapshot | None:
+        """Retained segment `start`'s snapshot as recovery first reads it, or None if the
+        segment ends before the snapshot does. Not `snapshot_of`: this recovers the file
+        to read it, that one reads a file recovered already."""
+        with in_segment(start):
+            file = self.file(start)
+            if start in self._cols:
+                # The segment's head is in its `.col` verbatim, after COL_HEADER
+                # (docs/adr/0040, "The `.col` is a record file"): read as a
+                # `.seg`'s, without expanding the rest. A `.col` is always read
+                # strict: it is whole, or refused.
+                reader = SegmentReader(self.col_records(file, start)[1:])
+            else:
+                # Not cut: the newest segment is read again by the replay, or deleted.
+                reader = SegmentReader(file.recover(strict=strict, cut=False))
+            head = reader.read_head()
+            if reader.header is not None:
+                # A partial segment too: one of another log is never deleted as ours.
+                self.check_header(reader.header, start)
+            if head is None:
+                return None
+            snapshot = snapshot_codec.decode(head.snapshot)
+            if snapshot.lsn != start:
+                raise WALCorrupted(f"segment {start} holds a snapshot of LSN {snapshot.lsn}")
+            return snapshot
+
     # --- its changes
 
     def add(self, start: int, file: RecordFile, *, as_col: bool = False) -> None:
@@ -521,7 +563,7 @@ class RetainedSegments:
         end until it is read to the end, and a hot-tail segment is read
         again by `read_series`. A segment a local start skipped is recovered
         first (`file`), strictly, as any first read of it is. A `.col`'s head
-        is its segment's, verbatim, after its COL_HEADER (LogReader.recover), read
+        is its segment's, verbatim, after its COL_HEADER (`recover_head`), read
         without expanding the rest.
         """
         with in_segment(start):

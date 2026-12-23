@@ -56,8 +56,9 @@ from gregoreo.facts.infrastructure.event_log import (
     pack_fact,
 )
 from gregoreo.facts.infrastructure.log_checks import advance, manifest_refusal
-from gregoreo.facts.infrastructure.log_reader import LogNotCreated, LogReader, OpenLog
+from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium, RecordFile, closed_on_failure
+from gregoreo.facts.infrastructure.open_log import LogNotCreated, OpenLog
 from gregoreo.facts.infrastructure.segments import (
     NO_HASH,
     RetainedSegments,
@@ -994,13 +995,14 @@ class TenantLog:
             self._segments = RetainedSegments(self._log_id)
             self._start_segment(0, NO_HASH, snapshot)
             created = OpenLog(
+                self._medium,
                 self._log_id,
                 begun.generation,
                 self._catalog,
                 self._audit,
                 self._segments,
                 snapshot,
-                stale=begun.stale,
+                stale=list(begun.stale),
             )
             # The reader's again, until it has read them.
             self._segments, self._catalog, self._audit = RetainedSegments(b""), None, None

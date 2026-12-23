@@ -5,8 +5,9 @@ from gregoreo.facts.domain.checks import MalformedState
 from gregoreo.facts.domain.checks.base import DecidingProjection
 from gregoreo.facts.domain.layout import Layout, went
 from gregoreo.facts.infrastructure.layout_read import read_layout
-from gregoreo.facts.infrastructure.log_reader import LogNotCreated, LogReader
+from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium
+from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore

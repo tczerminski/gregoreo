@@ -32,8 +32,9 @@ from gregoreo.facts.domain.layout import Layout
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.catalog import CatalogDrop
 from gregoreo.facts.infrastructure.layout_read import read_layout
-from gregoreo.facts.infrastructure.log_reader import LogNotCreated, LogReader
+from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium
+from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.segments import compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.query.application.chart import (

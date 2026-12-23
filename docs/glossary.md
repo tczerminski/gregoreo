@@ -1162,7 +1162,7 @@ one of its passes (a busy `ingest`), so none could finish: not a
 again and names the last pass's refusal; `gregoreo verify` exits 75
 (`EX_TEMPFAIL`). → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
-**`LogNotCreated`.** What a `LogReader` raises for a log that is not there
+**`LogNotCreated` (`facts/infrastructure/open_log.py`).** What a `LogReader` raises for a log that is not there
 yet, or whose creation a crash cut short (a start then creates it,
 `take_begun`; a read-only `TenantLog` raises it on): no segment with nothing
 cataloged, segment 0 without a whole snapshot, a partial first catalog
@@ -1188,7 +1188,8 @@ is; the log's writer (`TenantLog`) is composed over it and takes what a
 whole read found (`take_over`, `LogReader.Found`), or what a start cut
 short left (`take_begun`, `LogReader.Begun`), the open files with it: a
 file has one owner, who closes it. `locked` says the caller holds the
-directory's lock, so a file gone is a file lost.
+directory's lock, so a file gone is a file lost. The files it opened are
+its *open log* until they are taken.
 → [ADR 0042](adr/0042-local-recovery.md), [`facts/README.md`](../gregoreo/facts/README.md)
 
 **LSN.** A record's log sequence number: its byte offset in the log
@@ -1351,6 +1352,13 @@ its own, but reports one alert: firing when its first series fires,
 ok again when its last stops. `independent_by: ["cluster"]` makes one
 alert per value of the listed labels (a *group*).
 → [ADR 0028](adr/0028-a-check-is-one-alert.md), [gregoreo/facts/docs/checks.md](../gregoreo/facts/docs/checks.md)
+
+**Open log (`OpenLog`).** A log's files held open: the catalog, the audit
+and the *retained segments*, found on the medium by `OpenLog.open` (which
+raises `LogNotCreated` for a log not there yet), or those a start has just
+created. It holds each file from the moment it is opened, so its owner, the
+*log reader*, closes them all whatever failed.
+→ `facts/infrastructure/open_log.py`
 
 **Operator (planned).** One step of a check's expression in the check
 language, for example `increase`/`rate`, `ratio` by a key, or `absent`.
