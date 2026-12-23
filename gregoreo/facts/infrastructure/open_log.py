@@ -2,7 +2,9 @@
 or the refusal of a log that is not there yet (`LogNotCreated`).
 
 The first phase of every read (docs/adr/0042); the replay over these files is
-log_reader.py's. Nothing here creates, cuts, writes or deletes a file.
+log_reader.py's. Nothing here cuts, writes or deletes a file, nor creates one, if
+beside a writer the medium is read-only: `Medium.open` creates a file that is not
+there, such as one deleted since it was listed.
 """
 
 import contextlib
@@ -67,8 +69,8 @@ class OpenLog:
 
     `generation`: the catalog's current one, its LSN and the next series ID its
     header gives. `snapshot`: of a log just created, else None (`open` returns
-    the newest). `entries`: what the catalog holds, by LSN. `beside`: the
-    segments with a `.col` beside their `.seg`. `delete`: of a log not created
+    the newest). `entries`: what the catalog holds, by LSN. `both_forms`:
+    the segments with a `.col` beside their `.seg`. `delete`: of a log not created
     yet, the files its creation begins by deleting. `stale`: the files to
     delete once nothing can refuse the log any more.
     """
@@ -81,7 +83,7 @@ class OpenLog:
     segments: RetainedSegments = field(default_factory=lambda: RetainedSegments(b""))
     snapshot: Snapshot | None = None
     entries: dict[int, SeriesDefined | CatalogDrop] = field(default_factory=dict)
-    beside: frozenset[int] = frozenset()
+    both_forms: frozenset[int] = frozenset()
     delete: list[str] = field(default_factory=list)
     stale: list[str] = field(default_factory=list)
 
@@ -261,7 +263,7 @@ class OpenLog:
                 raise stray_entry(lsn, self.entries[lsn])
             _refuse_audit_of_another_log()
             raise _not_created("no segment")
-        self.beside = frozenset(cols & segs)
+        self.both_forms = frozenset(cols & segs)
         return snapshot
 
     def opened(self) -> tuple[RecordFile, AuditLog]:

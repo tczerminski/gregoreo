@@ -2,8 +2,9 @@
 
 What a start, `query` and `verify` read a log with (docs/adr/0027, docs/adr/0042):
 the files opened (open_log.py), then the replay's events, each checked as it is
-read. Nothing here creates, cuts, writes or deletes a file; what a read finds to
-repair, or to create, is handed to the writer (`take_over`, `take_begun`).
+read. Nothing here creates, cuts, writes or deletes a file (beside a writer, over
+a read-only medium: open_log.py says why); what a read finds to repair, or to
+create, is handed to the writer (`take_over`, `take_begun`).
 """
 
 import contextlib
@@ -210,7 +211,7 @@ class LogReader:
 
     def recover(self) -> tuple[Snapshot, Iterator[Recorded[DomainEvent]]]:
         """The newest segment's snapshot, and the events the store replays (what
-        `replay` gives from the first of `replay_starts()`), checked as read.
+        `RetainedSegments.replay` gives from the first of `replay_starts()`), checked as read.
 
         Done here, before returning: the catalog's newest complete
         generation is read and checked (OpenLog.open); a newest segment
@@ -607,7 +608,7 @@ class LogReader:
                 cut short and the store's _delete_up_to completes. The other crash
                 leftovers were settled before this: a `.col` no fact names and a `.seg`
                 beside its committed `.col` (_settle_forms), a newest segment without
-                a whole snapshot (recover); none of them is in `_segments` as a segment's
+                a whole snapshot (recover); none of them is in `segments` as a segment's
                 form. Anything else extra or missing is not a crash of ours: a
                 segment deleted without its fact (the front cut a chain of hashes
                 can't see: the oldest file's PREV_HASH names the cut segment's hash
@@ -658,10 +659,13 @@ class LogReader:
                         )
                 *closed, active = segments.starts()
                 # The active segment is in no manifest, so the loop above never looks
-                # for it; a start holds the lock, and nothing removes it. `verify`
+                # for it. Under the lock nothing else does either: `ingest` never
+                # removes it, and gone all the same (an operator's `rm`) it is not
+                # refused: the start appends to a file without a name, which is
+                # lost with its handle. `verify`
                 # read it whole and may find it gone: noted as any other segment it
                 # read, and held to the log as it is now by the caller, which no fact
-                # can satisfy while the log still ends there (_went). Options were
+                # can satisfy while the log still ends there (`went`). Options were
                 # not looking (what this did: the active segment rm'ed after the
                 # pass read it, its last records lost, and `verify` said all was
                 # well) or this.
@@ -712,7 +716,7 @@ class LogReader:
                 # `verify`'s to check. Without a fact it is refused, as one read is.
                 unread_cols = {s for s in retained if s not in segs and segments.is_unread(s)}
                 # And a `.col` beside an unread `.seg` is compared with the chain hash
-                # the manifest lists for it (_read_beside), not with one read.
+                # the manifest lists for it (_read_col_beside), not with one read.
                 known_chains = {**{s: e.chain_hash for s, e in trusted.items()}, **chains}
                 # `verify` beside `ingest`: a `.col` committed after the listing, its
                 # fact read by this pass (in the active segment, read last). The
@@ -733,17 +737,17 @@ class LogReader:
                         for start in named
                         if start in segs and compacted_name(start) in listed_now
                     }
-                for start in sorted({*named, *found, *log.beside, *unread_cols}):
+                for start in sorted({*named, *found, *log.both_forms, *unread_cols}):
                     fact = named.get(start)
                     col, file = found.get(start), None
                     if start in unread_cols and fact is not None:
                         col = ColFound(fact.physical_hash)
-                    if start in log.beside or start in late:
-                        col, file = _read_beside(start, fact, known_chains.get(start))
+                    if start in log.both_forms or start in late:
+                        col, file = _read_col_beside(start, fact, known_chains.get(start))
                     with contextlib.nullcontext() if file is None else closed_on_failure(file):
                         form = _resolve_compacted(start, has_seg=start in segs, col=col, fact=fact)
                     if form == "col" and file is not None:
-                        # Read whole by _read_beside, so recovered: no longer unread.
+                        # Read whole by _read_col_beside, so recovered: no longer unread.
                         segments.hold_by_col(start, file)
                         stale.append(segment_name(start))
                     elif form == "seg" and file is not None:
@@ -751,7 +755,7 @@ class LogReader:
                         stale.append(compacted_name(start))
                 return named
 
-            def _read_beside(
+            def _read_col_beside(
                 start: int, fact: SegmentCompacted | None, chain: bytes | None
             ) -> tuple[ColFound, RecordFile]:
                 """What a `.col` beside its `.seg` is, and its file, open.
@@ -856,6 +860,9 @@ class LogReader:
         answer from here would be stale. Every answer that needs the whole
         read comes through here; what `recover` alone makes known (the first
         snapshot, the replay's starts, the catalog) doesn't.
+
+        One message for all of them, though it fits only a read not yet whole:
+        after a refusal or a take-over no further reading helps.
         """
         if self._whole is None:
             raise RuntimeError("read every recovered event first, before the log is taken over")
@@ -939,7 +946,12 @@ class LogReader:
 
     def segments(self) -> list[SegmentInfo]:
         """Once every event was read: retained segments, oldest first; the last one is
-        active."""
+        active.
+
+        RuntimeError ("WAL not recovered yet") all the same if the active one has a
+        torn tail, as beside a busy writer: its end is known only once the
+        tail is cut, which a reader never does. `replayed_to` is where its
+        records end, `manifest` the closed ones."""
         return self._known().segments.infos()
 
     def manifest(self) -> tuple[ManifestEntry, ...]:

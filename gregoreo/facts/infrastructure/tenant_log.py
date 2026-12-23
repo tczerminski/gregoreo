@@ -1071,19 +1071,19 @@ class TenantLog:
 
     def finish_recovery(self) -> None:
         """Make recovery's repairs, once every recovered event was read and the
-        reader refused nothing; then the log takes writes.
+        store refused nothing; then the log takes writes.
 
         The repairs: the torn tails cut (catalog, active segment, audit), a
         newest segment without a whole snapshot and the catalog's other
         generations deleted, the definitions and drops the catalog lacks
         appended. Deferred to here, out of the read, so that a log refused
-        by its reader (the store, for a snapshot section that is not what its
+        by the store (for a snapshot section that is not what its
         check writes, say: what only a replay up to the snapshot can tell)
         is left exactly as found too, as one refused by this log's own
         checks is (docs/adr/0024, docs/adr/0030). Options were making them
-        at the end of the read (what this log did: a reader refusing after
+        at the end of the read (what this log did: a store refusing after
         it, or reading the log a second time, found the medium changed),
-        or the reader checking all it checks before the read ends (it
+        or the store checking all it checks before the read ends (it
         can't: a snapshot section is restored only after the registry was
         replayed up to it), or this.
         """
