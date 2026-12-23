@@ -27,6 +27,7 @@ most negative) through a block with no padding or border on that side,
 and add in a flex or grid parent, with its row gap.
 """
 
+import functools
 import re
 from collections.abc import Callable
 
@@ -37,6 +38,7 @@ from tests.test_status_board import (
     board,  # noqa: F401  (the module's fixture)
     main_of,
     selector_matches,
+    selector_steps,
 )
 
 SCREENS = (375, 1440, 1920, 2560)
@@ -79,6 +81,7 @@ LINE_STYLES = {"solid", "dashed", "dotted", "double", "groove", "ridge", "inset"
 # The cascade, at one screen width.
 
 
+@functools.cache
 def specificity(selector: str) -> tuple[int, int, int]:
     return (
         len(re.findall(r"#[\w-]+", selector)),
@@ -152,19 +155,32 @@ def longhands(name: str, value: str) -> dict[str, str]:
     return {name: value.strip()}
 
 
+@functools.cache
+def declared(body: str) -> dict[str, list[tuple[int, str]]]:
+    """What a rule's declarations set: for each longhand, the place and the
+    value of each declaration that sets it. Read once per rule."""
+    said: dict[str, list[tuple[int, str]]] = {}
+    for place, (name, value) in enumerate(re.findall(r"(?<![-\w])([\w-]+)\s*:\s*([^;]+)", body)):
+        for prop, found in longhands(name, value.replace("!important", "").strip()).items():
+            said.setdefault(prop, []).append((place, found))
+    return said
+
+
 def cascaded(node: Node, prop: str, screen: int) -> str | None:
     """The value the stylesheet's rules give `node`'s `prop` at `screen`
     px (by specificity, then order); None when no rule sets it."""
     best = None
     for order, floor, selector, body in rules_for(node):
-        if floor > screen or not selector_matches(selector, node):
+        # The selector is read before the rule is passed over for not setting
+        # `prop`: one the cascade cannot read is refused whatever it sets.
+        if floor > screen or selector_steps(selector) is None:
             continue
-        for place, (name, value) in enumerate(
-            re.findall(r"(?<![-\w])([\w-]+)\s*:\s*([^;]+)", body)
-        ):
-            found = longhands(name, value.replace("!important", "").strip()).get(prop)
+        said = declared(body).get(prop)
+        if said is None or not selector_matches(selector, node):
+            continue
+        for place, found in said:
             rank = (specificity(selector), order, place)
-            if found is not None and (best is None or rank >= best[0]):
+            if best is None or rank >= best[0]:
                 best = (rank, found)
     return None if best is None else best[1]
 
