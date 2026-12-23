@@ -66,13 +66,18 @@ the tree (so `from gregoreo.ingest import infrastructure` is an import of
    `LOG_WRITER_PARTS`), nor of the package root `gregoreo.ingest`, which
    holds that log and its openers; no import of `LogWriter` or of an opener
    (`LOG_OPENERS`) from any module, under whatever name; no call of either,
-   and no attribute of either name, called or not. What lies below the root
+   and no attribute of either name, called or not, nor one that spells the
+   module of that log or of a part of it, whatever comes after it
+   (`import gregoreo.ingest.application` makes them all reachable). What lies below the root
    (`gregoreo.ingest.application`) may be imported. `verify`, which rule 3
    lets import `ingest`, is held by this rule alone: no module is exempt. `ALLOWED_WRITERS` names the modules that
    implement the writable mode, for a medium alone; an entry whose module
    defines no `read_only` parameter is stale, and refused. Known limits, by
    name only: an alias of a call (`from … import DiskMedium as DM;
-   DM(path)`) and a dynamic import (`importlib.import_module`) are not seen.
+   DM(path)`) or of a package on the way to the log's module (`import
+   gregoreo.ingest.infrastructure as i; i.log_writer`), a name in a string
+   (`getattr(gregoreo.ingest, "LogWriter")`) and a dynamic import
+   (`importlib.import_module`) are not seen.
 10. Each package present (`facts`, `verify`, each process that exists) has
     a `README.md` and a `docs/` holding a `.md`. Besides `docs/`, the
     query's `static/` and `__pycache__` (and what they hold), every
@@ -388,6 +393,11 @@ def _writers(sources: dict[str, str], targets: dict[str, list[str]]) -> list[str
                     attribute in ("LogWriter", *LOG_OPENERS) and id(node) not in called
                 ):
                     wrong.append(_line(name, f"names {attribute} on line {node.lineno}", 9))
+                case ast.Attribute() if (spelled := ast.unparse(node)) in (
+                    LOG_WRITER,
+                    *LOG_WRITER_PARTS,
+                ):
+                    wrong.append(_line(name, f"names {spelled} on line {node.lineno}", 9))
                 case ast.Call(func=ast.Name(id=callee) | ast.Attribute(attr=callee)) if (
                     callee == "DiskMedium"
                     and name not in allowed
@@ -1061,6 +1071,18 @@ def test_verify_takes_the_log_that_writes_by_no_longer_path(tmp_path: Path) -> N
         "gregoreo.verify.x: imports the root of ingest, which opens a log that writes"
         f" (rule 9: {RULES[9]})",
         f"gregoreo.verify.x: names LogWriter on line 2 (rule 9: {RULES[9]})",
+        f"gregoreo.verify.x: names {LOG_WRITER} on line 2 (rule 9: {RULES[9]})",
+    ]
+
+
+@pytest.mark.parametrize("module", [LOG_WRITER, *LOG_WRITER_PARTS])
+@pytest.mark.parametrize("use", ["w = {}\n", "w = {}.anything\n", "{}.anything(medium).more()\n"])
+def test_verify_names_no_part_of_the_log_that_writes(tmp_path: Path, module: str, use: str) -> None:
+    # Reachable from the package's name once anything below ingest's root is imported.
+    source = "import gregoreo.ingest.application\n" + use.format(module)
+    files = {"gregoreo/ingest/application/a.py": "", "gregoreo/verify/x.py": source}
+    assert _lines(tmp_path, files) == [
+        f"gregoreo.verify.x: names {module} on line 2 (rule 9: {RULES[9]})"
     ]
 
 
