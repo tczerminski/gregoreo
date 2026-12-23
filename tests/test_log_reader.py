@@ -794,12 +794,16 @@ def test_a_stale_generation_of_another_log_is_refused(tmp_path: Path, lsn: int) 
     assert files(medium) == before
 
 
-def test_the_leftovers_of_two_crashes_are_read_once_and_the_segment_deleted_first(
+def test_the_leftovers_of_crashes_are_read_once_and_the_segment_deleted_first(
     tmp_path: Path,
 ) -> None:
-    # A roll and a catalog generation, both unfinished. The tails are cut first,
-    # and the segment goes before the other stale files.
+    # A roll, a catalog generation and a compaction, all unfinished. The tails
+    # are cut first; then the segment goes before the other stale files, and the
+    # `.col` last.
     medium = _rolled(tmp_path, "rolled")
+    log = _recovered(medium)
+    log.begin_compaction(0)
+    log.close()
     active = _segment_starts(medium)[-1]
     unfinished = active + medium.size(segment_name(active))
     medium.replace(segment_name(unfinished), [TORN], unfinished)
@@ -815,6 +819,7 @@ def test_the_leftovers_of_two_crashes_are_read_once_and_the_segment_deleted_firs
         f"cut_tail {AUDIT}",
         f"delete {segment_name(unfinished)}",
         f"delete {catalog_name(1_000_000)}",
+        f"delete {compacted_name(0)}",
     ]
 
 
@@ -1279,10 +1284,10 @@ def test_a_recovery_is_not_finished_while_a_second_one_is_read(tmp_path: Path) -
         pass
     before = files(medium)
     events = log.recover()[1]
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="before finishing recovery"):
         log.finish_recovery()
     next(events)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="before finishing recovery"):
         log.finish_recovery()
     assert files(medium) == before
     for _ in events:
