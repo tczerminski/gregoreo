@@ -1249,6 +1249,28 @@ def test_a_reader_answers_nothing_of_a_log_taken_over(tmp_path: Path, name: str)
         reads[name](log, hot)
 
 
+@pytest.mark.parametrize("kind", ["reader", "writer"])
+@pytest.mark.parametrize("name", ["read_audit", "read_series"])
+def test_a_read_asked_too_soon_is_refused_as_it_is_asked(
+    tmp_path: Path, name: str, kind: str
+) -> None:
+    # Not at its first entry: a caller that hands the answer on, or never reads
+    # it, would not learn that there is none.
+    reads: dict[str, Callable[[LogReader | LogWriter], object]] = {
+        "read_audit": lambda log: log.read_audit(),
+        "read_series": lambda log: log.read_series([1, 2], 0, 100),
+    }
+    medium = _rolled(tmp_path)
+    log = _reader(medium) if kind == "reader" else LogWriter(medium, SIZE)
+    events = log.recover()[1]
+    with pytest.raises(RuntimeError, match=NOT_YET):
+        reads[name](log)
+    for _ in events:
+        pass
+    assert reads[name](log)
+    log.close()
+
+
 def test_a_replayed_segment_s_snapshot_waits_for_the_replay(tmp_path: Path) -> None:
     # `first_snapshot` is the hot tail's, known from `recover` on; asked by its
     # start, a segment the replay has yet to read is refused as any other answer.
@@ -1966,6 +1988,25 @@ def test_a_creation_that_fails_and_then_a_close_says_both(
     log.finish_recovery()
     log.close()
     assert spy.left_open == left
+
+
+@pytest.mark.parametrize(
+    "at", [f"open {AUDIT}", f"append {AUDIT}", f"open {_HEAD}", f"append {_HEAD}"]
+)
+def test_a_creation_that_is_interrupted_leaves_no_file_open(at: str) -> None:
+    # Ctrl-C is no Exception, and whoever catches it may go on with the process.
+    class Interrupted(PortSpy):
+        @override
+        def called(self, call: str, *, change: bool = False) -> None:
+            super().called(call, change=change)
+            if call == at:
+                raise KeyboardInterrupt
+
+    spy = Interrupted(MemoryMedium())
+    with pytest.raises(KeyboardInterrupt):
+        LogWriter(spy, SIZE, new_log_id=lambda: LOG).recover()
+    assert _CATALOG in spy.names()
+    assert spy.left_open == []
 
 
 def test_a_job_open_at_a_second_recovery_is_let_go(tmp_path: Path) -> None:
