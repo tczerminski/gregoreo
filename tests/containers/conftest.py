@@ -374,7 +374,7 @@ class Gregoreo:
         shard: dict[str, Any] = {"segment_size": segment_size}
         if scrapers is not None:
             shard["scrapers"] = scrapers
-        (directory / "tenant.json").write_text(json.dumps(shard))
+        (directory / "shard.json").write_text(json.dumps(shard))
         (directory / "checks").mkdir()
         for check in (NEVER, *checks):
             (directory / "checks" / f"{check['name']}.json").write_text(json.dumps(check))

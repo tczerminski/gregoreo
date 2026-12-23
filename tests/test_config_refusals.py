@@ -447,7 +447,7 @@ PAST_MAX_IN_THE_TENANT = [
 def test_a_number_past_the_largest_float_in_the_shard_file_reads_as_before(
     tmp_path: Path, content: str, message: str
 ) -> None:
-    path = tmp_path / "tenant.json"
+    path = tmp_path / "shard.json"
     path.write_text(content)
     with pytest.raises(ValueError, match=f"^{re.escape(str(path))}: ") as refused:
         load_config(tmp_path)

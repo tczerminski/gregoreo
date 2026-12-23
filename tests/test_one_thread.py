@@ -49,7 +49,7 @@ def config(tmp_path: Path) -> Path:
     """Segments so small that a few requests make one to compact; no check."""
     directory = tmp_path / "config"
     directory.mkdir()
-    (directory / "tenant.json").write_text('{"segment_size": 1024}')
+    (directory / "shard.json").write_text('{"segment_size": 1024}')
     return directory
 
 
