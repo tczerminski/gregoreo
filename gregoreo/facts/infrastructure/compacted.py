@@ -4,8 +4,7 @@ docs/adr/0040, "The `.col` is a record file, appended by the writer" and
 "Lossless, proven by the builder". Pure functions over records: `build` turns a
 closed segment's records into a `.col` file's records, `expand` turns those
 back into the segment's records, byte for byte and at their LSNs. Writing them
-to a medium, and when, is the log's business (tenant_log), not this module's:
-it imports nothing from tenant_log, which will import it.
+to a medium, and when, is the writer's business (`ingest`), not this module's.
 
 A `.col` is a record file like a segment, every record under the same CRC
 and the same 64 KiB cap (MAX_PAYLOAD_SIZE). Its offsets are its own, from 0;
@@ -149,7 +148,7 @@ COL_RECORD_TARGET = MAX_PAYLOAD_SIZE
 #   refused after a restart with a smaller one;
 # - a constant of the format (chosen): 32 times the 64 MiB default, and the
 #   largest zstd window there is. A longer segment is never compacted; it
-#   stays a `.seg` (TenantLog.compactable skips it).
+#   stays a `.seg` (the writer's `compactable` skips it).
 MAX_COL_SPAN = 2**31
 
 _U8 = struct.Struct("<B")
@@ -854,7 +853,7 @@ def read_block(payload: bytes, within: int, length: int) -> tuple[int, list[int]
 
 @dataclass(frozen=True)
 class Skimmed:
-    """What deleting a `.col`'s segment needs of it (TenantLog.delete_segment).
+    """What deleting a `.col`'s segment needs of it (the writer's `delete_segment`).
 
     `events`: every event of the segment that is not a sample, at its LSN,
     in log order: definitions, drops, facts, deliveries.

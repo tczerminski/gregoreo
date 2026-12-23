@@ -1,4 +1,4 @@
-"""The disk medium: TenantLog's record files in one data directory.
+"""The disk medium: a log's record files in one data directory.
 
 The `Medium` port over real files (docs/adr/0023 said "a disk medium comes
 later"; docs/adr/0039). Each name is a WriteAheadLog file at that path under
@@ -73,7 +73,7 @@ class DirectoryLocked(Exception):
 
 
 _WAL_DIR = "wal"
-# The names TenantLog writes (segments.segment_name, compacted_name,
+# The names the log goes by (segments.segment_name, compacted_name,
 # catalog.catalog_name, AUDIT), exactly: 20 digits, as they are padded.
 # tests/test_medium_contract.py checks that every name they make is listed.
 _NAME = re.compile(r"wal/[0-9]{20}\.(?:seg|col)|series\.[0-9]{20}\.catalog|audit\.log")
@@ -88,7 +88,7 @@ class DiskMedium:
     - every create and every unlink is followed by a sync of the file's
       directory, and `wal/` is created and synced along with its parent;
     - one writer: an exclusive flock on the directory, held until `close`;
-    - only names TenantLog writes are listed or opened; anything else in
+    - only the log's names are listed or opened; anything else in
       the directory is left alone.
 
     `read_only`: for `gregoreo verify`, beside `ingest`. No lock, so it opens
@@ -153,7 +153,7 @@ class DiskMedium:
         # The root's entries, once, now that this medium owns them: a
         # previous process may have created audit.log or a series.*.catalog
         # and died before its sync of the root returned, so the entry may
-        # still be only in the page cache. Without this, only TenantLog's
+        # still be only in the page cache. Without this, only the log's
         # open order (which happens to create another root file, and sync,
         # before relying on one) would cover it; options were that implicit
         # cover or one sync per process start (this), which holds whatever
@@ -181,7 +181,7 @@ class DiskMedium:
     def _path(self, name: str) -> str:
         if self._lock is None:
             raise RuntimeError("disk medium closed")
-        # Only TenantLog's names, for two reasons: names() lists only those
+        # Only the log's names, for two reasons: names() lists only those
         # (see below), so a file opened under another name would exist on
         # disk and not in the log's namespace, which the model never does;
         # and a name is a path, so "../x" would reach outside the directory.
@@ -190,15 +190,15 @@ class DiskMedium:
         return os.path.join(self._dir, name)
 
     def names(self) -> list[str]:
-        """The record files TenantLog could have written, sorted; nothing else.
+        """The record files a log could have, sorted; nothing else.
 
         Anything else is ignored, and never deleted: an editor's swap file,
         a .DS_Store, a leftover from another tool. The other option was
         refusing to start over them, which would turn a Finder window opened
         on the data directory into an outage, for a file that can't hold any
-        of the log's records. Listed, TenantLog
+        of the log's records. Listed, the log
         would refuse it as a file of its own it can't read. Not a wildcard
-        (`*.seg`) either: TenantLog parses the names it is given, so
+        (`*.seg`) either: the log parses the names it is given, so
         "wal/5.seg" would be read as a segment starting at 5.
         """
         if self._lock is None:

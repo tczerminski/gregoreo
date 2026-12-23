@@ -1,7 +1,7 @@
 """A crash at every step of compacting a segment (docs/adr/0040, the protocol),
 and where compaction meets retention and an abort.
 
-TenantLog's own tests (tests/test_tenant_log.py) put the log in each state
+LogWriter's own tests (tests/test_tenant_log.py) put the log in each state
 a crash can leave by hand: a `.col` begun, sealed without its fact, both
 forms with the fact. Here the sweeps find those states themselves, by
 failing every write (MemoryMedium), every system call (CachingOps), and
@@ -40,8 +40,8 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, RecordFile
 from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
@@ -82,8 +82,8 @@ def _batch(t: int) -> list[tuple[dict[str, str], int, float]]:
     return [({"__name__": "cpu", "host": h}, t, t / 3 + i) for i, h in enumerate(_SERIES)]
 
 
-def _log(m: Medium) -> TenantLog:
-    return TenantLog(m, segment_size=_SEGMENT_SIZE, new_log_id=lambda: _LOG_ID)
+def _log(m: Medium) -> LogWriter:
+    return LogWriter(m, segment_size=_SEGMENT_SIZE, new_log_id=lambda: _LOG_ID)
 
 
 # --- the steps ----------------------------------------------------------------------
@@ -97,7 +97,7 @@ class Run:
     sealed: tuple[bytes, int]
 
 
-def _begin(log: TenantLog, m: Medium, run: Run) -> None:
+def _begin(log: LogWriter, m: Medium, run: Run) -> None:
     # The records are read from the `.seg` by name, as the builder's child
     # process does, and built in this process: the protocol, not the
     # builder, is under test.
@@ -106,8 +106,8 @@ def _begin(log: TenantLog, m: Medium, run: Run) -> None:
     log.begin_compaction(_COMPACTED)
 
 
-def _slice(i: int) -> Callable[[TenantLog, Medium, Run], None]:
-    def write(log: TenantLog, _m: Medium, run: Run) -> None:
+def _slice(i: int) -> Callable[[LogWriter, Medium, Run], None]:
+    def write(log: LogWriter, _m: Medium, run: Run) -> None:
         n = len(run.records)
         log.write_compaction(run.records[n * i // _SLICES : n * (i + 1) // _SLICES])
 
@@ -115,33 +115,33 @@ def _slice(i: int) -> Callable[[TenantLog, Medium, Run], None]:
     return write
 
 
-def _seal(log: TenantLog, _m: Medium, run: Run) -> None:
+def _seal(log: LogWriter, _m: Medium, run: Run) -> None:
     run.sealed = log.seal_compaction()
 
 
-def _commit(log: TenantLog, _m: Medium, run: Run) -> None:
+def _commit(log: LogWriter, _m: Medium, run: Run) -> None:
     compacted_fact(log, _COMPACTED, run.sealed)
 
 
-def _retire(log: TenantLog, _m: Medium, _run: Run) -> None:
+def _retire(log: LogWriter, _m: Medium, _run: Run) -> None:
     log.retire_segment(_COMPACTED)
 
 
-def _retention_fact(log: TenantLog, _m: Medium, _run: Run) -> None:
+def _retention_fact(log: LogWriter, _m: Medium, _run: Run) -> None:
     # Retention's fact, before its delete (local recovery): a step of its
     # own, so a crash between the two reads as a checkpoint.
     forget(log, _COMPACTED)
 
 
-def _delete(log: TenantLog, _m: Medium, _run: Run) -> None:
+def _delete(log: LogWriter, _m: Medium, _run: Run) -> None:
     log.delete_segment(_COMPACTED)
 
 
-def _abort(log: TenantLog, _m: Medium, _run: Run) -> None:
+def _abort(log: LogWriter, _m: Medium, _run: Run) -> None:
     log.abort_compaction()
 
 
-Step = Callable[[TenantLog, Medium, Run], None]
+Step = Callable[[LogWriter, Medium, Run], None]
 _WRITE = (_begin, _slice(0), _slice(1), _slice(2))
 _COMPACT = (*_WRITE, _seal, _commit, _retire)
 SCENARIOS: dict[str, tuple[Step, ...]] = {
@@ -204,7 +204,7 @@ class State:
 
 
 def _run(
-    m: Medium, state: State, observe: Callable[[TenantLog, Medium], None] | None = None
+    m: Medium, state: State, observe: Callable[[LogWriter, Medium], None] | None = None
 ) -> None:
     """Three rolls, then the scenario's steps, on either medium."""
     state.reset()
@@ -238,7 +238,7 @@ def _plan(name: str) -> Plan:
     would add calls (and so cuts) the scenario doesn't make."""
     plan = Plan(SCENARIOS[name])
 
-    def observe(log: TenantLog, m: Medium) -> None:
+    def observe(log: LogWriter, m: Medium) -> None:
         forms = {segment_name(_COMPACTED), compacted_name(_COMPACTED)} & set(m.names())
         plan.checkpoints.append(Checkpoint(list(log.replay(0)), not forms))
 
@@ -247,7 +247,7 @@ def _plan(name: str) -> Plan:
     return plan
 
 
-def _recover(m: Medium) -> TenantLog:
+def _recover(m: Medium) -> LogWriter:
     log = _log(m)
     list(log.recover()[1])
     log.finish_recovery()
@@ -500,12 +500,12 @@ def test_the_protocol_makes_its_durability_calls_in_order(tmp_path: Path) -> Non
 # --- the mutants: the sweep must fail on the bugs it exists for --------------------
 #
 # The obvious mutant is a seal that skips its sync. There is none to skip:
-# every `.col` record is synced as it is appended (TenantLog.write_compaction),
+# every `.col` record is synced as it is appended (LogWriter.write_compaction),
 # so seal_compaction only checks. What a skipped sync at the seal would have
 # broken is the order "the `.col` durable, then the fact"; these two mutants
-# break that order where it is actually kept, below TenantLog, scoped to the
+# break that order where it is actually kept, below LogWriter, scoped to the
 # `.col` alone so that only the compaction protocol loses a step. Options were
-# a TenantLog subclass reordering the fact before the last slice (append
+# a LogWriter subclass reordering the fact before the last slice (append
 # refuses a fact before the seal, so it would test that refusal, not a
 # crash) or a retire whose unlink is never synced (not a bug: the `.seg`
 # comes back beside its committed `.col`, which recovery settles by the

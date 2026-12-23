@@ -33,8 +33,8 @@ How the files are read and written:
   `facts/infrastructure/open_log.py` (`OpenLog`) opens them for it, and
   `facts/infrastructure/files_check.py` (`FilesCheck`) holds them, once read, to
   what the log says of them.
-  `facts/infrastructure/tenant_log.py` (`TenantLog`) writes them, over that
-  reader. `facts/infrastructure/segments.py` names a segment's file, reads its
+  `ingest/infrastructure/log_writer.py` (`LogWriter`), in `ingest` alone, writes
+  them, over that reader. `facts/infrastructure/segments.py` names a segment's file, reads its
   records in order and holds the segments a log retains (`RetainedSegments`), and `facts/infrastructure/log_checks.py` holds the rules
   the log obeys as it is read.
   `facts/infrastructure/layout_read.py` reads the log's layout as a start does.

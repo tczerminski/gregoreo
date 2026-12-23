@@ -38,7 +38,7 @@ from tests.stores import (
     medium_of,
     open_disk_store,
     read_segment,
-    tenant_log,
+    writer_of,
 )
 from tests.test_live_shard import fresh
 from tests.test_retention import Clock
@@ -106,9 +106,9 @@ class Ingest:
             self.tick()
             self.retentions += 1
 
-        after_each_roll(tenant_log(self.store), rolled)
+        after_each_roll(writer_of(self.store), rolled)
         # And between each deletion's RetentionForced and the delete of its segment.
-        before_each_delete(tenant_log(self.store), self.tick)
+        before_each_delete(writer_of(self.store), self.tick)
 
     def scrape(self, values: dict[str, float]) -> None:
         self.clock.now += 250
@@ -122,7 +122,7 @@ class Ingest:
         start = self.store.compactable()
         if start is None:
             return False
-        log = tenant_log(self.store)
+        log = writer_of(self.store)
         built = compacted.build(log.log_id, start, read_segment(medium_of(self.store), start))
         assert self.store.compaction_begin(start)
         self.tick()

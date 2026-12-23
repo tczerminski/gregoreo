@@ -36,10 +36,10 @@ from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.event_log import Encoded
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.store import EventLog
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.medium_tools import files
 from tests.stores import log_of, with_log
 
@@ -87,7 +87,7 @@ def open_restarted_store(
     *,
     segment_size: int = 32,
     log_id: bytes = LOG_A,
-    log: Callable[..., EventLog[Encoded]] = TenantLog,
+    log: Callable[..., EventLog[Encoded]] = LogWriter,
     scrapers: ScrapersConfig | None = None,
 ) -> TimeSeriesStore:
     shard_log = log(m, segment_size, new_log_id=lambda: log_id)

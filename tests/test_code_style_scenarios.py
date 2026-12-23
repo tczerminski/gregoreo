@@ -1187,7 +1187,7 @@ _WRITE_PATH = {
     ("gregoreo/facts/domain/scraping.py", "ScrapingScratchpad.decide"): (0, 0),
     ("gregoreo/ingest/application/store.py", "TimeSeriesStore._dispatch"): (3, 3),
     ("gregoreo/facts/infrastructure/decision_codec.py", "CanonicalOrder.place"): (0, 0),
-    ("gregoreo/facts/infrastructure/tenant_log.py", "TenantLog.append_encoded"): (0, 0),
+    ("gregoreo/ingest/infrastructure/log_writer.py", "LogWriter.append_encoded"): (0, 0),
     # Five below its early returns, the build's done callback, and the
     # folded `_step` with its inner `run`.
 }

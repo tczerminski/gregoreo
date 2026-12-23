@@ -14,9 +14,9 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import segment_name
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.faults import for_each_failure
 from tests.stores import definitions, disk_events, log_bytes, open_disk_store
 
@@ -202,7 +202,7 @@ def test_resend_after_crash_writes_each_sample_once() -> None:
     batch = [({"__name__": "cpu", "host": h}, t, t / 10) for t in (1, 2, 3) for h in "ab"]
 
     def send(m: MemoryMedium) -> None:
-        store = TimeSeriesStore(TenantLog(m, segment_size=64))
+        store = TimeSeriesStore(LogWriter(m, segment_size=64))
         assert store.append_batch(batch).rejected == ()
         store.close()
 
@@ -214,7 +214,7 @@ def test_resend_after_crash_writes_each_sample_once() -> None:
 
     def check(m: MemoryMedium) -> None:
         send(m)  # the retry, after the crash
-        snapshot, entries = TenantLog(m.crash(), segment_size=64).recover()
+        snapshot, entries = LogWriter(m.crash(), segment_size=64).recover()
         snapshots.append(snapshot.lsn)
         written = Counter(
             (r.event.series_id, r.event.sample)

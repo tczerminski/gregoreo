@@ -108,7 +108,7 @@ def main() -> None:
         signal.signal(signal.SIGTERM, lambda _number, _frame: server.stop())
 
     try:
-        # The one write path, as `ingest` runs it: TenantLog on a DiskMedium in
+        # The one write path, as `ingest` runs it: LogWriter on a DiskMedium in
         # --wal, with the default segment size and TTL unless --segment-size
         # or --ttl-ms say otherwise (timestamps are wall time here, as sent).
         # The bench's own notifier, not Refusing: it records FIRING times,

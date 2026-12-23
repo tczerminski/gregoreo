@@ -37,10 +37,10 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Delivery
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import load_config
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
 from tests.faults import for_each_failure
 from tests.stores import FullReplay, holds, log_of, open_test_store, with_log
@@ -506,7 +506,7 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed() -> 
         down.down = True
         # From the newest snapshot, and replaying the whole log: the same owed.
         a, b = medium_tools.fork(m)
-        log = TenantLog(a, 256)
+        log = LogWriter(a, 256)
         with (
             with_log(TimeSeriesStore(log, [cpu_high()], down), log) as store,
             TimeSeriesStore(FullReplay(b, 256), [cpu_high()], down) as replayed,

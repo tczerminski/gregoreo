@@ -63,7 +63,6 @@ from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.deciding import (
     Deciding,
@@ -74,6 +73,7 @@ from gregoreo.ingest.application.deciding import (
     inert,
     mismatched,
 )
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import restart_tools
 from tests.stores import compact_inline, copied, log_of, memory_events, quarantined_check, with_log
 from tests.test_decisions_recorded import WrappedScratchpad
@@ -411,7 +411,7 @@ def _full(
     segment_size: int = 1 << 20,
 ) -> TimeSeriesStore:
     """The full read's start: every retained segment replayed, older ones included."""
-    log = TenantLog(m, segment_size, full_read=True)
+    log = LogWriter(m, segment_size, full_read=True)
     try:
         return with_log(TimeSeriesStore(log, list(checks), notifier, Clock(AT)), log, m)
     except BaseException:

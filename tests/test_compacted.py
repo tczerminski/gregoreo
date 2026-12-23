@@ -2,7 +2,7 @@
 
 docs/adr/0040, "The `.col` is a record file, appended by the writer" and
 "Lossless, proven by the builder". Segments here are real ones, written through
-TenantLog on a MemoryMedium and rolled, so the builder sees exactly what a
+LogWriter on a MemoryMedium and rolled, so the builder sees exactly what a
 closed segment holds.
 """
 
@@ -69,10 +69,10 @@ from gregoreo.facts.infrastructure.event_log import (
 )
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import SegmentReader, segment_name
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.hypothesis_profiles import examples
-from tests.stores import open_test_store, spy, tenant_log
+from tests.stores import open_test_store, spy, writer_of
 
 LOG = bytes(range(16))
 _U64 = 2**64
@@ -101,12 +101,12 @@ def closed_segment(steps: Iterable[Any]) -> list[tuple[int, int, bytes]]:
     """
     m = MemoryMedium()
     forced: list[tuple[int, list[tuple[int, bytes]]]] = []
-    log = TenantLog(m, new_log_id=lambda: LOG)
+    log = LogWriter(m, new_log_id=lambda: LOG)
     list(log.recover()[1])
     log.finish_recovery()
     for step in steps:
         if isinstance(step, list):
-            list(log.append_encoded([TenantLog.encode(events) for events in step]))
+            list(log.append_encoded([LogWriter.encode(events) for events in step]))
         elif isinstance(step, RetentionForced):
             # As its record, put in its place below, past the append's rule
             # (it must name the oldest closed segment, and this log has none):
@@ -288,7 +288,7 @@ def test_a_segment_without_samples() -> None:
 def test_a_segment_of_only_its_head() -> None:
     # Not one a roll leaves (a roll needs events), but the builder takes it.
     m = MemoryMedium()
-    log = TenantLog(m, new_log_id=lambda: LOG)
+    log = LogWriter(m, new_log_id=lambda: LOG)
     list(log.recover()[1])
     log.finish_recovery()
     records = list(m.open(segment_name(0), 0).recover())
@@ -462,7 +462,7 @@ def test_snapshot_reads_through_segment_reader() -> None:
     with open_test_store(m, [check], segment_size=64) as s:
         for t in range(1, 6):
             s.append({"__name__": "cpu"}, t, float(t))
-        _, closed, following, *_ = tenant_log(s).segments()
+        _, closed, following, *_ = writer_of(s).segments()
     records = list(m.open(closed.name, closed.start).recover())
     header = decode_segment_header(records[0][1], records[0][2])
     col = on_medium(build(header.log_id, closed.start, records).records)
@@ -725,7 +725,7 @@ def _forged(how: str) -> tuple[list[Any], str]:
             streams[RecordType.COL_RECORDS] = records + b"\x01x"
             return assemble(head, blocks, streams), "no record holds"
         case "item is a sample":
-            sample = TenantLog.encode(sample_events(0, 9, 1.0)).data
+            sample = LogWriter.encode(sample_events(0, 9, 1.0)).data
             first = records[0] + 1
             streams[RecordType.COL_RECORDS] = bytes([len(sample)]) + sample + records[first:]
             return assemble(head, blocks, streams), "not one non-sample"
@@ -822,7 +822,7 @@ def test_expand_refuses_a_stream_record_of_an_empty_stream(rtype: RecordType) ->
     # writes no record for them. One holding a valid frame of nothing is a
     # second encoding of that segment.
     m = MemoryMedium()
-    log = TenantLog(m, new_log_id=lambda: LOG)
+    log = LogWriter(m, new_log_id=lambda: LOG)
     list(log.recover()[1])
     log.finish_recovery()
     col = _compacted(list(m.open(segment_name(0), 0).recover()))
@@ -1198,7 +1198,7 @@ def test_skim_refuses_a_record_too_big_to_be_one() -> None:
 # RECORDS like any other non-sample entry, TYPE byte included, and FRAME
 # says 0 for each. Read alone (event_log.decode_entry), each still names its
 # cause: its own LSN less BACK. The segments are written by the log's own
-# encoder (TenantLog.encode, the WAL's), never taken from a `.col`.
+# encoder (LogWriter.encode, the WAL's), never taken from a `.col`.
 
 _V1, _V2 = "0123456789abcdef", "fedcba9876543210"
 _P_OK, _P_PENDING, _P_FIRING, _P_RESOLVING = (

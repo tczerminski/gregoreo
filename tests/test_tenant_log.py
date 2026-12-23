@@ -62,11 +62,11 @@ from gregoreo.facts.infrastructure.segments import (
     base_of,
     compacted_name,
 )
-from gregoreo.facts.infrastructure.tenant_log import TenantLog, empty_snapshot
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.delivery import Notifier
+from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from gregoreo.verify import verify_log
 from tests import medium_tools
 from tests.faults import for_each_failure
@@ -83,10 +83,10 @@ def _segment(start: int) -> str:
     return f"wal/{start:020d}.seg"
 
 
-def _recovered(m: Medium, segment_size: int = 64, *, full_read: bool = False) -> TenantLog:
+def _recovered(m: Medium, segment_size: int = 64, *, full_read: bool = False) -> LogWriter:
     """A recovered log: a local start by default (the hot tail read); with
     `full_read`, every retained segment read, as `verify` does."""
-    log = TenantLog(m, segment_size=segment_size, full_read=full_read)
+    log = LogWriter(m, segment_size=segment_size, full_read=full_read)
     list(log.recover()[1])
     log.finish_recovery()
     return log
@@ -166,13 +166,13 @@ def test_a_segment_rolls_only_once_it_reaches_the_limit() -> None:
 
 def test_segment_size_must_be_positive() -> None:
     with pytest.raises(ValueError, match="segment_size must be positive"):
-        TenantLog(MemoryMedium(), segment_size=0)
+        LogWriter(MemoryMedium(), segment_size=0)
 
 
 def test_the_store_rolls_once_per_batch_after_its_delivery_round() -> None:
     calls: list[str] = []
 
-    class Spy(TenantLog):
+    class Spy(LogWriter):
         @override
         def append_encoded(self, batch: Sequence[Encoded]) -> Iterator[tuple[int, list[int]]]:
             calls.append("events")
@@ -496,7 +496,7 @@ def test_an_empty_medium_gets_a_first_segment_at_zero() -> None:
 
 
 def test_closing_before_recovery_is_harmless() -> None:
-    TenantLog(MemoryMedium()).close()
+    LogWriter(MemoryMedium()).close()
 
 
 def test_open_memory_store_passes_the_clock_and_closes_on_failure() -> None:
@@ -524,7 +524,7 @@ def _check_recovery(returned: list[tuple[int, int]]) -> Callable[[MemoryMedium],
     """The invariants after any crash: see the module docstring of faults.py."""
 
     def check(m: MemoryMedium) -> None:
-        log = TenantLog(m, segment_size=64)
+        log = LogWriter(m, segment_size=64)
         store = TimeSeriesStore(log)  # (1) recovery succeeds
         # (2) every sample whose append returned is there.
         latest = {sid: x.timestamp for sid, _, x in store.latest({})}
@@ -545,7 +545,7 @@ def test_every_write_failure_recovers_samples_and_catalog() -> None:
 
     def scenario(m: MemoryMedium) -> None:
         returned.clear()
-        log = TenantLog(m, segment_size=64)
+        log = LogWriter(m, segment_size=64)
         store = TimeSeriesStore(log)
         for t in (1, 2, 3):
             for name in ("a", "b"):
@@ -569,7 +569,7 @@ def test_every_write_failure_during_reconciliation_recovers() -> None:
         # Records written to the WAL alone, as a crash before the catalog leaves them.
         log.close()
         for i in range(1, 4):
-            data = TenantLog.encode([_definition(i)]).data
+            data = LogWriter.encode([_definition(i)]).data
             medium_tools.append_record(m, _segment(0), RecordType.EVENTS, data)
         _recovered(m)
 
@@ -589,7 +589,7 @@ def test_every_write_failure_during_reconciliation_recovers() -> None:
 
 def test_a_new_log_begins_catalog_generation_zero_with_an_empty_base() -> None:
     m = MemoryMedium()
-    log = TenantLog(m, new_log_id=lambda: bytes(range(16)))
+    log = LogWriter(m, new_log_id=lambda: bytes(range(16)))
     list(log.recover()[1])
     log.finish_recovery()
     assert CATALOG == "series.00000000000000000000.catalog"
@@ -679,7 +679,7 @@ def segment_records(m: Medium, start: int) -> list[tuple[int, int, bytes]]:
     return list(m.open(_segment(start), start).recover(strict=True))
 
 
-def seal(log: TenantLog, m: MemoryMedium, start: int) -> tuple[bytes, int]:
+def seal(log: LogWriter, m: MemoryMedium, start: int) -> tuple[bytes, int]:
     """begin, write in two slices, seal: the `.col` complete beside the `.seg`;
     its physical hash and size, as the seal returns them."""
     built = compacted.build(log.log_id, start, segment_records(m, start))
@@ -691,11 +691,11 @@ def seal(log: TenantLog, m: MemoryMedium, start: int) -> tuple[bytes, int]:
     return sealed
 
 
-def _end(log: TenantLog, start: int) -> int:
+def _end(log: LogWriter, start: int) -> int:
     return next(s.end for s in log.segments() if s.start == start)
 
 
-def compacted_fact(log: TenantLog, start: int, sealed: tuple[bytes, int]) -> SegmentCompacted:
+def compacted_fact(log: LogWriter, start: int, sealed: tuple[bytes, int]) -> SegmentCompacted:
     fact = SegmentCompacted(start, _end(log, start), *sealed)
     log.append(fact)
     return fact
@@ -704,13 +704,13 @@ def compacted_fact(log: TenantLog, start: int, sealed: tuple[bytes, int]) -> Seg
 _forget = forget
 
 
-def _delete(log: TenantLog, start: int) -> None:
+def _delete(log: LogWriter, start: int) -> None:
     """Retention's deletion of the oldest closed segment `start`: its fact, then the delete."""
     forget(log, start)
     log.delete_segment(start)
 
 
-def compact(log: TenantLog, m: MemoryMedium, start: int) -> None:
+def compact(log: LogWriter, m: MemoryMedium, start: int) -> None:
     compacted_fact(log, start, seal(log, m, start))
     log.retire_segment(start)
 
@@ -842,7 +842,7 @@ def test_recovery_with_both_forms_by_fact_keeps_the_col() -> None:
     before, oldest = list(log.replay(0)), log.segments()[0]
     fact = compacted_fact(log, 0, seal(log, m, 0))
     m = m.crash()  # after the fact, before the `.seg` was deleted
-    log = TenantLog(m, segment_size=64, full_read=True)  # segment 0 is older than the hot tail
+    log = LogWriter(m, segment_size=64, full_read=True)  # segment 0 is older than the hot tail
     found = medium_tools.files(m)
     assert [r.event for r in log.recover()[1]] == [*(r.event for r in before), fact]
     # Read from the `.seg` (docs/adr/0040, "Recovery"); the `.seg` goes only in
@@ -863,7 +863,7 @@ def test_recovery_with_both_forms_without_a_fact_keeps_the_seg() -> None:
     log = _recovered(m)
     seal(log, m, 0)
     m = m.crash()  # sealed, but the fact never became durable
-    log = TenantLog(m, segment_size=64, full_read=True)  # segment 0 is older than the hot tail
+    log = LogWriter(m, segment_size=64, full_read=True)  # segment 0 is older than the hot tail
     found = medium_tools.files(m)
     assert list(log.recover()[1]) == before
     assert medium_tools.files(m) == found
@@ -1207,7 +1207,7 @@ def test_an_unfinished_col_with_a_fact_is_refused_and_closed() -> None:
     m.replace(compacted_name(0), m.content(compacted_name(0))[:-1])
     _refused_as_found(m, "its .col is unfinished")
     spy = medium_tools.PortSpy(m)
-    log = TenantLog(spy, segment_size=64)
+    log = LogWriter(spy, segment_size=64)
     with pytest.raises(WALCorrupted):
         list(log.recover()[1])
     log.close()
@@ -1241,7 +1241,7 @@ def test_a_segment_the_audit_never_heard_of_outlives_a_restart() -> None:
     m = MemoryMedium()
     log = _recovered(m, segment_size=1)
     defined = SeriesDefined(SeriesId(1), Labels.of(CPU))
-    write = TenantLog.encode([defined, SampleAppended(SeriesId(1), Sample(1, 1.0))])
+    write = LogWriter.encode([defined, SampleAppended(SeriesId(1), Sample(1, 1.0))])
     list(log.append_encoded([write]))
     log.close()
     log = _recovered(m, segment_size=1)
@@ -1567,7 +1567,7 @@ def test_reading_the_audit_before_recovery_is_refused(read: str) -> None:
     m = MemoryMedium()
     rolled_log(m)
     before = medium_tools.files(m)
-    log = TenantLog(m)
+    log = LogWriter(m)
     with pytest.raises(RuntimeError, match="read every recovered event"):
         getattr(log, read)()
     assert medium_tools.files(m) == before
@@ -1581,7 +1581,7 @@ AFTER_RECOVER = "Once recover was called"
 def _after_recover() -> list[str]:
     return sorted(
         name
-        for name, member in vars(TenantLog).items()
+        for name, member in vars(LogWriter).items()
         if not name.startswith("_")
         and callable(member)
         and (inspect.getdoc(member) or "").startswith(AFTER_RECOVER)
@@ -1600,7 +1600,7 @@ def test_every_read_documented_after_recover_refuses_before_it(read: str) -> Non
     m = MemoryMedium()
     rolled_log(m)
     before = medium_tools.files(m)
-    log = TenantLog(m)
+    log = LogWriter(m)
     parameters = list(inspect.signature(getattr(log, read)).parameters.values())
     assert all(p.annotation in {int, "int"} for p in parameters), parameters
     with pytest.raises(RuntimeError, match="recover first"):
@@ -1610,7 +1610,7 @@ def test_every_read_documented_after_recover_refuses_before_it(read: str) -> Non
 
 def test_begin_compaction_before_recovery_is_refused() -> None:
     with pytest.raises(RuntimeError, match="recovered"):
-        TenantLog(MemoryMedium()).begin_compaction(0)
+        LogWriter(MemoryMedium()).begin_compaction(0)
 
 
 def test_write_seal_and_retire_need_an_open_compaction() -> None:

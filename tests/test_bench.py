@@ -126,7 +126,7 @@ def test_group_commit_changes_no_decision_and_syncs_once_per_scrape(
     # scrape that produced a transition, plus the ConfigApplied push's store
     # writes when it starts with its checks, plus each pass's 5 to start a
     # log: the new segment's recovery, its header, snapshot and snapshot
-    # end (TenantLog._start_segment), and the log's recovery of it.
+    # end (LogWriter._start_segment), and the log's recovery of it.
     delivering = len({t for _, t, *_ in batched.transitions})
     segment = [p for p in syncs if p.endswith(".seg")]
     assert len(segment) == 2 * workload.duration + delivering + 1 + 2 * 5

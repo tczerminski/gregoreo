@@ -24,7 +24,6 @@ share only what is in this package.
   `log_reader.py`, `LogReader`, the replay, and `files_check.py`,
   `FilesCheck`, the files held to what the replay said; over
   `segments.py`, `catalog.py` and `log_checks.py`; and `layout_read.py`),
-  the log written (`tenant_log.py`, `TenantLog`, over that reader),
   and the audit's follower with its second look (`audit_follower.py`,
   `second_look.py`). Which file holds which format:
   [formats.md](docs/formats.md).
@@ -45,16 +44,14 @@ The package writes nothing on its own. A fact is written to the WAL by
 through the same types and the same `LogReader`, which has no method that
 writes. Who opens a log how:
 
-- `ingest` opens `TenantLog`, the writer: it reads the log through a
-  `LogReader` and takes over what that found, its open files included.
-  It holds the directory's lock.
+- `ingest` opens `LogWriter`, its own class and the only one that writes: it
+  reads the log through a `LogReader` and takes over what that found, its
+  open files included. It holds the directory's lock.
 - `query` and `verify` open a `LogReader`. `verify`'s full read gives one
   to a store, which then takes no writes.
 
 Every process but `ingest` opens its `DiskMedium` with `read_only=True`,
-which creates, writes and syncs nothing. `TenantLog` itself is the
-package's one exception to "writes nothing", until it moves to `ingest`
-(ADR 0065).
+which creates, writes and syncs nothing.
 
 ## Running and testing
 

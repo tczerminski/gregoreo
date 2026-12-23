@@ -15,7 +15,7 @@ would leave in the hot tail), for each `COL_RECORD_TARGET` asked for
    child does (not timed: the child's CPU, not `ingest`'s);
 3. the records are appended, one by one, to a new `.col` on a
    `DiskMedium` in a temporary directory beside DATA (the same disk), as
-   `TenantLog.write_compaction` appends them in `ingest`: each
+   `LogWriter.write_compaction` appends them in `ingest`: each
    append written, checked by `fstat` and synced (`fdatasync`; Linux only,
    ADR 0052). That time is what `ingest` spends per roll on
    the `.col`, split into slices between requests.

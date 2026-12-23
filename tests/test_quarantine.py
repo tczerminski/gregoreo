@@ -48,10 +48,10 @@ from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.segments import base_of
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import restart_tools
 from tests.drawn_types import rule
 from tests.faults import for_each_failure
@@ -62,9 +62,9 @@ from tests.stores import (
     open_disk_store,
     open_test_store,
     quarantined_check,
-    tenant_log,
     whole_records,
     with_log,
+    writer_of,
     written,
 )
 from tests.test_broad_handlers import Dies
@@ -510,7 +510,7 @@ def test_a_fact_written_between_two_records_of_a_batch_is_seen_between_them(
         for index, encoded in enumerate(batch):
             yield range(index, index + 1), encoded.data
 
-    monkeypatch.setattr("gregoreo.facts.infrastructure.tenant_log.pack_events", one_per_record)
+    monkeypatch.setattr("gregoreo.ingest.infrastructure.log_writer.pack_events", one_per_record)
     medium, seen = MemoryMedium(), Seen()
     store = _memory_store([BuggyCheck(), seen], medium=medium)
     store.append_batch([(CPU, 1, 0.5), (CPU, 2, POISON), *((CPU, t, 0.1) for t in range(3, 9))])
@@ -667,7 +667,7 @@ def _open(
     every few batches ("rolled": a restart starts from a snapshot)."""
     default = 64 << 20 if kind == "unrolled" else _SEGMENT
     full_read = kw.pop("full_read", False)
-    log = TenantLog(medium, kw.pop("segment_size", default), full_read=full_read)
+    log = LogWriter(medium, kw.pop("segment_size", default), full_read=full_read)
     try:
         return with_log(TimeSeriesStore(log, checks, notifier, clock, **kw), log)
     except BaseException:
@@ -678,7 +678,7 @@ def _open(
 def _logged(medium: MemoryMedium) -> list[Any]:
     """Every retained event, as a restart would read it; `medium` stays alive."""
     copy = copy_of(medium)
-    log = TenantLog(copy, _SEGMENT, full_read=True)
+    log = LogWriter(copy, _SEGMENT, full_read=True)
     try:
         return list(log.recover()[1])
     finally:
@@ -1008,7 +1008,7 @@ def test_a_check_held_by_the_snapshot_is_restored_then_taken_out_at_its_fact() -
         failed = written(store, CPU, t + 3, 1.0)
     store.close()
     medium = medium.crash()
-    snapshot = TenantLog(copy_of(medium), 400).recover()[0]
+    snapshot = LogWriter(copy_of(medium), 400).recover()[0]
     assert Flaky().identity in snapshot.checks
     assert snapshot.lsn <= between[0]
     check = Flaky()
@@ -1051,7 +1051,7 @@ class _Watching(TimeSeriesStore):
 
     seen: ClassVar[list[Any]] = []
 
-    def __init__(self, log: TenantLog, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, log: LogWriter, *args: Any, **kwargs: Any) -> None:
         append = log.append
 
         def noted(event: Any) -> list[Recorded[Any]]:
@@ -1078,10 +1078,10 @@ def test_replay_opens_no_problem_for_an_unconfigured_identity(kind: str) -> None
     store.close()
     medium = medium.crash()
     if kind == "rolled":
-        snapshot = TenantLog(copy_of(medium), _SEGMENT).recover()[0]
+        snapshot = LogWriter(copy_of(medium), _SEGMENT).recover()[0]
         assert [type(p.event) for p in snapshot.problems] == [CheckQuarantined]
     _Watching.seen = []
-    log = TenantLog(medium, _SEGMENT)
+    log = LogWriter(medium, _SEGMENT)
     _Watching(log, [], None, lambda: 1_234)
     assert _Watching.seen == [()]
 
@@ -1182,7 +1182,7 @@ def test_a_snapshot_section_of_a_check_quarantined_before_it_is_not_restored() -
     with _bad_environment():
         poisoned = written(store, CPU, 2, 1.0)
     forge_snapshots(
-        tenant_log(store),
+        writer_of(store),
         lambda taken: dataclasses.replace(
             taken, checks={**taken.checks, Flaky().identity: Flaky().snapshot()}
         ),
@@ -1192,7 +1192,7 @@ def test_a_snapshot_section_of_a_check_quarantined_before_it_is_not_restored() -
     store.close()
     medium = medium.crash()
     newest = max(n for n in medium.names() if n.startswith("wal/"))
-    snapshot = TenantLog(copy_of(medium), _SEGMENT).recover()[0]
+    snapshot = LogWriter(copy_of(medium), _SEGMENT).recover()[0]
     assert newest.endswith(f"{snapshot.lsn:020d}.seg")
     assert Flaky().identity in snapshot.checks
     store = _open("rolled", medium, [Flaky()])
@@ -1239,7 +1239,7 @@ def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past: in
     medium = MemoryMedium()
     _open("rolled", medium, [Check("cpu_high", CPU, 0.9)]).close()
     medium = medium.crash()
-    log = TenantLog(medium, _SEGMENT)
+    log = LogWriter(medium, _SEGMENT)
     list(log.recover()[1])
     log.finish_recovery()
     end = log.segments()[-1].end
@@ -1326,7 +1326,7 @@ def test_a_crash_around_a_quarantine_fact_recovers_to_one_fact_audited_once(
     assert [type(e) for e in every].count(CheckQuarantinedEntry) == 1
 
     def check(medium: MemoryMedium) -> None:
-        log = TenantLog(copy_of(medium), _SEGMENT)
+        log = LogWriter(copy_of(medium), _SEGMENT)
         try:
             list(log.recover()[1])
             log.finish_recovery()

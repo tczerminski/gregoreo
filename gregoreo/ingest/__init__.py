@@ -4,10 +4,10 @@ from gregoreo.facts.domain import Projection
 from gregoreo.facts.domain.checks import MalformedState
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 
 
 def open_store(
@@ -20,7 +20,7 @@ def open_store(
 ) -> TimeSeriesStore:
     """The composition root: a shard's store over a medium, recovered on construction.
 
-    `TenantLog` over `medium` (a `DiskMedium` in production, docs/adr/0039):
+    `LogWriter` over `medium` (a `DiskMedium` in production, docs/adr/0039):
     segments of `config.segment_size`, the series catalog, a snapshot at each
     segment's start and the audit log (docs/adr/0025, 0027, 0031).
     `config.retention` is the TTL and disk limit (docs/adr/0029), `config.scrapers`
@@ -55,7 +55,7 @@ def open_store(
     if notifier is None:
         raise TypeError("open_store needs a notifier; ingest uses Refusing")
     return open_store_over(
-        TenantLog(medium, config.segment_size),
+        LogWriter(medium, config.segment_size),
         [*config.checks, *projections],
         notifier,
         clock,
@@ -93,7 +93,7 @@ def open_memory_store(
     (tests/stores.py), which also keep the store's log for the test to read.
     """
     return open_store_over(
-        TenantLog(medium, segment_size),
+        LogWriter(medium, segment_size),
         projections,
         notifier,
         clock,
@@ -103,7 +103,7 @@ def open_memory_store(
 
 
 def open_store_over(
-    log: TenantLog,
+    log: LogWriter,
     projections: Iterable[Projection],
     notifier: Notifier | None,
     clock: Callable[[], int] | None,

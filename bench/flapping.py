@@ -54,9 +54,9 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import decode_segment_header
 from gregoreo.facts.infrastructure.segments import base_of, segment_name
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, parse_records
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 
 SHAPES = ("periodic", "jittered", "random")
 STEP_MS = 15_000
@@ -104,7 +104,7 @@ def _run(
         # A fixed clock: the facts' wall times are the only clock reads, and
         # their size doesn't depend on the value, but the sizes then repeat.
         # The bytes don't: each store gets a random log id.
-        with TimeSeriesStore(TenantLog(medium, SEGMENT_SIZE), checks, clock=lambda: 0) as store:
+        with TimeSeriesStore(LogWriter(medium, SEGMENT_SIZE), checks, clock=lambda: 0) as store:
             for batch in _scrapes(series, samples, shape):
                 store.append_batch(batch)
         names = medium.names()
@@ -122,7 +122,7 @@ def _run(
         col += sum(HEADER_SIZE + len(payload) for _, payload in built.records)
     end = starts[-1] if starts else 0
     with DiskMedium(directory, base_of, read_only=True) as medium:
-        log = TenantLog(medium, full_read=True, read_only=True)
+        log = LogWriter(medium, full_read=True, read_only=True)
         try:
             events = list(log.recover()[1])
         finally:

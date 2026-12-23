@@ -745,7 +745,7 @@ def _stored_in(
     """Write one request into a fresh store; return its segment's records, bytes and all.
 
     All but the segment's header: it holds the log's id, random per log
-    (TenantLog), so two logs never agree on it, whatever they store.
+    (LogWriter), so two logs never agree on it, whatever they store.
     """
     store = open_disk_store(tmp_path / name, [], _Recorder())
     headers = Message()

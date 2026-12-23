@@ -808,7 +808,7 @@ def test_a_copy_that_ends_the_process_reaches_the_waiter() -> None:
 
 def test_a_retention_of_the_active_segment_is_refused_and_changes_nothing() -> None:
     # Retention deletes the oldest closed segment, never the active one
-    # (RetentionForced, TenantLog.append refuses any other). A feed that
+    # (RetentionForced, LogWriter.append refuses any other). A feed that
     # names the active segment anyway is refused, as an event before any
     # segment is: dropped, the hot tail's other segment would become the
     # active one and the next sample would fold into a closed segment.

@@ -35,10 +35,10 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.faults import for_each_failure
 from tests.stores import holds
 
@@ -77,7 +77,7 @@ def mem_high() -> Check:
 
 def events(m: MemoryMedium) -> list[Recorded]:
     """Every event a restart would read (no store may be open on `m`)."""
-    log = TenantLog(m)
+    log = LogWriter(m)
     try:
         return list(log.recover()[1])
     finally:
@@ -272,7 +272,7 @@ def test_a_closing_is_recorded_as_a_delivery_with_no_group() -> None:
 def test_config_applied_records_the_sha() -> None:
     m = MemoryMedium()
     checks = [mem_high(), cpu_high()]
-    with TimeSeriesStore(TenantLog(m), checks, clock=lambda: 42, config_sha="abc123"):
+    with TimeSeriesStore(LogWriter(m), checks, clock=lambda: 42, config_sha="abc123"):
         pass
     [applied] = configs(m)
     assert applied.event == ConfigApplied(

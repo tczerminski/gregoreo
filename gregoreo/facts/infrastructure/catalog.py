@@ -3,7 +3,7 @@ generation read whole and checked.
 
 Bytes and records only: which generation is current, when one is written and
 what the log says of its entries is the log's business (open_log.py,
-log_reader.py, tenant_log.py).
+log_reader.py, and the writer in `ingest`).
 """
 
 import hashlib
@@ -191,7 +191,7 @@ def defined_below(
     TTL, with the series' labels (docs/adr/0031). The catalog keeps the definition
     and the entry to keep the series dropped and for recovery to check
     (Lineage), until the catalog is rewritten without them; and the IDs
-    still count (TenantLog.next_series_id), so none is handed out again.
+    still count (`next_series_id` in the header), so none is handed out again.
 
     Options were replaying the entry as a SeriesDropped (the entry has no
     reason, note or time, so stand-ins: a made-up fact an audit projection

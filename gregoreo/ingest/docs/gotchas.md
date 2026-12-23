@@ -312,7 +312,7 @@ recorded. A gotcha that spans packages stays in the root
   sample anyone wanted is lost. The cost is disk, a `.seg`'s size instead of
   a `.col`'s, bounded by the TTL. Choosing a younger segment would leave a
   `.seg` among the `.col`s.
-- **Where:** `TenantLog.compactable`, `Compactor.step`; `tests/test_kill9.py`
+- **Where:** `LogWriter.compactable`, `Compactor.step`; `tests/test_kill9.py`
   pauses its sender for this reason; ADR
   [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("Compaction under a
   sustained overload").

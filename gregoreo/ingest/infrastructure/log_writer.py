@@ -1,6 +1,10 @@
-"""A shard's log: WAL segments and the series catalog over a medium (docs/adr/0025),
-each segment beginning with a header and a snapshot (docs/adr/0027), a closed
-one kept as a `.seg` or compacted to a `.col` (segment compaction)."""
+"""The only class that writes a shard's log, in the only process that may
+(docs/adr/0032): `LogWriter`.
+
+WAL segments and the series catalog over a medium (docs/adr/0025), each segment
+beginning with a header and a snapshot (docs/adr/0027), a closed one kept as a
+`.seg` or compacted to a `.col` (segment compaction).
+"""
 
 import hashlib
 import itertools
@@ -85,7 +89,7 @@ def empty_snapshot(lsn: int) -> Snapshot:
     return Snapshot(lsn, {}, (), -1, OpenAlertsState((), ()), {}, None)
 
 
-class TenantLog:
+class LogWriter:
     """The store's EventLog over a medium: WAL segments plus the series catalog.
 
     Segments: the WAL cut into files named by their first LSN. LSNs stay the
@@ -218,7 +222,7 @@ class TenantLog:
         # reference log that keeps the `.seg`, tests/stores.py's KeepingLog,
         # keeps the fact too). Filled by recovery and by `append`.
         self._facts: dict[int, SegmentCompacted] = {}
-        self._compaction: TenantLog.Compaction | None = None
+        self._compaction: LogWriter.Compaction | None = None
         # The closed segments retained, oldest first, each as the next roll's
         # snapshot will name it (docs/adr/0042, "The manifest: a snapshot
         # section" and "Every deletion is a fact before its file goes"): the
@@ -610,9 +614,9 @@ class TenantLog:
         file = self._medium.open(name)
         with closed_on_failure(file):
             list(file.recover())  # a new file: no records; sets its end
-        self._compaction = TenantLog.Compaction(start, file)
+        self._compaction = LogWriter.Compaction(start, file)
 
-    def _open_compaction(self) -> TenantLog.Compaction:
+    def _open_compaction(self) -> LogWriter.Compaction:
         if self._compaction is None:
             raise ValueError("no compaction is open")
         return self._compaction

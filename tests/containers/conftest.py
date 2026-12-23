@@ -80,7 +80,6 @@ from gregoreo.facts.domain.delivery import Delivered, Receipt
 from gregoreo.facts.domain.events import ConfigApplied, Recorded
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import (
     WRITE_PATH,
@@ -93,6 +92,7 @@ from gregoreo.ingest.application.config import Config, load_config
 from gregoreo.ingest.application.delivery import Notifier
 from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.containers.targets import MetricsTarget
 
 # Pinned by version and digest, as the actions in ci.yml are: a tag can be
@@ -531,7 +531,7 @@ class Gregoreo:
             # closed segment and the active one, ADR 0042), so the events of
             # older segments, the config and scrapers' config facts written at
             # the first start among them, would be missing from what the test counts.
-            log = TenantLog(medium, self.config.segment_size, full_read=True)
+            log = LogWriter(medium, self.config.segment_size, full_read=True)
             try:
                 _, entries = log.recover()
                 return list(entries)

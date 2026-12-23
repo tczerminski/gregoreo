@@ -340,7 +340,7 @@ def _base_name(base: ast.expr) -> str | None:
 def _overridden(hooks: dict[str, str]) -> set[tuple[str, str]]:
     """(class name, method name) for each method a class in `hooks` overrides:
     every class it inherits from, through the classes of `hooks` themselves
-    (`KeepAll(Reference)`, `Reference(KeepingLog)`, `KeepingLog(TenantLog)`),
+    (`KeepAll(Reference)`, `Reference(KeepingLog)`, `KeepingLog(LogWriter)`),
     by simple name."""
     classes: dict[str, list[tuple[list[str], list[str]]]] = {}
     for path, source in hooks.items():
@@ -425,7 +425,7 @@ def private_overrides(sources: dict[str, str], hooks: dict[str, str]) -> list[st
     patched private does, and which `SLF` accepts (the override and its
     `super()._x()` belong to the subclass). Inheritance is followed through the
     classes of both, by simple name, as the closure guard follows it
-    (`Reference(KeepingLog)`, `KeepingLog(TenantLog)`); the nearest class of
+    (`Reference(KeepingLog)`, `KeepingLog(LogWriter)`); the nearest class of
     `sources` that defines the method is named. One row per override, a second
     override of an already listed method a row of its own. Sorted, one line
     each: `path Class._x (Base)`; no line number, so an edit above the class

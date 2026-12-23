@@ -1,6 +1,6 @@
 """A power cut at every system call of a store on disk (docs/adr/0039).
 
-The memory model's sweeps (tests/faults.py) prove TenantLog's rules over
+The memory model's sweeps (tests/faults.py) prove LogWriter's rules over
 MemoryMedium; they can't see DiskMedium's own calls: a create whose
 directory was never synced, an unlink a power cut undoes, bytes written but
 not yet synced. Here every call DiskMedium and WriteAheadLog make goes
@@ -28,9 +28,9 @@ from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.segments import base_of
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.disk_faults import ALLOCATING, CachingOps, for_each_syscall_failure
 from tests.explain_store import Receipts
 from tests.serving import Exited, post_body, start_serving
@@ -350,7 +350,7 @@ def test_a_forgotten_unlink_sync_is_repaired_by_its_deletion_fact() -> None:
     # catalog generation that outlived it. Its RetentionForced was durable
     # before the unlink, in the active segment, so the next start deletes it
     # again; and a start deletes such a segment unread (its catalog check is
-    # the full read's, `verify`'s, see TenantLog.delete_segment). Before,
+    # the full read's, `verify`'s, see LogWriter.delete_segment). Before,
     # that delete read it, found definitions the catalog had let go, and
     # refused: the sweep caught this mutant so. Now the mutant is repaired,
     # not caught, and the sync after an unlink stays for the window before
@@ -758,7 +758,7 @@ def _deciding_store(m: DiskMedium, checks: list[Any] | None = None) -> TimeSerie
 
     checks = _deciding_checks() if checks is None else checks
     # One log ID for every run, so the references' `.col` hashes are the crashed runs'.
-    log = TenantLog(m, _DECIDING_SIZE, new_log_id=lambda: bytes(16))
+    log = LogWriter(m, _DECIDING_SIZE, new_log_id=lambda: bytes(16))
     try:
         return with_log(TimeSeriesStore(log, checks, restart_tools.down(), Clock(1_000)), log, m)
     except BaseException:
@@ -1026,7 +1026,7 @@ def _sweep_history(root: Path, ops: FileOps) -> None:
         m = DiskMedium(root, base_of, ops=ops)
         try:
             s = ingest.open_store_over(
-                TenantLog(m, _SWEEP_SEGMENT_SIZE),
+                LogWriter(m, _SWEEP_SEGMENT_SIZE),
                 _sweep_checks(),
                 Receipts(),
                 Clock(1_000),

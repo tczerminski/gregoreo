@@ -45,12 +45,12 @@ from gregoreo.facts.infrastructure.event_log import (
 )
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import SegmentInfo
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.store import EventLog
 from gregoreo.ingest.domain.registry import SeriesRegistry
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools, restart_tools
 from tests import test_snapshots as snap
 from tests.drawn_types import rule
@@ -119,7 +119,7 @@ class _LSNRecorder:
         self.entries.append((entry.lsn, entry.event))
 
 
-class Uncompacted(TenantLog):
+class Uncompacted(LogWriter):
     """A log whose catalog is never compacted (docs/adr/0030): what a crash
     between a drop's segment's delete and the compaction leaves, for as
     long as a test needs it; and the catalog before generations, that only grew."""
@@ -137,7 +137,7 @@ def _store(
     notifier: Notifier | None = None,
     *,
     segment_size: int = 32,
-    log: Callable[..., EventLog[Encoded]] = TenantLog,
+    log: Callable[..., EventLog[Encoded]] = LogWriter,
 ) -> TimeSeriesStore:
     shard_log = log(m, segment_size, new_log_id=lambda: LOG)
     return with_log(
@@ -718,7 +718,7 @@ def test_a_dropped_series_stays_dropped_after_a_restart() -> None:
         s.append(_host("b"), 1000, 1.0)
         clock.now = 1200
         s.append(_host("b"), 1200, 1.0)
-    for log in (TenantLog, FullReplay):
+    for log in (LogWriter, FullReplay):
         with _store(m.crash(), clock, Retention(ttl_ms=100), log=log) as s:
             assert [labels for _, labels, _ in s.latest(CPU)] == [Labels.of(_host("b"))]
 
@@ -1017,7 +1017,7 @@ class KeepAll(snap.Reference):
     """
 
     class Log(KeepingLog):
-        """The TenantLog inside (FullReplay.Log): its listing, deletes and
+        """The LogWriter inside (FullReplay.Log): its listing, deletes and
         compactions read that log's own state (its files, its open job)."""
 
         def __init__(self, *args: Any, gone: list[int], **kwargs: Any) -> None:
@@ -1095,7 +1095,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     def start(self) -> None:
         checks = self._checks()  # the reference's held to their start's hot tail
         logs: tuple[EventLog[Encoded], EventLog[Encoded]] = (
-            TenantLog(self.media[0], snap.SIZE, new_log_id=lambda: LOG),
+            LogWriter(self.media[0], snap.SIZE, new_log_id=lambda: LOG),
             KeepAll(
                 self.media[1],
                 snap.SIZE,
@@ -1384,7 +1384,7 @@ def _changes(store: TimeSeriesStore) -> list[ScrapingLeaderChanged]:
     return [r.event for r in log_of(store).replay(0) if isinstance(r.event, ScrapingLeaderChanged)]
 
 
-def _churn(log: type[TenantLog], limit: int | None) -> tuple[int, list[Any], list[int]]:
+def _churn(log: type[LogWriter], limit: int | None) -> tuple[int, list[Any], list[int]]:
     """A new series every ms, written once: each goes quiet and the TTL drops
     it. Returns how many segments the log kept (counted before the store
     closes: a closed log's files refuse every call), every RetentionForced
@@ -1415,10 +1415,10 @@ def test_churn_no_longer_makes_the_disk_limit_delete_every_segment() -> None:
     # so under churn the log's size levels off: a limit set above that
     # level forces nothing, where a catalog that only grows ends up forcing
     # every closed segment out at every roll.
-    _, _, sizes = _churn(TenantLog, None)
+    _, _, sizes = _churn(LogWriter, None)
     assert max(sizes[100:]) <= max(sizes[:100])  # levelled off
     limit = 2 * max(sizes)
-    _, forced, _ = _churn(TenantLog, limit)
+    _, forced, _ = _churn(LogWriter, limit)
     assert forced == []
     grown, forced, _ = _churn(Uncompacted, limit)
     assert len(forced) > 50

@@ -40,12 +40,12 @@ from gregoreo.facts.infrastructure.catalog import (
 )
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.store import EventLog
 from gregoreo.ingest.domain.registry import DuplicateSeries, SeriesRegistry
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools, restart_tools
 from tests.faults import for_each_failure
 from tests.stores import (
@@ -56,9 +56,9 @@ from tests.stores import (
     holds,
     log_of,
     open_test_store,
-    tenant_log,
     whole_records,
     with_log,
+    writer_of,
     written,
 )
 from tests.test_compacted import with_offsets
@@ -87,7 +87,7 @@ def store_on(
     *,
     segment_size: int = 1 << 20,
     retention: Retention | None = None,
-    log: Callable[..., EventLog[Encoded]] = TenantLog,
+    log: Callable[..., EventLog[Encoded]] = LogWriter,
     scrapers: ScrapersConfig | None = None,
 ) -> TimeSeriesStore:
     shard_log = log(m, segment_size, new_log_id=lambda: LOG)
@@ -118,9 +118,9 @@ def _hosts(store: TimeSeriesStore) -> dict[str, SeriesId]:
     return {dict(labels.pairs)["host"]: sid for sid, labels, _ in store.latest(CPU)}
 
 
-def _log_only(m: Medium, *, full_read: bool = False) -> TenantLog:
+def _log_only(m: Medium, *, full_read: bool = False) -> LogWriter:
     """The medium's log, recovered, without a store: to write what a store never would."""
-    log = TenantLog(m, 1 << 20, full_read=full_read)
+    log = LogWriter(m, 1 << 20, full_read=full_read)
     list(log.recover()[1])
     log.finish_recovery()
     return log
@@ -234,7 +234,7 @@ def test_an_undelivered_firing_then_a_drop_delivers_both_in_order() -> None:
         assert all(isinstance(n, AlertTransition) for n in s.pending)  # no check removed
         owed = [(n.to_state, n.cause) for n in s.pending if isinstance(n, AlertTransition)]
         assert owed == [(FIRING, Cause.SAMPLE), (OK, Cause.SERIES_DROPPED)]
-    for log in (TenantLog, FullReplay):
+    for log in (LogWriter, FullReplay):
         notifier = restart_tools.Notifier()
         with store_on(m.crash(), Clock(), hot(), notifier, log=log):
             pass
@@ -319,7 +319,7 @@ def test_a_dropped_series_stays_dropped_after_restart_on_every_path() -> None:
     for t in range(2, 20):
         clock.now = t
         m = m.crash()
-        for log in (FullReplay, TenantLog):
+        for log in (FullReplay, LogWriter):
             m, other = medium_tools.fork(m)
             with store_on(other, clock, retention=ttl, segment_size=64, log=log) as s:
                 assert _hosts(s) == {"b": SeriesId(2)}
@@ -369,7 +369,7 @@ def test_an_aged_out_drop_reaches_nobody_as_an_event() -> None:
     # the registry, a configured or subscribed check, a plain projection,
     # or a reader of the log.
     m, clock, _ = _aged_out_drop()
-    for log in (TenantLog, FullReplay):
+    for log in (LogWriter, FullReplay):
         m, other = medium_tools.fork(m)
         recorder = Recorder()
         hot = Check("hot", CPU, 50.0)
@@ -401,7 +401,7 @@ def test_ids_are_not_reused_after_the_highest_aged_out_with_its_drop() -> None:
             s.append_batch([(host("a"), t, 1.0), (host("b"), t, 1.0)])
         assert log_of(s).segments()[0].start > drop
     m = m.crash()
-    for log in (TenantLog, FullReplay):
+    for log in (LogWriter, FullReplay):
         m, other = medium_tools.fork(m)
         with store_on(other, clock, segment_size=32, retention=_TTL, log=log) as s:
             assert _hosts(s) == {"a": SeriesId(1), "b": SeriesId(2)}
@@ -703,7 +703,7 @@ def _stale_snapshot(stale: str) -> MemoryMedium:
             # The newest samples alike, as the codec requires them to agree.
             times = {sid: sample.timestamp for sid, (sample, _) in newest.items()}
             forge_snapshots(
-                tenant_log(s),
+                writer_of(s),
                 lambda taken: dataclasses.replace(
                     taken, last_timestamps=times, newest_samples=newest
                 ),
@@ -858,7 +858,7 @@ def test_ids_are_not_reused_after_the_highest_was_compacted_away() -> None:
         SeriesId(1),
         SeriesId(2),
     ]
-    for log in (TenantLog, FullReplay):
+    for log in (LogWriter, FullReplay):
         m, other = medium_tools.fork(m)
         with store_on(other, clock, segment_size=32, retention=_TTL, log=log) as s:
             assert _hosts(s) == {"a": SeriesId(1), "b": SeriesId(2)}
@@ -984,7 +984,7 @@ def test_restart_after_the_drop_segment_is_gone_but_before_compaction_keeps_the_
     # anything of a: a stays dropped, and the next roll compacts.
     m, clock, _ = _aged_out_drop()
     assert medium_tools.generations(m) == [CATALOG]
-    for log in (TenantLog, FullReplay):
+    for log in (LogWriter, FullReplay):
         m, other = medium_tools.fork(m)
         later = Clock(clock.now + 1)
         with store_on(other, later, segment_size=32, retention=_TTL, log=log) as s:

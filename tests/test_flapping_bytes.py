@@ -23,7 +23,7 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import base_of
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.stores import memory_events
 from tests.test_drop_series import store_on
 from tests.test_retention import Clock
@@ -204,7 +204,7 @@ def test_the_bench_compacts_the_closed_segments_alone(
     directory = tmp_path / "second" / "with-check"
     active = _segments(directory)[-1]
     with DiskMedium(directory, base_of, read_only=True) as medium:
-        log = TenantLog(medium, full_read=True, read_only=True)
+        log = LogWriter(medium, full_read=True, read_only=True)
         try:
             events = list(log.recover()[1])
         finally:

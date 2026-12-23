@@ -40,11 +40,11 @@ from gregoreo.facts.infrastructure.segments import (
     compacted_name,
     segment_name,
 )
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.store import Log
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
 from tests.drawn_types import rule
 from tests.stores import (
@@ -81,7 +81,7 @@ def _store(
     *,
     segment_size: int = 64,
 ) -> TimeSeriesStore:
-    log = TenantLog(m, segment_size, new_log_id=lambda: LOG)
+    log = LogWriter(m, segment_size, new_log_id=lambda: LOG)
     try:
         return with_log(
             TimeSeriesStore(log, (), None, clock=clock or (lambda: 0), retention=retention), log, m
@@ -91,8 +91,8 @@ def _store(
         raise
 
 
-def _recovered(m: MemoryMedium, *, full_read: bool = False) -> TenantLog:
-    log = TenantLog(m, 64, new_log_id=lambda: LOG, full_read=full_read)
+def _recovered(m: MemoryMedium, *, full_read: bool = False) -> LogWriter:
+    log = LogWriter(m, 64, new_log_id=lambda: LOG, full_read=full_read)
     list(log.recover()[1])
     log.finish_recovery()
     return log
@@ -112,7 +112,7 @@ def derive(
 ) -> tuple[ManifestEntry, ...]:
     """A manifest advanced by the facts after it: what the log's must equal.
 
-    Written here again, apart from TenantLog's, so the two are compared:
+    Written here again, apart from LogWriter's, so the two are compared:
     a RetentionForced removes the oldest entry (it must name exactly that
     one), a SegmentCompacted turns its entry into the `.col` it names.
     """
@@ -144,7 +144,7 @@ def _chain(m: Medium, entry: ManifestEntry) -> bytes:
 
 def manifest_agrees(log: Log, m: Medium) -> None:
     """`log.manifest()` is the head's advanced by the facts, the files, and the chain."""
-    assert isinstance(log, TenantLog)
+    assert isinstance(log, LogWriter)
     manifest = log.manifest()
     active = log.segments()[-1].start
     _, head = read_head(m, active)
@@ -520,7 +520,7 @@ def test_recovery_completes_a_deletion_whose_file_remained() -> None:
 
 def test_a_roll_whose_snapshot_encode_raises_writes_nothing() -> None:
     m = MemoryMedium()
-    log = TenantLog(m, 32, new_log_id=lambda: LOG)
+    log = LogWriter(m, 32, new_log_id=lambda: LOG)
     # A store whose snapshot the codec refuses: a newest sample of no series.
     bad = {SeriesId(999): (Sample(0, 0.0), 0)}
     forge_snapshots(log, lambda taken: dataclasses.replace(taken, newest_samples=bad))

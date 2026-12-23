@@ -255,8 +255,8 @@ _CODE_STATE = CODE_STATE
 # then the payload. A segment's chain hash (PREV_HASH, docs/adr/0027), a
 # catalog generation's CATALOG_END and a `.col` file's physical hash all hash
 # records this way. Here, with the record codec: segments.py, catalog.py,
-# compacted.py and tenant_log.py all hash with it, and all import this module
-# already. The option was a copy where each hashes (definitions of one chain
+# compacted.py and the writer (`ingest`) all hash with it, and all import this
+# module already. The option was a copy where each hashes (definitions of one chain
 # that must agree, nothing making them).
 _HASHED = struct.Struct("<QBI")
 
@@ -266,7 +266,7 @@ def hash_record(hasher: hashlib._Hash, lsn: int, rtype: int, payload: bytes) -> 
     hasher.update(payload)
 
 
-# Which log a file belongs to (docs/adr/0027): see tenant_log, which makes it.
+# Which log a file belongs to (docs/adr/0027): the writer (`ingest`) makes it.
 LOG_ID_SIZE = 16
 HASH_SIZE = hashlib.sha256().digest_size
 # SEGMENT_HEADER payload: LOG_ID|START_LSN|PREV_HASH (docs/adr/0027; segments
@@ -311,12 +311,12 @@ class Encoded:
     newest: int | None = None
 
 
-# The payload codec of WAL records, used by the log (log_reader.py, tenant_log.py), the audit
-# log and the snapshot codec. Functions over bytes, not a log class: what
+# The payload codec of WAL records, used by the log (log_reader.py, the writer in `ingest`),
+# the audit log and the snapshot codec. Functions over bytes, not a log class: what
 # writes the records decides where they go (the active segment, the catalog,
 # the audit), and functions only know the format. The single-file log that
 # also lived here (WalEventLog) is removed, docs/adr/0039: one write path,
-# TenantLog.
+# `ingest`'s.
 
 
 def encode_events(events: Sequence[DomainEvent | Decision]) -> Encoded:

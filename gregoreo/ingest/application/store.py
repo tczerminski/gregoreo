@@ -416,7 +416,7 @@ class TimeSeriesStore:
         # apart) or this. Cost: isinstance sees names only (open_store_over).
         self._writer: Log | None = None
         if isinstance(log, EventLog):
-            # The encoding is the log's own (bytes for a TenantLog), so it is bound
+            # The encoding is the log's own (bytes for a LogWriter), so it is bound
             # here, once; the store holds the port as `Log`, without it. Options were
             # a store generic in it (the port is invariant in it: no default fits every
             # log, and each of the 139 annotations naming TimeSeriesStore would need
@@ -691,7 +691,7 @@ class TimeSeriesStore:
                 else:
                     first = self._log.first_snapshot()
                     # The port's contract: a log with segments gives their first
-                    # snapshot (TenantLog raises rather than give none). One that
+                    # snapshot (LogWriter raises rather than give none). One that
                     # breaks it is refused, as a damaged snapshot is.
                     if first is None:
                         raise MalformedState(f"segment {at}: no snapshot to replay from")
@@ -984,7 +984,7 @@ class TimeSeriesStore:
         # were the newest (what checks do: faster, but `last_seen` would
         # need the samples before it too, and nothing would check that the
         # log's changes lead to it) or the oldest (this): one
-        # path for live and replay, and the log (TenantLog) checks every
+        # path for live and replay, and the log (LogWriter) checks every
         # change against the leader it replaces and every later snapshot's
         # leaders against the replay. The cost: an `observe` per replayed
         # sample, a dict lookup when there is no scrapers' config.
@@ -1017,7 +1017,7 @@ class TimeSeriesStore:
         # for the audit), looking ahead in `entries` (an iterator, read
         # once) or completing the fact when replay reaches the sample
         # (this). The log refuses a change its record doesn't follow with a
-        # sample (TenantLog), so the next SampleAppended is that sample. If
+        # sample (LogWriter), so the next SampleAppended is that sample. If
         # one were missing anyway, the fact would stay without a sample and
         # the audit's encoder refuses it before writing anything.
         pending: int | None = None
@@ -1710,7 +1710,7 @@ class TimeSeriesStore:
         """Delete the oldest closed segment; a compaction of it is cancelled with it."""
         # Retention wins over compaction (docs/adr/0040, "Retention cancels an
         # open job"): the log deletes the segment's `.col` being written along
-        # with its `.seg` (TenantLog.delete_segment), and the store forgets the
+        # with its `.seg` (LogWriter.delete_segment), and the store forgets the
         # job, so the caller's next compaction_* call for it answers False and
         # the caller drops it. Options were refusing to delete a segment under
         # compaction (a slow or hung builder would then hold back a disk limit,

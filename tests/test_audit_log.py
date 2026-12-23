@@ -88,10 +88,10 @@ from gregoreo.facts.infrastructure.audit_log import (
 from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
 from gregoreo.facts.infrastructure.event_log import RecordType, encode_scraping_leader_changed
 from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog, empty_snapshot
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import audit_entries as ae
 from tests import restart_tools
 from tests.faults import for_each_failure
@@ -377,7 +377,7 @@ def _uncrashed() -> list[Any]:
 
 def _config_in_force(m: MemoryMedium) -> Callable[[], list[Check]]:
     """The checks the log's last ConfigApplied names, so a restart writes none."""
-    log = TenantLog(m, 200)
+    log = LogWriter(m, 200)
     try:
         # The snapshot's, unless one follows it: retention may have deleted
         # the segment of the last ConfigApplied.
@@ -395,7 +395,7 @@ def _config_in_force(m: MemoryMedium) -> Callable[[], list[Check]]:
 
 
 def _wal_end(m: MemoryMedium) -> int:
-    log = TenantLog(m, 200)
+    log = LogWriter(m, 200)
     try:
         list(log.recover()[1])
         log.finish_recovery()
@@ -500,7 +500,7 @@ def test_a_drop_closing_owed_past_its_segment_restarts() -> None:
     # rolls the segment the facts filled, and retention runs at the roll).
     assert all(isinstance(e, RetentionEntry) for e in first if e.lsn >= end)
     assert not [
-        n for n in TenantLog(m, 64).recover()[1] if isinstance(n.event, SeriesDropped)
+        n for n in LogWriter(m, 64).recover()[1] if isinstance(n.event, SeriesDropped)
     ]  # its segment is gone
     assert _restart_owed(m.crash()) == first
 
@@ -709,7 +709,7 @@ def test_a_retention_pass_is_one_audit_write() -> None:
 
 def test_a_segment_the_audit_has_not_reached_is_not_deleted() -> None:
     m = MemoryMedium()
-    log = TenantLog(m, 32, new_log_id=lambda: restart_tools.LOG_A)
+    log = LogWriter(m, 32, new_log_id=lambda: restart_tools.LOG_A)
     list(log.recover()[1])
     log.finish_recovery()
     log.audit([])
@@ -1429,7 +1429,7 @@ def test_a_log_holding_problem_facts_recovers_with_their_audit_entries() -> None
     # has an audit encoder (docs/adr/0038). The facts are appended through
     # the log API, as the store appends them.
     m = MemoryMedium()
-    log = TenantLog(m, 4096, new_log_id=lambda: restart_tools.LOG_A)
+    log = LogWriter(m, 4096, new_log_id=lambda: restart_tools.LOG_A)
     list(log.recover()[1])
     log.finish_recovery()
     # A quarantine failed at LSN 0, below its own (refused otherwise).
@@ -1442,7 +1442,7 @@ def test_a_log_holding_problem_facts_recovers_with_their_audit_entries() -> None
     log.audit([Audited(r.lsn, r.event) for r in recorded])
     log.close()
 
-    again = TenantLog(m.crash(), 4096, new_log_id=lambda: restart_tools.LOG_A)
+    again = LogWriter(m.crash(), 4096, new_log_id=lambda: restart_tools.LOG_A)
     try:
         _, events = again.recover()
         assert [r.event for r in events] == facts

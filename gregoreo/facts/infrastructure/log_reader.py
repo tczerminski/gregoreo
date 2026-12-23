@@ -372,7 +372,7 @@ class LogReader:
             def _predecessor() -> bytes:
                 """What the PREV_HASH of segment `starts[0]`, the first one replayed, must be:
                 the chain hash of the segment its own snapshot's manifest lists last, which
-                the roll that began it closed (TenantLog.roll), or no hash for the
+                the roll that began it closed (LogWriter.roll, `ingest`), or no hash for the
                 log's first segment. WALCorrupted if the manifest names no such segment.
 
                 Of the segment's own records, so it says nothing of the segment before
@@ -725,7 +725,7 @@ class LogReader:
 
     def manifest(self) -> tuple[ManifestEntry, ...]:
         """Once every event was read: the closed segments retained, oldest first, as
-        the facts say (TenantLog.manifest)."""
+        the facts say (LogWriter.manifest, `ingest`)."""
         return tuple(self._known().manifest.values())
 
     def segment_series(

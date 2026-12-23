@@ -56,11 +56,11 @@ from gregoreo.facts.infrastructure.event_log import (
 )
 from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.segments import SegmentReader, base_of
-from gregoreo.facts.infrastructure.tenant_log import TenantLog, empty_snapshot
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
+from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import medium_tools, restart_tools
 from tests.drawn_types import rule
 from tests.faults import for_each_failure
@@ -74,8 +74,8 @@ from tests.stores import (
     medium_of,
     quarantined_check,
     read_segment,
-    tenant_log,
     whole_records,
+    writer_of,
 )
 from tests.test_quarantine import copy_of
 
@@ -86,15 +86,15 @@ CATALOG = catalog_name(0)
 MEM = {"__name__": "mem"}
 
 
-def FullRead(*args: Any, **kwargs: Any) -> TenantLog:
-    """A TenantLog that reads every retained segment at its start: the full read,
+def FullRead(*args: Any, **kwargs: Any) -> LogWriter:
+    """A LogWriter that reads every retained segment at its start: the full read,
     the local start's oracle and `verify`'s read (docs/adr/0042, "The local start, step by step").
 
     For the refusals of damage in a closed segment older than the hot tail,
     which a local start doesn't read: they are the full read's (and so
     `verify`'s) to make. A local start checks those segments against the
     manifest by name, form and size (tests/test_local_recovery.py)."""
-    return TenantLog(*args, **kwargs, full_read=True)
+    return LogWriter(*args, **kwargs, full_read=True)
 
 
 class Reference(FullReplay):
@@ -103,7 +103,7 @@ class Reference(FullReplay):
     it gets the same SegmentCompacted facts at the same LSNs and keeps every
     segment as WAL (docs/adr/0040, "The hot tail")."""
 
-    Log: ClassVar[type[TenantLog]] = KeepingLog
+    Log: ClassVar[type[LogWriter]] = KeepingLog
 
 
 def _copy_file(src: MemoryMedium, dst: MemoryMedium, name: str) -> None:
@@ -155,7 +155,7 @@ def test_restoring_from_snapshots_equals_replaying_everything(seed: int) -> None
 
     # Only the newest segment left: its snapshot holds everything the
     # checks, delivery and the guard need; the catalog the series.
-    log = TenantLog(b, 512)
+    log = LogWriter(b, 512)
     list(log.recover()[1])
     log.finish_recovery()
     while len(log.segments()) > 1:
@@ -269,7 +269,7 @@ def test_a_snapshot_spans_several_records_in_order() -> None:
         assert len(log_of(s).segments()) == before
     m = m.crash()
     with restart_tools.open_restarted_store(m, [], segment_size=1) as s:  # past the limit now: roll
-        log = tenant_log(s)
+        log = writer_of(s)
         assert len(log.segments()) == before
         s.deliver()
         assert len(log.segments()) == before + 1
@@ -465,7 +465,7 @@ def test_out_of_order_guard_survives_deleted_samples() -> None:
         s.append(CPU, 6, 1.0)
         s.append({"__name__": "mem"}, 1, 1.0)
     m = m.crash()
-    log = TenantLog(m, 64)
+    log = LogWriter(m, 64)
     list(log.recover()[1])
     log.finish_recovery()
     while len(log.segments()) > 1:
@@ -570,7 +570,7 @@ def test_a_log_with_segments_but_no_snapshot_is_refused() -> None:
 def _forge_times_of_an_undefined_series(s: TimeSeriesStore) -> None:
     # No newest samples, as the codec requires of those times.
     forge_snapshots(
-        tenant_log(s),
+        writer_of(s),
         lambda taken: dataclasses.replace(
             taken, last_timestamps={SeriesId(99): 1}, newest_samples={}
         ),
@@ -620,7 +620,7 @@ _REFUSED = {
 
 
 def _event_after_the_snapshot(m: MemoryMedium) -> MemoryMedium:
-    log = TenantLog(m, 1 << 20)
+    log = LogWriter(m, 1 << 20)
     list(log.recover()[1])
     log.finish_recovery()
     log.append(Delivered(-1, ()))  # in the active segment, after its snapshot
@@ -972,7 +972,7 @@ def test_a_header_is_written_only_with_ids_of_the_right_size() -> None:
 
 def test_a_snapshot_for_another_lsn_is_never_written() -> None:
     m = MemoryMedium()
-    log = TenantLog(m, 1)
+    log = LogWriter(m, 1)
     list(log.recover()[1])
     log.finish_recovery()
     log.append(Delivered(-1, ()))
@@ -1050,7 +1050,7 @@ def _both(m: MemoryMedium, checks: Callable[[], Sequence[Check]]) -> tuple[Any, 
     """What a restart from snapshots owes and holds, and what a full replay does."""
     a, b = medium_tools.fork(m)
     out = []
-    for medium, log in ((a, TenantLog), (b, FullReplay)):
+    for medium, log in ((a, LogWriter), (b, FullReplay)):
         given = checks()
         with restart_tools.open_restarted_store(medium, given, restart_tools.down(), log=log) as s:
             owed = [restart_tools.plain(n) for n in s.pending]
@@ -1123,7 +1123,7 @@ def test_decisions_at_one_lsn_go_out_in_the_same_order_live_and_replayed() -> No
 
 
 def test_nothing_is_written_or_rolled_before_recovery_is_read() -> None:
-    log = TenantLog(MemoryMedium(), 1)
+    log = LogWriter(MemoryMedium(), 1)
     _, events = log.recover()
     with pytest.raises(RuntimeError, match="recovered event"):
         log.append(Delivered(-1, ()))
@@ -1334,7 +1334,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         check) or on running alone (wrong for one that comes back to a
         section); the incarnations are what both need.
         """
-        log = TenantLog(copy_of(self.media[0]), SIZE)
+        log = LogWriter(copy_of(self.media[0]), SIZE)
         try:
             snapshot, events = log.recover()
             removed: set[str] = set()
@@ -1386,7 +1386,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
                 scrapers=SCRAPERS_CONFIGS[self.scrapers],
             )
             for m, n, log, configured in zip(
-                self.media, self.notifiers, (TenantLog, Reference), checks, strict=True
+                self.media, self.notifiers, (LogWriter, Reference), checks, strict=True
             )
         ]
 
@@ -1485,7 +1485,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             return
         built = []
         for store in self.stores:
-            log = tenant_log(store)
+            log = writer_of(store)
             built.append(compacted.build(log.log_id, start, read_segment(medium_of(store), start)))
             assert store.compaction_begin(start)
         self.job = _Job(start, built)

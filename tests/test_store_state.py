@@ -28,9 +28,9 @@ from gregoreo.facts.domain.checks import Alert, Check, CheckRemoved, Duration
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools, restart_tools
 from tests.stores import copied, holds, log_of, memory_events, open_test_store, written
 
@@ -177,9 +177,9 @@ def test_the_snapshot_s_problems_are_in_the_order_of_their_facts(m: MemoryMedium
 
 def test_the_snapshot_s_config_is_the_last_one_applied(m: MemoryMedium) -> None:
     hot, held = _checks()
-    with TimeSeriesStore(TenantLog(m), [hot], clock=lambda: 41, config_sha="abc"):
+    with TimeSeriesStore(LogWriter(m), [hot], clock=lambda: 41, config_sha="abc"):
         pass
-    with TimeSeriesStore(TenantLog(m), [hot, held], clock=lambda: 42, config_sha="def") as store:
+    with TimeSeriesStore(LogWriter(m), [hot, held], clock=lambda: 42, config_sha="def") as store:
         taken = store.snapshot(0)
     assert taken.config == ConfigApplied("def", (held.identity, hot.identity), 42)
 

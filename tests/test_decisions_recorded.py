@@ -73,9 +73,9 @@ from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import segment_name
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import restart_tools
 from tests.hypothesis_profiles import examples
 from tests.stores import (
@@ -929,15 +929,15 @@ def test_subscribe_warms_up_with_what_dispatch_would_hand_over() -> None:
 
 
 def _audit_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[Any]]:
-    """What each write of the store hands the audit (TenantLog.audit)."""
+    """What each write of the store hands the audit (LogWriter.audit)."""
     calls: list[list[Any]] = []
-    original = TenantLog.audit
+    original = LogWriter.audit
 
-    def audit(self: TenantLog, entries: Sequence[Audited]) -> None:
+    def audit(self: LogWriter, entries: Sequence[Audited]) -> None:
         calls.append(list(entries))
         return original(self, entries)
 
-    monkeypatch.setattr(TenantLog, "audit", audit)
+    monkeypatch.setattr(LogWriter, "audit", audit)
     return calls
 
 

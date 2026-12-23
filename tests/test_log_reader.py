@@ -6,7 +6,7 @@ and in the bytes. Then the hand-over: the reader owns every file it opened
 until `take_over` or `take_begun` gives them away, and whoever owns a file
 closes it, whatever failed.
 
-`TenantLog` is the writer here, composed over a reader: the last part holds
+`LogWriter` is the writer here, composed over a reader: the last part holds
 that what it opened is closed after a failure at any call of the port.
 """
 
@@ -51,10 +51,10 @@ from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import TORN, Medium, MemoryMedium, Torn
 from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
-from gregoreo.facts.infrastructure.tenant_log import TenantLog, empty_snapshot
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from gregoreo.query.application.chart import LogRefused
 from gregoreo.query.infrastructure.series_log import LogSeries
 from gregoreo.verify import verify_log
@@ -68,8 +68,8 @@ from tests.stores import (
     delete_oldest,
     forget,
     read_segment,
-    tenant_log,
     with_log,
+    writer_of,
 )
 
 if TYPE_CHECKING:
@@ -133,7 +133,7 @@ class Written(NamedTuple):
 def _store(
     medium: Medium, clock: Callable[[], int], retention: Retention | None = None
 ) -> TimeSeriesStore:
-    log = TenantLog(medium, SIZE, new_log_id=lambda: LOG)
+    log = LogWriter(medium, SIZE, new_log_id=lambda: LOG)
     store = ingest.open_store_over(log, (), None, clock, retention=retention, scrapers=None)
     return with_log(store, log, medium)
 
@@ -161,7 +161,7 @@ def _write(medium: MemoryMedium | DiskMedium, case: str, root: Path) -> Written:
                 done.add(start)
             write(store, 19)
         if case == "deleted":
-            delete_oldest(tenant_log(store))
+            delete_oldest(writer_of(store))
             write(store, 20)
     if case != "torn":
         return Written(samples, done, 0)
@@ -297,7 +297,7 @@ def _outcome(medium: Medium, **options: bool) -> tuple[Exception | None, list[Sa
 
 
 def _create(medium: Medium) -> None:
-    log = TenantLog(medium, SIZE, new_log_id=lambda: LOG)
+    log = LogWriter(medium, SIZE, new_log_id=lambda: LOG)
     try:
         for _ in log.recover()[1]:
             pass
@@ -802,7 +802,7 @@ def test_a_stale_generation_of_another_log_is_refused(tmp_path: Path, lsn: int) 
     log.close()
     assert catalog_name(0) not in medium.names()
     other = MemoryMedium()
-    TenantLog(other, SIZE, new_log_id=lambda: bytes([9]) * 16).recover()
+    LogWriter(other, SIZE, new_log_id=lambda: bytes([9]) * 16).recover()
     medium.replace(catalog_name(lsn), other.content(catalog_name(0))[:1])
     before = files(medium)
     with pytest.raises(WALCorrupted, match=f"catalog generation {lsn} belongs to another log"):
@@ -964,7 +964,7 @@ def test_the_writer_s_reads_see_every_change_it_made(tmp_path: Path, kind: str) 
     with _open(kind, tmp_path) as medium:
         written = list(_write(medium, "rolled", tmp_path).samples)
         with _store(medium, lambda: 1_000) as store:
-            log = tenant_log(store)
+            log = writer_of(store)
 
             def reads_agree() -> None:
                 first = _segment_starts(medium)[0]
@@ -1006,7 +1006,7 @@ def test_the_writer_s_reads_see_every_change_it_made(tmp_path: Path, kind: str) 
 
 # Each answer a log gives only once every event was read, in values a test can
 # write by hand. A generator's refusal may come with its first item.
-ANSWERS: dict[str, Callable[[TenantLog], object]] = {
+ANSWERS: dict[str, Callable[[LogWriter], object]] = {
     "audited_to": lambda log: log.audited_to(),
     "read_audit": lambda log: [(type(e).__name__, e.lsn) for e in log.read_audit()],
     "hot_tail_start": lambda log: log.hot_tail_start(),
@@ -1057,7 +1057,7 @@ def test_a_log_answers_only_once_every_event_was_read(tmp_path: Path, name: str)
     # segment to compact" when there is one.
     medium, answers = _two_compacted(tmp_path)
     before = files(medium)
-    log = TenantLog(medium, SIZE)
+    log = LogWriter(medium, SIZE)
     with pytest.raises(RuntimeError, match=NOT_YET):
         ANSWERS[name](log)
     events = log.recover()[1]
@@ -1085,7 +1085,7 @@ def test_a_log_recovered_again_does_not_answer_from_its_last_read(
     tmp_path: Path, name: str
 ) -> None:
     medium, answers = _two_compacted(tmp_path)
-    log = TenantLog(medium, SIZE)
+    log = LogWriter(medium, SIZE)
     for _ in log.recover()[1]:
         pass
     events = log.recover()[1]
@@ -1119,7 +1119,7 @@ REFUSED = pytest.mark.parametrize("refused", [_with_a_damaged_end, _without_a_se
 def test_a_refused_log_answers_nothing(
     tmp_path: Path, name: str, refused: Callable[[MemoryMedium], MemoryMedium]
 ) -> None:
-    log = TenantLog(refused(_two_compacted(tmp_path)[0]), SIZE)
+    log = LogWriter(refused(_two_compacted(tmp_path)[0]), SIZE)
     with pytest.raises(WALCorrupted):
         for _ in log.recover()[1]:
             pass
@@ -1224,7 +1224,7 @@ def test_what_recover_alone_makes_known_is_answered_during_the_replay(tmp_path: 
     # is handed the first snapshot: not refused, and right from the first event.
     medium, _ = _two_compacted(tmp_path)
     starts = _segment_starts(medium)
-    for log in (_reader(medium), TenantLog(medium, SIZE)):
+    for log in (_reader(medium), LogWriter(medium, SIZE)):
         events = log.recover()[1]
         for _ in range(2):
             assert log.replay_starts() == starts[-2:]
@@ -1245,10 +1245,10 @@ def test_what_recover_alone_makes_known_is_answered_during_the_replay(tmp_path: 
 
 
 # Each change a caller asks of a log. `start` is the segment to compact next.
-WRITES: dict[str, Callable[[TenantLog, int], object]] = {
+WRITES: dict[str, Callable[[LogWriter, int], object]] = {
     "append": lambda log, _start: log.append(SeriesDropped((SeriesId(2),), DropReason.TTL, "", 0)),
     "append_encoded": lambda log, _start: list(
-        log.append_encoded([TenantLog.encode([SampleAppended(SeriesId(1), SampleValue(99, 1.0))])])
+        log.append_encoded([LogWriter.encode([SampleAppended(SeriesId(1), SampleValue(99, 1.0))])])
     ),
     "audit": lambda log, _start: log.audit([]),
     "roll": lambda log, _start: log.roll(empty_snapshot),
@@ -1271,7 +1271,7 @@ def test_a_log_takes_no_write_before_its_recovery_is_finished(
     forget(log, 0)  # the fact durable, its delete still to come
     log.close()
     if lives == 1:
-        log = TenantLog(medium, 1)
+        log = LogWriter(medium, 1)
     starts = _segment_starts(medium)
     if torn:
         medium.tear(segment_name(starts[-1]))
@@ -1290,7 +1290,7 @@ def test_a_recovery_is_not_finished_while_a_second_one_is_read(tmp_path: Path) -
     # The first was read whole and never finished: its repairs are not this one's.
     medium = _rolled(tmp_path, "rolled")
     medium.tear(segment_name(_segment_starts(medium)[-1]))
-    log = TenantLog(medium, 1)
+    log = LogWriter(medium, 1)
     for _ in log.recover()[1]:
         pass
     before = files(medium)
@@ -1331,7 +1331,7 @@ def test_a_log_whose_creation_failed_answers_nothing(name: str) -> None:
 
     def act(spy: PortSpy, arm: Callable[[], None]) -> Callable[[], None]:
         nonlocal without_a_segment
-        log = TenantLog(spy, SIZE, new_log_id=lambda: LOG)
+        log = LogWriter(spy, SIZE, new_log_id=lambda: LOG)
         arm()
         failed = False
         try:
@@ -1499,7 +1499,7 @@ def test_a_deleted_segment_kept_is_read_only_when_told(tmp_path: Path) -> None:
     # Its fact in a segment closed since: no crash leaves it there.
     medium = _rolled(tmp_path, "rolled")
     with _store(medium, lambda: 1_000) as store:
-        forget(tenant_log(store), 0)
+        forget(writer_of(store), 0)
     kept = medium.content(segment_name(0))
     with _store(medium, lambda: 1_000) as store:
         t, active = 30, _segment_starts(medium)[-1]
@@ -1519,8 +1519,8 @@ def test_a_deleted_segment_kept_is_read_only_when_told(tmp_path: Path) -> None:
 # --- one owner closes every file, whatever failed -----------------------------------------
 
 
-def _recovered(medium: Medium, segment_size: int = 1) -> TenantLog:
-    log = TenantLog(medium, segment_size, new_log_id=lambda: LOG)
+def _recovered(medium: Medium, segment_size: int = 1) -> LogWriter:
+    log = LogWriter(medium, segment_size, new_log_id=lambda: LOG)
     for _ in log.recover()[1]:
         pass
     log.finish_recovery()
@@ -1530,7 +1530,7 @@ def _recovered(medium: Medium, segment_size: int = 1) -> TenantLog:
 def test_a_start_closes_every_file_after_a_failure_at_any_call() -> None:
     # On what a crash left, repairs included; the first state is no log at all.
     def act(spy: PortSpy, arm: Callable[[], None]) -> Callable[[], None]:
-        log = TenantLog(spy, SIZE, new_log_id=lambda: LOG)
+        log = LogWriter(spy, SIZE, new_log_id=lambda: LOG)
         arm()
         with contextlib.suppress(OSError):
             for _ in log.recover()[1]:
@@ -1563,27 +1563,27 @@ def _dropped_and_gone(tmp_path: Path) -> MemoryMedium:
     return medium
 
 
-def _roll(log: TenantLog, _medium: Medium) -> None:
+def _roll(log: LogWriter, _medium: Medium) -> None:
     assert log.roll(empty_snapshot)
 
 
-def _generation(log: TenantLog, _medium: Medium) -> None:
+def _generation(log: LogWriter, _medium: Medium) -> None:
     assert log.compact_catalog(log.next_series_id())
 
 
-def _begin_and_write(log: TenantLog, medium: Medium) -> compacted.Built:
+def _begin_and_write(log: LogWriter, medium: Medium) -> compacted.Built:
     built = compacted.build(LOG, 0, read_segment(medium, 0))
     log.begin_compaction(0)
     log.write_compaction(built.records)
     return built
 
 
-def _abort(log: TenantLog, medium: Medium) -> None:
+def _abort(log: LogWriter, medium: Medium) -> None:
     _begin_and_write(log, medium)
     log.abort_compaction()
 
 
-def _compact(log: TenantLog, medium: Medium) -> None:
+def _compact(log: LogWriter, medium: Medium) -> None:
     built = _begin_and_write(log, medium)
     physical_hash, size = log.seal_compaction()
     assert physical_hash == built.physical_hash
@@ -1591,7 +1591,7 @@ def _compact(log: TenantLog, medium: Medium) -> None:
     log.retire_segment(0)
 
 
-def _delete(log: TenantLog, _medium: Medium) -> None:
+def _delete(log: LogWriter, _medium: Medium) -> None:
     delete_oldest(log)
 
 
@@ -1609,7 +1609,7 @@ def _delete(log: TenantLog, _medium: Medium) -> None:
 )
 def test_a_writer_closes_every_file_after_a_failure_at_any_call(
     tmp_path: Path,
-    act: Callable[[TenantLog, Medium], object],
+    act: Callable[[LogWriter, Medium], object],
     prepare: Callable[[Path], MemoryMedium],
 ) -> None:
     before = prepare(tmp_path)

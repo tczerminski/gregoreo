@@ -30,13 +30,13 @@ from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import TORN, Medium, MemoryMedium
 from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.medium_tools import PortSpy, files
 from tests.restart_tools import Notifier, down
-from tests.stores import compact_inline, copied, delete_oldest, forget, tenant_log, with_log
+from tests.stores import compact_inline, copied, delete_oldest, forget, with_log, writer_of
 
 if TYPE_CHECKING:
     from gregoreo.ingest.application.store import Log
@@ -86,7 +86,7 @@ def _store(
     medium: Medium, notifier: Notifier | None = None, checks: tuple[Check, ...] | None = None
 ) -> TimeSeriesStore:
     """A store over the writing log, as `ingest` has it."""
-    log = TenantLog(medium, SIZE, new_log_id=lambda: LOG)
+    log = LogWriter(medium, SIZE, new_log_id=lambda: LOG)
     checks = (_hot(),) if checks is None else checks
     return with_log(TimeSeriesStore(log, checks, notifier, lambda: 1_000), log, medium)
 
@@ -114,7 +114,7 @@ def _write(medium: MemoryMedium | DiskMedium, case: str, root: Path) -> list[Wri
         if case != "one segment":
             for _ in range(2):
                 assert compact_inline(store) is not None
-            delete_oldest(tenant_log(store))
+            delete_oldest(writer_of(store))
             written += _append(store, 19)
     if case == "torn":
         active = segment_name(_starts(medium)[-1])
@@ -149,7 +149,7 @@ class Answers(NamedTuple):
     read_series: object
 
 
-def _ask(log: LogReader | TenantLog, hot: int) -> Answers:
+def _ask(log: LogReader | LogWriter, hot: int) -> Answers:
     return Answers(
         hot_tail_start=log.hot_tail_start(),
         audited_to=log.audited_to(),
@@ -175,7 +175,7 @@ def test_a_reader_answers_a_store_s_reads_as_the_writing_log_does(
             assert len(starts) > 3  # a `.seg` a local start skips, too
         before = _held(medium, tmp_path)
         hot = starts[-2:][0]
-        writer = TenantLog(medium, SIZE, full_read=full_read)
+        writer = LogWriter(medium, SIZE, full_read=full_read)
         for _ in writer.recover()[1]:
             pass
         expected = _ask(writer, hot)
@@ -333,7 +333,7 @@ def test_a_store_over_a_reader_answers_as_over_the_writing_log(
         written = _write(medium, case, tmp_path)
         starts = _starts(medium)
         before = _held(medium, tmp_path)
-        log = TenantLog(medium, SIZE, full_read=full_read)
+        log = LogWriter(medium, SIZE, full_read=full_read)
         with TimeSeriesStore(log, (_hot(),), None, lambda: 1_000) as store:
             expected = {name: ask(store) for name, ask in ANSWERS.items()}
         assert _held(medium, tmp_path) == before  # nothing was due: the same log for both
@@ -440,7 +440,7 @@ def _catalog_behind(medium: MemoryMedium) -> Due:
 def _forgotten_segment(medium: MemoryMedium) -> Due:
     """The oldest segment's RetentionForced durable, its file still there."""
     with _store(medium) as store:
-        forget(tenant_log(store), _starts(medium)[0])
+        forget(writer_of(store), _starts(medium)[0])
     return Due(medium, (_hot(),))
 
 
@@ -488,7 +488,7 @@ def test_what_a_start_would_write_a_store_over_a_reader_does_not(
     before = files(medium)
     # The case is real: a start of the same log writes.
     twin = copied(medium)
-    log = TenantLog(twin, SIZE)
+    log = LogWriter(twin, SIZE)
     TimeSeriesStore(log, checks, Notifier(), lambda: 1_000, scrapers=scrapers).close()
     assert files(twin) != before
 
@@ -529,7 +529,7 @@ def test_a_store_over_a_reader_answers_as_it_read_while_the_log_goes_on(tmp_path
             assert answers == {name: ask(live) for name, ask in ANSWERS.items()}
             oldest, second = _starts(medium)[:2]
             assert compact_inline(live) == second
-            delete_oldest(tenant_log(live))
+            delete_oldest(writer_of(live))
             _append(live, 30)
             assert {compacted_name(oldest), segment_name(second)}.isdisjoint(medium.names())
             assert {name: ask(store) for name, ask in ANSWERS.items()} == answers

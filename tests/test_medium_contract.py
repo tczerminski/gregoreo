@@ -198,7 +198,7 @@ def test_a_torn_failure_after_a_cut_torn_tail_leaves_one_torn_tail() -> None:
 
 
 # The medium-level contract (names, size, delete, base) over both media: a
-# disk medium is a directory of WriteAheadLog files named as TenantLog names
+# disk medium is a directory of WriteAheadLog files named as LogWriter names
 # them, with the base taken from the name (docs/adr/0039).
 SEGMENT = segment_name(1000)
 
@@ -261,7 +261,7 @@ def test_names_size_and_delete(medium: Medium) -> None:
 
 
 def test_names_are_sorted_across_the_namespace(medium: Medium) -> None:
-    # One sorted list, the wal/ subdirectory included: TenantLog finds its
+    # One sorted list, the wal/ subdirectory included: LogWriter finds its
     # segments, catalogs and audit in it, oldest first.
     names = [
         segment_name(64),

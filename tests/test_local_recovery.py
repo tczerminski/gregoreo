@@ -7,7 +7,7 @@ snapshot, advanced by the facts after it, by name, form and size, without
 reading it. What it can't see without reading (a segment replaced by another of
 the same size, outside the hot tail) is `verify`'s job.
 
-The oracle is the full read (`TenantLog(full_read=True)`): today's
+The oracle is the full read (`LogWriter(full_read=True)`): today's
 recovery, which reads every retained segment. A local start answers as it
 does, and as the live store does (live equals restart), at every step of
 the equivalence machine below.
@@ -46,11 +46,11 @@ from gregoreo.facts.infrastructure.segments import (
     compacted_name,
     segment_name,
 )
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
 from tests import medium_tools, restart_tools
 from tests.drawn_types import rule
@@ -64,9 +64,9 @@ from tests.stores import (
     open_full_read_store,
     open_test_configured_store,
     read_segment,
-    tenant_log,
     whole_records,
     with_log,
+    writer_of,
 )
 
 SIZE = 128
@@ -94,7 +94,7 @@ def _store(
     log_id: bytes = LOG,
     segment_size: int = SIZE,
 ) -> TimeSeriesStore:
-    log = TenantLog(m, segment_size, new_log_id=lambda: log_id, full_read=full_read)
+    log = LogWriter(m, segment_size, new_log_id=lambda: log_id, full_read=full_read)
     try:
         return with_log(
             TimeSeriesStore(
@@ -140,8 +140,8 @@ class Built:
         self.store = _store(self.m, clock=self.clock, retention=retention, log_id=log_id)
 
     @property
-    def log(self) -> TenantLog:
-        return tenant_log(self.store)
+    def log(self) -> LogWriter:
+        return writer_of(self.store)
 
     def write(self, labels: Mapping[str, Any] = CPU) -> None:
         t = self.clock.now
@@ -447,12 +447,12 @@ def test_replay_starts_at_a_segment_or_below_the_log() -> None:
     # oldest segment, the whole retained log, as a full read recovers it; a
     # start inside a segment is no start.
     base = _base()
-    full = TenantLog(copied(base.m), SIZE, full_read=True)
+    full = LogWriter(copied(base.m), SIZE, full_read=True)
     try:
         every = list(full.recover()[1])
     finally:
         full.close()
-    log = TenantLog(copied(base.m), SIZE)
+    log = LogWriter(copied(base.m), SIZE)
     try:
         events = list(log.recover()[1])
         assert list(log.replay(base.hot)) == events
@@ -714,7 +714,7 @@ def test_local_start_equals_full_read_in_the_log() -> None:
     assert compact_inline(store) == base.older[2]
     store.close()
 
-    def view(log: TenantLog) -> tuple[Any, ...]:
+    def view(log: LogWriter) -> tuple[Any, ...]:
         return (
             log.manifest(),
             log.segments(),
@@ -727,7 +727,7 @@ def test_local_start_equals_full_read_in_the_log() -> None:
     for full_read in (False, True):
         store = _store(copied(m), full_read=full_read)
         try:
-            views.append(view(tenant_log(store)))
+            views.append(view(writer_of(store)))
         finally:
             store.close()
     local, full = views
@@ -897,7 +897,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         if inline:
             compact_inline(self.store, start)
             return
-        log = tenant_log(self.store)
+        log = writer_of(self.store)
         built = compacted.build(log.log_id, start, read_segment(self.m, start))
         assert self.store.compaction_begin(start)
         records = list(built.records)
@@ -1057,7 +1057,7 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
         # passed unread, never read one. Seen on the medium, by file name.
         self.spy = medium_tools.ReadSpy(self.m)
         store = super()._open(self.spy)
-        log = tenant_log(store)
+        log = writer_of(store)
         replayed = log.replay_starts()
         self.unread = {s.name for s in log.segments() if s.start not in replayed}
         # The builder's reads are its child's, not the log's: past the spy.
@@ -1100,7 +1100,7 @@ def test_a_restart_after_facts_filled_the_segment_answers_as_live() -> None:
         before = log_of(machine.store).segments()[-1].start
         machine.roll(0.0)
         # The facts filled it: the active segment is past its size, unrolled.
-        log = tenant_log(machine.store)
+        log = writer_of(machine.store)
         assert log.segments()[-1].start != before
         active = log.segments()[-1].start
         assert log.segments()[-1].end - active >= MACHINE_SIZE

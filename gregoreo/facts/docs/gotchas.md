@@ -99,7 +99,7 @@ root [gotchas](../../../docs/gotchas.md).
   through `read_series`.
 - **Why:** a restart replays only the hot tail, and live must not see more
   than a restart would. Production subscribes only checks.
-- **Watch out (tests):** a full-read store (`TenantLog(full_read=True)`)
+- **Watch out (tests):** a full-read store (over a `LogWriter(full_read=True)`)
   replays the whole log into a plain projection, so it is no oracle for how
   one warms up.
 - **Where:** `TimeSeriesStore.subscribe`, ADR [0042](../../../docs/adr/0042-local-recovery.md)
@@ -409,11 +409,11 @@ root [gotchas](../../../docs/gotchas.md).
   `catalog_entries` and `snapshot_of` a segment the replay skips.
 - **Why:** an empty answer reads as a true one: "no segment to compact" when
   there is one.
-- **Watch out:** `TenantLog.replay` is a generator, so it refuses at its first
+- **Watch out:** `replay` is a generator, so it refuses at its first
   item, not at the call. And a `LogReader` refuses a second `recover()`,
   whatever became of the first: a log read again needs a new reader, which
-  `TenantLog.recover` makes each time.
-- **Where:** `LogReader._known`, `TenantLog._opened`; `tests/test_log_reader.py`.
+  the writer's `recover` (`ingest`) makes each time.
+- **Where:** `LogReader._known`, `LogWriter._opened` (`ingest`); `tests/test_log_reader.py`.
 
 ### Every retained segment holds a file descriptor
 
@@ -489,7 +489,7 @@ root [gotchas](../../../docs/gotchas.md).
 
 - **You might expect:** a disk limit counts the segments, one file each, so a
   compaction in progress changes nothing until it commits.
-- **What happens:** `TenantLog.size()` counts every file on the medium but
+- **What happens:** `LogWriter.size()` (`ingest`) counts every file on the medium but
   the audit, a partial `.col` included, from its first record. While a job
   is open, its segment takes its `.seg` plus what of its `.col` is written,
   so a roll in the middle of a job can find the log over the limit and
@@ -498,7 +498,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **Why:** the limit is what the disk holds, and the `.col` is on the disk.
   Leaving it out would let a job push the disk past the limit by up to a
   `.col` (a twentieth of a segment, for real data) with nothing counting it.
-- **Where:** `TenantLog.size`, ADR [0040](../../../docs/adr/0040-compacted-segments.md)
+- **Where:** `LogWriter.size` (`ingest`), ADR [0040](../../../docs/adr/0040-compacted-segments.md)
   (Consequences); `test_size_counts_a_partial_col`.
 
 ### Every append is synced, and a compacted segment costs one fsync per record
@@ -663,9 +663,9 @@ root [gotchas](../../../docs/gotchas.md).
 - **Where:** `gregoreo/facts/infrastructure/compacted.py`, ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("The `.col` is a
   record file").
 
-### A segment written straight to TenantLog must keep each series in time order
+### A segment written straight to the log must keep each series in time order
 
-- **You might expect:** a test can write any samples through `TenantLog`
+- **You might expect:** a test can write any samples through `LogWriter`
   (as `tests/test_compacted.py` does, below the store) and compact them.
 - **What happens:** the log takes them, but `build` refuses the segment
   (`CompactionFailed`) if a series' samples don't strictly increase in
