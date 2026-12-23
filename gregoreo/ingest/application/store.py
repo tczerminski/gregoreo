@@ -287,6 +287,9 @@ class EventLog[Encoded](Log, Protocol):
     SegmentCompacted as one, or ValueError before anything is written if it
     names no closed segment of the manifest, or one compacted already, or
     not the sealed `.col`'s hash and size.
+
+    A log that lacks one of the writes is taken for one that is only read
+    (`ReadableLog`): the store refuses at the first write, not at the start.
     """
 
     def encode(self, events: Sequence[DomainEvent]) -> Encoded: ...
@@ -691,7 +694,7 @@ class TimeSeriesStore:
                 else:
                     first = self._log.first_snapshot()
                     # The port's contract: a log with segments gives their first
-                    # snapshot (LogWriter raises rather than give none). One that
+                    # snapshot (LogReader raises rather than give none). One that
                     # breaks it is refused, as a damaged snapshot is.
                     if first is None:
                         raise MalformedState(f"segment {at}: no snapshot to replay from")
@@ -984,7 +987,7 @@ class TimeSeriesStore:
         # were the newest (what checks do: faster, but `last_seen` would
         # need the samples before it too, and nothing would check that the
         # log's changes lead to it) or the oldest (this): one
-        # path for live and replay, and the log (LogWriter) checks every
+        # path for live and replay, and the log (LogReader) checks every
         # change against the leader it replaces and every later snapshot's
         # leaders against the replay. The cost: an `observe` per replayed
         # sample, a dict lookup when there is no scrapers' config.
@@ -1017,7 +1020,7 @@ class TimeSeriesStore:
         # for the audit), looking ahead in `entries` (an iterator, read
         # once) or completing the fact when replay reaches the sample
         # (this). The log refuses a change its record doesn't follow with a
-        # sample (LogWriter), so the next SampleAppended is that sample. If
+        # sample (LogReader), so the next SampleAppended is that sample. If
         # one were missing anyway, the fact would stay without a sample and
         # the audit's encoder refuses it before writing anything.
         pending: int | None = None
