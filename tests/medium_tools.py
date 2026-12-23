@@ -13,16 +13,10 @@ from typing import Any
 from gregoreo.facts.domain import SeriesDefined
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
+from gregoreo.facts.infrastructure.catalog import CatalogDrop, decode_catalog, decode_catalog_drops
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, MemoryRecordFile
-from gregoreo.facts.infrastructure.tenant_log import (
-    CatalogDrop,
-    SegmentReader,
-    base_of,
-    decode_catalog,
-    decode_catalog_drops,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import SegmentReader, base_of, segment_name
 from tests.stores import whole_records
 
 

@@ -16,7 +16,7 @@ import pytest
 
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.query.application.evidence import shard
 from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.live_shard import LiveShard

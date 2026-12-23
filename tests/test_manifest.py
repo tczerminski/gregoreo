@@ -34,13 +34,13 @@ from gregoreo.facts.infrastructure.event_log import (
     hash_record,
 )
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, MemoryRecordFile
-from gregoreo.facts.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure.segments import (
     SegmentReader,
-    TenantLog,
     base_of,
     compacted_name,
     segment_name,
 )
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention

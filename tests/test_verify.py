@@ -35,6 +35,14 @@ from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
+from gregoreo.facts.infrastructure.catalog import (
+    CatalogDrop,
+    CatalogHeader,
+    catalog_name,
+    decode_catalog,
+    encode_catalog,
+    encode_catalog_header,
+)
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import (
@@ -43,19 +51,8 @@ from gregoreo.facts.infrastructure.medium import (
     MemoryMedium,
     MemoryRecordFile,
 )
-from gregoreo.facts.infrastructure.tenant_log import (
-    CatalogDrop,
-    CatalogHeader,
-    LogNotCreated,
-    TenantLog,
-    base_of,
-    catalog_name,
-    compacted_name,
-    decode_catalog,
-    encode_catalog,
-    encode_catalog_header,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
+from gregoreo.facts.infrastructure.tenant_log import LogNotCreated, TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention

@@ -47,6 +47,7 @@ from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
+from gregoreo.facts.infrastructure.catalog import catalog_name, encode_catalog
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     SegmentHeader,
@@ -54,14 +55,8 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_segment_header,
 )
 from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium, SimulatedCrash
-from gregoreo.facts.infrastructure.tenant_log import (
-    SegmentReader,
-    TenantLog,
-    base_of,
-    catalog_name,
-    empty_snapshot,
-    encode_catalog,
-)
+from gregoreo.facts.infrastructure.segments import SegmentReader, base_of
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, empty_snapshot
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore

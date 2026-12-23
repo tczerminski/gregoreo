@@ -22,7 +22,8 @@ from gregoreo.facts.domain.checks.phases import PhaseEdge
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of
+from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from tests.stores import memory_events
 from tests.test_drop_series import store_on
 from tests.test_retention import Clock

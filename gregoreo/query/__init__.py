@@ -5,7 +5,7 @@ from typing import Unpack
 
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.query.application.explorer import ConfiguredChecks, Explorer
 from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache

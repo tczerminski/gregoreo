@@ -68,11 +68,8 @@ from gregoreo.facts.infrastructure.event_log import (
     pack_fact,
 )
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import (
-    SegmentReader,
-    TenantLog,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import SegmentReader, segment_name
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from tests.hypothesis_profiles import examples
 from tests.stores import open_test_store, spy, tenant_log

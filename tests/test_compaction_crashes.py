@@ -39,12 +39,8 @@ from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, RecordFile
-from gregoreo.facts.infrastructure.tenant_log import (
-    TenantLog,
-    base_of,
-    compacted_name,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest.application import TimeSeriesStore
 from tests import medium_tools
 from tests.disk_faults import CachingOps, for_each_syscall_failure

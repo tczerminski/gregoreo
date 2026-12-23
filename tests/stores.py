@@ -35,12 +35,8 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType, hash_record
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import (
-    ColFound,
-    TenantLog,
-    base_of,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import base_of, segment_name
+from gregoreo.facts.infrastructure.tenant_log import ColFound, TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention

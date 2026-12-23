@@ -36,6 +36,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Cause, Check, SeriesPhase
 from gregoreo.facts.domain.series import Series
 from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.catalog import CatalogDrop
 from gregoreo.facts.infrastructure.event_log import (
     Encoded,
     RecordType,
@@ -43,7 +44,8 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_retention_forced,
 )
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import CatalogDrop, SegmentInfo, TenantLog
+from gregoreo.facts.infrastructure.segments import SegmentInfo
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention

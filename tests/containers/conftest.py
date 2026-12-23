@@ -79,7 +79,8 @@ from gregoreo.facts.domain.checks import AlertChanged, Cause, Notification, Seri
 from gregoreo.facts.domain.delivery import Delivered, Receipt
 from gregoreo.facts.domain.events import ConfigApplied, Recorded
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of
+from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import (
     WRITE_PATH,

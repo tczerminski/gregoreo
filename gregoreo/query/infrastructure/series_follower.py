@@ -56,17 +56,19 @@ from collections.abc import Collection, Generator, Iterable, Iterator, Mapping
 
 from gregoreo.facts.domain import SampleAppended, SeriesDefined
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
+from gregoreo.facts.infrastructure.catalog import (
+    CatalogDrop,
+    catalog_name,
+    catalog_record_entries,
+    read_generation,
+)
 from gregoreo.facts.infrastructure.event_log import RecordType, SegmentHeader, decode_record
 from gregoreo.facts.infrastructure.medium import Medium
 from gregoreo.facts.infrastructure.second_look import Look, Outcome, SecondLook, judge
-from gregoreo.facts.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure.segments import (
     FRAMING,
-    CatalogDrop,
     SegmentReader,
-    catalog_name,
-    catalog_record_entries,
     compacted_name,
-    read_generation,
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted

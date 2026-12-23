@@ -27,7 +27,8 @@ from gregoreo.facts.domain.checks import Alert, AlertTransition, Check
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, segment_name
+from gregoreo.facts.infrastructure.segments import base_of, segment_name
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import Notifier, TimeSeriesStore, open_memory_store, open_store
 from gregoreo.ingest.adapters.remote_write.status import render_status

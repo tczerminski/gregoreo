@@ -29,7 +29,7 @@ from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted, parse_records
 from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore

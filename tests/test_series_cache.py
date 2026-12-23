@@ -25,9 +25,7 @@ from gregoreo.facts.domain import (
     Labels,
 )
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
-from gregoreo.facts.infrastructure.tenant_log import (
-    base_of,
-)
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application.config import Retention
 from gregoreo.query import open_series_cache, open_series_log
 from gregoreo.query.application.chart import (

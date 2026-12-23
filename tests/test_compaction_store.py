@@ -54,12 +54,8 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.compacted import Built, Skimmed
 from gregoreo.facts.infrastructure.event_log import Encoded
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import (
-    SegmentInfo,
-    TenantLog,
-    compacted_name,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import SegmentInfo, compacted_name, segment_name
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore

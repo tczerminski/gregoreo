@@ -54,7 +54,7 @@ decode_timestamps  # column_codec: the timestamps stream alone, against encode_t
 read_index  # compacted: a whole .col's index; the size benches read it too
 encode_series_dropped  # event_log: SERIES_DROPPED payloads, against decode_series_dropped
 decode_manifest  # snapshot_codec: the manifest alone, against encode_manifest
-encode_catalog  # tenant_log: a DEFINITIONS payload, against decode_catalog
+encode_catalog  # catalog: a DEFINITIONS payload, against decode_catalog
 
 # Write paths with no entry point yet: the planned ingest port over Unix
 # domain sockets, and checks arriving as facts in the WAL, settle them.

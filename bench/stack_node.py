@@ -29,7 +29,7 @@ from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, Debounce
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import IngestServer, serve
 from gregoreo.ingest.application.config import (

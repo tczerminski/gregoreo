@@ -47,7 +47,8 @@ from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
-from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of
+from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention

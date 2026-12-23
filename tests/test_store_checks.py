@@ -21,7 +21,8 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import SegmentInfo, TenantLog
+from gregoreo.facts.infrastructure.segments import SegmentInfo
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from tests import restart_tools

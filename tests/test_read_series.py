@@ -31,7 +31,8 @@ from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.column_codec import encode_block
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog, compacted_name
+from gregoreo.facts.infrastructure.segments import compacted_name
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention

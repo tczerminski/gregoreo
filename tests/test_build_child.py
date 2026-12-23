@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 
 from gregoreo.facts.infrastructure.compacted import Built, build_from_path
-from gregoreo.facts.infrastructure.tenant_log import segment_name
+from gregoreo.facts.infrastructure.segments import segment_name
 from tests.ingest_process import ROOT
 from tests.stores import compact_inline, open_disk_store
 from tests.test_compaction_store import LOG, SEGMENT_SIZE, batch_at

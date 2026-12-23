@@ -43,7 +43,7 @@ import tempfile
 from typing import Any, override
 
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest import open_store
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.delivery import Refusing

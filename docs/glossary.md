@@ -1187,9 +1187,9 @@ The closed segments retained at a snapshot's LSN, oldest first, each a
 `physical_hash` (a `.col`'s), `newest_timestamp` (what TTL retention
 deletes by) and `size` (its file's bytes). The snapshot's last section,
 98 bytes per entry. At any LSN it is the snapshot's manifest advanced by
-the facts after it (`_advance`: `SegmentCompacted` changes a form,
+the facts after it (`advance`: `SegmentCompacted` changes a form,
 `RetentionForced` removes the oldest); a fact that can't follow it is
-refused (`_manifest_refusal`). A local start checks the older segments'
+refused (`manifest_refusal`). A local start checks the older segments'
 files against it. → [ADR 0042](adr/0042-local-recovery.md), "The manifest"
 
 **Marble diagram (`marble` block).** A picture of the series phase machine

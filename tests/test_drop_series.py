@@ -27,12 +27,9 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Cause, Check, Duration, SeriesPhase
 from gregoreo.facts.domain.scraping import ScrapersConfig
-from gregoreo.facts.infrastructure.event_log import Encoded, RecordType
-from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
-from gregoreo.facts.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure.catalog import (
     CatalogDrop,
     CatalogHeader,
-    TenantLog,
     catalog_name,
     decode_catalog_drops,
     decode_catalog_end,
@@ -41,6 +38,9 @@ from gregoreo.facts.infrastructure.tenant_log import (
     encode_catalog_end,
     encode_catalog_header,
 )
+from gregoreo.facts.infrastructure.event_log import Encoded, RecordType
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention

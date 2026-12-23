@@ -20,7 +20,7 @@ from gregoreo.facts.domain import Labels, SeriesDefined
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, Notification
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import segment_name
+from gregoreo.facts.infrastructure.segments import segment_name
 from gregoreo.facts.infrastructure.wal import WriteAheadLog
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.remote_write import http_ingest

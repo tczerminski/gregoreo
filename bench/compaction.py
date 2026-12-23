@@ -45,7 +45,7 @@ from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure import wal as wal_module
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType, decode_record, decode_segment_header
-from gregoreo.facts.infrastructure.tenant_log import base_of, compacted_name
+from gregoreo.facts.infrastructure.segments import base_of, compacted_name
 from gregoreo.facts.infrastructure.wal import parse_records
 
 DEFAULT_TARGETS = (compacted.COL_RECORD_TARGET,)

@@ -18,15 +18,11 @@ from gregoreo.facts.domain import SegmentCompacted
 from gregoreo.facts.domain.audit import OperatorDropEntry
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
 from gregoreo.facts.infrastructure.medium import Medium
-from gregoreo.facts.infrastructure.tenant_log import (
-    TenantLog,
-    base_of,
-    catalog_name,
-    compacted_name,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention

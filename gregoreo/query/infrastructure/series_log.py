@@ -30,15 +30,11 @@ from gregoreo.facts.domain import SampleAppended, SeriesDefined, SeriesDropped, 
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.layout import Layout
 from gregoreo.facts.domain.snapshot import Snapshot
+from gregoreo.facts.infrastructure.catalog import CatalogDrop
 from gregoreo.facts.infrastructure.layout_read import read_layout
 from gregoreo.facts.infrastructure.medium import Medium
-from gregoreo.facts.infrastructure.tenant_log import (
-    CatalogDrop,
-    LogNotCreated,
-    TenantLog,
-    compacted_name,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import compacted_name, segment_name
+from gregoreo.facts.infrastructure.tenant_log import LogNotCreated, TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.query.application.chart import (
     LogMoved,

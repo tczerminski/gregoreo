@@ -25,8 +25,10 @@ import pytest
 from gregoreo import ingest
 from gregoreo.facts.domain import Labels, SampleAppended, SeriesDefined, SeriesDropped
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, catalog_name
+from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests.disk_faults import ALLOCATING, CachingOps, for_each_syscall_failure

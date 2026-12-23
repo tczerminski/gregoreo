@@ -30,12 +30,8 @@ from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
 from gregoreo.facts.infrastructure.layout_read import read_layout
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import (
-    TenantLog,
-    base_of,
-    compacted_name,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted, WriteAheadLog
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention

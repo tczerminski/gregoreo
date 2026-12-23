@@ -169,7 +169,7 @@ class WriteAheadLog:
 
     `base`: the first record's LSN; a record's LSN is `base` plus its offset
     in the file. A segment of a longer log starts where the previous one
-    ended (docs/adr/0023), and its name says where (tenant_log.base_of), so
+    ended (docs/adr/0023), and its name says where (segments.base_of), so
     the file holds only records, as the model does. The CRC covers the LSN,
     so a file read with another base is not read as records.
 

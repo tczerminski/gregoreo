@@ -44,7 +44,7 @@ from bench.remote_write_client import HEADERS, encode_write_request
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries

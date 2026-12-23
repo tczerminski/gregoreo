@@ -54,7 +54,7 @@ from gregoreo.facts.domain.checks import Alert, Check
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.adapters.remote_write.status import render_status
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.query import open_explorer

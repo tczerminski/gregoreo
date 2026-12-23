@@ -39,12 +39,8 @@ from gregoreo.facts.domain.series import (
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType, decode_retention_forced
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, RecordFile
-from gregoreo.facts.infrastructure.tenant_log import (
-    TenantLog,
-    base_of,
-    compacted_name,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests import restart_tools

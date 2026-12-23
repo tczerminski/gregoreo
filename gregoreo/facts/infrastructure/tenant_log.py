@@ -2,12 +2,9 @@
 each segment beginning with a header and a snapshot (docs/adr/0027), a closed
 one kept as a `.seg` or compacted to a `.col` (segment compaction)."""
 
-import contextlib
 import hashlib
 import itertools
 import os
-import re
-import struct
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 
@@ -19,7 +16,6 @@ from gregoreo.facts.domain import (
     DeliveryFailing,
     DeliveryRestored,
     DomainEvent,
-    Labels,
     Recorded,
     RetentionForced,
     SampleAppended,
@@ -33,16 +29,30 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.audit import Audited, AuditEntry
 from gregoreo.facts.domain.events import holds
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
-from gregoreo.facts.domain.scraping import ScrapingLeaders
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
+from gregoreo.facts.infrastructure.catalog import (
+    CATALOG_PREFIX,
+    CATALOG_SUFFIX,
+    LSN,
+    CatalogDrop,
+    CatalogHeader,
+    catalog_name,
+    catalog_records,
+    decode_catalog_header,
+    definition_payloads,
+    encode_catalog_drops,
+    encode_catalog_end,
+    encode_catalog_header,
+    generation_entries,
+    read_generation,
+)
 from gregoreo.facts.infrastructure.event_log import (
     LOG_ID_SIZE,
     Encoded,
     RecordType,
     SegmentHeader,
-    decode_definition,
     decode_record,
     decode_segment_header,
     encode_definition,
@@ -53,54 +63,35 @@ from gregoreo.facts.infrastructure.event_log import (
     pack_events,
     pack_fact,
 )
+from gregoreo.facts.infrastructure.log_checks import (
+    Leaders,
+    Lineage,
+    advance,
+    manifest_refusal,
+    stray,
+)
 from gregoreo.facts.infrastructure.medium import Medium, RecordFile
+from gregoreo.facts.infrastructure.segments import (
+    COL_SUFFIX,
+    FRAMING,
+    NO_HASH,
+    SEGMENT_PREFIX,
+    SEGMENT_SUFFIX,
+    SegmentInfo,
+    SegmentReader,
+    compacted_name,
+    in_segment,
+    segment_name,
+)
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.facts.infrastructure.wire import EntryType
 
-_SEGMENT_PREFIX, _SEGMENT_SUFFIX = "wal/", ".seg"
-# A compacted segment: the same segment in its other form, beside the `.seg`
-# only while it is written and committed (docs/adr/0040: a `.col` replaces
-# its `.seg`, it is not a second source of truth).
-_COL_SUFFIX = ".col"
-_CATALOG_PREFIX, _CATALOG_SUFFIX = "series.", ".catalog"
-# A catalog entry: WAL_LSN, then the definition as the WAL stores it
-# (SERIES_ID|LABELS_COUNT|labels, see event_log.py). The LSN says where the
-# definition is in the log: recovery uses it to tell definitions whose
-# segment is gone (only the catalog has them) from those it will meet in a
-# segment, and to check that the two agree.
-_LSN = struct.Struct("<Q")
-# A CATALOG_DROPS payload (docs/adr/0030): DROP_LSN|COUNT, then COUNT x
-# SERIES_ID u64, ascending; DROP_LSN is that of the SERIES_DROPPED record.
-# Only which series and where, not the reason, note or time: what keeps a
-# series dropped once its record's segment is gone is the first, and the
-# reason, note and time are in the audit log (docs/adr/0031). One entry per record,
-# never split: its 12 bytes of head are fewer than the record's 15 (reason,
-# time, note length, count), so whatever fits the record fits the entry.
-_DROPS = struct.Struct("<QI")
-_SERIES_ID = struct.Struct("<Q")
 
 # Which log a file belongs to (LOG_ID_SIZE, event_log): random, made with
 # the log's first segment, in every segment header and the catalog header
 # (docs/adr/0027). Random rather than the shard's name: a shard re-created
 # under the same name, or a copy restored next to the original, shares the
 # name but not the history, and mixing their files must be refused.
-#
-# SEGMENT_HEADER payload (codec in event_log): LOG_ID|START_LSN|PREV_HASH.
-# PREV_HASH is the SHA-256 of the previous segment's records (32 zero bytes
-# for the log's first segment), each hashed as LSN u64|TYPE u8|LENGTH
-# u32|payload, in order (event_log.hash_record). Over the records, not the
-# file's bytes: the chain then means the same on any medium (a memory one
-# has no bytes), and a record's own CRC already covers its bytes on disk.
-_NO_HASH = bytes(32)
-# CATALOG_HEADER payload: LOG_ID|NEXT_SERIES_ID u64. CATALOG_END payload:
-# COUNT u32|SHA-256 of the records between the header and the end, each
-# hashed as a segment's are (LSN|TYPE|LENGTH|payload, see hash_record).
-_CATALOG_HEADER = struct.Struct("<16sQ")
-_CATALOG_END = struct.Struct("<I32s")
-# Records that frame a segment; anywhere else, they are corruption.
-FRAMING = frozenset({RecordType.SEGMENT_HEADER, RecordType.SNAPSHOT, RecordType.SNAPSHOT_END})
-
-
 def _random_log_id() -> bytes:
     return os.urandom(LOG_ID_SIZE)
 
@@ -116,56 +107,6 @@ class LogNotCreated(Exception):
     log at all (exit 2)."""
 
 
-def segment_name(start: int) -> str:
-    # Zero-padded, so names sort like the LSNs they hold; 20 digits fit any u64.
-    return f"{_SEGMENT_PREFIX}{start:020d}{_SEGMENT_SUFFIX}"
-
-
-def compacted_name(start: int) -> str:
-    """A segment's compacted form: named by the segment's start, padded alike.
-
-    Its offsets are its own, from 0 (`base_of` gives it 0), as a catalog
-    generation's are: the segment's LSNs are stored inside it (compacted.py).
-    """
-    return f"{_SEGMENT_PREFIX}{start:020d}{_COL_SUFFIX}"
-
-
-def base_of(name: str) -> int:
-    """A file's first LSN, from its name: a segment's start, 0 for every other file.
-
-    What a disk medium opens a file with (DiskMedium's `base_of`): the base
-    lives in the name, never in the file, so a file's size is its records'
-    bytes on disk as in the model. Only a name `segment_name` writes counts;
-    anything else that merely looks like one ("wal/5.seg") is not a segment.
-    """
-    digits = name.removeprefix(_SEGMENT_PREFIX).removesuffix(_SEGMENT_SUFFIX)
-    if digits.isascii() and digits.isdigit() and segment_name(int(digits)) == name:
-        return int(digits)
-    return 0
-
-
-def catalog_name(lsn: int) -> str:
-    """A catalog generation's file: `lsn` is the log's end when it was started."""
-    # Padded like a segment's, so generations sort by age (docs/adr/0030).
-    return f"{_CATALOG_PREFIX}{lsn:020d}{_CATALOG_SUFFIX}"
-
-
-@dataclass(frozen=True)
-class SegmentInfo:
-    """One segment: LSNs [start, end). The active segment's end moves.
-
-    `newest_timestamp`: the newest sample time among its events, None if it
-    has none; what retention compares with the TTL (docs/adr/0029).
-    `compacted`: held as a `.col` (`name` is then `compacted_name(start)`).
-    """
-
-    start: int
-    end: int
-    name: str
-    newest_timestamp: int | None = None
-    compacted: bool = False
-
-
 @dataclass(frozen=True)
 class ColFound:
     """A segment's `.col` as recovery found it, for `_resolve_compacted`.
@@ -177,134 +118,6 @@ class ColFound:
     """
 
     physical_hash: bytes | None
-
-
-@dataclass(frozen=True)
-class CatalogDrop:
-    """A CATALOG_DROPS entry: the series a SERIES_DROPPED record named (docs/adr/0030).
-
-    Not a domain event, and never turned into one: see `_below`.
-    """
-
-    series_ids: tuple[SeriesId, ...]
-
-
-@dataclass(frozen=True)
-class CatalogHeader:
-    """A catalog generation's first record (docs/adr/0030).
-
-    `next_series_id`: no series defined after the generation was started
-    gets a lower ID. Here, not only in the entries: once the highest ID is
-    compacted away, nothing else on the medium says it was handed out.
-    """
-
-    log_id: bytes
-    next_series_id: int
-
-
-def encode_catalog_header(header: CatalogHeader) -> bytes:
-    if len(header.log_id) != LOG_ID_SIZE:
-        raise ValueError("log id of the wrong size")
-    return _CATALOG_HEADER.pack(header.log_id, header.next_series_id)
-
-
-def decode_catalog_header(rtype: int, payload: bytes) -> CatalogHeader:
-    """What a generation's first record holds; WALCorrupted for anything else."""
-    if rtype != RecordType.CATALOG_HEADER:
-        raise WALCorrupted("catalog does not begin with a header")
-    if len(payload) != _CATALOG_HEADER.size:
-        raise WALCorrupted("bad catalog header")
-    return CatalogHeader(*_CATALOG_HEADER.unpack(payload))
-
-
-def encode_catalog_end(count: int, digest: bytes) -> bytes:
-    if len(digest) != len(_NO_HASH):
-        raise ValueError("hash of the wrong size")
-    return _CATALOG_END.pack(count, digest)
-
-
-def decode_catalog_end(rtype: int, payload: bytes) -> tuple[int, bytes]:
-    """(COUNT, SHA-256) of a generation's base, from its CATALOG_END."""
-    if rtype != RecordType.CATALOG_END:
-        raise WALCorrupted(f"record of type {rtype} is not a catalog end")
-    if len(payload) != _CATALOG_END.size:
-        raise WALCorrupted("bad catalog end")
-    count, digest = _CATALOG_END.unpack(payload)
-    return count, digest
-
-
-class SegmentReader:
-    """One segment's records in the order a segment must have them, hashed as read.
-
-    `read_head` reads SEGMENT_HEADER, the SNAPSHOT records and SNAPSHOT_END,
-    and gives them as a `Head` if they were all there; `rest` then yields the records
-    after them, refusing any framing record among them. Every record read
-    goes into `hash`, so the chain is checked in the same pass that replays
-    the segment, never a pass of its own.
-    """
-
-    @dataclass(frozen=True)
-    class Head:
-        """A segment's header and its whole snapshot's payloads.
-
-        Returned by `read_head`, so a caller holds both as known, where the
-        reader's own attributes stay None until they are read: options were
-        `read_head` saying only whether they were there (each caller then
-        rechecking attributes the type checker can't tie to that answer)
-        or this."""
-
-        header: SegmentHeader
-        snapshot: list[bytes]
-
-    def __init__(self, records: Iterable[tuple[int, int, bytes]]) -> None:
-        self._records = iter(records)
-        self.hash = hashlib.sha256()
-        self.header: SegmentHeader | None = None
-        self.snapshot: list[bytes] | None = None  # payloads, once SNAPSHOT_END was read
-        self.events_start = 0  # LSN right after SNAPSHOT_END
-        self.end = 0  # LSN right after the last record read
-
-    def _next(self) -> tuple[int, int, bytes] | None:
-        record = next(self._records, None)
-        if record is not None:
-            hash_record(self.hash, *record)
-            self.end = record[0] + HEADER_SIZE + len(record[2])
-        return record
-
-    def read_head(self) -> SegmentReader.Head | None:
-        """The header and a whole snapshot, if they are there; None if the records
-        end first (an empty segment too); WALCorrupted for anything out of order."""
-        if (record := self._next()) is None:
-            return None
-        self.header = header = decode_segment_header(record[1], record[2])
-        payloads: list[bytes] = []
-        while (record := self._next()) is not None:
-            lsn, rtype, payload = record
-            if rtype == RecordType.SNAPSHOT:
-                payloads.append(payload)
-                continue
-            if rtype != RecordType.SNAPSHOT_END:
-                raise WALCorrupted(f"record of type {rtype} inside a snapshot")
-            if payload:
-                raise WALCorrupted("snapshot end with a payload")
-            # The codec refuses no payloads too; checked here as well so a
-            # snapshot that is never decoded (an older segment's) is still
-            # held to the same frame.
-            if not payloads:
-                raise WALCorrupted("snapshot end without a snapshot")
-            self.snapshot = payloads
-            self.events_start = lsn + HEADER_SIZE
-            return SegmentReader.Head(header, payloads)
-        return None
-
-    def rest(self) -> Iterator[tuple[int, int, bytes]]:
-        """The records after the snapshot: events, deliveries, applied configs."""
-        if self.snapshot is None:
-            raise RuntimeError("read_head first")
-        while (record := self._next()) is not None:
-            if record[1] in FRAMING:
-                raise WALCorrupted(f"framing record of type {record[1]} among events")
-            yield record
 
 
 def empty_snapshot(lsn: int) -> Snapshot:
@@ -352,66 +165,6 @@ class TenantLog:
             self.sealed: bytes | None = None
             self.size = 0
             self.first: tuple[int, int, bytes] | None = None
-
-    class Leaders:
-        """Each scraping cluster's leader at each point of the log, to refuse a log whose
-        leader changes contradict it (docs/adr/0034). Seeded from the oldest
-        retained snapshot and fed every event recovery yields after it, the
-        same `apply` and `observe` the store makes, so it holds what the store
-        will. A log we wrote never fails these:
-          - a change whose `previous` is not the cluster's leader at that point
-            (None while it has one, or a replica that isn't it);
-          - a change to the leader the cluster has already;
-          - a later snapshot whose scrapers' config or leaders are not the replay's.
-
-        Why here, as _Lineage is for series, and not in ScrapingLeaders.apply: this
-        knows the events came from a medium and reports WALCorrupted before the
-        store acted on any of them, and the domain keeps `apply` a plain
-        function of what it is told. The cost: the leaders are replayed twice
-        per start, here and in the store, a dict lookup per sample.
-        """
-
-        def __init__(self, first: Snapshot, lineage: _Lineage) -> None:
-            self._leaders = ScrapingLeaders(first.scrapers_config)
-            self._leaders.restore(first.scraping_leaders, first.scrapers_config)
-            self._lineage = lineage
-
-        def check(self, entry: Recorded[DomainEvent]) -> None:
-            match entry.event:
-                case ScrapingLeaderChanged(cluster, previous, leader) as change:
-                    held = self._leaders.table().get(cluster)
-                    current = held[0] if held is not None else None
-                    if leader == current:
-                        raise WALCorrupted(
-                            f"leader change of {cluster!r} at LSN {entry.lsn} to {leader!r}, "
-                            "which leads it already"
-                        )
-                    if previous != current:
-                        raise WALCorrupted(
-                            f"leader change of {cluster!r} at LSN {entry.lsn} replaces "
-                            f"{previous!r}, but the leader is {current!r}"
-                        )
-                    self._leaders.apply(change)
-                case ScrapersConfigApplied() as applied:
-                    self._leaders.apply(applied)
-                case SampleAppended(series_id, sample):
-                    # Checked by _Lineage first: the series is alive.
-                    self._leaders.observe(self._lineage.labels(series_id), sample.timestamp)
-                case _:
-                    pass  # no other fact moves a leader
-
-        def agree(self, start: int, snapshot: Snapshot) -> None:
-            """WALCorrupted if segment `start`'s snapshot disagrees with the replay to it."""
-            if snapshot.scrapers_config != self._leaders.config:
-                raise WALCorrupted(
-                    f"the scrapers' config in segment {start}'s snapshot disagrees with the log "
-                    "replayed up to it"
-                )
-            if snapshot.scraping_leaders != self._leaders.table():
-                raise WALCorrupted(
-                    f"the scraping leaders in segment {start}'s snapshot disagree with the log "
-                    "replayed up to it"
-                )
 
     def __init__(
         self,
@@ -612,7 +365,7 @@ class TenantLog:
         # bytes), but the log doesn't rely on its caller for that.
         for event in events:
             if isinstance(event, SeriesDefined):
-                size = _LSN.size + len(encode_definition(event.series_id, event.labels))
+                size = LSN.size + len(encode_definition(event.series_id, event.labels))
                 if size > MAX_PAYLOAD_SIZE:
                     raise ValueError("series definition too large for the catalog")
         return encoded
@@ -674,7 +427,7 @@ class TenantLog:
                 # catalog record synced before the next, as with every
                 # multi-record write.
                 catalog, _ = self._ready()
-                for definitions in _definition_payloads(entries):
+                for definitions in definition_payloads(entries):
                     catalog.append(RecordType.DEFINITIONS, definitions)
                 self._cataloged.update(event_lsn for event_lsn, _ in entries)
             yield from event_lsns(batch, indexes, lsn)
@@ -704,7 +457,7 @@ class TenantLog:
         SegmentCompacted that doesn't commit the open, sealed compaction
         exactly (_check_compacted), and a RetentionForced that doesn't name
         exactly the oldest closed segment in the manifest. Once written,
-        either changes the manifest (_advance): a recovery derives it from
+        either changes the manifest (advance): a recovery derives it from
         the same facts the same way.
         """
 
@@ -722,9 +475,9 @@ class TenantLog:
             recovery will check (this).
             """
             # The manifest's rules first, the ones recovery applies to the fact
-            # too (_manifest_refusal): a closed segment, listed, of that end,
+            # too (manifest_refusal): a closed segment, listed, of that end,
             # not compacted already (a retention fact may have removed it).
-            if (refusal := _manifest_refusal(self._manifest, event)) is not None:
+            if (refusal := manifest_refusal(self._manifest, event)) is not None:
                 raise ValueError(refusal)
             c = self._compaction
             if c is None or c.start != event.start or c.sealed is None:
@@ -755,7 +508,7 @@ class TenantLog:
             # refuses a log whose RetentionForced doesn't name the oldest entry,
             # so writing one would make a log that never starts again.
             case RetentionForced():
-                if (refusal := _manifest_refusal(self._manifest, event)) is not None:
+                if (refusal := manifest_refusal(self._manifest, event)) is not None:
                     raise ValueError(refusal)
             case _:
                 pass  # no other fact changes the manifest before it is written
@@ -765,7 +518,7 @@ class TenantLog:
             if isinstance(part, SegmentCompacted):
                 self._facts[part.start] = part
             if isinstance(part, SegmentCompacted | RetentionForced):
-                _advance(self._manifest, part)
+                advance(self._manifest, part)
             if isinstance(part, SeriesDropped):
                 # WAL first, then the catalog, record by record, as for
                 # definitions (append_encoded) and for the same reason: a
@@ -1286,7 +1039,7 @@ class TenantLog:
         if not leaving:
             return False
         gone = {series_id for lsn in leaving for series_id in self._drops[lsn]}
-        entries = _generation_entries(catalog.read())
+        entries = generation_entries(catalog.read())
         held = [e.series_id for _, e in entries if isinstance(e, SeriesDefined)]
         if next_series_id <= max(held, default=-1):
             raise ValueError(f"next series ID {next_series_id}, yet series {max(held)} exist")
@@ -1334,7 +1087,7 @@ class TenantLog:
         header = CatalogHeader(self._log_id, next_series_id)
         file.append(RecordType.CATALOG_HEADER, encode_catalog_header(header))
         hasher, count = hashlib.sha256(), 0
-        for rtype, payload in _catalog_records(entries):
+        for rtype, payload in catalog_records(entries):
             hash_record(hasher, file.append(rtype, payload), rtype, payload)
             count += 1
         file.append(RecordType.CATALOG_END, encode_catalog_end(count, hasher.digest()))
@@ -1364,13 +1117,13 @@ class TenantLog:
 
         Then, lazily: the catalog's definitions and drops below the first
         replayed segment, in LSN order, then each replayed segment's events,
-        oldest first, all held to the rules of a series' life (_Lineage).
+        oldest first, all held to the rules of a series' life (Lineage).
         While the segments are read each is checked: its header names this
         log and its start, its records follow the frame, a closed one ends
         where the next begins, and its hash is the next one's PREV_HASH; the
         first one's PREV_HASH is the chain hash its own snapshot's manifest
         lists last (_predecessor). The scraping leader changes are held to the
-        leaders replayed from the first snapshot (TenantLog.Leaders), and every later
+        leaders replayed from the first snapshot (Leaders), and every later
         replayed segment's snapshot is decoded in full and its scraping section
         and manifest compared with that replay. A compacted segment is read
         through its `.col` (expanded, its hashes checked) when it is
@@ -1390,14 +1143,14 @@ class TenantLog:
         def _starts(names: Iterable[str], suffix: str) -> set[int]:
             """The starts of the files in wal/ with this suffix."""
             return {
-                int(name[len(_SEGMENT_PREFIX) : -len(suffix)])
+                int(name[len(SEGMENT_PREFIX) : -len(suffix)])
                 for name in names
-                if name.startswith(_SEGMENT_PREFIX) and name.endswith(suffix)
+                if name.startswith(SEGMENT_PREFIX) and name.endswith(suffix)
             }
 
         def _head(start: int, *, strict: bool) -> Snapshot | None:
             """A segment's snapshot, or None if the segment ends before its end."""
-            with _in_segment(start):
+            with in_segment(start):
                 if start in self._cols:
                     # The segment's head is in its `.col` verbatim, after COL_HEADER
                     # (docs/adr/0040, "The `.col` is a record file"): read as a
@@ -1424,7 +1177,7 @@ class TenantLog:
         # "Recovery": both hold the same records, and only a fact read later
         # says which holds), through its `.col` otherwise. Which one holds is
         # settled once the whole log was read (_settle_forms).
-        segs, cols = _starts(names, _SEGMENT_SUFFIX), _starts(names, _COL_SUFFIX)
+        segs, cols = _starts(names, SEGMENT_SUFFIX), _starts(names, COL_SUFFIX)
         starts = sorted(segs | cols)
         # Only a closed segment is ever compacted: a newest one without a
         # `.seg` is damage. Before anything is opened (a `.col` opened as a
@@ -1432,9 +1185,9 @@ class TenantLog:
         if starts and starts[-1] not in segs:
             raise WALCorrupted(f"the newest segment, {starts[-1]}, is compacted")
         generations = sorted(
-            int(name[len(_CATALOG_PREFIX) : -len(_CATALOG_SUFFIX)])
+            int(name[len(CATALOG_PREFIX) : -len(CATALOG_SUFFIX)])
             for name in names
-            if name.startswith(_CATALOG_PREFIX) and name.endswith(_CATALOG_SUFFIX)
+            if name.startswith(CATALOG_PREFIX) and name.endswith(CATALOG_SUFFIX)
         )
         # Before opening one, which would create it: a refused log is left as found.
         if starts and not generations:
@@ -1588,7 +1341,7 @@ class TenantLog:
         if snapshot is None:
             if catalog:
                 lsn = min(catalog)
-                raise _stray(lsn, catalog[lsn])
+                raise stray(lsn, catalog[lsn])
             _refuse_audit_of_another_log()
             if self._read_only:
                 raise LogNotCreated("the log is not created yet: no segment")
@@ -1601,7 +1354,7 @@ class TenantLog:
             audit = _open_audit() if self._audit is None else self._audit
             audit.finish(self._log_id)
             snapshot = empty_snapshot(0)
-            self._start_segment(0, _NO_HASH, snapshot)
+            self._start_segment(0, NO_HASH, snapshot)
         # docs/adr/0042, "The local start, step by step": what the replay reads. A
         # local start reads the hot tail, H and A, and no older segment: start
         # time and memory no longer grow with the TTL, and once older
@@ -1683,7 +1436,7 @@ class TenantLog:
         """
         if self._catalog is None:
             raise RuntimeError("recover first")
-        return _generation_entries(self._catalog.read())
+        return generation_entries(self._catalog.read())
 
     def snapshot_of(self, start: int) -> Snapshot:
         """Once recover was called: retained segment `start`'s snapshot, its whole
@@ -1702,7 +1455,7 @@ class TenantLog:
         """
         if self._first is None:
             raise RuntimeError("recover first")
-        with _in_segment(start):
+        with in_segment(start):
             file = self._file(start)
             records = (
                 itertools.islice(file.read(), 1, None) if start in self._cols else file.read(start)
@@ -1871,7 +1624,7 @@ class TenantLog:
         self, catalog: dict[int, SeriesDefined | CatalogDrop]
     ) -> Iterator[Recorded[DomainEvent]]:
         starts = self._replayed
-        lineage = _Lineage(*self._generation)
+        lineage = Lineage(*self._generation)
         first_snapshot = self.first_snapshot()
 
         # The phases: the catalog below the first replayed segment; each segment's
@@ -1889,7 +1642,7 @@ class TenantLog:
             WALCorrupted, and it doesn't see records: a change at the end of one
             record would take the first sample of the next as its cause) or the
             log, which sees each record whole (this), before the store acts on any
-            of it, as TenantLog.Leaders does. For every change, not only those the audit
+            of it, as Leaders does. For every change, not only those the audit
             lacks: a log we wrote never fails it, and damage is damage wherever.
             """
             for i, r in enumerate(events):
@@ -1930,7 +1683,7 @@ class TenantLog:
             did, docs/adr/0027) or this, which a log we wrote always passes.
             """
             if starts[0] == 0:
-                return _NO_HASH
+                return NO_HASH
             last = first_snapshot.manifest[-1] if first_snapshot.manifest else None
             if last is None or last.end != starts[0]:
                 raise WALCorrupted(
@@ -1950,7 +1703,7 @@ class TenantLog:
                 return isinstance(catalog, CatalogDrop) and catalog.series_ids == logged.series_ids
             return catalog == logged
 
-        leaders = TenantLog.Leaders(first_snapshot, lineage)
+        leaders = Leaders(first_snapshot, lineage)
         # Leading segments may be gone (retention deleted them), or not read
         # (a local start's older ones); their series are known from the
         # catalog alone. Every entry there is held to the same rules as the
@@ -1974,7 +1727,7 @@ class TenantLog:
         chains: dict[int, bytes] = {}
         # docs/adr/0042, "Every deletion is a fact before its file goes": the manifest as
         # the log stood at the point being read. It starts as the oldest
-        # snapshot's; each fact advances it (_advance, the live append's
+        # snapshot's; each fact advances it (advance, the live append's
         # rule); each closed segment adds its own entry, as the read found it;
         # and each later snapshot must name exactly it. So every snapshot's
         # manifest is checked against the log, as its scraping section is, and what
@@ -1988,7 +1741,7 @@ class TenantLog:
         for number, start in enumerate(starts):
             # Whatever refuses the log while this segment is read names it:
             # its frames, its `.col`, the lineage, the leaders, the catalog.
-            with _in_segment(start):
+            with in_segment(start):
                 closed = number + 1 < len(starts)
                 # Closed segments strictly: nobody writes to one after the roll,
                 # so only the active segment can have been torn by a crash.
@@ -2042,9 +1795,9 @@ class TenantLog:
                         lineage.check(r)
                         leaders.check(r)
                         if isinstance(r.event, RetentionForced | SegmentCompacted):
-                            if (refusal := _manifest_refusal(manifest, r.event)) is not None:
+                            if (refusal := manifest_refusal(manifest, r.event)) is not None:
                                 raise WALCorrupted(f"{refusal}, at LSN {r.lsn}")
-                            _advance(manifest, r.event)
+                            advance(manifest, r.event)
                         if isinstance(r.event, RetentionForced):
                             removed.append(r.event.start)
                         if holds(r, SegmentCompacted):
@@ -2092,7 +1845,7 @@ class TenantLog:
                 # Named by the segment that should hold it: the last that
                 # starts at or before it.
                 holder = max(s for s in starts if s <= lsn)
-                raise WALCorrupted(f"segment {holder}: {_stray(lsn, entry)}")
+                raise WALCorrupted(f"segment {holder}: {stray(lsn, entry)}")
         # The audit is written after the WAL, so it can't name an LSN the
         # log doesn't hold (docs/adr/0031). If it does, the WAL lost
         # acknowledged records, or the audit is another log's history.
@@ -2119,11 +1872,11 @@ class TenantLog:
             """
             first = next(iter(self._files))
             # A fact naming a segment twice, or with another end, was refused as
-            # it was read (_manifest_refusal): each names a retained segment once.
+            # it was read (manifest_refusal): each names a retained segment once.
             named: dict[int, SegmentCompacted] = {}
             # A local start's segments older than H: the fact that compacted one
             # lies in a segment it didn't read, and the manifest it trusts says
-            # what that fact said (_advance: start, end, physical hash, size).
+            # what that fact said (advance: start, end, physical hash, size).
             # Those of the hot tail's facts come after, and say the same or
             # more (a compaction committed since).
             for entry in self._listed.values():
@@ -2275,7 +2028,7 @@ class TenantLog:
                 (lsn, CatalogDrop(e.series_ids) if isinstance(e, SeriesDropped) else e)
                 for lsn, e in missing
             ]
-            for rtype, payload in _catalog_records(entries):
+            for rtype, payload in catalog_records(entries):
                 catalog.append(rtype, payload)
             self._cataloged.update(lsn for lsn, _ in entries)
             self._drops.update(
@@ -2382,7 +2135,7 @@ class TenantLog:
 
         file = self._files[start]
         if start in self._unread:
-            with _in_segment(start):
+            with in_segment(start):
                 _recover_unread()
         return file
 
@@ -2477,264 +2230,6 @@ class TenantLog:
             self._audit.close()
 
 
-class _Lineage:
-    """Which series exist at each point of the log, to refuse one that contradicts itself.
-
-    docs/adr/0030. Fed every event recovery yields, in LSN order, the
-    catalog's below the first segment included. A log we wrote never fails
-    these; one that does was damaged or mixed with another, and the store
-    must not start on it:
-      - a series ID below one already handed out (IDs are never reused),
-        or, after the catalog generation's start, below the next ID its
-        header gives (the IDs compacted away count too);
-      - a definition repeating the labels of a series not dropped before it;
-      - a sample of a series dropped before it, or never defined;
-      - a drop of a series never defined, or of one dropped already.
-
-    Why here and not in the registry, which raises for most of these too:
-    the registry's errors reach the caller as what they are (UnknownSeries,
-    DuplicateSeries), right for code that passes a bad event, while this
-    knows the events came from a medium and reports WALCorrupted, before
-    the store has acted on any of them. Options were translating the
-    registry's errors in the store (the application would have to know the
-    infrastructure's error) or in the composition root (it would also catch
-    a bug elsewhere and call it corruption). The cost: a set lookup per
-    replayed event, and an ID and labels per live series while recovery
-    runs, freed after it.
-    """
-
-    def __init__(self, generation: int = 0, floor: int = 0) -> None:
-        self._alive: dict[SeriesId, Labels] = {}
-        self._by_labels: dict[Labels, SeriesId] = {}
-        self._dropped: set[SeriesId] = set()
-        self._next_id = 0
-        # The current catalog generation's LSN and the next ID its header
-        # gives: every series defined at or after that LSN has an ID at
-        # least that (docs/adr/0030).
-        self._generation, self._floor = generation, floor
-
-    def check(self, entry: Recorded[DomainEvent]) -> None:
-        match entry.event:
-            case SeriesDefined(series_id, labels):
-                if series_id < self._next_id:
-                    raise WALCorrupted(
-                        f"series {series_id} defined again at LSN {entry.lsn}: "
-                        "its ID was handed out before"
-                    )
-                if entry.lsn >= self._generation and series_id < self._floor:
-                    raise WALCorrupted(
-                        f"series {series_id} defined at LSN {entry.lsn}, after catalog "
-                        f"generation {self._generation}: below {self._floor}, the next ID it gives"
-                    )
-                if (other := self._by_labels.get(labels)) is not None:
-                    raise WALCorrupted(
-                        f"series {series_id} at LSN {entry.lsn} repeats the labels of "
-                        f"series {other}, not dropped"
-                    )
-                self._alive[series_id] = labels
-                self._by_labels[labels] = series_id
-                self._next_id = series_id + 1
-            case SampleAppended(series_id, _):
-                if series_id not in self._alive:
-                    raise WALCorrupted(
-                        f"sample of series {series_id}, dropped or never defined, "
-                        f"at LSN {entry.lsn}"
-                    )
-            case SeriesDropped(series_ids):
-                self.drop(entry.lsn, series_ids)
-            case _:
-                pass  # deliveries, configs, forced retention, scraping facts: no series' life
-
-    def drop(self, lsn: int, series_ids: Sequence[SeriesId]) -> None:
-        """A drop at `lsn`: a record's, or a catalog entry's whose record is gone."""
-        for series_id in series_ids:
-            if series_id in self._dropped:
-                raise WALCorrupted(f"series {series_id} dropped twice, at LSN {lsn}")
-            if series_id not in self._alive:
-                raise WALCorrupted(f"drop of series {series_id}, never defined, at LSN {lsn}")
-        for series_id in series_ids:
-            del self._by_labels[self._alive.pop(series_id)]
-            self._dropped.add(series_id)
-
-    @property
-    def next_id(self) -> int:
-        """One above every ID met, dropped or not: what no new series may get below."""
-        return self._next_id
-
-    def labels(self, series_id: SeriesId) -> Labels:
-        """The labels of a series alive at this point of the log."""
-        return self._alive[series_id]
-
-
-@contextlib.contextmanager
-def _in_segment(start: int) -> Iterator[None]:
-    """WALCorrupted raised inside names segment `start`, unless it does already.
-
-    `gregoreo verify` (and a start) must say which segment failed and which
-    check: the check's message says what failed, and a frame's (the WAL's
-    "corrupted at LSN"), the lineage's or the leaders' can't know the file
-    they were read from. Options were each check taking the segment to name
-    (a parameter through the WAL's reader, the lineage, the leaders, for one
-    word in a message) or naming it where the segment is read (this).
-    """
-    try:
-        yield
-    except WALCorrupted as error:
-        if re.search(rf"\bsegment {start}\b", str(error)):
-            raise
-        raise WALCorrupted(f"segment {start}: {error}") from error
-
-
-def _manifest_refusal(
-    manifest: dict[int, ManifestEntry], fact: RetentionForced | SegmentCompacted
-) -> str | None:
-    """Why `fact` can't follow `manifest`, or None if it can (docs/adr/0042,
-    "Every deletion is a fact before its file goes").
-
-    A RetentionForced names exactly the oldest entry: retention deletes
-    oldest first, one segment per fact, so anything else names a segment
-    that isn't next or a range that isn't one. A SegmentCompacted names a
-    listed `.seg` by its exact range. One rule for the live append, which
-    refuses with a ValueError before writing, and for recovery, which
-    refuses the log with WALCorrupted: a fact the log accepts live is one
-    it accepts on every start.
-    """
-    if isinstance(fact, RetentionForced):
-        oldest = next(iter(manifest.values()), None)
-        if oldest is None or (oldest.start, oldest.end) != (fact.start, fact.end):
-            held = "none" if oldest is None else f"[{oldest.start}, {oldest.end})"
-            return (
-                f"RetentionForced of [{fact.start}, {fact.end}) does not name the oldest "
-                f"closed segment in the manifest ({held})"
-            )
-        return None
-    entry = manifest.get(fact.start)
-    if entry is None:
-        return f"SegmentCompacted of segment {fact.start}: no closed segment in the manifest"
-    if entry.compacted:
-        return f"segment {fact.start} is compacted already: a SegmentCompacted names it twice"
-    if entry.end != fact.end:
-        return f"segment {fact.start} ends at {entry.end}, yet its SegmentCompacted says {fact.end}"
-    return None
-
-
-def _advance(manifest: dict[int, ManifestEntry], fact: RetentionForced | SegmentCompacted) -> None:
-    """Apply a fact `_manifest_refusal` accepted: a RetentionForced removes its
-    entry, a SegmentCompacted turns its entry into the `.col` it names."""
-    if isinstance(fact, RetentionForced):
-        del manifest[fact.start]
-        return
-    manifest[fact.start] = replace(
-        manifest[fact.start], compacted=True, physical_hash=fact.physical_hash, size=fact.size
-    )
-
-
-def _stray(lsn: int, entry: SeriesDefined | CatalogDrop) -> WALCorrupted:
-    """A catalog entry no retained segment holds, though it should."""
-    kind = "a drop" if isinstance(entry, CatalogDrop) else "definitions"
-    return WALCorrupted(f"catalog holds {kind} the log doesn't (LSN {lsn})")
-
-
-def read_generation(
-    lsn: int, records: Sequence[tuple[int, int, bytes]]
-) -> tuple[CatalogHeader, dict[int, SeriesDefined | CatalogDrop]]:
-    """A complete generation's header and entries, checked (docs/adr/0030):
-    `records` read whole from its header on, its CATALOG_END among them.
-
-    Public for a reader beside the log (series_follower.py), so a generation
-    is decoded and checked by one function whoever reads it.
-
-    Its end must count and hash the base records exactly, and its header's
-    next ID must be above every ID the base holds. Only the base: entries
-    appended later are of series defined after the header was written, so
-    above its next ID by construction (which _Lineage checks against the log).
-    """
-    header = decode_catalog_header(*records[0][1:])
-    end = next(i for i, r in enumerate(records) if i and r[1] == RecordType.CATALOG_END)
-    base = records[1:end]
-    count, digest = decode_catalog_end(*records[end][1:])
-    if count != len(base):
-        raise WALCorrupted(
-            f"catalog generation {lsn}: its end counts {count} records, not {len(base)}"
-        )
-    hasher = hashlib.sha256()
-    for record in base:
-        hash_record(hasher, *record)
-    if hasher.digest() != digest:
-        raise WALCorrupted(f"catalog generation {lsn} does not hash to its end")
-    catalog: dict[int, SeriesDefined | CatalogDrop] = {}
-    highest = -1
-    for index, (_, rtype, payload) in enumerate(records):
-        if index in (0, end):
-            continue
-        for entry_lsn, entry in catalog_record_entries(rtype, payload):
-            if entry_lsn in catalog:
-                raise WALCorrupted(f"catalog defines LSN {entry_lsn} twice")
-            catalog[entry_lsn] = entry
-            if index < end and isinstance(entry, SeriesDefined):
-                highest = max(highest, entry.series_id)
-    if header.next_series_id <= highest:
-        raise WALCorrupted(
-            f"catalog generation {lsn} gives next series ID {header.next_series_id}, "
-            f"yet holds series {highest}"
-        )
-    return header, catalog
-
-
-def _generation_entries(
-    records: Iterable[tuple[int, int, bytes]],
-) -> list[tuple[int, SeriesDefined | CatalogDrop]]:
-    """A generation's entries, base and appended, in LSN order; its header and end skipped."""
-    _, *rest = records
-    return sorted(
-        (
-            (lsn, entry)
-            for _, rtype, payload in rest
-            if rtype != RecordType.CATALOG_END
-            for lsn, entry in catalog_record_entries(rtype, payload)
-        ),
-        key=lambda e: e[0],
-    )
-
-
-def _catalog_records(
-    entries: Iterable[tuple[int, SeriesDefined | CatalogDrop]],
-) -> Iterator[tuple[int, bytes]]:
-    """(type, payload) of the catalog records for entries in LSN order: runs of
-    definitions as DEFINITIONS records, each drop as its own CATALOG_DROPS."""
-    run: list[tuple[int, bytes]] = []
-    for lsn, entry in entries:
-        if isinstance(entry, SeriesDefined):
-            run.append((lsn, encode_definition(entry.series_id, entry.labels)))
-            continue
-        yield from ((RecordType.DEFINITIONS, p) for p in _definition_payloads(run))
-        run = []
-        yield RecordType.CATALOG_DROPS, encode_catalog_drops(lsn, entry.series_ids)
-    yield from ((RecordType.DEFINITIONS, p) for p in _definition_payloads(run))
-
-
-def _definition_payloads(entries: Iterable[tuple[int, bytes]]) -> Iterator[bytes]:
-    """DEFINITIONS payloads for (LSN, encoded definition) entries: as few as fit.
-
-    One record for one WAL record's definitions, as a rule; more only when
-    they don't fit, since a catalog entry is 7 bytes longer than the WAL's
-    (an LSN in place of an entry type). None for no entries.
-    """
-    chunk: list[bytes] = []
-    size = 0
-    for lsn, definition in entries:
-        entry = _LSN.pack(lsn) + definition
-        # `chunk` non-empty: never an empty record, which the decoder
-        # refuses (encode guarantees any single entry fits).
-        if chunk and size + len(entry) > MAX_PAYLOAD_SIZE:
-            yield b"".join(chunk)
-            chunk, size = [], 0
-        chunk.append(entry)
-        size += len(entry)
-    if chunk:
-        yield b"".join(chunk)
-
-
 def _below(
     entries: Iterable[tuple[int, SeriesDefined | CatalogDrop]],
 ) -> Iterator[Recorded[SeriesDefined]]:
@@ -2749,7 +2244,7 @@ def _below(
     RetentionForced does (docs/adr/0029); the audit log keeps it past the
     TTL, with the series' labels (docs/adr/0031). The catalog keeps the definition
     and the entry to keep the series dropped and for recovery to check
-    (_Lineage), until the catalog is rewritten without them; and the IDs
+    (Lineage), until the catalog is rewritten without them; and the IDs
     still count (TenantLog.next_series_id), so none is handed out again.
 
     Options were replaying the entry as a SeriesDropped (the entry has no
@@ -2776,63 +2271,3 @@ def _decode_all(records: Iterable[tuple[int, int, bytes]]) -> Iterator[Recorded[
     for lsn, rtype, payload in records:
         if rtype not in FRAMING:
             yield from decode_record(lsn, rtype, payload)
-
-
-def catalog_record_entries(
-    rtype: int, payload: bytes
-) -> list[tuple[int, SeriesDefined | CatalogDrop]]:
-    """The (LSN, event) entries of one catalog record, definitions or a drop;
-    WALCorrupted for a record of another type or one that doesn't decode.
-    Public for a reader that follows the catalog by offset (series_follower.py)."""
-    if rtype == RecordType.CATALOG_DROPS:
-        lsn, series_ids = decode_catalog_drops(rtype, payload)
-        return [(lsn, CatalogDrop(series_ids))]
-    return list(decode_catalog(rtype, payload))
-
-
-def encode_catalog_drops(lsn: int, series_ids: Sequence[SeriesId]) -> bytes:
-    """A CATALOG_DROPS payload: the drop at `lsn` named these series."""
-    return _DROPS.pack(lsn, len(series_ids)) + b"".join(_SERIES_ID.pack(i) for i in series_ids)
-
-
-def decode_catalog_drops(rtype: int, payload: bytes) -> tuple[int, tuple[SeriesId, ...]]:
-    """(DROP_LSN, series IDs) of a catalog drop entry; WALCorrupted for anything
-    `encode_catalog_drops` doesn't write from a SeriesDropped."""
-    if rtype != RecordType.CATALOG_DROPS:
-        raise WALCorrupted(f"unknown catalog record type {rtype}")
-    if len(payload) < _DROPS.size:
-        raise WALCorrupted("truncated catalog drop")
-    lsn, count = _DROPS.unpack_from(payload)
-    # Checked against the bytes there before anything is built, so a corrupt
-    # count of 4 billion allocates nothing.
-    if len(payload) - _DROPS.size != count * _SERIES_ID.size:
-        raise WALCorrupted("catalog drop of the wrong length for its count")
-    series_ids = tuple(
-        SeriesId(_SERIES_ID.unpack_from(payload, _DROPS.size + i * _SERIES_ID.size)[0])
-        for i in range(count)
-    )
-    # What a SeriesDropped holds: at least one, ascending, unique.
-    if not series_ids or list(series_ids) != sorted(set(series_ids)):
-        raise WALCorrupted("catalog drop of no series, or not ascending and unique")
-    return lsn, series_ids
-
-
-def encode_catalog(entries: Iterable[tuple[int, SeriesDefined]]) -> bytes:
-    """A DEFINITIONS payload, (WAL LSN, definition) per entry: tests and fuzz only."""
-    return b"".join(_LSN.pack(lsn) + encode_definition(d.series_id, d.labels) for lsn, d in entries)
-
-
-def decode_catalog(rtype: int, payload: bytes) -> list[tuple[int, SeriesDefined]]:
-    """The (WAL LSN, definition) entries of one catalog record."""
-    if rtype != RecordType.DEFINITIONS:
-        raise WALCorrupted(f"unknown catalog record type {rtype}")
-    if not payload:
-        raise WALCorrupted("empty catalog record")
-    pos, out = 0, []
-    while pos < len(payload):
-        if pos + _LSN.size > len(payload):
-            raise WALCorrupted("truncated catalog entry")
-        (lsn,) = _LSN.unpack_from(payload, pos)
-        definition, pos = decode_definition(payload, pos + _LSN.size)
-        out.append((lsn, definition))
-    return out

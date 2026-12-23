@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import (
     TORN,
@@ -12,12 +13,7 @@ from gregoreo.facts.infrastructure.medium import (
     RecordFile,
     SimulatedCrash,
 )
-from gregoreo.facts.infrastructure.tenant_log import (
-    base_of,
-    catalog_name,
-    compacted_name,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import (
     HEADER_SIZE,
     MAX_PAYLOAD_SIZE,

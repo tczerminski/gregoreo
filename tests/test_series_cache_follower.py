@@ -13,14 +13,11 @@ from typing import override
 import pytest
 
 from gregoreo.facts.infrastructure import snapshot_codec
+from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType, SegmentHeader, encode_segment_header
-from gregoreo.facts.infrastructure.tenant_log import (
-    catalog_name,
-    compacted_name,
-    empty_snapshot,
-    segment_name,
-)
+from gregoreo.facts.infrastructure.segments import compacted_name, segment_name
+from gregoreo.facts.infrastructure.tenant_log import empty_snapshot
 from gregoreo.facts.infrastructure.wal import encode_record
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.query import open_series_cache

@@ -27,9 +27,10 @@ from gregoreo.facts.domain.checks import (
     SeriesPhase,
     SeriesState,
 )
+from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import catalog_name, segment_name
+from gregoreo.facts.infrastructure.segments import segment_name
 from gregoreo.facts.infrastructure.wal import WriteAheadLog
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore

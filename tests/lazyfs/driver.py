@@ -93,7 +93,7 @@ sys.path.insert(0, str(ROOT))  # run as a script: `tests` must import as a packa
 
 from gregoreo.__main__ import ready  # noqa: E402
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps  # noqa: E402
-from gregoreo.facts.infrastructure.tenant_log import base_of  # noqa: E402
+from gregoreo.facts.infrastructure.segments import base_of  # noqa: E402
 from gregoreo.facts.infrastructure.wal import encode_record  # noqa: E402
 from gregoreo.ingest import open_store  # noqa: E402
 from gregoreo.ingest.adapters.remote_write.http_ingest import serve  # noqa: E402

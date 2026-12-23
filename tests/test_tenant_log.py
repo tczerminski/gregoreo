@@ -34,6 +34,16 @@ from gregoreo.facts.domain.events import CompactionFailed
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.catalog import (
+    CatalogHeader,
+    catalog_name,
+    decode_catalog,
+    decode_catalog_end,
+    decode_catalog_header,
+    encode_catalog,
+    encode_catalog_end,
+    encode_catalog_header,
+)
 from gregoreo.facts.infrastructure.event_log import (
     Encoded,
     RecordType,
@@ -43,20 +53,8 @@ from gregoreo.facts.infrastructure.event_log import (
     hash_record,
 )
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
-from gregoreo.facts.infrastructure.tenant_log import (
-    FRAMING,
-    CatalogHeader,
-    TenantLog,
-    base_of,
-    catalog_name,
-    compacted_name,
-    decode_catalog,
-    decode_catalog_end,
-    decode_catalog_header,
-    encode_catalog,
-    encode_catalog_end,
-    encode_catalog_header,
-)
+from gregoreo.facts.infrastructure.segments import FRAMING, base_of, compacted_name
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore

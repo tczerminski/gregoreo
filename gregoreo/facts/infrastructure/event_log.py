@@ -270,7 +270,7 @@ def hash_record(hasher: hashlib._Hash, lsn: int, rtype: int, payload: bytes) -> 
 # Which log a file belongs to (docs/adr/0027): see tenant_log, which makes it.
 LOG_ID_SIZE = 16
 HASH_SIZE = hashlib.sha256().digest_size
-# SEGMENT_HEADER payload: LOG_ID|START_LSN|PREV_HASH (docs/adr/0027; tenant_log
+# SEGMENT_HEADER payload: LOG_ID|START_LSN|PREV_HASH (docs/adr/0027; segments
 # explains the chain). With the record codec for the reason hash_record is:
 # a `.col` file carries its segment's header verbatim, and compacted.py reads
 # PREV_HASH from it without importing tenant_log.

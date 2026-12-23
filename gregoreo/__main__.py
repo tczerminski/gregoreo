@@ -127,7 +127,8 @@ from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import series_text
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium
-from gregoreo.facts.infrastructure.tenant_log import LogNotCreated, base_of
+from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.facts.infrastructure.tenant_log import LogNotCreated
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import IngestServer, serve
