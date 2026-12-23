@@ -11,7 +11,7 @@ commands from `TimeSeriesStore`.
 | 🟧 orange | domain event: a fact in the log, past tense | `SampleAppended`, `AlertTransition`, … |
 | 🟦 blue | command: someone asks for something | `append_batch`, `drop_series`, … |
 | 🟪 lilac | policy: "whenever …, then …" | "last firing series gone → resolve" |
-| 🟨 yellow | aggregate: decides, holds the rules | `SeriesRegistry`, a check, `TenantLog` |
+| 🟨 yellow | aggregate: decides, holds the rules | `SeriesRegistry`, a check, `LogWriter` |
 | 🟩 green | read model: what you can ask | `latest`, `pending`, `audit` |
 | 🧍 pale yellow | actor | Prometheus / vmagent, operator, receiver |
 
@@ -262,7 +262,7 @@ flowchart LR
   roll --> snap[snapshot: newest samples, manifest]:::read
   roll --> registry[SeriesRegistry]:::aggregate
   registry --> position{{"a segment began → each series drops its samples older than the new hot tail, keeps its newest"}}:::policy
-  roll --> log[TenantLog]:::aggregate
+  roll --> log[LogWriter]:::aggregate
   log --> ttl{{"closed segment past the TTL → record why first (reason ttl), then delete it"}}:::policy
   log --> limit{{"over max_disk_bytes → record why first (reason max_disk_bytes), then delete the oldest"}}:::policy
   ttl --> forced[RetentionForced]:::event
@@ -311,7 +311,7 @@ flowchart LR
   compacted --> retire{{"fact durable and audited → retire: reads switch to the .col, the .seg is deleted"}}:::policy
   compacted --> audit[audit kind 12]:::read
   ttl{{"retention deletes a segment under an open job → the job is cancelled"}}:::policy --> begin
-  log[TenantLog]:::aggregate --> readseries[read_series: a .col through its index, a .seg by scanning]:::read
+  log[LogWriter]:::aggregate --> readseries[read_series: a .col through its index, a .seg by scanning]:::read
   recovery([restart]):::actor --> settle{{"a durable fact, or the manifest standing for it → the .col holds; no fact → the .seg holds; the other form goes in finish_recovery; a .col older than the hot tail is not read"}}:::policy
   cold[cold storage uploads the .col]:::planned
   compacted -.-> cold
@@ -358,7 +358,7 @@ flowchart LR
   facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · ScrapingLeaderChanged · ScrapersConfigApplied · CheckQuarantined · DeliveryFailing · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
   escalated[Escalated]:::planned --> keep
   decided[SeriesPhaseChanged · AlertChanged, recorded in the WAL: a PhaseEntry, audit kind 13, and the alert's TransitionEntry, at the sample's LSN]:::event --> keep
-  keep --> auditlog[TenantLog: audit.log]:::aggregate
+  keep --> auditlog[LogWriter: audit.log]:::aggregate
   crash{{"audit behind the WAL after a crash → derive again, append what it lacks"}}:::policy --> auditlog
   auditlog --> audit[audit]:::read
   auditor([auditor]):::actor --> audit
@@ -484,7 +484,7 @@ the files `ingest` writes, into read models; nothing here becomes a fact.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailing · DeliveryRestored · ScrapingLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted]:::event --> auditlog[TenantLog: audit.log]:::aggregate
+  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailing · DeliveryRestored · ScrapingLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted]:::event --> auditlog[audit.log, written by ingest]:::aggregate
   auditlog --> follower[AuditFollower: whole writes, by offset, read-only]:::read
   second{{"second look: damage believed when seen again at the same place, then problem; an OSError never (a doubt, retried every poll)"}}:::policy --> follower
   follower --> view[ShardView: checks live, quarantined, dead; episodes; deliveries; notifications owed; Problems; timeline]:::read

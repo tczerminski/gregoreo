@@ -289,7 +289,8 @@ validator would refuse for its value.
 **Catalog (series catalog).** The files `series.<lsn>.catalog` that hold
 every series definition (and drop) the log still needs, so a series
 outlives the segment it was defined in. Written in generations; a new one
-leaves out series whose drop's segment is gone. Not a cache: recovery
+leaves out series whose drop's segment is gone. `ingest` changes it through
+a `CatalogWriter`. Not a cache: recovery
 checks it against the segments. → [ADR 0025](adr/0025-segments-and-series-catalog.md),
 [ADR 0030](adr/0030-dropping-series.md)
 
@@ -482,6 +483,7 @@ older than the newest closed one (the hot tail), not compacted yet, within
 **Compaction (segment compaction).** Rewriting every closed segment but the
 newest as a `.col`, oldest first, one at a time: build in a child, write in
 slices, seal, commit with `SegmentCompacted`, retire the `.seg`. Lossless.
+The `.col` being written is a `Compaction`, one object per job.
 Not the catalog's compaction (new catalog generations, ADR 0030), and not
 downsampling. → [ADR 0040](adr/0040-compacted-segments.md)
 
@@ -971,7 +973,7 @@ without decoding them. `expand` frames every record; a range read frames
 each record it decodes from, and refuses an index entry that is not one
 of its blocks. → [ADR 0040](adr/0040-compacted-segments.md), amendment
 
-**Full read (`LogReader(full_read=True)`, `TenantLog(full_read=True)`).** Recovery that reads every
+**Full read (`LogReader(full_read=True)`).** Recovery that reads every
 retained segment, oldest first, checking the chain, every `.col`'s
 physical hash and every snapshot against the replay: what every start did
 before local recovery. Kept as the tests' oracle (`open_full_read_store`)
@@ -1072,7 +1074,8 @@ disk.
 **Injected option.** An argument of a constructor or an opener through
 which a test gives its own part, to place events without a real clock,
 thread or process: `LiveShard`'s `coalescing_wait`, a store's `clock`, the
-Compactor's `start_build`, the series cache's `feed`. gregoreo runs
+Compactor's `start_build`, the series cache's `feed`, the *log writer*'s
+`new_reader` and `new_compaction`. gregoreo runs
 with the default or, where there is none (`feed`), with what its
 composition root passes. Not a *test seam*, which nothing in `gregoreo/`
 calls. → [ADR 0070](adr/0070-tests-use-public-api-only.md)
@@ -1163,8 +1166,8 @@ again and names the last pass's refusal; `gregoreo verify` exits 75
 (`EX_TEMPFAIL`). → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
 **`LogNotCreated` (`facts/infrastructure/open_log.py`).** What a `LogReader` raises for a log that is not there
-yet, or whose creation a crash cut short (a start then creates it,
-`take_begun`; a read-only `TenantLog` raises it on): no segment with nothing
+yet, or whose creation a crash cut short (a start's *log writer* then creates
+it, `take_begun`; any other reader reports it): no segment with nothing
 cataloged, segment 0 without a whole snapshot, a partial first catalog
 generation; and what `verify_log` raises for a medium with none of the
 log's files. Nothing was acknowledged there, so `gregoreo verify` exits 2
@@ -1172,25 +1175,41 @@ log's files. Nothing was acknowledged there, so `gregoreo verify` exits 2
 `WALCorrupted` (65), not this.
 → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
-**Log port (`EventLog[Encoded]`, `Log`).** What the store holds of its
-log, in `ingest/application/store.py`: `EventLog[Encoded]` is the port a
-log implements (`TenantLog` does), generic in its own encoding, the opaque
-token `encode` returns and `append_encoded` takes back; `Log` is the same
-port without the encoding, what the store keeps once its constructor has
+**Log port (`EventLog[Encoded]`, `Log`, `ReadableLog`).** What the store holds
+of its log, in `ingest/application/store.py`. `ReadableLog` recovers and
+answers (a `LogReader` is one); `Log` adds the writes; `EventLog[Encoded]` is
+`Log` with its encoding, what a log that writes implements (`LogWriter`
+does), generic in the opaque token `encode` returns and `append_encoded`
+takes back. The store keeps it as `Log` once its constructor has
 bound `encode` to `append_encoded`, so only a log's own encoding ever goes
-back to it. → [ADR 0068](adr/0068-types-are-checked-at-the-strictest-level.md),
+back to it. A store given a log that is only a `ReadableLog` takes no writes.
+→ [ADR 0075](adr/0075-a-log-reader-and-a-log-writer.md), [ADR 0068](adr/0068-types-are-checked-at-the-strictest-level.md),
 [`ingest/README.md`](../gregoreo/ingest/README.md)
 
 **Log reader (`LogReader`).** The log read and checked by a class with no
 method that writes (`facts/infrastructure/log_reader.py`): `recover`, a
-local start or a full read, then what it answers. `query` opens it as it
-is; the log's writer (`TenantLog`) is composed over it and takes what a
+local start or a full read, then what it answers. It makes one read: a second
+`recover` is refused. `query` and `verify` open it as it
+is; the *log writer* is composed over it and takes what a
 whole read found (`take_over`, `LogReader.Found`), or what a start cut
 short left (`take_begun`, `LogReader.Begun`), the open files with it: a
 file has one owner, who closes it. `locked` says the caller holds the
 directory's lock, so a file gone is a file lost. The files it opened are
-its *open log* until they are taken.
-→ [ADR 0042](adr/0042-local-recovery.md), [`facts/README.md`](../gregoreo/facts/README.md)
+its *open log* until they are taken. Its last step, once every record was
+read, is `FilesCheck` (`facts/infrastructure/files_check.py`): which form holds
+each compacted segment, and whether the files are what the *manifest* says.
+→ [ADR 0075](adr/0075-a-log-reader-and-a-log-writer.md),
+[ADR 0042](adr/0042-local-recovery.md), [`facts/README.md`](../gregoreo/facts/README.md)
+
+**Log writer (`LogWriter`).** The only class that writes a shard's log
+(`ingest/infrastructure/log_writer.py`), importable by `ingest` and the
+launcher alone. It reads the log through a *log reader* and takes over what
+that found, creates a log that is not there, makes recovery's repairs
+(`finish_recovery`), then appends, rolls, audits, compacts and deletes. It
+takes no write before `finish_recovery`. The `.col` being written
+(`Compaction`) and the series catalog (`CatalogWriter`) are its two parts.
+Not the *single writer*, which is the process.
+→ [ADR 0075](adr/0075-a-log-reader-and-a-log-writer.md), [`ingest/README.md`](../gregoreo/ingest/README.md)
 
 **LSN.** A record's log sequence number: its byte offset in the log
 (`.seg` files are named by their first LSN). Each sample in a group-committed
@@ -1199,7 +1218,7 @@ stored inside; its own offsets are not LSNs.
 → [ADR 0002](adr/0002-wal-record-format.md)
 
 **Manifest (`Snapshot.manifest`, `ManifestEntry`, `LogReader.manifest()`,
-`TenantLog.manifest()`).**
+`LogWriter.manifest()`).**
 The closed segments retained at a snapshot's LSN, oldest first, each a
 `ManifestEntry`: `start`, `end`, `chain_hash`, `compacted` (its form),
 `physical_hash` (a `.col`'s), `newest_timestamp` (what TTL retention
@@ -1515,14 +1534,15 @@ it reads only the index and the blocks the index picks. Not a replay
 (`RetainedSegments.replay`, every event from a segment's start in log order).
 → [ADR 0040](adr/0040-compacted-segments.md), "The read API"
 
-**Read-only (`DiskMedium`, `WriteAheadLog`, `TenantLog`, `TimeSeriesStore`,
-`read_only=True`).** The mode `gregoreo verify` opens everything in: the
+**Read-only (`DiskMedium`, `WriteAheadLog`, `read_only=True`).** The mode every
+process but `ingest` opens its files in: the
 medium takes no lock, syncs nothing, creates nothing and refuses
 `delete`; a WAL file opens `O_RDONLY` and refuses every append, cut and
-truncate; the log raises `LogNotCreated` rather than create one (a
-`LogReader` has no other mode); the store never calls `finish_recovery` and refuses
-every write. So it writes nothing on any medium and runs beside `ingest`.
-→ [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
+truncate. The log and the store have no such flag: a *log reader* has no
+method that writes and raises `LogNotCreated` rather than create a log, and a
+store given one (`verify`'s) never calls `finish_recovery` and refuses
+every write. So `gregoreo verify` writes nothing on any medium and runs beside `ingest`.
+→ [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"; [ADR 0075](adr/0075-a-log-reader-and-a-log-writer.md)
 
 **Read-back (`corpus_compare.read_back`, `ReadBack`).** In the corpus
 comparison, every sample exported again from VictoriaMetrics after its
@@ -1599,13 +1619,13 @@ at a time, the count, phase and notify rows with their value; a second
 click starts again, and under `prefers-reduced-motion` nothing hides.
 Not the log's replay (below).
 
-**Replay (`TenantLog.replay(start)`, `replay_starts()`, `replayed_to()`).**
+**Replay (`LogReader.replay(start)`, `replay_starts()`, `replayed_to()`).**
 The catalog's definitions and drops below `start`, then every event from
 `start`, a segment's start. `replay_starts()` lists the starts a start's
 replay crosses: H and A locally, every retained one in a full read; the
 store replays from the first, and the registry rolls at the others.
 `replayed_to()` is where the valid records end (a torn tail not counted),
-what `verify` reports. It replaced `TenantLog.read()`.
+what `verify` reports. The *log writer* answers the first two as well.
 → [ADR 0042](adr/0042-local-recovery.md)
 
 **Replay demo (planned).** gregoreo's core run under Pyodide in a
@@ -1925,8 +1945,8 @@ becomes `cause.signature`. The page reads "closed by <signature>" from
 it either way.
 → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
-**Single writer.** `ingest` is the only process that writes the WAL, a
-permanent invariant: no second writer is ever added, and under replication
+**Single writer.** `ingest` is the only process that writes the WAL (through
+its *log writer*), a permanent invariant: no second writer is ever added, and under replication
 each node's `ingest` writes its own WAL
 ([amendment of 2026-12-22](adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-22-the-single-writer-is-a-permanent-invariant)). The
 others (`compact`, `deliver`, `audit`, a cold-storage adapter; planned) report
@@ -2037,7 +2057,8 @@ a test needs to drive or observe behaviour deterministically, since tests
 use public names only:
 `MemoryMedium.crash`, `tear`, `fail_after`, `failure_pending`, `content`
 and `replace` (with `TORN`, a torn record; the crash model's), `LiveShard.followers`, `LiveShard.parked`,
-`SeriesCache.hot_bytes`, `TimeSeriesStore.held`. Documented where it is
+`SeriesCache.hot_bytes`, `TimeSeriesStore.held`, and `LogReader`'s
+`keeps_segs`, a flag only tests set. Documented where it is
 defined, and kept by an entry in the *dead-code whitelist* unless
 `gregoreo/` uses the same name elsewhere. Not a value a test reads as its
 expectation, which the test holds itself. Not an *injected option* either,

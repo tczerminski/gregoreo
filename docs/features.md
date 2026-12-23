@@ -746,7 +746,7 @@ each with its own README:
 ```
 gregoreo/
 ├── facts/             # the shared language: events, the checks, the log's formats and its one reading
-├── ingest/            # the write path: TimeSeriesStore, SeriesRegistry, the serve loop, remote write
+├── ingest/            # the write path: TimeSeriesStore, SeriesRegistry, the log's writer, the serve loop, remote write
 ├── query/             # the shard explorer: ShardView, Explorer, SeriesCache, LiveShard, the page, explain
 ├── compact/           # the planned compaction process (compaction runs inside ingest today)
 ├── deliver/           # follows the audit, journals each notification; compose.py wires it
