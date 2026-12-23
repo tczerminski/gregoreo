@@ -115,8 +115,8 @@ PARTS = {
         "RoundDelivery",
         "decision_lsn identity group state recipient channel target reference at",
     ),
-    "ScrapersPolicy": _part(
-        FACTS, "ScrapersPolicy", "cluster_label replica_label failover_timeout_ms"
+    "ScrapersConfigObject": _part(
+        FACTS, "ScrapersConfigObject", "cluster_label replica_label failover_timeout_ms"
     ),
     "FailingNotification": _part(FACTS, "FailingNotification", "identity group lsn"),
     "ProblemRow": _part(
@@ -195,7 +195,7 @@ NESTED: dict[str, dict[str, tuple[str, str]]] = {
     },
     "delivered": {"deliveries": ("RoundDelivery", "list")},
     "scraping_leader_changed": {"sample": ("InputSample", "one")},
-    "scrapers_config_applied": {"config": ("ScrapersPolicy", "one")},
+    "scrapers_config_applied": {"config": ("ScrapersConfigObject", "one")},
     "check_quarantined": {"failure": ("FailureObject", "one")},
     "delivery_failing": {"notification": ("FailingNotification", "one")},
     "Change": {"difference": ("Difference", "list")},

@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from gregoreo.facts.domain import SeriesDropped
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import Reply
 from gregoreo.query.application.page_parts import PAGE_ROWS
@@ -152,6 +153,21 @@ def test_the_heading_names_the_facts_the_timeline_holds(
         " delivery trouble, configs that change no check; a check's and an alert's facts are"
         " on their pages"
     )
+
+
+@pytest.mark.parametrize("kind", ["scrapers_config_applied", "scraping_leader_changed"])
+def test_a_scraping_fact_wears_the_server_icon(tmp_path: Path, kind: str) -> None:
+    data = tmp_path / "data"
+    with open_disk_store(
+        data, [hot()], Receipts(), lambda: WALL, scrapers=ScrapersConfig()
+    ) as store:
+        sent = {"__name__": "temp", "gregoreo_cluster": "eu", "__replica__": "a"}
+        lsn = store.append(sent, 1_000, 0.1)
+    assert lsn is not None
+    [row] = page(data, lsn + 1).by_id("timeline-rows").all(lambda n: f"k-{kind}" in n.classes())
+    [said] = row.all(lambda n: "w" in n.classes())  # beside its words, not its clock's icon
+    icons = [use.attrs["href"].rpartition("#")[2] for use in said.tagged("use")]
+    assert icons == ["server"]
 
 
 @pytest.mark.parametrize("value", ["abc", "", "-1", "01", "1.5", "+2", "9" * 30])

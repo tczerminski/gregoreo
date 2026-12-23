@@ -38,6 +38,7 @@ from gregoreo.query.application.strips import (
     when,
 )
 from gregoreo.query.application.svg import GLYPH_WIDTH
+from tests.board_tools import tree
 from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
 from tests.page_tools import segments
 from tests.stores import open_disk_store
@@ -537,6 +538,14 @@ def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two() -> None:
     ]
     drawn = episode_strip(found, 0, 1_000, 800)
     assert "scraping leader a → b (context)" in drawn
+    [mark] = [
+        g
+        for g in tree(drawn).tagged("g")
+        if "mark" in g.classes()
+        and any("scraping leader a → b" in "".join(map(str, t.children)) for t in g.tagged("title"))
+    ]
+    [use] = mark.tagged("use")
+    assert use.attrs["href"].endswith("#server"), use.attrs
     assert_every_state_segment_has_text(drawn)
 
 

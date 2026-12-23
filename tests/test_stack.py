@@ -1,6 +1,5 @@
 import json
 import subprocess
-import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from email.message import Message
 from pathlib import Path
@@ -190,9 +189,8 @@ def test_the_stack_node_keeps_one_replica_of_a_scraping_cluster_when_asked(
 
     def serve(store: TimeSeriesStore, **options: Any) -> None:
         sent = {"__name__": "m", "gregoreo_cluster": "bench"}
-        now = int(time.time() * 1000)  # as the bench sends: an older one is past the TTL
         result = store.append_batch(
-            [({**sent, "__replica__": replica}, now, 1.0) for replica in ("r0", "r1")]
+            [({**sent, "__replica__": replica}, 1_000, 1.0) for replica in ("r0", "r1")]
         )
         assert result.rejected == ()
         dropped.append(result.not_leader)
@@ -205,6 +203,7 @@ def test_the_stack_node_keeps_one_replica_of_a_scraping_cluster_when_asked(
         "stack_node",
         *("--n", "10", "--k", "0", "--duration", "3", "--scrape", "10"),
         *("--seed", "1", "--port", "0", "--scraping-cluster"),
+        *("--ttl-ms", str(10**15)),  # so a sample of 1970 is not past it
         *("--wal", str(tmp_path / "data"), "--out", str(tmp_path / "fired.json")),
     ]
     monkeypatch.setattr("sys.argv", argv)
@@ -570,6 +569,20 @@ def test_the_stack_command_passes_its_options_on(
     options = {"scraping_cluster": True, "segment_size": 65536, "ttl_ms": 60_000}
     assert asked == [("quick", "text", options)]
     assert rendered == [tmp_path]
+
+
+def test_the_stack_command_refuses_the_former_flag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # `--scraping-cluster` was `--ha`: no alias. Both runners are faked, so a
+    # flag that is taken fails here and starts no run.
+    monkeypatch.setattr("bench.stack.run_stack", lambda *_, **_options: tmp_path)
+    monkeypatch.setattr("bench.stack_report.render", lambda _: None)
+    monkeypatch.setattr("sys.argv", ["bench", "stack", "--preset", "quick", "--ha"])
+    with pytest.raises(SystemExit) as refused:
+        main()
+    assert refused.value.code == 2
+    assert capsys.readouterr().err.endswith("error: unrecognized arguments: --ha\n")
 
 
 def test_config_names_say_how_the_stack_was_fed() -> None:
