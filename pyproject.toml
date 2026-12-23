@@ -26,8 +26,8 @@ testpaths = ["tests"]
 # And the page script's node harness (`-m js`, tests/test_shard_js.py): it
 # needs node, which the gate's environment doesn't have; skipped without it.
 # No `-n` here: a command that runs the whole suite asks pytest-xdist for
-# workers itself. Each worker imports and collects before its first test, which one file run by
-# hand would pay for and not win back (docs/adr/0076).
+# workers itself. Each worker imports and collects before its first test,
+# which one file run by hand would pay for and not win back (docs/adr/0076).
 addopts = '--cov --cov-report=term-missing -m "not containers and not process and not lazyfs and not timelapse and not js"'
 # A warning is an error (ADR 0068): one left as a warning is read by nobody
 # until it becomes the bug it warned of.
