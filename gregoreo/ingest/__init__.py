@@ -18,7 +18,7 @@ def open_store(
     *,
     projections: Iterable[Projection] = (),
 ) -> TimeSeriesStore:
-    """The composition root: a tenant's store over a medium, recovered on construction.
+    """The composition root: a shard's store over a medium, recovered on construction.
 
     `TenantLog` over `medium` (a `DiskMedium` in production, docs/adr/0039):
     segments of `config.segment_size`, the series catalog, a snapshot at each
@@ -84,7 +84,7 @@ def open_memory_store(
     (`Silent`). `projections` are stateful as a `Config`'s checks are (see
     `open_store`): give each store its own. Closing the store writes
     nothing, so leaving a `with` block after a simulated crash only closes
-    handles. `scrapers`: the tenant's scrapers' config (docs/adr/0034); with None,
+    handles. `scrapers`: the shard's scrapers' config (docs/adr/0034); with None,
     the default, every sample passes as it is.
 
     A test seam of the crash model (ADR 0023, ADR 0024): nothing in gregoreo

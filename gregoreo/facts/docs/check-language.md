@@ -5,7 +5,7 @@
 This document is the standard of gregoreo's check language: the language in
 which an alerting check is written, validated, identified and evaluated.
 
-A check is a tree of operators over the events of one tenant's write-ahead
+A check is a tree of operators over the events of one shard's write-ahead
 log, ending in one condition and the series phase machine. The
 document defines the data and time model the language rests on, the
 canonical JSON form of a check and how it is hashed into the check's
@@ -80,7 +80,7 @@ property of the model:
   facts in the log (Section 5).
 - A check's input is **any event of the log**, not only samples: decisions
   of other checks and delivery facts too (Section 9.12, 9.13).
-- A check **never crosses a tenant**. Within one tenant the log gives a
+- A check **never crosses a shard**. Within one shard the log gives a
   total order of events, and that order is what makes every join
   deterministic (Section 6.1).
 - There is **one check type**. A check is a tree of operators ending in one
@@ -140,8 +140,8 @@ sense only.
 
 | Term | Code name | Meaning here |
 |---|---|---|
-| tenant | (a data directory and its config) | One log, one config. The unit a check lives in and never leaves. |
-| WAL, log | `TenantLog` | The tenant's write-ahead log: the only source of truth. |
+| shard | (a data directory and its config) | One log, one config. The unit a check lives in and never leaves. |
+| WAL, log | `TenantLog` | The shard's write-ahead log: the only source of truth. |
 | LSN | `lsn` | An event's position in the log. The total order of Section 6.1. |
 | event | `DomainEvent` | A record of the log: a sample, or a fact. |
 | fact | `DomainEvent` | A domain event that is not a raw sample. |
@@ -163,9 +163,9 @@ sense only.
 | window | planned; `Window` for the debounce | The points an operator keeps per key: a count of samples or a duration. |
 | clock | planned (`"clock"` in evidence) | Which time a stream runs on: `data` or `wall` (Section 5.1). |
 | data time | (sample timestamps) | Time as the samples' timestamps say. |
-| tenant time | planned | How far a tenant's clock has reached, by facts only (Section 5.3). |
-| watermark | planned | The fact that advances a tenant's data time. |
-| wall-clock tick | planned (`WallClockTicked`) | The fact, reported by `deliver`, that advances a tenant's wall time. |
+| shard time | planned | How far a shard's clock has reached, by facts only (Section 5.3). |
+| watermark | planned | The fact that advances a shard's data time. |
+| wall-clock tick | planned (`WallClockTicked`) | The fact, reported by `deliver`, that advances a shard's wall time. |
 | condition | (`threshold`), `direction` planned | The comparison of the tree's value with the threshold. |
 | series phase machine | `SeriesPhaseMachine`, `SeriesPhase`, `TRANSITIONS` | OK, PENDING, FIRING, RESOLVING per key (Section 10). |
 | debounce | `Debounce`, `Samples`, `Duration` | How long the condition must hold: a count or a duration. |
@@ -183,10 +183,10 @@ sense only.
 
 ## 4. Data model
 
-### 4.1. Tenant
+### 4.1. Shard
 
-A tenant is one log and one config. A definition belongs to exactly one
-tenant. No operator, matcher, key or reference can name another tenant,
+A shard is one log and one config. A definition belongs to exactly one
+shard. No operator, matcher, key or reference can name another shard,
 and an implementation MUST NOT offer a way to.
 
 ### 4.2. Labels and series
@@ -224,7 +224,7 @@ operator. Positive and negative infinity are values.
 
 ### 4.4. Events
 
-An event is one entry of the tenant's log. Every event has an LSN, and
+An event is one entry of the shard's log. Every event has an LSN, and
 each kind of event has a defined time and a clock (Section 5.2). The
 events an operator of this version reads:
 
@@ -334,29 +334,29 @@ Each event has one time and one clock, taken from its content:
 The time of a fact with an `at` is wall time. It is never the time of
 anything on the `data` clock (Sections 5.4 and 5.6).
 
-### 5.3. Tenant time
+### 5.3. Shard time
 
-A tenant has one **tenant time** per clock. Both start undefined and move
+A shard has one **shard time** per clock. Both start undefined and move
 only when a fact moves them:
 
-- **Data.** A watermark fact `W(T)` says "the tenant's data time has
-  reached `T`". The tenant's data time becomes `max(previous, T)`. A sample
-  does not move tenant time, whatever its timestamp.
+- **Data.** A watermark fact `W(T)` says "the shard's data time has
+  reached `T`". The shard's data time becomes `max(previous, T)`. A sample
+  does not move shard time, whatever its timestamp.
 - **Wall.** A fact `WallClockTicked(T)` says "the wall clock read `T`". The
-  tenant's wall time becomes `max(previous, T)`.
+  shard's wall time becomes `max(previous, T)`.
 
-The first watermark of a tenant is a rise, from undefined to its `T`; so
-is the first tick. A fact that does not raise tenant time is still an
+The first watermark of a shard is a rise, from undefined to its `T`; so
+is the first tick. A fact that does not raise shard time is still an
 event of the log, and advances nothing.
 
-**Time advance** is the event "tenant time on clock `c` rose to `T`". It
+**Time advance** is the event "shard time on clock `c` rose to `T`". It
 is delivered to every operator whose stream runs on `c` (Section 6.3). It
 is the only way a check learns that time passed with no data. Because it is
 a fact in the log, a replay sees time advance at exactly the records where
 the live run did.
 
 Who writes a watermark, and when, is outside this document (Appendix A.9).
-This document requires only that it is a fact in the tenant's log.
+This document requires only that it is a fact in the shard's log.
 
 ### 5.4. Time within a stream
 
@@ -370,8 +370,8 @@ where the time of the cause is:
 | The cause | Its time |
 |---|---|
 | an update of an input, or a fact a leaf reads (a sample, a decision, a delivery fact) | that update's or that fact's time |
-| a time advance | the `T` that tenant time rose to |
-| a fact that is not on the stream (a series dropped, a config applied, the check removed) | the tenant time on the stream's clock; where that is still undefined, the term is left out, and the time is that of the key's previous update |
+| a time advance | the `T` that shard time rose to |
+| a fact that is not on the stream (a series dropped, a config applied, the check removed) | the shard time on the stream's clock; where that is still undefined, the term is left out, and the time is that of the key's previous update |
 
 The third row is the principle of Section 5.1: the wall clock decided
 that the fact was written, and nothing more. The `at` of a
@@ -401,7 +401,7 @@ it the maximum changes nothing, and it keeps no time for the rule.
 ### 5.5. Durations and windows
 
 Every duration of the language is measured on the clock of the stream it
-applies to, between the times of updates or against tenant time. A
+applies to, between the times of updates or against shard time. A
 duration is never measured against a clock reading.
 
 A **window** has two forms, the same two a debounce has:
@@ -442,7 +442,7 @@ stream runs on one clock. The decision's time is on that clock:
 - **Caused by a fact that is not on its stream and that updates
   nothing** (the end of a key, a config applied, the check removed): the
   time Section 5.4 gives such a fact, the greater of the time of the
-  key's previous update and the tenant time on the stream's clock, where
+  key's previous update and the shard time on the stream's clock, where
   that is defined. A decision about no single key (the closing of a
   removed check) takes the greatest such time over the check's keys.
 
@@ -459,7 +459,7 @@ streams made from them never do. The case `decision-late-sample`
 
 ### 6.1. The total order
 
-The events of one tenant are totally ordered by LSN. An implementation
+The events of one shard are totally ordered by LSN. An implementation
 MUST evaluate them in that order, one at a time. Everything a check
 decides is a function of the definition, the check's state and the events
 in that order; nothing else is an input.
@@ -485,7 +485,7 @@ A check is a pure function:
 
 A check processes one event as an ordered list of **steps**:
 
-1. **The time-advance step**, when the event raises tenant time on the
+1. **The time-advance step**, when the event raises shard time on the
    clock of the check's stream (Section 5.3).
 2. **One arrival step for each fact the check reads at this event**, in
    this order: the event itself, when a leaf of the tree reads it (a
@@ -519,7 +519,7 @@ fact that ended it.
 
 A check that contains a `decision`, a `delivery`, an `all_firing` or an
 `any_firing` operator **depends on**
-the check that operator names. The dependencies of a tenant's checks form
+the check that operator names. The dependencies of a shard's checks form
 the **check graph**.
 
 - The check graph MUST be a directed acyclic graph. A config whose graph
@@ -966,7 +966,7 @@ lacks a named label does not match.
 Rules:
 
 - A matcher MUST have at least one member (GRG0206). Selecting every
-  series of a tenant is not a check.
+  series of a shard is not a check.
 - A matcher has at most 30 members, the most labels a series can have.
 - An `in` set holds 2 to 64 values, sorted, without duplicates. A set of
   one value has a spelling already, the string (GRG0206).
@@ -1038,7 +1038,7 @@ Each operator below is specified under the same headings:
 - **Parameters**: each with its type (Section 7.3) and range.
 - **Input and output**: the key schema and clock it needs and produces.
 - **On arrival**: what an update of its input does.
-- **On time advance**: what a rise of tenant time does.
+- **On time advance**: what a rise of shard time does.
 - **State**: the fields it keeps and its **state bound** in cells per key.
   A cell is 8 bytes: one integer or one float (Section 12.2). The field
   names are those the step tables use.
@@ -1218,7 +1218,7 @@ A dropped series leaves at once; it does not wait to go stale.
 
 **The time of every update** is that of Section 5.4: the greater of
 `K`'s previous time and the time of the cause. For a sample that is the
-sample's timestamp, for a time advance `T`, and for a drop the tenant's
+sample's timestamp, for a time advance `T`, and for a drop the shard's
 data time, never the drop's wall-clock `at`.
 
 **The aggregate** of `K` over its live contributions `v1 ... vn`:
@@ -1354,7 +1354,7 @@ At column 5, `b` is exactly 60 s old and stays: staleness needs more than
 already OK.
 
 **A dropped series.** `a` is dropped while both contributions are live.
-The drop is written at wall time 5000 s; the tenant's data time is 30 s,
+The drop is written at wall time 5000 s; the shard's data time is 30 s,
 from the watermark, and the key's previous update was at 20 s. `a`
 leaves at once, the sum is `b`'s 7.5, and the update's time is
 `max(20, 30) = 30` s. The alert resolves at 30 s, and the 5000 appears
@@ -2395,8 +2395,8 @@ existed cannot be told from one nobody expects (Appendix A.17). A key is
 forgotten when it ends (Section 6.6), and then the series phase machine closes
 it by the DROPPED edge.
 
-A tenant whose every series is silent gets no watermark, so `absent`
-says nothing about it. Noticing a wholly silent tenant needs wall-clock
+A shard whose every series is silent gets no watermark, so `absent`
+says nothing about it. Noticing a wholly silent shard needs wall-clock
 ticks, not this operator.
 
 **State**
@@ -2466,7 +2466,7 @@ Column 3: the key is exactly 30 s silent, which is not longer than
 check can be about what other checks decided and about what was
 delivered. They share these rules:
 
-- The node names a check of the same tenant by `check` (its name) and
+- The node names a check of the same shard by `check` (its name) and
   `check_version` (the 16 hexadecimal digits of its identity). Both are
   REQUIRED. A config file names only the check; the compiler's front
   end writes the version (Section 11.2).
@@ -3324,7 +3324,7 @@ that is OK ends with no decision.
 
 The drop is a fact with a wall-clock `at`. The decision it causes is on
 the check's clock, by the second rule of Section 5.6. Below, the drop is
-written at wall time 5000 s; the tenant's data time is 45 s, from the
+written at wall time 5000 s; the shard's data time is 45 s, from the
 watermark, and the key's last update was at 30 s. The decision's time is
 `max(30, 45) = 45` s, and the 5000 appears nowhere in it.
 
@@ -3618,7 +3618,7 @@ Its bound is `2 * (2 * 4096 + 2 + 37) + 5 + 4 = 16471` cells, over
 
 What the bound does not say is how many keys there are: that depends on
 the data. The total state of a check is at most its bound times the
-number of series its matchers select. A limit on a tenant's series is a
+number of series its matchers select. A limit on a shard's series is a
 decision outside this document (Appendix A.13); the compiler's data-aware
 level reports the estimate (GRG0703).
 
@@ -3643,7 +3643,7 @@ the canonical form (Sections 7.5 and 7.6).
   refused. A refusal writes nothing and changes nothing.
 - There are two levels. The **static** level needs no data: shape, types,
   keys, clocks, the graph, limits, the state bound. The **data-aware**
-  level reads the tenant's logs and writes nothing: matchers that match
+  level reads the shard's logs and writes nothing: matchers that match
   nothing, cost estimates, the backtest (Section 16.1). `ingest` runs
   only the static level.
 
@@ -5463,15 +5463,15 @@ memory.
 
 ## 15. Security considerations
 
-A definition comes from a tenant's config; samples come from whoever can
-write to the tenant. Both are untrusted input to the single process that
+A definition comes from a shard's config; samples come from whoever can
+write to the shard. Both are untrusted input to the single process that
 must not stop: `ingest`.
 
 ### 15.1. Resource exhaustion
 
 - **State** is bounded per key at load (Section 12.2), and a check over
   budget is refused before it runs. The number of keys is bounded by the
-  tenant's series, which the gate controls.
+  shard's series, which the gate controls.
 - **Work** per event is bounded with the state (Section 12.2). No
   operator loops over anything but its own window or its own key's
   contributions.
@@ -5512,14 +5512,14 @@ A.6).
 - A JSON object with one key twice is refused (GRG0100): two parsers
   could otherwise read two different definitions from the same bytes.
 - A check whose evaluation raises is quarantined by a fact; it does not
-  stop the tenant's other checks or ingestion.
+  stop the shard's other checks or ingestion.
 
-### 15.4. Tenant isolation
+### 15.4. Shard isolation
 
-No part of a definition can name another tenant (Section 4.1). A
+No part of a definition can name another shard (Section 4.1). A
 reference is to a check of the same config. Evaluation reads one
-tenant's log and writes one tenant's decisions; an implementation MUST
-NOT share operator state between tenants.
+shard's log and writes one shard's decisions; an implementation MUST
+NOT share operator state between shards.
 
 ### 15.5. A release as an attack on itself
 
@@ -5827,7 +5827,7 @@ the rule of this section; that change belongs with the extractor
 (Section 18.6).
 
 **Running a planned block.** The config is the definitions `of` names.
-The events are fed in column order through the tenant's whole evaluation
+The events are fed in column order through the shard's whole evaluation
 (Section 6). After each column the expected rows are compared.
 
 ### 18.4. Step tables
@@ -6606,7 +6606,7 @@ much of the language changes if the answer is different.
   whether samples may arrive out of order per series. All belong to the
   watermark's own decision record.
 - **What this document assumes.** Only that a watermark is a fact in
-  the tenant's log that raises data time. How often it is written sets
+  the shard's log that raises data time. How often it is written sets
   the delay of `absent` and of staleness.
 - **What it changes.** Section 5.3, and the cadence in every case with a
   `WM` column. If late samples are admitted, Section 5.5 must say what a
@@ -6630,9 +6630,9 @@ much of the language changes if the answer is different.
   by a wall-clock fact (a drop, a config) carries time on its check's
   clock, never the fact's `at`. Today a drop's closing is stamped with
   the wall-clock `at`; that changes with the language. One detail of the
-  rule is this draft's: where a tenant has no watermark yet, its data
+  rule is this draft's: where a shard has no watermark yet, its data
   time is undefined, so the rule takes the greater of the key's previous
-  update and tenant time, which is always defined for a key that has a
+  update and shard time, which is always defined for a key that has a
   phase.
 - **What it changes.** Sections 5.6 and 10.7, the transition table's
   key, and the formats that record a decision.
@@ -6662,7 +6662,7 @@ much of the language changes if the answer is different.
 - **Open.** Every limit marked "proposed" in Section 12.1 (the nesting
   of the bytes, 32 levels, is one: any number from 12 to 64 keeps valid
   definitions in and stays under the parsers' own limits), and a limit
-  on a tenant's series, without which a state bound per key says nothing
+  on a shard's series, without which a state bound per key says nothing
   about total memory.
 - **What it changes.** Section 12.1 only; no semantics.
 

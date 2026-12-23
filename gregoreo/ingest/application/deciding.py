@@ -403,7 +403,7 @@ def mismatched(
     # A quarantine, not a stop: one check that doesn't reproduce its record
     # is that check's problem, and the others go on deciding, as for a
     # check whose apply raises (docs/adr/0007). Options were stopping the
-    # store (one check's bug stops every tenant's alerts, at every start)
+    # store (one check's bug stops all the shard's alerts, at every start)
     # or logging it (silent: what the record exists to prevent).
     #
     # The identities only once a mismatch is found: this runs at every

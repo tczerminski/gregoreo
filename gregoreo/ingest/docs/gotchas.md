@@ -20,7 +20,7 @@ recorded. A gotcha that spans packages stays in the root
   workers at once, and a newer block can overtake an older one.
 - **Why:** checks replay deterministically only over ordered input. Late
   samples are planned through a watermark, a fact in the log saying how far
-  a tenant's data time has reached, with its own ADR and benchmark (ADR
+  a shard's data time has reached, with its own ADR and benchmark (ADR
   [0044](../../../docs/adr/0044-the-check-language-and-the-config-compiler.md), "Decision
   4: the watermark").
 - **Where:** [docs/features.md](../../../docs/features.md#pointing-prometheus-and-vmagent-at-gregoreo), ADR [0033](../../../docs/adr/0033-remote-write-ingestion.md).
@@ -245,7 +245,7 @@ recorded. A gotcha that spans packages stays in the root
   retention: each logs one WARNING (logger
   `gregoreo.ingest.infrastructure.compactor`) and nothing else. No fact in the log,
   no `/status` problem, no fail-stop. The `.seg` stays, valid, and is tried
-  again once 60 s have passed, in an idle tenant too. If retention deleted the
+  again once 60 s have passed, in an idle shard too. If retention deleted the
   segment meanwhile, there is nothing to retry: the next segment starts at
   once, with no delay.
 - **The WARNING is one line:** of what a failed child wrote on its standard

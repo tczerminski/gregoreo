@@ -437,7 +437,7 @@ root [gotchas](../../../docs/gotchas.md).
   version 6, and a version-5 log is refused ("unknown snapshot version 5"),
   though no section of the snapshot changed: read without the number, such
   a log would replay with every decision decided but not recorded.
-- **What to do:** start such a tenant from an empty data directory.
+- **What to do:** start such a shard from an empty data directory.
 - **Where:** `snapshot_codec._VERSION`, ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("Older logs are refused").
 
@@ -588,7 +588,7 @@ root [gotchas](../../../docs/gotchas.md).
 ### A `.col` that belongs to another log is refused, not deleted
 
 - **What happens:** if `wal/` holds a `.col` whose log id isn't this log's (for
-  example, copied from another tenant), `ingest` refuses to start and leaves the
+  example, copied from another shard), `ingest` refuses to start and leaves the
   file alone. It never deletes data it can't account for.
 - **Where:** ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("Recovery").
 

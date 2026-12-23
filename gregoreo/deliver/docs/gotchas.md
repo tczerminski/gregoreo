@@ -45,7 +45,7 @@ in the root [gotchas](../../../docs/gotchas.md).
   another audit.
 - **What happens:** nothing checks it today. An audit position is an
   offset and an index in `audit.log`, with no log id, so a journal kept
-  while the data directory is replaced (a restore, a new tenant, another
+  while the data directory is replaced (a restore, a new shard, another
   `--data`) resumes at its old position in the new audit and silently
   skips every notification up to it.
 - **Why:** the journal's lines carry the position only; the audit has no

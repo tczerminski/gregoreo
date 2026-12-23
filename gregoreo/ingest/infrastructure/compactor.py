@@ -23,7 +23,7 @@ while it runs. The store's calls are made here, on `ingest`'s one thread.
 
 Why the loop calls `step()` at every round, traffic or not: a backlog the
 last run left drains, and a failed build is tried again after its delay, in
-an idle tenant too. The other option, a step after each write, leaves both
+an idle shard too. The other option, a step after each write, leaves both
 waiting for traffic. The cost is a question to the store, twice a second.
 
 What goes wrong with a build is never a log failure: the `.seg` is still the
@@ -64,7 +64,7 @@ TIMEOUT_S = 600.0
 # that failed will likely fail again at once (a damaged `.seg` fails every
 # time; a child the OOM killer took needs the memory back): a delay keeps a
 # hot loop of children and failures off the machine. A minute is several
-# rolls' worth for a busy tenant and nothing for compaction's purpose
+# rolls' worth for a busy shard and nothing for compaction's purpose
 # (disk, over days). Only for the same segment: once retention deleted it,
 # the next one has nothing against it and starts at once. A child's start can
 # outlive a segment with a short TTL, and a delay for every segment would then
