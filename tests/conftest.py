@@ -2,6 +2,7 @@ import gc
 import os
 import stat
 import sys
+import time
 from collections.abc import Iterator
 
 import pytest
@@ -56,7 +57,10 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 # tests' sake, reported at whichever test runs when it is collected) or this: the
 # test that leaves one fails, by the file's name. Directories are not counted: a
 # reader's medium holds one. Nor are the environment's own files (sys.prefix):
-# matplotlib keeps its fonts open on purpose.
+# matplotlib keeps its fonts open on purpose. A thread of a wider fixture (a
+# server's poller) may be reading a file at the moment of the look: a file is left
+# open only if it is there at every look until the wait ends, which only a
+# failing test spends.
 @pytest.fixture(autouse=True)
 def _files_closed() -> Iterator[None]:
     def opened() -> dict[tuple[str, int, int], str]:
@@ -73,8 +77,12 @@ def _files_closed() -> Iterator[None]:
 
     before = opened()
     yield
-    left = [path for file, path in opened().items() if file not in before]
-    assert not left, f"{len(left)} files left open, the first {left[0]}"
+    left = {file: path for file, path in opened().items() if file not in before}
+    deadline = time.monotonic() + 5
+    while left and time.monotonic() < deadline:
+        time.sleep(0.01)
+        left = {file: path for file, path in opened().items() if file in left}
+    assert not left, f"{len(left)} files left open, the first {next(iter(left.values()))}"
 
 
 # What the last tests left in reference cycles is collected while a test can
