@@ -1,6 +1,6 @@
-"""A tenant's configuration, read from a directory of JSON files.
+"""A shard's configuration, read from a directory of JSON files.
 
-    <dir>/tenant.json     the tenant's settings, every key optional:
+    <dir>/shard.json      the shard's settings, every key optional:
 
         {
           "retention": "15d",
@@ -128,7 +128,17 @@ def load_config(directory: str | Path) -> Config:
 
     directory = Path(directory)
 
-    # Read in two phases, the tenant's file, then each check's file; each
+    # The settings file's former name (docs/adr/0074), refused whatever it holds
+    # and before any other file is read. Every key is optional, so a start that
+    # ignored it would run on the defaults, and the default TTL of 15 days would
+    # delete, at the next roll, what a longer one kept. Options were ignoring it
+    # (that loss), reading it as an alias (nothing is deployed, and two names
+    # need a rule for when both are there) or refusing it (this).
+    former = directory / "tenant.json"
+    if former.exists():
+        raise ValueError(f"{former}: was renamed, use 'shard.json'")
+
+    # Read in two phases, the shard's file, then each check's file; each
     # closure sits right before the phase that calls it.
     class PastMax(float):
         """A JSON number past the largest float: infinity, told apart from the token `Infinity`."""
@@ -165,7 +175,7 @@ def load_config(directory: str | Path) -> Config:
             raise ValueError(f"{path}: expected a JSON object")
         return value
 
-    shard = directory / "tenant.json"
+    shard = directory / "shard.json"
     values = _read_object(shard) if shard.exists() else {}
     _only(
         values, {"retention", "max_disk_bytes", "segment_size", "future_margin", "scrapers"}, shard

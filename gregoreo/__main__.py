@@ -5,11 +5,11 @@
 `python -m gregoreo deliver --data <dir> --journal <file>`.
 
 The process's composition (docs/adr/0039, "`python -m gregoreo ingest`"): the
-tenant's config from `--config` (`load_config`), its log on a `DiskMedium` in
+shard's config from `--config` (`load_config`), its log on a `DiskMedium` in
 `--data`, the store over both (`open_store`) with the `Refusing`
 notifier, the loop that serves HTTP (`serve`), and the segment compaction
 beside it (`disk_compactor`: a child process builds, the loop writes between
-requests; docs/adr/0040). One tenant per process.
+requests; docs/adr/0040). One shard per process.
 
 Exit codes:
 - 0 after SIGTERM or SIGINT: the server stops, the store and then the
@@ -213,7 +213,7 @@ def main(
         """`load_config(directory)`, or a refusal naming the path.
 
         Missing and not-a-directory are checked here, since `load_config` reads
-        a missing directory as an empty config (no tenant.json, no checks): a
+        a missing directory as an empty config (no shard.json, no checks): a
         typo in --config would ingest with the defaults and no checks, silently.
         """
         if not directory.exists():
@@ -284,13 +284,13 @@ def main(
     parser = argparse.ArgumentParser(prog="python -m gregoreo")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("ingest", help="ingest remote write and run the checks")
-    run.add_argument("--config", required=True, help="the tenant's config directory")
+    run.add_argument("--config", required=True, help="the shard's config directory")
     run.add_argument("--data", required=True, help="the data directory; must exist")
     run.add_argument("--host", default="127.0.0.1")
     run.add_argument("--port", type=int, default=8428, help="0 for any free port")
     check = commands.add_parser("verify", help="read the whole log and check it, read-only")
     check.add_argument("--data", required=True, help="the data directory")
-    check.add_argument("--config", help="the tenant's config: its checks' sections are checked")
+    check.add_argument("--config", help="the shard's config: its checks' sections are checked")
     why = commands.add_parser("explain", help="explain a check's alerts from the audit, read-only")
     why.add_argument("check", help="the check's name")
     why.add_argument(
@@ -298,11 +298,11 @@ def main(
     )
     why.add_argument("--opened", type=int, help="with --group: the LSN the episode opened at")
     why.add_argument("--data", required=True, help="the data directory")
-    why.add_argument("--config", help="the tenant's config: definitions of what runs")
+    why.add_argument("--config", help="the shard's config: definitions of what runs")
     why.add_argument("--json", action="store_true", help="print the answer as JSON")
     query = commands.add_parser("query", help="serve the shard explorer's API, read-only")
     query.add_argument("--data", required=True, help="the data directory")
-    query.add_argument("--config", help="the tenant's config: definitions of what runs")
+    query.add_argument("--config", help="the shard's config: definitions of what runs")
     query.add_argument("--host", default="127.0.0.1")
     query.add_argument("--port", type=int, default=DEFAULT_PORT, help="0 for any free port")
     query.add_argument(
@@ -364,7 +364,7 @@ def main(
         # checked". On the same line, so the output stays one line a script can
         # read, and on stdout with it: it qualifies the success, it reports no
         # failure. Options were requiring --config (verify then can't run without
-        # the tenant's repo, on a host that has only the data), saying nothing
+        # the shard's repo, on a host that has only the data), saying nothing
         # (a silent gap), or saying so (this).
         return f"{line}; check sections checked at the codec level only (no --config)"
 

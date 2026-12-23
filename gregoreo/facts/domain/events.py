@@ -242,7 +242,7 @@ class ScrapersConfigApplied:
 
     A fact in the log, like ConfigApplied (docs/adr/0026), because it decides
     what gets written: which label is stripped, whose samples are dropped.
-    Replay must decide with the one in force then, not today's tenant.json.
+    Replay must decide with the one in force then, not today's shard.json.
     `at` is wall clock, ms, like ConfigApplied.at: when it was applied, not
     something a replay decides again.
     """

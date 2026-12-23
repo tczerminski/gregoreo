@@ -1184,7 +1184,7 @@ class TimeSeriesStore:
 
         # docs/adr/0034. As for the checks below: written when the scrapers' config
         # differs from the one the log last applied, so replay decides with
-        # the config in force then, whatever tenant.json says today. A log
+        # the config in force then, whatever shard.json says today. A log
         # that never had one is read as none, so a store that never had one writes
         # nothing. Before the ConfigApplied, though either order would do: the
         # two are independent, and neither decides anything at its LSN.

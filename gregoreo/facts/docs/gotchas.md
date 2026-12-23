@@ -30,7 +30,7 @@ root [gotchas](../../../docs/gotchas.md).
   after the first sample above, at a 1 s scrape 2 s after. The real time
   changes with everything that changes how often a series is sampled:
   - **a scraping cluster** of two whose replicas both get through (no
-    `scrapers` key in `tenant.json`, ADR
+    `scrapers` key in `shard.json`, ADR
     [0034](../../../docs/adr/0034-ha-pairs-a-leader-per-cluster.md)): two interleaved
     streams fill the count about twice as fast, on values from two
     sources;
