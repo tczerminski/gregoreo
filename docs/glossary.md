@@ -1131,6 +1131,11 @@ the start completes the deletion (`TimeSeriesStore.__init__`'s
 on the medium that the manifest doesn't list is corruption.
 → [ADR 0042](adr/0042-local-recovery.md), "Every deletion is a fact"
 
+**Lineage (`Lineage`).** The rule of a series' life, held as the log is
+read: defined once, under an ID never handed out before, then its samples,
+then at most one drop, and nothing after it. An event that breaks it is
+corruption. → [ADR 0030](adr/0030-dropping-series.md)
+
 **Live equals restart.** The rule that whatever the running store answers
 is what a store restarted at that moment would answer, because the WAL is
 the only truth: `latest`, `read_series`, check states, problems, pending,
@@ -1685,6 +1690,13 @@ and drops the others' (answered 204). Not gregoreo's own high availability:
 not a label; every change is a `ScrapingLeaderChanged` fact, decided from
 sample timestamps (another replica takes over after the leader is silent for
 `failover_timeout_ms`). → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md), [ADR 0073](adr/0073-scraping-clusters-not-ha-pairs.md)
+
+**Scraping succession (`ScrapingSuccession`).** The rule that each new
+*scraping leader* names its true predecessor. A start holds the log to it:
+a `ScrapingLeaderChanged` whose `previous` was not leading at that LSN, one
+to the replica that leads already, or a later snapshot with other leaders
+than the log gives, is corruption. Not the live table of leaders, which is
+`ScrapingLeaders`. → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md)
 
 **Scratchpad (`CheckScratchpad`, `RecordScratchpad`, `ScrapingScratchpad`).**
 Tentative decisions for the record about to be written, kept on the side

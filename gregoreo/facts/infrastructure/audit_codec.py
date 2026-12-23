@@ -39,6 +39,7 @@ from gregoreo.facts.domain.checks.base import (
 from gregoreo.facts.domain.checks.kinds import CAUSE_CODE, CODE_CAUSE
 from gregoreo.facts.infrastructure.event_log import (
     CODE_REASON,
+    LOG_ID_SIZE,
     REASON_CODE,
     RecordType,
     decode_check_quarantined,
@@ -72,7 +73,6 @@ from gregoreo.facts.infrastructure.wire import (
     encode_str,
 )
 
-LOG_ID_SIZE = 16  # as event_log.LOG_ID_SIZE; not imported: tenant_log imports this
 # The audit's own format number, first in its header, as a `.col` begins
 # with its own (docs/adr/0031, "Amendment: a format number"). Why the audit
 # has one, not only the snapshot: `query` reads audit.log alone, and a start
