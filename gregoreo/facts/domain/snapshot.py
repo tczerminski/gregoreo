@@ -69,8 +69,9 @@ class Snapshot:
     (-1 for none), as in Delivered.up_to. `last_timestamps`: the newest sample
     time per series, for the out-of-order guard. `config`: the last
     ConfigApplied, whose identities are the checks that were running.
-    `scrapers_config`: the scrapers' config in force (None: there is none), and `scraping_leaders`: each
-    scraping cluster's (leader, last_seen), ScrapingLeaders.table() (docs/adr/0034).
+    `scrapers_config`: the scrapers' config in force (None: there is none), and
+    `scraping_leaders`: each scraping cluster's (leader, last_seen),
+    ScrapingLeaders.table() (docs/adr/0034).
     Both survive retention only here: the changes and samples they came
     from age out with their segments.
 
