@@ -147,13 +147,6 @@ class ReadableLog(Protocol):
         ...
 
     def read_audit(self) -> Iterator[AuditEntry]: ...
-
-    def segments(self) -> Sequence[Segment]: ...
-    @property
-    def log_id(self) -> bytes:
-        """Which log this is: what a `.col` is built with (and checked against)."""
-        ...
-
     def close(self) -> None: ...
 
 
@@ -211,6 +204,7 @@ class Log(ReadableLog, Protocol):
     # Retention (docs/adr/0029), asked only of a log that rolled, so of one
     # with segments: the retained ones, oldest first, the last active; the
     # oldest closed one deleted; the bytes the log takes on its medium.
+    def segments(self) -> Sequence[Segment]: ...
     def manifest(self) -> tuple[ManifestEntry, ...]:
         """The closed segments retained now, oldest first, as the next roll's
         snapshot names them: a segment leaves it with its durable
@@ -234,6 +228,11 @@ class Log(ReadableLog, Protocol):
     # a closed segment rewritten as a `.col` beside its `.seg` (begin, write in
     # slices, seal), committed by the store's SegmentCompacted fact, then its
     # `.seg` retired.
+    @property
+    def log_id(self) -> bytes:
+        """Which log this is: what a `.col` is built with (and checked against)."""
+        ...
+
     def compactable(self) -> int | None:
         """The oldest closed segment but the newest not compacted yet; None if
         none, or while a compaction is open."""
@@ -402,28 +401,27 @@ class TimeSeriesStore:
         It recovers and replays as any start does (a snapshot section a check
         refuses is refused), quarantines what the facts say, then stops before any
         write (repairs, a ConfigApplied, the audit's catch-up, retention's deletions)
-        or delivery. Every write method raises RuntimeError."""
+        or delivery. RuntimeError from every write method, and from what only a start
+        that may write works out (`pending`: an empty one would say nothing is owed)."""
 
         # The phases: the fields; the closures after them (after: the type checker
         # infers a field from its first assignment); the replay (`for entry in entries`);
         # the checks end ("Nothing can refuse the log any more") and the repairs run;
         # then the writes a live store makes too ("The replay loop is over").
         self._log: ReadableLog = log
-        # The log as it takes writes, None over one that can't: only `_writable`
-        # gives it out, so a write that skips the refusal doesn't type-check.
-        # Told by the log's type. Options were a flag (it could contradict the
-        # log), two overloads (the flag again, checked by the types only), two store
-        # classes (two copies of the rules a start checks, which could drift apart)
-        # or this. Cost accepted: isinstance sees names only (open_store_over).
+        # The log as it takes writes, None over one that can't; only `_writable` gives
+        # it out, so a write that skips the refusal doesn't type-check. Options were a
+        # flag (it could contradict the log), two overloads (the flag, held by the types
+        # only), two store classes (two copies of the rules a start checks, to drift
+        # apart) or this. Cost: isinstance sees names only (open_store_over).
         self._writer: Log | None = None
         if isinstance(log, EventLog):
-            # The encoding is the log's own (bytes for a TenantLog, an int for
-            # bench's memory log), so it is bound here, once; the store holds the
-            # port as `Log`, without it. Options were a store generic in it (the
-            # port is invariant in it: no default fits every log, and each of the
-            # 139 annotations naming TimeSeriesStore would need it) or Any (an
-            # encoder swapped for another log's type-checks). Cost accepted: it
-            # can't be named outside this closure, and the port is two protocols.
+            # The encoding is the log's own (bytes for a TenantLog), so it is bound
+            # here, once; the store holds the port as `Log`, without it. Options were
+            # a store generic in it (the port is invariant in it: no default fits every
+            # log, and each of the 139 annotations naming TimeSeriesStore would need
+            # it) or Any (an encoder swapped for another log's type-checks). Cost
+            # accepted: it can't be named outside this closure.
             def _admit(
                 samples: Iterable[tuple[Mapping[str, str], int, float]],
                 registry: RecordScratchpad,
@@ -919,7 +917,7 @@ class TimeSeriesStore:
             # of the oldest closed segment: every range a RetentionForced named
             # lies before it, so whatever ends at or before it went (or was to
             # go). Forced deletes in any other order would need each range.
-            for segment in self._log.segments()[:-1]:
+            for segment in self._writable().segments()[:-1]:
                 if segment.end > forced:
                     break
                 self._delete_segment(segment.start)
@@ -1562,6 +1560,7 @@ class TimeSeriesStore:
     def snapshot(self, lsn: int) -> Snapshot:
         """The state now, for a segment starting at `lsn` (see EventLog.roll).
         A read: it changes nothing."""
+        self._writable()
         # Public, not deliver's closure: the tests holding a restart to live read it too.
         # Pending notifications are in it, so a notifier that is down never
         # keeps old segments alive (docs/adr/0027). OpenAlerts goes in as it
@@ -1752,7 +1751,7 @@ class TimeSeriesStore:
         """Which log this store writes: what its builder builds a `.col` with.
 
         Fixed once the log is recovered (the store's constructor does that)."""
-        return self._log.log_id
+        return self._writable().log_id
 
     def compaction_backlog(self) -> tuple[int, int]:
         """How many closed segments wait to be compacted, and their bytes: every one
@@ -1763,7 +1762,7 @@ class TimeSeriesStore:
         (docs/adr/0040, head-of-line blocking), and this is the cost. Bytes as
         `end - start`, a `.seg`'s size, from what the log keeps in memory:
         nothing is read."""
-        waiting = [s for s in self._log.segments()[:-2] if not s.compacted]
+        waiting = [s for s in self._writable().segments()[:-2] if not s.compacted]
         return len(waiting), sum(s.end - s.start for s in waiting)
 
     def compactable(self) -> int | None:
@@ -2069,6 +2068,7 @@ class TimeSeriesStore:
     @property
     def pending(self) -> tuple[Notification, ...]:
         """Notifications not yet accepted by the notifier, in LSN order."""
+        self._writable()
         return tuple(self._pending)
 
     @property
@@ -2095,8 +2095,8 @@ class TimeSeriesStore:
             self._durable_lsn,
             problems,
             MappingProxyType(quarantined),
-            len(self._pending),
-            self._pending[0].lsn if self._pending else None,
+            len(self.pending),
+            self.pending[0].lsn if self.pending else None,
         )
 
     def subscribe(self, projection: Projection) -> None:

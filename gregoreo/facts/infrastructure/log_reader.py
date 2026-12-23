@@ -47,7 +47,6 @@ from gregoreo.facts.infrastructure.open_log import LogNotCreated, OpenLog
 from gregoreo.facts.infrastructure.segments import (
     NO_HASH,
     RetainedSegments,
-    SegmentInfo,
     SegmentReader,
     in_segment,
 )
@@ -659,11 +658,6 @@ class LogReader:
             raise RuntimeError("the log was taken over")
         return self._log
 
-    @property
-    def log_id(self) -> bytes:
-        """Which log this is (LOG_ID_SIZE bytes, in every header); once every event was read."""
-        return self._known().log_id
-
     def gone(self) -> dict[int, tuple[str, bool]]:
         """Once a full read without the lock was read whole: each segment it read whose
         file went after it was opened, by start: the name the manifest it ended
@@ -728,16 +722,6 @@ class LogReader:
         if self._replayed_to is None:
             raise RuntimeError("read every recovered event first")
         return self._replayed_to
-
-    def segments(self) -> list[SegmentInfo]:
-        """Once every event was read: retained segments, oldest first; the last one is
-        active.
-
-        RuntimeError ("WAL not recovered yet") all the same if the active one has a
-        torn tail, as beside a busy writer: its end is known only once the
-        tail is cut, which a reader never does. `replayed_to` is where its
-        records end, `manifest` the closed ones."""
-        return self._known().segments.infos()
 
     def manifest(self) -> tuple[ManifestEntry, ...]:
         """Once every event was read: the closed segments retained, oldest first, as
