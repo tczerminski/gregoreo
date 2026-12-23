@@ -1,23 +1,30 @@
 """A segment's file and its records, read in the order a segment must have them.
 
 The names its two forms go by (`.seg`, and `.col` once compacted), the frame
-around its events, and `SegmentReader`, which reads one segment's records. No
-file is opened here: which segments there are, and when each is read, is the
-log's business (tenant_log.py).
+around its events, `SegmentReader`, which reads one segment's records, and
+`RetainedSegments`, the ones a log retains and the reads over them. No file is
+opened here: which segments there are is the log's business (tenant_log.py).
 """
 
 import contextlib
 import hashlib
+import itertools
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Generator, Iterable, Iterator
 from dataclasses import dataclass
 
+from gregoreo.facts.domain import DomainEvent, Recorded, SampleAppended
+from gregoreo.facts.domain.snapshot import Snapshot
+from gregoreo.facts.infrastructure import compacted, snapshot_codec
+from gregoreo.facts.infrastructure.catalog import defined_below, generation_entries
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     SegmentHeader,
+    decode_record,
     decode_segment_header,
     hash_record,
 )
+from gregoreo.facts.infrastructure.medium import RecordFile
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 
 # What a segment's file name is made of (segment_name), and read back by.
@@ -172,3 +179,356 @@ def in_segment(start: int) -> Iterator[None]:
         if re.search(rf"\bsegment {start}\b", str(error)):
             raise
         raise WALCorrupted(f"segment {start}: {error}") from error
+
+
+def segment_events(records: Iterable[tuple[int, int, bytes]]) -> Iterator[Recorded[DomainEvent]]:
+    """The events of a segment's records; its header and snapshot are no events."""
+    for lsn, rtype, payload in records:
+        if rtype not in FRAMING:
+            yield from decode_record(lsn, rtype, payload)
+
+
+class RetainedSegments:
+    """The log's retained segments, oldest first: each one's open file, the form that
+    holds it (`.seg` or `.col`), its newest sample time, and whether it was read
+    yet; and the reads that go over segments alone.
+
+    Mutable, with one owner at a time: whoever holds it closes its files and
+    tells it of every change (`add`, `saw`, `leave_unread`, `hold_by_col`,
+    `remove`). The recovery builds it, the live log changes the same one, so a
+    read after a roll, a compaction or a deletion sees the segments as they are
+    then. Options were a frozen list handed over and copied at each change (two
+    states to keep in step) or this. It decides nothing: which segment may be
+    added, compacted or deleted is the log's to check, before it says so here.
+    """
+
+    def __init__(self, log_id: bytes) -> None:
+        self._log_id = log_id
+        # start -> its file, oldest first. `_files` holds each retained
+        # segment's file in whichever form holds it; `_cols`, the starts held
+        # as a `.col`. Options were a second dict of `.col` files (every reader
+        # would look in two places, and the order of segments would live in two
+        # dicts) or one file per segment plus this set: what reads a segment
+        # asks its form once (_logical).
+        self._files: dict[int, RecordFile] = {}
+        self._cols: set[int] = set()
+        # start -> the newest sample time in it (None: no sample), kept as
+        # samples are written and read back on recovery, which reads every
+        # event anyway. Options were a field in the segment header (known
+        # only once the segment is closed, and a header can't be rewritten
+        # without breaking the hash chain) or rereading a segment when
+        # retention asks (a decode of 64 MiB per segment per roll); this is
+        # an int per segment.
+        self._newest: dict[int, int | None] = {}
+        # Retained segments opened but never read: those a local start skips.
+        # Their file is recovered (strictly, as a closed segment) the first
+        # time anything reads it (`file`): `replay` below the hot tail,
+        # read_series. Not retention's delete, which deletes it unread. Options
+        # were reading them at the start anyway (what a local start exists not
+        # to do), seeding each file's end from the manifest (a second way to
+        # know where a file ends, trusted where the medium's own read checks
+        # every record) or this, "verified when read" (docs/adr/0042): damage
+        # to its frames, CRCs or header is found by the first reader, as
+        # WALCorrupted, rather than at the start; to its contents past that (a
+        # `.col`'s physical hash, the chain), by `verify` alone.
+        self._unread: set[int] = set()
+
+    # --- what is there
+
+    def __contains__(self, start: int) -> bool:
+        return start in self._files
+
+    def starts(self) -> list[int]:
+        """Every retained segment's start, oldest first; the last one is active."""
+        return list(self._files)
+
+    @property
+    def active(self) -> int:
+        """The start of the active segment, the newest."""
+        return next(reversed(self._files))
+
+    def is_compacted(self, start: int) -> bool:
+        """Whether segment `start` is held as its `.col`."""
+        return start in self._cols
+
+    def is_unread(self, start: int) -> bool:
+        """Whether segment `start` is one a local start skipped and nothing read since."""
+        return start in self._unread
+
+    def newest_timestamp(self, start: int) -> int | None:
+        """The newest sample time in segment `start`, None if it has no sample."""
+        return self._newest[start]
+
+    def infos(self) -> list[SegmentInfo]:
+        """Retained segments, oldest first; the last one is active.
+
+        A `.col`'s newest sample time is its index's (ColIndex.max_ts): the
+        same samples, so the same number, kept in `_newest` as for a `.seg`.
+        Options were reading the index here (a read per segment per roll)
+        or once at recovery (a second read of every `.col`, whose events
+        recovery decodes anyway); this is what `saw` already keeps.
+        """
+        starts = list(self._files)
+        ends = [*starts[1:], self._files[self.active].end]
+        return [
+            SegmentInfo(s, e, self.name(s), self._newest[s], s in self._cols)
+            for s, e in zip(starts, ends, strict=True)
+        ]
+
+    def name(self, start: int) -> str:
+        """The file that holds segment `start`."""
+        return compacted_name(start) if start in self._cols else segment_name(start)
+
+    def hot_tail_start(self) -> int:
+        """The start of the newest closed segment, or of the active one if none is
+        closed: the hot tail, what checks warm up from (docs/adr/0040, "The hot
+        tail": by position)."""
+        starts = list(self._files)
+        return starts[-2] if len(starts) > 1 else starts[-1]
+
+    def file(self, start: int) -> RecordFile:
+        """Segment `start`'s file, recovered: strictly, the first time a segment a
+        local start skipped is read (see `_unread`), so its frames, CRCs and
+        header are checked then, and damage there is WALCorrupted to that
+        reader. Not its physical hash or its chain: those are `verify`'s."""
+
+        def _recover_unread() -> None:
+            """Recover a segment a local start skipped, strictly, and check its header."""
+            records = file.recover(strict=True)
+            first = next(records, None)
+            for _ in records:
+                pass
+            # And its header: what a local start trusted by name alone is this
+            # log's segment `start`. Options were frames and CRCs only (a
+            # `.col` of another log, or of another start, read through its
+            # index by `read_series` was served without a word), the whole
+            # check a replay makes (the physical hash of a `.col`, the chain
+            # to its neighbours: a full read of the segment, its neighbours'
+            # too, which is `verify`'s, on the reader's thread) or this: the
+            # header, in a record the strict read decodes anyway. A `.col`
+            # whose blocks don't hash to its fact, or a segment that breaks
+            # the chain, is still served until `verify` reads it.
+            # Not empty: its size is the manifest's (LogReader), never 0
+            # for a closed segment, and a strict read refuses bytes that hold
+            # no whole record. Unless the file changed since: damage, refused.
+            if first is None:
+                raise WALCorrupted("no record where the manifest has a segment")
+            if start in self._cols:
+                self.check_col_header(first, start)
+            else:
+                self.check_header(decode_segment_header(*first[1:]), start)
+            self._unread.discard(start)
+
+        file = self._files[start]
+        if start in self._unread:
+            with in_segment(start):
+                _recover_unread()
+        return file
+
+    def check_header(self, header: SegmentHeader, start: int) -> None:
+        """WALCorrupted unless a `.seg`'s header names this log and segment `start`."""
+        if header.log_id != self._log_id:
+            raise WALCorrupted(f"segment {start} belongs to another log")
+        if header.start != start:
+            raise WALCorrupted(f"segment {start} says it starts at {header.start}")
+
+    def check_col_header(self, record: tuple[int, int, bytes], start: int) -> compacted.ColHeader:
+        """A `.col`'s header, its first record; WALCorrupted unless it names this log
+        and segment `start`."""
+        # As check_header for a segment's: one of another log is never read
+        # or deleted as ours, whole or partial (unknown files are never
+        # deleted, docs/adr/0039).
+        header = compacted.read_header(record)
+        if header.log_id != self._log_id:
+            raise WALCorrupted(f"the .col of segment {start} belongs to another log")
+        if header.start != start:
+            raise WALCorrupted(f"the .col of segment {start} says it starts at {header.start}")
+        return header
+
+    # --- its changes
+
+    def add(self, start: int, file: RecordFile, *, as_col: bool = False) -> None:
+        """Segment `start`, the newest so far, held by `file`: its `.col` if
+        `as_col`. No sample of it is known yet (`saw`)."""
+        self._files[start] = file
+        self._newest[start] = None
+        if as_col:
+            self._cols.add(start)
+
+    def saw(self, start: int, timestamps: Iterable[int | None]) -> None:
+        """Note sample times durable in segment `start`."""
+        known = [t for t in (self._newest[start], *timestamps) if t is not None]
+        self._newest[start] = max(known, default=None)
+
+    def leave_unread(self, start: int, newest_timestamp: int | None) -> None:
+        """Segment `start` is not read by this start: `newest_timestamp` is what the
+        manifest says of it (see `_unread`)."""
+        self._newest[start] = newest_timestamp
+        self._unread.add(start)
+
+    def hold_by_col(self, start: int, col: RecordFile) -> None:
+        """Segment `start` is held by its `.col` from now on, `col`, open and
+        recovered; its `.seg` is closed. In place: the key keeps its position
+        among the segments."""
+        seg, self._files[start] = self._files[start], col
+        self._cols.add(start)
+        self._unread.discard(start)
+        seg.close()
+
+    def remove(self, start: int) -> None:
+        """Forget segment `start` and close its file."""
+        file = self._files.pop(start)
+        del self._newest[start]
+        self._cols.discard(start)
+        self._unread.discard(start)
+        file.close()
+
+    def close(self) -> None:
+        """Close every segment's file."""
+        for file in self._files.values():
+            file.close()
+
+    # --- the reads over segments alone
+
+    def replay(
+        self, start: int, catalog: Iterable[tuple[int, int, bytes]]
+    ) -> Generator[Recorded[DomainEvent]]:
+        """What a store replays when it starts at segment `start`: the catalog's
+        definitions of the series alive below it, in LSN order (defined_below),
+        then every event from it on. ValueError for a `start` inside the retained
+        log that no segment begins at.
+
+        `catalog`: the records of the catalog's current generation, whose file
+        is the log's; read only once `start` is known to be a segment's.
+
+        The store's replay after recover (from `replay_starts()[0]`), and a
+        projection's warm-up live (from `hot_tail_start()`, see
+        TimeSeriesStore.subscribe), so the two see the same events. A start
+        below the oldest retained segment replays the whole retained log,
+        from the catalog below that segment.
+
+        The log's only read of its events after recover: `replay(0)` is the
+        whole retained log. Options were also keeping a read from any LSN
+        (`read(start)`, which only tests and tools called: a second path to
+        keep in step with this one) or this.
+        """
+        begin = max(start, next(iter(self._files)))
+        if begin not in self._files:
+            raise ValueError(f"no segment starts at {start}")
+        entries = generation_entries(catalog)
+        yield from defined_below((lsn, e) for lsn, e in entries if lsn < begin)
+        for segment in [s for s in self._files if s >= begin]:
+            yield from segment_events(self._logical(segment))
+
+    def _logical(self, start: int) -> Iterator[tuple[int, int, bytes]]:
+        """Segment `start`'s records, whichever form holds it: a `.col`'s
+        expanded (compacted.expand)."""
+        file = self.file(start)
+        if start not in self._cols:
+            return file.read(start)
+        return compacted.expand(file.read())
+
+    def read_series(
+        self, series_ids: Collection[int], start_ts: int, end_ts: int
+    ) -> Iterator[tuple[int, int, float]]:
+        """(series_id, timestamp, value) of every sample of `series_ids` in the
+        retained segments with `start_ts <= timestamp < end_ts` (empty when
+        `start_ts >= end_ts`): segments oldest first; within a segment by
+        series id ascending, a series' samples in log order. The read API of
+        docs/adr/0040, whatever form each segment is in.
+
+        A `.col` is read through its index (compacted.read_tail): only the
+        blocks of these series whose time range overlaps the read's are read
+        and decoded. A `.seg` is scanned, every record decoded: it has no
+        index, and the ones that stay `.seg` are the hot tail (two segments)
+        and a backlog the builder hasn't reached.
+
+        Why this order, and not time order across series or log order within
+        a segment: it is the `.col`'s own (blocks are stored series
+        ascending), so a `.col` is read in one pass over its index, and a
+        `.seg` is put into it by a stable sort of the samples it holds (a
+        segment's worth of memory, which a `.seg` read holds anyway to sort).
+        One order for both forms is what makes a segment read the same
+        whichever form it is in. A caller that wants time order across
+        series sorts; within a series, log order is time order already (the
+        registry refuses a sample older than its series' newest, OutOfOrderSample).
+
+        A plain read of what the log holds, with no clock: samples past the
+        TTL that retention hasn't deleted yet are returned (the store bounds
+        its read by its clock; see TimeSeriesStore.read_series). Dropped
+        series too: the log has no registry, the store asks only for live
+        ones. Lazy, segment by segment: a caller reading one series over a
+        day never holds more than a segment of it. So not to be held across a
+        write: a roll's retention may delete a segment it has yet to reach
+        (KeyError); TimeSeriesStore.read_series returns a list for that reason.
+        """
+        for start in list(self._files):
+            yield from self.segment_series(start, series_ids, start_ts, end_ts)
+
+    def segment_series(
+        self, start: int, series_ids: Collection[int], start_ts: int, end_ts: int
+    ) -> Iterator[tuple[int, int, float]]:
+        """`read_series` of one retained segment, `start`: (series_id, timestamp,
+        value) by series id, each series in log order; empty when the segment
+        is skipped by its newest time, or the range or the IDs are empty.
+
+        For a reader that picks which segments to read (query/application/chart.py's
+        adapter: the hot tail it already decoded is not read again, and a
+        segment a snapshot says the series is past is not read at all).
+        """
+        wanted = frozenset(series_ids)
+        if not wanted or start_ts >= end_ts:
+            return
+        # A segment whose newest sample is older than the range, or that
+        # has none, is skipped unread, whatever its form: `_newest` is
+        # kept for retention anyway, and for a `.col` it is its index's
+        # max_ts (see infos()), so this is the index's segment range
+        # without reading the index. Only the upper end: a segment's
+        # oldest sample time is kept nowhere, and a segment after the
+        # range is found by its index (a `.col`, no block decoded) or
+        # scanned (a `.seg`). Options were keeping each segment's oldest
+        # time too (one more int per segment, kept by append and by
+        # recovery, for the hot tail's two scans) or this.
+        newest = self._newest[start]
+        if newest is None or newest < start_ts:
+            return
+        if start in self._cols:
+            file = self.file(start)
+            index = compacted.read_tail(file.read, file.end)
+            yield from compacted.select(index.blocks, file.read, wanted, start_ts, end_ts)
+            return
+        found: dict[int, list[tuple[int, float]]] = {}
+        for r in segment_events(self._logical(start)):
+            event = r.event
+            if isinstance(event, SampleAppended) and event.series_id in wanted:
+                t = event.sample.timestamp
+                if start_ts <= t < end_ts:
+                    found.setdefault(event.series_id, []).append((t, event.sample.value))
+        for series_id in sorted(found):
+            for t, value in found[series_id]:
+                yield series_id, t, value
+
+    def snapshot_of(self, start: int) -> Snapshot:
+        """Retained segment `start`'s snapshot, its whole head decoded; WALCorrupted,
+        naming the segment, if it has none.
+
+        What a reader asks of the oldest retained segment to know what
+        retention deleted: its `last_timestamps` is each series' newest
+        sample time before it (query/application/chart.py, `lost_up_to`).
+
+        Through `read`, never a second `recover`: a recover resets the file's
+        end until it is read to the end, and a hot-tail segment is read
+        again by `read_series`. A segment a local start skipped is recovered
+        first (`file`), strictly, as any first read of it is. A `.col`'s head
+        is its segment's, verbatim, after its COL_HEADER (LogReader.recover), read
+        without expanding the rest.
+        """
+        with in_segment(start):
+            file = self.file(start)
+            records = (
+                itertools.islice(file.read(), 1, None) if start in self._cols else file.read(start)
+            )
+            reader = SegmentReader(records)
+            if (head := reader.read_head()) is None:
+                raise WALCorrupted(f"segment {start} has no complete snapshot")
+            return snapshot_codec.decode(head.snapshot)

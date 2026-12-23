@@ -10,7 +10,7 @@ import struct
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
-from gregoreo.facts.domain import SeriesDefined, SeriesId
+from gregoreo.facts.domain import Recorded, SeriesDefined, SeriesId
 from gregoreo.facts.infrastructure.event_log import (
     HASH_SIZE,
     LOG_ID_SIZE,
@@ -55,7 +55,7 @@ def catalog_name(lsn: int) -> str:
 class CatalogDrop:
     """A CATALOG_DROPS entry: the series a SERIES_DROPPED record named (docs/adr/0030).
 
-    Not a domain event, and never turned into one: see `_below` (tenant_log.py).
+    Not a domain event, and never turned into one: see `defined_below`.
     """
 
     series_ids: tuple[SeriesId, ...]
@@ -173,6 +173,42 @@ def generation_entries(
         ),
         key=lambda e: e[0],
     )
+
+
+def defined_below(
+    entries: Iterable[tuple[int, SeriesDefined | CatalogDrop]],
+) -> Iterator[Recorded[SeriesDefined]]:
+    """What the catalog's entries below the first segment replay as, in LSN order:
+    the definitions of series not dropped there, and nothing else.
+
+    A drop below the first segment had its record in a deleted segment, and
+    the series' definition came before it, so it was deleted too: at the
+    first retained LSN the series doesn't exist. Nobody hears of it, the
+    registry, the checks and the projections alike, which is the truth of
+    the log from there on. Its record aged out with its segment, as a
+    RetentionForced does (docs/adr/0029); the audit log keeps it past the
+    TTL, with the series' labels (docs/adr/0031). The catalog keeps the definition
+    and the entry to keep the series dropped and for recovery to check
+    (Lineage), until the catalog is rewritten without them; and the IDs
+    still count (TenantLog.next_series_id), so none is handed out again.
+
+    Options were replaying the entry as a SeriesDropped (the entry has no
+    reason, note or time, so stand-ins: a made-up fact an audit projection
+    would take as true), widening the entry with them (a second copy of the
+    record, there only to be replayed to someone who never heard of the
+    series), handing it to checks and the registry but not to plain
+    projections (two views of one log), or this.
+    """
+    entries = list(entries)
+    gone = {
+        series_id
+        for _, entry in entries
+        if isinstance(entry, CatalogDrop)
+        for series_id in entry.series_ids
+    }
+    for lsn, entry in entries:
+        if isinstance(entry, SeriesDefined) and entry.series_id not in gone:
+            yield Recorded(lsn, entry)
 
 
 def catalog_records(
