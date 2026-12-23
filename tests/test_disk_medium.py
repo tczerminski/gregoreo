@@ -508,6 +508,8 @@ def test_a_compacted_segment_on_disk_is_recovered_strict_and_unsynced(tmp_path: 
         assert compacted_name(partial) not in m.names()
         log.close()
     assert not [c for c in ops.calls if c[0] == "fsync" and c[1].endswith(".col")]
+    # Nor a closed `.seg`, read whole and strict too.
+    assert not [c for c in ops.calls if c[0] == "fsync" and c[1].endswith(segment_name(partial))]
 
 
 # --- read-only: verify's medium, beside ingest -------------------------------------------

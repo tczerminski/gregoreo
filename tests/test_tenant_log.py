@@ -18,6 +18,7 @@ from gregoreo.facts.domain import (
     Delivery,
     DeliveryFailing,
     DeliveryRestored,
+    DropReason,
     Labels,
     Recorded,
     RetentionForced,
@@ -32,7 +33,7 @@ from gregoreo.facts.domain.checks import Alert, Check, Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.events import CompactionFailed
 from gregoreo.facts.domain.snapshot import Snapshot
-from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.catalog import (
     CatalogHeader,
@@ -50,11 +51,17 @@ from gregoreo.facts.infrastructure.event_log import (
     decode_record,
     decode_segment_header,
     encode_segment_compacted,
+    encode_segment_header,
     hash_record,
 )
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
-from gregoreo.facts.infrastructure.segments import FRAMING, base_of, compacted_name
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.segments import (
+    FRAMING,
+    RetainedSegments,
+    base_of,
+    compacted_name,
+)
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, empty_snapshot
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
@@ -996,6 +1003,7 @@ def test_a_col_without_seg_or_fact_is_refused() -> None:
     m = m.crash()
     m.delete(_segment(0))  # what no order of ours leaves: the `.seg` gone before the fact
     _refused_as_found(m, "no fact")
+    _refused_as_found(m, "no fact", full_read=True)  # which read it, whole and valid
 
 
 def test_a_fact_naming_a_segment_with_no_form_is_refused() -> None:
@@ -1114,6 +1122,145 @@ def test_a_col_saying_another_start_is_refused() -> None:
     # A local start doesn't read it; its first reader checks the header.
     _refused_at_first_read(m, 0, "says it starts at 5")
     _verify_refuses(m, "the .col of segment 0 says it starts at 5")
+
+
+def _renamed(payload: bytes) -> bytes:
+    """A segment's header, of another log."""
+    header = decode_segment_header(RecordType.SEGMENT_HEADER, payload)
+    return encode_segment_header(replace(header, log_id=bytes([7]) * 16))
+
+
+def test_a_segment_of_another_log_is_the_one_named() -> None:
+    # Neither the first nor the last, whose heads are read before the replay:
+    # refused by its own header, not by the next segment's PREV_HASH, which
+    # would name a segment nothing is wrong with.
+    m = MemoryMedium()
+    seg = rolled_log(m)
+    _patch(m, _segment(seg.second), RecordType.SEGMENT_HEADER, _renamed)
+    match = f"^segment {seg.second} belongs to another log$"
+    _refused_as_found(m, match, full_read=True)
+    _verify_refuses(m, match)
+
+
+def test_a_newest_segment_never_finished_of_another_log_is_refused() -> None:
+    # One without a whole snapshot is deleted, if it is this log's.
+    m = MemoryMedium()
+    seg = rolled_log(m)
+    m.replace(_segment(seg.active), m.content(_segment(seg.active))[:1], seg.active)
+    _patch(m, _segment(seg.active), RecordType.SEGMENT_HEADER, _renamed)
+    _refused_as_found(m, f"^segment {seg.active} belongs to another log$")
+
+
+def test_a_segment_whose_head_names_another_start_is_refused() -> None:
+    # In its header, or in its snapshot.
+    def elsewhere(payload: bytes) -> bytes:
+        header = decode_segment_header(RecordType.SEGMENT_HEADER, payload)
+        return encode_segment_header(replace(header, start=5))
+
+    def of_another_lsn(payload: bytes) -> bytes:
+        [encoded] = snapshot_codec.encode(replace(snapshot_codec.decode([payload]), lsn=5))
+        return encoded
+
+    m = MemoryMedium()
+    _recovered(m).close()  # one segment, at 0, of an empty snapshot
+    header, snapshot = copy_of(m), copy_of(m)
+    _patch(header, _segment(0), RecordType.SEGMENT_HEADER, elsewhere)
+    _refused_as_found(header, "^segment 0 says it starts at 5$")
+    _patch(snapshot, _segment(0), RecordType.SNAPSHOT, of_another_lsn)
+    _refused_as_found(snapshot, "^segment 0 holds a snapshot of LSN 5$")
+
+
+@pytest.mark.parametrize("newest", [False, True])
+def test_a_damaged_head_is_refused_by_its_segment_s_name(*, newest: bool) -> None:
+    # The two heads read before the replay: the first replayed segment's and
+    # the newest's. A snapshot's bytes that don't decode say what is wrong,
+    # not where.
+    m = MemoryMedium()
+    seg = rolled_log(m)
+    start = seg.active if newest else seg.hot
+    _patch(m, _segment(start), RecordType.SNAPSHOT, lambda p: p[:-1])
+    _refused_as_found(m, f"^segment {start}: ")
+
+
+def test_an_unfinished_col_with_a_fact_is_refused_and_closed() -> None:
+    m = MemoryMedium()
+    rolled_log(m)
+    log = _recovered(m)
+    compacted_fact(log, 0, seal(log, m, 0))
+    m = m.crash()  # committed, not yet retired: both forms
+    m.replace(compacted_name(0), m.content(compacted_name(0))[:-1])
+    _refused_as_found(m, "its .col is unfinished")
+    spy = medium_tools.PortSpy(m)
+    log = TenantLog(spy, segment_size=64)
+    with pytest.raises(WALCorrupted):
+        list(log.recover()[1])
+    log.close()
+    assert spy.left_open == []
+
+
+def test_a_restarted_log_counts_its_active_segment_s_events_alone() -> None:
+    # The limit is of events: neither the segment's snapshot nor where it
+    # starts counts, after a restart as before one.
+    m = MemoryMedium()
+    seg = rolled_log(m)
+    log = _recovered(m, segment_size=seg.active)
+    assert not log.roll(lambda _lsn: pytest.fail("no snapshot without a roll"))
+    log.close()
+
+
+def test_a_recovery_is_finished_once() -> None:
+    m = MemoryMedium()
+    log = _recovered(m)
+    before = medium_tools.files(m)
+    with pytest.raises(RuntimeError):
+        log.finish_recovery()
+    assert medium_tools.files(m) == before
+    log.close()
+
+
+def test_a_log_recovered_again_closes_what_it_held() -> None:
+    m = MemoryMedium()
+    rolled_log(m)
+    spy = medium_tools.PortSpy(m)
+    log = _recovered(spy)
+    held = sorted(spy.left_open)
+    assert held
+    list(log.recover()[1])
+    log.finish_recovery()
+    assert sorted(spy.left_open) == held  # one handle each, not two
+    log.close()
+    assert spy.left_open == []
+
+
+def test_a_read_of_series_goes_on_over_a_roll() -> None:
+    # A query reads on its own while the log rolls: it gives the samples of
+    # the segments there were when it began.
+    m = MemoryMedium()
+    rolled_log(m)  # samples at 1 to 5, series 1 and 2 in turn
+    log = _recovered(m, segment_size=1)
+    log.append(SeriesDropped((SeriesId(1),), DropReason.TTL, "", 0))  # an event, to roll
+    log.audit([])
+    read = log.read_series({1, 2}, 0, 100)
+    seen = [next(read)]
+    assert log.roll(empty_snapshot)
+    seen += read
+    assert sorted(t for _, t, _ in seen) == [1, 2, 3, 4, 5]
+    log.close()
+
+
+def test_nothing_is_kept_of_a_removed_segment() -> None:
+    # A log that rolls and deletes for years: what it knows of a segment goes
+    # with it, in whichever form it was, read or not.
+    m = MemoryMedium()
+    segments = RetainedSegments(bytes(16))
+    segments.add(0, m.open(compacted_name(0)), as_col=True)
+    segments.leave_unread(0, 7)
+    assert (segments.is_compacted(0), segments.is_unread(0)) == (True, True)
+    segments.remove(0)
+    assert 0 not in segments
+    assert (segments.is_compacted(0), segments.is_unread(0)) == (False, False)
+    with pytest.raises(KeyError):
+        segments.newest_timestamp(0)
 
 
 def test_an_empty_col_only_segment_is_refused() -> None:

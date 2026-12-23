@@ -38,8 +38,9 @@ from gregoreo.facts.domain.events import DomainEvent
 from gregoreo.facts.domain.series import Sample as SampleValue
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
-from gregoreo.facts.infrastructure.catalog import catalog_name
+from gregoreo.facts.infrastructure.catalog import catalog_name, catalog_records
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import TORN, Medium, MemoryMedium, Torn
 from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
@@ -50,6 +51,7 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.query.application.chart import LogRefused
 from gregoreo.query.infrastructure.series_log import LogSeries
 from gregoreo.verify import verify_log
+from tests import medium_tools
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
 from tests.medium_tools import PortSpy, files
@@ -641,6 +643,102 @@ def test_a_start_creates_the_log_whatever_a_creation_left(state: str) -> None:
     refusal, samples = _outcome(medium, full_read=True)
     assert refusal is None
     assert [s[1:] for s in samples] == [(1, 1, 1.0), (2, 1, 1.25)]
+
+
+# --- a catalog that is not what a creation leaves ----------------------------------------
+
+
+@pytest.mark.parametrize("beside", [[], [0]], ids=["alone", "beside the first"])
+def test_a_later_generation_never_finished_is_no_creation_cut_short(beside: list[int]) -> None:
+    # A creation writes generation 0. A later one follows a whole one, so
+    # without it the catalog was lost: nothing is created over what is left.
+    medium = MemoryMedium()
+    for lsn in [*beside, 1_000]:
+        medium.replace(catalog_name(lsn), [TORN])
+    before = files(medium)
+    refusal, _ = _outcome(medium, locked=True)
+    assert "no complete catalog generation" in str(refusal)
+    assert not isinstance(refusal, LogNotCreated)
+    with pytest.raises(WALCorrupted):
+        _recovered(medium)
+    assert files(medium) == before
+
+
+@pytest.mark.parametrize("lsn", [0, 1_000_000], ids=["older", "newer, never finished"])
+def test_a_stale_generation_of_another_log_is_refused(tmp_path: Path, lsn: int) -> None:
+    # Stale ones are deleted, if they are this log's.
+    medium = _dropped_and_gone(tmp_path)
+    log = _recovered(medium)
+    log.audit([])
+    _generation(log, medium)
+    log.close()
+    assert catalog_name(0) not in medium.names()
+    other = MemoryMedium()
+    TenantLog(other, SIZE, new_log_id=lambda: bytes([9]) * 16).recover()
+    medium.replace(catalog_name(lsn), other.content(catalog_name(0))[:1])
+    before = files(medium)
+    with pytest.raises(WALCorrupted, match=f"catalog generation {lsn} belongs to another log"):
+        _recovered(medium)
+    assert files(medium) == before
+
+
+@pytest.mark.parametrize("start", [0, 1_000])
+def test_an_only_segment_never_begun_is_refused_unless_it_is_a_creation_s(start: int) -> None:
+    # Segment 0 with a series cataloged, or a later segment: a log that lost
+    # its segments. The audit has no entry to say so.
+    medium = _begun_states()["no snapshot"]
+    if start:
+        medium.delete(segment_name(0))
+        medium.replace(segment_name(start), [TORN], start)
+    else:
+        defined = SeriesDefined(SeriesId(1), Labels.of({"__name__": "up"}))
+        file = medium.open(catalog_name(0))
+        list(file.recover())
+        for rtype, payload in catalog_records([(500, defined)]):
+            file.append(rtype, payload)
+        file.close()
+    before = files(medium)
+    match = f"the only segment, {start}, has no complete snapshot"
+    with pytest.raises(WALCorrupted, match=match):
+        _recovered(medium)
+    assert files(medium) == before
+
+
+def test_a_log_without_its_segments_is_refused_by_its_first_definition(tmp_path: Path) -> None:
+    medium = _rolled(tmp_path, "rolled")
+    first = min(medium_tools.catalog_entries(medium, catalog_name(0)))
+    for name in [n for n in medium.names() if n.endswith(".seg")]:
+        medium.delete(name)
+    refusal, _ = _outcome(medium, locked=True)
+    assert str(refusal) == f"catalog holds definitions the log doesn't (LSN {first})"
+
+
+def test_a_snapshot_damaged_since_the_read_is_refused_by_its_segment_s_name(tmp_path: Path) -> None:
+    medium = _rolled(tmp_path, "rolled")
+    log = _reader(medium, full_read=True)
+    list(log.recover()[1])
+    start = _segment_starts(medium)[-2]
+    assert log.snapshot_of(start).lsn == start
+    # Its bytes no longer decode: they say what is wrong, not where.
+    whole = [
+        (lsn, rtype, payload[:-1] if rtype == RecordType.SNAPSHOT else payload)
+        for lsn, rtype, payload in read_segment(medium, start)
+    ]
+    medium.replace(segment_name(start), whole, start)
+    with pytest.raises(WALCorrupted, match=f"^segment {start}: "):
+        log.snapshot_of(start)
+    log.close()
+
+
+def test_what_a_reader_answers_is_the_caller_s_to_change(tmp_path: Path) -> None:
+    log = _reader(_rolled(tmp_path), full_read=True)
+    list(log.recover()[1])
+    starts = log.replay_starts()
+    log.replay_starts().clear()
+    log.gone()[0] = ("none", False)
+    assert starts
+    assert (log.replay_starts(), log.gone()) == (starts, {})
+    log.close()
 
 
 # --- the writer's reads after it took over -------------------------------------------

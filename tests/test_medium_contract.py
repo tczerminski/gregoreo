@@ -12,6 +12,7 @@ from gregoreo.facts.infrastructure.medium import (
     MemoryMedium,
     RecordFile,
     SimulatedCrash,
+    closed_on_failure,
 )
 from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import (
@@ -20,6 +21,7 @@ from gregoreo.facts.infrastructure.wal import (
     WALCorrupted,
     WriteAheadLog,
 )
+from tests.medium_tools import PortSpy
 
 
 @pytest.fixture(params=["memory", "wal", "disk"])
@@ -779,3 +781,18 @@ def test_follow_leaves_the_writers_state_alone(f_factory: _Harness) -> None:
     first = f.append(1, b"a")
     list(f_factory.reader().follow(first))
     assert f.append(2, b"b") == first + HEADER_SIZE + 1  # still recovered, still appending
+
+
+@pytest.mark.parametrize("failure", [WALCorrupted("damage"), KeyboardInterrupt(), GeneratorExit()])
+def test_a_file_without_an_owner_yet_is_closed_whatever_stops_its_first_read(
+    medium: Medium, failure: BaseException
+) -> None:
+    # An operator's Ctrl-C, or a read nobody finishes, leaves a descriptor as a
+    # damaged file does.
+    spy = PortSpy(medium)
+    with pytest.raises(type(failure)), closed_on_failure(spy.open(SEGMENT, 1000)):
+        raise failure
+    assert spy.left_open == []
+    with closed_on_failure(spy.open(SEGMENT, 1000)) as nothing:
+        assert nothing is None
+    assert spy.left_open == [SEGMENT]  # its owner's to close

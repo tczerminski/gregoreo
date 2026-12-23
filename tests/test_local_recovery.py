@@ -496,7 +496,8 @@ def test_an_older_segment_emptied_after_the_start_is_refused_by_its_first_reader
     try:
         m.replace(segment_name(start), [], start)
         before = medium_tools.files(m)
-        with pytest.raises(WALCorrupted, match="no record where the manifest has a segment"):
+        match = f"^segment {start}: no record where the manifest has a segment"
+        with pytest.raises(WALCorrupted, match=match):
             list(store.read_series({}, -(2**62), 2**62))
         assert medium_tools.files(m) == before
     finally:
