@@ -90,6 +90,8 @@ log.
 - The log just created is then read back through the same reader, over the
   files just written (`OpenLog`). The option was a second path in the writer
   for a new log's first state, to be kept in step with the reader's.
+- `OpenLog` holds each file of a creation from the moment it is there, so a
+  creation that fails closes them at once.
 
 ### One reader makes one read
 
@@ -175,11 +177,11 @@ file or refuse a sound log to `verify`.
 | `facts/infrastructure/segments.py` | 580 | `RetainedSegments`, and the reads over segments |
 | `facts/infrastructure/catalog.py` | 312 | the series catalog's codec |
 | `facts/infrastructure/log_checks.py` | 226 | the rules a log obeys as it is read |
-| `ingest/infrastructure/log_writer.py` | 911 | `LogWriter` |
+| `ingest/infrastructure/log_writer.py` | 909 | `LogWriter` |
 | `ingest/infrastructure/compaction.py` | 168 | `Compaction`: the `.col` being written |
 | `ingest/infrastructure/catalog_writer.py` | 190 | `CatalogWriter`: the catalog as `ingest` changes it |
 
-Together they are 3756 lines, 918 more than the one file: imports, docstrings
+Together they are 3754 lines, 916 more than the one file: imports, docstrings
 and the types at the borders.
 
 Two modules are over the limit of about 600 lines:
@@ -203,7 +205,10 @@ codec. It does not. `ingest` handles `.col` files itself: it writes and seals
 one, checks one that a crash left beside its `.seg`, skims one before
 retention deletes it, and serves `read_series` from them. The old class hid
 all of this behind one entry. The exceptions are now six, each with its
-reason, and they stay until `compact` is a process of its own.
+reason. Five stay until `compact` is a process of its own. The sixth,
+`log_writer.py`, does not depend on that: it skims a `.col` before retention
+deletes it and asks how long a segment a `.col` may span, so it stays as long
+as `ingest` deletes segments and says which to compact.
 
 The writer's exception did go: `facts/` holds no class that writes a log, and
 rule 9 refuses any import of `LogWriter` or of its parts outside `ingest/` and
@@ -215,9 +220,10 @@ ADR 0024 asks for a differential test wherever two versions must agree. One
 scripted history ran on the code before the split and after it: samples,
 drops, rolls, compactions, retention, restarts, crashes, and a failure at each
 call. In 1665 scenarios the files are the same byte for byte, and so are the
-messages and the calls to the medium, in the same order, with one exception.
-In 352 of them a file whose open or first read failed used to stay open, and
-is closed now.
+messages and the calls to the medium, in the same order, with one exception:
+when files are closed after a failure. In 352 of them a file whose open or
+first read failed used to stay open, and is closed now. A creation that fails
+closes its files at once too, not only when the log is closed.
 
 `verify` was compared the same way over 1436 runs, with damaged logs and with
 files that vanish during the pass. Its calls, reports and messages are the
@@ -226,6 +232,14 @@ same.
 The history drives the log as the processes do, so it does not show the new
 refusals above: a question asked too early, a second read, a write during a
 second recovery. Those have tests of their own.
+
+A review then compared the two versions beyond the history: 973 runs with a
+failure, a close, a second recovery or an abort put in at each step, 14,324
+restarts from every state a cut can leave, and 952 runs of `verify` beside a
+living `ingest`. It found one more difference. `compact_catalog` on a closed
+log with nothing to drop raises "WAL closed", where it answered False.
+Accepted, for the reason of the other refusals: a closed log cannot give that
+answer. No process asks a closed log.
 
 ## Known limits
 

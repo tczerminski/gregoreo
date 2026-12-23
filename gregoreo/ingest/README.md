@@ -45,10 +45,12 @@ after each WAL write and before the write is acknowledged. It reads its
 config from `--config`. Every other process reads what it writes, read-only.
 
 `ingest` does not know the `.col` format (ADR 0065), with four
-allow-listed exceptions of its own, all until `compact` runs as its own
-process: `compaction.py` writes and seals a `.col`, `log_writer.py` skims one
-it deletes, and `compactor.py` and `build_child.py` import the build. Two more
-are in `gregoreo/facts`, as `ingest` reads its log through them:
+allow-listed exceptions of its own. Until `compact` runs as its own
+process, `compaction.py` writes and seals a `.col`, and `compactor.py` and
+`build_child.py` import the build. `log_writer.py` skims a `.col` before
+retention deletes it, and compacts no segment longer than a `.col` may span,
+so it needs the codec as long as `ingest` does either. Two more are in
+`gregoreo/facts`, as `ingest` reads its log through them until then:
 `log_reader.py` and `segments.py`.
 
 ## Ports and adapters

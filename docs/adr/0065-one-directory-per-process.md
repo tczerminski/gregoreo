@@ -367,10 +367,11 @@ text above keeps the old name and the old rules. What changed:
 **Rule 9.** Outside `gregoreo/ingest/` and `gregoreo/__main__.py`:
 
 - a log is opened as a `LogReader`. No module imports `LogWriter`'s module or
-  its two parts (`compaction.py`, `catalog_writer.py`), calls `LogWriter`, or
-  calls the openers of `ingest` that make one (`open_store`,
-  `open_memory_store`). `verify`, which rule 3 lets import `ingest`, is held to
-  this too;
+  its two parts (`compaction.py`, `catalog_writer.py`), nor the package root
+  `gregoreo.ingest`, which holds the openers that make one (`open_store`,
+  `open_memory_store`). None imports, names or calls `LogWriter` or an opener.
+  `verify`, which rule 3 lets import `ingest`, is held to this too, and may
+  import what lies below that root, such as `gregoreo.ingest.application`;
 - a call of `DiskMedium` still passes `read_only=True`. `ALLOWED_WRITERS` holds
   `wal.py` and `disk_medium.py`, for a medium alone, with a reason of their own
   where they had the split's: every process shares the medium, and its flag
@@ -384,12 +385,13 @@ through an alias, and a dynamic import, are still not seen.
 `.col` codec for something the reader alone needs, on a full read. `ingest`
 uses it itself: it writes and seals a `.col`, checks one a crash left beside
 its `.seg`, skims one before retention deletes it, and serves reads from it.
-One entry hid all of that. `COL_ALLOWED` has six now, all until `compact` is
-its own process:
+One entry hid all of that. `COL_ALLOWED` has six now. Five last until `compact`
+is its own process. The first below does not depend on that: it lasts as long
+as `ingest` deletes segments and says which to compact.
 
 | Module | Why it needs the codec |
 |---|---|
-| `gregoreo/ingest/infrastructure/log_writer.py` | skims a `.col` before it deletes it |
+| `gregoreo/ingest/infrastructure/log_writer.py` | skims a `.col` before retention deletes it, and compacts no segment longer than a `.col` may span |
 | `gregoreo/ingest/infrastructure/compaction.py` | writes a `.col` and seals it |
 | `gregoreo/ingest/infrastructure/compactor.py` | starts the build, as before |
 | `gregoreo/ingest/infrastructure/build_child.py` | runs the build, as before |
