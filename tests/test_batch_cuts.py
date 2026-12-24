@@ -1,9 +1,12 @@
-"""Where a batch is cut changes nothing a sender is told and nothing a check decides.
+"""Where a batch is cut changes nothing a sender is told and nothing a check decides,
+as long as the log does not roll.
 
 `ingest` writes one batch per request, so a sender decides the cuts, and an
 implementation that writes several requests as one batch (group commit)
 makes others. Neither may show: the same samples, cut into batches in any
-way, give the same data, decisions, rejections and duplicates.
+way, give the same data, decisions, rejections and duplicates. The logs here
+stay in one segment. What a roll between two batches may change is in
+tests/test_shared_sync.py.
 """
 
 import dataclasses
