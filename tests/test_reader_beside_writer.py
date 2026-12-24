@@ -13,8 +13,8 @@ Two questions, one per test:
 - the log read at once, between two calls: all of what was written by then;
 - a log opened, then read only after the writer went on: when the read is refused,
   so that `query` and `verify` must read again, and when it stands but names files
-  in `LogReader.gone`, which `verify` then holds to the log's facts, and reads again
-  only if none explains them.
+  in `LogReader.gone`, which `verify` then holds to the log's facts, and refuses the
+  log if none explains them.
 
 The kill sweeps read what a dead writer left, after its last call. What they leave
 to this file is the living one: no lock is free, no repair comes, and files go while

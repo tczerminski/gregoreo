@@ -119,7 +119,9 @@ def used_width(node: Node, screen: int, box: float) -> float:
 def crumb_line(li: Node, screen: int, room: float) -> float:
     """A crumb's line, CSS px: its separator, then its texts and boxes side by
     side. Only its `max-width` keeps the crumb no wider than the path: a flex
-    item does not shrink below what it holds on one line, a long group."""
+    item does not shrink below what it holds on one line, a long group. Stricter than
+    a browser where a crumb has no `max-width`: a heading that could wrap counts as
+    one line here, so the first crumb named may be one no browser shows too wide."""
     from tests.test_layout_fit import text_width
     from tests.test_page_top import cascaded, css_length, font_px
 
