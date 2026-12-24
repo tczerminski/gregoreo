@@ -6,6 +6,7 @@ tests/test_sound_logs.py; what all of them refuse alike, whatever the damage, is
 tests/test_log_agreement.py's.
 """
 
+import dataclasses
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
@@ -24,7 +25,7 @@ from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.infrastructure.catalog_writer import write_generation
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
-from tests.log_tools import recovered, refused_as_found
+from tests.log_tools import CPU, recovered, refused_as_found
 from tests.medium_tools import PortSpy, files
 from tests.small_logs import (
     NEVER,
@@ -46,7 +47,7 @@ from tests.small_logs import (
     write,
     write_on,
 )
-from tests.stores import copied, locked_reader
+from tests.stores import copied, forge_snapshots, locked_reader
 
 
 def _refused(reader: str, m: MemoryMedium, match: str) -> None:
@@ -319,14 +320,14 @@ def test_a_drop_of_an_older_segment_that_the_catalog_lacks_is_refused(
     drops: dict[str, int] = {}
     with store_on(m, clock, ttl=NEVER) as store:
         write(store, clock, "abcdefgh", [])  # series 1 to 8
-        for name in "ch":
+        # Few are left: a set of 1, 3 and 8 gives the 8 first, and the lowest is named.
+        for name in "bdefgch":
             before = set(cataloged(m))
             store.drop_series({"host": name}, "")
             [drops[name]] = cataloged(m) - before
-        while len(starts_of(m)) < 4:
-            write(store, clock, "ab", [])
+        while len(starts_of(m)) < 4 or starts_of(m)[-2] <= max(drops.values()):
+            write(store, clock, "a", [])
     *_, hot, active = starts_of(m)
-    assert max(drops.values()) < hot
     for name in lost:
         without_entry(m, catalog_name(0), drops[name])
     before_start = files(m)
@@ -339,3 +340,39 @@ def test_a_drop_of_an_older_segment_that_the_catalog_lacks_is_refused(
     # It reads the segment itself, and names that one.
     holder = max(s for s in starts_of(m) if s <= min(drops[name] for name in lost))
     _refused("verify", m, rf"segment {holder}\b.*catalog")
+
+
+def _forged(times: dict[SeriesId, int]) -> MemoryMedium:
+    """A log of one series, 1, whose snapshots have these newest times instead."""
+    m = MemoryMedium()
+    log = LogWriter(m, 64)
+    forge_snapshots(
+        log, lambda taken: dataclasses.replace(taken, last_timestamps=times, newest_samples={})
+    )
+    with TimeSeriesStore(log) as store:
+        for t in range(1, 9):
+            store.append(CPU, t, 1.0)
+    return m
+
+
+@pytest.mark.parametrize(
+    ("times", "says"),
+    [
+        # The replay saw samples of it before the snapshot, so its time is known all the
+        # same: the snapshot is no less damaged.
+        ({}, "last timestamps lack series 1,"),
+        # Both halves at once: the time that is nobody's is told first.
+        ({SeriesId(99): 1}, "last timestamps: .*undefined series 99"),
+    ],
+    ids=["lacks one", "lacks one and names another"],
+)
+def test_a_snapshot_with_other_series_than_the_log_is_refused(
+    times: dict[SeriesId, int], says: str
+) -> None:
+    m = _forged(times)
+    before = files(m)
+    log = LogWriter(m, 64)
+    with pytest.raises(MalformedState, match=says):
+        TimeSeriesStore(log)
+    assert files(m) == before
+    log.close()

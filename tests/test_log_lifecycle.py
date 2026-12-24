@@ -577,6 +577,43 @@ def test_a_log_takes_no_write_while_it_is_repaired(asked: Write) -> None:
     assert spy.left_open == []
 
 
+@pytest.mark.parametrize(
+    ("path", "after", "says"),
+    [
+        ("recover", "READING", "recover"),
+        ("recover read", "READ", "recover"),
+        ("recover read finish", "WRITABLE", "recover"),
+        ("close", "CLOSED", CLOSED),
+    ],
+)
+def test_a_finish_overtaken_by_another_step_moves_no_state(
+    path: str, after: str, says: str
+) -> None:
+    # The step is taken inside the last repair, once it was made: nothing is left to
+    # fail, and the log is no longer the one that was repaired.
+    class Overtaken(PortSpy):
+        path = ""
+
+        @override
+        def delete(self, name: str) -> None:
+            super().delete(name)
+            path, self.path = self.path, ""
+            driven.take(path)
+
+    driven = Driven()
+    driven.medium.replace(compacted_name(0), [])  # one file to delete, the catalog whole
+    driven.spy = spy = Overtaken(driven.medium)
+    driven.log = writer(spy)
+    driven.take("recover read")
+    spy.path = path
+    with pytest.raises(RuntimeError, match=says):
+        driven.finish()
+    assert spy.path == ""
+    assert state_of(driven.log) == after
+    driven.close()
+    assert spy.left_open == []
+
+
 def test_a_finish_that_was_interrupted_is_not_gone_on_with() -> None:
     # A Ctrl-C is no Exception, and leaves the same half of the repairs.
     class Interrupted(PortSpy):
