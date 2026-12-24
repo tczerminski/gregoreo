@@ -121,6 +121,15 @@ class OpenAlerts:
             if d.state is not Alert.State.OK
         ]
 
+    def open_count(self, identity: str) -> int:
+        """How many alerts `open_for` lists. Unsorted: a client of the ingest port is
+        told it with every frame."""
+        # Walked each time, one step per alert the identity ever decided. Options were a
+        # counter (kept in step by `_put`, `close` and `restore`) or this: only a
+        # quarantined check is asked, which is rare.
+        groups = self._decided.get(identity, {})
+        return sum(d.state is not Alert.State.OK for d in groups.values())
+
     def open_identities(self) -> set[str]:
         """Identities with at least one alert open."""
         return {identity for identity in self._decided if self.open_for(identity)}

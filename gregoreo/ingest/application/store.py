@@ -1867,9 +1867,10 @@ class TimeSeriesStore:
         Nothing here is stored: a quarantine's quarantined alerts are read from OpenAlerts,
         delivery's backlog from what is pending, at the moment of the call.
         """
+        self._writable()  # as `pending`, whose copy of all that is owed no frame can afford
         problems = self._problems.open()
         quarantined = {
-            p.subject: len(self._open.open_for(p.subject))
+            p.subject: self._open.open_count(p.subject)
             for p in problems
             if p.kind == "check_quarantined"
         }
@@ -1877,16 +1878,16 @@ class TimeSeriesStore:
             self._durable_lsn,
             problems,
             MappingProxyType(quarantined),
-            len(self.pending),
-            self.pending[0].lsn if self.pending else None,
+            len(self._pending),
+            self._pending[0].lsn if self._pending else None,
         )
 
     def series_labels(self, series_id: int) -> Labels | None:
         """Read-only: the labels of the series with this id, None once it was dropped;
         KeyError for an id never given to a series.
 
-        The two are told apart by the counter alone: ids are never reused (docs/adr/0030),
-        so one below it that is not here had a series once."""
+        Told apart by the counter alone: ids are never reused (docs/adr/0030). Over a log
+        only read the counter can be behind: KeyError too for a drop the log let go."""
         try:
             return self._registry.labels_of(SeriesId(series_id))
         except KeyError:

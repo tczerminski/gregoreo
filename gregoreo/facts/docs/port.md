@@ -383,6 +383,10 @@ opened and closed in between is not mentioned. So the state is complete at the
 first acknowledgement and current at every one. A client that wants to stay
 current while idle sends frames with no facts.
 
+The order is fixed: every PROBLEM_OPEN, then every PROBLEM_CLOSED, then OWED, then
+the acknowledgement. So a client that takes the frames one by one never sees a
+moment without a problem while one replaces another.
+
 ### PROBLEM_OPEN (130)
 
 | Field | Type | Meaning |

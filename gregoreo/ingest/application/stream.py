@@ -105,15 +105,9 @@ class Stream:
                     )
                 return labels if name is None else {**labels, config.replica_label: name}
 
-            # Once per series and replica, not per sample: a frame may hold many blocks
-            # of the same series.
-            known: dict[tuple[int, int], dict[str, str] | _Refused] = {}
             for block in blocks:
                 for series_id, value in zip(block.series, block.values, strict=True):
-                    key = (series_id, block.replica)
-                    if key not in known:
-                        known[key] = named(*key)
-                    yield known[key], block.time, value
+                    yield named(series_id, block.replica), block.time, value
 
         def by_labels(series: Sequence[LabelledSeries]) -> Iterator[_Fact]:
             for one in series:
@@ -156,8 +150,13 @@ class Stream:
                 for problem in view.problems
             }
             owed = Owed(view.pending, view.oldest_pending_lsn or 0)
-            # Opened before closed: a client that acts on each frame as it comes never
-            # sees a moment without a problem when one takes the place of another.
+            # Opened before closed, as the page says: no moment without a problem while
+            # one takes the place of another.
+            #
+            # A cause whose value is NaN, which equals nothing, is still not told again:
+            # the store gives the very `QuarantineCause` of the fact each time, and a
+            # dataclass equals itself. With a copy, PROBLEM_OPEN would go out before every
+            # acknowledgement; an implementation without that identity compares the bits.
             frames: list[Frame] = [
                 problem for fact, problem in problems.items() if self._problems.get(fact) != problem
             ]
