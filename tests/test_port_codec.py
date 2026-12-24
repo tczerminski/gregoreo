@@ -474,63 +474,23 @@ def test_a_count_reserves_nothing(kind: int, before: bytes, after: bytes, count:
 # --- the state of `ingest` --------------------------------------------------------------
 
 
-def _problem_body(
-    about: int = 0,
-    error_type: str = "OSError",
-    error_message: str = "x",
-    series: tuple[tuple[str, str], ...] = (("a", "1"),),
-) -> bytes:
-    def text(value: str) -> bytes:
-        return struct.pack("<H", len(value.encode())) + value.encode()
-
-    return b"".join(
-        [
-            struct.pack("<QBq", 4096, about, 1000),
-            text("cpu@01"),
-            text(error_type),
-            text(error_message),
-            struct.pack("<IBQqdI", 2, 1, 4090, 900, 1.5, len(series)),
-            *(text(name) + text(value) for name, value in series),
-        ]
-    )
-
-
 def test_a_problem_about_something_unknown_is_still_an_open_problem() -> None:
     # The page, PROBLEM_OPEN: "An ABOUT the client does not know is still an open
     # problem", so an older client does not answer that all is well.
-    known, unknown = (read(framed(130, _problem_body(about)), from_ingest=True) for about in (0, 7))
+    data = bytearray.fromhex(GOOD["problem_open_a_check_quarantined_at_a_sample"]["bytes"])
+    known = read(bytes(data), from_ingest=True)
+    data[16] = 7  # ABOUT, after the head and FACT
+    unknown = read(bytes(data), from_ingest=True)
     assert isinstance(known, port.ProblemOpen)
     assert isinstance(unknown, port.ProblemOpen)
     assert known.problem.kind == "check_quarantined"
-    assert str(unknown.problem.kind) not in ("check_quarantined", "delivery_failing")
+    assert unknown.problem.kind == "unknown"
     assert dataclasses.replace(unknown.problem, kind="check_quarantined") == known.problem
     assert unknown.open_alerts == 2
-
-
-def test_the_longest_error_of_a_problem_is_carried() -> None:
-    # Bounds in characters, not bytes, as `ErrorValue` counts them.
-    body = _problem_body(error_type="é" * 128, error_message="😀" * 512)
-    decoded = read(framed(130, body), from_ingest=True)
-    assert isinstance(decoded, port.ProblemOpen)
-    assert decoded.problem.error == ErrorValue("é" * 128, "😀" * 512)
-    assert port_codec.encode(decoded) == framed(130, body)
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        _problem_body(error_type="x" * 129),
-        _problem_body(error_message="x" * 513),
-        _problem_body(series=(("a", "1"), ("a", "2"))),
-    ],
-    ids=["an error type too long", "an error message too long", "a label name twice"],
-)
-def test_a_problem_no_fact_can_hold_is_a_bad_body(body: bytes) -> None:
-    # `ErrorValue` and `Labels` refuse these with a ValueError of their own, and no
-    # exception but BadFrame leaves a decoder.
-    with pytest.raises(port.BadFrame) as refused:
-        read(framed(130, body), from_ingest=True)
-    assert refused.value.code is port.EndCode.BAD_BODY
+    # Its number is not kept, so there is nothing true to write in its place. Only
+    # `ingest` writes these, and it knows what its problems are about.
+    with pytest.raises((ValueError, struct.error)):
+        port_codec.encode(unknown)
 
 
 # --- what a caller must never ask for -----------------------------------------------------

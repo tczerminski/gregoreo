@@ -3611,9 +3611,10 @@ def test_any_bytes_as_a_port_frame_decode_exactly_or_are_a_bad_frame(data: bytes
         event(f"refused with code {int(refused.code)}")
         return
     event(f"decoded: {type(frame).__name__}")
-    if isinstance(frame, port.ProblemOpen):
-        # Not exact, and need not be: an ABOUT of a later version is read as an open
-        # problem, and `ingest`, the only one to send these, never writes one.
+    if isinstance(frame, port.ProblemOpen) and frame.problem.kind == "unknown":
+        # An ABOUT of a later version is still an open problem, but its number is
+        # not kept, so it cannot be written back.
+        event("a problem about something unknown")
         return
     assert port_codec.encode(frame) == data
 
