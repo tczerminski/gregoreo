@@ -19,7 +19,7 @@ import signal
 import socket
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from typing import override
 
@@ -36,11 +36,11 @@ from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
 from tests.background import in_background
 from tests.ingest_process import IngestProcess, series
+from tests.proc import WAIT, sockets, status, threads, until
 from tests.stores import disk_events
 
 pytestmark = pytest.mark.process
 
-WAIT = 30  # seconds: only ever reached when a test is already failing
 BROKEN = "GREGOREO_TEST_BROKEN"  # names a file: once it exists, the disk has failed
 START_MS = int(time.time() * 1000)  # read once: see _send
 
@@ -65,39 +65,6 @@ def ingest(config: Path, tmp_path: Path) -> Iterator[IngestProcess]:
         process.proc.wait(WAIT)
 
 
-def _until[T](found: Callable[[], T], what: str) -> T:
-    """What `found` answers, once it is something."""
-    deadline = time.monotonic() + WAIT
-    while not (answer := found()):
-        assert time.monotonic() < deadline, f"timed out waiting for {what}"
-        time.sleep(0.01)
-    return answer
-
-
-def _status(pid: int, field: str) -> str:
-    """A field of /proc/<pid>/status, or "" if the process is gone."""
-    try:
-        text = Path(f"/proc/{pid}/status").read_text()
-    except FileNotFoundError, ProcessLookupError:
-        return ""
-    return next(line.split()[1] for line in text.splitlines() if line.startswith(field + ":"))
-
-
-def _threads(process: IngestProcess) -> int:
-    return int(_status(process.proc.pid, "Threads"))
-
-
-def _sockets(process: IngestProcess) -> int:
-    directory = f"/proc/{process.proc.pid}/fd"
-    links = []
-    for fd in os.listdir(directory):
-        try:
-            links.append(os.readlink(f"{directory}/{fd}"))
-        except FileNotFoundError:
-            continue  # closed since it was listed
-    return sum(link.startswith("socket:") for link in links)
-
-
 def _send(process: IngestProcess, sender: int, n: int) -> None:
     """One request of one sample, value `n`, which must be answered 204. A sender's
     `n` rises from each request to its next."""
@@ -117,7 +84,7 @@ def _builds(pid: int) -> bool:
 
 def _settled(child: int) -> str | None:
     """The state of a process sent a SIGSTOP, once it is one it stays in."""
-    state = _status(child, "State") or "gone"
+    state = status(child, "State") or "gone"
     return state if state in ("T", "Z", "gone") else None
 
 
@@ -134,15 +101,15 @@ def _held_compaction(process: IngestProcess) -> tuple[int, int]:
             # Only once it runs its own program: subprocess starts it with vfork, which
             # holds ingest in the kernel until the child's exec, so a child stopped
             # before that stops ingest too. Until then its command line is ingest's.
-            if _status(child, "PPid") == str(process.proc.pid) and _builds(child):
+            if status(child, "PPid") == str(process.proc.pid) and _builds(child):
                 # One that ended first is a zombie (Z) or gone (""): the next one, then.
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(child, signal.SIGSTOP)
-                if _until(functools.partial(_settled, child), "the child stopped") == "T":
+                if until(functools.partial(_settled, child), "the child stopped") == "T":
                     return child
         return None
 
-    child = _until(held, "a compaction's child")
+    child = until(held, "a compaction's child")
     assert child is not None
     return child, sent
 
@@ -153,19 +120,19 @@ def _values(data: Path) -> set[float]:
 
 
 def test_ingest_has_one_thread_at_every_moment(ingest: IngestProcess) -> None:
-    assert _threads(ingest) == 1  # bound, nothing served yet
+    assert threads(ingest.proc.pid) == 1  # bound, nothing served yet
 
     def sender(number: int) -> set[int]:
         seen = set()
         for n in range(number, 200, 16):
             _send(ingest, number, n)
-            seen.add(_threads(ingest))
+            seen.add(threads(ingest.proc.pid))
         return seen
 
     sending = [in_background(sender, number) for number in range(16)]
     assert set().union(*(future.result(2 * WAIT) for future in sending)) == {1}
     _held_compaction(ingest)
-    assert _threads(ingest) == 1
+    assert threads(ingest.proc.pid) == 1
 
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
@@ -183,19 +150,19 @@ def test_a_signal_in_the_middle_of_a_body_lets_the_request_finish_and_exits_0(
 ) -> None:
     assert ingest.url is not None
     host, port = ingest.url.removeprefix("http://").split(":")
-    pid, idle = ingest.proc.pid, _sockets(ingest)
+    pid, idle = ingest.proc.pid, sockets(ingest.proc.pid)
     body = b'load{i="1"} 1\nload{i="2"} 2\n'  # stamped by ingest: now
     with socket.create_connection((host, int(port)), timeout=WAIT) as client:
         client.sendall(
             f"POST {PATH} HTTP/1.0\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body[:20]
         )
-        _until(lambda: _sockets(ingest) > idle, "the request accepted")
-        _until(lambda: _status(pid, "State") == "S", "ingest waiting for the rest")
-        waits = int(_status(pid, "voluntary_ctxt_switches"))
+        until(lambda: sockets(ingest.proc.pid) > idle, "the request accepted")
+        until(lambda: status(pid, "State") == "S", "ingest waiting for the rest")
+        waits = int(status(pid, "voluntary_ctxt_switches"))
         ingest.proc.send_signal(number)
         # It waits again: the signal's handler has run, and the request holds the stop.
-        _until(lambda: int(_status(pid, "voluntary_ctxt_switches")) > waits, "the signal handled")
-        assert _threads(ingest) == 1  # a stop starts no thread either
+        until(lambda: int(status(pid, "voluntary_ctxt_switches")) > waits, "the signal handled")
+        assert threads(ingest.proc.pid) == 1  # a stop starts no thread either
         client.sendall(body[20:])
         assert b" 204 " in b"".join(iter(lambda: client.recv(4096), b""))
     assert ingest.proc.wait(WAIT) == 0
@@ -209,7 +176,7 @@ def test_a_signal_during_a_compaction_exits_0_and_leaves_no_child(
     child, sent = _held_compaction(ingest)
     assert ingest.terminate(number) == 0, "".join(ingest.lines)
     # Killed, not waited for. Reaped by ingest, or by the init of the container.
-    _until(lambda: _status(child, "State") == "", "the child gone")
+    until(lambda: status(child, "State") == "", "the child gone")
     assert _values(tmp_path / "data") == {float(n) for n in range(sent)}
 
 

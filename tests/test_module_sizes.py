@@ -123,6 +123,12 @@ NEW_MODULES = [
     "gregoreo/gateway/application/ports.py",
     "gregoreo/gateway/application/ingest_stream.py",
     "gregoreo/gateway/adapters/port/port_connection.py",
+    "gregoreo/gateway/adapters/http/http_gateway.py",
+    "gregoreo/gateway/adapters/http/remote_write.py",
+    "gregoreo/gateway/adapters/http/snappy.py",
+    "gregoreo/gateway/adapters/http/status.py",
+    "gregoreo/gateway/adapters/http/text_format.py",
+    "gregoreo/gateway/compose.py",
 ]
 
 

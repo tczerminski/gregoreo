@@ -384,6 +384,7 @@ ANYS = [
     "gregoreo/__main__.py: on_signal: Callable[[int, Any], object] = signal.signal,",
     "gregoreo/__main__.py: server: HTTPServer, on_signal: Callable[[int, Any], object], stop: Callable[[], None]",
     "gregoreo/deliver/compose.py: def run(data: Path, journal: Path, on_signal: Callable[[int, Any], object]) -> int:",
+    "gregoreo/gateway/compose.py: def run(socket: Path, host: str, port: int, on_signal: Callable[[int, Any], object]) -> int:",
     # struct.unpack's own return type: the layout, not the checker, says
     # what each field is.
     "gregoreo/facts/infrastructure/audit_codec.py: def _unpack(layout: struct.Struct, body: bytes, pos: int) -> tuple[Any, ...]:",
