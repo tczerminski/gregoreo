@@ -859,18 +859,23 @@ def _zstd(raw: bytes, **options: Any) -> bytes:
     return zstandard.ZstdCompressor(**options).compress(raw)
 
 
-def _frame_header(*, size: int) -> bytes:
-    """A zstd frame header that declares `size` bytes of content, and nothing after it."""
-    # Magic, descriptor 0xC0 (an 8-byte content size, a window byte), window, size.
-    return b"\x28\xb5\x2f\xfd\xc0\x00" + struct.pack("<Q", size)
-
-
 def test_zstd_bomb_with_declared_size_is_413_before_decoding(
     server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
 ) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
-    body = _frame_header(size=MAX_DECOMPRESSED + 1)  # 14 bytes asking for 64 MiB + 1
+    # The whole content is there, a few KiB compressed: a decoder run before the
+    # check would produce it. After a bare header it would have nothing to
+    # produce, and the peak would not tell the two orders apart.
+    compressor = zstandard.ZstdCompressor().compressobj(size=MAX_DECOMPRESSED + 1)
+    parts = [compressor.compress(bytes(MAX_DECOMPRESSED // 4)) for _ in range(4)]
+    body = b"".join([*parts, compressor.compress(b"\0"), compressor.flush()])
+    assert len(body) < 10_000
+    # A process's first request makes the client import `encodings.idna`, 3.5 MB
+    # at its peak: made here, so that the peak below is the refused request's,
+    # whichever test runs first.
+    with urllib.request.urlopen(url + "/health") as r:
+        assert r.read() == b"OK"
     (status, text), peak = traced_peak(lambda: _rw(url, body, encoding="zstd"))
     assert status == 413
     assert f"declares {MAX_DECOMPRESSED + 1} bytes, limit is {MAX_DECOMPRESSED}" in text
