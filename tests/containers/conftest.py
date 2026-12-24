@@ -377,6 +377,8 @@ class Gregoreo:
         self.drop_answers_until = 0.0
         # What the store said of each frame since the relay last cleared this.
         self.batches: list[BatchResult] = []
+        # Tracebacks: a request that the gateway refused, dropped or answered in part.
+        self.faults: list[str] = []
         self.fatal = threading.Event()
         self._relay = relay(self)
         self.port = self._relay.server_address[1]
@@ -395,6 +397,8 @@ class Gregoreo:
             self._relay.shutdown()
             self._relay.server_close()
             self._relaying.join(10)
+        # No test expects one: the gateway outlives every `ingest`, and says 503 without it.
+        assert not self.faults, "\n".join(self.faults)
 
     @property
     def write_url(self) -> str:

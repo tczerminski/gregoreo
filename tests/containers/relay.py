@@ -8,6 +8,7 @@ import io
 import socket
 import socketserver
 import time
+import traceback
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, override
 
@@ -35,6 +36,11 @@ class LoggedRequest:
     written: bool = False
 
 
+def _headers(head: bytes) -> http.client.HTTPMessage:
+    """The headers of a request or an answer, whose first line is something else."""
+    return http.client.parse_headers(io.BytesIO(head.partition(b"\n")[2]))
+
+
 def relay(gregoreo: Gregoreo) -> socketserver.TCPServer:
     """What the senders connect to: it passes the bytes of each request to the gateway, and
     the bytes of its answer back, and logs both.
@@ -43,7 +49,8 @@ def relay(gregoreo: Gregoreo) -> socketserver.TCPServer:
     the gateway patched. Options were a subclass of the gateway's handler (its methods for a
     body and a reply are private), a proxy of HTTP requests (which would send its own
     headers, not the sender's or the gateway's), or this. In the gateway's place it answers
-    only what a test asks for: `answer`, `unavailable_for`, `drop_answers_for`.
+    only what a test asks for: `answer`, `unavailable_for`, `drop_answers_for`. A request
+    the gateway does not answer whole is a fault, kept in `Gregoreo.faults`.
 
     One connection at a time, as the gateway takes them, so the batches the store wrote
     while a request was passed on are that request's."""
@@ -51,8 +58,15 @@ def relay(gregoreo: Gregoreo) -> socketserver.TCPServer:
     def passed_on(request: bytes) -> bytes:
         host, port = gregoreo.gateway.listening().split(":")
         with socket.create_connection((host, int(port)), timeout=WAIT) as gateway:
-            gateway.sendall(request)
-            return b"".join(iter(lambda: gateway.recv(1 << 16), b""))
+            # It may answer before it has read all, a 413, and close: the send fails then,
+            # and the answer is there to read.
+            with contextlib.suppress(ConnectionError):
+                gateway.sendall(request)
+            answer = b"".join(iter(lambda: gateway.recv(1 << 16), b""))
+        head, end, said = answer.partition(b"\r\n\r\n")
+        if not end or len(said) != int(_headers(head + end).get("Content-Length") or 0):
+            raise ConnectionError(f"no whole answer: {answer!r}")
+        return answer
 
     class Relayed(socketserver.StreamRequestHandler):
         # A sender that connects and says nothing would hold up the others.
@@ -60,18 +74,32 @@ def relay(gregoreo: Gregoreo) -> socketserver.TCPServer:
 
         @override
         def handle(self) -> None:
-            with contextlib.suppress(ConnectionError, TimeoutError):  # the sender's own
-                self._exchange()
+            # A sender may go away at any moment, and only that is suppressed. What goes
+            # wrong between the relay and the gateway is `handle_error`'s.
+            request = None
+            with contextlib.suppress(ConnectionError, TimeoutError):
+                request = self._request()
+            if request is None:
+                return  # gone before its end: the gateway would wait for the rest
+            reply = self._exchange(*request)
+            with contextlib.suppress(ConnectionError, TimeoutError):
+                self.wfile.write(reply)
 
-        def _exchange(self) -> None:
-            head = []
+        def _request(self) -> tuple[bytes, bytes] | None:
+            """The head, its blank line included, and the body; None when cut short."""
+            head = b""
             while (line := self.rfile.readline()).strip():
-                head.append(line)
+                head += line
             if not line:
-                return  # gone before the end of its headers
-            headers = http.client.parse_headers(io.BytesIO(b"".join([*head[1:], line])))
-            body = self.rfile.read(int(headers.get("Content-Length") or 0))
-            path, _, query = head[0].split()[1].decode().partition("?")
+                return None
+            head += line
+            length = int(_headers(head).get("Content-Length") or 0)
+            body = self.rfile.read(length)
+            return (head, body) if len(body) == length else None
+
+        def _exchange(self, head: bytes, body: bytes) -> bytes:
+            headers = _headers(head)
+            path, _, query = head.split()[1].decode().partition("?")
 
             gregoreo.batches.clear()
             instead = gregoreo.answer(headers, path) if gregoreo.answer else None
@@ -80,14 +108,12 @@ def relay(gregoreo: Gregoreo) -> socketserver.TCPServer:
                 instead = 503, b"unavailable, held by a test\n"
             reply = b""
             if instead is None:
-                reply = passed_on(b"".join([*head, line, body]))
+                reply = passed_on(head + body)
                 if gregoreo.batches and time.monotonic() < gregoreo.drop_answers_until:
                     instead = 503, b"written, but the answer is dropped by a test\n"
             if instead is not None:
                 status, said = instead
                 reply = f"HTTP/1.0 {status} \r\nContent-Length: {len(said)}\r\n\r\n".encode() + said
-            if not reply:
-                return  # dropped by the gateway, so the sender's connection is too
 
             logged = LoggedRequest(
                 path, query, headers.get("Content-Encoding"), int(reply.split()[1]), len(body)
@@ -99,9 +125,15 @@ def relay(gregoreo: Gregoreo) -> socketserver.TCPServer:
                 samples, _ = decode_write_request(headers, body)
                 logged.samples = [(dict(labels), at, value) for labels, at, value in samples]
             gregoreo.requests.append(logged)
-            self.wfile.write(reply)
+            return reply
 
     class Server(socketserver.TCPServer):
         request_queue_size = 128  # the gateway's: a sender opens a connection per shard
+
+        @override
+        def handle_error(self, request: object, client_address: object) -> None:
+            # The sender hears nothing and repeats its request, so the test may go on and
+            # pass: `Gregoreo` fails it at its end.
+            gregoreo.faults.append(traceback.format_exc())
 
     return Server(("0.0.0.0", 0), Relayed)  # noqa: S104 (the sender's container reaches it through the host gateway)
