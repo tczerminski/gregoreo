@@ -252,6 +252,35 @@ accept are durable and nobody was told. The client reports the frame again, whic
 nothing twice, and `ingest` ends again: loud, and nothing is lost. A code sent instead
 would make the client drop a sample nobody judged.
 
+## Measured through the port
+
+`python -m bench.ingest_profile` sends the samples it profiles for ADR 0014 through the
+port too: 20,000 series of 4 labels, 10 scrapes, one client, each frame acknowledged
+before the next is sent. The first scrape goes with labels, the other nine by id. The
+calls are counted at `ingest`'s own socket, and the writes and syncs of the WAL at the
+medium.
+
+| Samples per frame | Scrapes | Samples | Frames | Bytes in, per sample | Bytes out, per sample | Receives | Sends | WAL writes | WAL syncs |
+|---|---|---|---|---|---|---|---|---|---|
+| 100 | the first, with labels | 20,000 | 200 | 88.61 | 8.241 | 401 | 200 | 200 | 200 |
+| 100 | the others, by id | 180,000 | 1,800 | 12.24 | 0.24 | 3,600 | 1,800 | 1,800 | 1,800 |
+| 2,000 | the first, with labels | 20,000 | 10 | 88.53 | 8.013 | 21 | 10 | 30 | 30 |
+| 2,000 | the others, by id | 180,000 | 90 | 12.01 | 0.012 | 180 | 90 | 90 | 90 |
+
+- **The size of a frame hardly changes the bytes, but decides the calls.** From 100
+  samples to 2,000 the bytes by id fall by 2%, and receives, sends and syncs by 20 times.
+  That is why a client should fill its frames.
+- **A frame costs two receives and one send**, whatever its size, and the opening of the
+  stream one receive more. A frame larger than the kernel's buffer for the socket would
+  take more. The waits of the loop (`select`) are not counted.
+- **A known series brings no labels.** The first scrape is 89 bytes per sample here and
+  not 178 as in the table above, as these series have 4 labels, and shorter ones. By id
+  the two agree: 12.0, whatever the labels.
+- **The first scrape writes more**, as the series' definitions go to the WAL with it: 3
+  records per frame of 2,000, against 1.
+
+Run 2026-12-24 in the project's container. No clock is read for these figures.
+
 ## Consequences
 
 - **A client holds state**: ids and replica numbers per stream, the count of facts, and
