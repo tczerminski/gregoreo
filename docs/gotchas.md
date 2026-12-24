@@ -1041,6 +1041,22 @@ test here, and to the Rust port, which is tested against this version.
   (`test_stores_compared_in_a_child_meet_the_same_calls`), `tests/forked.py`;
   ADR [0077](adr/0077-a-time-lapse-compares-in-a-forked-child.md).
 
+### A forked child can collect its parent's garbage before its first line runs
+
+- **You might expect:** a child that calls `gc.freeze()` as its first act leaves
+  alone what the parent had not collected yet.
+- **What happens instead:** `os.fork` runs Python code in the child before it
+  returns: `threading` registers a hook that mends its locks. An allocation
+  there may start a collection. The parent's finalisers then run in the child
+  and again in the parent, a file's flush included.
+- **How it shows:** now and then, by how many objects earlier tests of the same
+  worker had left. `test_the_parents_garbage_is_not_collected_in_a_child` failed
+  in one full run and passed in the next.
+- **Rule:** turn the collector off before the fork. The child freezes, then
+  turns it on again; the parent turns it on once the fork has returned.
+- **Where:** `Forked.check` and `Forked._run` in `tests/forked.py`; ADR
+  [0077](adr/0077-a-time-lapse-compares-in-a-forked-child.md).
+
 ### `tracemalloc`'s peak counts what earlier tests still hold
 
 - **You might expect:** a test that starts `tracemalloc`, does its work and
