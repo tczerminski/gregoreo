@@ -16,6 +16,7 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.catalog import catalog_name, catalog_record_entries
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium
 from gregoreo.facts.infrastructure.segments import base_of, segment_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted
@@ -87,6 +88,42 @@ def test_a_segment_that_goes_on_past_the_unfinished_one_after_it_is_refused(read
     m.replace(name, begun, unfinished)
     assert end_by_hand(m, segment_name(log.active)) > unfinished
     _refused(reader, m, rf"segment {log.active}\b")
+
+
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("off", [-1, 1])
+def test_an_unfinished_segment_a_byte_off_the_end_of_the_one_before_is_refused(
+    reader: str, off: int
+) -> None:
+    # The end is held to exactly: no record is a byte long, but a name may be any.
+    log, unfinished = rolling()
+    m = log.medium
+    m.delete(segment_name(unfinished))
+    m.replace(segment_name(unfinished + off), [], unfinished + off)
+    end = end_by_hand(m, segment_name(log.active))
+    assert end == unfinished
+    # Both ends of the hole: how much to look for in a copy.
+    _refused(reader, m, rf"segment {log.active}\b.*\b{end}\b.*\b{unfinished + off}\b")
+
+
+@pytest.mark.parametrize("full_read", [False, True], ids=["local", "full"])
+def test_a_segment_that_ends_too_early_is_refused_though_the_unfinished_one_goes(
+    *, full_read: bool
+) -> None:
+    # What excuses a segment that goes on past the unfinished one, its file gone by the
+    # end of the read, excuses no lost record: nobody writes a segment shorter. One read
+    # is asked: `verify` would read again, and nothing is left then to tell the loss by.
+    log, unfinished = rolling()
+    m = log.medium
+    shorten(m, segment_name(unfinished), 1)
+    shorten(m, segment_name(log.active), 1)
+    reader = LogReader(m, full_read=full_read)
+    events = reader.recover()[1]
+    m.delete(segment_name(unfinished))
+    with pytest.raises(WALCorrupted, match=rf"segment {log.active}\b"):
+        for _ in events:
+            pass
+    reader.close()
 
 
 # --- the active segment's file gone under the lock --------------------------------------
@@ -216,6 +253,16 @@ def test_a_later_generation_never_finished_without_a_whole_segment_is_refused(
         _refused(reader, m, r"catalog generation 1000\b")
 
 
+@pytest.mark.parametrize("reader", READERS)
+def test_the_least_later_generation_without_a_segment_is_refused(reader: str) -> None:
+    # Any but 0: the name alone says that a creation did not write it.
+    m = MemoryMedium()
+    recovered(m).close()
+    m.delete(segment_name(0))
+    m.replace(catalog_name(1), [])
+    _refused(reader, m, r"catalog generation 1\b")
+
+
 # --- a closed segment's definition or drop that the catalog lacks -----------------------
 
 
@@ -258,7 +305,8 @@ def test_a_closed_segment_s_entry_that_the_catalog_lacks_is_refused(
     for start, lsn in lacking:
         m = copied(log.medium)
         _without_entry(m, log.catalog, lsn)
-        match = rf"segment {start}\b.*catalog"
+        # That segment alone, and the entry: it is what to look for in a copy.
+        match = rf"^segment {start}\b(?!.*segment \d).*catalog.*\b{lsn}\b"
         refused_as_found(m, match, full_read=True)
         for reader in readers:
             _refused(reader, m, match)

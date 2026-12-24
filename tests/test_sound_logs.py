@@ -16,9 +16,11 @@ from typing import Any, override
 
 import pytest
 
+from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import (
     TORN,
     MemoryMedium,
@@ -121,6 +123,28 @@ def test_a_segment_written_on_after_a_restart_deleted_the_unfinished_one_is_acce
     READERS[reader](PortSpy(m, restart))
     assert len(reads) == nth
     _accepted(m, [])
+
+
+def test_a_segment_that_retention_deletes_under_a_local_read_is_accepted() -> None:
+    # Active when `query` opened it; then `ingest` rolls, and its time comes. Refused
+    # under the lock only: this read appends nothing, and has the file open.
+    m, clock, written = MemoryMedium(), Clock(0), list[Sample]()
+    with store_on(m, clock) as store:
+        write(store, clock, "ab", written)
+        log = LogReader(m)
+        events = log.recover()[1]
+        acknowledged = list(written)
+        while segment_name(0) in m.names():
+            write(store, clock, "ab", written)
+        read = [
+            (r.lsn, r.event.sample.timestamp, r.event.sample.value)
+            for r in events
+            if isinstance(r.event, SampleAppended)
+        ]
+        # Noted for `verify` alone, which has to explain it.
+        assert log.gone() == {}
+        log.close()
+    assert read[: len(acknowledged)] == acknowledged
 
 
 # --- the catalog behind by the last write -----------------------------------------------
