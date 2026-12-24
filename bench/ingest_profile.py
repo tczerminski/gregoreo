@@ -373,7 +373,7 @@ def parse(argv: Sequence[str] | None = None) -> argparse.Namespace:
         nargs="+",
         default=[100, 2_000],
         help="samples to a frame of the port, a run for each size; a frame holds 256 KiB, "
-        "which about 2,950 of these series fill in the first scrape, sent with labels; more is refused",
+        "which about 2,950 of these series fill in the first scrape, sent with labels",
     )
     args = parser.parse_args(argv)
     for size in args.per_frame:
