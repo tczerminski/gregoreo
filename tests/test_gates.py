@@ -139,7 +139,9 @@ def test_a_hung_test_prints_its_stacks_before_ci_cancels_its_step() -> None:
 
 def test_the_nightly_time_lapses_have_a_limit_above_their_longest_test() -> None:
     # The gates' limit would print stacks in the middle of a sound time-lapse.
-    longest = 1414  # seconds, measured
+    # An upper bound, in seconds: the week measured in one process, before its compares
+    # ran in forked children. Kept until a runner's time is known.
+    longest = 1414
     nightly = parse((WORKFLOWS / "nightly.yml").read_text())
     [arguments] = [
         arguments

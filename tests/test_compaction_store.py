@@ -1483,8 +1483,8 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
     # a checkpoint every hour; a restart every day at a drawn hour, an
     # operator's drop every day after the first, a check added once.
     #
-    # Why two days and 12 series by default: the gate's time (some 32 s in one
-    # process, 27 s with the compares in children). Python
+    # Why two days and 12 series by default: the gate's time (48 s in one process,
+    # about 41 s with the compares in children, both in the gate on 10 CPUs). Python
     # writes a sample in some 15 µs per store and builds a `.col` for about
     # half as much again; the run writes ~100k samples to
     # each of two stores, and on top come the hourly window reads (each
