@@ -118,7 +118,8 @@ class IngestStream:
             # request's own bytes (no decoding of a known series, but a table for each
             # format; right for a gateway made for speed) or this.
             self.ids: dict[LabelPairs, tuple[int, int]] = {}
-            self.state: StateOfIngest = Unknown("ingest has acknowledged nothing yet")
+            # As of the last acknowledgement; there is none before the first.
+            self.state: Known
             self._problems: dict[int, ProblemOpen] = {}  # by the fact that opened each
             self._owed: Owed | None = None  # None until it is told
             self._max_known = max_known
@@ -193,7 +194,7 @@ class IngestStream:
         # With no stream there are no ids either, and the first frame opens one. So a
         # request of which no frame can carry anything is answered without `ingest`.
         packed = pack(samples, stream.ids if stream else {})
-        reasons = packed.refused
+        reasons = list(packed.refused)  # a copy: `ingest`'s refusals are added to it
         dropped: set[LabelPairs] = set()
         for frame, indices in packed.frames:
             answer = self._report(frame)
