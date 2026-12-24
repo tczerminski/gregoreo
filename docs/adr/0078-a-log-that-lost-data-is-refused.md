@@ -14,10 +14,11 @@
 ## Context
 
 A start repairs what a crash leaves: a torn tail, an unfinished segment (a
-roll cut short before its snapshot's end), a catalog one write behind. Four damaged logs looked like such
-leftovers and were judged wrongly (ADR 0075, "Known limits"). In three of them
-a start went on, and acknowledged data was gone without a word. In the fourth
-`ingest` refused and `gregoreo verify` said the log was sound.
+roll cut short before its snapshot's end), a catalog one write behind. Four
+damaged logs looked like such leftovers and were judged wrongly (ADR 0075,
+"Known limits"). In three of them a start went on, and acknowledged data was
+gone without a word. In the fourth `ingest` refused and `gregoreo verify` said
+the log was sound.
 
 Each of them holds the proof that something is missing. Nobody looked at it.
 
@@ -76,8 +77,9 @@ and does not drop".
 
 - **Options:** compare with the snapshot's newest samples (a series whose samples
   retention deleted has none and still lives, so sound logs would be refused),
-  ask it in `LogReader` (it would cover `query` too, but the replayed series and
-  the snapshot meet only in the store), or this.
+  ask it in `LogReader` (it would cover `query` too, but that every series has a
+  newest time is the store's rule, which a log written through `LogWriter` alone
+  need not keep), or this.
 - **Cost:** one set difference over the live series per start. `query` still
   reads such a log, with the dropped series defined again.
 
@@ -183,10 +185,17 @@ with the later ones in its notes (`close_all`, `medium.py`).
 - Whatever a start refuses, `verify` refuses. The other way does not hold: a
   start does not read the segments older than the hot tail (ADR 0042).
 - **What a start still accepts and `verify` refuses:** a definition and its drop
-  lost together, from a segment older than the hot tail. Either one lost alone is
-  refused, as the snapshot tells. With both gone nothing names the series. The next
-  new series is then given the lost ID, and shows the old series' samples as its
-  own. Nothing a start reads tells it.
+  lost together, from a segment older than the hot tail. A drop lost alone is
+  refused by the snapshot. So is a definition lost alone, or, if the catalog
+  still has the series' drop, by the check that a dropped series was defined
+  (`Lineage`). With both gone neither the catalog nor the snapshot names the
+  series. If it had the highest ID given out, and no catalog generation was
+  written since, the next new series is given that ID, and shows the old series'
+  samples as its own.
+- **What could close that hole later:** the audit log still has the drop, with
+  its LSN. A start reads the audit, but does not compare it with the catalog.
+  The comparison would be that each audited drop at or above the oldest retained
+  segment is in the catalog. It has not been tried.
 - **What still passes unseen:** the last records of the newest segment, when no
   unfinished one follows it and neither the audit nor the catalog names them.
   Nothing on the medium says where such a log ended.

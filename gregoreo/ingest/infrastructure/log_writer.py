@@ -186,7 +186,7 @@ class LogWriter:
             None,
         )
         # The files recovery found stale (other catalog generations, a
-        # segment's other form, a segment without a snapshot), to delete once
+        # segment's other form, an unfinished segment), to delete once
         # it has passed (LogReader.Found).
         self._stale: tuple[str, ...] = ()
         self._new_log_id = new_log_id
@@ -510,7 +510,7 @@ class LogWriter:
     ) -> tuple[RecordFile, hashlib._Hash]:
         """A new segment's file, open, and the hash of its records so far: header,
         snapshot and its end, each synced; only then does the segment take
-        events. A crash before the end leaves a newest segment without one, which
+        events. A crash before the end leaves an unfinished segment, which
         recovery deletes (it holds no events)."""
         if snapshot.lsn != start:
             raise ValueError(f"snapshot at {snapshot.lsn} for a segment at {start}")
