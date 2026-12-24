@@ -1019,6 +1019,25 @@ test here, and to the Rust port, which is tested against this version.
 - **Where:** `_files_closed` in `tests/conftest.py`, `tests/test_leaks.py`;
   ADR [0076](adr/0076-the-gates-run-in-parallel.md).
 
+### A check moved to a copy of the store asks less than it did
+
+- **You might expect:** a time-lapse that compares in a forked child, on an
+  exact copy of the stores, checks what it checked before, only sooner.
+- **What happens instead:** a read is not without effect on the store it reads:
+  it may fill a cache, or mark a segment as read, which has it checked when it
+  is deleted. In a child that is lost, so the live store goes on as if nobody
+  had read it. And whatever the test does to the live store before the fork,
+  a write above all, may mend what the compare was to find.
+- **What happened:** the first version passed with two planted defects the old
+  one had caught, and most deleted segments were no longer checked. Every
+  assertion was still there.
+- **Rule:** fork first, then make the same calls on the live store, in the same
+  order. A faster check is held to the old one by planted defects, not by a
+  sound run that gives the same bytes.
+- **Where:** `TimeLapse` in `tests/test_compaction_store.py`
+  (`test_stores_compared_in_a_child_meet_the_same_calls`), `tests/forked.py`;
+  ADR [0076](adr/0076-the-gates-run-in-parallel.md).
+
 ### `tracemalloc`'s peak counts what earlier tests still hold
 
 - **You might expect:** a test that starts `tracemalloc`, does its work and

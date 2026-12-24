@@ -652,6 +652,44 @@ root [gotchas](../../../docs/gotchas.md).
   `gregoreo/query/application/series_cache.py`, `LogInDoubt` and `series_window`
   in `gregoreo/query/application/chart.py`.
 
+### A log opened beside `ingest` may have to be read again, in known cases only
+
+- **You might expect:** a `LogReader` that opened its files to read them to
+  the end whatever `ingest` does, or any file deleted meanwhile to spoil the
+  read.
+- **What happens:** once the log is opened, a deletion matters in two cases
+  only.
+  - The fact of the deletion is in a segment begun after the opening, which
+    the reader never reads. If the file is of a segment that was closed at the
+    opening, the reader's manifest still names it: a local read refuses
+    (`WALCorrupted`, "the manifest lists … which the medium doesn't hold"); a
+    full read has read the segment through its open file, so it stands and
+    names the file in `LogReader.gone()`. If the file is of the segment that
+    was active at the opening, no manifest names it: a local read stands and
+    says nothing, and a full read names it in `gone()`.
+  - A `.col` the reader opens only at the end is deleted: one listed beside
+    its `.seg`, or one named by a `SegmentCompacted` it read. Nothing of it
+    was read, so both modes refuse (`FileNotFoundError` or `WALCorrupted`).
+
+  Every read that is not refused is whole: each segment it replays, up to the
+  last record written there when the reader reached its end. A deletion whose
+  fact is in the segment the reader reads last is explained by the log itself.
+  Before that, a file deleted between the reader's listing and its open makes
+  the opening raise `FileNotFoundError`.
+- **What to do:** open the log again; opened after the deletion, it is whole.
+  `query` and `verify` do. `verify` does not read again for a file in `gone()`
+  that a fact, read afterwards, explains; with no fact it refuses the log.
+- **Why:** a reader holds no lock, and `ingest` does not wait for one.
+  Refusing is the only answer a local read has: a file its manifest names,
+  gone with no fact known to it, looks like a lost one. The segment active at
+  the opening was read to its end, so nothing of the answer depends on its
+  file.
+- **Where:** `FilesCheck.settle_forms` and `FilesCheck.check_files` in
+  `gregoreo/facts/infrastructure/files_check.py`, `LogReader.gone` in
+  `gregoreo/facts/infrastructure/log_reader.py`; held by
+  `test_an_opened_log_read_later_is_refused_only_when_its_facts_do_not_say_why`
+  (`tests/test_reader_beside_writer.py`).
+
 ## Testing
 
 ### A `.col` record is not a unit you can decode alone
