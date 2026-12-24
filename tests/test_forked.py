@@ -238,6 +238,33 @@ def test_the_parents_garbage_is_not_collected_in_a_child(tmp_path: Path) -> None
     assert (tmp_path / "ended").read_text() == f"{os.getpid()}\n"
 
 
+def test_a_collection_due_at_the_fork_leaves_the_parents_garbage(tmp_path: Path) -> None:
+    # The collector runs by itself once enough was allocated, and a child
+    # allocates before the first line of its own: `threading` mends its locks
+    # inside `os.fork`. So the garbage is made with the collection 0, 1, 2...
+    # allocations away, and the child comes to it at every point of its start.
+    class Ends:
+        def __init__(self, left: int) -> None:
+            self.itself, self.left = self, left
+
+        def __del__(self) -> None:
+            with (tmp_path / "ended").open("a") as file:
+                file.write(f"{self.left} {os.getpid()}\n")
+
+    due = gc.get_threshold()[0]
+    for left in range(40):
+        gc.collect(0)  # the count starts again
+        with Forked(limit=1, wait_s=WAIT_S) as forked:
+            Ends(left)
+            filler = []
+            while gc.get_count()[0] < due - left:
+                filler.append([left])
+            forked.check(f"{left} left", lambda: None)
+    gc.collect()
+    ended = (tmp_path / "ended").read_text().splitlines()
+    assert sorted(ended) == sorted(f"{left} {os.getpid()}" for left in range(40))
+
+
 def test_a_fork_beside_a_thread_of_the_tests_is_refused(tmp_path: Path) -> None:
     ends = threading.Event()
     thread = threading.Thread(target=ends.wait, name="poller")
