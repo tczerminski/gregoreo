@@ -911,11 +911,11 @@ class LogWriter:
         One that fails is not tried again: the repairs made would be made
         twice (a series defined twice). The log is READING, to be recovered.
         """
-
+        # WRITABLE before the repairs, as `_go` is the refusal too; nothing asks in
+        # between (one thread). After them, the check would have to be made twice.
         self._go(LogWriter._State.WRITABLE)
         try:
-            # Now the torn tails go, before anything is appended after them (the
-            # catalog repair below, the next batch).
+            # The torn tails first: the catalog repair below appends after them.
             self._catalog.cut_tail()
             self._active.cut_tail()
             self._audit.finish(self._log_id)
@@ -960,8 +960,8 @@ class LogWriter:
         self._close_files()
 
     def _close_files(self) -> None:
-        """What this log holds, the open job's `.col` right after the segments. Let go
-        first, so a close that fails is not tried again, and no job is left."""
+        """The open job's `.col` right after the segments. What this log holds is let go
+        first, so never closed again; a file still the reader's may be, harmlessly."""
         (segments, catalog, audit), job = self._held, self._compaction
         self._held, self._compaction = (None, None, None), None
         close_all((segments, job, catalog, audit, self._reader))

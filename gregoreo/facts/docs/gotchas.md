@@ -396,7 +396,8 @@ root [gotchas](../../../docs/gotchas.md).
     at 1682");
   - a catalog generation other than 0 is there and no segment has a whole
     snapshot (an emptied `wal/`, a volume that is not mounted);
-  - a closed segment holds a definition or a drop that the catalog lacks;
+  - a closed segment holds a definition or a drop that the catalog lacks (a
+    start asks it of the hot tail only, `gregoreo verify` of every segment);
   - the active segment's file is gone when a start has read it (a start only).
 - **What to do:** don't delete the unfinished file to get `ingest` up: it is
   what says that data is missing. Bring the lost file back from a copy, or move

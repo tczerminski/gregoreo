@@ -506,8 +506,7 @@ class LogReader:
                             if known is None and closed:
                                 # Lost (docs/adr/0078): a roll waits for the catalog, so a
                                 # crash leaves it behind the active segment alone.
-                                what = f"the catalog lacks the entry of LSN {r.lsn}"
-                                raise WALCorrupted(f"segment {start}: {what}")
+                                raise WALCorrupted(f"the catalog lacks the entry of LSN {r.lsn}")
                             if known is None:
                                 missing.append((r.lsn, r.event))
                             elif not _agree(known, r.event):

@@ -41,9 +41,10 @@ the medium. And a `close` that failed at one file left the ones after it open.
 
 ## Decision
 
-Every reader refuses the four logs and names the segment or the catalog
-generation: a start, the read of `query`, and `gregoreo verify`. The second is
-a rule for a start alone.
+Every reader refuses these logs and names the segment or the catalog
+generation: a start, the read of `query`, and `gregoreo verify`. Two limits: the
+second is a rule for a start alone, and the fourth is asked of the segments a
+reader reads, which for a start and `query` is the hot tail.
 
 | What is found | Why no crash leaves it | Asked in |
 |---|---|---|
@@ -73,6 +74,17 @@ still there when the read ends, the log is refused.
 - **Options:** refuse any other end (`verify` then fails a sound log beside a
   restart), refuse only a short segment (a file put back, or records of another
   log, pass), or this.
+
+### A catalog behind the segment before an unfinished one is repaired
+
+With the unfinished segment set aside, the one before it is the active one
+again, so a definition or a drop of it that the catalog lacks is appended. No
+crash leaves that, as the roll had waited for the catalog. But nothing is lost
+by the repair: the segment holds the entry itself. A catalog that lost more than
+that lacks an entry of a closed segment too, and the fourth rule refuses it.
+
+- **Options:** refuse here as well (a log down for an entry that is at hand), or
+  repair (chosen).
 
 ### The active segment's file is asked for once
 
@@ -141,6 +153,10 @@ with the later ones in its notes (`close_all`, `medium.py`).
 - **What still passes unseen:** the last records of the newest segment, when no
   unfinished one follows it and neither the audit nor the catalog names them.
   Nothing on the medium says where such a log ended.
+- **What a start still accepts and `verify` refuses:** a catalog that lost the
+  drop of a segment older than the hot tail. A start does not read that segment
+  and trusts the catalog for it (ADR 0042), so the dropped series is defined
+  again. A lost *definition* there is refused, as the snapshot names the series.
 - The first start is not touched: whatever write or delete it is cut at, it
   leaves generation 0 or none, and the next start creates the log.
 
