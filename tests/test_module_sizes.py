@@ -30,8 +30,11 @@ The ceilings:
 - `log_writer.py`: 909, once the reading of a log (`log_reader.py`), the open
   `.col` (`compaction.py`) and the catalog (`catalog_writer.py`) had left it:
   over the new-module bound, because what stays needs the whole log (what is
-  written, in which order, the roll, the recovery, the refusals of a delete);
-  about half of it is comments and docstrings, 419 lines are code;
+  written, in which order, the roll, the recovery, the refusals of a delete),
+  then 58 more when its lifecycle became one state machine (the states, the
+  transitions, the refusals before each read and each write) and a close that
+  fails kept no other file open: 36 of code, the rest docstrings and
+  why-comments; about half of it is comments and docstrings, 455 lines are code;
 - `log_reader.py`: 769: 964 when the read moved to it, less the check of
   the files against the facts (`files_check.py`), then 29 more to refuse a
   second read and a hand-over once closed, then 11 more when it answered
@@ -67,7 +70,7 @@ SPLIT_DUE = {
     # (indentation) and from the strict type check (refusals, annotations,
     # the reasons of its pragmas, the log port's encoding): no new behaviour.
     "gregoreo/ingest/application/store.py": 2513 - 60 + 11 + 26 + 2 + 35 + 2 + 10 - 8 - 27,
-    "gregoreo/ingest/infrastructure/log_writer.py": 909,
+    "gregoreo/ingest/infrastructure/log_writer.py": 909 + 58,
     "gregoreo/facts/infrastructure/log_reader.py": 769,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
     # The series' state of the one kind of check, held at the size it had
