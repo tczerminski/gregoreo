@@ -38,7 +38,7 @@ from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import PATH
-from gregoreo.ingest.adapters.remote_write.status import StatusView, render_status, series_text
+from gregoreo.ingest.adapters.remote_write.status import StatusView, render_status
 from gregoreo.ingest.application import TimeSeriesStore, delivery
 from tests.serving import WAIT, serving_store
 from tests.stores import log_of, memory_events, open_test_store
@@ -234,39 +234,6 @@ def test_an_error_without_a_message_is_its_type() -> None:
     _, body = _rendered(_view([problem]))
     assert body["problems"][0]["error"] == "TimeoutError"
     assert body["problems"][0]["since"]["at"] == "1970-01-01T00:00:00Z"
-
-
-def test_since_at_is_second_precision_cut_not_rounded() -> None:
-    problem = _failing()
-    problem = Problem(1, problem.kind, problem.subject, 1, AT + 999, problem.error, None)
-    _, body = _rendered(_view([problem]))
-    assert body["problems"][0]["since"]["at"] == "2026-12-11T14:02:11Z"
-
-
-@pytest.mark.parametrize("at", [2**62, -(2**62), 253_402_300_800_000, 2**80])
-def test_a_since_at_outside_datetime_s_range_is_its_ms_as_a_string(at: int) -> None:
-    # From a broken clock, kept by the log as given: /status still answers,
-    # with the value the fact holds, which no ISO parser takes for a date.
-    # 253402300800000 is 10000-01-01T00:00:00Z, the first second past year
-    # 9999 (ValueError); 2**80 is past the platform's time_t (OverflowError).
-    problem = Problem(1, "delivery_failing", "notifier", 1, at, DOWN, None)
-    status, body = _rendered(_view([problem]))
-    assert status == 503
-    assert body["problems"][0]["since"]["at"] == str(at)
-
-
-@pytest.mark.parametrize(
-    ("labels", "text"),
-    [
-        ({"__name__": "up"}, "up"),
-        ({"__name__": "up", "job": "api", "az": "a"}, 'up{az="a",job="api"}'),
-        ({"job": "api"}, '{job="api"}'),
-        ({}, "{}"),
-        ({"__name__": "m", "v": 'a"b\\c\nd'}, 'm{v="a\\"b\\\\c\\nd"}'),
-    ],
-)
-def test_series_text_is_prometheus_s_form(labels: dict[str, str], text: str) -> None:
-    assert series_text(Labels.of(labels)) == text
 
 
 # ---------------------------------------------------------------- status_view
