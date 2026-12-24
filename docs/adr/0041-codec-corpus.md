@@ -1,6 +1,6 @@
 # 41. The codec corpus: `.col` against VictoriaMetrics on the same real samples
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-24: the replay writes to the store, not over HTTP
 - Date: 2026-12-13
 - Refines: [0040](0040-compacted-segments.md) (its Measurements: the
   comparison with VictoriaMetrics is now on the same samples, not against
@@ -505,6 +505,18 @@ does, and by how much. Timestamps all came back exactly.
   blocks addresses the second, a format version 2 codec the first; which
   comes first is decided on these numbers, outside this ADR. One run of
   each corpus, one host; VictoriaMetrics' figures are for v1.158.0.
+
+## Amended 2026-12-24: the replay writes to the store
+
+gregoreo's side was "served by the production HTTP ingest (`serve`)". HTTP moves out of
+`ingest` into the `gateway` (ADR [0080](0080-the-gateway.md)), and was only the way in: the
+question is the codec. The replay now decodes each request body with the gateway's decoder
+and writes it to the store as one batch. Options were a `gateway` and an `ingest` process
+(the whole way, but two processes to start and wait for in each replay, for bytes that HTTP
+does not change), the ingest port (which may cut a body in two frames, so that the segments
+end elsewhere than in the reports above) or this. A request was one batch before too, so the
+reports above still hold: 256,400 samples of the 15 s corpus, replayed both ways, gave the same
+segments, block bytes and `.col` bytes. VictoriaMetrics is still sent the same bodies over HTTP.
 
 ## Consequences
 

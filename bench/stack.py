@@ -8,8 +8,12 @@ sends every rule's query over HTTP to the TSDB, which parses, evaluates and
 serializes it. gregoreo replaces both the TSDB and the rule engine, so the
 comparison is stack against stack.
 
+gregoreo is two processes: `ingest`, which writes the log and runs the checks, and
+`gateway`, which takes the HTTP and reports the samples to `ingest`. Every figure of
+gregoreo covers both, as every figure of the other stack covers both of its own.
+
 What is compared:
-- The whole stacks, first: gregoreo's one process against VictoriaMetrics +
+- The whole stacks, first: `ingest` + `gateway` against VictoriaMetrics +
   vmalert together (CPU, RSS, disk). Both get the same samples the same way:
   the harness is the sender, and POSTs every scrape as Prometheus' remote
   write does (protobuf, snappy, at most SAMPLES_PER_REQUEST samples per
@@ -82,7 +86,7 @@ from bench.run import cpu_model
 from bench.tools import VERSION, binary
 from bench.workload import Workload
 from gregoreo.facts.domain.checks import Check, Debounce, Duration, Samples
-from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 
 # Where every run's directory is made; a test steers it by patching this name.
 RESULTS = Path(__file__).parent / "results"
@@ -631,7 +635,7 @@ def run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> d
         f"--duration={workload.duration}",
         f"--scrape={SCRAPE_S}",
         f"--seed={SEED}",
-        f"--port={port}",
+        f"--socket={d / 'port'}",
         f"--wal={d / 'wal'}",
         f"--out={out}",
     ]
@@ -641,11 +645,20 @@ def run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> d
         args.append(f"--segment-size={cfg.segment_size}")
     if cfg.ttl_ms is not None:
         args.append(f"--ttl-ms={cfg.ttl_ms}")
-    with open(d / "gregoreo.log", "w") as log:
-        procs = {"gregoreo": subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)}
+    gateway = [
+        *(sys.executable, "-m", "gregoreo", "gateway"),
+        *("--socket", str(d / "port"), "--port", str(port)),
+    ]
+    procs: dict[str, subprocess.Popen[Any]] = {}
+    with open(d / "ingest.log", "w") as ingest_log, open(d / "gateway.log", "w") as gateway_log:
         try:
+            procs["ingest"] = subprocess.Popen(args, stdout=ingest_log, stderr=subprocess.STDOUT)
+            procs["gateway"] = subprocess.Popen(
+                gateway, stdout=gateway_log, stderr=subprocess.STDOUT
+            )
+            # The gateway's, which is healthy only once `ingest` answers it: so both are.
             wait_healthy(f"http://127.0.0.1:{port}")
-            meter = Meter({"gregoreo": procs["gregoreo"].pid})
+            meter = Meter({name: p.pid for name, p in procs.items()})
             t0, row = _drive(
                 f"http://127.0.0.1:{port}",
                 workload,
@@ -654,8 +667,9 @@ def run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> d
                 cfg.protocol,
                 scraping_cluster=cfg.scraping_cluster,
             )
-            if procs["gregoreo"].poll() is not None:
-                raise RuntimeError(f"gregoreo exited early, see {d}")
+            for name, p in procs.items():
+                if p.poll() is not None:
+                    raise RuntimeError(f"{name} exited early, see {d}")
         finally:
             _stop_all(procs)
     row["disk_mib"] = _disk_mib(d / "wal")

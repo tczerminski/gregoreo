@@ -25,12 +25,13 @@ One encoding for both stacks keeps the input identical; snappy is the
 common denominator.
 """
 
+from email.message import Message
 from typing import Any
 
 import cramjam
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 
-from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 
 # What Prometheus' remote write 1.0 sends with every request. VictoriaMetrics
 # and gregoreo both need Content-Encoding (without it the body is not known
@@ -41,6 +42,15 @@ HEADERS = {
     "User-Agent": "gregoreo-bench",
     "X-Prometheus-Remote-Write-Version": "0.1.0",
 }
+
+
+def received_headers() -> Message:
+    """`HEADERS` as a server's handler gets them, for a bench that decodes a body itself."""
+    message = Message()
+    for name, value in HEADERS.items():
+        message[name] = value
+    return message
+
 
 _F = descriptor_pb2.FieldDescriptorProto
 

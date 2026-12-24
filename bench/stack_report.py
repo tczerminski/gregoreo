@@ -1,7 +1,7 @@
 """Charts and STACK.md for a `python -m bench stack` results dir.
 
 gregoreo replaces a TSDB *and* a rule engine, so every number is first a
-whole stack's: gregoreo's one process against VictoriaMetrics + vmalert
+whole stack's: gregoreo's `ingest` + `gateway` against VictoriaMetrics + vmalert
 together. Storage alone (K=0) is shown next to it, so a total can be read as
 storing + alerting; the alerting part alone (with - without) is in the table.
 
@@ -26,7 +26,10 @@ from bench.charts import LIGHT, THEMED, C, Format, Row, draw_marker, frame, save
 # Colours come from the active theme (bench/charts.py), read at draw time:
 # VictoriaMetrics alone is the faintest step of vmalert's orange (the same
 # family, without it), and the tuned vmalert one step past the ramp.
-PROCS = {"gregoreo": ("gregoreo",), "vm": ("vm", "vmalert")}
+#
+# Each system's processes, of which a run has some. `gregoreo` is that of a run from before
+# the gateway, when `ingest` took the HTTP itself.
+PROCS = {"gregoreo": ("gregoreo", "ingest", "gateway"), "vm": ("vm", "vmalert")}
 
 
 def load(results: Path) -> tuple[list[Row], Row]:
@@ -335,6 +338,13 @@ def write_report(
         "- **gregoreo's endpoint** answers after the checks have run (one request at a "
         "time); VictoriaMetrics answers once the samples are buffered.",
     ]
+    if any("gateway" in t["parts"] for t in totals):
+        lines.append(
+            "- **gregoreo is two processes**, and every figure covers both: `ingest` writes the "
+            "log and runs the checks, `gateway` takes the HTTP, decodes it and reports the "
+            "samples to `ingest`. Two Python interpreters are two in memory. A run from before "
+            "the gateway was one process, so the two do not compare."
+        )
     if meta.get("scraping_cluster"):
         lines.append(
             "- **Scraping cluster.** Both replicas send every sample. gregoreo writes the "
