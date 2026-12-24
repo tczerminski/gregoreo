@@ -116,6 +116,9 @@ class Forked:
             pid = os.fork()
             if pid == 0:
                 self._run(body, said, collecting=collecting)
+        except BaseException:  # no child: nobody would answer for its file
+            os.close(said)
+            raise
         finally:
             if collecting:
                 gc.enable()
