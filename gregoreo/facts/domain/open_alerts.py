@@ -122,8 +122,8 @@ class OpenAlerts:
         ]
 
     def open_count(self, identity: str) -> int:
-        """How many alerts `open_for` lists. Unsorted: a client of the ingest port is
-        told it with every frame."""
+        """How many alerts `open_for` lists. Unsorted: the store is asked at every
+        frame of the ingest port, though a client is told only when the number changed."""
         # Walked each time, one step per alert the identity ever decided. Options were a
         # counter (kept in step by `_put`, `close` and `restore`) or this: only a
         # quarantined check is asked, which is rare.
