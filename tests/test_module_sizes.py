@@ -64,6 +64,7 @@ The ceilings:
   files), listed by name: 600 each;
 - the modules cut out of `log_writer.py` (the open `.col`, the catalog as
   `ingest` changes it), listed by name: 600 each;
+- the machine that says what is owed, listed by name: 600;
 - every module of `deliver`'s hexagon (ADR 0065), listed by name: 600 each;
 - every module of the gateway's hexagon, listed by name: 600 each.
 """
@@ -112,6 +113,8 @@ NEW_MODULES = [
     "gregoreo/facts/infrastructure/log_checks.py",
     "gregoreo/facts/infrastructure/open_log.py",
     "gregoreo/facts/infrastructure/files_check.py",
+    # What is owed, one machine for `ingest`, `query` and `deliver`.
+    "gregoreo/facts/domain/owed.py",
     # deliver's hexagon (ADR 0065).
     "gregoreo/deliver/domain/owed.py",
     "gregoreo/deliver/domain/lifecycle.py",
