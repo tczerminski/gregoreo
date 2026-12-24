@@ -106,8 +106,9 @@ def test_crash_between_wal_and_catalog_is_reconciled() -> None:
 def test_a_repaired_definition_lets_its_segment_go() -> None:
     # A deletion asks whether the catalog holds what the segment defines: what a
     # start's repair appended counts, though no write of this process did it.
+    # In the active segment, not closed yet: only there may the catalog lack one.
     m = MemoryMedium()
-    with open_memory_store(m, segment_size=64) as s:
+    with open_memory_store(m) as s:
         s.append(CPU, 1, 1.0)
     m.replace(CATALOG, m.content(CATALOG)[:-1])  # its definition never got there
     store = open_test_store(m, segment_size=64)

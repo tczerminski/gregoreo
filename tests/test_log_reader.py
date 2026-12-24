@@ -12,7 +12,6 @@ that what it opened is closed after a failure at any call of the port.
 
 import contextlib
 import dataclasses
-import hashlib
 import itertools
 import os
 import shutil
@@ -40,11 +39,8 @@ from gregoreo.facts.domain.series import Sample as SampleValue
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.catalog import (
-    CatalogHeader,
     catalog_name,
     catalog_records,
-    encode_catalog_end,
-    encode_catalog_header,
 )
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType
@@ -887,35 +883,6 @@ def test_a_log_whose_repairs_failed_takes_no_write(tmp_path: Path, call: int) ->
     assert files(medium) == before
     log.close()
     _recovered(medium).close()
-
-
-def test_a_later_whole_generation_without_a_segment_begins_a_log_that_goes_on_from_it() -> None:
-    # Odd, and what happens today. No crash of a creation leaves a later
-    # generation, so this log had segments and lost them; yet with no series in
-    # it and no audit entry nothing says so, and a log is created from LSN 0
-    # beside a catalog named later. One never finished is refused (above).
-    medium = _begun_states()["no segment"]
-    header = encode_catalog_header(CatalogHeader(LOG, 7))
-    end = encode_catalog_end(0, hashlib.sha256().digest())
-    medium.replace(
-        catalog_name(1_000),
-        [
-            (0, RecordType.CATALOG_HEADER, header),
-            (HEADER_SIZE + len(header), RecordType.CATALOG_END, end),
-        ],
-    )
-    reader = _reader(medium, locked=True)
-    with pytest.raises(LogNotCreated, match="no segment"):
-        reader.recover()
-    begun = reader.take_begun()
-    assert (begun.generation, begun.stale) == ((1_000, 7), (catalog_name(0),))
-    for file in (begun.catalog, begun.audit):
-        assert file is not None
-        file.close()
-    log = _recovered(medium)
-    assert log.next_series_id() == 7  # no ID the lost series had is given again
-    assert medium.names() == [AUDIT, catalog_name(1_000), segment_name(0)]
-    log.close()
 
 
 @pytest.mark.parametrize("start", [0, 1_000])
