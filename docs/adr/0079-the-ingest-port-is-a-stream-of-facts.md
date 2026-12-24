@@ -95,12 +95,14 @@ labels per series on average), one sample per series:
 
 Counted 2026-12-24 on frames made by `port_codec.encode`, their heads included, and
 divided by the samples. They are sizes, so they hold on any machine.
+`python -m bench.port_layouts` prints them again, with the sizes in protobuf and after
+compression given below.
 
 Options:
 
 - **Labels with every sample.** Nothing to remember on either side. But almost 15 times
   the bytes, and a lookup by labels per sample, for ever.
-- **Protobuf**, as in remote write. The same scrape is 191 bytes per sample in it, or
+- **Protobuf**, as in remote write. The same scrape is 190.5 bytes per sample in it, or
   18 after snappy, as every series carries its labels. It also needs a library, or a
   decoder by hand: the one for remote write took 62% of the time in the profile of ADR
   0014.

@@ -363,3 +363,10 @@ uv run python -m bench.ingest_profile   # [--per-frame 100 2000]
 
 The profile's shares are times, and stay internal. The port's part, printed last as
 JSON, is counts: bytes, receives, sends, and the WAL's writes and syncs.
+
+The bytes per sample of each layout the port could have had (ADR
+[0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md), "Samples by id, in columns"):
+
+```sh
+uv run python -m bench.port_layouts
+```

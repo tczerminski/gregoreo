@@ -224,11 +224,22 @@ class _Counting(socket.socket):
         return self.Connection(client, self), address
 
 
+def first_scrape(series: int, per_frame: int) -> list[LabelledSamples]:
+    """The frames of the first scrape through the port: one sample a series, with labels."""
+    reported = [
+        LabelledSeries(labels, ((EPOCH, float(i)),))
+        for i, labels in enumerate(series_labels(series))
+    ]
+    return [
+        LabelledSamples(tuple(reported[start : start + per_frame]))
+        for start in range(0, series, per_frame)
+    ]
+
+
 def through_port(
     series: int, scrapes: int, per_frame: int, scratch: Path | None = None
 ) -> dict[str, Any]:
     """The samples of `bodies` through the ingest port, in counts: see the module docstring."""
-    labels = series_labels(series)
     chunks = [range(start, min(start + per_frame, series)) for start in range(0, series, per_frame)]
     ops = SegmentOps()
     with (
@@ -299,9 +310,8 @@ def through_port(
         try:
             before = counted()
             ids: list[int] = []
-            for chunk in chunks:
-                first_scrape = (LabelledSeries(labels[i], ((EPOCH, float(i)),)) for i in chunk)
-                told = report(LabelledSamples(tuple(first_scrape)))
+            for frame in first_scrape(series, per_frame):
+                told = report(frame)
                 ids += [series_id for series_id, _ in told.series]
             by_labels = figures(range(1), before)
 
@@ -363,9 +373,19 @@ def parse(argv: Sequence[str] | None = None) -> argparse.Namespace:
         nargs="+",
         default=[100, 2_000],
         help="samples to a frame of the port, a run for each size; a frame holds 256 KiB, "
-        "which about 2,950 of these series fill in the first scrape, sent with labels",
+        "which about 2,950 of these series fill in the first scrape, sent with labels; more is refused",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    for size in args.per_frame:
+        # Encoded, not compared with a constant: how many series a frame holds depends on
+        # the length of their labels, which grows with --series. Refused here, as the
+        # profile, which runs first, takes long.
+        try:
+            for frame in first_scrape(args.series, size):
+                encode(frame)
+        except ValueError as e:
+            parser.error(f"argument --per-frame: {size} series with labels: {e}")
+    return args
 
 
 def main(argv: Sequence[str] | None = None, scratch: Path | None = None) -> dict[str, float]:
