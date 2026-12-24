@@ -163,6 +163,11 @@ class TextParser:
             # alone names the metric, as Prometheus' text format allows.
             name, brace, rest = head.partition("{")
             name = name.strip()
+            # Two samples with no "\n" between them, only the last with labels,
+            # get here as one head: `up 1 5\rcpu{job="a"} 2 5` was stored as a
+            # sample of a series named `up 1 5\rcpu`. A plain space did the same.
+            if len(name.split()) > 1:
+                raise ValueError(f"blank inside the metric name: {head!r}")
             pairs = [("__name__", name)] if name else []
             if brace:
                 if not rest.endswith("}"):
@@ -186,9 +191,9 @@ class TextParser:
         # "\r\n" goes with `strip`. Not `splitlines()`: it also cuts at a lone
         # "\r", \v, \f, U+001C to U+001E, U+0085, U+2028 and U+2029, and each may
         # stand in a label value. `m{a="x<U+2028>y"} 1 5` was a line error and
-        # a sample of a series `y"}` nobody sent. The price: a body whose lines
-        # end in a bare "\r" is one line, a bad one (or, if it starts with "#",
-        # one comment).
+        # a sample of a series `y"}` nobody sent. The price: samples joined
+        # by a bare "\r" are one line, a bad one (or, if the first line is a
+        # comment, all of it is that comment).
         for number, raw in enumerate(body.split("\n"), 1):
             line = raw.strip()
             if not line or line[0] == "#":

@@ -78,13 +78,14 @@ recorded. A gotcha that spans packages stays in the root
 - **What happens:** a line ends at `\n` only (`\r\n` works, its `\r` is
   stripped as whitespace). Samples separated by a bare `\r` are one line, and
   that line is refused: `a 1 5\rb 2 5` is a 400 naming line 1, and neither
-  sample is written. If such a body starts with `#`, all of it is one comment:
-  204, and nothing is written.
+  sample is written. With labels on the last sample only, `a 1 5\rb{x="1"} 2 5`,
+  it is refused for the blank inside the metric name. If such a body starts
+  with `#`, all of it is one comment: 204, and nothing is written.
 - **Why:** the format ends a line at `\n`, and a label value may hold any other
-  line separator as it is. Python's `str.splitlines()` also cuts at a lone `\r`, `\v`, `\f`, U+001C to U+001E,
-  U+0085, U+2028 and U+2029, so `m{a="x<U+2028>y"} 1 5` was cut in two: an
-  error for the first half, and for the second a sample of a series named
-  `y"}` that nobody sent.
+  line separator as it is. Python's `str.splitlines()` also cuts at a lone
+  `\r`, `\v`, `\f`, U+001C to U+001E, U+0085, U+2028 and U+2029, so
+  `m{a="x<U+2028>y"} 1 5` was cut in two: an error for the first half, and for
+  the second a sample of a series named `y"}` that nobody sent.
 - **Where:** `TextParser.parse`.
 
 ### An integer threshold of `2**53 + 1` is refused, `2**53 + 2` loads
