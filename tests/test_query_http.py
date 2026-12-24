@@ -507,7 +507,7 @@ def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(
 def raw_request(url: str, request: bytes) -> tuple[int, dict[str, Any], bytes]:
     """Send `request` as it is, read the answer to its end: status, headers, body."""
     parsed = urllib.parse.urlsplit(url)
-    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=WAIT) as connection:
         connection.sendall(request)
         answer = b""
         while chunk := connection.recv(65536):
@@ -577,7 +577,7 @@ def test_a_request_line_split_by_a_no_break_space_still_gets_a_status_line(
     line, then JSON `{"error"}`."""
     url, _, _, _ = served
     parsed = urllib.parse.urlsplit(url)
-    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=WAIT) as connection:
         connection.sendall(b"0 \xa0 HTTP/1.1\r\n\r\n")
         answer = b""
         while chunk := connection.recv(65536):
@@ -591,7 +591,7 @@ def test_a_request_line_split_by_a_no_break_space_still_gets_a_status_line(
 def raw_answer(url: str, line: bytes) -> bytes:
     """Everything a real server answers to `line`, read to the connection's end."""
     parsed = urllib.parse.urlsplit(url)
-    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=WAIT) as connection:
         connection.sendall(line)
         answer = b""
         while chunk := connection.recv(65536):
@@ -687,7 +687,7 @@ def test_a_real_http_0_9_get_keeps_its_bare_body(served: tuple[str, LiveShard, P
 def test_a_refused_head_request_gets_headers_only(served: tuple[str, LiveShard, Path, int]) -> None:
     url, _, _, _ = served
     parsed = urllib.parse.urlsplit(url)
-    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=WAIT) as connection:
         connection.sendall(b"HEAD / HTTP/1.1\r\n" + b"X: y\r\n" * 120 + b"\r\n")
         answer = b""
         while chunk := connection.recv(65536):
