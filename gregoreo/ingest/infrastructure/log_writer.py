@@ -277,7 +277,7 @@ class LogWriter:
         """The one place the state changes; RuntimeError for a transition there is not."""
         if self._state not in LogWriter._ENTERED_FROM[to]:
             closed = self._state is LogWriter._State.CLOSED
-            otherwise = "read every recovered event before finishing recovery"
+            otherwise = "finish recovery once, after every recovered event was read"
             raise RuntimeError("the log is closed" if closed else otherwise)
         self._state = to
 
