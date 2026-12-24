@@ -61,9 +61,10 @@ class Watched(Unsynced):
 
     `changes`: how many looks there were, this one too; `whole`: the bytes of each
     file's finished writes, by name, from the writes themselves; `writes`: how many
-    there were; `half`: the file whose write is half done; `deleted`: the files
-    deleted, in order, each with the segment that holds the fact its deletion follows:
-    the active one, as the fact is the writer's last write to the log. None for the `.col` of an aborted compaction, which no fact names."""
+    there were; `half`: the file whose write is half done; `deleted`: the files deleted,
+    in order, each with the segment that holds the fact its deletion follows: the active
+    one, as the fact is the writer's last write to the log. None for the `.col` of an
+    aborted compaction, which no fact names."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
