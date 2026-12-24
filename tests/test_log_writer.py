@@ -43,7 +43,7 @@ from gregoreo.facts.infrastructure.event_log import (
 from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import TORN, Medium, MemoryMedium
 from gregoreo.facts.infrastructure.open_log import OpenLog
-from gregoreo.facts.infrastructure.segments import RetainedSegments, compacted_name
+from gregoreo.facts.infrastructure.segments import RetainedSegments, SegmentInfo, compacted_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
@@ -63,7 +63,7 @@ from tests.log_tools import refused_as_found as _refused_as_found
 from tests.log_tools import segment_definitions as _segment_definitions
 from tests.log_tools import segment_file as _segment
 from tests.log_tools import verify_refuses as _verify_refuses
-from tests.stores import events_from, forget, whole_records
+from tests.stores import events_from, forget, open_test_store, whole_records, writer_of
 from tests.test_quarantine import copy_of
 
 # --- segments -------------------------------------------------------------
@@ -111,6 +111,23 @@ def test_a_segment_rolls_only_once_it_reaches_the_limit() -> None:
     store.append(CPU, 1, 1.0)
     assert not log.roll(lambda _lsn: pytest.fail("no snapshot without a roll"))
     assert len(log.segments()) == 1
+
+
+def test_a_segment_whose_events_are_exactly_at_the_limit_rolls() -> None:
+    def written(segment_size: int) -> list[SegmentInfo]:
+        """The segments before a write and after it, by a log of that limit."""
+        with open_test_store(MemoryMedium(), segment_size=segment_size) as s:
+            before = writer_of(s).segments()
+            s.append_batch([(CPU, 1, 1.0)])
+            return [*before, *writer_of(s).segments()]
+
+    # What the write's events take, from a log with room for them.
+    empty, held = written(1 << 20)
+    size = held.end - empty.end
+    assert size > 0
+    _, closed, active = written(size)
+    assert (closed.end, active.start) == (held.end, held.end)
+    assert written(size + 1) == [empty, held]  # one byte below the limit
 
 
 def test_a_segment_is_64_mib_unless_told() -> None:
