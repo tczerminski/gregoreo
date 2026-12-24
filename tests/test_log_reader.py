@@ -1333,10 +1333,10 @@ def test_a_recovery_is_not_finished_while_a_second_one_is_read(tmp_path: Path) -
         pass
     before = files(medium)
     events = log.recover()[1]
-    with pytest.raises(RuntimeError, match="before finishing recovery"):
+    with pytest.raises(RuntimeError, match="finish recovery once"):
         log.finish_recovery()
     next(events)
-    with pytest.raises(RuntimeError, match="before finishing recovery"):
+    with pytest.raises(RuntimeError, match="finish recovery once"):
         log.finish_recovery()
     assert files(medium) == before
     for _ in events:

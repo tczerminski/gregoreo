@@ -36,6 +36,8 @@ LOG = bytes(range(16))
 CLOSED = "the log is closed"
 NOT_READ = "read every recovered event first"
 NO_WRITE = "before writing to the log"
+# True wherever it is refused: too early, a second time, or while the first one repairs.
+NOT_FINISHED = "^finish recovery once, after every recovered event was read$"
 WRITTEN = [(1 if t % 2 else 2, t, float(t)) for t in range(1, 6)]  # series ID, time, value
 
 
@@ -345,7 +347,7 @@ def taken(driven: Driven, was: str, step: str) -> str:
     refused(
         driven,
         LogWriter.recover if step == "recover" else LogWriter.finish_recovery,
-        CLOSED if was == "CLOSED" else "recover",
+        CLOSED if was == "CLOSED" else NOT_FINISHED,
     )
     assert len(driven.spy.calls) == calls  # not even a file opened
     return was

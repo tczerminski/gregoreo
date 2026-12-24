@@ -1143,7 +1143,7 @@ def test_nothing_is_written_or_rolled_before_recovery_is_read() -> None:
         log.append(Delivered(-1, ()))
     with pytest.raises(RuntimeError, match="recovered event"):
         log.roll(empty_snapshot)
-    with pytest.raises(RuntimeError, match="before finishing recovery"):
+    with pytest.raises(RuntimeError, match="finish recovery once"):
         log.finish_recovery()
     list(events)
     # Read, but not yet repaired: the reader may still refuse the log.

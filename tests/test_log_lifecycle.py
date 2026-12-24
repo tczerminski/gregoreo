@@ -63,6 +63,7 @@ from tests.log_states import (
     KNOWN,
     LIFECYCLE,
     NO_WRITE,
+    NOT_FINISHED,
     NOT_READ,
     PATHS,
     READS,
@@ -504,9 +505,10 @@ def test_a_finish_that_failed_is_not_gone_on_with() -> None:
         except OSError as error:
             assert state_of(log) == "READING"
             before, calls = files(medium), len(spy.calls)
-            for refused in (lambda: log.finish_recovery(), lambda: log.append(DROP)):
-                with pytest.raises(RuntimeError):
-                    refused()
+            with pytest.raises(RuntimeError, match=NOT_FINISHED):
+                log.finish_recovery()
+            with pytest.raises(RuntimeError, match=NO_WRITE):
+                log.append(DROP)
             assert files(medium) == before
             assert len(spy.calls) == calls  # not even a repair begun
             failure = str(error).removeprefix("[Errno 5] injected at ")
@@ -550,7 +552,7 @@ def test_a_log_takes_no_write_while_it_is_repaired(asked: Write) -> None:
             if self.asks:
                 self.asks = False  # not of what the question itself calls
                 assert state_of(driven.log) == "READ"
-                refused(driven, asked.call, "recover" if asked is FINISH else NO_WRITE)
+                refused(driven, asked.call, NOT_FINISHED if asked is FINISH else NO_WRITE)
                 asked_at.append(call)
                 self.asks = True
 
@@ -578,17 +580,15 @@ def test_a_log_takes_no_write_while_it_is_repaired(asked: Write) -> None:
 
 
 @pytest.mark.parametrize(
-    ("path", "after", "says"),
+    ("path", "after"),
     [
-        ("recover", "READING", "recover"),
-        ("recover read", "READ", "recover"),
-        ("recover read finish", "WRITABLE", "recover"),
-        ("close", "CLOSED", CLOSED),
+        ("recover", "READING"),
+        ("recover read", "READ"),
+        ("recover read finish", "WRITABLE"),
+        ("close", "CLOSED"),
     ],
 )
-def test_a_finish_overtaken_by_another_step_moves_no_state(
-    path: str, after: str, says: str
-) -> None:
+def test_a_finish_overtaken_by_another_step_moves_no_state(path: str, after: str) -> None:
     # The step is taken inside the last repair, once it was made: nothing is left to
     # fail, and the log is no longer the one that was repaired.
     class Overtaken(PortSpy):
@@ -606,7 +606,7 @@ def test_a_finish_overtaken_by_another_step_moves_no_state(
     driven.log = writer(spy)
     driven.take("recover read")
     spy.path = path
-    with pytest.raises(RuntimeError, match=says):
+    with pytest.raises(RuntimeError, match=CLOSED if path == "close" else NOT_FINISHED):
         driven.finish()
     assert spy.path == ""
     assert state_of(driven.log) == after
