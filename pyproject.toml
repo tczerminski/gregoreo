@@ -38,7 +38,7 @@ filterwarnings = ["error"]
 # runs from the hung test's own start, which may be late in the job, so 600 s
 # and not something just under the 30 minutes. It only prints and stops
 # nothing: a sound test that takes longer (a deep property test, say) costs a
-# stack in the log. The gate's longest takes about 47 s.
+# stack in the log. The gate's longest takes about 41 s.
 faulthandler_timeout = 600
 markers = [
     "containers: real Prometheus and vmagent in containers (docs/adr/0024, Real senders)",

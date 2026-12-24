@@ -31,7 +31,7 @@ jobs:
     # reproduces in the `dev` service on the same CPython.
     runs-on: ubuntu-latest
     # On every CPU, and the fixed ones compare each simulated hour in a forked
-    # child (docs/adr/0076): 566 s on 10 CPUs, against 2732 s in one process.
+    # child (docs/adr/0076): 526 s on 10 CPUs, against 2732 s in one process.
     # That has not been measured on a runner, which has 4. In one process an
     # earlier version took 20:44 for the whole job on ubuntu-latest (run
     # 49088649342, 2026-12-13). The timeout only guards against a hang, which
@@ -43,7 +43,7 @@ jobs:
       # In the gates' image (compose.yaml, docs/adr/0052), so a night's
       # failure reproduces in the `dev` service on the same CPython.
       # faulthandler_timeout: the longest of them ran 1414 s in one process and
-      # 548 s on 10 CPUs, so on a runner a sound one may pass pyproject.toml's
+      # 509 s on 10 CPUs, so on a runner a sound one may pass pyproject.toml's
       # 600 s, and would print its stacks as if it hung.
       - name: Long time-lapses
         run: docker compose --profile dev run --rm dev uv run --locked pytest -m timelapse -n logical --dist worksteal --no-cov -v -o faulthandler_timeout=1800

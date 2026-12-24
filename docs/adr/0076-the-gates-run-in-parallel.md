@@ -45,7 +45,7 @@ How to share the tests out:
    - `worksteal` (chosen): the tests are divided evenly at the start, and a
      worker that runs out takes some from another. pytest-xdist's
      documentation expects it to do better than `load` where tests differ much
-     in length. Here the longest takes about 47 s and most take milliseconds.
+     in length. Here the longest takes about 41 s and most take milliseconds.
      `load` and `loadfile` were not timed on this suite.
 
 How many times to measure coverage: twice as before, or once.
@@ -62,10 +62,10 @@ PYTHONDONTWRITEBYTECODE=1 uv run pytest -q -n logical --dist worksteal --no-cov 
 
 - **One coverage run proves what two did.** A test can add covered branches
   and can take none away. If the suite reaches 100% without the fuzzer, the
-  suite with the fuzzer does too. So once the run without it was green, the
-  run with it could not be red on coverage. What it still added was the
-  fuzzer's own tests, and those now run by themselves. Coverage says nothing
-  about them, so they run with none.
+  suite with the fuzzer does too, so after a green run without it the run with
+  it could not be red on coverage. What it still added was the fuzzer's own
+  tests. They now run by themselves, with no coverage, which says nothing about
+  them.
 - **`logical`, not `auto`.** With psutil installed, as it is here for the
   benchmarks, `auto` counts physical cores and `logical` counts logical CPUs.
   A CI runner has 4 virtual CPUs on 2 physical cores: `auto` would start 2
@@ -105,11 +105,12 @@ PYTHONDONTWRITEBYTECODE=1 uv run pytest -q -n logical --dist worksteal --no-cov 
 - The nightly deep run and the long time-lapses use the same options. The
   process tests stay in one process.
 
-Measured on 10 CPUs, the suite without the fuzzer: 111 to 117 s with 10
-workers and 145 s with 20, so more workers than CPUs is slower. Since its
-heaviest tests were made cheaper it takes 90 to 99 s, and all the gates about
-110 s with the image cached. The fuzzer alone takes 6 to 8 s. No parallel run
-on a CI runner has been measured yet.
+Measured on 10 CPUs: the suite without the fuzzer takes 84 to 99 s (ten runs,
+100% branch coverage each time), the fuzzer 8 s, and all the gates 107 s,
+without building the image. The suite as it was when this was decided, before
+its heaviest tests were made cheaper, took 111 to 117 s with 10 workers and
+145 s with 20: more workers than CPUs is slower. No parallel run on a CI runner
+has been measured yet.
 
 ## A time-lapse compares each hour in a forked child
 
@@ -131,7 +132,10 @@ the store answers is held to a model and to a second store that never compacts.
 
 **Decision.** The fixed time-lapses compare every hour, and every restart, in a
 forked child (`Forked` in `tests/forked.py`), at most half as many at a time as
-there are CPUs.
+there are CPUs. The script itself judges, after the fork, the bound on memory,
+the hour's window reads and the scans of the log. These must reach the live
+stores anyway (below), and made in the child as well they cost the two-day run
+48 s of CPU instead of 35.
 
 - **Why a fork is safe here.** A fork copies only the thread that calls it: a
   lock another thread holds would stay locked in the child for ever. `ingest`
@@ -140,19 +144,24 @@ there are CPUs.
   list belong to the test runner, faulthandler's watchdog and pytest-xdist's
   receiver, and hold nothing a compare uses. A thread that a library starts in
   C would not be seen either: that is the rule's limit.
-- **A failure keeps its name.** A child that fails, dies or runs for more than
-  600 s fails the test with the hour and what the child said. A child that
-  ends without having finished its compare has failed too.
+- **A failure keeps its hour.** A child that fails, dies, ends without having
+  finished its compare or runs for more than 600 s fails the test with the hour
+  and what the child said. A failure in the script has its hour in a note.
+- **A failure is short.** A time-lapse, fixed or drawn, runs without `CI` in its
+  environment. With it pytest writes the whole diff of two long lists: 8 minutes
+  and 69 MB for one planted defect. On a slower machine the child would be
+  killed at its 600 s first, with no values shown. Hypothesis has chosen its
+  profile by then, so the examples stay the same.
 - **The live stores still meet every call.** A read leaves something behind
   too: a segment read since the start is checked when it is deleted, one never
-  read is not. In a child that goes with the copy. So after the fork the script
-  makes the reads and writes of the compare on the live stores as well. And it
-  makes them after the fork, not before, as a write can refresh what an idle
-  store would have answered wrongly. The first version did neither, and lost
-  three comparisons: two defects planted on purpose passed where the old code
-  had failed, and most deleted segments were no longer checked (16 of 36 had
-  been read, against 35). `tests/test_compaction_store.py` now holds the two
-  ways of running to the same calls.
+  read is not. In a child that goes with the copy, so the script makes the
+  child's reads and writes again on the live stores. It does so after the fork,
+  not before, as a write can refresh what an idle store would have answered
+  wrongly. The first version did neither, and lost three comparisons: two
+  defects planted on purpose passed where the old code had failed, and most
+  deleted segments were no longer checked (16 of 36 had been read, against 35).
+  `tests/test_compaction_store.py` now holds the two ways of running to the
+  same calls.
 - **The drawn time-lapses compare in the test's own process.** Hypothesis tells
   failures apart by their type and the line that raised them, and every child's
   failure is raised from one line. They also hold the coverage: lines reached
@@ -164,10 +173,10 @@ child (none was found in `gregoreo/`); a warning raised by a finaliser in a
 child is lost; the lists of segments, the second store's manifest and its size
 are not asked for again on the live stores.
 
-**What it bought.** The long runs take 566 s with 10 workers on 10 CPUs, about
-a fifth of the 2732 s, workers and fork together. The container peaked at 4.5
-to 5.6 GB. The fast gate gained nothing: its two-day time-lapse takes about 47 s
-as it did before, as every CPU there already has a worker and the live stores
+**What it bought.** The long runs take 526 s with 10 workers on 10 CPUs, about
+a fifth of the 2732 s, workers and fork together; the container peaked at
+4.6 GB. The fast gate gained little: its two-day time-lapse takes about 41 s,
+against 48 before, as every CPU there already has a worker and the live stores
 meet every call. The price is one helper with tests of its own, and a second
 list of calls to keep in step.
 
@@ -183,8 +192,10 @@ fork; or compares cheap enough to wait for.
   guard against a hang has to be generous, and what a test opens it closes
   even when it fails (`docs/gotchas.md`, "Testing gregoreo").
 - **A hidden dependence on order may show later**, as a test that fails once in
-  many runs. It is a defect of the test, and is mended there, not by running
-  again. `-n 0` runs the same command in one process.
+  many runs. Ten runs with the files in shuffled orders were all green: evidence
+  for the orders tried, not a proof. Such a failure is a defect of the test, and
+  is mended there, not by running again. `-n 0` runs the same command in one
+  process.
 - **Output is not in order.** Tests of different files interleave, and under
   `-s` what a worker prints to stdout is lost, because pytest-xdist talks to
   its workers over it. Captured output still appears in failure reports.

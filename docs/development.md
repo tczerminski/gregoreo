@@ -240,7 +240,7 @@ Four more markers are left out of the plain run too:
   above for Podman; see [tests/lazyfs/README.md](../tests/lazyfs/README.md).
   CI runs it on Linux.
 - `timelapse` runs the long compaction and retention time-lapses, a
-  simulated week over 36 series and 200 drawn scripts among them (566 s
+  simulated week over 36 series and 200 drawn scripts among them (526 s
   on 10 CPUs):
   `uv run pytest -m timelapse -n logical --dist worksteal --no-cov -v -o faulthandler_timeout=1800`.
   The fixed ones compare each simulated hour in a forked child, beside the
