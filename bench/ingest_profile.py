@@ -221,15 +221,14 @@ def profile(
     with _opened(scratch, len(requests)) as store:
         stream = IngestStream(lambda: _Direct(store))
         t0 = time.perf_counter()
-        profiler.enable()
-        for body in requests:
-            samples, _ = decode_write_request(headers, body)
-            outcome = stream.settle(samples)
-            if outcome != Accepted():
-                # It would cost less than a sample that is written.
-                raise RuntimeError(f"not written: {outcome}")
-            written += len(samples)
-        profiler.disable()
+        with profiler:  # off again after an error too: a process has one at a time
+            for body in requests:
+                samples, _ = decode_write_request(headers, body)
+                outcome = stream.settle(samples)
+                if outcome != Accepted():
+                    # It would cost less than a sample that is written.
+                    raise RuntimeError(f"not written: {outcome}")
+                written += len(samples)
         wall = time.perf_counter() - t0
     return pstats.Stats(profiler), wall, written
 
