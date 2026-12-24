@@ -2,8 +2,9 @@
 [--socket <path>]`,
 `python -m gregoreo verify --data <dir> [--config <dir>]`,
 `python -m gregoreo explain <check> --data <dir> [...]`,
-`python -m gregoreo query --data <dir> [--config <dir>] [--host 127.0.0.1] [--port 9091]` and
-`python -m gregoreo deliver --data <dir> --journal <file>`.
+`python -m gregoreo query --data <dir> [--config <dir>] [--host 127.0.0.1] [--port 9091]`,
+`python -m gregoreo deliver --data <dir> --journal <file>` and
+`python -m gregoreo gateway --socket <path> [--host 127.0.0.1] [--port 8428]`.
 
 The process's composition (docs/adr/0039, "`python -m gregoreo ingest`"): the
 shard's config from `--config` (`load_config`), its log on a `DiskMedium` in
@@ -114,7 +115,8 @@ says why it stopped following in `/api/shard`'s `reader`.
 
 `deliver --data DIR --journal FILE` journals the notifications in the
 audit in `--data` (read-only) into FILE; its wiring and exit codes are its
-composition root's, gregoreo/deliver/compose.py.
+composition root's, gregoreo/deliver/compose.py. `gateway --socket PATH` takes HTTP and
+reports to the `ingest` at PATH; its root is gregoreo/gateway/compose.py.
 
 Every command, on a platform other than Linux (ADR 0052), exits 2 before it
 opens anything, with one line on stderr naming the container to run it in.
@@ -139,6 +141,7 @@ from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMediu
 from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.gateway import compose as gateway_compose
 from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.port.port_server import PortServer, listen
 from gregoreo.ingest.adapters.remote_write.http_ingest import IngestServer, serve
@@ -328,9 +331,15 @@ def main(
     deliver = commands.add_parser("deliver", help="journal the audit's notifications")
     deliver.add_argument("--data", required=True, help="the data directory, read-only")
     deliver.add_argument("--journal", required=True, help="the journal file, appended to")
+    gateway = commands.add_parser("gateway", help="take HTTP and report to ingest by its port")
+    gateway.add_argument("--socket", required=True, help="the Unix socket ingest listens on")
+    gateway.add_argument("--host", default="127.0.0.1")
+    gateway.add_argument("--port", type=int, default=8428, help="0 for any free port")
     args = parser.parse_args(argv)
     if args.command == "deliver":
         return compose.run(Path(args.data), Path(args.journal), on_signal)
+    if args.command == "gateway":
+        return gateway_compose.run(Path(args.socket), args.host, args.port, on_signal)
 
     # The commands, each a closure over `args`; the dispatch follows them.
     def _verify() -> str:
