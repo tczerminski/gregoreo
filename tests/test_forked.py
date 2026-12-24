@@ -5,6 +5,7 @@ fails, dies or hangs in its child fails the test that started it, by name, and
 no child is left behind, however the test ends.
 """
 
+import errno
 import faulthandler
 import gc
 import os
@@ -263,6 +264,44 @@ def test_a_collection_due_at_the_fork_leaves_the_parents_garbage(tmp_path: Path)
     gc.collect()
     ended = (tmp_path / "ended").read_text().splitlines()
     assert sorted(ended) == sorted(f"{left} {os.getpid()}" for left in range(40))
+
+
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+def test_the_collector_is_as_it_was_in_the_child_and_after_the_check(
+    tmp_path: Path, *, on: bool
+) -> None:
+    def tells() -> None:
+        (tmp_path / "child").write_text(str(gc.isenabled()))
+
+    before = gc.isenabled()
+    (gc.enable if on else gc.disable)()
+    try:
+        with Forked(limit=1, wait_s=WAIT_S) as forked:
+            forked.check("tells", tells)
+            assert gc.isenabled() == on
+        assert (tmp_path / "child").read_text() == str(on)
+    finally:
+        (gc.enable if before else gc.disable)()
+
+
+def test_a_fork_the_system_refuses_leaves_nothing_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuses() -> int:
+        raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN))
+
+    collecting = gc.isenabled()
+    with Forked(limit=1, wait_s=WAIT_S) as forked:
+        before = os.listdir("/proc/self/fd")
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "fork", refuses)
+            with pytest.raises(BlockingIOError):
+                forked.check("refused", _fails)
+        assert os.listdir("/proc/self/fd") == before
+        assert gc.isenabled() == collecting
+        # And the block goes on.
+        forked.check("forked", (tmp_path / "ran").touch)
+    assert (tmp_path / "ran").exists()
 
 
 def test_a_fork_beside_a_thread_of_the_tests_is_refused(tmp_path: Path) -> None:
