@@ -870,6 +870,28 @@ def test_ids_are_not_reused_after_the_highest_was_compacted_away() -> None:
             assert _hosts(s)["c"] == SeriesId(4)
 
 
+def test_ids_are_not_reused_after_a_second_generation_without_the_highest() -> None:
+    # c (ID 3) leaves in one generation, b in the next, whose entries no longer
+    # say that 3 was given: its header takes it from the counter, not from them.
+    m, clock = MemoryMedium(), Clock(1)
+    with store_on(m, clock, segment_size=32, retention=_TTL) as s:
+        s.append_batch([(host(name), 1, 1.0) for name in "abc"])
+        for dropped, kept in (("c", "ab"), ("b", "a")):
+            s.drop_series({"host": dropped}, "")
+            before = medium_tools.generations(m)
+            for t in range(clock.now + 1, clock.now + 20):
+                clock.now = t
+                s.append_batch([(host(name), t, 1.0) for name in kept])
+                if medium_tools.generations(m) != before:
+                    break
+            else:
+                pytest.fail(f"{dropped} never left the catalog")
+    with store_on(m.crash(), clock, segment_size=32, retention=_TTL) as s:
+        assert _hosts(s) == {"a": SeriesId(1)}
+        s.append(host("d"), clock.now, 1.0)
+        assert _hosts(s)["d"] == SeriesId(4)
+
+
 def test_a_crash_while_writing_a_generation_keeps_the_previous_one() -> None:
     # The new generation's header, its base (b's definition), its end: a
     # crash at any of them leaves a generation without an end, which
