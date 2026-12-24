@@ -1,0 +1,10 @@
+{
+  "name": "owed integers at their edges",
+  "from": "ingest",
+  "bytes": "10 00 00 00 84 00 00 00 ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff",
+  "means": {
+    "kind": "OWED",
+    "count": 18446744073709551615,
+    "oldest": 18446744073709551615
+  }
+}

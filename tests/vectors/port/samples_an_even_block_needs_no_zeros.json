@@ -1,0 +1,22 @@
+{
+  "name": "samples an even block needs no zeros",
+  "from": "client",
+  "bytes": "28 00 00 00 01 00 00 00 e8 03 00 00 00 00 00 00 02 00 00 00 00 00 00 00 00 00 00 00 00 00 f8 3f 00 00 00 00 00 00 04 40 01 00 00 00 02 00 00 00",
+  "means": {
+    "kind": "SAMPLES",
+    "blocks": [
+      {
+        "time": 1000,
+        "replica": 0,
+        "values": [
+          1.5,
+          2.5
+        ],
+        "series": [
+          1,
+          2
+        ]
+      }
+    ]
+  }
+}

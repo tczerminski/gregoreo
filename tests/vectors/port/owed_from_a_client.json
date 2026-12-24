@@ -1,0 +1,6 @@
+{
+  "name": "owed from a client",
+  "from": "client",
+  "bytes": "10 00 00 00 84 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  "ends_with": 2
+}

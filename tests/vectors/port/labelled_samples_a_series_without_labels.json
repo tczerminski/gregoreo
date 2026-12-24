@@ -1,0 +1,19 @@
+{
+  "name": "labelled samples a series without labels",
+  "from": "client",
+  "bytes": "18 00 00 00 04 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 f0 3f",
+  "means": {
+    "kind": "LABELLED_SAMPLES",
+    "series": [
+      {
+        "labels": [],
+        "samples": [
+          {
+            "time": 1,
+            "value": 1.0
+          }
+        ]
+      }
+    ]
+  }
+}

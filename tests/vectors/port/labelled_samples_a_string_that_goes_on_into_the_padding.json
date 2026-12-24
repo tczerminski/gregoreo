@@ -1,0 +1,6 @@
+{
+  "name": "labelled samples a string that goes on into the padding",
+  "from": "client",
+  "bytes": "0b 00 00 00 04 00 00 00 01 00 00 00 01 00 61 03 00 78 79 00 00 00 00 00",
+  "ends_with": 4
+}

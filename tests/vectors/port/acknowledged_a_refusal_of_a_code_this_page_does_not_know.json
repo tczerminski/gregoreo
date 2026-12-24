@@ -1,0 +1,17 @@
+{
+  "name": "acknowledged a refusal of a code this page does not know",
+  "from": "ingest",
+  "bytes": "25 00 00 00 80 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 63 00 0d 00 73 6f 6d 65 74 68 69 6e 67 20 6e 65 77 00 00 00",
+  "means": {
+    "kind": "ACKNOWLEDGED",
+    "up_to": 1,
+    "series": [],
+    "refused": [
+      {
+        "place": 1,
+        "code": 99,
+        "text": "something new"
+      }
+    ]
+  }
+}

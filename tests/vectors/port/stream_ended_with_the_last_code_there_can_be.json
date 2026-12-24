@@ -1,0 +1,10 @@
+{
+  "name": "stream ended with the last code there can be",
+  "from": "ingest",
+  "bytes": "06 00 00 00 81 00 00 00 ff ff 02 00 c5 82 00 00",
+  "means": {
+    "kind": "STREAM_ENDED",
+    "code": 65535,
+    "text": "\u0142"
+  }
+}

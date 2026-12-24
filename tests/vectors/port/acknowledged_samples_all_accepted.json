@@ -1,0 +1,11 @@
+{
+  "name": "acknowledged samples all accepted",
+  "from": "ingest",
+  "bytes": "10 00 00 00 80 00 00 00 54 55 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  "means": {
+    "kind": "ACKNOWLEDGED",
+    "up_to": 21844,
+    "series": [],
+    "refused": []
+  }
+}

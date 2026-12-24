@@ -1,0 +1,6 @@
+{
+  "name": "labelled samples a body that ends within a count",
+  "from": "client",
+  "bytes": "1e 00 00 00 04 00 00 00 02 00 00 00 08 00 5f 5f 6e 61 6d 65 5f 5f 02 00 75 70 03 00 6a 6f 62 03 00 61 70 69 01 00 00 00",
+  "ends_with": 4
+}

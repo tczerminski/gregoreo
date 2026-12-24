@@ -1,0 +1,10 @@
+{
+  "name": "example nothing owed",
+  "from": "ingest",
+  "bytes": "10 00 00 00 84 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  "means": {
+    "kind": "OWED",
+    "count": 0,
+    "oldest": 0
+  }
+}

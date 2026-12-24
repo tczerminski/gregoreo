@@ -11,6 +11,7 @@ import functools
 import hashlib
 import itertools
 import json
+import math
 import random
 import re
 import socket
@@ -49,6 +50,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesDropped,
     SeriesId,
+    port,
 )
 from gregoreo.facts.domain.audit import (
     AuditEntry,
@@ -84,9 +86,10 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
+from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.facts.infrastructure import compacted, snapshot_codec
+from gregoreo.facts.infrastructure import compacted, port_codec, snapshot_codec
 from gregoreo.facts.infrastructure.audit_codec import (
     AuditKind,
     decode_audit_header,
@@ -189,6 +192,7 @@ from tests.test_compacted import (
     stream_items,
     stream_records,
 )
+from tests.test_port_codec import bits, framed, read
 from tests.test_query_http import serving
 
 _LSN = 4096
@@ -3433,3 +3437,212 @@ def test_any_bytes_as_a_build_frame_decode_exactly_or_are_refused(data: bytes) -
     # Checked by itself: a longer rest taken for the hash would encode back too.
     assert len(built.physical_hash) == 32
     assert encode(built) == data
+
+
+# --- the port's frames (gregoreo/facts/docs/port.md) ----------------------------------
+#
+# The vectors (tests/vectors/port/) hold the page's bytes; here the two directions
+# are held against each other, on frames and damage nobody thought of.
+
+# Text whose UTF-8 is of every length, and what a cut or a tidy-up would change.
+_PORT_TEXT = st.sampled_from(["", "__name__", "up", "a", "é", "€", "😀", "\0", "\u2028"]) | st.text(
+    max_size=12
+)
+_PORT_LABELS = st.lists(st.tuples(_PORT_TEXT, _PORT_TEXT), max_size=4).map(tuple)
+_PORT_U32 = st.sampled_from([0, 1, 2**31, 2**32 - 1]) | st.integers(0, 2**32 - 1)
+_PORT_U64 = st.sampled_from([0, 1, 2**32, 2**63, 2**64 - 1]) | _U64
+_PORT_TIME = st.sampled_from([-(2**63), -1, 0, 2**63 - 1]) | st.integers(-(2**63), 2**63 - 1)
+# A NaN by its bits, signalling ones and payloads included: st.floats() draws them too
+# rarely to count on.
+_PORT_NAN = st.builds(
+    lambda sign, payload: struct.unpack(
+        "<d", struct.pack("<Q", sign << 63 | 0x7FF << 52 | payload)
+    )[0],
+    st.integers(0, 1),
+    st.sampled_from([1, 2**51, 2**52 - 1]) | st.integers(1, 2**52 - 1),
+)
+_PORT_VALUE = _PORT_NAN | st.sampled_from([0.0, -0.0, math.inf, -math.inf]) | st.floats()
+# A refusal's text at the bound of 256 bytes, which cuts characters of 1 to 4 bytes.
+_PORT_REFUSAL_TEXT = _PORT_TEXT | st.builds(
+    lambda head, char: "x" * head + char * 4, st.integers(248, 258), st.sampled_from("xé€😀")
+)
+
+
+@st.composite
+def _port_blocks(draw: st.DrawFn) -> port.Block:
+    samples = draw(st.lists(st.tuples(_PORT_VALUE, _PORT_U32), min_size=1, max_size=5))
+    values, series = zip(*samples, strict=True)
+    return port.Block(draw(_PORT_TIME), draw(_PORT_U32), values, series)
+
+
+@st.composite
+def _port_acknowledged(draw: st.DrawFn) -> port.Acknowledged:
+    refused = draw(
+        st.lists(
+            st.builds(
+                port.Refusal, _PORT_U32, st.sampled_from(port.RefusalCode), _PORT_REFUSAL_TEXT
+            ),
+            max_size=3,
+        )
+    )
+    # Past the hundredth refusal no text is sent, so some lists go past it.
+    if refused and draw(st.integers(0, 3)) == 0:
+        refused *= draw(st.integers(34, 102))
+    series = draw(st.lists(st.tuples(_PORT_U32, _PORT_U32), max_size=4))
+    return port.Acknowledged(draw(_PORT_U64), tuple(series), tuple(refused))
+
+
+@st.composite
+def _port_problems(draw: st.DrawFn) -> port.ProblemOpen:
+    cause = st.builds(
+        QuarantineCause,
+        st.dictionaries(_PORT_TEXT, _PORT_TEXT, max_size=3).map(Labels.of),
+        _PORT_TIME,
+        _PORT_VALUE,
+        _PORT_U64,
+    )
+    fact = draw(_PORT_U64)
+    problem = Problem(
+        id=fact,
+        kind=draw(st.sampled_from(["check_quarantined", "delivery_failing"])),
+        subject=draw(_PORT_TEXT),
+        since_lsn=fact,
+        since_at=draw(_PORT_TIME),
+        error=ErrorValue(draw(_PORT_TEXT), draw(_PORT_TEXT)),
+        cause=draw(st.none() | cause),
+    )
+    return port.ProblemOpen(problem, draw(_PORT_U32))
+
+
+_PORT_FRAMES: st.SearchStrategy[port.Frame] = st.one_of(
+    st.builds(port.Samples, st.lists(_port_blocks(), max_size=3).map(tuple)),
+    st.builds(
+        port.LabelledSamples,
+        st.lists(
+            st.builds(
+                port.LabelledSeries,
+                _PORT_LABELS,
+                st.lists(st.tuples(_PORT_TIME, _PORT_VALUE), min_size=1, max_size=3).map(tuple),
+            ),
+            max_size=3,
+        ).map(tuple),
+    ),
+    _port_acknowledged(),
+    st.builds(port.StreamEnded, st.integers(0, 2**16 - 1), _PORT_REFUSAL_TEXT),
+    _port_problems(),
+    st.builds(port.ProblemClosed, _PORT_U64),
+    st.builds(port.Owed, _PORT_U64, _PORT_U64),
+)
+
+
+def _from_ingest(data: bytes) -> bool:
+    return data[4] >= 128
+
+
+# 500 examples, not the default 100: of 100, none had a text cut or over 100
+# refusals (the event() counts below). They cost under a second.
+@settings(max_examples=examples(500))
+@given(_PORT_FRAMES)
+def test_a_port_frame_decodes_to_what_was_encoded(frame: port.Frame) -> None:
+    data = port_codec.encode(frame)
+    decoded = read(data, from_ingest=_from_ingest(data))
+    event(type(frame).__name__)
+    if isinstance(frame, port.Acknowledged):
+        # What is sent of the texts is the page's: 256 bytes, cut between
+        # characters, and none from the 101st refusal on. `errors="ignore"` drops
+        # the part of a character that the cut leaves.
+        sent = [
+            r.text.encode()[:256].decode(errors="ignore") if i < 100 else ""
+            for i, r in enumerate(frame.refused)
+        ]
+        if len(sent) > 100:
+            event("over 100 refusals")
+        if any(len(r.text.encode()) > 256 for r in frame.refused):
+            event("a text cut")
+        cut = [dataclasses.replace(r, text=t) for r, t in zip(frame.refused, sent, strict=True)]
+        frame = dataclasses.replace(frame, refused=tuple(cut))
+    assert bits(decoded) == bits(frame)
+    assert port_codec.encode(decoded) == data
+
+
+@st.composite
+def _damaged_port_frames(draw: st.DrawFn) -> bytes:
+    """A whole frame with one kind of damage: its LENGTH is true and its padding
+    zeros, but where the damage is there, so that the fault is met where it lies."""
+    data = port_codec.encode(draw(_PORT_FRAMES))
+    [length] = struct.unpack_from("<I", data)
+    kind, body = data[4], bytearray(data[8 : 8 + length])
+    how = draw(st.sampled_from(["count", "bytes", "cut", "longer", "another kind", "around"]))
+    event(f"port damage: {how}")
+    if how == "around":
+        damaged = bytearray(data)
+        # The bytes after KIND, or the padding if there is any.
+        places = [5, 6, 7, *range(8 + length, len(data))]
+        damaged[draw(st.sampled_from(places))] ^= draw(st.integers(1, 255))
+        return bytes(damaged)
+    if how == "count" and length >= 4:
+        # Over any four bytes, as a count may start at any of them after a string.
+        at = draw(st.integers(0, length - 4))
+        body[at : at + 4] = struct.pack("<I", draw(_HOSTILE_U32 | st.integers(0, 5)))
+    elif how == "bytes" and body:
+        for _ in range(draw(st.integers(1, 3))):
+            body[draw(st.integers(0, length - 1))] = draw(st.integers(0, 255))
+    elif how == "cut":
+        del body[draw(st.integers(0, length)) :]
+    elif how == "longer":
+        body += draw(st.binary(min_size=1, max_size=24) | st.just(bytes(8)))
+    elif how == "another kind":
+        kind = draw(st.sampled_from([1, 4, 128, 129, 130, 131, 132]))
+    return framed(kind, bytes(body))
+
+
+@st.composite
+def _any_port_frames(draw: st.DrawFn) -> bytes:
+    kind = draw(st.sampled_from([1, 4, 128, 129, 130, 131, 132]) | st.integers(0, 255))
+    return framed(kind, draw(st.binary(max_size=96)))
+
+
+@settings(max_examples=examples(500))
+@given(_damaged_port_frames() | _any_port_frames())
+def test_any_bytes_as_a_port_frame_decode_exactly_or_are_a_bad_frame(data: bytes) -> None:
+    try:
+        frame = read(data, from_ingest=_from_ingest(data))
+    except port.BadFrame as refused:
+        event(f"refused with code {int(refused.code)}")
+        return
+    event(f"decoded: {type(frame).__name__}")
+    if isinstance(frame, port.ProblemOpen):
+        # Not exact, and need not be: an ABOUT of a later version is read as an open
+        # problem, and `ingest`, the only one to send these, never writes one.
+        return
+    assert port_codec.encode(frame) == data
+
+
+@given(st.binary(min_size=8, max_size=8), st.booleans())
+def test_any_eight_bytes_are_a_head_or_a_bad_frame(first: bytes, from_ingest: bool) -> None:  # noqa: FBT001 (drawn)
+    try:
+        head = port_codec.head(first, from_ingest=from_ingest)
+    except port.BadFrame:
+        return
+    assert first == struct.pack("<IB3x", head.length, head.kind)
+    assert head.length <= 262_144
+    assert (head.length + head.padding) % 8 == 0
+    assert 0 <= head.padding < 8
+
+
+@given(
+    st.binary(max_size=12)
+    | st.builds(
+        lambda version, rest: b"GREG" + bytes([version]) + rest,
+        st.integers(0, 3),
+        st.binary(min_size=3, max_size=3),
+    )
+)
+@example(b"GREG\1\0\0\0")
+def test_only_the_opening_is_an_opening(data: bytes) -> None:
+    if data == b"GREG\1\0\0\0":
+        port_codec.check_opening(data)
+        return
+    with pytest.raises(port.BadFrame) as refused:
+        port_codec.check_opening(data)
+    assert refused.value.code == 1

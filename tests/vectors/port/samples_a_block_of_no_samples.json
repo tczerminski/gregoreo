@@ -1,0 +1,6 @@
+{
+  "name": "samples a block of no samples",
+  "from": "client",
+  "bytes": "10 00 00 00 01 00 00 00 d0 07 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  "ends_with": 4
+}

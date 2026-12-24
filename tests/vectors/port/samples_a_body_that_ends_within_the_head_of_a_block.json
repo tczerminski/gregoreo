@@ -1,0 +1,6 @@
+{
+  "name": "samples a body that ends within the head of a block",
+  "from": "client",
+  "bytes": "28 00 00 00 01 00 00 00 d0 07 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 f0 3f 07 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  "ends_with": 4
+}

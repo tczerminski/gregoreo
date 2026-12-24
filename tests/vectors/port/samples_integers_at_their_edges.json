@@ -1,0 +1,30 @@
+{
+  "name": "samples integers at their edges",
+  "from": "client",
+  "bytes": "40 00 00 00 01 00 00 00 00 00 00 00 00 00 00 80 01 00 00 00 ff ff ff ff 00 00 00 00 00 00 f0 3f ff ff ff ff 00 00 00 00 ff ff ff ff ff ff ff 7f 01 00 00 00 00 00 00 00 00 00 00 00 00 00 f0 3f 00 00 00 00 00 00 00 00",
+  "means": {
+    "kind": "SAMPLES",
+    "blocks": [
+      {
+        "time": -9223372036854775808,
+        "replica": 4294967295,
+        "values": [
+          1.0
+        ],
+        "series": [
+          4294967295
+        ]
+      },
+      {
+        "time": 9223372036854775807,
+        "replica": 0,
+        "values": [
+          1.0
+        ],
+        "series": [
+          0
+        ]
+      }
+    ]
+  }
+}

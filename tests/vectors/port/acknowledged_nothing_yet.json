@@ -1,0 +1,11 @@
+{
+  "name": "acknowledged nothing yet",
+  "from": "ingest",
+  "bytes": "10 00 00 00 80 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  "means": {
+    "kind": "ACKNOWLEDGED",
+    "up_to": 0,
+    "series": [],
+    "refused": []
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "problem closed",
+  "from": "ingest",
+  "bytes": "08 00 00 00 83 00 00 00 00 10 00 00 00 00 00 00",
+  "means": {
+    "kind": "PROBLEM_CLOSED",
+    "fact": 4096
+  }
+}

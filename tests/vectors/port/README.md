@@ -1,0 +1,33 @@
+# Vectors of the port's protocol
+
+One frame, or one opening, a file: its bytes and what they mean, or the code they
+end a stream with. They are written from the protocol page, never from the output
+of a program under test, and every implementation of the protocol reads the same
+files. The file's name is the vector's `name` in lower case, each run of other
+characters an underscore.
+
+```json
+{
+  "name": "problem closed",
+  "from": "ingest",
+  "bytes": "08 00 00 00 83 00 00 00 00 10 00 00 00 00 00 00",
+  "means": {
+    "kind": "PROBLEM_CLOSED",
+    "fact": 4096
+  }
+}
+```
+
+- `from`: who sends it, `client` or `ingest`. It decides which kinds the reader
+  takes: a frame of `ingest` sent by a client is code 2.
+- `bytes`: in hex, the padding included. A frame with a LENGTH over the limit is
+  given by its first 8 bytes, which are enough to refuse it.
+- `means`: the page's fields. A writer given the meaning writes `bytes`, and a
+  reader given `bytes` reads the meaning. `kind` is the page's name, or `OPENING`.
+- `ends_with`, in place of `means`: the code of STREAM_ENDED that `ingest`
+  answers with. 1 is an opening, the others are frames. A frame `from` `ingest`
+  has it too: the body does not follow the page, and a client must not accept it.
+- An `f64` is a number, or a string of the 16 hex digits of its bits, the most
+  significant first, where JSON has no number for it (NaN, the infinities) or a
+  reader of JSON may lose it (-0.0).
+- Integers go up to 2^64 - 1: a reader that takes them for `f64` loses digits.

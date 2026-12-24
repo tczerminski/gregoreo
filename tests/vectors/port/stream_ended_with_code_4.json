@@ -1,0 +1,10 @@
+{
+  "name": "stream ended with code 4",
+  "from": "ingest",
+  "bytes": "14 00 00 00 81 00 00 00 04 00 10 00 70 61 64 64 69 6e 67 20 69 73 20 6e 6f 74 20 30 00 00 00 00",
+  "means": {
+    "kind": "STREAM_ENDED",
+    "code": 4,
+    "text": "padding is not 0"
+  }
+}

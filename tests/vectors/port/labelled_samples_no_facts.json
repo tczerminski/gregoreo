@@ -1,0 +1,9 @@
+{
+  "name": "labelled samples no facts",
+  "from": "client",
+  "bytes": "00 00 00 00 04 00 00 00",
+  "means": {
+    "kind": "LABELLED_SAMPLES",
+    "series": []
+  }
+}

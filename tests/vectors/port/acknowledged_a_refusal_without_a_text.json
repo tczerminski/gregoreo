@@ -1,0 +1,17 @@
+{
+  "name": "acknowledged a refusal without a text",
+  "from": "ingest",
+  "bytes": "18 00 00 00 80 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 0e 00 00 00",
+  "means": {
+    "kind": "ACKNOWLEDGED",
+    "up_to": 1,
+    "series": [],
+    "refused": [
+      {
+        "place": 1,
+        "code": 14,
+        "text": ""
+      }
+    ]
+  }
+}

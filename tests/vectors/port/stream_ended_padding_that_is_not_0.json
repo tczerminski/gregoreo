@@ -1,0 +1,6 @@
+{
+  "name": "stream ended padding that is not 0",
+  "from": "ingest",
+  "bytes": "06 00 00 00 81 00 00 00 04 00 02 00 61 62 00 01",
+  "ends_with": 4
+}

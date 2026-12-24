@@ -1,0 +1,32 @@
+{
+  "name": "labelled samples labels of two three and four byte characters",
+  "from": "client",
+  "bytes": "42 00 00 00 04 00 00 00 03 00 00 00 08 00 5f 5f 6e 61 6d 65 5f 5f 02 00 75 70 06 00 6d 69 61 73 74 6f 07 00 c5 81 c3 b3 64 c5 ba 03 00 e2 82 ac 04 00 f0 9f 98 80 01 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 f0 3f 00 00 00 00 00 00",
+  "means": {
+    "kind": "LABELLED_SAMPLES",
+    "series": [
+      {
+        "labels": [
+          [
+            "__name__",
+            "up"
+          ],
+          [
+            "miasto",
+            "\u0141\u00f3d\u017a"
+          ],
+          [
+            "\u20ac",
+            "\ud83d\ude00"
+          ]
+        ],
+        "samples": [
+          {
+            "time": 1,
+            "value": 1.0
+          }
+        ]
+      }
+    ]
+  }
+}
