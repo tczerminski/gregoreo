@@ -11,95 +11,51 @@ holds, `MAX_KNOWN` by default. Without it a full table takes a million series to
 
 import inspect
 from collections.abc import Callable
+from typing import override
 
 import pytest
 
-from gregoreo.facts.domain.events import ErrorValue
 from gregoreo.facts.domain.port import (
     BadFrame,
     Block,
     EndCode,
     LabelledSamples,
-    LabelledSeries,
     Owed,
     ProblemClosed,
-    ProblemOpen,
     Refusal,
     Samples,
     StreamEnded,
 )
-from gregoreo.facts.domain.problems import Problem, ProblemKind
 from gregoreo.gateway.application.ingest_stream import (
     MAX_KNOWN,
     Accepted,
     Blamed,
     IngestStream,
     Known,
-    SomeRefused,
     Unknown,
-    Unsettled,
 )
-from tests.gateway_peers import NONE_OWED, Answer, Connects, Scripted, ack, says
-
-type Pairs = tuple[tuple[str, str], ...]
-
-A: Pairs = (("__name__", "cpu"), ("host", "a"))
-A2: Pairs = (("host", "a"), ("__name__", "cpu"))  # the same series, spelled another way
-B: Pairs = (("__name__", "cpu"), ("host", "b"))
-C: Pairs = (("__name__", "cpu"), ("host", "c"))
-FRAMEFUL = 21_844  # samples of one time that fill a frame of ids
-
-
-def labelled(time: int, *series: Pairs) -> LabelledSamples:
-    return LabelledSamples(tuple(LabelledSeries(one, ((time, 1.0),)) for one in series))
-
-
-def by_id(time: int, *series: int, replica: int = 0) -> Samples:
-    return Samples((Block(time, replica, (1.0,) * len(series), series),))
-
-
-def plain(frame: Samples | LabelledSamples) -> Samples | LabelledSamples:
-    """`frame` with tuples for its columns, whatever sequences they were made as."""
-    if isinstance(frame, LabelledSamples):
-        return frame
-    return Samples(
-        tuple(Block(b.time, b.replica, tuple(b.values), tuple(b.series)) for b in frame.blocks)
-    )
-
-
-def sent(connection: Scripted) -> list[Samples | LabelledSamples]:
-    return [plain(frame) for frame in connection.sent]
-
-
-def at(time: int, *series: Pairs) -> list[tuple[Pairs, int, float]]:
-    """One sample of each series, as a request has them."""
-    return [(one, time, 1.0) for one in series]
-
-
-def knowing(*later: Answer) -> Scripted:
-    """A connection whose first answer gives A the id 7 and B the id 8, to number 2."""
-    return Scripted(says(NONE_OWED, ack(2, (7, 0), (8, 0))), *later)
-
-
-def learnt(*ends: Scripted | OSError) -> tuple[IngestStream, Connects]:
-    """A stream that has settled its first request, of A and B."""
-    connects = Connects(*ends)
-    stream = IngestStream(connects)
-    assert stream.settle(at(1, A, B)) == Accepted()
-    return stream, connects
-
-
-def reason(outcome: object) -> str:
-    """Why a request is unsettled; it must be, and must say why."""
-    assert isinstance(outcome, Unsettled)
-    assert outcome.reason
-    return outcome.reason
-
-
-def refusals(outcome: object) -> list[tuple[int, str]]:
-    assert isinstance(outcome, SomeRefused)
-    return list(outcome.reasons)
-
+from tests.gateway_peers import (
+    FRAMEFUL,
+    NONE_OWED,
+    A,
+    Answer,
+    B,
+    C,
+    Connects,
+    Pairs,
+    Scripted,
+    ack,
+    at,
+    by_id,
+    delivery,
+    knowing,
+    labelled,
+    learnt,
+    reason,
+    refusals,
+    says,
+    sent,
+)
 
 # --- labels first, ids from then on ------------------------------------------------------
 
@@ -166,6 +122,16 @@ def test_a_full_table_of_ids_is_cleared() -> None:
     ]
 
 
+def test_a_series_told_again_does_not_clear_a_full_table() -> None:
+    end = Scripted(
+        says(NONE_OWED, ack(2, (7, 0), (8, 0))), says(ack(4, (9, 0), (0, 0))), says(ack(6))
+    )
+    stream = IngestStream(Connects(end), max_known=2)
+    for time, series in enumerate([(A, B), (A, C), (A, B)], 1):
+        assert stream.settle(at(time, *series)) == Accepted()
+    assert sent(end)[2] == by_id(3, 9, 8)
+
+
 def test_the_table_holds_a_million_series_unless_told_otherwise() -> None:
     assert inspect.signature(IngestStream).parameters["max_known"].default == MAX_KNOWN
     assert MAX_KNOWN == 1_000_000
@@ -176,6 +142,19 @@ def test_a_request_of_no_samples_sends_nothing() -> None:
     stream, _ = learnt(end)
     assert stream.settle([]) == Accepted()
     assert len(end.sent) == 1
+
+
+@pytest.mark.parametrize("ends", [(), (ConnectionRefusedError("nobody"),)])
+def test_a_request_with_nothing_for_ingest_is_answered_without_a_connect(
+    ends: tuple[OSError, ...],
+) -> None:
+    # Unsettled, a sender would repeat for ever what can never be written.
+    connects = Connects(*ends)
+    stream = IngestStream(connects)
+    assert stream.settle([]) == Accepted()
+    [(index, why)] = refusals(stream.settle([(A, 2**63, 1.0)]))
+    assert (index, bool(why)) == (0, True)
+    assert connects.made == 0
 
 
 # --- refusals ----------------------------------------------------------------------------
@@ -208,7 +187,7 @@ def test_what_the_gateway_refuses_itself_stands_with_what_ingest_refused() -> No
     end = knowing(says(ack(4, refused=(Refusal(2, 7, "late"),))))
     stream, _ = learnt(end)
     outcome = stream.settle([(A, 2, 1.0), (A, 2**63, 1.0), (B, 2, 1.0)])
-    [late, own] = sorted(refusals(outcome), reverse=True)
+    own, late = refusals(outcome)  # in the order they were found
     assert late == (2, "late")
     assert own[0] == 1
     assert own[1]
@@ -252,6 +231,20 @@ def test_a_dropped_id_is_forgotten_under_every_spelling_and_replica() -> None:
     assert sent(end)[2:] == [by_id(3, 8), labelled(4, x2), labelled(5, y)]
 
 
+@pytest.mark.parametrize("before", [(), (B,)], ids=["first frame", "a later one"])
+def test_a_drop_told_of_labels_without_an_id_is_unsettled_too(before: tuple[Pairs, ...]) -> None:
+    # The page has code 14 for ids alone, but a sample it names is not written.
+    end = Scripted(
+        *(says(NONE_OWED, ack(1, (8, 0))) for _ in before),
+        says(NONE_OWED, ack(len(before) + 1, (0, 0), refused=(Refusal(1, 14, "dropped"),))),
+    )
+    stream = IngestStream(Connects(end))
+    for one in before:
+        assert stream.settle(at(1, one)) == Accepted()
+    reason(stream.settle(at(2, A)))
+    assert not end.closed
+
+
 def test_one_unsettled_request_is_enough_for_all_its_dropped_series() -> None:
     # One in each frame: the second frame is still sent, and by the ids it was to have.
     end = Scripted(
@@ -286,6 +279,9 @@ ENDINGS = {
     "a series in answer to ids": says(ack(4, (7, 0))),
     "a place of 0": says(ack(4, refused=(Refusal(0, 7, "late"),))),
     "a place past the frame": says(ack(4, refused=(Refusal(3, 7, "late"),))),
+    "a place in the frame and one past it": says(
+        ack(4, refused=(Refusal(1, 7, "late"), Refusal(3, 7, "late")))
+    ),
     # The peer was gone before it had the whole frame: what it said last is read.
     "a failed send and an end": says(None, sent=False),
     "a failed send and code 1": says(StreamEnded(1, "the version is unknown"), sent=False),
@@ -314,6 +310,20 @@ def test_a_stream_that_ends_first_leaves_the_request_unsettled(ending: Answer) -
     assert sent(second) == [labelled(2, A, B), by_id(3, 17, 18)]
     assert stream.state() == Known((), NONE_OWED)
     assert connects.made == 2
+
+
+@pytest.mark.parametrize(
+    ("ending", "told"),
+    [
+        (says(StreamEnded(1, "the version is unknown")), ("1", "the version is unknown")),
+        (says(StreamEnded(99, "not the leader")), ("99", "not the leader")),
+        (says(TimeoutError("not in 10 s")), ("not in 10 s",)),
+    ],
+)
+def test_the_reason_holds_what_was_heard(ending: Answer, told: tuple[str, ...]) -> None:
+    stream, _ = learnt(knowing(ending))
+    why = reason(stream.settle(at(2, A)))
+    assert all(part in why for part in told)
 
 
 @pytest.mark.parametrize("named", [(), ((7, 0),), ((7, 0), (8, 0), (9, 0))])
@@ -453,20 +463,14 @@ def test_an_exception_before_the_acknowledgement_closes_the_stream(
 # --- the state of `ingest` ---------------------------------------------------------------
 
 
-def delivery(
-    fact: int, message: str = "down", kind: ProblemKind = "delivery_failing", alerts: int = 0
-) -> ProblemOpen:
-    problem = Problem(fact, kind, "notifier", fact, 1_000, ErrorValue("E", message), None)
-    return ProblemOpen(problem, alerts)
-
-
 def test_the_state_is_what_ingest_told_up_to_its_last_acknowledgement() -> None:
     unknown = delivery(9, kind="unknown")
     end = Scripted(
         says(delivery(3), delivery(5), Owed(2, 3), ack(0)),
         says(delivery(3, "still down", alerts=1), ack(0)),  # the same FACT: it replaces
         says(unknown, ProblemClosed(3), ProblemClosed(5), Owed(4, 6), ack(0)),
-        says(ProblemClosed(9), NONE_OWED, ack(0)),
+        # The first FACT names no problem that was told: nothing to close.
+        says(ProblemClosed(77), ProblemClosed(9), NONE_OWED, ack(0)),
         says(ack(0)),
     )
     stream = IngestStream(Connects(end))
@@ -526,3 +530,18 @@ def test_close_closes_the_connection_and_nothing_twice() -> None:
     stream.close()
     assert end.closed
     stream.close()
+
+
+def test_a_connection_whose_close_fails_is_let_go() -> None:
+    class Failing(Scripted):
+        @override
+        def close(self) -> None:
+            super().close()
+            raise OSError("no close")
+
+    second = Scripted(says(NONE_OWED, ack(1, (17, 0))))
+    stream, _ = learnt(Failing(says(NONE_OWED, ack(2, (7, 0), (8, 0)))), second)
+    with pytest.raises(OSError, match="no close"):
+        stream.close()
+    assert stream.settle(at(2, A)) == Accepted()
+    assert sent(second) == [labelled(2, A)]

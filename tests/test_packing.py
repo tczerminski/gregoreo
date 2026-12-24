@@ -6,6 +6,7 @@ sample; a string is 2 bytes and its UTF-8; a BODY is 262,144 bytes at most. The 
 says how long a frame came out.
 """
 
+import gc
 import struct
 from collections.abc import Mapping, Sequence
 from itertools import pairwise
@@ -116,12 +117,21 @@ def test_one_series_without_an_id_sends_the_whole_request_with_labels() -> None:
     ]
 
 
+def test_a_refused_sample_of_an_unknown_series_costs_the_others_no_labels() -> None:
+    frames, refused = _packed([(A, 10, 1.0), (B, 2**63, 2.0), (A, 10, 3.0)], {A: (7, 0)})
+    assert frames == [(Samples((Block(10, 0, (1.0, 3.0), (7, 7)),)), (0, 2))]
+    assert refused == [1]
+
+
 def test_labels_are_sent_as_they_came() -> None:
     # `ingest` judges them, so a repeated name and an empty value must reach it. The
     # known spelling of the same series is another key.
     odd = (("host", "a"), ("__name__", "cpu"), ("zone", ""), ("host", "a"))
     [(frame, _)], refused = _packed([(odd, 1, 1.0)], KNOWN)
     assert (frame, refused) == (LabelledSamples((LabelledSeries(odd, ((1, 1.0),)),)), [])
+    # No labels at all are `ingest`'s to refuse as well.
+    [(frame, _)], refused = _packed([((), 1, 1.0)], KNOWN)
+    assert (frame, refused) == (LabelledSamples((LabelledSeries((), ((1, 1.0),)),)), [])
 
 
 def test_a_request_of_no_samples_is_no_frame() -> None:
@@ -180,6 +190,35 @@ def test_a_series_is_cut_where_the_frame_is_full_and_its_labels_repeated(
         found.append([(series.labels, len(series.samples)) for series in frame.series])
     assert found == counts
     assert _length(frames[0][0]) == LIMIT
+
+
+def test_a_frame_one_byte_over_the_limit_is_cut() -> None:
+    # 8, four pairs of 4 + 1 + VALUE, and 16 a sample: two samples end on the limit's
+    # last byte, or one past it.
+    room = LIMIT - 8 - 4 * 5 - 2 * 16
+    for over, counts in ((0, [2]), (1, [1, 1])):
+        last = "v" * (room - 3 * 65_535 + over)
+        labels = (*((name, "v" * 65_535) for name in "abc"), ("d", last))
+        frames, _ = _packed([(labels, 1, 1.0), (labels, 2, 1.0)], {})
+        assert [len(places) for _, places in frames] == counts
+
+
+@pytest.mark.parametrize("known", [{}, KNOWN], ids=["labels", "ids"])
+def test_one_frame_of_a_request_is_in_memory_at_a_time(
+    known: Mapping[Pairs, tuple[int, int]],
+) -> None:
+    def alive() -> int:
+        return sum(isinstance(one, Samples | LabelledSamples) for one in gc.get_objects())
+
+    before = alive()
+    packed = pack([(A, 1, 1.0)] * (3 * BLOCKFUL), known)
+    counts = [alive() - before]
+    for frame, _ in packed.frames:
+        counts.append(alive() - before)
+        del frame
+    assert counts[0] == 0
+    assert len(counts) > 3
+    assert set(counts[1:]) == {1}
 
 
 # Values whose bits a careless copy changes: NaNs with a payload, and minus zero.
@@ -270,8 +309,17 @@ _FULL = tuple((name, "v" * 65_525) for name in "abcd")
         ((("a", "é" * 32_767),), (("a", "é" * 32_768),)),
         ((("é" * 32_767, "v"),), (("é" * 32_768, "v"),)),
         (_FULL, (*_FULL[:3], ("d", "v" * 65_526))),
+        # The same room, with a NAME of 1 character and 2 bytes.
+        ((*_FULL[:3], ("é", "v" * 65_524)), (*_FULL[:3], ("é", "v" * 65_525))),
     ],
-    ids=["value", "name", "value in bytes", "name in bytes", "no room for a sample"],
+    ids=[
+        "value",
+        "name",
+        "value in bytes",
+        "name in bytes",
+        "no room for a sample",
+        "no room beside a name in bytes",
+    ],
 )
 def test_labels_that_do_not_fit_are_refused_for_each_of_their_samples(
     fits: Pairs, too_much: Pairs

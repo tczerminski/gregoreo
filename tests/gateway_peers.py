@@ -5,6 +5,8 @@ wrote, or a real one on the test's own thread.
 gateway's own `send` and `receive`: each class here is behind a `Connection` of the
 gateway's port (gregoreo/gateway/application/ports.py), and no test needs a thread, a
 pause or a real timeout.
+
+Last, what the tests of the stream write their requests and answers with.
 """
 
 from collections import deque
@@ -13,18 +15,28 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from gregoreo.facts.domain.events import ErrorValue
 from gregoreo.facts.domain.port import (
     Acknowledged,
+    Block,
     Frame,
     LabelledSamples,
+    LabelledSeries,
     Owed,
+    ProblemOpen,
     Refusal,
     Samples,
     StreamEnded,
 )
+from gregoreo.facts.domain.problems import Problem, ProblemKind
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.port_codec import decode, encode, head
-from gregoreo.gateway.application.ingest_stream import IngestStream
+from gregoreo.gateway.application.ingest_stream import (
+    Accepted,
+    IngestStream,
+    SomeRefused,
+    Unsettled,
+)
 from gregoreo.ingest.application.store import TimeSeriesStore
 from tests.port_client import PortClient
 from tests.port_serving import Loop, port_store
@@ -191,3 +203,72 @@ class Served:
         self.gateway.close()
         self.loop.__exit__()
         self.store.close()
+
+
+# --- a request and what became of it, as the tests of the stream write them ---------------
+
+type Pairs = tuple[tuple[str, str], ...]
+
+A: Pairs = (("__name__", "cpu"), ("host", "a"))
+A2: Pairs = (("host", "a"), ("__name__", "cpu"))  # the same series, spelled another way
+B: Pairs = (("__name__", "cpu"), ("host", "b"))
+C: Pairs = (("__name__", "cpu"), ("host", "c"))
+FRAMEFUL = 21_844  # samples of one time that fill a frame of ids
+
+
+def labelled(time: int, *series: Pairs) -> LabelledSamples:
+    return LabelledSamples(tuple(LabelledSeries(one, ((time, 1.0),)) for one in series))
+
+
+def by_id(time: int, *series: int, replica: int = 0) -> Samples:
+    return Samples((Block(time, replica, (1.0,) * len(series), series),))
+
+
+def plain(frame: Samples | LabelledSamples) -> Samples | LabelledSamples:
+    """`frame` with tuples for its columns, whatever sequences they were made as."""
+    if isinstance(frame, LabelledSamples):
+        return frame
+    return Samples(
+        tuple(Block(b.time, b.replica, tuple(b.values), tuple(b.series)) for b in frame.blocks)
+    )
+
+
+def sent(connection: Scripted) -> list[Samples | LabelledSamples]:
+    return [plain(frame) for frame in connection.sent]
+
+
+def at(time: int, *series: Pairs) -> list[tuple[Pairs, int, float]]:
+    """One sample of each series, as a request has them."""
+    return [(one, time, 1.0) for one in series]
+
+
+def knowing(*later: Answer) -> Scripted:
+    """A connection whose first answer gives A the id 7 and B the id 8, to number 2."""
+    return Scripted(says(NONE_OWED, ack(2, (7, 0), (8, 0))), *later)
+
+
+def learnt(*ends: Scripted | OSError) -> tuple[IngestStream, Connects]:
+    """A stream that has settled its first request, of A and B."""
+    connects = Connects(*ends)
+    stream = IngestStream(connects)
+    assert stream.settle(at(1, A, B)) == Accepted()
+    return stream, connects
+
+
+def reason(outcome: object) -> str:
+    """Why a request is unsettled; it must be, and must say why."""
+    assert isinstance(outcome, Unsettled)
+    assert outcome.reason
+    return outcome.reason
+
+
+def refusals(outcome: object) -> list[tuple[int, str]]:
+    assert isinstance(outcome, SomeRefused)
+    return list(outcome.reasons)
+
+
+def delivery(
+    fact: int, message: str = "down", kind: ProblemKind = "delivery_failing", alerts: int = 0
+) -> ProblemOpen:
+    problem = Problem(fact, kind, "notifier", fact, 1_000, ErrorValue("E", message), None)
+    return ProblemOpen(problem, alerts)

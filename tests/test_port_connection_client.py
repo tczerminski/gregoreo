@@ -9,20 +9,27 @@ read from, `time.monotonic` by default. The one hook these tests need: without i
 deadline could only be waited for.
 """
 
+import fcntl
+import resource
 import socket
 from collections.abc import Callable, Iterator
-from pathlib import Path
+from pathlib import Path, PosixPath
+from typing import override
 
 import pytest
 
+from gregoreo.facts.domain.events import ErrorValue
 from gregoreo.facts.domain.port import (
     Acknowledged,
     BadFrame,
     EndCode,
     Frame,
     Owed,
+    ProblemClosed,
+    ProblemOpen,
     StreamEnded,
 )
+from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.infrastructure.port_codec import encode
 from gregoreo.gateway.adapters.port.port_connection import PortConnection, connect
 from tests.background import in_background
@@ -131,6 +138,31 @@ def test_frames_larger_than_a_socket_holds_go_both_ways(port: Port) -> None:
     writing.result(WAIT)
 
 
+def test_every_kind_ingest_sends_is_given(port: Port) -> None:
+    ours, its = port.connected()
+    problem = Problem(3, "delivery_failing", "notifier", 3, 1_000, ErrorValue("E", "down"), None)
+    ended = StreamEnded(1, "bye")
+    frames: list[Frame] = [ProblemOpen(problem, 1), ProblemClosed(2), Owed(1, 3), ACK, ended]
+    _says(its, *frames)
+    assert [ours.receive() for _ in frames] == frames
+
+
+def test_an_answer_in_parts_is_read_to_its_end_and_no_further(port: Port) -> None:
+    # The peer writes when the clock is read, which is before each wait: no thread needed.
+    parts: list[bytes] = []
+
+    def clock() -> float:
+        if parts:
+            its.sendall(parts.pop(0))
+        return 0.0
+
+    ours, its = port.connected(WAIT, clock)
+    ours.send(NO_FACTS)
+    data = encode(ACK)
+    parts += [data[:3], data[3:12], data[12:] + encode(Owed(0, 0))]
+    assert [ours.receive(), ours.receive()] == [ACK, Owed(0, 0)]
+
+
 @pytest.mark.parametrize("kind", [1, 2, 4, 127, 133, 255])
 def test_a_kind_ingest_has_no_name_for_is_skipped_with_its_body(port: Port, kind: int) -> None:
     ours, its = port.connected()
@@ -196,6 +228,21 @@ def test_a_reset_is_an_end(port: Port) -> None:
     assert ours.receive() is None
 
 
+def test_a_send_that_meets_a_reset_is_a_failed_send() -> None:
+    # The kernel says so only to a send that waits at the moment of the close, which no
+    # test can time. A socket that says it stands in.
+    class Reset(socket.socket):
+        @override
+        def send(self, *_: object) -> int:
+            raise ConnectionResetError
+
+    ours = PortConnection(Reset(socket.AF_UNIX), WAIT, lambda: 0.0)
+    try:
+        assert ours.send(NO_FACTS) is False
+    finally:
+        ours.close()
+
+
 def test_a_send_cut_in_the_middle_is_a_failed_send(port: Port) -> None:
     ours, its = port.connected()
     # It holds more than fits the buffer, so the send is still going on at the close.
@@ -222,6 +269,36 @@ def test_a_last_word_between_requests_is_over_too(port: Port) -> None:
     ours, its = port.connected()
     _says(its, StreamEnded(1, "another leader"))
     assert ours.over() is True
+
+
+def test_over_does_not_wait(port: Port) -> None:
+    ours, _ = port.connected()
+    before = resource.getrusage(resource.RUSAGE_THREAD).ru_nvcsw
+    for _ in range(100):
+        assert ours.over() is False
+    # A wait, however short, gives the processor up. Counted, as a time would depend on
+    # the machine.
+    assert resource.getrusage(resource.RUSAGE_THREAD).ru_nvcsw - before < 50
+
+
+def test_over_works_for_a_descriptor_past_1023(port: Port) -> None:
+    # A gateway with many senders has such ones, and `select` cannot take them.
+    limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (2_048, limits[1]))
+    try:
+        with socket.socket(socket.AF_UNIX) as low:
+            low.connect(str(port.path))
+            high = socket.socket(fileno=fcntl.fcntl(low, fcntl.F_DUPFD_CLOEXEC, 1_024))
+        ours = PortConnection(high, WAIT, lambda: 0.0)
+        try:
+            its, _ = port.listener.accept()
+            with its:
+                assert ours.over() is False
+            assert ours.over() is True
+        finally:
+            ours.close()
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, limits)
 
 
 def test_close_ends_the_stream_for_the_peer(port: Port) -> None:
@@ -265,6 +342,32 @@ def test_a_silent_ingest_is_not_waited_for_past_the_deadline(port: Port) -> None
         ours.receive()
 
 
+def test_what_comes_before_any_frame_has_the_connection_s_deadline(port: Port) -> None:
+    ours, its = port.connected(TIMEOUT)
+    _says(its, ACK)
+    port.now = TIMEOUT
+    with pytest.raises(TimeoutError):
+        ours.receive()
+
+
+def test_a_wait_lasts_no_longer_than_what_is_left(port: Port) -> None:
+    # On a thread, as one that waits the whole timeout would take 30 s.
+    ours, _ = port.connected(WAIT)
+    ours.send(NO_FACTS)
+    port.now = WAIT - TIMEOUT
+    assert isinstance(in_background(ours.receive).exception(WAIT / 3), TimeoutError)
+
+
+def test_a_frame_that_drips_does_not_move_its_deadline(port: Port) -> None:
+    # The clock runs on with each reading. The deadline is set at the start of the send, so
+    # it passes after 3 bytes of a head. A receive that asks once for each part of a
+    # frame would wait for the other 5.
+    ours, its = port.connected(WAIT, _running(0.35 * WAIT))
+    _says(its, encode(ACK)[:3])
+    ours.send(NO_FACTS)
+    assert isinstance(in_background(ours.receive).exception(WAIT / 6), TimeoutError)
+
+
 def _running(step: float) -> Callable[[], float]:
     """A clock that is `step` later each time it is read."""
     now = [0.0]
@@ -298,13 +401,24 @@ def test_where_nobody_listens_a_connect_is_refused(path: Path) -> None:
         connect(path, WAIT)
 
 
-def test_a_connect_to_a_full_backlog_ends(path: Path) -> None:
-    # `ingest` that hangs accepts nobody. Whether it is refused at once or after the
-    # timeout, it is an OSError.
+def test_an_interrupted_connect_leaves_no_socket(path: Path) -> None:
+    # One left open is a ResourceWarning, which fails the run.
+    class Interrupts(PosixPath):
+        @override
+        def __str__(self) -> str:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        connect(Interrupts(path), WAIT)
+
+
+def test_a_connect_to_a_full_backlog_fails_at_once(path: Path) -> None:
+    # `ingest` that hangs accepts nobody. Linux answers EAGAIN to a socket with a timeout,
+    # and does not wait for room: a wait would end in a TimeoutError.
     with socket.socket(socket.AF_UNIX) as listener, socket.socket(socket.AF_UNIX) as waiting:
         listener.bind(str(path))
         listener.listen(0)
         waiting.connect(str(path))
         # On a thread, as one that waits for ever would hang the run.
-        connecting = in_background(connect, path, TIMEOUT)
-        assert isinstance(connecting.exception(WAIT), OSError)
+        connecting = in_background(connect, path, WAIT)
+        assert isinstance(connecting.exception(WAIT / 3), BlockingIOError)
