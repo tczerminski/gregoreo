@@ -8,6 +8,7 @@ anything is read or written.
 import contextlib
 import socket
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
@@ -98,6 +99,16 @@ def test_the_table_is_the_whole_life_of_a_connection() -> None:
     )
     assert {state.name for state in PortServer.Connection.State} == {*REACHED_BY, "CLOSED"}
     assert {event.name for event in PortServer.Connection.Event} == {event for _, event, _ in TABLE}
+
+
+def test_the_table_cannot_be_changed() -> None:
+    # Every connection of the process reads the one table.
+    connection = PortServer.Connection
+    table: Any = connection.TRANSITIONS
+    step = connection.State.CLOSED, connection.Event.OPENED
+    with pytest.raises(TypeError):
+        table[step] = connection.State.HEAD
+    assert step not in table
 
 
 @pytest.mark.parametrize(("frm", "event", "to"), TABLE)

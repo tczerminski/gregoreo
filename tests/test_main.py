@@ -793,6 +793,24 @@ def test_a_port_in_use_exits_2(
         pass
 
 
+def test_http_is_served_on_loopback_port_8428_unless_told_otherwise(
+    monkeypatch: pytest.MonkeyPatch, config: Path, data: Path
+) -> None:
+    # The address the README has senders and scrapers' configs write to. Not bound
+    # here: another test, or another program, may hold the port.
+    class Served(Exception):
+        pass
+
+    def serve(store: TimeSeriesStore, host: str, port: int, *_: object, **_options: object) -> None:
+        store.close()
+        raise Served(host, port)
+
+    monkeypatch.setattr("gregoreo.__main__.serve", serve)
+    with pytest.raises(Served) as served:
+        main(["ingest", "--config", str(config), "--data", str(data)])
+    assert served.value.args == ("127.0.0.1", 8428)
+
+
 def test_an_os_error_after_binding_is_not_a_usage_error(
     monkeypatch: pytest.MonkeyPatch, config: Path, data: Path
 ) -> None:
