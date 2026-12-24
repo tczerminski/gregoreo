@@ -43,14 +43,13 @@ from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segm
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
-from tests.disk_faults import CachingOps, for_each_syscall_failure
+from tests.disk_faults import CachingOps, Unsynced, for_each_syscall_failure
 from tests.faults import for_each_failure
 from tests.log_tools import compacted_fact, segment_records
 from tests.stores import forget
 from tests.test_disk_crashes import (
     ForgetsUnlinkSync,
     Traced,
-    Unsynced,
     copy_tree,
     is_segment,
     second_write_after_create,
@@ -249,8 +248,12 @@ def _plan(name: str) -> Plan:
 
 def _recover(m: Medium) -> LogWriter:
     log = _log(m)
-    list(log.recover()[1])
-    log.finish_recovery()
+    try:
+        list(log.recover()[1])
+        log.finish_recovery()
+    except BaseException:
+        log.close()  # a refused log keeps its files open until then
+        raise
     return log
 
 

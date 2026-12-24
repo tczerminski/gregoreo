@@ -27,6 +27,7 @@ most negative) through a block with no padding or border on that side,
 and add in a flex or grid parent, with its row gap.
 """
 
+import functools
 import re
 from collections.abc import Callable
 
@@ -37,6 +38,7 @@ from tests.test_status_board import (
     board,  # noqa: F401  (the module's fixture)
     main_of,
     selector_matches,
+    selector_steps,
 )
 
 SCREENS = (375, 1440, 1920, 2560)
@@ -59,7 +61,8 @@ PHONE_H1 = 16.0
 (a 22 px path took three lines and 99 px of a 375 px screen), and no
 smaller than the wordmark."""
 TO_CONTENT = 24.0
-"""The least gap from the path to the cards, CSS px."""
+"""The least gap from the path to the cards, CSS px; the most is twice that:
+further, they no longer read as the path's, and leave a phone's first screen."""
 MARK_RATIO = 98 / 88
 """The logo's own width over its height (static/mark-dark.svg's viewBox):
 drawn larger, it keeps its shape."""
@@ -79,6 +82,7 @@ LINE_STYLES = {"solid", "dashed", "dotted", "double", "groove", "ridge", "inset"
 # The cascade, at one screen width.
 
 
+@functools.cache
 def specificity(selector: str) -> tuple[int, int, int]:
     return (
         len(re.findall(r"#[\w-]+", selector)),
@@ -152,19 +156,32 @@ def longhands(name: str, value: str) -> dict[str, str]:
     return {name: value.strip()}
 
 
+@functools.cache
+def declared(body: str) -> dict[str, list[tuple[int, str]]]:
+    """What a rule's declarations set: for each longhand, the place and the
+    value of each declaration that sets it. Read once per rule."""
+    said: dict[str, list[tuple[int, str]]] = {}
+    for place, (name, value) in enumerate(re.findall(r"(?<![-\w])([\w-]+)\s*:\s*([^;]+)", body)):
+        for prop, found in longhands(name, value.replace("!important", "").strip()).items():
+            said.setdefault(prop, []).append((place, found))
+    return said
+
+
 def cascaded(node: Node, prop: str, screen: int) -> str | None:
     """The value the stylesheet's rules give `node`'s `prop` at `screen`
     px (by specificity, then order); None when no rule sets it."""
     best = None
     for order, floor, selector, body in rules_for(node):
-        if floor > screen or not selector_matches(selector, node):
+        # The selector is read before the rule is passed over for not setting
+        # `prop`: one the cascade cannot read is refused whatever it sets.
+        if floor > screen or selector_steps(selector) is None:
             continue
-        for place, (name, value) in enumerate(
-            re.findall(r"(?<![-\w])([\w-]+)\s*:\s*([^;]+)", body)
-        ):
-            found = longhands(name, value.replace("!important", "").strip()).get(prop)
+        said = declared(body).get(prop)
+        if said is None or not selector_matches(selector, node):
+            continue
+        for place, found in said:
             rank = (specificity(selector), order, place)
-            if found is not None and (best is None or rank >= best[0]):
+            if best is None or rank >= best[0]:
                 best = (rank, found)
     return None if best is None else best[1]
 
@@ -532,8 +549,8 @@ def test_an_alert_pages_path_is_the_largest_text_above_the_chart(board: Board) -
 
 def test_an_alert_pages_top_is_in_order_without_overlap_and_with_its_rhythm(board: Board) -> None:  # noqa: F811
     """At every width the layers come in order (header, path, cards) in the
-    flow (none taken out of it, none moved), with no negative gap, and at
-    least TO_CONTENT px from the path to the cards."""
+    flow (none taken out of it, none moved), with no negative gap, and from
+    TO_CONTENT px to twice that from the path to the cards."""
     for i, alert in enumerate(board.alerts):
         page = tree(alert["html"])
         header, nav, h1, cards = _layers(page)
@@ -548,7 +565,7 @@ def test_an_alert_pages_top_is_in_order_without_overlap_and_with_its_rhythm(boar
                 assert cascaded(node, "transform", screen) in (None, "none"), (i, screen, node.tag)
             assert gap(header, main, screen) >= 0, (i, screen, gap(header, main, screen))
             to_cards = gap(nav, cards, screen)
-            assert to_cards >= TO_CONTENT, (i, screen, to_cards)
+            assert TO_CONTENT <= to_cards <= 2 * TO_CONTENT, (i, screen, to_cards)
 
 
 def test_an_alert_pages_status_card_says_current_status_only_while_open(board: Board) -> None:  # noqa: F811

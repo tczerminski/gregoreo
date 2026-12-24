@@ -44,7 +44,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import restart_tools
-from tests.disk_faults import CachingOps, for_each_syscall_failure
+from tests.disk_faults import CachingOps, Unsynced, for_each_syscall_failure
 from tests.faults import for_each_failure
 from tests.stores import (
     compact_inline,
@@ -56,7 +56,6 @@ from tests.stores import (
     with_log,
 )
 from tests.test_compaction_crashes import opened_medium
-from tests.test_disk_crashes import Unsynced
 from tests.test_manifest import manifest_agrees
 from tests.test_quarantine import copy_of
 

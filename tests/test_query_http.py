@@ -16,7 +16,7 @@ import socket
 import threading
 import urllib.parse
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
@@ -38,8 +38,9 @@ from gregoreo.query.application.live_shard import UNKNOWN, Event, LiveShard, eve
 from gregoreo.query.domain.episodes import group_key
 from tests.explain_store import WALL, A, Receipts
 from tests.page_tools import answered
+from tests.serving import WAIT
 from tests.stores import open_disk_store
-from tests.test_live_shard import audit_writer, fired, lsns_of, restored, wait_until
+from tests.test_live_shard import KEEPALIVE, audit_writer, fired, lsns_of, restored, wait_until
 
 KEY_A = group_key(Labels.of({"host": "a"}))
 
@@ -72,18 +73,18 @@ def serving(
         thread = threading.Thread(
             target=serve_query,
             args=(live, "127.0.0.1", 0, ready),
-            kwargs={"interval": 0.02, **options},
+            kwargs={"interval": 0.02, "keepalive": KEEPALIVE, **options},
             daemon=True,
         )
         thread.start()
-        assert bound.wait(10)
+        assert bound.wait(WAIT)
         host, port = servers[0].server_address[:2]
         assert isinstance(host, str)
         try:
             yield f"http://{host}:{port}", live
         finally:
             servers[0].shutdown()
-            thread.join(10)
+            thread.join(WAIT)
         assert not thread.is_alive()
 
 
@@ -92,7 +93,7 @@ def get(
 ) -> tuple[int, dict[str, Any], bytes]:
     parsed = urllib.parse.urlsplit(url)
     assert parsed.hostname is not None, url
-    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=10)
+    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=WAIT)
     try:
         connection.putrequest(method, path, skip_accept_encoding=True)
         for name, value in (headers or {}).items():
@@ -329,18 +330,22 @@ class SseClient:
 
     def __init__(self, url: str, last_event_id: str | None = None, path: str = "/events") -> None:
         parsed = urllib.parse.urlsplit(url)
-        self.socket = socket.create_connection((parsed.hostname, parsed.port), timeout=10)
+        self.socket = socket.create_connection((parsed.hostname, parsed.port), timeout=WAIT)
         request = f"GET {path} HTTP/1.1\r\nHost: test\r\nAccept: text/event-stream\r\n"
         if last_event_id is not None:
             request += f"Last-Event-ID: {last_event_id}\r\n"
-        self.socket.sendall((request + "\r\n").encode())
         self.file = self.socket.makefile("rb")
-        status = self.file.readline()
-        assert status.startswith(b"HTTP/1.0 200"), status
-        self.headers = {}
-        while (line := self.file.readline()) != b"\r\n":
-            name, _, value = line.decode().partition(":")
-            self.headers[name] = value.strip()
+        try:
+            self.socket.sendall((request + "\r\n").encode())
+            status = self.file.readline()
+            assert status.startswith(b"HTTP/1.0 200"), status
+            self.headers = {}
+            while (line := self.file.readline()) != b"\r\n":
+                name, _, value = line.decode().partition(":")
+                self.headers[name] = value.strip()
+        except BaseException:
+            self.close()  # the caller gets no client to close
+            raise
 
     def event(self) -> dict[str, Any]:
         fields: dict[str, list[str]] = {}
@@ -429,9 +434,9 @@ def test_a_reconnect_older_than_the_deltas_kept_gets_a_reset(tmp_path: Path) -> 
 def test_a_disconnected_client_frees_its_thread(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
-    with serving(data, keepalive=0.02) as (url, live):
+    with serving(data, keepalive=0.02) as (url, live), ExitStack() as opened:
         threads = threading.active_count()
-        clients = [SseClient(url) for _ in range(3)]
+        clients = [opened.enter_context(closing(SseClient(url))) for _ in range(3)]
         wait_until(lambda: live.followers == 3)
         assert threading.active_count() == threads + 3
         for client in clients:
@@ -443,16 +448,22 @@ def test_a_disconnected_client_frees_its_thread(tmp_path: Path) -> None:
 def test_shutdown_ends_the_streams(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
-    with serving(data) as (url, live):
-        client = SseClient(url)
-        wait_until(lambda: live.followers == 1)
-    # serving's exit shut the server down; the stream ended with it.
-    wait_until(lambda: live.followers == 0)
-    rest = client.file.read()
+    # The client outlives the server, and is closed whatever fails: a socket
+    # left open is reported by its finaliser, at some later test.
+    with ExitStack() as opened:
+        with serving(data) as (url, live):
+            # After the poller's first tick: it changes the reader state, which a
+            # client connected before it is told in a second event.
+            wait_until(lambda: live.shard()["reader"]["caught_up"])
+            client = opened.enter_context(closing(SseClient(url)))
+            # Parked, not only counted: its first event is sent by then.
+            wait_until(lambda: live.parked == 1)
+        # serving's exit shut the server down; the stream ended with it.
+        wait_until(lambda: live.followers == 0)
+        rest = client.file.read()
     assert rest.startswith(b": connected\n\nevent: reader\n")
     assert rest.endswith(b"\n\n")
     assert rest.count(b"event: ") == 1
-    client.close()
 
 
 @pytest.mark.parametrize("gone", [ConnectionResetError, TimeoutError])
@@ -496,7 +507,7 @@ def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(
 def raw_request(url: str, request: bytes) -> tuple[int, dict[str, Any], bytes]:
     """Send `request` as it is, read the answer to its end: status, headers, body."""
     parsed = urllib.parse.urlsplit(url)
-    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=WAIT) as connection:
         connection.sendall(request)
         answer = b""
         while chunk := connection.recv(65536):
@@ -566,7 +577,7 @@ def test_a_request_line_split_by_a_no_break_space_still_gets_a_status_line(
     line, then JSON `{"error"}`."""
     url, _, _, _ = served
     parsed = urllib.parse.urlsplit(url)
-    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=WAIT) as connection:
         connection.sendall(b"0 \xa0 HTTP/1.1\r\n\r\n")
         answer = b""
         while chunk := connection.recv(65536):
@@ -580,7 +591,7 @@ def test_a_request_line_split_by_a_no_break_space_still_gets_a_status_line(
 def raw_answer(url: str, line: bytes) -> bytes:
     """Everything a real server answers to `line`, read to the connection's end."""
     parsed = urllib.parse.urlsplit(url)
-    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=WAIT) as connection:
         connection.sendall(line)
         answer = b""
         while chunk := connection.recv(65536):
@@ -676,7 +687,7 @@ def test_a_real_http_0_9_get_keeps_its_bare_body(served: tuple[str, LiveShard, P
 def test_a_refused_head_request_gets_headers_only(served: tuple[str, LiveShard, Path, int]) -> None:
     url, _, _, _ = served
     parsed = urllib.parse.urlsplit(url)
-    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=WAIT) as connection:
         connection.sendall(b"HEAD / HTTP/1.1\r\n" + b"X: y\r\n" * 120 + b"\r\n")
         answer = b""
         while chunk := connection.recv(65536):

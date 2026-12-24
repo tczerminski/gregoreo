@@ -19,6 +19,18 @@ from typing import override
 from gregoreo.facts.infrastructure.disk_medium import FileOps
 
 
+class Unsynced(FileOps):
+    """The real calls, but no sync: for a directory no power cut is tried on."""
+
+    @override
+    def fsync(self, fd: int) -> None:
+        pass
+
+    @override
+    def sync_directory(self, path: str | os.PathLike[str]) -> None:
+        pass
+
+
 class _File:
     """One inode: what the cache holds, and what the last fsync made durable."""
 

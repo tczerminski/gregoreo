@@ -88,7 +88,9 @@ services:
     # First the versions, so a log shows which CPython and uv it gated on.
     # Then the commands of AGENTS.md, "Gates"; the copy is fresh, so the
     # bytecode-clearing line is a no-op here but kept so the list stays the
-    # same as the one run by hand.
+    # same as the one run by hand. pytest runs twice: the suite on every CPU,
+    # held to 100% branch coverage, then the fuzzer's file, which the first
+    # leaves out, with no coverage (docs/adr/0076).
     command:
       - bash
       - -euxc
@@ -96,8 +98,8 @@ services:
         uv run --locked python --version
         uv --version
         find . \( -name .venv -o -name .git -o -name .worktrees \) -prune -o -type d -name __pycache__ -prune -exec rm -rf {} +
-        PYTHONDONTWRITEBYTECODE=1 uv run --locked pytest -q
-        PYTHONDONTWRITEBYTECODE=1 uv run --locked pytest -q --ignore=tests/test_fuzz_decoders.py
+        PYTHONDONTWRITEBYTECODE=1 uv run --locked pytest -q -n logical --dist worksteal --ignore=tests/test_fuzz_decoders.py
+        PYTHONDONTWRITEBYTECODE=1 uv run --locked pytest -q -n logical --dist worksteal --no-cov tests/test_fuzz_decoders.py
         uv run --locked ruff check
         uv run --locked ruff format --check
         uv run --locked mypy

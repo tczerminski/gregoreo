@@ -15,12 +15,15 @@ mid-run and restarts together under a fake clock, checking at every simulated
 hour against a plain list of samples.
 """
 
+import contextlib
 import copy
 import functools
+import itertools
+import os
 import random
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, override
 
 import pytest
 from hypothesis import HealthCheck, event, given, settings
@@ -44,6 +47,7 @@ from gregoreo.facts.domain.checks import (
     Check,
     Debounce,
     Duration,
+    Notification,
     Samples,
     SeriesPhase,
     SeriesPhaseChanged,
@@ -66,6 +70,7 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
 from tests import medium_tools, restart_tools
 from tests.faults import for_each_failure
+from tests.forked import Forked
 from tests.stores import (
     KeepingLog,
     compact_inline,
@@ -878,6 +883,9 @@ class TimeLapse:
         self.window = (0, 2**63)
         self.full_reads = 0  # restarts compared with a full-read start
         self.held_checked = 0  # checkpoints whose memory bound held
+        # Where an hour, or a restart, is compared: in children (time_lapse),
+        # or in this process if None.
+        self.beside: Forked | None = None
         self._open()
 
     # The stores -------------------------------------------------------------------
@@ -899,7 +907,19 @@ class TimeLapse:
             self.media[0], self._config(), self.notifiers[0], self.clock, projections=[self.forced]
         )
         if oracle is not None:
-            self._against_full_read(subject, *oracle)
+            compare = functools.partial(self._against_full_read, subject, *oracle)
+            if self.beside is None:
+                compare()
+            else:
+                self.beside.check(f"the restart after hour {self.checkpoints - 1}", compare)
+                # And its reads of the subject again, on the store the run goes
+                # on with (_meet says why).
+                self._observed(subject)
+                subject.read_series({}, *self.window)
+                restart_tools.held(subject)
+            # Counted here, as a child's count goes with it: one that failed
+            # fails the run.
+            self.full_reads += 1
         twin = open_keeping_store(
             self.media[1], self._config(), self.notifiers[1], self.clock, subject.log_id
         )
@@ -950,7 +970,6 @@ class TimeLapse:
             # And the same memory: a local start holds what the full read
             # holds once it evicted below the hot tail.
             assert restart_tools.held(subject) == restart_tools.held(full)
-            self.full_reads += 1
         finally:
             full.close()
 
@@ -1151,17 +1170,92 @@ class TimeLapse:
         )
 
     def checkpoint(self) -> None:
+        """Hold the hour to everything `_compare` compares, there or in a child, then
+        the live stores to the memory bound and a random window. What the run
+        carries on is the same either way: draws, counts, calls on the live
+        stores."""
+        sent = [notifier.sent[self.compared :] for notifier in self.notifiers]
+        self.compared += len(sent[0])
+        resend = None
+        if self.checkpoints % self.reopen_every == 0:
+            resend = self._resend(self.clock())
+            if resend and self.forced.starts:
+                self.resent_after_forced += 1
+            self.latest_compared += 1
+        a = self.rng.randrange(self._kept_from(), self.clock() + 1)
+        b = a + self.rng.randrange(1, 2 * _HOUR)
+        self.window = (a, b)
+        if self.beside is None:
+            self._compare(sent, resend)
+        else:
+            self.beside.check(
+                f"hour {self.checkpoints}", functools.partial(self._compare, sent, resend)
+            )
+            self._meet(resend)
+        # What follows the resend is judged here in both ways, once: these reads
+        # must reach the live stores, so a child would only make them twice (48 s
+        # of CPU for the two-day run, not 35). A failure names its hour in the
+        # note (_run).
+        subject = self.stores[0]
+        self._held_bounded(subject)
+        # A random window within what retention keeps reads as the model
+        # says, on both.
+        modelled = self._modelled(a, b)
+        read = [self._plain(store.read_series({}, a, b)) for store in self.stores]
+        # The read API's own answer, order and IDs included, is the twin's:
+        # `.col` segments read through their index as `.seg` ones by a scan.
+        assert read[0] == read[1]
+        assert self._as_model(read[0]) == modelled
+        for store in self.stores:
+            assert self._scanned(store, a, b) == modelled
+        self.sizes.append((self.clock(), log_of(subject).size()))
+        self.checkpoints += 1
+
+    def _meet(self, resend: list[tuple[Any, ...]] | None) -> None:
+        """Every read and write `_compare` makes on the live stores, in its order,
+        once a child has compared a copy of them.
+
+        A read may leave something behind (a cache, a position; a segment a
+        local start skipped counts as read from its first read on, and is then
+        checked as it is deleted), and so may a refused write. In the child
+        that goes with the copy, and a store that is wrong only after being
+        read would pass. So the run goes on with stores that met the same
+        calls, and the next hour's child compares them. After the fork, never
+        before: a call here may mend what the compare is to find, as a write
+        refreshes what an idle store would answer wrongly.
+
+        The answers are the child's to judge; only what must hold for the
+        script to go on is asserted here. Options were the calls that are known
+        to leave something today (cheaper, and wrong with the next cache) or
+        all of them (this, held by test_stores_compared_in_a_child_meet_the_same_calls).
+        """
+        subject = self.stores[0]
+        for store in self.stores:
+            list(store.pending)
+        for store in self.stores:
+            store.status_view()
+        assert not any(s.compaction_write(start, []) for s in self.stores for start in self.seen)
+        if resend is not None:
+            subject.latest({})
+            subject.read_series({}, 0, 2**63)
+            for result in self._do(lambda store: store.append_batch(resend)):
+                assert _answered(result)[2] == 0
+
+    def _compare(
+        self, sent: list[list[Notification]], resend: list[tuple[Any, ...]] | None
+    ) -> None:
+        """The stores as they are now, against each other, the model and a restart.
+        `sent`: what each notifier sent since the last hour; `resend`: what is
+        sent again this hour, when the stores are compared with a reopened copy."""
         subject, twin = self.stores
         now = self.clock()
         # The twin decided, delivered, audited and reports the same. What was
         # sent is compared as it grows, the audit as its file: the same
         # entries make the same bytes, and comparing bytes costs no decode
         # (the store's audit() reads the whole file; reopen() compares that).
-        sent = [notifier.sent[self.compared :] for notifier in self.notifiers]
         assert [restart_tools.plain(n) for n in sent[0]] == [
             restart_tools.plain(n) for n in sent[1]
         ]
-        self.compared += len(sent[0])
         assert [restart_tools.plain(n) for n in subject.pending] == [
             restart_tools.plain(n) for n in twin.pending
         ]
@@ -1203,8 +1297,6 @@ class TimeLapse:
                 assert newest >= self.cutoff
             else:  # a forced delete may leave a segment of facts alone oldest
                 assert newest is None or newest >= self.cutoff
-        # A random window within what retention keeps reads as the model
-        # says, on both.
         # `latest`, live, is what a store reopened now answers (live equals
         # restart, ADR 0029): the subject's log copied and opened at the
         # same time, so nothing of
@@ -1214,7 +1306,7 @@ class TimeLapse:
         # rolls either way: retention runs at the next batch's roll, as
         # live). A notifier that is up, so the copy's start delivers what it
         # owes quietly, to nobody.
-        if self.checkpoints % self.reopen_every == 0:
+        if resend is not None:
             reopened = open_store(
                 _copy_medium(self.media[0]), self._config(), restart_tools.Notifier(), Clock(now)
             )
@@ -1227,7 +1319,7 @@ class TimeLapse:
                 # and the model's samples from where retention promises to
                 # keep them. Not the twin's whole read too: it scans a day
                 # of `.seg` every time, and the twin is compared with the
-                # subject on every window read below.
+                # subject on every window read (checkpoint).
                 whole = self._plain(subject.read_series({}, 0, 2**63))
                 assert whole == self._plain(reopened.read_series({}, 0, 2**63))
                 assert self._as_model(whole) == self._modelled(self._kept_from(), 2**63)
@@ -1237,30 +1329,12 @@ class TimeLapse:
                 # deleted its segment). Never written, as its time is not
                 # after the series' newest: the run goes on unchanged. To
                 # both stores, which answer alike (_do keeps them in step).
-                resend = self._resend(now)
                 expected = _answered(reopened.append_batch(resend))
                 for result in self._do(lambda store: store.append_batch(resend)):
                     assert _answered(result) == expected
                 assert expected[2] == 0
-                if resend and self.forced.starts:
-                    self.resent_after_forced += 1
             finally:
                 reopened.close()
-            self.latest_compared += 1
-        self.checkpoints += 1
-        self._held_bounded(subject)
-        a = self.rng.randrange(self._kept_from(), now + 1)
-        b = a + self.rng.randrange(1, 2 * _HOUR)
-        self.window = (a, b)
-        modelled = self._modelled(a, b)
-        read = [self._plain(store.read_series({}, a, b)) for store in self.stores]
-        # The read API's own answer, order and IDs included, is the twin's:
-        # `.col` segments read through their index as `.seg` ones by a scan.
-        assert read[0] == read[1]
-        assert self._as_model(read[0]) == modelled
-        for store in self.stores:
-            assert self._scanned(store, a, b) == modelled
-        self.sizes.append((now, log_of(subject).size()))
 
     def _held_bounded(self, subject: TimeSeriesStore) -> None:
         """The registry's memory is bounded by the hot tail, not the TTL: at most
@@ -1317,19 +1391,24 @@ class Hour:
 
 def _run(lapse: TimeLapse, hours: list[Hour]) -> None:
     t = _EPOCH
-    for hour in hours:
-        for i in range(_HOUR // _SCRAPE):
-            if not hour.gap[0] <= i * _SCRAPE // 60_000 < hour.gap[1]:
-                lapse.scrape(t, hour.hosts)
-            t += _SCRAPE
-        lapse.clock.now = t - 1  # the hour's end, scraped or not
-        lapse.checkpoint()
-        if hour.drop is not None:
-            lapse.drop(hour.drop)
-        if hour.add_check:
-            lapse.add_check()
-        if hour.reopen:
-            lapse.reopen()
+    for n, hour in enumerate(hours):
+        try:
+            for i in range(_HOUR // _SCRAPE):
+                if not hour.gap[0] <= i * _SCRAPE // 60_000 < hour.gap[1]:
+                    lapse.scrape(t, hour.hosts)
+                t += _SCRAPE
+            lapse.clock.now = t - 1  # the hour's end, scraped or not
+            lapse.checkpoint()
+            if hour.drop is not None:
+                lapse.drop(hour.drop)
+            if hour.add_check:
+                lapse.add_check()
+            if hour.reopen:
+                lapse.reopen()
+        except Exception as error:
+            # A child's failure names its own hour, and is heard in a later one.
+            error.add_note(f"the script was in hour {n}")
+            raise
 
 
 def _hosts(hour: int, series: int) -> tuple[int, ...]:
@@ -1347,11 +1426,22 @@ def _hosts(hour: int, series: int) -> tuple[int, ...]:
 
 # The long run is opt-in (`-m timelapse`, deselected by pytest's addopts): a
 # week over 36 series and 200 drawn scripts here, the same two through the
-# Compactor in tests/test_compactor.py. The four took 22:43 together on an M3
-# Pro (single-threaded, under a background load); CI runs them nightly
-# (.github/workflows/nightly.yml, which says what a runner may take). The
-# default suite keeps two days.
+# Compactor in tests/test_compactor.py. The two weeks took 24 and 18 minutes in
+# one process, and take 9 each with their hours compared in children
+# (time_lapse), side by side on 10 CPUs under `-n logical --dist worksteal`; CI
+# runs them nightly (.github/workflows/nightly.yml). The default suite keeps two
+# days.
 _LONG = pytest.mark.timelapse
+
+# How many of a fixed run's compares go on at once beside it. An hour's compare
+# in the week takes longer than the hour's script, so one at a time would hold
+# the script up. Half the CPUs each: under `-m timelapse` the two weeks outlast
+# the other three tests and then have the machine to themselves. In the gate,
+# where every CPU has a worker of its own, the two-day run's few children only
+# move the same work forward. Not divided by pytest-xdist's workers: `-n logical`
+# starts one for each CPU, also when most have no test, and the share would be
+# one.
+_COMPARING = max(1, (os.process_cpu_count() or 1) // 2)
 
 
 @pytest.mark.parametrize(
@@ -1362,6 +1452,23 @@ def test_time_lapse(days: int, series: int) -> None:
     time_lapse(days, series)
 
 
+@contextlib.contextmanager
+def _short_diffs() -> Iterator[None]:
+    """No `CI` in the environment, for this process and the children it forks.
+
+    With it pytest explains a failed `==` by the whole diff, however long. For
+    a time-lapse's lists that took 8 minutes and 69 MB, and a child past its
+    wait would be reported as hanging, without a value. Without it the first
+    difference is shown in seconds. Hypothesis draws the same examples: the
+    profile `CI` chooses is loaded with tests/conftest.py, before any test.
+    Options were comparing through a function that finds the first difference
+    (at every assertion, and pytest's own explanation lost) or this."""
+    with pytest.MonkeyPatch.context() as environment:
+        environment.delenv("CI", raising=False)
+        yield
+
+
+@_short_diffs()
 def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) -> TimeLapse:
     """The fixed time-lapse and its final assertions; the lapse, closed.
 
@@ -1376,9 +1483,8 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
     # a checkpoint every hour; a restart every day at a drawn hour, an
     # operator's drop every day after the first, a check added once.
     #
-    # Why two days and 12 series by default: CI time (some 26 s here, of
-    # about 34 s for this file, with every restart held to a full read; a
-    # first draft of 3 days and 24 series took 49 s, without it). Python
+    # Why two days and 12 series by default: the gate's time (48 s in one process,
+    # about 41 s with the compares in children, both in the gate on 10 CPUs). Python
     # writes a sample in some 15 µs per store and builds a `.col` for about
     # half as much again; the run writes ~100k samples to
     # each of two stores, and on top come the hourly window reads (each
@@ -1406,19 +1512,27 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
     reopen_at = {24 * day + rng.randrange(2, 24) for day in range(days)}
     # An operator's drop: a host still scraped, so it comes back new.
     drops = {24 * day + 6: 4 + day for day in range(1, days)}
-    _run(
-        lapse,
-        [
-            Hour(
-                _hosts(hour, series),
-                drop=drops.get(hour),
-                # A check that warms up from the hot tail, all before it `.col`.
-                add_check=hour == 34,
-                reopen=hour in reopen_at,
-            )
-            for hour in range(hours)
-        ],
-    )
+    script = [
+        Hour(
+            _hosts(hour, series),
+            drop=drops.get(hour),
+            # A check that warms up from the hot tail, all before it `.col`.
+            add_check=hour == 34,
+            reopen=hour in reopen_at,
+        )
+        for hour in range(hours)
+    ]
+    # Every hour is compared in a child, beside the hours after it: a fork is
+    # the stores as they were at the hour's end, and `ingest` has no second
+    # thread a fork would lose (docs/adr/0072). The drawn runs below compare in
+    # this process: Hypothesis tells one failure from another by its type and
+    # the line that raised it, and every child's is raised from one line, so it
+    # could shrink one failure into another. They also hold the coverage: what
+    # a child reaches is not counted.
+    # The wait only ends a hang: an hour's compare takes seconds.
+    with Forked(limit=_COMPARING, wait_s=600) as forked:
+        lapse.beside = forked
+        _run(lapse, script)
     subject, twin = lapse.stores
     # Every mechanism was reached: rolls and compactions, retention by
     # TTL, TTL and operator drops, the check added, the restarts.
@@ -1462,6 +1576,74 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
     lapse.verify()
     lapse.close()
     return lapse
+
+
+def test_stores_compared_in_a_child_meet_the_same_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Reads and writes reach the live stores in the order and with the windows
+    # they do when the run compares in this process (_meet), and after the fork:
+    # sent before it, a resend would refresh a store that answers stale while idle.
+    calls: list[tuple[Any, ...]] = []
+
+    def live(which: str, opener: Callable[..., TimeSeriesStore]) -> Callable[..., TimeSeriesStore]:
+        """`opener`, its stores noting each call made on them, and on their logs."""
+
+        def note(name: str, *args: Any) -> None:
+            # A batch, and a hash, by its length: a `.col`'s hold the log's random ID.
+            calls.append(
+                (which, name, *(len(a) if isinstance(a, list | tuple | bytes) else a for a in args))
+            )
+
+        def opened(*args: Any, **kwargs: Any) -> TimeSeriesStore:
+            store = opener(*args, **kwargs)
+            notes[store] = note
+            log = log_of(store)
+            vars(log)["replay"] = spy(log.replay, functools.partial(note, "replay"))
+            # Every public method, so that a call added to `_compare` alone is seen.
+            for name in dir(TimeSeriesStore):
+                if not name.startswith("_") and callable(getattr(TimeSeriesStore, name)):
+                    vars(store)[name] = spy(getattr(store, name), functools.partial(note, name))
+            return store
+
+        return opened
+
+    # `pending` is a property, which no store can have of its own.
+    notes: dict[TimeSeriesStore, Callable[[str], None]] = {}
+    real = TimeSeriesStore.pending
+
+    def pending(store: TimeSeriesStore) -> Any:
+        if store in notes:
+            notes[store]("pending")
+        return real.__get__(store)
+
+    monkeypatch.setattr(TimeSeriesStore, "pending", property(pending))
+    # The reopened copies and the full-read oracles come from other openers.
+    for which in ("open_test_configured_store", "open_keeping_store"):
+        monkeypatch.setitem(globals(), which, live(which, globals()[which]))
+
+    class Noting(Forked):
+        @override
+        def check(self, name: str, body: Callable[[], None]) -> None:
+            super().check(name, body)
+            calls.append(("check", name))
+
+    def met(beside: Forked | None) -> list[tuple[Any, ...]]:
+        calls.clear()
+        lapse = TimeLapse(ttl=2 * _HOUR, segment_size=16 << 10, seed=1, reopen_every=2)
+        lapse.beside = beside
+        hosts = (0, 1, 2)
+        _run(
+            lapse, [Hour(hosts), Hour(hosts, reopen=True), Hour(hosts, add_check=True), Hour(hosts)]
+        )
+        lapse.close()
+        return list(calls)
+
+    alone = met(None)
+    with Noting(limit=2, wait_s=600) as forked:
+        beside = met(forked)
+    assert [call for call in beside if call[0] != "check"] == alone
+    # The first call of an hour's compare, and of a restart's.
+    first = [after[1] for call, after in itertools.pairwise(beside) if call[0] == "check"]
+    assert first == ["pending"] * 6
 
 
 @st.composite
@@ -1531,6 +1713,7 @@ def test_time_lapse_drawn_long(
     drawn(hours, limit, debounces=debounces)
 
 
+@_short_diffs()
 def drawn(
     hours: list[Hour],
     limit: int | None,
@@ -1555,3 +1738,23 @@ def drawn(
     finally:
         lapse.close()
     return lapse
+
+
+@pytest.mark.parametrize(
+    "run",
+    [lambda lapse: time_lapse(2, 12, lapse), lambda lapse: drawn([], None, lapse)],
+    ids=["fixed", "drawn"],
+)
+def test_a_time_lapse_explains_a_failure_briefly_under_ci(
+    monkeypatch: pytest.MonkeyPatch, run: Callable[[type[TimeLapse]], object]
+) -> None:
+    class Fails(TimeLapse):
+        def __init__(self, **_: Any) -> None:
+            assert list(range(1000)) == [-1]
+
+    monkeypatch.setenv("CI", "true")
+    with pytest.raises(AssertionError) as raised:
+        run(Fails)
+    assert "At index 0 diff: 0 != -1" in str(raised.value)
+    assert len(str(raised.value).splitlines()) < 20
+    assert os.environ["CI"] == "true"

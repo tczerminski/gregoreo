@@ -1,8 +1,8 @@
+import contextlib
 import http.client
 import random
 import struct
 import threading
-import tracemalloc
 import urllib.error
 import urllib.request
 from collections.abc import Iterable, Iterator, Mapping
@@ -40,8 +40,9 @@ from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application.store import TimeSeriesStore
 from tests.background import in_background
 from tests.rw_reference import encode_write_request
-from tests.serving import serving_store
+from tests.serving import WAIT, serving_store, woken_and_stopped
 from tests.stores import log_of, open_disk_store
+from tests.traced_memory import traced_peak
 
 
 def test_parses_labels_value_and_timestamp() -> None:
@@ -105,8 +106,11 @@ def server(tmp_path: Path) -> Iterator[tuple[str, TimeSeriesStore, _Recorder]]:
     recorder = _Recorder()
     check = Check("hot", {"job": "api"}, threshold=0.9)
     store = open_disk_store(tmp_path / "data", [check], recorder)
-    with serving_store(store) as (url, _, _):
+    with serving_store(store) as (url, serving, _):
         yield url, store, recorder
+        # Saves each test here the idle loop's half second. A stop that no
+        # client follows is tests/test_serve_loop.py's.
+        woken_and_stopped(serving)
 
 
 def _post(url: str, body: str) -> tuple[int, str]:
@@ -202,14 +206,14 @@ def test_serve_without_a_ready_callback_just_serves(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(http_ingest.IngestServer, "server_activate", activated)
     serving = in_background(serve, open_memory_store(MemoryMedium()), port=0)
-    assert listening.wait(5), "serve did not listen within 5 s"
+    assert listening.wait(WAIT), "serve never listened"
     [server] = servers
     host, port = server.server_address[:2]
     assert host == "127.0.0.1"
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as r:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=WAIT) as r:
         assert r.read() == b"OK"
     server.stop()
-    serving.result(5)
+    serving.result(WAIT)
 
 
 # --- Prometheus remote write 1.0 at /api/v1/write (docs/adr/0033) ---------------
@@ -292,11 +296,10 @@ def test_missing_content_type_is_remote_write_1_0(
     # http.client, because urllib adds a form Content-Type to any POST with data.
     body = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))])
     host, port = url.removeprefix("http://").split(":")
-    conn = http.client.HTTPConnection(host, int(port), timeout=5)
-    conn.request("POST", WRITE_PATH, body=body, headers={"Content-Encoding": "snappy"})
-    response = conn.getresponse()
-    assert (response.status, response.read()) == (204, b"")
-    conn.close()
+    with contextlib.closing(http.client.HTTPConnection(host, int(port), timeout=WAIT)) as conn:
+        conn.request("POST", WRITE_PATH, body=body, headers={"Content-Encoding": "snappy"})
+        response = conn.getresponse()
+        assert (response.status, response.read()) == (204, b"")
     assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
 
 
@@ -363,16 +366,15 @@ def test_body_over_limit_is_413(
     # Only the header claims the size: the server must refuse on it, before
     # reading (or receiving) a byte of the body.
     host, port = url.removeprefix("http://").split(":")
-    conn = http.client.HTTPConnection(host, int(port), timeout=5)
-    conn.putrequest("POST", WRITE_PATH)
-    conn.putheader("Content-Type", PROTOBUF)
-    conn.putheader("Content-Encoding", "snappy")
-    conn.putheader("Content-Length", str(MAX_BODY + 1))
-    conn.endheaders()
-    response = conn.getresponse()
-    assert response.status == 413
-    assert f"body of {MAX_BODY + 1} bytes, limit is {MAX_BODY}" in response.read().decode()
-    conn.close()
+    with contextlib.closing(http.client.HTTPConnection(host, int(port), timeout=WAIT)) as conn:
+        conn.putrequest("POST", WRITE_PATH)
+        conn.putheader("Content-Type", PROTOBUF)
+        conn.putheader("Content-Encoding", "snappy")
+        conn.putheader("Content-Length", str(MAX_BODY + 1))
+        conn.endheaders()
+        response = conn.getresponse()
+        assert response.status == 413
+        assert f"body of {MAX_BODY + 1} bytes, limit is {MAX_BODY}" in response.read().decode()
     assert _wal_bytes(tmp_path) == before
 
 
@@ -383,14 +385,13 @@ def test_a_content_length_that_is_not_a_size_is_400(
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     host, port = url.removeprefix("http://").split(":")
-    conn = http.client.HTTPConnection(host, int(port), timeout=5)
-    conn.putrequest("POST", WRITE_PATH)
-    conn.putheader("Content-Length", length)
-    conn.endheaders()
-    response = conn.getresponse()
-    assert response.status == 400
-    assert f"Content-Length {length!r} is not a size" in response.read().decode()
-    conn.close()
+    with contextlib.closing(http.client.HTTPConnection(host, int(port), timeout=WAIT)) as conn:
+        conn.putrequest("POST", WRITE_PATH)
+        conn.putheader("Content-Length", length)
+        conn.endheaders()
+        response = conn.getresponse()
+        assert response.status == 400
+        assert f"Content-Length {length!r} is not a size" in response.read().decode()
     assert _wal_bytes(tmp_path) == before
 
 
@@ -399,7 +400,7 @@ def _raw_post(
 ) -> tuple[int, str]:
     """POST with exactly these headers: http.client adds no Content-Length of its own."""
     host, port = url.removeprefix("http://").split(":")
-    conn = http.client.HTTPConnection(host, int(port), timeout=5)
+    conn = http.client.HTTPConnection(host, int(port), timeout=WAIT)
     try:
         conn.putrequest("POST", path)
         for name, value in headers.items():
@@ -682,12 +683,11 @@ def test_vmagent_protocol_probe_with_a_refusable_request_is_refused(
     # The probe is read like any request first: Content-Length is checked.
     url, _, _ = server
     host, port = url.removeprefix("http://").split(":")
-    conn = http.client.HTTPConnection(host, int(port), timeout=5)
-    conn.putrequest("POST", WRITE_PATH + "?get_vm_proto_version=1")
-    conn.putheader("Content-Length", "many")
-    conn.endheaders()
-    assert conn.getresponse().status == 400
-    conn.close()
+    with contextlib.closing(http.client.HTTPConnection(host, int(port), timeout=WAIT)) as conn:
+        conn.putrequest("POST", WRITE_PATH + "?get_vm_proto_version=1")
+        conn.putheader("Content-Length", "many")
+        conn.endheaders()
+        assert conn.getresponse().status == 400
 
 
 def test_vmagent_zstd_is_written_and_answered_204(
@@ -798,12 +798,7 @@ def test_zstd_bomb_with_declared_size_is_413_before_decoding(
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     body = _frame_header(size=MAX_DECOMPRESSED + 1)  # 14 bytes asking for 64 MiB + 1
-    tracemalloc.start()
-    try:
-        status, text = _rw(url, body, encoding="zstd")
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
+    (status, text), peak = traced_peak(lambda: _rw(url, body, encoding="zstd"))
     assert status == 413
     assert f"declares {MAX_DECOMPRESSED + 1} bytes, limit is {MAX_DECOMPRESSED}" in text
     assert peak < 1024 * 1024  # nothing like 64 MiB was ever allocated
@@ -822,12 +817,7 @@ def test_zstd_bomb_without_declared_size_is_413(
     parts = [compressor.compress(chunk) for _ in range(16)]  # 4x the limit, in all
     body = b"".join([*parts, compressor.flush()])
     assert len(body) < 10_000
-    tracemalloc.start()
-    try:
-        status, text = _rw(url, body, encoding="zstd")
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
+    (status, text), peak = traced_peak(lambda: _rw(url, body, encoding="zstd"))
     assert status == 413
     assert f"zstd frame decodes to more than {MAX_DECOMPRESSED} bytes" in text
     # Decoding stopped at the limit + 1 (a buffer and its resized copy: under

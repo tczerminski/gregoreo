@@ -31,7 +31,7 @@ from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
-from tests.disk_faults import ALLOCATING, CachingOps, for_each_syscall_failure
+from tests.disk_faults import ALLOCATING, CachingOps, Unsynced, for_each_syscall_failure
 from tests.explain_store import Receipts
 from tests.serving import Exited, post_body, start_serving
 from tests.stores import log_of, open_test_store, with_log
@@ -132,18 +132,6 @@ def _scenario(journal: Journal) -> Callable[[CachingOps], None]:
                 journal.send(s, t)
 
     return scenario
-
-
-class Unsynced(FileOps):
-    """The real calls, but no sync: what the check's own restart writes needn't last."""
-
-    @override
-    def fsync(self, fd: int) -> None:
-        pass
-
-    @override
-    def sync_directory(self, path: str | os.PathLike[str]) -> None:
-        pass
 
 
 def _recovered(root: str | PathLike[str]) -> tuple[dict[Labels, tuple[int, float]], list[Sample]]:

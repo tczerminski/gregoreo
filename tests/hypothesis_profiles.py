@@ -5,7 +5,7 @@ Three: Hypothesis' default (local runs: random, with the example database);
 which the final review, the pre-PR gate and the nightly CI run
 (.github/workflows/nightly.yml) use:
 
-    GREGOREO_HYPOTHESIS=deep uv run pytest -q
+    GREGOREO_HYPOTHESIS=deep uv run pytest -q -n logical --dist worksteal
 
 Why a deep profile at all. The fast gate runs every machine at a few dozen
 examples so that it stays a gate people run before each commit; a rare

@@ -41,7 +41,7 @@ from tests.page_tools import (
     timeline_lsns,
 )
 from tests.stores import open_disk_store
-from tests.test_live_shard import audit_writer, fired, live_of, restored, wait_until
+from tests.test_live_shard import KEEPALIVE, audit_writer, fired, live_of, restored, wait_until
 from tests.test_query_http import KEY_A, SseClient, get, serving
 
 # The static files.
@@ -349,9 +349,9 @@ def test_every_stream_starts_with_the_reader_state(tmp_path: Path) -> None:
     with audit_writer(data) as audit, live_of(data) as live:
         audit.append(restored(1))
         live.tick()
-        events, thread = follow_events(live, keepalive=60)
+        events, thread = follow_events(live, keepalive=KEEPALIVE)
         wait_until(lambda: len(events) == 1)
-        late, late_thread = follow_events_after(live, (-1, -1), keepalive=60)
+        late, late_thread = follow_events_after(live, (-1, -1), keepalive=KEEPALIVE)
         wait_until(lambda: len(late) == 2)
         live.stop()
         thread.join(5)
@@ -364,7 +364,7 @@ def test_every_stream_starts_with_the_reader_state(tmp_path: Path) -> None:
 
 
 def _events(seen: list[Event | None]) -> list[Event]:
-    """The events a follower was sent, where no keepalive came (the tests' is 60 s)."""
+    """The events a follower was sent, where no keepalive came (the tests' is KEEPALIVE)."""
     assert None not in seen
     return [e for e in seen if e is not None]
 
@@ -387,7 +387,7 @@ def test_a_change_of_only_the_reader_state_is_pushed(tmp_path: Path) -> None:
     with open_explorer(data, None) as explorer, open_series_cache(data) as cache:
         live = LiveShard(explorer, cache)
         live.tick()
-        events, thread = follow_events(live, keepalive=60, coalesce=0.01)
+        events, thread = follow_events(live, keepalive=KEEPALIVE, coalesce=0.01)
         wait_until(lambda: len(events) == 1)  # the state on connect
 
         def broken(_max_writes: int | None = None) -> NoReturn:
@@ -413,7 +413,7 @@ def test_the_first_catch_up_is_a_reader_change_too(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data) as live:
         audit.append(restored(1))
-        events, thread = follow_events(live, keepalive=60, coalesce=0.01)
+        events, thread = follow_events(live, keepalive=KEEPALIVE, coalesce=0.01)
         wait_until(lambda: live.followers == 1)
         wait_until(lambda: len(events) == 1)
         live.tick()

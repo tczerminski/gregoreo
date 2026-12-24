@@ -3,7 +3,6 @@ commits, the forms a recovery finds and refuses, and deletion beside an open job
 
 import hashlib
 import struct
-import tracemalloc
 import weakref
 from collections.abc import Callable
 from dataclasses import replace
@@ -46,6 +45,7 @@ from tests.stores import events_from, forget, locked_reader, open_test_store
 from tests.stores import forget as _forget
 from tests.test_compacted import stream_records, with_offsets
 from tests.test_quarantine import copy_of
+from tests.traced_memory import traced_peak
 
 # --- compacted segments (.col) ----------------------------------------------
 #
@@ -556,12 +556,7 @@ def test_delete_of_a_seg_holds_none_of_its_samples() -> None:
     log = _recovered(m.crash())
     log.audit([])
     forget(log, 0)
-    tracemalloc.start()
-    try:
-        log.delete_segment(0)
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
+    _, peak = traced_peak(lambda: log.delete_segment(0))
     assert log.segments()[0].start > 0  # it went
     # Holding them: about 264 B a sample, 7.9 MB here. Streaming: a record's.
     assert peak < samples * 264 // 10, peak

@@ -5,6 +5,7 @@ model has no directory: which directory entries are synced and when, the
 one-writer lock, the names it lists and refuses, and stray files.
 """
 
+import contextlib
 import os
 import re
 from collections.abc import Callable
@@ -477,7 +478,8 @@ def test_a_compacted_segment_on_disk_is_recovered_strict_and_unsynced(tmp_path: 
         log.finish_recovery()
         before = list(log.replay(0))
         while (start := log.compactable()) is not None:
-            records = list(m.open(segment_name(start), start).recover(strict=True))
+            with contextlib.closing(m.open(segment_name(start), start)) as seg_file:
+                records = list(seg_file.recover(strict=True))
             built = compacted.build(log.log_id, start, records)
             log.begin_compaction(start)
             log.write_compaction(built.records)
@@ -489,7 +491,8 @@ def test_a_compacted_segment_on_disk_is_recovered_strict_and_unsynced(tmp_path: 
         # recovery to delete. Read for its header only, so not synced either
         # (as a stale catalog generation, docs/adr/0030).
         partial = log.segments()[2].start
-        records = list(m.open(segment_name(partial), partial).recover(strict=True))
+        with contextlib.closing(m.open(segment_name(partial), partial)) as seg_file:
+            records = list(seg_file.recover(strict=True))
         log.close()
         f = m.open(compacted_name(partial))
         list(f.recover())

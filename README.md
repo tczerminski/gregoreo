@@ -403,7 +403,7 @@ or alert history for good. gregoreo is tested the way
 [SQLite is](https://www.sqlite.org/testing.html)
 ([ADR 0024](docs/adr/0024-tested-like-sqlite.md)):
 
-- 100% branch coverage, enforced on every `pytest`;
+- 100% branch coverage, enforced, and reached without the fuzzer;
 - crash sweeps: a failure at every write, and a power cut at every system
   call against a model page cache; real processes killed with `kill -9`,
   and run over LazyFS;

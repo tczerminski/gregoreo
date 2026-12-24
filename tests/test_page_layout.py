@@ -875,9 +875,11 @@ def least_width(node: Node, screen: int, room: float) -> float:
 def test_the_path_wraps_between_crumbs_never_inside_one(board: Board) -> None:  # noqa: F811
     """The path may take more than one line on a phone, but a crumb is never
     broken: the list wraps (`display: flex`, `flex-wrap: wrap`) and each
-    crumb stays whole (`white-space: nowrap`, its own or inherited)."""
+    crumb stays whole (`white-space: nowrap`, its own or inherited). Its lines
+    stand nearer to each other than to what follows the path: they read as
+    one heading."""
     from tests.test_layout_fit import nowrap
-    from tests.test_page_top import cascaded
+    from tests.test_page_top import box_side, cascaded, css_length, font_px
 
     for html in board.pages():
         page = tree(html)
@@ -886,6 +888,10 @@ def test_the_path_wraps_between_crumbs_never_inside_one(board: Board) -> None:  
         for screen in ROOM:
             assert cascaded(ol, "display", screen) == "flex", screen
             assert cascaded(ol, "flex-wrap", screen) == "wrap", screen
+            between = css_length(
+                cascaded(ol, "row-gap", screen) or "0", font_px(ol, screen), screen
+            )
+            assert between < box_side(ol.up(), "margin-bottom", screen), (screen, between)
             for li in items:
                 assert nowrap(li, screen), (screen, li.text())
 

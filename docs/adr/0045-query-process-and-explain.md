@@ -17,7 +17,10 @@
   position of a fact's cause and the old values collide with a cause's
   words; a relation belongs to the pair (fact, episode) and exists only
   in an episode's fact list, never in the WAL or the audit; and the
-  `cause` string becomes an object, `signature` and `roles`.
+  `cause` string becomes an object, `signature` and `roles`. Amended
+  2026-12-23 by [0076](0076-the-gates-run-in-parallel.md): the fast gate
+  in "The pre-PR gate" holds 100% branch coverage without the fuzz file,
+  which runs beside it with no coverage, not in a second full run.
 - Date: 2026-12-14
 - Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
   query process exists: its first cut explains alerts; PromQL is still

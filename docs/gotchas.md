@@ -980,3 +980,78 @@ test here, and to the Rust port, which is tested against this version.
   `bench/corpus_collect.py`, `wait_healthy` in `bench/stack.py`,
   `measure_vm` in `bench/corpus_compare.py`;
   `tests/unclosed_answers.py` finds what a poll left open.
+
+### A socket a test leaves open fails another test
+
+- **You might expect:** a test that fails before it closes its client is the
+  one test reported.
+- **What happens instead:** the socket stays open until its finaliser runs,
+  often during a later test in the same process. The finaliser warns
+  (`ResourceWarning`), a warning is an error here, and that later test fails
+  too, or alone where the first one passed. Under pytest-xdist the bystander
+  is some later test of the same worker, so it changes from run to run.
+- **What happened:** `test_shutdown_ends_the_streams` failed on a race of its
+  own, and `test_read_series_is_the_same_in_every_form_and_as_written`, in
+  another file and with no socket in it, failed beside it.
+- **Rule:** what a test opens is closed however the test ends:
+  `contextlib.closing`, an `ExitStack`, or a fixture that closes what is left.
+  When a test fails on an unclosed socket it never opened, look at the tests
+  that ran before it in that worker; `python -X tracemalloc=25` makes the
+  warning say where the socket was opened.
+- **Where:** `_clients_closed` in `tests/test_serve_loop.py`, `SseClient` in
+  `tests/test_query_http.py`; ADR
+  [0076](adr/0076-the-gates-run-in-parallel.md).
+
+### A record file a test leaves open warns of nothing
+
+- **You might expect:** a forgotten record file is reported as a forgotten
+  socket or `open()` file is, by a `ResourceWarning` when it is collected.
+- **What happens instead:** a record file (`WriteAheadLog`) holds the bare
+  number `os.open` returned. Python knows no owner for it, so collecting the
+  object closes nothing and says nothing: only `close()` does. The open files
+  add up over the tests of one process, until `select.select` refuses a
+  descriptor of 1024 or more in a test that leaked nothing.
+- **What happened:** the cases of a crash sweep left about 8,500 open, and two
+  tests of the compactor failed in some parallel runs and not in others.
+- **Rule:** close what `open` gave, in a `finally` or a `with`. A test that
+  leaves a file open now fails by the file's name. To wait on a descriptor use
+  `select.poll` or `selectors`, which have no such limit.
+- **Where:** `_files_closed` in `tests/conftest.py`, `tests/test_leaks.py`;
+  ADR [0076](adr/0076-the-gates-run-in-parallel.md).
+
+### A check moved to a copy of the store asks less than it did
+
+- **You might expect:** a time-lapse that compares in a forked child, on an
+  exact copy of the stores, checks what it checked before, only sooner.
+- **What happens instead:** a read is not without effect on the store it reads:
+  it may fill a cache, or mark a segment as read, which has it checked when it
+  is deleted. In a child that is lost, so the live store goes on as if nobody
+  had read it. And whatever the test does to the live store before the fork,
+  a write above all, may mend what the compare was to find.
+- **What happened:** the first version passed with two planted defects the old
+  one had caught, and most deleted segments were no longer checked. Every
+  assertion was still there.
+- **Rule:** fork first, then make the same calls on the live store, in the same
+  order. A faster check is held to the old one by planted defects, not by a
+  sound run that gives the same bytes.
+- **What to do** when a time-lapse fails with "not forked beside the threads":
+  an earlier test of the same worker left a thread running. Look for the
+  thread's owner by the name in the message, not at the time-lapse.
+- **Where:** `TimeLapse` in `tests/test_compaction_store.py`
+  (`test_stores_compared_in_a_child_meet_the_same_calls`), `tests/forked.py`;
+  ADR [0077](adr/0077-a-time-lapse-compares-in-a-forked-child.md).
+
+### `tracemalloc`'s peak counts what earlier tests still hold
+
+- **You might expect:** a test that starts `tracemalloc`, does its work and
+  reads the peak has measured its work.
+- **What happens instead:** where tracing was on already (`python -X
+  tracemalloc`, used to find who left a socket open), `start()` changes
+  nothing, and the peak counts everything allocated since the process began
+  and still held. A bound of 1 MiB on refusing a zstd bomb failed at 54 MB,
+  with nothing wrong in the refusal. Which tests came before decides the
+  number, and under pytest-xdist that changes from run to run.
+- **Rule:** measure from a baseline: reset the peak, read what is held now,
+  do the work, and subtract. `traced_peak` does that, and leaves a run that
+  was tracing still tracing.
+- **Where:** `tests/traced_memory.py` and its callers.

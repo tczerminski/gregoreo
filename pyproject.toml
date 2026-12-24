@@ -9,7 +9,9 @@ dependencies = []
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
-# The coverage gate runs with every pytest, locally and in CI (docs/adr/0024).
+# The coverage gate runs with every pytest, locally and in CI (docs/adr/0024),
+# but for the gates' run of the fuzzer's file, which passes --no-cov
+# (docs/adr/0076).
 # The container tests (tests/containers) are deselected: they need a container
 # runtime and minutes, and sit outside the gate. `-m containers` runs them
 # (a later -m replaces this one), with --no-cov. The same for the tests that
@@ -19,19 +21,25 @@ testpaths = ["tests"]
 # And the LazyFS power cuts (`-m lazyfs`, tests/lazyfs): a Linux container
 # with FUSE, built by the test; their code runs in it, outside this process.
 # And the long time-lapses (`-m timelapse`, tests/test_compaction_store.py):
-# minutes of simulated weeks, run nightly; every line they reach the short
-# ones reach too, so the gate needs none of them.
+# minutes of simulated weeks, run in the final review of a branch and nightly;
+# every line they reach the short ones reach too, so the gate needs none of them.
 # And the page script's node harness (`-m js`, tests/test_shard_js.py): it
 # needs node, which the gate's environment doesn't have; skipped without it.
+# No `-n` here: a command that runs the whole suite asks pytest-xdist for
+# workers itself. Each worker imports and collects before its first test,
+# which one file run by hand would pay for and not win back (docs/adr/0076).
 addopts = '--cov --cov-report=term-missing -m "not containers and not process and not lazyfs and not timelapse and not js"'
 # A warning is an error (ADR 0068): one left as a warning is read by nobody
 # until it becomes the bug it warned of.
 filterwarnings = ["error"]
 # A test that hangs prints every thread's stack once it has run this long
-# (pytest's own faulthandler, no dependency), so a hung gate says where it
-# waits. It does not stop the test. Above the longest single test, a
-# time-lapse (the five of `-m timelapse` take about 28 minutes together).
-faulthandler_timeout = 1800
+# (pytest's own faulthandler, no dependency). CI cancels the gates' job after
+# 45 minutes, and a hung gate must say where it waits before that. The time
+# runs from the hung test's own start, which may be late in the job, so 600 s
+# and not something just under the 45 minutes. It only prints and stops
+# nothing: a sound test that takes longer (a deep property test, say) costs a
+# stack in the log. The gate's longest takes about 41 s.
+faulthandler_timeout = 600
 markers = [
     "containers: real Prometheus and vmagent in containers (docs/adr/0024, Real senders)",
     "process: starts and kills real `python -m gregoreo` processes: ingest, query, deliver",
@@ -74,6 +82,7 @@ dev = [
     "protobuf>=7.37.0",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
+    "pytest-xdist>=3.9.0",
     "ruff>=0.17.6",
     "testcontainers>=4.15.0",
     # Stubs of the libraries the tests and the benchmark call that ship no

@@ -39,6 +39,7 @@ from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.domain.episodes import group_key
 from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.explain_store import WALL, A, B, Receipts, hot, shard_config
+from tests.serving import WAIT
 from tests.stores import open_disk_store
 from tests.test_series_cache_follower import DOUBT_NOTE
 
@@ -112,6 +113,7 @@ def audit_writer(data: Path) -> Iterator[AuditLog]:
     try:
         yield audit
     finally:
+        audit.close()
         medium.close()
 
 
@@ -123,7 +125,13 @@ def lsns_of(rows: Iterable[str]) -> list[int]:
     return [json.loads(line)["lsn"] for line in rows]
 
 
-def wait_until(predicate: Callable[[], object], timeout: float = 10.0) -> None:
+KEEPALIVE = 10 * WAIT
+"""A stream's keepalive in a test that means "woken": a follower wakes at its
+keepalive by itself, so one shorter than `wait_until`'s patience would repair a
+lost wake-up before the test could fail on it."""
+
+
+def wait_until(predicate: Callable[[], object], timeout: float = WAIT) -> None:
     deadline = time.monotonic() + timeout
     while not predicate():
         assert time.monotonic() < deadline, "timed out"

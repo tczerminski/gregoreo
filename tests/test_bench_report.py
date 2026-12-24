@@ -8,7 +8,9 @@ latency are not reported (its latency is its data-time delay plus its tick
 time: a cost by another name).
 """
 
+import copy
 import csv
+import functools
 import json
 import re
 import statistics
@@ -45,9 +47,17 @@ KEY_TABLE_HEADER = (
 
 
 def rows() -> list[dict[str, Any]]:
+    """`measured()`, a copy of the caller's own, which it may change."""
+    return copy.deepcopy(measured())
+
+
+@functools.cache
+def measured() -> list[dict[str, Any]]:
     """Push and two polls over a steady and a spike workload; the 60 s poll
-    ticks only twice, so the short-run caveat is written."""
-    out = []
+    ticks only twice, so the short-run caveat is written. Run once per
+    process: each run takes most of a second, and the tests read what the
+    report makes of one, not how two differ."""
+    out: list[dict[str, Any]] = []
     for scenario in ("steady", "spike"):
         workload = Workload.generate(scenario, n=20, duration=120, seed=7)
         results = [run_push(workload, "memory", k=2)]

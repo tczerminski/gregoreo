@@ -1118,8 +1118,8 @@ _BY_NAME = {
 }
 
 
-# Each example is one mypy run (about half a second): fewer examples than
-# a pure-Python fuzz, every shape still reached in a run (event counts).
+# Each example is one mypy run (about 30 ms, after its first): fewer examples
+# than a pure-Python fuzz, every shape still reached in a run (event counts).
 @settings(max_examples=examples(25), deadline=None)
 @given(st.lists(st.sampled_from(sorted(_SHAPES)), min_size=1, max_size=8))
 def test_the_guard_answers_generated_modules(shapes: list[str]) -> None:

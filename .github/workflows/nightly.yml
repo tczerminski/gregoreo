@@ -21,29 +21,32 @@ jobs:
   timelapse:
     # The long time-lapses of compaction and retention (`-m timelapse`): in
     # tests/test_compaction_store.py a simulated week over 36 series and
-    # some 200 drawn scripts, and in tests/test_compactor.py the same two
-    # with compaction through the Compactor. Deselected from CI's test job by
+    # some 200 drawn scripts, in tests/test_compactor.py the week and a run of
+    # two days with compaction through the Compactor, and
+    # tests/test_threshold_spelling.py. Deselected from CI's test job by
     # pytest's addopts, as the containers, process and lazyfs tests are.
     # Outside the coverage gate (--no-cov): the short time-lapses in the
     # gate reach the same lines. In the gates' image, as every test of
     # gregoreo runs on Linux only (docs/adr/0052), so a night's failure
     # reproduces in the `dev` service on the same CPython.
     runs-on: ubuntu-latest
-    # The four took 22:43 on an M3 Pro, single-threaded, under a background
-    # load (each compares the store with a reopened copy every simulated
-    # hour, and every restart with a full-read start), and 20:44 for the
-    # whole job on ubuntu-latest (run 49088649342, 2026-12-13). The
-    # timeout only guards against a hang, which must not hold the runner
-    # for GitHub's default of 6 hours. Options were 60 (under 3x the
-    # measured run: a slower runner day or a longer time-lapse fails for
-    # no fault) or 120, kept for that headroom.
+    # On every CPU, and the fixed ones compare each simulated hour in a forked
+    # child (docs/adr/0077): 526 s on 10 CPUs, against 2732 s in one process.
+    # That has not been measured on a runner, which has 4. In one process an
+    # earlier version took 20:44 for the whole job on ubuntu-latest (run
+    # 49088649342, 2026-12-13). The timeout only guards against a hang, which
+    # must not hold the runner for GitHub's default of 6 hours. 120 is kept
+    # from the run in one process until a runner's time is known.
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # In the gates' image (compose.yaml, docs/adr/0052), so a night's
       # failure reproduces in the `dev` service on the same CPython.
+      # faulthandler_timeout: the longest of them ran 1414 s in one process and
+      # 509 s on 10 CPUs, so on a runner a sound one may pass pyproject.toml's
+      # 600 s, and would print its stacks as if it hung.
       - name: Long time-lapses
-        run: docker compose --profile dev run --rm dev uv run --locked pytest -m timelapse --no-cov -v
+        run: docker compose --profile dev run --rm dev uv run --locked pytest -m timelapse -n logical --dist worksteal --no-cov -v -o faulthandler_timeout=1800
 
   deep:
     # Every property test with the deep Hypothesis profile
@@ -53,7 +56,9 @@ jobs:
     # chance every night rather than never. Outside the coverage gate
     # (--no-cov): coverage is the gate's, on its fixed examples. A failure
     # prints its falsifying example, which then becomes a permanent
-    # regression test in the gate.
+    # regression test in the gate. On every CPU, as the gates (docs/adr/0076):
+    # the same tests, only sooner. The timeout is the one of the run in one
+    # process: no parallel deep run on a runner has been measured.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -61,7 +66,7 @@ jobs:
       # In the gates' image, as the time-lapses: a falsifying example found
       # here must reproduce in the `dev` service on the same CPython.
       - name: Property tests, deep profile
-        run: docker compose --profile dev run --rm -e GREGOREO_HYPOTHESIS=deep dev uv run --locked pytest --no-cov -q
+        run: docker compose --profile dev run --rm -e GREGOREO_HYPOTHESIS=deep dev uv run --locked pytest --no-cov -q -n logical --dist worksteal
 
   codec-corpus:
     # `.col` against VictoriaMetrics on the committed real corpora
@@ -88,8 +93,10 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version-file: .tool-versions
+      # faulthandler_timeout: a sound replay takes up to 23 minutes or so, and at
+      # pyproject.toml's 600 s would print its stacks as if it hung.
       - name: Codec corpus against VictoriaMetrics
-        run: uv run --locked pytest -m containers --no-cov tests/containers/test_codec_corpus.py -s
+        run: uv run --locked pytest -m containers --no-cov tests/containers/test_codec_corpus.py -s -o faulthandler_timeout=3600
       # The test writes CORPUS.md and corpus.json under bench/results/; the
       # numbers must outlive the log. `if: always()`: a failed night's
       # partial reports are the evidence.

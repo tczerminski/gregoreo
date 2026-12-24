@@ -21,6 +21,7 @@ own handler; the seams (`data-*` attributes and elements) are in the task's
 contract and read by tests/board_tools.py.
 """
 
+import functools
 import hashlib
 import itertools
 import json
@@ -264,15 +265,28 @@ AA_TEXT = 4.5
 """WCAG 2 AA's least contrast for text under 18 px (the page's is 13 px)."""
 
 
+@functools.cache
+def _compound(text: str) -> tuple[str | None, tuple[str, ...]] | None:
+    """One compound selector (tag, `.class`, `#id`, `[attr]`, `[attr="v"]`) as
+    its tag, if it names one, and its other parts; None for any other text.
+    Read once per text: a page's geometry tries the same few hundred
+    selectors on its elements millions of times, and reading them again
+    each time was most of those tests' time."""
+    found = re.fullmatch(r"([a-zA-Z][\w-]*|\*)?((?:[.#][\w-]+|\[[^\]]+\])*)", text)
+    if found is None:
+        return None
+    return found[1], tuple(re.findall(r"[.#][\w-]+|\[[^\]]+\]", found[2]))
+
+
 def _compound_matches(compound: str, node: Node) -> bool:
-    """Whether one compound selector (tag, `.class`, `#id`, `[attr]`,
-    `[attr="v"]`) picks `node`."""
-    found = re.fullmatch(r"([a-zA-Z][\w-]*|\*)?((?:[.#][\w-]+|\[[^\]]+\])*)", compound)
+    """Whether one compound selector picks `node`."""
+    found = _compound(compound)
     if found is None or node.tag in ("#root", None):
         return False
-    if found[1] not in (None, "*", node.tag):
+    tag, parts = found
+    if tag not in (None, "*", node.tag):
         return False
-    for part in re.findall(r"[.#][\w-]+|\[[^\]]+\]", found[2]):
+    for part in parts:
         if part[0] == "." and part[1:] not in node.classes():
             return False
         if part[0] == "#" and node.attrs.get("id") != part[1:]:
@@ -301,9 +315,9 @@ def _previous_element(node: Node) -> Node | None:
     raise AssertionError("not among its parent's children")
 
 
-def _steps_match(steps: list[str], node: Node) -> bool:
+def _steps_match(steps: tuple[str, ...], node: Node) -> bool:
     """`steps` (compounds, each after its combinator: " " or "+") picks `node`."""
-    *before, last = steps
+    before, last = steps[:-1], steps[-1]
     if not _compound_matches(last.lstrip("+ "), node):
         return False
     if not before:
@@ -314,18 +328,26 @@ def _steps_match(steps: list[str], node: Node) -> bool:
     return any(_steps_match(before, at) for at in node.ancestors())
 
 
-def selector_matches(selector: str, node: Node) -> bool:
-    """Descendant (` `) and adjacent sibling (`+`) combinators. A selector with
-    a pseudo-class or pseudo-element is not read (none of them colours a
-    banner's text or sizes a box at rest; `::before` has its own reader,
-    tests/test_page_layout.py `before_width`); one with `>` or `~` raises
-    `UnsupportedSelector`."""
+@functools.cache
+def selector_steps(selector: str) -> tuple[str, ...] | None:
+    """`selector` as its compounds, each after its combinator, read once per
+    selector: descendant (` `) and adjacent sibling (`+`) ones. None for a
+    selector with a pseudo-class or pseudo-element, which is not read (none
+    of them colours a banner's text or sizes a box at rest; `::before` has
+    its own reader, tests/test_page_layout.py `before_width`); one with `>`
+    or `~` raises `UnsupportedSelector`."""
     if ":" in selector:
-        return False
+        return None
     if re.search(r"[>~]", re.sub(r"\[[^\]]*\]", "", selector)):
         raise UnsupportedSelector(selector)
-    steps = re.findall(r"(?:\+\s*)?[^\s+]+", selector.strip())
-    return _steps_match(steps, node)
+    return tuple(re.findall(r"(?:\+\s*)?[^\s+]+", selector.strip()))
+
+
+def selector_matches(selector: str, node: Node) -> bool:
+    """Whether `selector` picks `node`; never, when `selector_steps` does not
+    read it."""
+    steps = selector_steps(selector)
+    return steps is not None and _steps_match(steps, node)
 
 
 def _cascaded(

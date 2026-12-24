@@ -5,8 +5,8 @@ per entry.
 
 vulture reads this file as code: a name written here counts as used, by
 name only, anywhere in gregoreo/. So an entry also hides any other dead name
-spelled the same; the gate's test takes each line out in turn and fails when
-vulture no longer reports the name, so an entry goes when its use goes.
+spelled the same; the gate's test takes every entry out at once and fails for
+each name vulture then does not report, so an entry goes when its use goes.
 ADR 0069 says what qualifies and why.
 """
 
