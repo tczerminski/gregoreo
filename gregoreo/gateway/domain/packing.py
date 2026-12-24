@@ -40,8 +40,7 @@ class Packed:
 
 def pack(samples: Sequence[ReportedSample], known: Mapping[LabelPairs, tuple[int, int]]) -> Packed:
     """The frames of one request's samples, in the sender's order; `known` holds the (id,
-    replica) of the series that have one. It is read here and not by the iterator, so it
-    may change while the frames are sent.
+    replica) of the series that have one, and must not change while the frames of ids are read.
 
     All samples go by id, or all go with labels: with labels as soon as one series has no
     id. Options were a frame of each kind (the fewest bytes, but the request loses its
@@ -109,15 +108,17 @@ def pack(samples: Sequence[ReportedSample], known: Mapping[LabelPairs, tuple[int
         if runs:
             yield runs
 
-    def by_id(ids: Mapping[int, tuple[int, int]]) -> Iterator[tuple[Samples, tuple[int, ...]]]:
-        """Frames of blocks; `ids` is the (id, replica) of each good sample, by index."""
+    def by_id() -> Iterator[tuple[Samples, tuple[int, ...]]]:
         for runs in cut(
-            lambda index: (samples[index][1], ids[index][1]),
+            lambda index: (samples[index][1], known[samples[index][0]][1]),
             lambda _, count: 16 + 12 * count + 4 * (count % 2),
         ):
             blocks = tuple(
                 Block(
-                    time, replica, tuple(samples[i][2] for i in run), tuple(ids[i][0] for i in run)
+                    time,
+                    replica,
+                    tuple(samples[i][2] for i in run),
+                    tuple(known[samples[i][0]][0] for i in run),
                 )
                 for (time, replica), run in runs
             )
@@ -135,5 +136,5 @@ def pack(samples: Sequence[ReportedSample], known: Mapping[LabelPairs, tuple[int
             yield LabelledSamples(series), tuple(i for _, run in runs for i in run)
 
     if all(samples[index][0] in known for index in good):
-        return Packed(by_id({index: known[samples[index][0]] for index in good}), refused)
+        return Packed(by_id(), refused)
     return Packed(with_labels(), refused)
