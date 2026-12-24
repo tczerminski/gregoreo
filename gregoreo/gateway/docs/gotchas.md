@@ -79,6 +79,18 @@ in the root [gotchas](../../../docs/gotchas.md).
 - **Where:** `parse` in `gregoreo/gateway/adapters/http/text_format.py`, ADR
   [0033](../../../docs/adr/0033-remote-write-ingestion.md) ("Idempotent retries").
 
+### A newline inside a label value makes two lines
+
+- **You might expect:** the text `m{a="x`, a real newline, `ghost 7 5`, a real newline,
+  `"} 1 5` is one sample of `m`, as Prometheus reads it.
+- **What happens:** it is three lines. The first and the last are refused, and the middle one
+  is written as a sample of `ghost` that nobody meant.
+- **Why:** each line is read by itself, so that one bad line costs no other. Reading on to the
+  closing quote would let a missing quote swallow the good lines after it. The format asks for
+  `\n`, a backslash and an `n`, inside a value.
+- **Where:** `parse` in `gregoreo/gateway/adapters/http/text_format.py`, ADR
+  [0080](../../../docs/adr/0080-the-gateway.md).
+
 ### One new series sends the whole request with labels
 
 - **You might expect:** a series that has its id always goes by id.

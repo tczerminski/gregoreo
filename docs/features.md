@@ -185,10 +185,13 @@ process that writes the log. `ingest` keeps its own HTTP beside it for now.
 The answers are those above, with these differences:
 
 - **503** when some samples may not be written: there is no `ingest`, it stopped or did not
-  answer within 10 seconds. The sender sends the request again, and nothing is written twice.
-- **The text format is read as strictly as Prometheus reads it.** `1_0`, `-nan`, `1e400`, a
-  timestamp with a sign or bytes that are not UTF-8 are a refused line. The other lines are
-  written. The whole list is in ADR 0080.
+  answer within 10 seconds, or retention dropped a series that the request reports. The
+  sender sends the request again, and no sample with a timestamp is written twice. A text
+  line without one gets a new time, and is a second sample.
+- **The text format is read as Prometheus reads it**, but for a short list of differences.
+  `1_0`, `-nan`, `1e400`, a timestamp with a sign or bytes that are not UTF-8 are a refused
+  line. The other lines are written. ADR 0080 lists what `ingest` takes and the gateway
+  refuses, and where the gateway differs from Prometheus.
 - **`/health`** says whether `ingest` can be written to, and **`/status`** has a third state,
   `"unknown"`, for when `ingest` does not answer.
 

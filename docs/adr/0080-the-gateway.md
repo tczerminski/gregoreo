@@ -215,10 +215,11 @@ only its reason: the request comes again, and is told them then.
 - A series with bad labels and no samples is not refused: there is no fact to refuse. 204,
   where `ingest`'s HTTP says 400.
 
-### The text format is Prometheus', and no laxer
+### The text format is Prometheus', but for a list of differences
 
 The gateway reads what Prometheus' lexer and parser read
-(`model/textparse/promlex.l`, `promparse.go`), a line at a time.
+(`model/textparse/promlex.l`, `promparse.go`), a line at a time, but for the differences
+listed below.
 
 - **Python's own idea of blanks and numbers**, as `ingest`'s parser has it, is less code. But
   it makes samples of lines Prometheus refuses, and nobody is told.
@@ -240,11 +241,50 @@ Accepted by `ingest`'s parser, and refused by the gateway's:
 | a blank other than space and tab, between two parts or at the line's end | U+00A0, U+0085, U+2028, `\v`, `\f`, a `\r` inside the line | a blank |
 | bytes that are not UTF-8 | `m{a="\xff"} 1` | U+FFFD, so two series could become one |
 | a metric name Prometheus does not have | `1m 1`, `a-b 1`, `é 1` | a series of that name |
-| label pairs without a comma between them | `m{a="1"b="2"} 1` | two labels |
 
-Two kinds of lines that Prometheus takes are refused still, as before: a name with its value
-right after it (`m+1`, more likely a name that is not allowed than `m` at 1), and a metric
-name in quotes inside the braces (`{"m"}`).
+Prometheus refuses each of these too.
+
+Where the gateway is stricter than Prometheus. Each is a refused line, so a 400 that names
+it, and its sample is not written:
+
+| What | Prometheus | What it means for a sender |
+|---|---|---|
+| a label name in quotes, `m{"a"="1"} 1` | a label `a` | it writes plain names. Names outside `[A-Za-z_][A-Za-z0-9_]*` cannot come as text, only by remote write |
+| a metric name in quotes, `{"m"} 1` | the metric `m` | the same: `m 1`, or `{__name__="m"} 1` |
+| a value right after the name, `m+1`, `m.5` | `m` at 1, `m` at 0.5 | a blank goes between them. More likely the name is one that is not allowed, and a sample of `m` would be wrong without a word |
+
+Where it is laxer. The line is taken, or skipped, and nobody is told:
+
+| What | Prometheus | What it means for a sender |
+|---|---|---|
+| the name as a label, `{__name__="m"} 1` | refused, no metric name | a series of `m`, as in remote write |
+| lines that end in `\r\n` | refused | a file written on Windows can be sent as it is |
+| a HELP or TYPE that is none, `# TYPE m nonsense`, or a HELP text that is not UTF-8 | refused | the comment is skipped. gregoreo keeps no metadata, so there is nothing to get wrong |
+
+And where it reads something else:
+
+- **A real newline inside a label value ends the line.** The format asks for `\n` there, two
+  characters. Prometheus reads on to the closing quote. Here both parts are lines of their
+  own, mostly refused, but a value can hold what looks like a sample, and that is then
+  written as one. Reading on would let one missing quote swallow all lines up to the next
+  one. For a sender: escape newlines, as the format says.
+- **A blank before the name is no part of it.** `m 1` with a blank in front is `m`, where
+  Prometheus keeps the blank in the name.
+
+### No cap on the lines of a 400
+
+Every refused line, series and sample has a line in the answer. A body made for it gives an
+answer of many MB: 415 bytes of zstd with 2 million empty samples made one of 50 MB, and
+kept the gateway busy for 19 seconds.
+
+- **A cap**, as `ingest` sends 100 texts a frame, would bound the answer and the memory of the
+  errors. But the samples of such a body still have to be decoded and settled, which is most
+  of the time, and a real sender with many bad lines would not be told of all.
+- **None (chosen).** Senders are trusted: there is no authentication, and one that sends a
+  byte at a time holds the gateway anyway.
+
+What would change it: a sender that is not trusted, or a real one whose 400 is so large that
+it is cut off by the timeout of the send.
 
 ### `/health` and `/status` ask `ingest`
 

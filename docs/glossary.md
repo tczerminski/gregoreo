@@ -2175,7 +2175,8 @@ which gregoreo itself runs through. →
 
 **Text format (`text_format.parse`, `TextParser`).** Prometheus' lines of
 `name{label="value"} value [timestamp]`, POSTed to `/api/v1/import/prometheus`. The
-*gateway* reads it as strictly as Prometheus does and refuses a bad line by its number;
+*gateway* reads it as Prometheus does, but for the differences ADR 0080 lists, and refuses a
+bad line by its number;
 `ingest`'s own parser takes some lines that Prometheus does not.
 → [ADR 0080](adr/0080-the-gateway.md), [ADR 0015](adr/0015-http-ingestion-prometheus-text.md)
 

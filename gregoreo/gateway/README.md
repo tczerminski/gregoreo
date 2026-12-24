@@ -22,13 +22,17 @@ HOST:PORT`.
 | Endpoint | Takes or says |
 |---|---|
 | `POST /api/v1/write` | Prometheus remote write 1.0, in snappy or in zstd (vmagent) |
-| `POST /api/v1/import/prometheus` | the text format, as strictly as Prometheus reads it |
+| `POST /api/v1/import/prometheus` | the text format as Prometheus reads it, but for the differences [ADR 0080](../../docs/adr/0080-the-gateway.md) lists |
 | `GET /health` | 200 when `ingest` can be written to, else 503 with the reason |
 | `GET /status` | 200 `"ok"`; 503 `"degraded"` with the open problems of `ingest`; 503 `"unknown"` with the reason when it does not answer |
 
 Exit codes: 0 after SIGTERM or SIGINT, once the request in hand is answered; 2 for unusable
 arguments or an address it cannot have, with one line on stderr; 1 with a traceback for
 anything else.
+
+A client that sends a byte now and then keeps its request in hand, and so holds up a stop as
+well as everyone else. The supervisor's SIGKILL ends that, and nothing settled is lost: the
+gateway holds nothing, and what is not settled is still with its sender.
 
 ## What it holds
 
@@ -122,7 +126,13 @@ decompressed) or 415, and nothing of it is written. The whole table is in
   is found before the next request, and a new one opened.
 - **Memory.** The table of ids takes some 1.5 KB for a series of 8 labels, so 1.5 GB at
   its limit of 1,000,000 entries. It is then cleared. On top of it comes one request at a
-  time: its body, decoded, and its samples.
+  time. Its peak, per byte of the decoded body: 7 for text lines of 100 bytes, 73 for lines
+  `m 1`, 78 for empty samples in remote write, 120 for lines `x` that are all refused.
+  (Measured 2026-12-24 in the project's container: the peak of a process that decodes 4 MiB and
+  builds the answer, less what it had before.)
+- **Senders are trusted.** A body may be 64 MiB decoded, and compresses well: 415 bytes with 2
+  million empty samples kept the gateway busy for 19 seconds, and by proportion (not
+  run) a few KB that decode to 64 MiB hold it for minutes and take gigabytes. Such senders have to be kept away by what stands in front.
 - **No authentication and no TLS.** It listens on loopback unless told otherwise. What
   stands in front of it does both.
 

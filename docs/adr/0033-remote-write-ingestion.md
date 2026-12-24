@@ -414,9 +414,10 @@ immutable `Labels`, and a test pins that.
 **A vanished client** (one that disconnects while it waits for the writer):
 its batch is still written, and failing to send its answer happens on its
 own HTTP thread, so it stops neither the writer nor anyone else's request.
-A client gone (a reset, a broken pipe, the request timeout) is one log line,
+A client gone (a reset, a broken pipe) is one log line,
 not a traceback: it happens every day and is not gregoreo's error. Any other
-error in a handler keeps the traceback.
+error in a handler keeps the traceback. (Corrected 2026-12-24: a client that
+went silent leaves no line. `http.server` catches the request timeout itself.)
 
 ## What the real senders do
 
@@ -568,8 +569,13 @@ empty one and vmagent's probe hold for the gateway word for word. What differs:
 
 - **A write can be answered 503 now.** `ingest` drops the connection when its log fails, and
   the gateway is still there to say so. The sender sends again, as after a dropped
-  connection, and what was written is a duplicate.
+  connection, and what was written is a duplicate. Not so a text line without a timestamp:
+  sent again it has a new time, and is a second sample.
 - **A 503 outweighs a 400.** With a 400 the sender would drop the samples nobody has judged.
 - **Labels are refused per sample** (`sample {i}`), not per series, as `ingest` judges them
   with each sample. `series {i}` is left for native histograms. A series with bad labels and
   no samples is not refused.
+- **A client gone is one log line only if it closed its connection.** One that went silent is
+  dropped after `REQUEST_TIMEOUT` with no line, in the gateway as in `ingest`.
+- **A request to an unknown path** is read before its 404, as it is before a 415. Unread, a
+  large one would reach its sender as a broken connection, to be sent again and again.
