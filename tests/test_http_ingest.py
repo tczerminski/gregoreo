@@ -125,6 +125,32 @@ def test_an_error_names_the_line_counted_in_newlines(c: str) -> None:
     assert errors[0].startswith("line 3:")
 
 
+@pytest.mark.parametrize("c", [*_NOT_LINE_ENDS, pytest.param(" ", id="space")])
+@pytest.mark.parametrize("before", ["a 1 5", "a"], ids=["a-sample", "a-word"])
+def test_a_metric_name_with_a_blank_inside_is_refused(before: str, c: str) -> None:
+    # Two samples with no newline between them, of which only the last has labels:
+    # everything before the brace, `a 1 5` and all, was taken as the metric name.
+    # After a word alone `c` is the only blank: a check for spaces misses it.
+    samples, errors = TextParser().parse(f'{before}{c}b{{x="1"}} 2 5\nc 3 5\n', 0)
+    assert samples == [({"__name__": "c"}, 5, 3.0)]
+    assert len(errors) == 1
+    assert errors[0].startswith("line 1:")
+
+
+@pytest.mark.parametrize("name", ["up ", "up\t", "up  ", " up", "\tup "])
+def test_blanks_around_a_metric_name_are_not_part_of_it(name: str) -> None:
+    samples, errors = TextParser().parse(f'{name}{{job="a"}} 1 5\n', 0)
+    assert samples == [({"__name__": "up", "job": "a"}, 5, 1.0)]
+    assert errors == []
+
+
+def test_blank_lines_before_the_first_sample_are_counted() -> None:
+    samples, errors = TextParser().parse("\n\nm notanumber 5\n", 0)
+    assert samples == []
+    assert len(errors) == 1
+    assert errors[0].startswith("line 3:")
+
+
 def test_a_carriage_return_before_the_newline_is_not_part_of_the_line() -> None:
     samples, errors = TextParser().parse("a 1 5\r\nb 2 5\r\n", 0)
     assert samples == [({"__name__": "a"}, 5, 1.0), ({"__name__": "b"}, 5, 2.0)]
@@ -215,6 +241,22 @@ def test_a_label_value_with_line_separators_is_one_series_in_the_log(
     assert [e for e in events if isinstance(e, SampleAppended)] == [
         SampleAppended(defined[0].series_id, Sample(1000, 1.0))
     ]
+
+
+def test_a_metric_name_with_a_blank_inside_defines_no_series_in_the_log(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
+    url, store, _ = server
+    status, body = _post(url, 'a 1 1000\rb{x="1"} 2 1000\nc 3 1000\n')
+    # The log, not the store's memory: a series defined there by mistake stays.
+    events = [e.event for e in log_of(store).replay(0)]  # the store has the directory
+    defined = [e for e in events if isinstance(e, SeriesDefined)]
+    assert [e.labels for e in defined] == [Labels.of({"__name__": "c"})]
+    assert [e for e in events if isinstance(e, SampleAppended)] == [
+        SampleAppended(defined[0].series_id, Sample(1000, 3.0))
+    ]
+    assert status == 400
+    assert "line 1:" in body
 
 
 def test_health_and_unknown_paths(server: tuple[str, TimeSeriesStore, _Recorder]) -> None:
