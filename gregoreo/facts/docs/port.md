@@ -47,6 +47,9 @@ are written from this page, never from the output of a program.
 - `ingest` serves several connections in one thread. It takes one whole frame
   from each connection that has one, in turn. One sync may cover several turns.
   A client that sends half a frame and stops delays nobody else.
+- `ingest` serves 64 connections at once. It closes one more at once, without a
+  word: to the client that is a stream that ended before its first frame. So a
+  client keeps its connections open and few, and waits before it tries again.
 - `ingest` reads no further frame from a connection whose acknowledgement it
   could not yet send in full. The client is then held back by a full socket,
   so a client must read while it sends.

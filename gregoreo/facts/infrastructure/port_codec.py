@@ -265,6 +265,17 @@ def decode(head: Head, rest: bytes) -> Frame:
     return frame
 
 
+def decode_reported(head: Head, rest: bytes) -> Samples | LabelledSamples:
+    """`decode` for `ingest`, which takes only what a client reports; BadFrame (code 2)
+    for any other kind, whatever its body. `head` refuses those before the rest is read;
+    here the type says so too."""
+    if head.kind in _FROM_CLIENT and isinstance(
+        frame := decode(head, rest), Samples | LabelledSamples
+    ):
+        return frame
+    raise BadFrame(EndCode.UNKNOWN_KIND, f"kind {head.kind} is not one a client sends")
+
+
 def encode(frame: Frame) -> bytes:
     """The whole frame: its head, BODY and padding.
 

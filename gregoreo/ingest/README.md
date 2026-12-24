@@ -85,7 +85,9 @@ elsewhere can never delay an alert. One request does hold up the next, and
 for a probe in the [gotchas](docs/gotchas.md#one-client-holds-up-everyone)).
 A client of the port holds up nobody: a round of the loop takes one frame at most
 from each, never waits for the rest of one, and does not read a client that leaves
-its acknowledgements unread. Bytes that do not follow the protocol, or a client that
+its acknowledgements unread. The port serves 64 clients at once and closes one more
+at once, so that a client that leaks connections cannot take the descriptors the log
+needs for its files. Bytes that do not follow the protocol, or a client that
 goes away, end that client's stream only.
 A log failure is fail-stop (exit 70 with no answer and no acknowledgement, the supervisor restarts it
 and recovery replays the log); a corrupted log

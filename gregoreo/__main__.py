@@ -16,12 +16,14 @@ docs/adr/0040). One shard per process.
 Exit codes:
 - 0 after SIGTERM or SIGINT: the server stops, the store and then the
   medium close.
-- 2 when `ingest` can't start with what it was given, before it binds:
+- 2 when `ingest` can't start with what it was given:
   argparse's code for usage errors, which this is too (a path that doesn't
   work: missing, not a directory, not ours to read or write, a read-only
   file system, a file where `wal/` should be, data inside the config; a
-  `--socket` that is taken, too long or something else than a socket). One
-  line on stderr naming the path; nothing is created.
+  `--socket` that is taken, too long or something else than a socket; an HTTP
+  port in use). One line on stderr naming the path or the port. Nothing is
+  created, but for the HTTP port, which is bound last: the log is open by then,
+  and its first files and the socket's file stay.
 - 70 (EX_SOFTWARE) after a log failure: fail-stop
   (http_ingest.exit_process), so the supervisor restarts the process and
   recovery replays the log. The same for any other system call that fails
@@ -295,7 +297,9 @@ def main(
     run.add_argument("--config", required=True, help="the shard's config directory")
     run.add_argument("--data", required=True, help="the data directory; must exist")
     run.add_argument("--host", default="127.0.0.1")
-    run.add_argument("--port", type=int, default=8428, help="0 for any free port")
+    run.add_argument(
+        "--port", type=int, default=8428, help="the TCP port of HTTP, 0 for any free one"
+    )
     run.add_argument("--socket", help="also serve the ingest port, on a Unix socket made here")
     check = commands.add_parser("verify", help="read the whole log and check it, read-only")
     check.add_argument("--data", required=True, help="the data directory")

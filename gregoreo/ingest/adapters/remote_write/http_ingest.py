@@ -747,8 +747,9 @@ def serve(
             # Returns at once when nobody waits (`IngestServer.timeout`).
             server.handle_request()
             if port_server is not None:
-                # Around them all, not each: after a failure no other client's frame
-                # may be taken, as it would be judged from half-applied memory.
+                # One context for the round. After a failure no other client's frame may
+                # be taken, as it would be judged from half-applied memory: `fail_stop`
+                # sees to that, as it never returns.
                 with log_failure_exits(fail_stop):
                     for key, mask in found:
                         # The rest of what the selector watches is the port's.

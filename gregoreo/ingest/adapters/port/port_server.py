@@ -18,13 +18,14 @@ import socket
 import stat
 from enum import Enum, auto
 from pathlib import Path
+from types import MappingProxyType
 
-from gregoreo.facts.domain.port import BadFrame, Frame, LabelledSamples, Samples, StreamEnded
+from gregoreo.facts.domain.port import BadFrame, Frame, StreamEnded
 from gregoreo.facts.infrastructure.port_codec import (
     OPENING,
     Head,
     check_opening,
-    decode,
+    decode_reported,
     encode,
     head,
 )
@@ -34,6 +35,19 @@ from gregoreo.ingest.application.stream import Stream
 # What sockaddr_un has room for, less the zero that ends the path. In bytes.
 _MAX_PATH = 107
 _HEAD_SIZE = 8
+
+# The most connections at once; one more is accepted and closed without a word.
+#
+# Without a limit, a client that leaks connections takes every descriptor, and the log
+# cannot open its next segment, which ends the process. 64 leaves the log its files under
+# the usual limit of 1,024 descriptors, and holds 16 MiB at most in frames not whole yet.
+# `ingest` has one thread, so more streams would write no faster: a gateway needs one
+# for each thread of its own, and `deliver` one.
+#
+# Closed, not left in the backlog: a client that leaks must see it, not wait. Cost: a
+# client that leaks keeps the others out too, until it ends. More clients than this on
+# one host would change the number.
+MAX_CONNECTIONS = 64
 
 
 def listen(path: Path) -> socket.socket:
@@ -46,7 +60,7 @@ def listen(path: Path) -> socket.socket:
     process, after a stop as after a crash. Options were removing it at a stop (by its
     name, so perhaps the file of another `ingest` started there since, and a start must
     cope with a crash's file all the same) or this. Cost: a file that nobody serves,
-    whose clients get "connection refused", as they would from no file.
+    whose clients get "connection refused".
 
     To tell a stale one, connect to it. Options were a file with the owner's process id
     (which may be another process's by now), a lock file beside the socket (one more file,
@@ -103,10 +117,14 @@ class PortServer:
     class Connection:
         """One client: its socket, its stream, and how far the frame in hand has got.
 
-        Its memory is bounded, whatever the client does. It holds a part of one frame
-        (262,144 bytes at most) or the answer to one: an acknowledgement, which fits a
-        frame, and the news of `ingest`'s state, a frame per open problem at most. The
-        rest waits in the kernel's buffers, which fill up and hold the client back.
+        What it buffers is bounded: a part of one frame (262,144 bytes at most) or the
+        answer to one, which is an acknowledgement, no longer than a frame, and the news
+        of `ingest`'s state, a frame for each problem that opened or closed. The rest
+        waits in the kernel's buffers, which fill up and hold the client back.
+
+        What its stream remembers is not: with scrapers configured, a number for each
+        replica name the client reports, until the connection ends. The client is
+        trusted with that, as only the socket's owner can connect.
         """
 
         class State(Enum):
@@ -114,7 +132,7 @@ class PortServer:
 
             - OPENING -> HEAD -> BODY -> ANSWERING -> HEAD, for the next frame;
             - OPENING, HEAD, BODY -> ENDING -> CLOSED: bytes that do not follow the page;
-            - any -> CLOSED: the client is gone.
+            - any but CLOSED -> CLOSED: the client is gone.
             """
 
             OPENING = auto()  # the stream's first 8 bytes
@@ -124,18 +142,55 @@ class PortServer:
             ENDING = auto()  # room to send the rest of STREAM_ENDED
             CLOSED = auto()  # nothing
 
+        class Event(Enum):
+            OPENED = auto()  # the opening is as the page says
+            FRAME_BEGUN = auto()  # its head is as the page says
+            FRAME_TAKEN = auto()  # it is whole, and its facts are settled
+            REFUSED = auto()  # bytes that do not follow the page
+            ANSWER_SENT = auto()  # all of it; to refused bytes the answer is STREAM_ENDED
+            GONE = auto()  # the client closed its side, or the connection broke
+
+        # The drawing in `State`. An event a state has no row for is a bug, refused by
+        # the lookup itself (KeyError, which names both).
+        TRANSITIONS = MappingProxyType(
+            {
+                (State.OPENING, Event.OPENED): State.HEAD,
+                (State.OPENING, Event.REFUSED): State.ENDING,
+                (State.OPENING, Event.GONE): State.CLOSED,
+                (State.HEAD, Event.FRAME_BEGUN): State.BODY,
+                (State.HEAD, Event.REFUSED): State.ENDING,
+                (State.HEAD, Event.GONE): State.CLOSED,
+                (State.BODY, Event.FRAME_TAKEN): State.ANSWERING,
+                (State.BODY, Event.REFUSED): State.ENDING,
+                (State.BODY, Event.GONE): State.CLOSED,
+                (State.ANSWERING, Event.ANSWER_SENT): State.HEAD,
+                (State.ANSWERING, Event.GONE): State.CLOSED,
+                (State.ENDING, Event.ANSWER_SENT): State.CLOSED,
+                (State.ENDING, Event.GONE): State.CLOSED,
+            }
+        )
+
         def __init__(self, client: socket.socket, stream: Stream) -> None:
             self.client = client
-            self.state = self.State.OPENING
+            self._state = self.State.OPENING
             self._stream = stream
             self._received = bytearray()
             self._head: Head
             self._unsent = b""
 
+        @property
+        def state(self) -> PortServer.Connection.State:
+            return self._state
+
+        def _after(self, event: PortServer.Connection.Event) -> PortServer.Connection.State:
+            """The state `event` leads to. Every move goes through here. `read` and `send`
+            ask before they act, so one out of turn is refused with nothing done."""
+            return self.TRANSITIONS[self._state, event]
+
         def waits_for(self) -> int:
             """The selector's event. Never both: a client is not read while it has an
             answer to read, or one that only sends would fill the memory with answers."""
-            sending = self.state in (self.State.ANSWERING, self.State.ENDING)
+            sending = self._state in (self.State.ANSWERING, self.State.ENDING)
             return selectors.EVENT_WRITE if sending else selectors.EVENT_READ
 
         def read(self) -> None:
@@ -168,7 +223,7 @@ class PortServer:
                     if not got:
                         # Part of a frame is dropped. Every whole one was answered,
                         # and its answer sent, before this was read.
-                        self.state = self.State.CLOSED
+                        self._state = self._after(self.Event.GONE)
                         return None
                     self._received += got
                     if len(got) < missing:
@@ -179,59 +234,52 @@ class PortServer:
 
             answer: list[Frame]
             try:
-                if self.state is self.State.OPENING:
+                if self._state is self.State.OPENING:
                     opening = receive(len(OPENING))
                     if opening is None:
                         return
                     check_opening(opening)
-                    self.state = self.State.HEAD
-                if self.state is self.State.HEAD:
+                    self._state = self._after(self.Event.OPENED)
+                if self._state is self.State.HEAD:
                     first = receive(_HEAD_SIZE)
                     if first is None:
                         return
                     self._head = head(first)
-                    self.state = self.State.BODY
+                    self._state = self._after(self.Event.FRAME_BEGUN)
+                taken = self._after(self.Event.FRAME_TAKEN)
                 rest = receive(self._head.length + self._head.padding)
                 if rest is None:
                     return
-                # `head` let through only the two kinds a client sends, which `decode`'s
-                # type does not say. Options were a cast (an unchecked claim) or a filter
-                # that keeps nothing out (this): should it ever, unpacking fails loudly.
-                [frame] = [
-                    sent
-                    for sent in (decode(self._head, rest),)
-                    if isinstance(sent, Samples | LabelledSamples)
-                ]
-                answer = self._stream.take(frame)
+                answer = self._stream.take(decode_reported(self._head, rest))
             except BadFrame as bad:
                 # The one error that is the client's. Any other one leaves the loop and
                 # ends the process: the store's memory may be half applied, and this
                 # stream would go on to acknowledge with a wrong UP_TO.
                 answer = [StreamEnded(bad.code, str(bad))]
-                self.state = self.State.ENDING
+                self._state = self._after(self.Event.REFUSED)
             else:
-                self.state = self.State.ANSWERING
+                self._state = taken
             # One send for the news and the acknowledgement.
             self._unsent = b"".join(map(encode, answer))
             self.send()
 
         def send(self) -> None:
             """Send what the socket takes of the answer; the rest waits for room."""
+            all_sent = self._after(self.Event.ANSWER_SENT)
             try:
                 sent = self.client.send(self._unsent)
             except BlockingIOError:
                 return
             except OSError:
                 # A broken pipe or a reset. The facts stay settled.
-                self.state = self.State.CLOSED
+                self._state = self._after(self.Event.GONE)
                 return
             self._unsent = self._unsent[sent:]
             if not self._unsent:
                 # After STREAM_ENDED the socket is closed with the client's later frames
                 # unread. On a Unix socket the client still reads what was sent, then the
                 # end or a reset; TCP could lose it.
-                ending = self.state is self.State.ENDING
-                self.state = self.State.CLOSED if ending else self.State.HEAD
+                self._state = all_sent
 
     def __init__(self, store: TimeSeriesStore, listener: socket.socket) -> None:
         self._store = store
@@ -256,11 +304,17 @@ class PortServer:
             try:
                 client, _ = self._listener.accept()
             except OSError:
-                # Mostly no descriptor left. The client waits in the backlog, which stays
-                # ready, so the loop spins until a descriptor is free. Options were
-                # not to watch the listener for a while (a timer, and a state to leave
-                # again), a line in the log (one each time round) or this. Cost: a busy
-                # processor meanwhile, while every other client is still served.
+                # Mostly no descriptor left, which MAX_CONNECTIONS keeps away unless the
+                # process may open very few, or the whole machine is out of them. The
+                # client waits in the backlog, which stays ready, so the loop spins until
+                # a descriptor is free, and the others are still served. That lasts only
+                # until the log needs its next file: it cannot open one either, and the
+                # process ends (70). Options were not to watch the listener for a while
+                # (a timer, and a state to leave again), a line in the log (one each time
+                # round) or this. Cost: a busy processor meanwhile.
+                return
+            if len(self._connections) == MAX_CONNECTIONS:
+                client.close()
                 return
             client.settimeout(0)
             connection = self.Connection(client, Stream(self._store))
