@@ -1,7 +1,8 @@
 # The port: a stream of reported facts
 
-> Version 1. Both sides read and write its frames with
-> `facts/infrastructure/port_codec.py`. Planned: `ingest` does not listen on the
+> Version 1. The Python side reads and writes its frames with
+> `facts/infrastructure/port_codec.py`; any other implementation is written from
+> this page and its vectors. Planned: `ingest` does not listen on the
 > port yet. DELIVERED and DELIVERY_FAILED are planned too: they are described
 > here, but until `ingest` takes them either one is an unknown kind (code 2).
 
@@ -102,6 +103,12 @@ be read where they lie.
 kind it does not take, its own kinds included), then the three bytes after KIND,
 BODY and the padding (code 4). It may end the stream after the first 8 bytes,
 without reading the rest. Nothing of a frame that ends the stream is written.
+
+A client checks the frames of `ingest` in the same way, but skips the BODY and
+padding of a kind it does not know. On a frame that does not follow this page, a
+TEXT over its bound included, it closes the connection and forgets what it was
+told of problems in that stream. Its facts that are not settled are reported
+again on a new stream (see "When the stream ends") or left to their source.
 
 | Kind | Name | From |
 |---|---|---|

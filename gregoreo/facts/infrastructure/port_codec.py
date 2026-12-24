@@ -4,9 +4,10 @@ A stream is read in three steps: `check_opening` on its first 8 bytes, then for
 each frame `head` on 8 bytes, which says how many more there are, and `decode` on
 those. `encode` gives a whole frame, padding included. Nothing here reads a socket.
 
-The decoders raise `BadFrame` and nothing else, whatever the bytes. What decodes
-encodes back to the same bytes, but for a PROBLEM_OPEN about something this version
-does not know.
+The decoders raise `BadFrame` and nothing else, whatever the bytes, given as many as
+the page or the head says: 8 for an opening or a head, then BODY and padding. How
+many there are is not checked. What decodes encodes back to the same bytes, but for
+a PROBLEM_OPEN about something this version does not know.
 
 The strings and labels look like the log's (wire.py) and are written again here.
 Options were importing those or this. The two formats have a version each: a change
@@ -211,18 +212,17 @@ def decode(head: Head, rest: bytes) -> Frame:
         open_alerts, causes = struct.unpack("<IB", body.take(5))
         if causes > 1:
             raise BadFrame(EndCode.BAD_BODY, f"{causes} causes of one problem")
-        sample = struct.unpack("<Qqd", body.take(24)) if causes else None
-        labels = body.labels() if causes else ()
         # The bounds of the error's texts and the order of the labels are the
-        # facts' own rules, so the facts' types check them.
+        # facts' own rules, so the facts' types check them. A `BadFrame` of a cause
+        # cut short is a ValueError too, and leaves with the code it came with.
         try:
-            error, series = ErrorValue(error_type, error_message), Labels(labels)
+            error = ErrorValue(error_type, error_message)
+            cause = None
+            if causes:
+                lsn, time, value = struct.unpack("<Qqd", body.take(24))
+                cause = QuarantineCause(Labels(body.labels()), time, value, lsn)
         except ValueError as refused:
             raise BadFrame(EndCode.BAD_BODY, str(refused)) from None
-        cause = None
-        if sample is not None:
-            lsn, time, value = sample
-            cause = QuarantineCause(series, time, value, lsn)
         kind: ProblemKind = _ABOUT[about] if about < len(_ABOUT) else "unknown"
         return ProblemOpen(Problem(fact, kind, subject, fact, at, error, cause), open_alerts)
 
@@ -271,6 +271,9 @@ def encode(frame: Frame) -> bytes:
     columns of two lengths, a number out of its field, a string over 65,535 bytes,
     a BODY over the limit, a problem of kind "unknown"). That is a bug of the
     caller, and sending the bytes would end a stream that other facts share.
+
+    Not checked: how the fields agree with each other or with the stream (the places
+    of refusals, a REPLICA with ID 0). That is the caller's.
     """
 
     def text(value: str) -> bytes:

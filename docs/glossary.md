@@ -239,7 +239,7 @@ do not follow its page. They end the *stream*, with a code that says why, and
 nothing of the frame is written. Not a *refusal*, which is about one fact.
 → [`port.md`](../gregoreo/facts/docs/port.md)
 
-**Block (`COL_BLOCK`).** One series' samples, at most `MAX_BLOCK_SAMPLES`, as
+**Block (of a `.col`, `COL_BLOCK`).** One series' samples, at most `MAX_BLOCK_SAMPLES`, as
 two columns (timestamps, values) encoded by the column codec. Blocks are
 packed into `COL_BLOCK` records, so a record holds many blocks; a block
 read decodes only its own bytes. Its times strictly increase, which every
