@@ -15,6 +15,7 @@ import json
 import re
 import struct
 import tracemalloc
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -177,6 +178,7 @@ def test_a_bad_vector_ends_the_stream_with_its_code(name: str) -> None:
     with pytest.raises(port.BadFrame) as refused:
         read(bytes.fromhex(vector["bytes"]), from_ingest=vector["from"] == "ingest")
     assert refused.value.code is port.EndCode(vector["ends_with"])
+    assert str(refused.value)  # what STREAM_ENDED can tell a person
 
 
 @pytest.mark.parametrize("name", OPENINGS)
@@ -190,6 +192,7 @@ def test_an_opening_is_taken_or_ends_the_stream_with_code_1(name: str) -> None:
     with pytest.raises(port.BadFrame) as refused:
         port_codec.check_opening(data)
     assert refused.value.code is port.EndCode.BAD_OPENING
+    assert str(refused.value)
 
 
 def test_the_vectors_cover_the_page() -> None:
@@ -232,6 +235,45 @@ def test_the_codes_are_the_pages() -> None:
         "NOT_OWED": 13,
         "SERIES_DROPPED": 14,
     }
+
+
+def test_a_bad_frame_is_a_value_error() -> None:
+    assert issubclass(port.BadFrame, ValueError)
+
+
+def test_a_frame_never_changes() -> None:
+    # A frame is what was sent. Every value in it is frozen, those inside it too,
+    # and has slots: a full frame holds thousands of them.
+    def values(value: object) -> Iterator[object]:
+        if isinstance(value, tuple):
+            for item in value:
+                yield from values(item)
+        elif dataclasses.is_dataclass(value):
+            yield value
+            for field in dataclasses.fields(value):
+                yield from values(getattr(value, field.name))
+
+    head = port_codec.head(struct.pack("<IB3x", 0, KINDS["SAMPLES"]))
+    seen = {type(v): v for v in values((head, *(meant(v["means"]) for v in GOOD.values())))}
+    assert set(seen) >= {
+        port_codec.Head,
+        port.Samples,
+        port.Block,
+        port.LabelledSamples,
+        port.LabelledSeries,
+        port.Acknowledged,
+        port.Refusal,
+        port.StreamEnded,
+        port.ProblemOpen,
+        port.ProblemClosed,
+        port.Owed,
+    }
+    for value in seen.values():
+        assert not hasattr(value, "__dict__")
+        assert dataclasses.is_dataclass(value)
+        for field in dataclasses.fields(value):
+            with pytest.raises(dataclasses.FrozenInstanceError):
+                setattr(value, field.name, getattr(value, field.name))
 
 
 # --- a frame's head -------------------------------------------------------------------
@@ -474,12 +516,13 @@ def test_a_count_reserves_nothing(kind: int, before: bytes, after: bytes, count:
 # --- the state of `ingest` --------------------------------------------------------------
 
 
-def test_a_problem_about_something_unknown_is_still_an_open_problem() -> None:
+@pytest.mark.parametrize("about", [2, 7, 255])  # 2 is the first with no meaning
+def test_a_problem_about_something_unknown_is_still_an_open_problem(about: int) -> None:
     # The page, PROBLEM_OPEN: "An ABOUT the client does not know is still an open
     # problem", so an older client does not answer that all is well.
     data = bytearray.fromhex(GOOD["problem_open_a_check_quarantined_at_a_sample"]["bytes"])
     known = read(bytes(data), from_ingest=True)
-    data[16] = 7  # ABOUT, after the head and FACT
+    data[16] = about  # ABOUT, after the head and FACT
     unknown = read(bytes(data), from_ingest=True)
     assert isinstance(known, port.ProblemOpen)
     assert isinstance(unknown, port.ProblemOpen)
