@@ -4,11 +4,14 @@ What `port_server.listen` does with it. What an operator is told when it refuses
 tests/test_main.py's, which goes through `--socket`.
 """
 
+import contextlib
 import os
+import signal
 import socket
 import stat
 from collections.abc import Iterator
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -63,9 +66,33 @@ def test_a_busy_ingest_is_an_ingest_that_listens(path: Path) -> None:
         listener.bind(str(path))
         listener.listen(0)
         waiting.connect(str(path))
-        with pytest.raises(OSError, match="in use"):
+        with _no_wait(), pytest.raises(OSError, match="in use"):
             port_server.listen(path)
         assert path.is_socket()
+
+
+@contextlib.contextmanager
+def _no_wait() -> Iterator[None]:
+    """Turns a call that never returns into a failure. The seconds are only ever spent by
+    a test that fails."""
+
+    def late(_number: int, _frame: object) -> NoReturn:
+        raise AssertionError("it waits")
+
+    before = signal.signal(signal.SIGALRM, late)
+    signal.alarm(10)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
+
+
+def test_an_accept_never_waits(path: Path) -> None:
+    # `ingest` has one thread: a client the selector saw and that is not there any more
+    # would stop everyone.
+    with port_server.listen(path) as listener:
+        assert listener.gettimeout() == 0
 
 
 def test_what_a_stop_leaves_is_what_a_crash_leaves_and_the_next_start_replaces_it(

@@ -107,9 +107,9 @@ def _port(store: TimeSeriesStore, path: Path) -> port_server.PortServer:
 
 def _connected(path: Path, sent: bytes) -> socket.socket:
     client = socket.socket(socket.AF_UNIX)
+    client.settimeout(0)  # before the connect: a full backlog fails, and does not hang
     client.connect(str(path))
     client.sendall(sent)
-    client.settimeout(0)
     return client
 
 

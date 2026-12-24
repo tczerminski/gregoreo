@@ -576,3 +576,41 @@ def test_a_frame_the_page_does_not_allow_is_never_encoded(frame: port.Frame) -> 
     # come back: sent, they would end the stream every other request shares.
     with pytest.raises((ValueError, struct.error)):
         port_codec.encode(frame)
+
+
+# --- a frame of a client, as `ingest` reads one -------------------------------------------
+
+
+@pytest.mark.parametrize("name", [n for n, v in GOOD.items() if v["from"] == "client"])
+def test_a_reported_frame_is_read_as_any_other(name: str) -> None:
+    data = bytes.fromhex(GOOD[name]["bytes"])
+    head = port_codec.head(data[:8])
+    frame = port_codec.decode_reported(head, data[8:])
+    assert isinstance(frame, port.Samples | port.LabelledSamples)
+    assert bits(frame) == bits(port_codec.decode(head, data[8:]))
+
+
+@pytest.mark.parametrize(
+    "name", [n for n, v in BAD.items() if v["from"] == "client" and v["ends_with"] == 4]
+)
+def test_a_bad_reported_frame_keeps_its_code(name: str) -> None:
+    data = bytes.fromhex(BAD[name]["bytes"])
+    with pytest.raises(port.BadFrame) as bad:
+        port_codec.decode_reported(port_codec.head(data[:8]), data[8:])
+    assert bad.value.code == port.EndCode.BAD_BODY
+
+
+@pytest.mark.parametrize("name", [n for n, v in GOOD.items() if v["from"] == "ingest"])
+def test_a_frame_of_ingest_is_no_reported_one(name: str) -> None:
+    data = bytes.fromhex(GOOD[name]["bytes"])
+    with pytest.raises(port.BadFrame) as bad:
+        port_codec.decode_reported(port_codec.head(data[:8], from_ingest=True), data[8:])
+    assert bad.value.code == port.EndCode.UNKNOWN_KIND
+
+
+def test_any_kind_but_the_two_a_client_sends_is_unknown_whatever_its_body() -> None:
+    for kind in set(range(256)) - {KINDS["SAMPLES"], KINDS["LABELLED_SAMPLES"]}:
+        for body in (bytes(16), b"\xff" * 16):
+            with pytest.raises(port.BadFrame) as bad:
+                port_codec.decode_reported(port_codec.Head(kind, 16), body)
+            assert bad.value.code == port.EndCode.UNKNOWN_KIND, kind

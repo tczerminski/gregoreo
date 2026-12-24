@@ -6,6 +6,7 @@ again on the socket it left, and the exit codes. Every wait is bounded.
 """
 
 import json
+import socket
 import subprocess
 import sys
 import time
@@ -125,6 +126,38 @@ def test_a_killed_ingest_starts_again_on_its_socket_and_a_resend_repeats_nothing
         killed(first, *([] if second is None else [second]))
     assert told >= 20
     assert _values(data) == [float(n) for n in range(200)]
+
+
+def test_a_flood_of_connections_leaves_the_log_its_descriptors(
+    tmp_path: Path, config: Path, path: Path
+) -> None:
+    # Clients that only connect, more of them than `ingest` may open files, while another
+    # reports: the log goes on to its next segments, each a file more to open.
+    (config / "shard.json").write_text(json.dumps({"segment_size": 1024}))
+    data, t = _data(tmp_path), _now()
+    limited = ["sh", "-c", 'ulimit -n 128 && exec "$@"', "sh", *_command(path)]
+    ingest = IngestProcess(config, data, command=limited)
+    flood: list[socket.socket] = []
+    try:
+        with PortClient.connected(path) as client:
+            assert client.report(labelled(t, "a")).refused == ()
+            for _ in range(200):
+                flood.append(socket.socket(socket.AF_UNIX))
+                flood[-1].settimeout(DEADLINE)
+                flood[-1].connect(str(path))
+            for n in range(1, 200):
+                assert client.report(labelled(t + n, "a", value=float(n))).refused == ()
+        for one in flood:
+            one.close()
+        with PortClient.connected(path) as late:
+            assert late.report(labelled(t + 200, "a", value=200.0)).refused == ()
+        assert ingest.terminate() == 0
+    finally:
+        for one in flood:
+            one.close()
+        killed(ingest)
+    assert _values(data)[-200:] == [float(n) for n in range(1, 201)]
+    assert max(int(p.stem) for p in (data / "wal").glob("*.seg")) > 0, "the log never rolled"
 
 
 @pytest.mark.parametrize("other", ["data", "other"])

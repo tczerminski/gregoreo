@@ -176,8 +176,8 @@ class Loop:
         so `listener.accepted[-1]` is its other side."""
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._clients.append(client)
+        client.settimeout(0)  # before the connect: a full backlog fails, and does not hang
         client.connect(str(self.path))
-        client.settimeout(0)
         accepted = len(self.listener.accepted)
         for _ in range(ROUNDS):
             if len(self.listener.accepted) > accepted:
@@ -185,7 +185,8 @@ class Loop:
             self.round()
         else:
             raise AssertionError("never accepted")
-        client.sendall(sent)
+        if sent:  # one over the limit is closed by now
+            client.sendall(sent)
         return client
 
 
@@ -277,12 +278,14 @@ def stuck(loop: Loop, frames: Sequence[bytes]) -> tuple[socket.socket, Spied]:
 def heard(loop: Loop, client: socket.socket) -> tuple[bytes, bool]:
     """All `client` is told as it reads and the loop goes on, and whether the stream
     ended. Many small sends fill a socket long before their bytes would."""
-    answer, ended, more = b"", False, True
-    while more and not ended:
+    answer = b""
+    for _ in range(1_000):
         loop.settle()
         got, ended = received(client)
         answer, more = answer + got, bool(got)
-    return answer, ended
+        if ended or not more:
+            return answer, ended
+    raise AssertionError("an answer without an end")
 
 
 def a_byte_at_a_time() -> Callable[[int], int]:

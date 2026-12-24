@@ -1,9 +1,9 @@
 """ingest → checks → query → deliver, as real processes on one host (ADR 0065).
 
-Samples enter `ingest` by remote write: the one way in today, since the
-ingest port over Unix domain sockets does not exist yet. `query` answers
-from the same data directory, and `deliver` follows its audit and appends
-each notification to its journal, which the test reads back.
+Samples enter `ingest` by remote write here, and by the ingest port in
+tests/test_port_process.py. `query` answers from the same data directory, and
+`deliver` follows its audit and appends each notification to its journal,
+which the test reads back.
 
 Every wait on a process is bounded by `DEADLINE`, and every process started
 is killed in a `finally` if it is still running.

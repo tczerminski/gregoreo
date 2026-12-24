@@ -93,6 +93,9 @@ class PortClient:
         """A stream to the `ingest` that listens at `path`."""
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
+            if drive is not None:
+                # Nobody would make room in a full backlog meanwhile: fail, do not hang.
+                connection.settimeout(0)
             connection.connect(os.fspath(path))
             return cls(connection, drive, timeout=timeout)
         except BaseException:

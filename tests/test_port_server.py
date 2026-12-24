@@ -32,6 +32,7 @@ from gregoreo.facts.domain.port import (
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.port_codec import OPENING, encode
+from gregoreo.ingest.adapters.port import port_server
 from gregoreo.ingest.application.store import TimeSeriesStore
 from tests.medium_tools import PortSpy, files
 from tests.port_client import (
@@ -216,6 +217,41 @@ def _batches(store: TimeSeriesStore) -> list[list[str]]:
     return given
 
 
+def test_at_most_64_clients_are_inside_and_one_more_is_told_at_once(path: Path) -> None:
+    # Each takes a descriptor, and the log needs one for its next file. The one over the
+    # limit reads the end of its stream: left in the backlog, it would only wait.
+    assert port_server.MAX_CONNECTIONS == 64
+    with port_store() as store, Loop(store, path) as loop:
+        first, *others = inside = [loop.raw() for _ in range(64)]
+        for time, client in enumerate(inside, 1):
+            client.sendall(OPENING + encode(labelled(time, "a")))
+            loop.settle()
+        assert loop.connections == 64
+        before = written(store)
+        assert len(before) == 64
+        over = loop.raw()
+        with contextlib.suppress(BrokenPipeError):
+            over.sendall(OPENING + encode(labelled(100, "over")))
+        loop.settle()
+        assert received(over) == (b"", True)
+        assert (loop.connections, written(store)) == (64, before)
+        # Those inside go on, each on its own stream.
+        for client in inside:
+            assert up_to(frames_of(received(client)[0])) == [1]
+            client.sendall(encode(NO_FACTS))
+            loop.settle()
+            assert up_to(frames_of(received(client)[0])) == [1]
+        # One leaves, one gets in, and the next is over again.
+        first.close()
+        loop.settle()
+        let_in, over = loop.raw(OPENING + encode(labelled(101, "in"))), loop.raw()
+        loop.settle()
+        assert up_to(frames_of(received(let_in)[0])) == [1]
+        assert received(over) == (b"", True)
+        assert received(others[0]) == (b"", False)
+        assert written(store)[64:] == [("in", 101, 1.0)]
+
+
 # --- a client that does not read ----------------------------------------------------------
 
 
@@ -237,7 +273,7 @@ def test_a_client_that_never_reads_stops_alone_and_loses_nothing(path: Path) -> 
         # It reads after all, a little at a time.
         answer = b""
         with contextlib.suppress(BlockingIOError):  # until there is no more
-            while True:
+            for _ in range(1_000):
                 answer += greedy.recv(1_000)
                 loop.settle()
         assert up_to(frames_of(answer)) == [2_501, 5_002, 7_503]
@@ -282,6 +318,7 @@ def test_a_frame_costs_one_write_and_one_send(path: Path) -> None:
         first = client.report(labelled(1, "a", "b"))
         ids = [series_id for series_id, _ in first.series]
         [other_side] = loop.listener.accepted
+        modified = _spied_modify(loop)
         # The state is told in the same send as the first acknowledgement.
         assert len(other_side.sends) == 1
         for time in range(2, 7):
@@ -291,10 +328,45 @@ def test_a_frame_costs_one_write_and_one_send(path: Path) -> None:
             made = [c for c in spy.calls if c == "send" or c.startswith("append wal/")]
             assert [c.split()[0] for c in made] == ["append", "send"]  # durable, then told
             assert len(other_side.reads) - reads <= 3
+            # Its answer went out at once, so there was no room to wait for.
+            assert modified == []
         # A frame of no facts is answered and writes nothing.
         spy.calls.clear()
         client.report(NO_FACTS)
-        assert (spy.changes[-1:], spy.calls) == (spy.changes[-1:], ["send"])
+        assert spy.calls == ["send"]
+
+
+def _spied_modify(loop: Loop) -> list[int]:
+    """The events of each change the server makes to what the loop waits for, from now
+    on: a system call each."""
+    made: list[int] = []
+    modify = loop.selector.modify
+
+    def noted(fileobj: Any, events: int, data: Any = None) -> Any:
+        made.append(events)
+        return modify(fileobj, events, data)
+
+    vars(loop.selector)["modify"] = noted
+    return made
+
+
+def test_a_large_frame_that_is_all_there_takes_a_receive_for_each_of_its_parts(
+    path: Path,
+) -> None:
+    # Its first 8 bytes and the rest: exactly what is missing is asked for, so what
+    # follows the frame stays in the kernel.
+    samples = tuple((time, 1.0) for time in range(1, 5_001))
+    frame = encode(LabelledSamples((LabelledSeries(tuple(host_labels("a").items()), samples),)))
+    with port_store() as store, Loop(store, path) as loop:
+        client = loop.raw(OPENING)
+        loop.settle()
+        other_side = loop.listener.accepted[-1]
+        other_side.reads.clear()
+        client.sendall(frame + encode(NO_FACTS))
+        while not written(store):
+            assert loop.round(), "the frame is there and was not taken"
+        asked = [asked for asked, _ in other_side.reads]
+        assert [size for size in asked if size] == [8, len(frame) - 8]
 
 
 # --- the store's rules, seen from a client --------------------------------------------------

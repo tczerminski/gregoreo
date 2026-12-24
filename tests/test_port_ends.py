@@ -9,9 +9,11 @@ streams damaged at random, which end alone. The loop is taken a round at a time
 
 import contextlib
 import errno
+import gc
 import json
 import socket
 import struct
+import weakref
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NoReturn
@@ -229,14 +231,36 @@ def test_a_client_gone_before_its_acknowledgement_changes_nothing(path: Path) ->
         assert loop.connections == 0
 
 
-def test_a_reset_connection_is_a_client_gone(path: Path) -> None:
+def test_a_client_that_left_leaves_nothing_behind(path: Path) -> None:
+    # Or a client that reconnects for ever fills the memory. What the server keeps for a
+    # connection is what it registered with it.
+    with port_store() as store, Loop(store, path) as loop:
+        client = loop.raw(OPENING)
+        loop.settle()
+        kept = weakref.ref(loop.selector.get_key(loop.listener.accepted[0]).data)
+        assert kept() is not None
+        client.close()
+        loop.settle()
+        gc.collect()
+        assert kept() is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectionResetError(errno.ECONNRESET, "Connection reset by peer"),
+        OSError(errno.ENOBUFS, "No buffer space available"),
+    ],
+    ids=repr,
+)
+def test_a_receive_that_fails_costs_its_own_connection_only(path: Path, error: OSError) -> None:
     with port_store() as store, Loop(store, path) as loop:
         loop.raw(OPENING)
         loop.settle()
         client = loop.raw(OPENING)
         loop.settle()
         client.sendall(encode(labelled(1, "a")))
-        loop.listener.accepted[1].fails = ConnectionResetError(errno.ECONNRESET, "reset")
+        loop.listener.accepted[1].fails = error
         loop.settle()
         assert (written(store), loop.connections) == ([], 1)
 
@@ -280,6 +304,21 @@ def test_a_stopped_ingest_ends_its_streams_without_a_word(path: Path) -> None:
         loop.server.close()
         answer, ended = received(client)
         assert ([type(f) for f in frames_of(answer)], ended) == ([Owed, Acknowledged], True)
+
+
+def test_a_stop_does_not_wait_for_a_client_that_does_not_read(path: Path) -> None:
+    # Its answer is cut, and it reports the frame again: that is what a stream that
+    # ends without a word asks of it.
+    with port_store() as store, Loop(store, path) as loop:
+        client, other_side = stuck(loop, [encode(wide(1, "greedy"))])
+        loop.settle()
+        assert other_side.unsent > 0
+        sends = list(other_side.sends)
+        loop.server.close()
+        answer, ended = received(client)
+        assert ended
+        assert len(answer) == sum(taken for _, taken in sends)
+        assert other_side.sends == sends
 
 
 # --- a death at any moment ---------------------------------------------------------------------

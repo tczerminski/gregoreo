@@ -971,6 +971,30 @@ def test_a_stale_socket_is_replaced(config: Path, data: Path, short: Path) -> No
     assert modes == [0o600]
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write anywhere")
+def test_a_stale_socket_that_cannot_be_replaced_is_refused_with_the_reason(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path, short: Path
+) -> None:
+    # Not "in use": nobody uses it, and who looks for that process finds none.
+    path = short / "port"
+    with socket.socket(socket.AF_UNIX) as stale:
+        stale.bind(str(path))
+    short.chmod(0o500)
+    try:
+        assert "ermission" in _cannot_listen(capsys, config, data, path)
+    finally:
+        short.chmod(0o700)
+    assert path.is_socket()
+
+
+def test_an_empty_socket_path_is_refused(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+) -> None:
+    # `--socket "$PORT"` with PORT not set: it must not start as if none were asked for.
+    err = refused(capsys, [*ingest_argv(config, data), "--socket", ""])
+    assert err.startswith("cannot listen on ")
+
+
 def test_a_data_directory_in_use_is_refused_before_the_socket_is_touched(
     capsys: pytest.CaptureFixture[str], config: Path, data: Path, short: Path
 ) -> None:
