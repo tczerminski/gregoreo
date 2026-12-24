@@ -7,6 +7,7 @@ the same name and empty values included: what makes a series is `ingest`'s to ju
 """
 
 import math
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -155,6 +156,12 @@ def test_a_line_that_is_not_utf_8_is_refused(line: bytes) -> None:
 
 def test_a_comment_is_not_read_whatever_its_bytes() -> None:
     assert parse(b"# \xff\xfe {\n#\xff\nm 1 5\n", NOW) == ([(M, 5, 1.0)], [])
+
+
+def test_a_nul_byte_neither_ends_the_body_nor_hides_what_follows() -> None:
+    samples, errors = parse(b"\0m 2 2\nm 1 5\n# a \0 comment\nm 3 6\n", NOW)
+    assert samples == [(M, 5, 1.0), (M, 6, 3.0)]
+    assert [error.partition(": ")[0] for error in errors] == ["line 1"]
 
 
 # --- labels --------------------------------------------------------------------------------
@@ -329,11 +336,12 @@ def test_a_zero_keeps_its_sign() -> None:
     assert math.copysign(1, _read("m -0")[2]) == -1.0
 
 
-@pytest.mark.parametrize("text", ["nan", "NaN", "NAN"])
+@pytest.mark.parametrize("text", ["nan", "NaN", "NAN", "nAn"])
 def test_not_a_number_is_a_value(text: str) -> None:
     labels, time, value = _read(f"m {text} 5")
     assert (labels, time) == (M, 5)
-    assert math.isnan(value)
+    # The bits are in the log, so each implementation has to give the same ones.
+    assert struct.pack(">d", value).hex() == "7ff8000000000000"
 
 
 @pytest.mark.parametrize(
