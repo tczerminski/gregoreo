@@ -100,12 +100,41 @@ def test_pytest_xdist_is_in_the_dev_group_only() -> None:
     assert holding == ["dev"]
 
 
+def _faulthandler_limits(arguments: list[str]) -> list[int]:
+    """The limits a `pytest <arguments>` sets itself, in seconds; pytest takes the last."""
+    return [
+        int(value.removeprefix("faulthandler_timeout="))
+        for option, value in pairwise(arguments)
+        if option == "-o" and value.startswith("faulthandler_timeout=")
+    ]
+
+
 def test_a_hung_gate_prints_its_stacks_before_ci_cancels_the_job() -> None:
     # The limit runs from the hung test's own start, which may be late in the
     # job: at most half the job's timeout leaves the other half to get there.
     limit = PROJECT["tool"]["pytest"]["ini_options"]["faulthandler_timeout"]
     job = parse((WORKFLOWS / "ci.yml").read_text())["jobs"]["test"]
     assert 0 < 2 * limit <= 60 * int(job["timeout-minutes"])
+
+
+def test_a_hung_test_prints_its_stacks_before_ci_cancels_its_step() -> None:
+    # A step's own timeout cancels it before the job's does, so the same half is
+    # taken of the step's.
+    default = PROJECT["tool"]["pytest"]["ini_options"]["faulthandler_timeout"]
+    limited = {
+        step["name"]: ([default, *_faulthandler_limits(arguments)][-1], step["timeout-minutes"])
+        for job in parse((WORKFLOWS / "ci.yml").read_text())["jobs"].values()
+        for step in job["steps"]
+        if "timeout-minutes" in step
+        for arguments in pytest_arguments(step.get("run") or "")
+    }
+    assert limited, "no pytest step has a timeout of its own: the scan reads nothing"
+    late = {
+        name: f"stacks after {limit} s, cancelled after {minutes} min"
+        for name, (limit, minutes) in limited.items()
+        if not 0 < 2 * limit <= 60 * int(minutes)
+    }
+    assert late == {}
 
 
 def test_the_nightly_time_lapses_have_a_limit_above_their_longest_test() -> None:
@@ -119,9 +148,5 @@ def test_the_nightly_time_lapses_have_a_limit_above_their_longest_test() -> None
         for arguments in pytest_arguments(step.get("run") or "")
         if "timelapse" in arguments
     ]
-    limits = [
-        int(value.removeprefix("faulthandler_timeout="))
-        for option, value in pairwise(arguments)
-        if option == "-o" and value.startswith("faulthandler_timeout=")
-    ]
+    limits = _faulthandler_limits(arguments)
     assert [limit > longest for limit in limits] == [True], limits
