@@ -12,7 +12,6 @@ that what it opened is closed after a failure at any call of the port.
 
 import contextlib
 import dataclasses
-import hashlib
 import itertools
 import os
 import shutil
@@ -40,11 +39,8 @@ from gregoreo.facts.domain.series import Sample as SampleValue
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.catalog import (
-    CatalogHeader,
     catalog_name,
     catalog_records,
-    encode_catalog_end,
-    encode_catalog_header,
 )
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType
@@ -889,35 +885,6 @@ def test_a_log_whose_repairs_failed_takes_no_write(tmp_path: Path, call: int) ->
     _recovered(medium).close()
 
 
-def test_a_later_whole_generation_without_a_segment_begins_a_log_that_goes_on_from_it() -> None:
-    # Odd, and what happens today. No crash of a creation leaves a later
-    # generation, so this log had segments and lost them; yet with no series in
-    # it and no audit entry nothing says so, and a log is created from LSN 0
-    # beside a catalog named later. One never finished is refused (above).
-    medium = _begun_states()["no segment"]
-    header = encode_catalog_header(CatalogHeader(LOG, 7))
-    end = encode_catalog_end(0, hashlib.sha256().digest())
-    medium.replace(
-        catalog_name(1_000),
-        [
-            (0, RecordType.CATALOG_HEADER, header),
-            (HEADER_SIZE + len(header), RecordType.CATALOG_END, end),
-        ],
-    )
-    reader = _reader(medium, locked=True)
-    with pytest.raises(LogNotCreated, match="no segment"):
-        reader.recover()
-    begun = reader.take_begun()
-    assert (begun.generation, begun.stale) == ((1_000, 7), (catalog_name(0),))
-    for file in (begun.catalog, begun.audit):
-        assert file is not None
-        file.close()
-    log = _recovered(medium)
-    assert log.next_series_id() == 7  # no ID the lost series had is given again
-    assert medium.names() == [AUDIT, catalog_name(1_000), segment_name(0)]
-    log.close()
-
-
 @pytest.mark.parametrize("start", [0, 1_000])
 def test_an_only_segment_never_begun_is_refused_unless_it_is_a_creation_s(start: int) -> None:
     # Segment 0 with a series cataloged, or a later segment: a log that lost
@@ -1315,8 +1282,7 @@ def test_what_recover_alone_makes_known_is_answered_during_the_replay(tmp_path: 
     reader.close()
 
 
-# Each change a caller asks of a log, and what one is made from: the next series'
-# ID, and the log's own, which a `.col` carries. `start` is the segment to compact next.
+# Each change a caller asks of a log. `start` is the segment to compact next.
 WRITES: dict[str, Callable[[LogWriter, int], object]] = {
     "append": lambda log, _start: log.append(SeriesDropped((SeriesId(2),), DropReason.TTL, "", 0)),
     "append_encoded": lambda log, _start: list(
@@ -1327,8 +1293,6 @@ WRITES: dict[str, Callable[[LogWriter, int], object]] = {
     "begin_compaction": lambda log, start: log.begin_compaction(start),
     "compact_catalog": lambda log, _start: log.compact_catalog(3),
     "delete_segment": lambda log, _start: log.delete_segment(0),
-    "next_series_id": lambda log, _start: log.next_series_id(),
-    "log_id": lambda log, _start: log.log_id,
 }
 
 
@@ -1343,8 +1307,8 @@ def test_a_log_takes_no_write_before_its_recovery_is_finished(
     medium, _ = _two_compacted(tmp_path)
     log = _recovered(medium)
     forget(log, 0)  # the fact durable, its delete still to come
-    log.close()
     if lives == 1:
+        log.close()
         log = LogWriter(medium, 1)
     starts = _segment_starts(medium)
     if torn:
@@ -1369,10 +1333,10 @@ def test_a_recovery_is_not_finished_while_a_second_one_is_read(tmp_path: Path) -
         pass
     before = files(medium)
     events = log.recover()[1]
-    with pytest.raises(RuntimeError, match="before finishing recovery"):
+    with pytest.raises(RuntimeError, match="finish recovery once"):
         log.finish_recovery()
     next(events)
-    with pytest.raises(RuntimeError, match="before finishing recovery"):
+    with pytest.raises(RuntimeError, match="finish recovery once"):
         log.finish_recovery()
     assert files(medium) == before
     for _ in events:
@@ -1946,19 +1910,19 @@ def test_what_a_failed_creation_held_is_let_go_by_the_next_recovery() -> None:
 
 
 @pytest.mark.parametrize(
-    ("first", "nth", "second", "left"),
+    ("first", "nth", "second"),
     [
-        (f"append {_CATALOG}", 1, f"close {_CATALOG}", []),
-        # In the order they are closed: what comes after the one that failed stays.
-        (f"append {AUDIT}", 1, f"close {_CATALOG}", [AUDIT]),
-        (f"append {AUDIT}", 2, f"close {AUDIT}", []),
-        (f"append {_HEAD}", 1, f"close {_HEAD}", []),
-        (f"append {_HEAD}", 2, f"close {_CATALOG}", [AUDIT]),
-        (f"append {_HEAD}", 3, f"close {AUDIT}", []),
+        (f"append {_CATALOG}", 1, f"close {_CATALOG}"),
+        # In the order they are closed; what comes after the one that failed, too.
+        (f"append {AUDIT}", 1, f"close {_CATALOG}"),
+        (f"append {AUDIT}", 2, f"close {AUDIT}"),
+        (f"append {_HEAD}", 1, f"close {_HEAD}"),
+        (f"append {_HEAD}", 2, f"close {_CATALOG}"),
+        (f"append {_HEAD}", 3, f"close {AUDIT}"),
     ],
 )
 def test_a_creation_that_fails_and_then_a_close_says_both(
-    first: str, nth: int, second: str, left: list[str]
+    first: str, nth: int, second: str
 ) -> None:
     class FailsAgain(PortSpy):
         """Fails the `nth` call after the first one that failed."""
@@ -1981,13 +1945,14 @@ def test_a_creation_that_fails_and_then_a_close_says_both(
     with pytest.raises(OSError, match=f"injected at {second}") as raised:
         log.recover()
     assert f"injected at {first}" in str(raised.value.__context__)
-    assert spy.left_open == left
+    assert not raised.value.__suppress_context__  # and a traceback shows it
+    assert spy.left_open == []
     # And the log is created all the same, once it can be.
     for _ in log.recover()[1]:
         pass
     log.finish_recovery()
     log.close()
-    assert spy.left_open == left
+    assert spy.left_open == []
 
 
 @pytest.mark.parametrize(

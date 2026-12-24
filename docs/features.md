@@ -123,6 +123,12 @@ catalog and snapshots below the hot tail), `gregoreo verify` checks
 ([below](#verify-the-full-check-a-start-skips)). Data directories from
 before this are refused (exit 65); no older format is read (ADR 0042).
 
+A start repairs what a crash can leave: a torn tail, an unfinished segment, a
+catalog one write behind. A log that lost acknowledged data is refused instead
+(exit 65), before anything is changed on the disk; what is refused, and what
+can still be lost unseen, is in ADR
+[0078](adr/0078-a-log-that-lost-data-is-refused.md).
+
 ## Ingestion
 
 ### HTTP endpoints
@@ -495,7 +501,7 @@ Exit codes:
 | 0 | after SIGTERM or SIGINT: the request in hand is finished, the log closes |
 | 2 | it can't start with what it was given: a usage error, a missing or invalid `--config`, a missing, unreadable or unwritable `--data`, a data directory in use, a port in use; one line on stderr, nothing created |
 | 70 | after a log failure (fail-stop; a supervisor restarts it and recovery replays the log), also when the log can't be opened for a disk error such as ENOSPC |
-| 65 | `EX_DATAERR`: the log is corrupted. A restart can't fix it, so tell the supervisor not to restart on 65 (systemd: `RestartPreventExitStatus=65`) and look at the data directory (ADR [0039](adr/0039-the-disk-medium.md)) |
+| 65 | `EX_DATAERR`: the log is corrupted. A restart can't fix it, so tell the supervisor not to restart on 65 (systemd: `RestartPreventExitStatus=65`) and look at the data directory (ADR [0039](adr/0039-the-disk-medium.md)). A log that lost acknowledged data is refused with it too (ADR [0078](adr/0078-a-log-that-lost-data-is-refused.md)). At `segment N, the active one, is gone from the medium`, put the file back in `wal/` before any restart: the next start would accept the log without it |
 | 1 | anything else, with a traceback |
 
 ### `GET /status`

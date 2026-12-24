@@ -103,12 +103,28 @@ class Forked:
         # CPython counts every thread, those two included, and warns of the fork.
         # Where warnings are errors, as here, it forks and drops the error: the
         # call neither raises nor reports it (3.14), so nothing is ignored.
-        pid = os.fork()
-        if pid == 0:
-            self._run(body, said)
+        #
+        # The collector is off across the fork. What the parent left to collect
+        # is the parent's: collected in the child too, it would run its
+        # finalisers twice, a file's flush included. Options were a freeze as
+        # the child's first act (too late: `threading` mends its locks inside
+        # `os.fork`, and one of those allocations may start a collection) or
+        # this, with the freeze in `_run` before the collector is on again.
+        collecting = gc.isenabled()
+        gc.disable()
+        try:
+            pid = os.fork()
+            if pid == 0:
+                self._run(body, said, collecting=collecting)
+        except BaseException:  # no child: nobody would answer for its file
+            os.close(said)
+            raise
+        finally:
+            if collecting:
+                gc.enable()
         self._children.append(self.Child(name, pid, said))
 
-    def _run(self, body: Callable[[], None], said: int) -> None:
+    def _run(self, body: Callable[[], None], said: int, *, collecting: bool) -> None:
         """The child's whole life. It ends in `os._exit`, whatever happens: the
         stack above holds pytest's and Hypothesis' teardown, and a normal exit
         would write out again what the parent's files have buffered."""
@@ -123,9 +139,10 @@ class Forked:
             signal.signal(signal.SIGALRM, signal.SIG_DFL)
             faulthandler.register(signal.SIGALRM, file=said, all_threads=False, chain=True)
             signal.setitimer(signal.ITIMER_REAL, self._wait_s)
-            # What the parent left to collect is the parent's: collected here
-            # too, it would run its finalisers twice, a file's flush included.
+            # The parent's garbage is out of the collector's reach from here on.
             gc.freeze()
+            if collecting:
+                gc.enable()
             body()
             code = _PASSED
         except BaseException:  # noqa: BLE001 - the parent raises it, by name

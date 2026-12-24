@@ -311,3 +311,12 @@ auditor must be able to tell "closed because the series was dropped" from
   check states and bytes), and drops by TTL and compactions in its
   retention variant, whose catalog holds the same entries but those that
   left.
+
+## Amended 2026-12-24: what a crash cannot leave is refused
+
+ADR [0078](0078-a-log-that-lost-data-is-refused.md) narrows two rules above:
+
+- "The entry may be missing, and is appended" holds for a drop in the active
+  segment. In a closed one a missing entry is damage.
+- A generation later than 0 without a segment that has a whole snapshot is
+  refused, finished or not, also when generation 0 is whole beside it.

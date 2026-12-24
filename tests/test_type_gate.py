@@ -445,6 +445,7 @@ NOQAS = [
     'gregoreo/deliver/adapters/journal/journal.py: self._file = open(path, "a+b")  # noqa: SIM115 (open until close, not a with)',
     "gregoreo/facts/domain/events.py: except Exception:  # noqa: BLE001 (a fallback name)",
     "gregoreo/facts/domain/events.py: except Exception:  # noqa: BLE001 (a fallback text)",
+    "gregoreo/facts/infrastructure/medium.py: except BaseException as failure:  # noqa: BLE001 (raised once the others are closed)",
     "gregoreo/ingest/adapters/remote_write/http_ingest.py: except Exception as error:  # noqa: BLE001 (a failed log: exits)",
     "gregoreo/ingest/application/deciding.py: except Exception as error:  # noqa: BLE001 (the store quarantines the check)",
     "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (ends the round, tried again)",

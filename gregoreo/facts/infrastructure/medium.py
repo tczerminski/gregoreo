@@ -112,6 +112,44 @@ def closed_on_failure(file: RecordFile) -> Iterator[None]:
         raise
 
 
+class Closable(Protocol):
+    """What holds one file, or several, until it is closed."""
+
+    def close(self) -> None: ...
+
+
+def close_all(held: Iterable[Closable | None]) -> None:
+    """Close each of `held`, in order, also when closing one fails; then raise the first
+    failure, the later ones in its notes. None: a file that is not there.
+
+    A close that fails is no reason to keep the other descriptors open for as
+    long as the process lives. Options were `contextlib.ExitStack` (it closes
+    all of them too, but raises the last failure, and called while another
+    error is handled, as after a creation that failed, it drops that error
+    from the first one's context), an ExceptionGroup (every caller that
+    catches OSError would need to know of it) or this. BaseException, as in
+    `closed_on_failure`: whoever catches a Ctrl-C may go on with the process.
+
+    Accepted: called while another error is handled, the first failure is raised
+    with that error as its context, in place of one of its own (what a file
+    was handling as its close failed). And a Ctrl-C that cuts a later close
+    becomes a note of the first failure: the interrupt itself is lost.
+    """
+    first: BaseException | None = None
+    for one in held:
+        if one is None:
+            continue
+        try:
+            one.close()
+        except BaseException as failure:  # noqa: BLE001 (raised once the others are closed)
+            if first is None:
+                first = failure
+            else:
+                first.add_note(f"then another close failed: {failure!r}")
+    if first is not None:
+        raise first
+
+
 class SimulatedCrash(Exception):
     """Raised by `fail_after`: the process "died" before the record was stored."""
 

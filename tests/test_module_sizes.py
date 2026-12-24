@@ -11,7 +11,7 @@ shrinks a module lowers its ceiling by a one-line change in the same
 commit, so the space freed is not quietly filled again.
 
 The ceilings:
-- `store.py`: 2504 lines: 2453, 60 below the 2513 it had before a batch's
+- `store.py`: 2509 lines: 2453, 60 below the 2513 it had before a batch's
   admission moved to `gregoreo/ingest/application/admission.py`, then 11
   more when its single-use helpers were folded into their callers as
   closures (ADR 0066, held by tests/test_code_style.py), then 26 more when
@@ -25,13 +25,20 @@ The ceilings:
   list read from it); then 8 fewer when the decision ledger took a
   sample's LSN and event instead of its entry, and the three refusals
   that only narrowed the entry went; then 27 fewer: 39 once `ingest` had
-  one thread, less 12 for longer names and comments since. Its split
-  follows the TLA+ spec;
+  one thread, less 12 for longer names and comments since; then 5 more to
+  refuse a snapshot that lacks a series the log defines and never drops
+  (ADR 0078): asked where the snapshot is restored, the one place that knows
+  both. Its split follows the TLA+ spec;
 - `log_writer.py`: 909, once the reading of a log (`log_reader.py`), the open
   `.col` (`compaction.py`) and the catalog (`catalog_writer.py`) had left it:
   over the new-module bound, because what stays needs the whole log (what is
-  written, in which order, the roll, the recovery, the refusals of a delete);
-  about half of it is comments and docstrings, 419 lines are code;
+  written, in which order, the roll, the recovery, the refusals of a delete),
+  then 58 more when its lifecycle became one state machine (the states, the
+  transitions, the refusals before each read and each write) and a close that
+  fails kept no other file open: 36 of code, the rest docstrings and
+  why-comments; then 3 more when the repairs got a state of their own, in which
+  no write is taken, and `roll` said what a writer may not do once it failed;
+  about half of it is comments and docstrings, 458 lines are code;
 - `log_reader.py`: 769: 964 when the read moved to it, less the check of
   the files against the facts (`files_check.py`), then 29 more to refuse a
   second read and a hand-over once closed, then 11 more when it answered
@@ -66,8 +73,8 @@ SPLIT_DUE = {
     # Each with its growth from folding single-use helpers into closures
     # (indentation) and from the strict type check (refusals, annotations,
     # the reasons of its pragmas, the log port's encoding): no new behaviour.
-    "gregoreo/ingest/application/store.py": 2513 - 60 + 11 + 26 + 2 + 35 + 2 + 10 - 8 - 27,
-    "gregoreo/ingest/infrastructure/log_writer.py": 909,
+    "gregoreo/ingest/application/store.py": 2513 - 60 + 11 + 26 + 2 + 35 + 2 + 10 - 8 - 27 + 5,
+    "gregoreo/ingest/infrastructure/log_writer.py": 909 + 58 + 3,
     "gregoreo/facts/infrastructure/log_reader.py": 769,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
     # The series' state of the one kind of check, held at the size it had

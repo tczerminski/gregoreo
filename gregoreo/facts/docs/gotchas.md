@@ -385,6 +385,45 @@ root [gotchas](../../../docs/gotchas.md).
 - **Where:** `LogReader.recover`, `FilesCheck.check_files`; ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("What a local start trusts"); `test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone`.
 
+### What looks like a crash's leftover may be the proof of a loss, and is refused
+
+- **You might expect:** a start cleans up an unfinished segment or an old
+  catalog file and goes on.
+- **What happens:** it does so only if a crash can have left them. Exit 65,
+  with nothing changed, when:
+  - the segment before an unfinished one does not end where that one starts
+    ("segment 1042 ends at 1640, yet the unfinished segment after it starts
+    at 1682");
+  - a catalog generation other than 0 is there and no segment has a whole
+    snapshot (an emptied `wal/`, a volume that is not mounted);
+  - a closed segment holds a definition or a drop that the catalog lacks (a
+    start asks it of the hot tail only, `gregoreo verify` of every segment);
+  - the catalog lost the drop of an older segment, so the snapshot has no newest
+    time for a series that is defined ("segment 1682's last timestamps lack
+    series 8, which the log defines and does not drop"). `query` has no store
+    to ask it, and still reads such a log;
+  - the active segment's file is gone when a start has read it (a start only).
+- **What to do:** don't delete the unfinished file to get `ingest` up: it is
+  what says that data is missing. Bring the lost file back from a copy, or move
+  the data directory away and start a new log. A restart alone changes nothing,
+  but for one message.
+- **That one message:** "segment 1682, the active one, is gone from the medium".
+  Don't restart before the file is back in `wal/`. It is said once: the next start
+  doesn't know of the file, takes the segment before it as the newest and goes
+  on from its end. The lost samples are then gone without a word, `gregoreo
+  verify` accepts the log, and once that start wrote, the file fits no more.
+- **Watch out:** the log's last records, back to any roll, can be lost unseen,
+  when neither the audit nor the catalog names them. And a start
+  does not see that the catalog lost a series' definition together with its
+  drop, for a segment older than the hot tail. If no later series was defined,
+  and no catalog generation written since, the next new series takes the lost ID
+  and shows the old samples as its own. `gregoreo verify` refuses that log, so
+  run it after anything that touched the disk.
+- **Where:** `OpenLog.open`, `LogReader.recover`, `FilesCheck.check_files`,
+  `TimeSeriesStore` restoring a snapshot; ADR [0078](../../../docs/adr/0078-a-log-that-lost-data-is-refused.md);
+  `tests/test_log_refusals.py`, and what is never refused in
+  `tests/test_sound_logs.py`.
+
 ### Damage in an older segment is found by its first reader, not at start
 
 - **What happens:** a segment the start skipped is recovered strictly the
@@ -407,13 +446,20 @@ root [gotchas](../../../docs/gotchas.md).
   over refuses too. Known from `recover()` alone, so answered during the
   replay: `first_snapshot`, `replay_starts`, and on a reader
   `catalog_entries` and `snapshot_of` a segment the replay skips.
+  A closed `LogWriter` refuses everything but `close` ("the log is closed").
 - **Why:** an empty answer reads as a true one: "no segment to compact" when
   there is one.
+- **Watch out:** over a torn active segment, `LogWriter.segments()` is refused
+  until `finish_recovery` has cut the tail ("WAL not recovered yet"), though the
+  other reads answer: the active segment has no end before that. And a
+  `finish_recovery` that failed is not called again: `recover()` first.
 - **Watch out:** `replay` is a generator, so it refuses at its first
   item, not at the call. And a `LogReader` refuses a second `recover()`,
   whatever became of the first: a log read again needs a new reader, which
   the writer's `recover` (`ingest`) makes each time.
-- **Where:** `LogReader._known`, `LogWriter._opened` (`ingest`); `tests/test_log_reader.py`.
+- **Where:** `LogReader._known`, `LogWriter._needs` (`ingest`); ADR
+  [0078](../../../docs/adr/0078-a-log-that-lost-data-is-refused.md);
+  `tests/test_log_reader.py`, `tests/test_log_lifecycle.py`.
 
 ### Every retained segment holds a file descriptor
 
@@ -442,6 +488,26 @@ root [gotchas](../../../docs/gotchas.md).
   belongs with cold storage, out of scope for local recovery.
 - **Where:** ADR [0031](../../../docs/adr/0031-audit-log.md) (Consequences),
   [0042](../../../docs/adr/0042-local-recovery.md) ("Not in scope").
+
+### Entries lost from an audit log are noticed by nobody
+
+- **You might expect:** a start, or `gregoreo verify`, finds that `audit.log` was
+  cut or lacks entries in the middle, and writes them again from the log.
+- **What happens:** both ask only that the entries are in order and that the last
+  one does not lead the log. A start writes again what comes after the last
+  entry, and only from the hot tail. Anything older stays lost, and so does an
+  entry missing in the middle, wherever it was.
+- **Consequence:** `deliver` follows the audit, so a notification lost there
+  before `deliver` journaled it is never delivered.
+- **What to do:** bring `audit.log` back from the newest copy of the same log, but
+  only if the copy holds more entries than the file it replaces. A start adds to
+  it only what follows its last entry and is in the hot tail, so an older copy
+  can lose more than it brings back.
+- **Why:** a crash leaves the audit behind by the last write at most, and that is
+  what a start makes good. What could close it is `verify` deriving the audit
+  again over its full read.
+- **Where:** `AuditScanner`, `LogReader.recover`; ADR
+  [0078](../../../docs/adr/0078-a-log-that-lost-data-is-refused.md) (Consequences).
 
 ### A data directory from before local recovery is refused
 

@@ -76,7 +76,10 @@ elsewhere can never delay an alert. One request does hold up the next, and
 for a probe in the [gotchas](docs/gotchas.md#one-client-holds-up-everyone)).
 A log failure is fail-stop (exit 70 with no answer, the supervisor restarts it
 and recovery replays the log); a corrupted log
-exits 65 and is never repaired by a restart. The exit codes and output:
+exits 65 and is never repaired by a restart. One refusal must not be restarted at
+all: at `segment N, the active one, is gone from the medium`, put the file back
+in `wal/` first, as the next start would accept the log without it
+([ADR 0078](../../docs/adr/0078-a-log-that-lost-data-is-refused.md)). The exit codes and output:
 [Running `ingest`](../../docs/features.md#running-ingest).
 
 ## Running and testing

@@ -22,6 +22,7 @@ from bench.memlog import MemoryEventLog
 from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
+    DropReason,
     Labels,
     OutOfOrderSample,
     Recorded,
@@ -29,6 +30,7 @@ from gregoreo.facts.domain import (
     SampleAppended,
     ScrapingLeaderChanged,
     SeriesDefined,
+    SeriesDropped,
     SeriesId,
 )
 from gregoreo.facts.domain.checks import (
@@ -631,13 +633,23 @@ def _event_after_the_snapshot(m: MemoryMedium) -> MemoryMedium:
 
 
 def _catalog_lagging(m: MemoryMedium) -> None:
-    """The catalog without its definitions, as a crash between the WAL and it leaves."""
-    m.replace(CATALOG, [e for e in whole_records(m, CATALOG) if e[1] != RecordType.DEFINITIONS])
+    """A drop in the active segment that the catalog lacks, as a crash between the WAL
+    and it leaves."""
+    kept = m.content(CATALOG)
+    log = LogWriter(m, 1 << 20)
+    list(log.recover()[1])
+    log.finish_recovery()
+    log.append(SeriesDropped((SeriesId(1),), DropReason.TTL, "", 0))
+    log.close()
+    m.replace(CATALOG, kept)
 
 
 @pytest.mark.parametrize("refused", list(_REFUSED))
-@pytest.mark.parametrize("pending", ["torn tail", "catalog repair"])
-@pytest.mark.parametrize("events_after", [False, True])
+@pytest.mark.parametrize(
+    ("pending", "events_after"),
+    # A catalog lags by an event of the active segment, so by one after the snapshot.
+    [("torn tail", False), ("torn tail", True), ("catalog repair", True)],
+)
 def test_a_snapshot_the_store_refuses_leaves_pending_repairs_unmade(
     refused: str, pending: str, *, events_after: bool
 ) -> None:
@@ -1131,7 +1143,7 @@ def test_nothing_is_written_or_rolled_before_recovery_is_read() -> None:
         log.append(Delivered(-1, ()))
     with pytest.raises(RuntimeError, match="recovered event"):
         log.roll(empty_snapshot)
-    with pytest.raises(RuntimeError, match="before finishing recovery"):
+    with pytest.raises(RuntimeError, match="finish recovery once"):
         log.finish_recovery()
     list(events)
     # Read, but not yet repaired: the reader may still refuse the log.

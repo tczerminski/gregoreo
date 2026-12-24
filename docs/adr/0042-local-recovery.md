@@ -725,3 +725,16 @@ above stays as it was written, and so does what it decides. Its names are now:
 | `_check_files` | `FilesCheck.check_files` |
 | `_read_beside` | part of `FilesCheck.settle_forms` |
 | `_advance`, `_manifest_refusal` | `advance`, `manifest_refusal` in `log_checks.py` |
+
+## Amended 2026-12-24: the active segment's file, and an unfinished segment
+
+The manifest lists closed segments only, so nothing looked for the active
+one's file. A start now looks for it by name at the end of its read, and refuses
+a log whose file went meanwhile; the next start does not know of the file and
+does not refuse. "A newest segment without a whole snapshot" is still a
+crash's leftover, if the segment before it ends where it starts. A definition or
+drop of a closed segment that the catalog lacks is refused by `verify` as by a
+start (ADR [0078](0078-a-log-that-lost-data-is-refused.md)). Of the catalog's
+entries for segments older than H, which a start trusts, one lost alone is now
+refused at a start too: H's or the active segment's snapshot has the newest time
+of every live series.

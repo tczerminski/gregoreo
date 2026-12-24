@@ -209,24 +209,19 @@ class LogReader:
         `RetainedSegments.replay` gives from the first of `replay_starts()`), checked as read.
 
         Done here, before returning: the catalog's newest complete
-        generation is read and checked (OpenLog.open); a newest segment
-        without a whole snapshot (a crash during a roll; it holds no events) is
-        set aside, to be deleted, after making sure the segment before it has
-        one; and the first replayed segment's snapshot is read (strictly, as a
-        closed segment is), kept for `first_snapshot()`: the store seeds the
-        scraping leaders from it before it replays (docs/adr/0034). A log
-        that is not there yet, or whose creation a crash cut short, is
-        LogNotCreated, for every caller: a start then takes what is there
-        (`take_begun`) and creates it, any other reader says so.
+        generation is read and checked (OpenLog.open); an unfinished segment
+        (a crash during a roll; it holds no events) is
+        set aside, to be deleted, if the segment before it has one (its end is
+        checked after the replay: FilesCheck.check_files); and the first
+        replayed segment's snapshot is read (strictly, as a closed segment
+        is), kept for `first_snapshot()`: the store seeds the scraping leaders
+        from it before it replays (docs/adr/0034). A log that is not there
+        yet, or whose creation a crash cut short, is LogNotCreated, for every
+        caller: a start then takes what is there (`take_begun`) and creates
+        it, any other reader says so.
 
-        Which segments are replayed (docs/adr/0042, "The local start, step by
-        step"): by default
-        the hot tail alone, H and A, and each older one is checked against
-        A's manifest, advanced by the hot tail's facts, by name, form and
-        size, without being read (FilesCheck.check_files); its file is recovered only
-        when something reads it (RetainedSegments.file). With `full_read`,
-        every retained segment from the oldest: the oracle a local start is
-        held to.
+        Which segments are replayed: by default the hot tail alone, H and A,
+        each older one held to A's manifest unread; with `full_read`, every one.
 
         Then, lazily: the catalog's definitions and drops below the first
         replayed segment, in LSN order, then each replayed segment's events,
@@ -508,6 +503,10 @@ class LogReader:
                                 continue
                             seen.add(r.lsn)
                             known = catalog.get(r.lsn)
+                            if known is None and closed:
+                                # Lost (docs/adr/0078): a roll waits for the catalog, so a
+                                # crash leaves it behind the active segment alone.
+                                raise WALCorrupted(f"the catalog lacks the entry of LSN {r.lsn}")
                             if known is None:
                                 missing.append((r.lsn, r.event))
                             elif not _agree(known, r.event):
@@ -577,7 +576,7 @@ class LogReader:
             # manifest it started from, H's, advanced through the hot tail and
             # held equal to A's snapshot's at A (above), so the files are
             # checked against the log's own record of them.
-            self._gone = files.check_files(manifest, removed)
+            self._gone = files.check_files(manifest, removed, reader.end, log.unfinished)
             self._replayed_to = reader.end
             # Every check of the log passed; its repairs wait for the store's
             # (finish_recovery), which may still refuse it. The next series ID is
@@ -763,7 +762,7 @@ class LogReader:
         return self._known().segments.read_series(series_ids, start_ts, end_ts)
 
     def close(self) -> None:
-        """Close every file still this reader's; a second close is nothing."""
+        """Close every file still this reader's (OpenLog.close); a second close is nothing."""
         self._state = LogReader._State.CLOSED
         if self._log is not None:
             self._log.close()

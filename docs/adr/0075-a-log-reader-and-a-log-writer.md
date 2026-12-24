@@ -348,3 +348,14 @@ tested, and are unchanged by it.
 
 What would change this: a second kind of writer. ADR 0032 rules it out, and
 under replication each node's `ingest` still writes its own log.
+
+## Amended 2026-12-24: the known limits are refused
+
+The four logs under "Known limits" are refused, by a start and by `verify`
+(ADR [0078](0078-a-log-that-lost-data-is-refused.md)); the active segment's
+file by a start alone, as `verify` already noted it as gone.
+
+Two more things no longer hold. A closed `LogWriter` refuses everything but
+`close`, also what it held in memory and `begin_compaction`. And a creation that
+fails closes all of its files, also when one of those closes fails: the files
+after it no longer stay open.

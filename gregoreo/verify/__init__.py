@@ -82,10 +82,12 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     read-only too, so no medium is written, the model's included.
     LogNotCreated when there is no log to verify: a medium that holds none
     of the log's files (no catalog, no audit log, no segment), or a log
-    caught mid-creation (segment 0 without a complete snapshot, or a
-    catalog and an audit log and no segment, with nothing cataloged). A
-    medium that holds the log's other files but lost its segments is a log
-    that lost data: WALCorrupted, as a start of it says.
+    caught mid-creation (an unfinished segment 0, or a catalog and an audit
+    log and no segment, with nothing cataloged). A medium that holds the
+    log's other files but lost its segments is a log that lost data:
+    WALCorrupted, as a start of it says. So is one with a catalog generation
+    other than 0, which no creation writes, though it holds nothing
+    (docs/adr/0078).
 
     Beside `ingest`, the log moves under the read: retention deletes the
     oldest segment, a compaction retires a `.seg`, a restart of `ingest`
