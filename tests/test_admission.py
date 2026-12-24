@@ -21,6 +21,7 @@ from typing import Any
 
 from gregoreo.facts.domain import (
     Labels,
+    LabelTooLong,
     OutOfOrderSample,
     Sample,
     SampleAppended,
@@ -28,6 +29,7 @@ from gregoreo.facts.domain import (
     ScrapingLeaderChanged,
     SeriesDefined,
     SeriesId,
+    TimeOutOfRange,
     TooOld,
 )
 from gregoreo.facts.domain.audit import DecidingSample
@@ -123,14 +125,15 @@ def test_admitted_is_a_frozen_value_with_the_outcome_fields() -> None:
     assert dataclasses.is_dataclass(Admitted)
     # The class's own parameters: typeshed declares no __dataclass_params__.
     assert vars(Admitted)["__dataclass_params__"].frozen
-    assert [f.name for f in dataclasses.fields(Admitted)] == [
+    assert {f.name for f in dataclasses.fields(Admitted)} == {
         "accepted",
         "encoded",
         "rejected",
         "duplicates",
         "not_leader",
         "count",
-    ]
+        "series_ids",
+    }
 
 
 def test_an_empty_batch_admits_nothing() -> None:
@@ -402,7 +405,10 @@ def test_an_unencodable_sample_is_refused_and_its_definition_undone() -> None:
             ({"__name__": "mem"}, 1, 0.7),
         ]
     )
-    assert [(i, t) for i, t, _ in _refused(admitted)] == [(0, ValueError), (1, ValueError)]
+    assert [(i, t) for i, t, _ in _refused(admitted)] == [
+        (0, LabelTooLong),
+        (1, LabelTooLong),
+    ]
     # The refused definition took no ID: mem gets the first.
     assert _accepted(admitted) == [
         (
@@ -426,7 +432,10 @@ def test_an_unencodable_sample_leaves_its_series_clock_alone() -> None:
         [(CPU_A, 2**64, 0.2), (CPU_A, 6, 0.3), (CPU_A, 2**64, 0.4), (CPU_A, 7, 0.5)],
         registry=registry,
     )
-    assert [(i, t) for i, t, _ in _refused(admitted)] == [(0, ValueError), (2, ValueError)]
+    assert [(i, t) for i, t, _ in _refused(admitted)] == [
+        (0, TimeOutOfRange),
+        (2, TimeOutOfRange),
+    ]
     assert _accepted(admitted) == [
         (1, [SampleAppended(SeriesId(1), Sample(6, 0.3))]),
         (3, [SampleAppended(SeriesId(1), Sample(7, 0.5))]),
@@ -444,7 +453,7 @@ def test_an_unencodable_sample_elects_no_leader() -> None:
             (_sent("eu", "b"), 2, 1.0),
         ]
     )
-    assert [(i, t) for i, t, _ in _refused(admitted)] == [(0, ValueError)]
+    assert [(i, t) for i, t, _ in _refused(admitted)] == [(0, LabelTooLong)]
     assert _accepted(admitted) == [
         (
             1,

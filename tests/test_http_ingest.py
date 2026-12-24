@@ -32,12 +32,12 @@ from gregoreo.ingest.adapters.remote_write.http_ingest import (
     TextParser,
     answer,
     decode_write_request,
-    normalize_labels,
     serve,
     to_samples,
 )
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application.store import TimeSeriesStore
+from gregoreo.ingest.domain.label_rules import normalize_labels
 from tests.background import in_background
 from tests.rw_reference import encode_write_request
 from tests.serving import WAIT, serving_store, woken_and_stopped

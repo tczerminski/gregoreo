@@ -161,12 +161,13 @@ from gregoreo.facts.infrastructure.wal import (
     encode_record,
     parse_records,
 )
-from gregoreo.ingest.adapters.remote_write.http_ingest import Refused, TextParser, normalize_labels
+from gregoreo.ingest.adapters.remote_write.http_ingest import Refused, TextParser
 from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request as decode_request
 from gregoreo.ingest.adapters.remote_write.remote_write import ProtobufError, TimeSeries
 from gregoreo.ingest.adapters.remote_write.remote_write import decode as decode_write_request
 from gregoreo.ingest.adapters.remote_write.snappy import SnappyError, decompress
 from gregoreo.ingest.adapters.remote_write.status import series_text
+from gregoreo.ingest.domain.label_rules import normalize_labels
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.cli.explain_cli import parse_group
 from gregoreo.query.adapters.http.query_http import Stream, respond
