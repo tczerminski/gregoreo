@@ -1,6 +1,9 @@
-"""A log's files closed, whatever fails: an `open` refused for want of descriptors
-(EMFILE), at each open of a start, a first start, a roll and a compaction. The error
-comes out, `close` leaves nothing open, and the next start works.
+"""A log's files closed: all of them, whatever fails.
+
+First an `open` refused for want of descriptors (EMFILE), at each open of a start,
+a first start, a roll and a compaction: the error comes out, `close` leaves nothing
+open, and the next start works. Then a `close` that fails at each file in turn, and
+at two: every other file is closed all the same, and the first failure is raised.
 """
 
 import errno
@@ -15,11 +18,14 @@ from typing import Any, NamedTuple, override
 import pytest
 
 from gregoreo.facts.domain import DropReason, SampleAppended, SeriesDropped, SeriesId
+from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.open_log import OpenLog
 from gregoreo.facts.infrastructure.segments import (
+    RetainedSegments,
     base_of,
     compacted_name,
     segment_name,
@@ -27,7 +33,7 @@ from gregoreo.facts.infrastructure.segments import (
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests.log_tools import CPU, compact
-from tests.medium_tools import PortSpy, segment_start, segments
+from tests.medium_tools import PortSpy, files, segment_start, segments
 from tests.stores import copied, disk_events, events_from, memory_events
 
 WRITTEN = [(t, float(t)) for t in range(1, 7)]  # one series' samples: time, value
@@ -222,3 +228,180 @@ def test_a_compaction_refused_its_file_can_begin_again() -> None:
     log.begin_compaction(second)
     log.close()
     assert spy.left_open == []
+
+
+# --- a close that fails --------------------------------------------------------------
+
+
+class _FailingCloses(PortSpy):
+    """The files in `failing` fail their close with the error given, once each, and
+    are closed all the same."""
+
+    def __init__(self, medium: MemoryMedium) -> None:
+        super().__init__(medium)
+        self.failing: dict[str, OSError] = {}
+
+    @override
+    def called(self, call: str, *, change: bool = False) -> None:
+        super().called(call, change=change)
+        if call.startswith("close ") and (
+            error := self.failing.pop(call.removeprefix("close "), None)
+        ):
+            raise error
+
+
+type Close = Callable[[], None]
+
+
+def _held_segments(spy: PortSpy) -> Close:
+    held = RetainedSegments(b"")
+    for name in segments(_written()):
+        held.add(segment_start(name), spy.open(name, base_of(name)), as_col=name.endswith(".col"))
+    return held.close
+
+
+def _open_log(spy: PortSpy) -> Close:
+    log = OpenLog(spy)
+    log.open()
+    return log.close
+
+
+def _reader(events: int | None, *, full_read: bool) -> Callable[[PortSpy], Close]:
+    """A reader that read so many of its events; None: all."""
+
+    def held(spy: PortSpy) -> Close:
+        log = LogReader(spy, full_read=full_read, locked=True)
+        read = log.recover()[1]
+        for _ in itertools.islice(read, events):
+            pass
+        READS_LEFT.append(read)
+        return log.close
+
+    return held
+
+
+# The reads left half way, kept: dropped, each would end before the close under test.
+READS_LEFT: list[Iterator[Any]] = []
+
+
+def _writer(*steps: Callable[[LogWriter], object]) -> Callable[[PortSpy], Close]:
+    def held(spy: PortSpy) -> Close:
+        log = LogWriter(spy, 1)
+        for step in steps:
+            step(log)
+        return log.close
+
+    return held
+
+
+def _mid_replay(log: LogWriter) -> None:
+    events = log.recover()[1]
+    next(events)
+    READS_LEFT.append(events)
+
+
+def _compacting(log: LogWriter) -> None:
+    log.begin_compaction(log.segments()[1].start)
+
+
+HOLDERS: dict[str, Callable[[PortSpy], Close]] = {
+    "the segments": _held_segments,
+    "an open log": _open_log,
+    "a reader mid-replay": _reader(1, full_read=False),
+    "a full reader mid-replay": _reader(4, full_read=True),
+    "a reader at the end": _reader(None, full_read=False),
+    "a writer mid-replay": _writer(_mid_replay),
+    "a writer at the end of the read": _writer(_read),
+    "a writer": _writer(_start),
+    "a writer with a compaction open": _writer(_start, _compacting),
+}
+
+
+def _files_of(holder: str) -> list[str]:
+    """The files it has to hold, from the names on the medium."""
+    names = _written().names()
+    if holder == "the segments":
+        return segments(_written())
+    if holder == "a writer with a compaction open":
+        names.append(compacted_name(segment_start(segments(_written())[1])))
+    return sorted(names)
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+@pytest.mark.parametrize("holder", list(HOLDERS))
+def test_a_close_that_fails_closes_every_other_file(holder: str, failures: int) -> None:
+    held = _files_of(holder)
+    assert AUDIT in held or holder == "the segments"
+    for failing in itertools.combinations(held, failures):
+        spy = _FailingCloses(copied(_written()))
+        close = HOLDERS[holder](spy)
+        assert sorted(spy.left_open) == held
+        errors = {name: OSError(errno.EIO, f"close {name}") for name in failing}
+        spy.failing = dict(errors)
+        before = len(spy.calls)
+        with pytest.raises(OSError, match="close ") as raised:
+            close()
+        assert spy.left_open == [], failing
+        assert spy.failing == {}, failing  # each was met
+        closed = [c.removeprefix("close ") for c in spy.calls[before:]]
+        assert raised.value is errors[min(failing, key=closed.index)]
+        # Closed for good: nothing more to close, and nothing more to fail.
+        before = len(spy.calls)
+        close()
+        assert len(spy.calls) == before
+        READS_LEFT.clear()
+
+
+def test_a_log_whose_close_failed_is_closed_and_starts_again() -> None:
+    medium = copied(_written())
+    spy = _FailingCloses(medium)
+    log = _recovered(spy)
+    spy.failing = {name: OSError(errno.EIO, name) for name in medium.names()}
+    with pytest.raises(OSError, match="Errno 5"):
+        log.close()
+    assert spy.left_open == []
+    with pytest.raises(RuntimeError, match="the log is closed"):
+        log.recover()
+    log = _recovered(spy)
+    assert _samples(events_from(log)) == WRITTEN
+    log.close()
+
+
+def test_a_recovery_that_fails_to_close_a_file_closes_the_others() -> None:
+    # It closes what the log held before it reads anew. The failure comes out, no
+    # write goes on over files closed under the log, and it is recovered yet.
+    for name in _written().names():
+        medium = copied(_written())
+        spy = _FailingCloses(medium)
+        log = _recovered(spy)
+        spy.failing = {name: OSError(errno.EIO, f"close {name}")}
+        with pytest.raises(OSError, match=f"close {name}"):
+            log.recover()
+        assert spy.left_open == [], name
+        # A call that makes a file of its own would not meet the closed ones.
+        found = files(medium)
+        with pytest.raises(RuntimeError):
+            log.begin_compaction(segment_start(segments(medium)[1]))
+        assert files(medium) == found
+        _start(log)
+        assert _samples(events_from(log)) == WRITTEN
+        log.close()
+        assert spy.left_open == []
+
+
+def test_a_descriptor_the_system_fails_to_close_keeps_no_other_open(tmp_path: Path) -> None:
+    _on_disk(_written(), tmp_path / "found")
+    held = len(_written().names()) + 1  # the `.col` of the job too
+    for n in range(1, held + 1):
+        root = tmp_path / str(n)
+        shutil.copytree(tmp_path / "found", root)
+        ops = _Descriptors()
+        with DiskMedium(root, base_of, ops=ops) as medium:
+            log = LogWriter(medium, 1)
+            _start(log)
+            _compacting(log)
+            assert len(ops.held) == held + 1  # the directory, the medium's own
+            ops.fail_close = n
+            with pytest.raises(OSError, match="Errno 5"):
+                log.close()
+            assert list(ops.held.values()) == [str(root)], n

@@ -1315,8 +1315,7 @@ def test_what_recover_alone_makes_known_is_answered_during_the_replay(tmp_path: 
     reader.close()
 
 
-# Each change a caller asks of a log, and what one is made from: the next series'
-# ID, and the log's own, which a `.col` carries. `start` is the segment to compact next.
+# Each change a caller asks of a log. `start` is the segment to compact next.
 WRITES: dict[str, Callable[[LogWriter, int], object]] = {
     "append": lambda log, _start: log.append(SeriesDropped((SeriesId(2),), DropReason.TTL, "", 0)),
     "append_encoded": lambda log, _start: list(
@@ -1327,8 +1326,6 @@ WRITES: dict[str, Callable[[LogWriter, int], object]] = {
     "begin_compaction": lambda log, start: log.begin_compaction(start),
     "compact_catalog": lambda log, _start: log.compact_catalog(3),
     "delete_segment": lambda log, _start: log.delete_segment(0),
-    "next_series_id": lambda log, _start: log.next_series_id(),
-    "log_id": lambda log, _start: log.log_id,
 }
 
 
@@ -1343,8 +1340,8 @@ def test_a_log_takes_no_write_before_its_recovery_is_finished(
     medium, _ = _two_compacted(tmp_path)
     log = _recovered(medium)
     forget(log, 0)  # the fact durable, its delete still to come
-    log.close()
     if lives == 1:
+        log.close()
         log = LogWriter(medium, 1)
     starts = _segment_starts(medium)
     if torn:
@@ -1946,19 +1943,19 @@ def test_what_a_failed_creation_held_is_let_go_by_the_next_recovery() -> None:
 
 
 @pytest.mark.parametrize(
-    ("first", "nth", "second", "left"),
+    ("first", "nth", "second"),
     [
-        (f"append {_CATALOG}", 1, f"close {_CATALOG}", []),
-        # In the order they are closed: what comes after the one that failed stays.
-        (f"append {AUDIT}", 1, f"close {_CATALOG}", [AUDIT]),
-        (f"append {AUDIT}", 2, f"close {AUDIT}", []),
-        (f"append {_HEAD}", 1, f"close {_HEAD}", []),
-        (f"append {_HEAD}", 2, f"close {_CATALOG}", [AUDIT]),
-        (f"append {_HEAD}", 3, f"close {AUDIT}", []),
+        (f"append {_CATALOG}", 1, f"close {_CATALOG}"),
+        # In the order they are closed; what comes after the one that failed, too.
+        (f"append {AUDIT}", 1, f"close {_CATALOG}"),
+        (f"append {AUDIT}", 2, f"close {AUDIT}"),
+        (f"append {_HEAD}", 1, f"close {_HEAD}"),
+        (f"append {_HEAD}", 2, f"close {_CATALOG}"),
+        (f"append {_HEAD}", 3, f"close {AUDIT}"),
     ],
 )
 def test_a_creation_that_fails_and_then_a_close_says_both(
-    first: str, nth: int, second: str, left: list[str]
+    first: str, nth: int, second: str
 ) -> None:
     class FailsAgain(PortSpy):
         """Fails the `nth` call after the first one that failed."""
@@ -1981,13 +1978,13 @@ def test_a_creation_that_fails_and_then_a_close_says_both(
     with pytest.raises(OSError, match=f"injected at {second}") as raised:
         log.recover()
     assert f"injected at {first}" in str(raised.value.__context__)
-    assert spy.left_open == left
+    assert spy.left_open == []
     # And the log is created all the same, once it can be.
     for _ in log.recover()[1]:
         pass
     log.finish_recovery()
     log.close()
-    assert spy.left_open == left
+    assert spy.left_open == []
 
 
 @pytest.mark.parametrize(

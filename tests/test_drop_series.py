@@ -982,7 +982,7 @@ def test_two_generations_by_one_writer_leave_the_second_alone() -> None:
 
 
 def test_a_closed_log_compacts_no_catalog() -> None:
-    # A closed log can't say where it ends: refused, also when nothing can leave,
+    # A closed log is refused every write, also when nothing can leave,
     # where an open one answers False.
     m, _, _ = _aged_out_drop()
     log = _log_only(m)
@@ -990,7 +990,7 @@ def test_a_closed_log_compacts_no_catalog() -> None:
     assert log.compact_catalog(3) is False
     before = medium_tools.files(m)
     log.close()
-    with pytest.raises(RuntimeError, match="WAL closed"):
+    with pytest.raises(RuntimeError, match="the log is closed"):
         log.compact_catalog(3)
     assert medium_tools.files(m) == before
 

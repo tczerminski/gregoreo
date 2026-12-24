@@ -493,10 +493,11 @@ def test_a_compacted_segment_on_disk_is_recovered_strict_and_unsynced(tmp_path: 
         partial = log.segments()[2].start
         with contextlib.closing(m.open(segment_name(partial), partial)) as seg_file:
             records = list(seg_file.recover(strict=True))
+        log_id = log.log_id
         log.close()
         f = m.open(compacted_name(partial))
         list(f.recover())
-        for rtype, payload in compacted.build(log.log_id, partial, records).records[:3]:
+        for rtype, payload in compacted.build(log_id, partial, records).records[:3]:
             f.append(rtype, payload)
         f.close()
     ops = Recording()

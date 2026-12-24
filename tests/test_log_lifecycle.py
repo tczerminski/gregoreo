@@ -1,12 +1,43 @@
-"""`LogWriter`'s lifecycle: a recovery that fails as it is finished."""
+"""`LogWriter`'s lifecycle: what each of its methods answers or refuses, and when.
 
+| state    | `recover` | last event read | `finish_recovery` | `close` |
+|----------|-----------|-----------------|-------------------|---------|
+| NEW      | READING   | -               | refused           | CLOSED  |
+| READING  | READING   | READ            | refused           | CLOSED  |
+| READ     | READING   | -               | WRITABLE          | CLOSED  |
+| WRITABLE | READING   | -               | refused           | CLOSED  |
+| CLOSED   | refused   | -               | refused           | CLOSED  |
+
+And what is asked in each:
+
+| state    | what `recover` makes known | the other reads | writes  |
+|----------|----------------------------|-----------------|---------|
+| NEW      | refused                    | refused         | refused |
+| READING  | answered                   | refused         | refused |
+| READ     | answered                   | answered        | refused |
+| WRITABLE | answered                   | answered        | done    |
+| CLOSED   | refused                    | refused         | refused |
+
+A state has no public name: it is told by what the methods say. Every public name
+of the class has a place in the tables here, or `test_every_public_name_has_a_rule`
+fails.
+"""
+
+import contextlib
 import itertools
+from collections.abc import Callable, Iterator
 from functools import cache
+from typing import override
 
 import pytest
+from hypothesis import event, settings
+from hypothesis import strategies as st
+from hypothesis.stateful import RuleBasedStateMachine, invariant
 
 from gregoreo.facts.domain import (
+    DomainEvent,
     Labels,
+    Recorded,
     SampleAppended,
     SeriesDefined,
     SeriesId,
@@ -15,17 +46,348 @@ from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import compacted_name, segment_name
-from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
+from tests.drawn_types import rule
+from tests.hypothesis_profiles import examples
 from tests.log_states import (
+    CLOSED,
     DROP,
+    EDGES,
+    FREE,
+    IDLE_WRITES,
+    KNOWN,
+    LIFECYCLE,
+    NO_WRITE,
+    NOT_READ,
+    PATHS,
+    READS,
+    WHOLE,
+    WRITES,
     WRITTEN,
+    Driven,
+    Write,
+    reached,
+    refused,
+    sample,
     samples_of,
     starts,
+    state_of,
+    taken,
     writer,
     written,
 )
 from tests.medium_tools import PortSpy, files, generations
 from tests.stores import copied, memory_events
+
+
+def test_every_public_name_has_a_rule() -> None:
+    ruled = [*{w.name for w in WRITES}, *READS, *KNOWN, *LIFECYCLE, *FREE]
+    public = [name for name in dir(LogWriter) if not name.startswith("_")]
+    assert sorted(ruled) == sorted(public)
+    assert [name for name in vars(writer(MemoryMedium())) if not name.startswith("_")] == []
+
+
+# --- every method in every state ------------------------------------------------------
+
+
+@pytest.mark.parametrize("read", [*KNOWN, *READS])
+@pytest.mark.parametrize(("state", "path"), reached("READ", "WRITABLE"))
+def test_a_read_answers_once_the_log_was_read(state: str, path: str, read: str) -> None:
+    driven = Driven()
+    driven.take(path)
+    ask, expected = (KNOWN | READS)[read]
+    before = files(driven.medium)
+    assert ask(driven.log) == expected()
+    assert files(driven.medium) == before
+    assert state_of(driven.log) == state
+    driven.close()
+
+
+@pytest.mark.parametrize("read", list(KNOWN))
+@pytest.mark.parametrize(("state", "path"), reached("READING"))
+def test_what_recover_makes_known_is_answered_during_the_read(
+    state: str, path: str, read: str
+) -> None:
+    driven = Driven()
+    driven.take(path)
+    ask, expected = KNOWN[read]
+    assert ask(driven.log) == expected()
+    assert state_of(driven.log) == state
+    driven.close()
+
+
+@pytest.mark.parametrize("read", list(READS))
+@pytest.mark.parametrize(("state", "path"), reached("NEW", "READING", "CLOSED"))
+def test_a_read_is_refused_while_the_log_is_not_read_or_closed(
+    state: str, path: str, read: str
+) -> None:
+    driven = Driven()
+    driven.take(path)
+    refused(driven, READS[read][0], CLOSED if state == "CLOSED" else NOT_READ)
+    driven.close()
+
+
+@pytest.mark.parametrize("read", list(KNOWN))
+@pytest.mark.parametrize(("state", "path"), reached("NEW", "CLOSED"))
+def test_what_recover_makes_known_is_refused_before_it_and_once_closed(
+    state: str, path: str, read: str
+) -> None:
+    driven = Driven()
+    driven.take(path)
+    refused(driven, KNOWN[read][0], CLOSED if state == "CLOSED" else "recover")
+    driven.close()
+
+
+def _write_id(write: Write) -> str:
+    return f"{write.name}-{write.prepare.__name__.strip('_')}"
+
+
+@pytest.mark.parametrize("write", [*WRITES, *IDLE_WRITES], ids=_write_id)
+@pytest.mark.parametrize(("state", "path"), reached("NEW", "READING", "READ", "CLOSED"))
+def test_a_write_is_refused_until_the_recovery_is_finished_and_once_closed(
+    state: str, path: str, write: Write
+) -> None:
+    # A log that was writable had all the call needs, so only the state refuses it.
+    driven = Driven(write.prepare)
+    driven.take(path)
+    refused(driven, write.call, CLOSED if state == "CLOSED" else NO_WRITE)
+    driven.close()
+
+
+@pytest.mark.parametrize("write", [*WRITES, *IDLE_WRITES], ids=_write_id)
+@pytest.mark.parametrize(("state", "path"), reached("WRITABLE"))
+def test_a_write_is_done_once_the_recovery_is_finished(state: str, path: str, write: Write) -> None:
+    driven = Driven(write.prepare)
+    driven.take(path)
+    before = files(driven.medium)
+    write.call(driven.log)
+    assert (files(driven.medium) == before) == write.keeps
+    assert state_of(driven.log) == state
+    driven.close()
+
+
+@pytest.mark.parametrize("state", list(PATHS))
+def test_an_encoding_asks_no_state(state: str) -> None:
+    driven = Driven()
+    driven.take(PATHS[state][-1])
+    assert driven.log.encode([SampleAppended(SeriesId(1), Sample(9, 9.0))]).newest == 9
+    driven.close()
+
+
+# --- its edges ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("state", "path", "step"),
+    [
+        pytest.param(state, path, step, id=f"{state} ({path}) {step}")
+        for state, step in EDGES
+        for path in PATHS[state]
+    ],
+)
+def test_every_edge(state: str, path: str, step: str) -> None:
+    driven = Driven()
+    driven.take(path)
+    assert state_of(driven.log) == state
+    after = taken(driven, state, step)
+    assert state_of(driven.log) == after
+    if after == "CLOSED":
+        assert driven.spy.left_open == []
+    driven.close()
+
+
+# --- what is left of a state before ------------------------------------------------------
+
+
+@pytest.mark.parametrize("read", ["not begun", "begun", "all but its end"])
+@pytest.mark.parametrize("path", ["close", "recover", "recover read", "recover read finish"])
+def test_the_events_of_an_earlier_recovery_move_no_state(path: str, read: str) -> None:
+    # A caller may still hold them after the log was closed or recovered again:
+    # reading them on may fail, but makes nothing READ, nor hands anything over.
+    # The last event given, a read has no file left to fail on.
+    whole = writer(copied(written()))
+    events = sum(1 for _ in whole.recover()[1])
+    whole.close()
+    driven = Driven()
+    earlier = driven.log.recover()[1]
+    for _ in range({"not begun": 0, "begun": 1, "all but its end": events}[read]):
+        next(earlier)
+    driven.take(path)
+    state, left = state_of(driven.log), sorted(driven.spy.left_open)
+    with contextlib.suppress(RuntimeError):
+        for _ in earlier:
+            pass
+    assert state_of(driven.log) == state
+    assert sorted(driven.spy.left_open) == left
+    if state == "READING":  # and the later one is read as if alone
+        driven.read()
+        driven.finish()
+        assert samples_of(driven.log.replay(0)) == WRITTEN
+    driven.close()
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [lambda log: log.replay(0), lambda log: log.append_encoded([sample(9)])],
+    ids=["replay", "append_encoded"],
+)
+def test_a_generator_not_begun_at_the_close_is_refused_at_its_first_item(
+    ask: Callable[[LogWriter], Iterator[object]],
+) -> None:
+    driven = Driven()
+    driven.take(WHOLE)
+    asked = ask(driven.log)
+    driven.close()
+    refused(driven, lambda _log: next(asked), CLOSED)
+
+
+@pytest.mark.parametrize("at_once", [True, False], ids=["at recover", "in the read"])
+def test_a_writable_log_refused_by_its_next_recovery_takes_no_write(*, at_once: bool) -> None:
+    driven = Driven()
+    driven.take(WHOLE)
+    hot, active = starts()[-2:]
+    name = segment_name(active if at_once else hot)
+    sound = driven.medium.content(name)
+    # Its head gone, or its last record: what a crash cannot do to either.
+    driven.medium.replace(name, sound[1:] if at_once else sound[:-1], active if at_once else hot)
+    with pytest.raises(WALCorrupted):
+        driven.take("recover read")
+    for write in WRITES:
+        refused(driven, write.call, NO_WRITE)
+    for ask, _ in READS.values():
+        refused(driven, ask, NOT_READ)
+    # Mended, it is recovered as from any other state.
+    driven.medium.replace(name, sound, active if at_once else hot)
+    driven.take("recover read finish")
+    assert samples_of(driven.log.replay(0)) == WRITTEN
+    driven.close()
+
+
+# --- a drawn life -----------------------------------------------------------------------
+
+
+class Life(RuleBasedStateMachine):
+    """Any calls in any order, held to the tables: the state after each, what each
+    answers, and at the end every sample whose write was let through, and no other."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.driven = Driven()
+        self.state = "NEW"
+        self.samples = list(WRITTEN)
+        self.earlier: list[Iterator[Recorded[DomainEvent]]] = []
+
+    def _take(self, step: str) -> None:
+        event(f"{self.state} {step}")
+        self.state = taken(self.driven, self.state, step)
+
+    @rule()
+    def recover(self) -> None:
+        self._take("recover")
+
+    # In one step: three in order, among so many rules, are seldom drawn.
+    @rule()
+    def start(self) -> None:
+        if self.state != "CLOSED":
+            self._take("recover")
+            self._take("read")
+            self._take("finish")
+
+    @rule()
+    def read(self) -> None:
+        if self.state == "READING":
+            self._take("read")
+
+    @rule()
+    def finish(self) -> None:
+        self._take("finish")
+
+    # One draw in eight: CLOSED is final, and a life that ends at once shows little.
+    @rule(chance=st.integers(0, 7))
+    def close(self, chance: int) -> None:
+        if chance == 0:
+            self._take("close")
+
+    @rule()
+    def recover_and_keep_the_events(self) -> None:
+        if self.state != "CLOSED":
+            self.earlier.append(self.driven.log.recover()[1])
+            self._take("recover")
+
+    @rule()
+    def read_earlier_events(self) -> None:
+        if self.earlier:
+            event(f"{self.state}, earlier events read on")
+            with contextlib.suppress(RuntimeError):
+                for _ in self.earlier.pop():
+                    pass
+
+    @rule()
+    def write_a_sample(self) -> None:
+        t = self.samples[-1][1] + 1
+
+        def write(log: LogWriter) -> None:
+            list(log.append_encoded([sample(t)]))
+
+        if self.state == "WRITABLE":
+            write(self.driven.log)
+            self.driven.log.audit([])
+            self.samples.append((1, t, float(t)))
+        else:
+            refused(self.driven, write, CLOSED if self.state == "CLOSED" else NO_WRITE)
+        event(f"{self.state} write")
+
+    @rule()
+    def roll(self) -> None:
+        if self.state == "WRITABLE":
+            rolled = self.driven.log.roll(empty_snapshot)
+            event(f"rolled {rolled}")
+        else:
+            refused(
+                self.driven,
+                lambda log: log.roll(empty_snapshot),
+                CLOSED if self.state == "CLOSED" else NO_WRITE,
+            )
+
+    @rule(name=st.sampled_from(sorted(w.name for w in WRITES)))
+    def any_write_refused(self, name: str) -> None:
+        if self.state == "WRITABLE":
+            return
+        for write in WRITES:
+            if write.name == name:
+                refused(self.driven, write.call, CLOSED if self.state == "CLOSED" else NO_WRITE)
+
+    @rule(name=st.sampled_from(["next_series_id", "log_id", "replay", "read_series"]))
+    def ask(self, name: str) -> None:
+        call, expected = READS[name]
+        event(f"{self.state} ask")
+        if self.state in ("READ", "WRITABLE"):
+            wanted = expected()
+            if name == "replay":
+                wanted = self.samples
+            elif name == "read_series":
+                wanted = [row for row in self.samples if row[1] < 10]
+            assert call(self.driven.log) == wanted
+        else:
+            refused(self.driven, call, CLOSED if self.state == "CLOSED" else NOT_READ)
+
+    @invariant()
+    def the_state_is_the_table_s(self) -> None:
+        assert state_of(self.driven.log) == self.state
+        if self.state == "CLOSED":
+            assert self.driven.spy.left_open == []
+
+    @override
+    def teardown(self) -> None:
+        self.driven.close()
+        assert self.driven.spy.left_open == []
+        assert samples_of(iter(memory_events(self.driven.medium))) == self.samples
+
+
+TestLife = Life.TestCase
+TestLife.settings = settings(max_examples=examples(40), stateful_step_count=30, deadline=None)
+
 
 # --- a finish that fails ------------------------------------------------------------------
 
