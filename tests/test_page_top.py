@@ -61,7 +61,8 @@ PHONE_H1 = 16.0
 (a 22 px path took three lines and 99 px of a 375 px screen), and no
 smaller than the wordmark."""
 TO_CONTENT = 24.0
-"""The least gap from the path to the cards, CSS px."""
+"""The least gap from the path to the cards, CSS px; the most is twice that:
+further, they no longer read as the path's, and leave a phone's first screen."""
 MARK_RATIO = 98 / 88
 """The logo's own width over its height (static/mark-dark.svg's viewBox):
 drawn larger, it keeps its shape."""
@@ -548,8 +549,8 @@ def test_an_alert_pages_path_is_the_largest_text_above_the_chart(board: Board) -
 
 def test_an_alert_pages_top_is_in_order_without_overlap_and_with_its_rhythm(board: Board) -> None:  # noqa: F811
     """At every width the layers come in order (header, path, cards) in the
-    flow (none taken out of it, none moved), with no negative gap, and at
-    least TO_CONTENT px from the path to the cards."""
+    flow (none taken out of it, none moved), with no negative gap, and from
+    TO_CONTENT px to twice that from the path to the cards."""
     for i, alert in enumerate(board.alerts):
         page = tree(alert["html"])
         header, nav, h1, cards = _layers(page)
@@ -564,7 +565,7 @@ def test_an_alert_pages_top_is_in_order_without_overlap_and_with_its_rhythm(boar
                 assert cascaded(node, "transform", screen) in (None, "none"), (i, screen, node.tag)
             assert gap(header, main, screen) >= 0, (i, screen, gap(header, main, screen))
             to_cards = gap(nav, cards, screen)
-            assert to_cards >= TO_CONTENT, (i, screen, to_cards)
+            assert TO_CONTENT <= to_cards <= 2 * TO_CONTENT, (i, screen, to_cards)
 
 
 def test_an_alert_pages_status_card_says_current_status_only_while_open(board: Board) -> None:  # noqa: F811
