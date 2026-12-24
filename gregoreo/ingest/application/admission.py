@@ -45,7 +45,7 @@ from gregoreo.ingest.domain.registry import RecordScratchpad
 # when it is first raised, so `refusal_code` refuses it loudly.
 _CODES: dict[type[Exception], RefusalCode] = {
     NoMetricName: RefusalCode.NO_METRIC_NAME,
-    DuplicateLabelName: RefusalCode.REPEATED_LABEL_NAME,
+    DuplicateLabelName: RefusalCode.DUPLICATE_LABEL_NAME,
     LabelTooLong: RefusalCode.LABEL_TOO_LONG,
     TooManyLabels: RefusalCode.TOO_MANY_LABELS,
     MissingClusterLabel: RefusalCode.MISSING_CLUSTER_LABEL,
@@ -115,7 +115,9 @@ class BatchResult:
     `series_ids[i]` is the series sample i's labels name once the batch is
     written, whatever became of the sample: a refused one, a duplicate and a
     non-leader's name theirs too. None when there is no such series, and for a
-    sample with the cluster or the replica label alone, which names none.
+    sample with the cluster or the replica label alone, which names none. The
+    series may be gone already: retention runs after the write, in the same
+    call, and can drop one that this batch did not write to.
     """
 
     # Why None and not the original sample's LSN: the registry keeps samples,

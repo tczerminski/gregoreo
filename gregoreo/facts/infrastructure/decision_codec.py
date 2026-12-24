@@ -117,7 +117,7 @@ def encode(event: Decision, back: int | None) -> bytes:
                 # A drop's closing: derived at the drop's record, never an entry.
                 raise ValueError(f"only a sample's decisions are WAL entries: {event!r}")
     except struct.error as error:  # SINCE or COUNT out of range
-        raise ValueError(f"decision can't be encoded: {error}") from None
+        raise TooLargeForTheLog(f"decision can't be encoded: {error}") from None
     return head + encode_str(event.check) + encode_str(event.version) + tail
 
 

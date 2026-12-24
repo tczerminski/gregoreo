@@ -266,6 +266,9 @@ or 6 name no series, so their ID is 0 too, even if a series with just those labe
 was written before there were scrapers configured. When the same labels are
 acknowledged more than once, the latest id holds.
 
+An ID may be of a series that was dropped while the frame was being settled.
+Samples sent by it get code 14, as for any dropped series.
+
 REPLICA stands for the scraping cluster and the scraper replica the labels named.
 It is 0 when they named none, and when ID is 0. The replicas of a cluster share a
 series and its id, so the id alone would not say whose sample it is.

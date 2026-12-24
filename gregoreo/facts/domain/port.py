@@ -28,7 +28,7 @@ class RefusalCode(IntEnum):
     """Why `ingest` refuses one fact: CODE of a refusal in ACKNOWLEDGED."""
 
     NO_METRIC_NAME = 1
-    REPEATED_LABEL_NAME = 2
+    DUPLICATE_LABEL_NAME = 2
     LABEL_TOO_LONG = 3
     TOO_MANY_LABELS = 4
     MISSING_CLUSTER_LABEL = 5
