@@ -59,11 +59,11 @@ class Watched(Unsynced):
     of each write. The other calls (a read, a sync, a lock) leave the files as the look
     before them saw them.
 
-    `changes`: how many looks there were, this one too; `whole`: the bytes of each file's finished writes, by name, from the writes
-    themselves; `writes`: how many there were; `half`: the file whose write is half
-    done; `deleted`: the files deleted, in order, each with the segment that holds the
-    fact its deletion follows: the active one, as the fact is the writer's last write
-    to the log. None for the `.col` of an aborted compaction, which no fact names."""
+    `changes`: how many looks there were, this one too; `whole`: the bytes of each
+    file's finished writes, by name, from the writes themselves; `writes`: how many
+    there were; `half`: the file whose write is half done; `deleted`: the files
+    deleted, in order, each with the segment that holds the fact its deletion follows:
+    the active one, as the fact is the writer's last write to the log. None for the `.col` of an aborted compaction, which no fact names."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -266,21 +266,27 @@ def test_a_reader_opened_at_every_call_reads_all_that_was_written(tmp_path: Path
     assert script.ops.segments()[0] > 0  # retention deleted the oldest
 
 
+# What each delay has to reach, by the reader's mode; more is no failure, as which outcomes
+# a delay meets besides hangs on the script's sizes. The rule itself is asserted in `read`.
 @pytest.mark.parametrize(
-    ("held", "shares", "full"),
+    ("held", "shares", "local", "full"),
     [
         # Read again after one change: only an aborted `.col`, as no roll fits in one.
-        (1, 1, {"whole", "explained", "read again"}),
-        (10, 1, {"whole", "explained", "gone", "read again"}),
-        # The aborted `.col` is there again by then, begun anew, and no other goes so soon.
-        (30, 3, {"whole", "explained", "gone"}),
-        (80, 8, {"whole", "explained", "gone", "read again"}),
-        (1_000, 20, {"whole", "explained", "gone", "read again"}),
+        (1, 1, {"whole", "explained", "read again"}, {"whole", "explained", "read again"}),
+        (10, 1, {"whole", "explained", "read again"}, {"whole", "explained", "gone"}),
+        (30, 3, {"whole", "explained", "read again"}, {"whole", "explained", "gone"}),
+        (80, 8, {"explained", "read again"}, {"explained", "gone", "read again"}),
+        (
+            1_000,
+            20,
+            {"explained", "read again", "active gone, not named"},
+            {"explained", "gone", "read again", "active gone, named"},
+        ),
     ],
     ids=["for 1 change", "for 10 changes", "for 30 changes", "for 80 changes", "to the end"],
 )
 def test_an_opened_log_read_later_is_refused_only_when_its_facts_do_not_say_why(
-    tmp_path: Path, held: int, shares: int, full: set[str]
+    tmp_path: Path, held: int, shares: int, local: set[str], full: set[str]
 ) -> None:
     """When a log already opened must be read again, exactly: every other read of it,
     however late, stands.
@@ -290,9 +296,13 @@ def test_an_opened_log_read_later_is_refused_only_when_its_facts_do_not_say_why(
 
     - the fact is in a segment it reads (no roll in between): the log explains the
       deletion, and the read is whole;
-    - the fact is in a segment begun since: this reader's manifest still names the
-      file. A local read, which has not read that segment, refuses. A full one has
-      read it through the open file, and says it is `gone`;
+    - the fact is in a segment begun since, and the file is of a segment closed at the
+      opening: this reader's manifest still names it. A local read, which looks only at
+      whether the file is there, refuses. A full one has read it through the open file,
+      and says it is `gone`;
+    - the same, but the file is of the segment active at the opening: no manifest names
+      that one. A local read stands and says nothing of it, having read it whole up to
+      where it ended; a full one says it is `gone`;
     - the file is a `.col` the reader opens late, for it stood beside its `.seg`, or
       was committed since: nothing was read of it, and both modes refuse.
 
@@ -313,9 +323,8 @@ def test_an_opened_log_read_later_is_refused_only_when_its_facts_do_not_say_why(
     outcomes: Counter[str] = Counter()
     for share in range(shares):
         _hold_a_share(tmp_path / str(share), held, share, shares, outcomes)
-    local = {"whole", "explained", "read again"}
-    expected = {*(f"local: {o}" for o in local), *(f"full: {o}" for o in full)}
-    assert set(outcomes) == expected, outcomes
+    needed = {*(f"local: {o}" for o in local), *(f"full: {o}" for o in full)}
+    assert needed <= set(outcomes), outcomes
 
 
 def _hold_a_share(root: Path, held: int, share: int, shares: int, outcomes: Counter[str]) -> None:
@@ -329,10 +338,7 @@ def _hold_a_share(root: Path, held: int, share: int, shares: int, outcomes: Coun
         names = {name for name, _ in deleted}
         told = {name for name, fact in deleted if fact is not None and fact <= active}
         untold = {name for name, fact in deleted if fact is not None and fact > active}
-        # The segment that was active when this reader opened is in no manifest: only
-        # the full read looks for its file.
-        checked = segments if opened.full_read else segments[:-1]
-        past = {s for s in checked if {_seg(s), _col(s)} & untold}
+        past = {s for s in segments if {_seg(s), _col(s)} & untold}
         # A `.col` read only when asked for: listed beside its `.seg`, or named by a
         # compaction's fact that this reader reads.
         late = {
@@ -342,14 +348,18 @@ def _hold_a_share(root: Path, held: int, share: int, shares: int, outcomes: Coun
             and _col(s) in names - script.ops.present()
             and (_col(s) in opened.names or _seg(s) in told)
         }
-        if late or (past and not opened.full_read):
+        # The segment active at the opening is in no manifest: a local read misses only
+        # the others.
+        if late or (past - {active} and not opened.full_read):
             with pytest.raises((WALCorrupted, FileNotFoundError)):
                 opened.read()
             return "read again"
         replayed = segments if opened.full_read else segments[-2:]
         assert opened.read() == [x for start in replayed for x in script.written(start)]
-        assert opened.log.gone().keys() == past
-        return "gone" if past else "explained" if opened.names & names else "whole"
+        assert opened.log.gone().keys() == (past if opened.full_read else set())
+        if active in past:
+            return "active gone, named" if opened.full_read else "active gone, not named"
+        return "gone" if past else "explained" if opened.names & told else "whole"
 
     def read_those_opened_by(change: int) -> None:
         while waiting and waiting[0][0] <= change:
