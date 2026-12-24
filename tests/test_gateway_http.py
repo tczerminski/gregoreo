@@ -579,17 +579,30 @@ def test_a_body_that_decodes_to_the_limit_is_written(
 # --- a body cut short, and other paths -------------------------------------------------------
 
 
-@pytest.mark.parametrize("target", [TEXT, WRITE])
+LINE = b'cpu{host="a"} 1 10\n'
+
+
+@pytest.mark.parametrize(
+    ("target", "came"),
+    [
+        pytest.param(TEXT, LINE, id="text"),
+        pytest.param(WRITE, encode_write_request([_host("a", (10, 0.5))]), id="remote-write"),
+        pytest.param(TEXT, b"", id="text-to-nothing"),
+        pytest.param(WRITE, b"", id="remote-write-to-nothing"),
+        pytest.param(f"{WRITE}?get_vm_proto_version=1", b"", id="to-vmagent-s-probe"),
+    ],
+)
 def test_a_body_cut_short_is_a_dropped_connection_and_nothing_is_written(
-    served: Served, front: Front, target: str
+    served: Served, front: Front, target: str, came: bytes
 ) -> None:
     # What came of the text is whole lines: a server that made do with them would write
-    # them. A 400 would have a sender drop the batch, and a dropped connection resend it.
-    whole = {TEXT: b'cpu{host="a"} 1 10\n', WRITE: encode_write_request([_host("a", (10, 0.5))])}
-    sent = message("POST", target, whole[target], SNAPPY | {"Content-Length": "100"})
+    # them. Of nothing it would make an empty request, a 204, or the probe, a 200: a 2xx
+    # for samples that never came. A 400 would have a sender drop the batch, and a dropped
+    # connection resend it.
+    sent = message("POST", target, came, SNAPPY | {"Content-Length": "100"})
     assert front.exchange(sent, finish=True) == b""
     assert served.connects == 0
-    assert front.text(whole[TEXT]) == (204, "")
+    assert front.text(LINE) == (204, "")
 
 
 @pytest.mark.parametrize(

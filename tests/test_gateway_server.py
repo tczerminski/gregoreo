@@ -7,6 +7,7 @@ them. The table of answers to a request by itself is tests/test_gateway_http.py'
 
 import logging
 import socket
+import struct
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from queue import Queue
@@ -184,6 +185,30 @@ def test_a_request_written_but_not_acknowledged_is_503_and_its_repeat_204(
     served.start()
     assert front.text(SECOND) == (204, "")
     assert written(served.store) == BOTH_WRITTEN
+
+
+def test_a_client_gone_while_its_request_is_settled_resends_it_and_it_is_written_once(
+    served: Served, front: Front, caplog: pytest.LogCaptureFixture
+) -> None:
+    client = connected(front.server)
+    client.sendall(message("POST", TEXT, FIRST.encode()))
+
+    def reset() -> None:
+        # Gone without reading the answer: a reset (linger 0), not a polite close.
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        client.close()
+        served.meanwhile = served.loop.settle
+        served.loop.settle()
+
+    served.meanwhile = reset
+    with caplog.at_level(logging.INFO, logger=http_gateway.__name__):
+        front.server.handle_request()
+    [gone] = caplog.records  # and no traceback
+    assert (gone.levelno, gone.exc_info) == (logging.INFO, None)
+    once = written(served.store)
+    assert len(once) == 1
+    assert front.text(FIRST) == (204, "")
+    assert written(served.store) == once
 
 
 def test_while_ingest_hangs_every_request_is_503_and_none_after(
