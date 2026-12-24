@@ -244,7 +244,7 @@ Four more markers are left out of the plain run too:
   on 10 CPUs):
   `uv run pytest -m timelapse -n logical --dist worksteal --no-cov -v -o faulthandler_timeout=1800`.
   The fixed ones compare each simulated hour in a forked child, beside the
-  script (ADR [0076](adr/0076-the-gates-run-in-parallel.md)). They are no part
+  script (ADR [0077](adr/0077-a-time-lapse-compares-in-a-forked-child.md)). They are no part
   of the gate, which keeps the short ones: they run in the final review of a
   branch, in the `dev` service, and nightly or on demand in CI, in
   [.github/workflows/nightly.yml](../.github/workflows/nightly.yml).

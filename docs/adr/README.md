@@ -77,3 +77,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0074 | [One word, shard: "tenant" goes](0074-shard-not-tenant.md) | Accepted; amends 0026, 0029 |
 | 0075 | [The log is read by one class and written by another](0075-a-log-reader-and-a-log-writer.md) | Accepted; amends 0042, 0044, 0065, 0070 |
 | 0076 | [The gates run in parallel, and coverage is proven once, without the fuzzer](0076-the-gates-run-in-parallel.md) | Accepted; amends 0024, 0045, 0063 |
+| 0077 | [A time-lapse compares each hour in a forked child](0077-a-time-lapse-compares-in-a-forked-child.md) | Accepted |

@@ -1034,9 +1034,12 @@ test here, and to the Rust port, which is tested against this version.
 - **Rule:** fork first, then make the same calls on the live store, in the same
   order. A faster check is held to the old one by planted defects, not by a
   sound run that gives the same bytes.
+- **What to do** when a time-lapse fails with "not forked beside the threads":
+  an earlier test of the same worker left a thread running. Look for the
+  thread's owner by the name in the message, not at the time-lapse.
 - **Where:** `TimeLapse` in `tests/test_compaction_store.py`
   (`test_stores_compared_in_a_child_meet_the_same_calls`), `tests/forked.py`;
-  ADR [0076](adr/0076-the-gates-run-in-parallel.md).
+  ADR [0077](adr/0077-a-time-lapse-compares-in-a-forked-child.md).
 
 ### `tracemalloc`'s peak counts what earlier tests still hold
 
