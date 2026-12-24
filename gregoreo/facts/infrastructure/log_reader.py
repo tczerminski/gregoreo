@@ -209,8 +209,8 @@ class LogReader:
         `RetainedSegments.replay` gives from the first of `replay_starts()`), checked as read.
 
         Done here, before returning: the catalog's newest complete
-        generation is read and checked (OpenLog.open); a newest segment
-        without a whole snapshot (a crash during a roll; it holds no events) is
+        generation is read and checked (OpenLog.open); an unfinished segment
+        (a crash during a roll; it holds no events) is
         set aside, to be deleted, if the segment before it has one (its end is
         checked after the replay: FilesCheck.check_files); and the first
         replayed segment's snapshot is read (strictly, as a closed segment

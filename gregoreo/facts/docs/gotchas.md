@@ -398,14 +398,22 @@ root [gotchas](../../../docs/gotchas.md).
     snapshot (an emptied `wal/`, a volume that is not mounted);
   - a closed segment holds a definition or a drop that the catalog lacks (a
     start asks it of the hot tail only, `gregoreo verify` of every segment);
+  - the catalog lost the drop of an older segment, so the snapshot has no newest
+    time for a series that is defined ("segment 1682's last timestamps lack
+    series 8, which the log defines and does not drop"). `query` has no store
+    to ask it, and still reads such a log;
   - the active segment's file is gone when a start has read it (a start only).
 - **What to do:** don't delete the unfinished file to get `ingest` up: it is
   what says that data is missing. Bring the lost file back from a copy, or move
   the data directory away and start a new log. A restart alone changes nothing.
 - **Watch out:** the newest segment's own last records can be lost unseen, when
-  no unfinished segment follows it and nothing else names them.
-- **Where:** `OpenLog.open`, `LogReader.recover`, `FilesCheck.check_files`;
-  ADR [0078](../../../docs/adr/0078-a-log-that-lost-data-is-refused.md);
+  no unfinished segment follows it and nothing else names them. And a start
+  does not see that the catalog lost a series' definition together with its
+  drop, for a segment older than the hot tail: the next new series takes the lost
+  ID and shows the old samples as its own. `gregoreo verify` refuses that log, so
+  run it after anything that touched the disk.
+- **Where:** `OpenLog.open`, `LogReader.recover`, `FilesCheck.check_files`,
+  `TimeSeriesStore` restoring a snapshot; ADR [0078](../../../docs/adr/0078-a-log-that-lost-data-is-refused.md);
   `tests/test_log_refusals.py`, and what is never refused in
   `tests/test_sound_logs.py`.
 

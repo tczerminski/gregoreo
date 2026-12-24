@@ -235,16 +235,16 @@ class FilesCheck:
         the manifest says (docs/adr/0042, "Every deletion is a fact before its
         file goes"). Returned, by start: each segment of LogReader.gone, its
         file's name and whether it was compacted. `end`: where the active
-        segment's valid records end; `unfinished`: the start of the segment set
-        aside after it (OpenLog), if there is one.
+        segment's valid records end; `unfinished`: the start of the unfinished
+        segment after it (OpenLog), if there is one.
 
         Every entry's file (_expected_file) is there at its size; and every
         closed segment on the medium is listed, but for `removed`: those a
         RetentionForced in the active segment removed, whose delete a crash
         cut short and the store's _delete_up_to completes. The other crash
         leftovers were settled before this: a `.col` no fact names and a `.seg`
-        beside its committed `.col` (settle_forms), a newest segment without
-        a whole snapshot (LogReader.recover); none of them is in the retained
+        beside its committed `.col` (settle_forms), an unfinished segment
+        (LogReader.recover); none of them is in the retained
         segments as a segment's form. Anything else extra or missing is not a crash of ours: a
         segment deleted without its fact (the front cut a chain of hashes
         can't see: the oldest file's PREV_HASH names the cut segment's hash

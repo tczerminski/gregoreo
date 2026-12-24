@@ -13,8 +13,8 @@
 
 ## Context
 
-A start repairs what a crash leaves: a torn tail, a segment whose snapshot was
-never finished, a catalog one write behind. Four damaged logs looked like such
+A start repairs what a crash leaves: a torn tail, an unfinished segment (a
+roll cut short before its snapshot's end), a catalog one write behind. Four damaged logs looked like such
 leftovers and were judged wrongly (ADR 0075, "Known limits"). In three of them
 a start went on, and acknowledged data was gone without a word. In the fourth
 `ingest` refused and `gregoreo verify` said the log was sound.
@@ -42,9 +42,11 @@ the medium. And a `close` that failed at one file left the ones after it open.
 ## Decision
 
 Every reader refuses these logs and names the segment or the catalog
-generation: a start, the read of `query`, and `gregoreo verify`. Two limits: the
-second is a rule for a start alone, and the fourth is asked of the segments a
-reader reads, which for a start and `query` is the hot tail.
+generation: a start, the read of `query`, and `gregoreo verify`. Three limits: the
+second is a rule for a start alone; the fourth is asked of the segments a
+reader reads, which for a start and `query` is the hot tail; and the fifth is
+asked by the store, which `query` does not have (`verify` reads the older segment
+itself, and refuses by the fourth).
 
 | What is found | Why no crash leaves it | Asked in |
 |---|---|---|
@@ -52,6 +54,7 @@ reader reads, which for a start and `query` is the hot tail.
 | Under the lock, the active segment's file is gone when the read ends | Nothing in gregoreo removes it | `FilesCheck.check_files` |
 | No segment has a whole snapshot, and there is a catalog generation other than 0, finished or not | A creation writes generation 0. A later one is begun only by a log that has segments | `OpenLog.open` |
 | A closed segment holds a definition or a drop that the catalog lacks | A roll waits until the catalog holds what the segment does, so the catalog lags in the active segment only | `LogReader.recover` |
+| The snapshot a start restores has no newest time for a series that the log defines and does not drop before it: the catalog lost the drop of an older segment | A definition and its first sample are one record, and a series keeps its newest time until its drop | `TimeSeriesStore`, restoring the snapshot |
 
 Examples:
 
@@ -61,6 +64,22 @@ Examples:
 - `wal/` was emptied by hand, and `series.00000000000000001000.catalog` is
   still there. Before: a new log from LSN 0. Now: "catalog generation 1000
   without a segment that has a whole snapshot".
+
+### A lost drop is known by the snapshot
+
+A start does not read the segments older than the hot tail and trusts the
+catalog for them (ADR 0042). Without the entry of a drop, the dropped series was
+defined again, with no newest time. Its next sample ended `ingest` (exit 70), and
+so did the same sample, sent again, after every restart. Now the start is refused
+(exit 65): "segment 1682's last timestamps lack series 8, which the log defines
+and does not drop".
+
+- **Options:** compare with the snapshot's newest samples (a series whose samples
+  retention deleted has none and still lives, so sound logs would be refused),
+  ask it in `LogReader` (it would cover `query` too, but the replayed series and
+  the snapshot meet only in the store), or this.
+- **Cost:** one set difference over the live series per start. `query` still
+  reads such a log, with the dropped series defined again.
 
 ### Past the unfinished segment is refused only while its file is there
 
@@ -105,9 +124,13 @@ by one table.
 |---|---|---|---|---|
 | NEW | READING | - | refused | CLOSED |
 | READING | READING | READ | refused | CLOSED |
-| READ | READING | - | WRITABLE; READING if it fails | CLOSED |
+| READ | READING | - | REPAIRING | CLOSED |
+| REPAIRING | READING | - | refused | CLOSED |
 | WRITABLE | READING | - | refused | CLOSED |
 | CLOSED | refused | - | refused | CLOSED |
+
+REPAIRING lasts as long as `finish_recovery` repairs. It ends in WRITABLE when
+every repair is made, and in READING when one fails.
 
 - From READING on, what `recover` alone makes known is answered
   (`first_snapshot`, `replay_starts`), from READ on every read, and in WRITABLE
@@ -117,11 +140,16 @@ by one table.
 - **`size` waits for READ** like any read, where it used to answer at once.
 - **The state is asked before the arguments.** A closed log says that it is
   closed, whatever it was asked with.
+- **The repairs have a state of their own.** While they are made a torn tail may
+  not be cut yet, so a write must wait, and a second `finish_recovery` would make
+  a repair twice. Options were entering WRITABLE before the repairs (the state
+  then says what is not true yet) or after them, still READ meanwhile (the
+  refusal then needs a check apart from the change of state), or this.
 - **A `finish_recovery` that failed leads back to READING.** Some repairs are
   made by then, and made again they could define a series twice. So the log is
-  read again first. Options were a sixth state, which would allow exactly what
-  READING does, or this. The cost: the reads that still answered after such a
-  failure are refused. No process asked them.
+  read again first. Options were a state for the failure, which would allow
+  exactly what READING does, or this. The cost: the reads that still answered
+  after such a failure are refused. No process asked them.
 - **What a READ log holds has no value before** (`_segments`, `_catalog`,
   `_audit` are declared, not set). Options were None in each, checked at each
   use, which is a second answer to "how far is this log?", or this. A read that
@@ -137,7 +165,11 @@ with the later ones in its notes (`close_all`, `medium.py`).
   failure. And run while another error is handled, as after a creation that
   failed, it drops that error from the first failure's context, so the reason
   of it all is lost. An `ExceptionGroup` would have to be known to every caller
-  that catches `OSError`. A loop of ten lines is what is left.
+  that catches `OSError`. What is left is a loop that keeps the first failure
+  and raises it at the end.
+- **Cost:** raised while another error is handled, the first failure has that
+  error as its context, and loses a context of its own (what a file was handling
+  as its close failed).
 
 ## Consequences
 
@@ -150,13 +182,14 @@ with the later ones in its notes (`close_all`, `medium.py`).
   operator who has no copy moves the data directory away and starts a new log.
 - Whatever a start refuses, `verify` refuses. The other way does not hold: a
   start does not read the segments older than the hot tail (ADR 0042).
+- **What a start still accepts and `verify` refuses:** a definition and its drop
+  lost together, from a segment older than the hot tail. Either one lost alone is
+  refused, as the snapshot tells. With both gone nothing names the series. The next
+  new series is then given the lost ID, and shows the old series' samples as its
+  own. Nothing a start reads tells it.
 - **What still passes unseen:** the last records of the newest segment, when no
   unfinished one follows it and neither the audit nor the catalog names them.
   Nothing on the medium says where such a log ended.
-- **What a start still accepts and `verify` refuses:** a catalog that lost the
-  drop of a segment older than the hot tail. A start does not read that segment
-  and trusts the catalog for it (ADR 0042), so the dropped series is defined
-  again. A lost *definition* there is refused, as the snapshot names the series.
 - The first start is not touched: whatever write or delete it is cut at, it
   leaves generation 0 or none, and the next start creates the log.
 

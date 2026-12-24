@@ -749,19 +749,23 @@ class TimeSeriesStore:
             try:
                 self._registry.restore_last_timestamps(snapshot.last_timestamps)
             except UnknownSeries as error:
-                # A snapshot naming a series the log never defined is damage in
-                # the snapshot, like a check section that isn't its type's, so it
-                # is reported the same way: MalformedState, which the composition
-                # root turns into WALCorrupted. Options were the registry raising
-                # MalformedState itself (but UnknownSeries is right for a caller
-                # passing a bad id, and the registry doesn't know where the ids
-                # came from), the composition root catching UnknownSeries too
-                # (it would also catch a bug elsewhere and call it corruption),
-                # or translating here, the one place that knows the ids came
-                # from a snapshot (this).
+                # A series the log never defined is damage, reported as a bad check
+                # section is. Options were the registry raising MalformedState (it
+                # doesn't know the ids are a snapshot's), the composition root catching
+                # UnknownSeries (a bug elsewhere would pass for corruption) or this.
                 raise MalformedState(
                     f"segment {snapshot.lsn}'s last timestamps: {error}"
                 ) from error
+            # The other half (docs/adr/0078): a catalog that lost an older segment's drop
+            # gives the series back with no newest time, and its next sample would end
+            # the process, at every start. Not asked of `newest_samples`: a series whose
+            # samples retention deleted is not there, and still lives. The cost: one set
+            # difference over the live series per start.
+            if unnamed := labels.keys() - snapshot.last_timestamps.keys():
+                raise MalformedState(
+                    f"segment {snapshot.lsn}'s last timestamps lack series {min(unnamed)}, "
+                    "which the log defines and does not drop"
+                )
             self._open.restore(snapshot.open_alerts)
             # The snapshot is a durable record at its segment's start: with no event
             # after it (retention may have deleted all before), it is the newest.
@@ -966,7 +970,7 @@ class TimeSeriesStore:
         # here, one the snapshot has no section for, gets no sample older than
         # the newest closed segment; _dispatch holds them back while replay is
         # before this LSN. Asked now, after `recover`: the segments are known,
-        # a newest one without a snapshot already set aside, and nothing this
+        # an unfinished one already set aside, and nothing this
         # start writes moves it before the replay is over.
         self._hot_tail = self._log.hot_tail_start()
         # Eviction by position on replay (docs/adr/0042, "Memory is the hot

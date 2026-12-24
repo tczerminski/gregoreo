@@ -129,24 +129,24 @@ def close_all(held: Iterable[Closable | None]) -> None:
     from the first one's context), an ExceptionGroup (every caller that
     catches OSError would need to know of it) or this. BaseException, as in
     `closed_on_failure`: whoever catches a Ctrl-C may go on with the process.
-    """
 
-    def _close(one: Closable, first: BaseException | None) -> None:
+    Accepted: called while another error is handled, the first failure is raised
+    with that error as its context, in place of one of its own (what a file
+    was handling as its close failed).
+    """
+    first: BaseException | None = None
+    for one in held:
+        if one is None:
+            continue
         try:
             one.close()
-        except BaseException as failure:
+        except BaseException as failure:  # noqa: BLE001 (raised once the others are closed)
             if first is None:
-                raise
-            first.add_note(f"then another close failed: {failure!r}")
-
-    waiting = (one for one in held if one is not None)
-    for one in waiting:
-        try:
-            _close(one, None)
-        except BaseException as first:
-            for later in waiting:
-                _close(later, first)
-            raise
+                first = failure
+            else:
+                first.add_note(f"then another close failed: {failure!r}")
+    if first is not None:
+        raise first
 
 
 class SimulatedCrash(Exception):

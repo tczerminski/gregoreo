@@ -379,7 +379,7 @@ class RetainedSegments:
                 reader = SegmentReader(file.recover(strict=strict, cut=False))
             head = reader.read_head()
             if reader.header is not None:
-                # A partial segment too: one of another log is never deleted as ours.
+                # An unfinished segment too: one of another log is never deleted as ours.
                 self.check_header(reader.header, start)
             if head is None:
                 return None

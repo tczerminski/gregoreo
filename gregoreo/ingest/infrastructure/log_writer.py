@@ -106,9 +106,9 @@ class LogWriter:
 
     Its lifecycle, `_State` (docs/adr/0078):
 
-        NEW -recover-> READING -last event read-> READ -finish_recovery-> WRITABLE
+        NEW -recover-> READING -last event read-> READ -finish_recovery-> REPAIRING
+        REPAIRING -repairs made-> WRITABLE; -one fails-> READING, to be recovered again
         any but CLOSED -recover-> READING; any -close-> CLOSED, for good
-        READ -finish_recovery that fails-> READING: to be recovered again
 
     `first_snapshot` and `replay_starts` answer from READING on, every other read
     from READ on, a write is taken in WRITABLE alone, and CLOSED refuses all but
@@ -123,14 +123,16 @@ class LogWriter:
         NEW = auto()
         READING = auto()
         READ = auto()
+        REPAIRING = auto()
         WRITABLE = auto()
         CLOSED = auto()
 
     # Every transition there is: the states each one is entered from.
     _ENTERED_FROM: ClassVar[dict[_State, set[_State]]] = {
-        _State.READING: {_State.NEW, _State.READING, _State.READ, _State.WRITABLE},
+        _State.READING: set(_State) - {_State.CLOSED},
         _State.READ: {_State.READING},
-        _State.WRITABLE: {_State.READ},
+        _State.REPAIRING: {_State.READ},
+        _State.WRITABLE: {_State.REPAIRING},
         _State.CLOSED: set(_State),
     }
 
@@ -484,6 +486,9 @@ class LogWriter:
         a roll that fails before (a crash, or a snapshot the codec refuses,
         ValueError before anything is written) leaves the manifest as the
         newest snapshot and its facts say it is.
+
+        A writer whose roll failed must not write on: its records would lie past the
+        unfinished segment, and every reader would refuse the log. `ingest` ends then.
         """
         self._ready()
         old = self._segments.active
@@ -894,12 +899,11 @@ class LogWriter:
         """Make recovery's repairs, once every recovered event was read and the
         store refused nothing; then the log takes writes.
 
-        The repairs: the torn tails cut (catalog, active segment, audit), a
-        newest segment without a whole snapshot and the catalog's other
-        generations deleted, the definitions and drops the catalog lacks
-        appended. Deferred to here, out of the read, so that a log refused
-        by the store (for a snapshot section that is not what its
-        check writes, say: what only a replay up to the snapshot can tell)
+        The repairs: the torn tails cut (catalog, active segment, audit), an
+        unfinished segment and the catalog's other generations deleted, the
+        definitions and drops the catalog lacks appended. Deferred to here, out of
+        the read, so that a log refused by the store (for a snapshot section that
+        is not what its check writes, say: what only a replay up to the snapshot can tell)
         is left exactly as found too, as one refused by this log's own
         checks is (docs/adr/0024, docs/adr/0030). Options were making them
         at the end of the read (what this log did: a store refusing after
@@ -911,15 +915,13 @@ class LogWriter:
         One that fails is not tried again: the repairs made would be made
         twice (a series defined twice). The log is READING, to be recovered.
         """
-        # WRITABLE before the repairs, as `_go` is the refusal too; nothing asks in
-        # between (one thread). After them, the check would have to be made twice.
-        self._go(LogWriter._State.WRITABLE)
+        self._go(LogWriter._State.REPAIRING)
         try:
             # The torn tails first: the catalog repair below appends after them.
             self._catalog.cut_tail()
             self._active.cut_tail()
             self._audit.finish(self._log_id)
-            # A newest segment without a whole snapshot goes first. The catalog's
+            # An unfinished segment goes first. The catalog's
             # other generations, a partial newer one and a stale older one, go with
             # the torn tails: like them, a repair, so only once nothing can refuse
             # the log any more. So does the form of a segment that doesn't hold it
@@ -938,6 +940,7 @@ class LogWriter:
         except BaseException:
             self._go(LogWriter._State.READING)
             raise
+        self._go(LogWriter._State.WRITABLE)
 
     def replay(self, start: int) -> Generator[Recorded[DomainEvent]]:
         """What a store replays when it starts at segment `start`

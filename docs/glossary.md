@@ -1168,12 +1168,15 @@ again and names the last pass's refusal; `gregoreo verify` exits 75
 **`LogNotCreated` (`facts/infrastructure/open_log.py`).** What a `LogReader` raises for a log that is not there
 yet, or whose creation a crash cut short (a start's *log writer* then creates
 it, `take_begun`; any other reader reports it): no segment with nothing
-cataloged, segment 0 without a whole snapshot, a partial first catalog
+cataloged, an *unfinished segment* 0, a partial first catalog
 generation; and what `verify_log` raises for a medium with none of the
 log's files. Nothing was acknowledged there, so `gregoreo verify` exits 2
 ("no log"), not 65. A catalog of definitions with every segment gone is
-`WALCorrupted` (65), not this.
-→ [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
+`WALCorrupted` (65), not this, and so is a catalog generation other than 0
+beside no whole segment, even one that holds nothing: a creation writes
+generation 0 only.
+→ [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`";
+[ADR 0078](adr/0078-a-log-that-lost-data-is-refused.md)
 
 **Log port (`EventLog[Encoded]`, `Log`, `ReadableLog`).** What the store holds
 of its log, in `ingest/application/store.py`. `ReadableLog` recovers and
@@ -2136,6 +2139,14 @@ when the compactor looks for a segment to build). → [ADR 0067](adr/0067-facts-
 default (`"retention"` in `shard.json`). Samples older than the wall clock
 minus the TTL are refused at ingestion, skipped by reads, and deleted with
 their segments at a roll. → [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
+
+**Unfinished segment (`OpenLog.unfinished`).** The newest segment when its
+snapshot has no end (`SNAPSHOT_END`): a roll, or the log's creation, was cut
+short in it, so it holds no event. A reader sets it aside, and a start deletes
+it. Its name still says where the segment before it must end; one that ends
+elsewhere is a log that lost data, and is refused. Not a *torn tail*, which is
+one record cut short. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
+[ADR 0078](adr/0078-a-log-that-lost-data-is-refused.md)
 
 **Unread segment (`RetainedSegments.is_unread`, `file`).** A retained segment a
 local start opened but didn't read (older than the hot tail). Its first

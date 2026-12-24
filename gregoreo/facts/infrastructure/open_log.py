@@ -73,7 +73,7 @@ class OpenLog:
     the segments with a `.col` beside their `.seg`. `delete`: of a log not created
     yet, the files its creation begins by deleting. `stale`: the files to
     delete once nothing can refuse the log any more. `unfinished`: the start of
-    the newest segment, set aside for want of a whole snapshot, if there is one.
+    the unfinished segment set aside, if there is one.
     """
 
     medium: Medium
@@ -228,7 +228,7 @@ class OpenLog:
                     # generator; an interpreter that collects later would not.
                     head.close()
             for other, begun in (*partial, *held_heads):
-                # As for a partial newest segment: one of another log is never
+                # As for an unfinished segment: one of another log is never
                 # deleted as ours. A crash before its header leaves no records.
                 if begun and decode_catalog_header(*begun[0][1:]).log_id != self.log_id:
                     raise WALCorrupted(f"catalog generation {other} belongs to another log")
