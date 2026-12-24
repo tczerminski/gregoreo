@@ -32,6 +32,10 @@ from tests.ingest_process import Gateway, IngestProcess, series
 from tests.stores import disk_events
 
 TTL_MS = 2000
+# Seconds the sender waits for an answer. Longer than the 10 s the gateway gives `ingest`:
+# silence is the gateway's fault. Who waits for the sender waits longer still, so that its
+# own error is the one raised.
+ANSWER_S = 15
 HOSTS = 4
 # Fires on every host from batch 1 on (batch n's value is n), and each
 # phase brings new hosts, so every run between kills writes new alert
@@ -80,8 +84,7 @@ def sent_batches(
         out["last_timestamp"] = timestamp
         batch = [series({"__name__": "load", "host": h}, timestamp, n) for h in hosts(phase)]
         out["sent"][n] = (timestamp, phase)
-        # Longer than the 10 s the gateway gives `ingest`: silence is the gateway's fault.
-        code = gateway.write(batch, timeout=15)
+        code = gateway.write(batch, timeout=ANSWER_S)
         if code == 503 and process.killed:  # nobody knows whether it is written
             out["lost"].add(n)
             return

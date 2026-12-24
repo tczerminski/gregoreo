@@ -113,7 +113,7 @@ class ServerProcess:
 class IngestProcess(ServerProcess):
     """One `ingest` child that listens at `socket`."""
 
-    killed = False  # from just before its SIGKILL
+    killed = False  # from just before the test kills it, or stops it for good
 
     def __init__(
         self,
@@ -163,7 +163,9 @@ class Gateway(ServerProcess):
         return self
 
     def __exit__(self, failed: type[BaseException] | None, *_: object) -> None:
-        """End it: with 0 and nothing said but its one line, unless the test failed already."""
+        """End it: with 0 and nothing said but its one line, unless the `with` block raised.
+
+        A pytest fixture never sees the error of its test, so there both are checked."""
         try:
             if failed is None:
                 self.listening()  # a signal before it is bound is no graceful stop

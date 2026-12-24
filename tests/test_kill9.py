@@ -1,11 +1,11 @@
 """`kill -9` a real `ingest` at seeded random moments; every restart must recover.
 
-docs/adr/0039, "Four test levels", level 3. One sender POSTs batches, one at a
-time, to a gateway that lives through every kill, while `ingest` rolls tiny
-segments (`segment_size` 1024) and runs retention after each roll (a TTL of 2 s,
-so segments are deleted while the test runs). At a random moment `ingest` is
-killed with SIGKILL, and started again: recovery must succeed (it binds, and answers the gateway), and the log must
-keep the acknowledgement rule:
+docs/adr/0039, "Four test levels", level 3. One sender POSTs batches, one at a time, to
+a gateway that lives through every kill, while `ingest` rolls tiny segments
+(`segment_size` 1024) and runs retention after each roll (a TTL of 2 s, so segments are
+deleted while the test runs). At a random moment `ingest` is killed with SIGKILL, and
+started again: recovery must succeed (it binds, and answers the gateway), and the log
+must keep the acknowledgement rule:
 
 - every batch that got a 204 is present, unless retention may have deleted
   it: then it is stamped before the TTL, and the missing ones are a prefix;
@@ -53,7 +53,7 @@ from gregoreo.facts.domain.checks import SeriesPhase, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.phases import Window
 from tests.background import in_background
 from tests.ingest_process import Gateway, IngestProcess
-from tests.kill_rule import CHECK, check, recovered, sent_batches, write_config
+from tests.kill_rule import ANSWER_S, CHECK, check, recovered, sent_batches, write_config
 from tests.stores import disk_events, holds
 
 KILLS = 20
@@ -175,7 +175,7 @@ def test_kill9_at_random_points_recovers(tmp_path: Path, gateway: Gateway) -> No
                     # TTL and gone before its child opens it (56 builds in a
                     # row, in 30 s, on 6 CPUs under 12 busy loops).
                     stop.set()
-                    sending.result(10)
+                    sending.result(ANSWER_S + 5)
                     _until_a_new_col(data, process, cols_before)
                     stop.clear()
                     first = len(out["sent"])
@@ -183,7 +183,7 @@ def test_kill9_at_random_points_recovers(tmp_path: Path, gateway: Gateway) -> No
                 process.kill9()
             finally:
                 stop.set()
-            sending.result(10)  # raises what the sender raised
+            sending.result(ANSWER_S + 5)  # raises what the sender raised
 
         cols = set(_cols(data))
         kills_with_new_col += bool(cols - cols_before)

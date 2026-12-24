@@ -99,7 +99,7 @@ from gregoreo.facts.infrastructure.segments import SEGMENT_SUFFIX, base_of  # no
 from gregoreo.facts.infrastructure.wal import encode_record  # noqa: E402
 from tests.background import in_background  # noqa: E402
 from tests.ingest_process import GREGOREO, Gateway, IngestProcess, ingest_over  # noqa: E402
-from tests.kill_rule import check, recovered, sent_batches, write_config  # noqa: E402
+from tests.kill_rule import ANSWER_S, check, recovered, sent_batches, write_config  # noqa: E402
 
 LAZYFS = "/opt/lazyfs/lazyfs"
 MUTANT = "GREGOREO_LAZYFS_MUTANT"
@@ -388,6 +388,8 @@ def _stopped(pid: int) -> bool:
 
 def power_cut(process: IngestProcess, lazyfs: LazyFS) -> None:
     """Stop the process, drop LazyFS's unsynced data, then kill the process (see the top)."""
+    # From here on a 503 is this cut's: the clear may outlast the 10 s the gateway waits.
+    process.killed = True
     os.kill(process.proc.pid, signal.SIGSTOP)
     _until(lambda: _stopped(process.proc.pid), "ingest stopped")
     lazyfs.clear_cache()
@@ -473,7 +475,7 @@ def run(seed: int, cuts: int, gateway: Gateway) -> int:
                     cols_before = cols
                 finally:
                     stop.set()
-                sending.result(DEADLINE_S)  # raises what the sender raised
+                sending.result(ANSWER_S + 5)  # raises what the sender raised
         finally:
             lazyfs.close()
 
