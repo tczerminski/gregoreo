@@ -801,11 +801,13 @@ test here, and to the Rust port, which is tested against this version.
   the type gate. An annotation holds no reference.
 - **And:** a method a class in `tests/` overrides is a hook, found by
   inheritance with each base matched by its simple name. A base given by a
-  variable is followed only when the variable carries the class's name
-  (`def _logging(Handler, …): class Logged(Handler)` in
-  `tests/containers/conftest.py`); rename it and the override is unseen,
-  the hook reads as single-use, and the guard asks for a fold a test
-  would break.
+  variable is followed only when the variable carries the class's name, as
+  in `def logging(Handler): class Logged(Handler)`; rename it and the
+  override is unseen, the hook reads as single-use, and the guard asks for
+  a fold a test would break.
+- **And:** the exemption ends with the override. When the last test class
+  that overrides a method goes, a method with one caller is a finding, and
+  the change of a test asks for a fold in the package.
 - **And:** the exemption counts are pinned at the fixpoint, after every
   fold; a fold can still move them (a helper whose callers become one
   closure's turns from "two callers" into a fold of its own).

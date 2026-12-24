@@ -2,7 +2,7 @@
 
 - Status: Accepted; amended 2026-12-22 (the private methods tests still
   override), 2026-12-23 by [0075](0075-a-log-reader-and-a-log-writer.md) (four
-  of them are gone)
+  of them are gone), 2026-12-25 (so are the two of the HTTP handler)
 - Date: 2026-12-21
 - Refines: [0024](0024-tested-like-sqlite.md) (how a test reaches the state
   it is about) and [0047](0047-tests-by-a-separate-author.md) (tests written
@@ -213,3 +213,18 @@ first four are done:
 
 Six overrides of five private methods are left in the census: the last four
 rows of the table.
+
+## Amendment (2026-12-25): the two overrides of the HTTP handler are gone
+
+The container tests now send to the gateway (ADR [0080](0080-the-gateway.md)),
+and the recording proxy the last row of the table names is there:
+
+| Private method | What the tests use now |
+|---|---|
+| `Handler._read_body`, `Handler._reply` | `relay`, in `tests/containers/relay.py`: a TCP server between the sender and a gateway process, which passes the bytes of each request and answer on as they are, and logs both |
+
+It relays bytes, not HTTP requests: a proxy that made requests of its own
+would send its own headers, so neither side would meet the other's.
+
+Four overrides of three private methods are left in the census:
+`LogSeries._ended` (twice), `Check._decide` and `SeriesPhaseMachine._step`.
