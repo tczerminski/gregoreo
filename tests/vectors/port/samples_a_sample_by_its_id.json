@@ -1,5 +1,5 @@
 {
-  "name": "example a sample by its id",
+  "name": "samples a sample by its id",
   "from": "client",
   "bytes": "20 00 00 00 01 00 00 00 d0 07 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 f0 3f 07 00 00 00 00 00 00 00",
   "means": {

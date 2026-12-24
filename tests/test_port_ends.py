@@ -143,6 +143,37 @@ def test_a_bad_frame_ends_its_stream_with_its_code_and_nothing_of_it_is_written(
             assert loop.connections == 0, name
 
 
+@pytest.mark.parametrize("code", [2, 3, 4])
+def test_the_last_word_waits_for_a_client_whose_send_failed(path: Path, code: int) -> None:
+    # Megabytes behind the bad frame: the stream ends while the client still sends. A
+    # client that gave up at the failed send would never learn which frame to leave out,
+    # and would end its next stream with it, and the next.
+    bad = next(frame for frame, its in DAMAGED.values() if its == code)
+    behind = encode(labelled(3, "after")) * 70_000
+    assert len(behind) > 4 << 20
+
+    def pushed(client: socket.socket, loop: Loop) -> None:
+        """Send all of `behind`, as far as the loop makes room for it."""
+        rest = memoryview(behind)
+        for _ in range(1_000):
+            with contextlib.suppress(BlockingIOError):
+                rest = rest[client.send(rest) :]
+            loop.settle()
+
+    with port_store() as store, Loop(store, path) as loop:
+        client = loop.raw(OPENING + b"".join(encode(labelled(t, "a")) for t in (1, 2)) + bad)
+        with pytest.raises(BrokenPipeError):
+            pushed(client, loop)
+        answer, ended = received(client)
+        owed, *acks, last = frames_of(answer)
+        assert isinstance(owed, Owed)
+        assert [ack.up_to for ack in acks if isinstance(ack, Acknowledged)] == [1, 2]
+        assert len(acks) == 2
+        assert isinstance(last, StreamEnded)
+        assert (last.code, ended) == (code, True)
+        assert written(store) == [("a", 1, 1.0), ("a", 2, 1.0)]
+
+
 def _openings() -> list[bytes]:
     return [
         bytes.fromhex(json.loads(file.read_text(encoding="utf-8"))["bytes"])

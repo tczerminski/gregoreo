@@ -221,3 +221,23 @@ def test_small_frames_and_full_ones_are_compared_unless_told_otherwise() -> None
 def test_frame_sizes_below_one_are_refused(sizes: list[str]) -> None:
     with pytest.raises(SystemExit):
         ingest_profile.parse(["--per-frame", *sizes])
+
+
+@pytest.mark.parametrize("sizes", [["3000"], ["100", "21844"]])
+def test_a_first_frame_too_large_for_the_port_is_refused(
+    capsys: pytest.CaptureFixture[str], sizes: list[str]
+) -> None:
+    # The first scrape goes with labels: 89 bytes for most of these series, so 262,144
+    # bytes hold some 2,950 of them, far fewer than the 21,844 samples by id.
+    with pytest.raises(SystemExit) as refused:
+        ingest_profile.parse(["--per-frame", *sizes])
+    assert refused.value.code == 2
+    assert "--per-frame" in capsys.readouterr().err.splitlines()[-1]
+
+
+def test_a_first_frame_that_the_port_can_hold_is_taken() -> None:
+    size = 2_900
+    labels = ingest_profile.series_labels(20_000)
+    frames = [_frame_by_labels(labels[n : n + size]) for n in range(0, len(labels), size)]
+    assert max(frames) <= 8 + 262_144
+    assert ingest_profile.parse(["--per-frame", str(size)]).per_frame == [size]

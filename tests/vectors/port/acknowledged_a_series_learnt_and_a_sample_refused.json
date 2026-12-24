@@ -1,5 +1,5 @@
 {
-  "name": "example a series learnt and a sample refused",
+  "name": "acknowledged a series learnt and a sample refused",
   "from": "ingest",
   "bytes": "2e 00 00 00 80 00 00 00 02 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 07 00 00 00 00 00 00 00 02 00 00 00 07 00 0e 00 6e 6f 74 20 61 66 74 65 72 20 31 30 30 30 00 00",
   "means": {

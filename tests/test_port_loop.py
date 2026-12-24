@@ -16,6 +16,15 @@ from typing import Any, NoReturn, override
 
 import pytest
 
+from gregoreo.facts.domain import ScrapingLeaderChanged
+from gregoreo.facts.domain.port import (
+    Acknowledged,
+    Block,
+    LabelledSamples,
+    LabelledSeries,
+    Samples,
+)
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.compacted import Built
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -26,9 +35,9 @@ from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.infrastructure.compactor import Compactor
 from tests.medium_tools import segments
 from tests.port_client import NO_FACTS, PortClient, labelled, socket_directory
-from tests.port_serving import received
+from tests.port_serving import frames_of, received, written
 from tests.serving import Exited, closes_of, exited, request
-from tests.stores import medium_of, open_test_store, read_segment
+from tests.stores import events_from, log_of, medium_of, open_test_store, read_segment
 
 type Script = Generator[None]
 
@@ -289,3 +298,115 @@ def test_an_http_port_that_cannot_be_had_closes_the_port_too() -> None:
     ):
         http_ingest.serve(store, port=taken.getsockname()[1], port_server=port)
     assert (port.closes, closes) == (1, [0])
+
+
+def test_a_failover_spans_http_the_port_and_a_restart(path: Path) -> None:
+    # One replica of a scraper over HTTP, the other by id on the port. Who leads is in the
+    # log, whichever way its samples came; a replica's number is of its stream alone.
+    medium, scrapers = MemoryMedium(), ScrapersConfig()
+    ids: list[tuple[int, int]] = []  # as told: r2's series and number, stream by stream
+    held: list[tuple[str, int, float]] = []
+    leaders: list[tuple[str, str | None, str, int]] = []
+
+    def sent(host: str, cluster: str, replica: str) -> dict[str, str]:
+        return {
+            "__name__": "up",
+            "host": host,
+            scrapers.cluster_label: cluster,
+            scrapers.replica_label: replica,
+        }
+
+    def run(steps: Callable[[http_ingest.IngestServer, socket.socket], Script]) -> None:
+        """One life of `ingest` over the same log, and what the log holds after it."""
+        nonlocal held, leaders
+        store = open_test_store(medium, scrapers=scrapers)
+
+        def script(server: http_ingest.IngestServer) -> Script:
+            client = _connected(path, OPENING)
+            try:
+                yield from steps(server, client)
+            finally:
+                client.close()
+            nonlocal held, leaders
+            held = written(store)
+            leaders = [
+                (e.cluster, e.previous, e.leader, e.at)
+                for e in (entry.event for entry in events_from(log_of(store)))
+                if isinstance(e, ScrapingLeaderChanged)
+            ]
+
+        _serve(store, script, _port(store, path))
+
+    def over_http(server: http_ingest.IngestServer, time: int) -> Script:
+        """r1's sample, 1.0: taken with a 204 whether it leads or not."""
+        labels = ",".join(f'{k}="{v}"' for k, v in sent("a", "eu", "r1").items() if k[:3] != "__n")
+        client = _posted(server, f"up{{{labels}}} 1 {time}\n")
+        yield from _rounds(3)
+        answer, _ = received(client)
+        client.close()
+        assert b" 204 " in answer
+
+    def on_the_port(client: socket.socket, frame: Samples | LabelledSamples) -> Script:
+        client.sendall(encode(frame))
+        yield from _rounds(3)
+        ack = frames_of(received(client)[0])[-1]
+        assert isinstance(ack, Acknowledged)
+        assert ack.refused == ()
+        if isinstance(frame, LabelledSamples):
+            [told] = [
+                told
+                for one, told in zip(frame.series, ack.series, strict=True)
+                if ("host", "a") in one.labels
+            ]
+            ids.append(told)
+
+    def by_labels(time: int, *who: tuple[str, str, str]) -> LabelledSamples:
+        return LabelledSamples(
+            tuple(LabelledSeries(tuple(sent(*one).items()), ((time, 2.0),)) for one in who)
+        )
+
+    def by_id(time: int) -> Samples:
+        series, replica = ids[-1]
+        return Samples((Block(time, replica, (2.0,), (series,)),))
+
+    def r1_leads(server: http_ingest.IngestServer, client: socket.socket) -> Script:
+        yield from over_http(server, 1_000)
+        yield from on_the_port(client, by_labels(1_000, ("a", "eu", "r2")))
+        yield from on_the_port(client, by_id(11_000))  # r1 is not silent yet
+
+    def r1_falls_silent(server: http_ingest.IngestServer, client: socket.socket) -> Script:
+        # Other clusters' replicas are named before it and after: the first takes the
+        # number r2 had.
+        yield from on_the_port(
+            client, by_labels(21_000, ("b", "us", "r9"), ("a", "eu", "r2"), ("c", "ap", "r8"))
+        )
+        yield from over_http(server, 21_000)  # it leads still
+        yield from on_the_port(client, by_id(51_000))  # 30 s of silence, and not yet more
+        yield from on_the_port(client, by_id(51_001))
+        yield from over_http(server, 51_001)
+
+    def r2_leads(server: http_ingest.IngestServer, client: socket.socket) -> Script:
+        yield from over_http(server, 61_000)
+        yield from on_the_port(client, by_labels(61_000, ("a", "eu", "r2")))
+
+    run(r1_leads)
+    assert held == [("a", 1_000, 1.0)]
+    run(r1_falls_silent)
+    run(r2_leads)
+    assert held == [
+        ("a", 1_000, 1.0),
+        ("b", 21_000, 2.0),
+        ("c", 21_000, 2.0),
+        ("a", 21_000, 1.0),
+        ("a", 51_001, 2.0),
+        ("a", 61_000, 2.0),
+    ]
+    assert leaders == [
+        ("eu", None, "r1", 1_000),
+        ("us", None, "r9", 21_000),
+        ("ap", None, "r8", 21_000),
+        ("eu", "r1", "r2", 51_001),
+    ]
+    [(first, one), (second, two), (third, three)] = ids
+    assert first == second == third
+    assert (one, two, three) == (1, 2, 1)
