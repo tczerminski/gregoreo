@@ -54,7 +54,7 @@ as above, on every push to `master` and on pull requests (ADR 0052).
 | The gates: `pytest` over the suite without the fuzzer, then over the fuzzer (ADR 0076), `ruff` (its rule families: ADR 0071), `mypy` (ADR 0068), `vulture` (ADR 0069) | yes, `gates` | `test` job, same image |
 | `-m process`, the end-to-end test of `ingest`, `query` and `deliver` included | yes, `dev` | `test` job, same image |
 | The deep profile | yes, `dev` | nightly, `deep`, same image |
-| `-m timelapse` | yes, `dev` | nightly, `timelapse`, same image |
+| `-m timelapse`, in the final review of a branch | yes, `dev` | nightly, `timelapse`, same image |
 | `-m js` | no: the image has no node and no Chrome | `js` job, runner's CPython |
 | `-m containers`, `-m lazyfs` | no: the image has no container runtime, and the tests run gregoreo in the test process | `containers` and `lazyfs` jobs; the corpus replay in `corpus-replay.yml` and nightly's `codec-corpus`; runner's CPython |
 | pip-audit over `uv.lock`, not a gate (below) | yes, `dev`, by hand | `pip-audit` job in `ci.yml` and in nightly |
@@ -239,10 +239,14 @@ Four more markers are left out of the plain run too:
   build): `uv run pytest -m lazyfs --no-cov`, with `DOCKER_HOST` set as
   above for Podman; see [tests/lazyfs/README.md](../tests/lazyfs/README.md).
   CI runs it on Linux.
-- `timelapse` runs the long compaction and retention time-lapses: a
-  simulated week over 36 series, and 200 drawn scripts (about 12 min):
-  `uv run pytest -m timelapse --no-cov`. The plain run keeps the short
-  ones. CI runs it nightly and on demand, in
+- `timelapse` runs the long compaction and retention time-lapses, a
+  simulated week over 36 series and 200 drawn scripts among them (566 s
+  on 10 CPUs):
+  `uv run pytest -m timelapse -n logical --dist worksteal --no-cov -v -o faulthandler_timeout=1800`.
+  The fixed ones compare each simulated hour in a forked child, beside the
+  script (ADR [0076](adr/0076-the-gates-run-in-parallel.md)). They are no part
+  of the gate, which keeps the short ones: they run in the final review of a
+  branch, in the `dev` service, and nightly or on demand in CI, in
   [.github/workflows/nightly.yml](../.github/workflows/nightly.yml).
 
 The machines run a few dozen examples each in the plain run, to keep it

@@ -94,18 +94,85 @@ PYTHONDONTWRITEBYTECODE=1 uv run pytest -q -n logical --dist worksteal --no-cov 
   - It ignores what is not a regular file (sockets, which warn by themselves,
     and directories, one of which a reader's medium holds) and the
     environment's own files (matplotlib keeps its fonts open).
+  - Its limits. A file that a module's or a session's fixture leaks is blamed
+    on nobody. Pipes are not looked at. A wider fixture that keeps a file open
+    and is first asked for inside a test, through `getfixturevalue`, blames
+    that test.
   - Cost: a few seconds of the suite's time at most, 115 to 122 s with it
-    against 111 to 117 s before, on 10 CPUs. A test that seems to leave a file is looked at again
-    for up to 5 s, as another thread may be reading it at that moment; only a
-    failing test waits that long.
-- The nightly deep run uses the same options. The time-lapses and the process
-  tests stay in one process.
+    against 111 to 117 s before, on 10 CPUs. A test that seems to leave a file
+    is looked at again for up to 5 s, as another thread may be reading it at
+    that moment; only a failing test waits that long.
+- The nightly deep run and the long time-lapses use the same options. The
+  process tests stay in one process.
 
 Measured on 10 CPUs, the suite without the fuzzer: 111 to 117 s with 10
-workers, 145 s with 20, at 100% branch coverage each time. The fuzzer alone
-takes 6 to 8 s, and all the gates, in one run, 139 s with the image cached.
-More workers than CPUs is slower. No parallel run on a CI runner has been
-measured yet.
+workers and 145 s with 20, so more workers than CPUs is slower. Since its
+heaviest tests were made cheaper it takes 90 to 99 s, and all the gates about
+110 s with the image cached. The fuzzer alone takes 6 to 8 s. No parallel run
+on a CI runner has been measured yet.
+
+## A time-lapse compares each hour in a forked child
+
+**Context.** The long time-lapses (`-m timelapse`) took 2732 s, some 45
+minutes, in one process. Workers alone do not help much: two of the five
+tests, the simulated weeks, took 1414 s and 1100 s. About two thirds of a
+time-lapse is not the script but the compares: each simulated hour, everything
+the store answers is held to a model and to a second store that never compacts.
+
+**Options.**
+
+1. **One process** (as it was). The script waits for every compare.
+2. **Threads.** They share the stores, and the script changes those while a
+   compare reads them.
+3. **A pool of processes fed with copies.** The stores hold open files and
+   live objects, and would have to be made picklable for the tests' sake.
+4. **A fork for each compare** (chosen). A fork is a copy of the whole process
+   as it was at the hour's end. The child compares, and the script goes on.
+
+**Decision.** The fixed time-lapses compare every hour, and every restart, in a
+forked child (`Forked` in `tests/forked.py`), at most half as many at a time as
+there are CPUs.
+
+- **Why a fork is safe here.** A fork copies only the thread that calls it: a
+  lock another thread holds would stay locked in the child for ever. `ingest`
+  has one thread (ADR [0072](0072-ingest-has-one-thread.md)). `Forked` refuses
+  to fork while `threading` lists any thread but the caller's. Two it does not
+  list belong to the test runner, faulthandler's watchdog and pytest-xdist's
+  receiver, and hold nothing a compare uses. A thread that a library starts in
+  C would not be seen either: that is the rule's limit.
+- **A failure keeps its name.** A child that fails, dies or runs for more than
+  600 s fails the test with the hour and what the child said. A child that
+  ends without having finished its compare has failed too.
+- **The live stores still meet every call.** A read leaves something behind
+  too: a segment read since the start is checked when it is deleted, one never
+  read is not. In a child that goes with the copy. So after the fork the script
+  makes the reads and writes of the compare on the live stores as well. And it
+  makes them after the fork, not before, as a write can refresh what an idle
+  store would have answered wrongly. The first version did neither, and lost
+  three comparisons: two defects planted on purpose passed where the old code
+  had failed, and most deleted segments were no longer checked (16 of 36 had
+  been read, against 35). `tests/test_compaction_store.py` now holds the two
+  ways of running to the same calls.
+- **The drawn time-lapses compare in the test's own process.** Hypothesis tells
+  failures apart by their type and the line that raised them, and every child's
+  failure is raised from one line. They also hold the coverage: lines reached
+  in a child are not counted.
+
+**What stays weaker**, in the fixed runs only: what a store opened just for a
+compare leaves behind in the process, such as a module's cache, goes with the
+child (none was found in `gregoreo/`); a warning raised by a finaliser in a
+child is lost; the lists of segments, the second store's manifest and its size
+are not asked for again on the live stores.
+
+**What it bought.** The long runs take 566 s with 10 workers on 10 CPUs, about
+a fifth of the 2732 s, workers and fork together. The container peaked at 4.5
+to 5.6 GB. The fast gate gained nothing: its two-day time-lapse takes about 47 s
+as it did before, as every CPU there already has a worker and the live stores
+meet every call. The price is one helper with tests of its own, and a second
+list of calls to keep in step.
+
+**What would change it:** a second thread in `ingest`, which would end the
+fork; or compares cheap enough to wait for.
 
 ## Consequences
 

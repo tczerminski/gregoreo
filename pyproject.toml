@@ -21,8 +21,8 @@ testpaths = ["tests"]
 # And the LazyFS power cuts (`-m lazyfs`, tests/lazyfs): a Linux container
 # with FUSE, built by the test; their code runs in it, outside this process.
 # And the long time-lapses (`-m timelapse`, tests/test_compaction_store.py):
-# minutes of simulated weeks, run nightly; every line they reach the short
-# ones reach too, so the gate needs none of them.
+# minutes of simulated weeks, run in the final review of a branch and nightly;
+# every line they reach the short ones reach too, so the gate needs none of them.
 # And the page script's node harness (`-m js`, tests/test_shard_js.py): it
 # needs node, which the gate's environment doesn't have; skipped without it.
 # No `-n` here: a command that runs the whole suite asks pytest-xdist for
