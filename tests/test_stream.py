@@ -1134,6 +1134,7 @@ def test_an_idle_frame_costs_the_same_however_much_is_owed() -> None:
             assert answer == [Acknowledged(owed, (), ())]
             return peak
 
+    held(10)  # the first run of the code holds more, most of all under coverage
     # A copy of the longer list is 16,000 bytes. The slack is for the numbers themselves.
     assert held(2_000) < held(10) + 1_000
 
@@ -1153,6 +1154,7 @@ def test_an_idle_frame_costs_the_same_however_many_alerts_a_quarantined_check_cl
             assert answer == [Acknowledged(2 * closed + 2, (), ())]
             return peak
 
+    held(10)  # the first run of the code holds more, most of all under coverage
     assert held(1_000) < held(10) + 1_000
 
 
