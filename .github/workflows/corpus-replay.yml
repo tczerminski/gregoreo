@@ -63,11 +63,11 @@ jobs:
       - name: Replay of the committed corpora
         # A missing Docker fails, not skips (as in ci.yml's containers job).
         # faulthandler_timeout: a sound replay takes up to 23 minutes or so, and
-        # at pyproject.toml's 600 s would print its stacks as if it hung. A hung
-        # one prints none here: the job's timeout comes first.
+        # at pyproject.toml's 600 s would print its stacks as if it hung. 40
+        # minutes is past the longest run seen and before the job is cancelled.
         env:
           GREGOREO_IT_REQUIRE_RUNTIME: "1"
         run: >-
           uv run --locked pytest --no-cov -v -m containers
-          -o faulthandler_timeout=3600
+          -o faulthandler_timeout=2400
           tests/containers/test_codec_corpus.py::test_the_committed_corpora_replay_completely
