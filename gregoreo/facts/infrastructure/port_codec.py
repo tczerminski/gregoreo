@@ -6,8 +6,9 @@ those. `encode` gives a whole frame, padding included. Nothing here reads a sock
 
 The decoders raise `BadFrame` and nothing else, whatever the bytes, given as many as
 the page or the head says: 8 for an opening or a head, then BODY and padding.
-`decode` does not check that the padding is all there. What decodes encodes back to
-the same bytes, but for a PROBLEM_OPEN about something this version does not know.
+`decode` does not check that they are all there: a BODY cut at a block's end, or
+short padding, passes. What decodes encodes back to the same bytes, but for a
+PROBLEM_OPEN about something this version does not know.
 
 The strings and labels look like the log's (wire.py) and are written again here.
 Options were importing those or this. The two formats have a version each: a change

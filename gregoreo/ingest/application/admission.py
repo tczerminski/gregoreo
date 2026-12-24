@@ -117,7 +117,7 @@ class BatchResult:
     non-leader's name theirs too. None when there is no such series, and for a
     sample with the cluster or the replica label alone, which names none. The
     series may be gone already: retention runs after the write, in the same
-    call, and can drop one that this batch did not write to.
+    call, and can drop it.
     """
 
     # Why None and not the original sample's LSN: the registry keeps samples,
