@@ -225,12 +225,18 @@ class FilesCheck:
         return named, left
 
     def check_files(
-        self, manifest: Mapping[int, ManifestEntry], removed: Collection[int]
+        self,
+        manifest: Mapping[int, ManifestEntry],
+        removed: Collection[int],
+        end: int,
+        unfinished: int | None,
     ) -> dict[int, tuple[str, bool]]:
         """WALCorrupted, naming the segment and the check, unless the files are what
         the manifest says (docs/adr/0042, "Every deletion is a fact before its
         file goes"). Returned, by start: each segment of LogReader.gone, its
-        file's name and whether it was compacted.
+        file's name and whether it was compacted. `end`: where the active
+        segment's valid records end; `unfinished`: the start of the segment set
+        aside after it (OpenLog), if there is one.
 
         Every entry's file (_expected_file) is there at its size; and every
         closed segment on the medium is listed, but for `removed`: those a
@@ -299,18 +305,37 @@ class FilesCheck:
                 )
         *closed, active = self._segments.starts()
         # The active segment is in no manifest, so the loop above never looks
-        # for it. Under the lock nothing else does either: `ingest` never
-        # removes it, but gone all the same (an operator's `rm`) it is not
-        # refused, and the start appends to a file without a name, which is lost
-        # with its handle. `verify` read it whole and may find it gone: noted as
-        # any other segment it read, and held to the log as it is now by the
-        # caller, which no fact can satisfy while the log still ends there
-        # (`went`). Options were not looking (what this did: the active segment
-        # rm'ed after the pass read it, its last records lost, and `verify` said
-        # all was well) or this.
+        # for it. Under the lock nothing of ours removes it, so gone (an
+        # operator's `rm`) it is refused: a start would append to a file without
+        # a name, lost with its handle (docs/adr/0078). Asked here, at the end of
+        # the read: one that goes later is not seen, and asking at every append
+        # would list the directory for each. `verify` read it whole and may find
+        # it gone: noted as any other segment it read, and held to the log as it
+        # is now by the caller, which no fact can satisfy while the log still
+        # ends there (`went`). A local read beside a writer (`query`) goes on, as
+        # it appends nothing.
         name = segment_name(active)
-        if _read_whole_beside_a_writer(active) and name not in names:
-            gone[active] = (name, False)
+        if name not in names:
+            if self._locked:
+                raise WALCorrupted(f"segment {active}, the active one, is gone from the medium")
+            if _read_whole_beside_a_writer(active):
+                gone[active] = (name, False)
+        # docs/adr/0078. A roll starts a segment where the last synced record
+        # ends, and one that fails ends the process, so the segment before an
+        # unfinished one ends exactly at its name's LSN. Short of it, records
+        # were lost. Past it, somebody wrote on, which a start does only once it
+        # has deleted the unfinished file: beside a reader that had listed it
+        # before, that is a sound log, told by the file being gone now (no later
+        # roll makes that name again: the log is past it). Options were refusing
+        # both (a sound log refused beside a restart), only the first (records
+        # that are not this log's, or a file put back, accepted) or this.
+        if unfinished is not None and (
+            end < unfinished or (end > unfinished and segment_name(unfinished) in names)
+        ):
+            raise WALCorrupted(
+                f"segment {active} ends at {end}, yet the unfinished segment after it "
+                f"starts at {unfinished}"
+            )
         for start in closed:
             if start not in manifest and start not in removed:
                 raise WALCorrupted(

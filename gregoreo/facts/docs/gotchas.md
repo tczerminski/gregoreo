@@ -385,6 +385,29 @@ root [gotchas](../../../docs/gotchas.md).
 - **Where:** `LogReader.recover`, `FilesCheck.check_files`; ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("What a local start trusts"); `test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone`.
 
+### What looks like a crash's leftover may be the proof of a loss, and is refused
+
+- **You might expect:** a start cleans up an unfinished segment or an old
+  catalog file and goes on.
+- **What happens:** it does so only if a crash can have left them. Exit 65,
+  with nothing changed, when:
+  - the segment before an unfinished one does not end where that one starts
+    ("segment 1042 ends at 1640, yet the unfinished segment after it starts
+    at 1682");
+  - a catalog generation other than 0 is there and no segment has a whole
+    snapshot (an emptied `wal/`, a volume that is not mounted);
+  - a closed segment holds a definition or a drop that the catalog lacks;
+  - the active segment's file is gone when a start has read it (a start only).
+- **What to do:** don't delete the unfinished file to get `ingest` up: it is
+  what says that data is missing. Bring the lost file back from a copy, or move
+  the data directory away and start a new log. A restart alone changes nothing.
+- **Watch out:** the newest segment's own last records can be lost unseen, when
+  no unfinished segment follows it and nothing else names them.
+- **Where:** `OpenLog.open`, `LogReader.recover`, `FilesCheck.check_files`;
+  ADR [0078](../../../docs/adr/0078-a-log-that-lost-data-is-refused.md);
+  `tests/test_log_refusals.py`, and what is never refused in
+  `tests/test_sound_logs.py`.
+
 ### Damage in an older segment is found by its first reader, not at start
 
 - **What happens:** a segment the start skipped is recovered strictly the

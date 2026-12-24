@@ -72,7 +72,8 @@ class OpenLog:
     the newest). `entries`: what the catalog holds, by LSN. `both_forms`:
     the segments with a `.col` beside their `.seg`. `delete`: of a log not created
     yet, the files its creation begins by deleting. `stale`: the files to
-    delete once nothing can refuse the log any more.
+    delete once nothing can refuse the log any more. `unfinished`: the start of
+    the newest segment, set aside for want of a whole snapshot, if there is one.
     """
 
     medium: Medium
@@ -86,6 +87,7 @@ class OpenLog:
     both_forms: frozenset[int] = frozenset()
     delete: list[str] = field(default_factory=list)
     stale: list[str] = field(default_factory=list)
+    unfinished: int | None = None
 
     def open(self) -> Snapshot:
         """Open the log's files as the medium holds them: its catalog's entries, its
@@ -132,7 +134,21 @@ class OpenLog:
             raise WALCorrupted("an audit log without a catalog")
 
         def _not_created(why: str, delete: Sequence[str] = ()) -> LogNotCreated:
-            """The refusal of a log not created yet; `delete`: what its creation deletes first."""
+            """The refusal of a log not created yet; `delete`: what its creation deletes first.
+
+            WALCorrupted instead, before anything is deleted, if a later catalog
+            generation is there, finished or not (docs/adr/0078): a creation
+            writes generation 0 only, and a later one is begun only by a log that
+            has segments. So they were lost, and that file may be all that says so.
+            Asked here, where every way to "not created" passes, whichever
+            generation is the current one. Options were asking only for the
+            current one (a later one cut short would then be deleted as a crash's
+            leftover, and the loss with it) or this."""
+            if generations and generations[-1] != 0:
+                raise WALCorrupted(
+                    f"catalog generation {generations[-1]} without a segment that has a "
+                    "whole snapshot: the log it was written for lost its segments"
+                )
             self.delete = list(delete)
             return LogNotCreated(f"the log is not created yet: {why}")
 
@@ -260,7 +276,10 @@ class OpenLog:
             # store its own (finish_recovery), before the other stale files: a
             # refused log is left as found, this file too. Only events would
             # make it matter, and it has none.
+            # Its name still says where the one before it must end: held to that
+            # once that one was read (FilesCheck.check_files).
             self.stale.insert(0, segment_name(dropped))
+            self.unfinished = dropped
         if snapshot is None:
             if self.entries:
                 lsn = min(self.entries)

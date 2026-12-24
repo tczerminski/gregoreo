@@ -98,3 +98,9 @@ differs: a `.col`'s offsets are its own, from 0 (`base_of` gives it 0, as
 it gives a catalog generation), and the segment's LSNs are stored inside
 it. So "an LSN is a byte offset" is true of the `.seg` the `.col`
 replaced, and of every `.seg`, not of the `.col` file itself.
+
+## Amended 2026-12-24: only the active segment may hold what the catalog lacks
+
+"Any definition the catalog lacks is appended to it" holds for the active
+segment. In a closed one it is damage, and the log is refused
+(ADR [0078](0078-a-log-that-lost-data-is-refused.md)).

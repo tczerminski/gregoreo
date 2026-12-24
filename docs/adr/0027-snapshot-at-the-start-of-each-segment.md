@@ -229,3 +229,11 @@ checked as above) is kept as `TenantLog(full_read=True)`: the tests'
 oracle, and `gregoreo verify`'s read. "Known limits" above: older
 segments' snapshots are now decoded only by the full read, which compares
 each one's HA section and manifest with its replay.
+
+## Amended 2026-12-24: the segment before an unfinished one ends where that starts
+
+A newest segment without a whole snapshot is still set aside and deleted, but
+its name says where the segment before it must end. A log where it ends
+elsewhere is refused (ADR [0078](0078-a-log-that-lost-data-is-refused.md)). So
+is a lone unfinished segment 0 beside a catalog generation later than 0. The
+definitions appended in step 5 are the active segment's only.

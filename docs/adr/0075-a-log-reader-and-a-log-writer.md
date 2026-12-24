@@ -348,3 +348,9 @@ tested, and are unchanged by it.
 
 What would change this: a second kind of writer. ADR 0032 rules it out, and
 under replication each node's `ingest` still writes its own log.
+
+## Amended 2026-12-24: the known limits are refused
+
+The four logs under "Known limits" are refused, by a start and by `verify`
+(ADR [0078](0078-a-log-that-lost-data-is-refused.md)); the active segment's
+file by a start alone, as `verify` already noted it as gone.
