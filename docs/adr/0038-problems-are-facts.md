@@ -3,7 +3,9 @@
 - Status: Accepted; amended 2026-12-12 by [0042](0042-local-recovery.md)
   (the pre-pass reads the hot tail);
   amended 2026-12-22 by [0072](0072-ingest-has-one-thread.md): `/status`
-  without `as_of_lsn`, read from the store itself
+  without `as_of_lsn`, read from the store itself;
+  amended 2026-12-24 by [0080](0080-the-gateway.md): `/status` and `/health`
+  through the gateway
 - Date: 2026-12-11
 - Refines: [0007](0007-quarantine.md) (a quarantine is now written in the
   log, and replay obeys it), [0006](0006-at-least-once-delivery.md)
@@ -366,3 +368,17 @@ it: a strict read there could refuse after this start's repairs (ADR 0042,
 An idle store still stays degraded until its next write. The loop turns
 without traffic now, so an idle delivery round needs no timer; it is not
 built.
+
+## Amendment (2026-12-24): `/status` and `/health` through the gateway
+
+The gateway (ADR [0080](0080-the-gateway.md)) answers both as well, from what `ingest` tells
+it through the port at the moment of the question. `ingest`'s own endpoints are unchanged
+until its HTTP goes.
+
+- The rows of `/status` are the same, with the same keys in the same order. The body has no
+  `durable_lsn`, which the port does not tell.
+- **A third state, `"unknown"`,** with 503, a `reason` and no problems: `ingest` did not
+  answer. Before, a process that was down gave no answer at all.
+- A problem of a kind the gateway does not know counts as one: "degraded".
+- **`/health` is about writing, not about the process.** It is 200 when `ingest` acknowledged
+  a frame of no facts, also with a problem open, and 503 when it did not.

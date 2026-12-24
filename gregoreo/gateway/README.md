@@ -1,18 +1,40 @@
 # gateway
 
-The process that will take HTTP from the senders of samples and report to `ingest`
+The process that takes HTTP from the senders of samples and reports to `ingest`
 through its port ([port.md](../facts/docs/port.md)), so that `ingest` needs no HTTP
-([ADR 0080](../../docs/adr/0080-the-gateway.md)).
+([ADR 0080](../../docs/adr/0080-the-gateway.md)). The samples of one request become frames
+of the port, are settled on one stream to `ingest`, and the sender hears what became of
+them.
 
-**HTTP is not there yet.** What exists is the core: the samples of one request go in,
-become frames of the port, are settled on one stream to `ingest`, and an outcome comes
-out. No command starts it. Senders still use the HTTP of `ingest`.
+`ingest` still has HTTP of its own beside its port. Both can run at once, on two TCP ports.
+
+## Running it
+
+```sh
+uv run python -m gregoreo ingest --config config --data data --port 8429 --socket run/port
+uv run python -m gregoreo gateway --socket run/port   # [--host 127.0.0.1] [--port 8428]
+```
+
+Either may start first. `run/` has to exist, and only the user both run as should be able to
+write there. The gateway prints one line on stderr once bound, `gregoreo listening on
+HOST:PORT`.
+
+| Endpoint | Takes or says |
+|---|---|
+| `POST /api/v1/write` | Prometheus remote write 1.0, in snappy or in zstd (vmagent) |
+| `POST /api/v1/import/prometheus` | the text format, as strictly as Prometheus reads it |
+| `GET /health` | 200 when `ingest` can be written to, else 503 with the reason |
+| `GET /status` | 200 `"ok"`; 503 `"degraded"` with the open problems of `ingest`; 503 `"unknown"` with the reason when it does not answer |
+
+Exit codes: 0 after SIGTERM or SIGINT, once the request in hand is answered; 2 for unusable
+arguments or an address it cannot have, with one line on stderr; 1 with a traceback for
+anything else.
 
 ## What it holds
 
 ```mermaid
 flowchart LR
-  subgraph core["gregoreo/gateway (core)"]
+  subgraph core["gregoreo/gateway"]
     D["domain: pack()"]
     A["application: IngestStream<br/>(IngestStream.Stream)"]
     P(["port Connection, Connect"])
@@ -21,7 +43,8 @@ flowchart LR
   end
   C["adapters/port: PortConnection<br/>(a Unix domain socket)"] -. implements .-> P
   C --> I[ingest]
-  H["adapters for HTTP (planned)"] -.-> A
+  S([senders, monitors]) --> H["adapters/http: GatewayServer, serve"]
+  H --> A
 ```
 
 - `domain/packing.py`: `pack` turns the samples of a request into frames, and refuses
@@ -31,6 +54,10 @@ flowchart LR
   (the ids, the count of facts, the state told) is in the inner `Stream`.
 - `application/ports.py`: `Connection` and `Connect`, the port the application owns.
 - `adapters/port/port_connection.py`: `PortConnection`, the socket.
+- `adapters/http/`: `http_gateway.py`, the server, its loop, the limits and the answer to
+  an outcome; `remote_write.py` and `snappy.py`, the decoders, for now copies of `ingest`'s;
+  `text_format.py`; `status.py`, the body of `/status`.
+- `compose.py`: the composition root, which the `gateway` command calls.
 - `docs/`: the [gotchas](docs/gotchas.md).
 
 Terms are defined in the [glossary](../../docs/glossary.md), decisions in the
@@ -43,18 +70,22 @@ request that is not settled is still with its sender.
 
 ## Ports and adapters
 
-- In: `IngestStream.settle` and `IngestStream.state`. Their caller will be the HTTP
-  adapter.
+- In: `IngestStream.settle` and `IngestStream.state`, called by the HTTP adapter.
 - Out: `Connection`, implemented by `PortConnection`.
 
-What becomes of a request, and the HTTP status it is meant for:
+What becomes of a request, and its HTTP status:
 
-| Outcome | Meaning | Planned status |
+| Outcome | Meaning | Status |
 |---|---|---|
 | `Accepted` | every sample is settled, none refused | 204 |
 | `SomeRefused` | every sample is settled; these were refused, and always will be | 400 |
 | `Unsettled` | some samples may not be written; the sender sends the request again | 503 |
 | `Blamed` | a frame of the request ended the stream, and would again | 400 |
+
+A line or a native histogram that is not read makes a 204 a 400, and leaves a 503 a 503. A
+request that cannot be read at all is 400, 413 (a body over 32 MiB, or over 64 MiB
+decompressed) or 415, and nothing of it is written. The whole table is in
+[ADR 0033](../../docs/adr/0033-remote-write-ingestion.md), "The gateway's answers".
 
 ## SLA and failure behaviour
 
@@ -72,9 +103,9 @@ What becomes of a request, and the HTTP status it is meant for:
   A 400 on a repeat is not always a loss: the sample may be in the log already (code 7), or
   be [one that a failover left out](docs/gotchas.md#a-repeated-request-is-refused-for-a-sample-that-was-accepted-before).
 - **One request at a time, one frame in flight.** The gateway has one thread, as `ingest`
-  has.
-- **A frame has 10 seconds** (decided; the timeout is an argument of `connect`, and
-  the process that will pass it is not there yet). They cover its send and its
+  has. A slow request holds up every other one, `/health` and `/status` included. A client
+  silent for 5 seconds is dropped; 128 connections can wait.
+- **A frame has 10 seconds** (`ACKNOWLEDGEMENT_TIMEOUT` in `compose.py`). They cover its send and its
   acknowledgement, and are the only wait: a connect succeeds or fails at once. Then the
   stream is closed. The deadline
   bounds the silence of `ingest`, not a request: one of several frames may take longer.
@@ -90,11 +121,14 @@ What becomes of a request, and the HTTP status it is meant for:
 - **`ingest` may restart between two requests** and nobody notices: a stream that is over
   is found before the next request, and a new one opened.
 - **Memory.** The table of ids takes some 1.5 KB for a series of 8 labels, so 1.5 GB at
-  its limit of 1,000,000 entries. It is then cleared.
+  its limit of 1,000,000 entries. It is then cleared. On top of it comes one request at a
+  time: its body, decoded, and its samples.
+- **No authentication and no TLS.** It listens on loopback unless told otherwise. What
+  stands in front of it does both.
 
-## Running and testing
+## Testing
 
-There is nothing to run yet. The tests run in the gates (AGENTS.md, "Gates"):
+The tests run in the gates (AGENTS.md, "Gates"):
 
 - `tests/test_packing.py`: samples to frames;
 - `tests/test_ingest_stream.py`: the stream against an `ingest` that says what the test
@@ -103,8 +137,15 @@ There is nothing to run yet. The tests run in the gates (AGENTS.md, "Gates"):
   real store and `PortServer`, on the test's own thread;
 - `tests/test_port_connection_client.py`: the socket;
 - `tests/test_ingest_stream_process.py` (`-m process`): against a real `ingest` that is
-  killed.
+  killed;
+- `tests/test_gateway_http.py`, `tests/test_gateway_server.py`: requests over HTTP, against
+  a real store and port, and against an `ingest` that says what the test wrote;
+- `tests/test_text_format.py`, `tests/test_gateway_status.py`: the text format, `/status` and
+  `/health`;
+- `tests/test_gateway_main.py`: the command;
+- `tests/test_gateway_process.py` (`-m process`): the gateway and an `ingest` as real
+  processes.
 
 ```sh
-docker compose --profile dev run --rm dev uv run pytest --no-cov tests/test_ingest_stream.py
+docker compose --profile dev run --rm dev uv run pytest --no-cov tests/test_gateway_http.py
 ```

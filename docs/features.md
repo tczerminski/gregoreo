@@ -175,6 +175,26 @@ Limits and refusals:
 
 See `gregoreo.ingest.adapters.remote_write.http_ingest.serve`.
 
+### The gateway
+
+`python -m gregoreo gateway` takes the same two endpoints in a process of its own and
+reports the samples to `ingest` through the ingest port (ADR
+[0080](adr/0080-the-gateway.md)). Slow senders and large bodies then no longer hold up the
+process that writes the log. `ingest` keeps its own HTTP beside it for now.
+
+The answers are those above, with these differences:
+
+- **503** when some samples may not be written: there is no `ingest`, it stopped or did not
+  answer within 10 seconds. The sender sends the request again, and nothing is written twice.
+- **The text format is read as strictly as Prometheus reads it.** `1_0`, `-nan`, `1e400`, a
+  timestamp with a sign or bytes that are not UTF-8 are a refused line. The other lines are
+  written. The whole list is in ADR 0080.
+- **`/health`** says whether `ingest` can be written to, and **`/status`** has a third state,
+  `"unknown"`, for when `ingest` does not answer.
+
+How to run it, and what to expect when `ingest` is slow or down:
+[gregoreo/gateway/README.md](../gregoreo/gateway/README.md).
+
 ### The ingest port
 
 With `--socket PATH`, `ingest` also takes samples on a Unix domain socket, beside
@@ -784,10 +804,10 @@ gregoreo/
 ├── query/             # the shard explorer: ShardView, Explorer, SeriesCache, LiveShard, the page, explain
 ├── compact/           # the planned compaction process (compaction runs inside ingest today)
 ├── deliver/           # follows the audit, journals each notification; compose.py wires it
-├── gateway/           # the ingest port's client that will take HTTP over; its core only, no HTTP yet
+├── gateway/           # takes HTTP, reports to ingest through its port: IngestStream; compose.py wires it
 ├── verify/            # the read-only full check of a log, a tool, not a process
 ├── __init__.py        # a docstring; imports nothing from gregoreo
-└── __main__.py        # python -m gregoreo ingest | verify | explain | query | deliver
+└── __main__.py        # python -m gregoreo ingest | verify | explain | query | deliver | gateway
 bench/                 # benchmarks, not part of the package
 docs/bench/            # the latest master's benchmark charts, committed by CI; recovery's measured runs
 ```

@@ -2,7 +2,8 @@
 
 - Status: Accepted; amended 2026-12-20: the decoder reads seven fields;
   amended 2026-12-22: the writer is crash-only; "Writer thread" and that
-  amendment superseded 2026-12-22 by [0072](0072-ingest-has-one-thread.md)
+  amendment superseded 2026-12-22 by [0072](0072-ingest-has-one-thread.md);
+  amended 2026-12-24 by [0080](0080-the-gateway.md): the gateway's answers
 - Date: 2026-12-11
 - Refines: [0015](0015-http-ingestion-prometheus-text.md) (which rejected
   remote write over its two libraries; this keeps zero runtime dependencies
@@ -550,3 +551,25 @@ changes, besides the two sections marked above:
 
 The status codes for what a request holds (204, 400, 413, 415), the
 decoders, the idempotent retries and what the real senders do are unchanged.
+
+## Amended 2026-12-24: the gateway's answers
+
+The gateway (ADR [0080](0080-the-gateway.md)) takes remote write and the text format at the
+same paths and settles the samples with `ingest`. `ingest`'s own HTTP is unchanged beside it,
+until it goes. The rows of the table about a body that cannot be read (400, 413, 415), an
+empty one and vmagent's probe hold for the gateway word for word. What differs:
+
+| Case | Status | Body |
+|---|---|---|
+| Every sample settled, none refused | 204 | — |
+| Every sample settled, some refused, or a line or a histogram not read | 400 | one line per reason |
+| Some samples not settled: no `ingest`, its stream ended, no acknowledgement of a frame within 10 seconds, or a series dropped while its id was in use | 503 | the reason, and nothing about what is known to be refused |
+| A frame of the request made `ingest` end the stream (a bug in the gateway) | 400 | what `ingest` said, and that the rest was not sent |
+
+- **A write can be answered 503 now.** `ingest` drops the connection when its log fails, and
+  the gateway is still there to say so. The sender sends again, as after a dropped
+  connection, and what was written is a duplicate.
+- **A 503 outweighs a 400.** With a 400 the sender would drop the samples nobody has judged.
+- **Labels are refused per sample** (`sample {i}`), not per series, as `ingest` judges them
+  with each sample. `series {i}` is left for native histograms. A series with bad labels and
+  no samples is not refused.

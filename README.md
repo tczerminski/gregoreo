@@ -291,7 +291,7 @@ rebuilt.
 | Role | Does | Today |
 |---|---|---|
 | `ingest` | writes, runs the checks; the only WAL writer, recording the events other processes report | a command (it also delivers today) |
-| `gateway` | takes HTTP from the senders and reports their samples to `ingest` through its port | its core only, started by no command; HTTP is still `ingest`'s ([ADR 0080](docs/adr/0080-the-gateway.md)) |
+| `gateway` | takes HTTP from the senders and reports their samples to `ingest` through its port | a command, beside `ingest`; `ingest` still takes HTTP itself too ([ADR 0080](docs/adr/0080-the-gateway.md)) |
 | `verify` | reads every retained segment and checks it, read-only, beside `ingest` | a command |
 | `compact` | rewrites closed segments as `.col` | runs in a child of `ingest`; its own process is planned |
 | `query` | the shard explorer: explains alerts from the audit, with charts, as a page, an API and a live stream; later dashboards and the Prometheus query API, from its own read-optimized indexes | a command, read-only beside `ingest` ([ADR 0045](docs/adr/0045-query-process-and-explain.md)); PromQL planned |
@@ -318,6 +318,8 @@ per process, each with its own README
 ```mermaid
 flowchart LR
   scrapers([Prometheus / vmagent]):::actor -->|remote write| append[append_batch]:::command
+  scrapers -->|remote write| gateway[gateway]:::command
+  gateway -->|frames, on a Unix socket| append
   subgraph ingest [ingest: writes + alerting, strict SLA]
     append --> wal[WAL: segments + catalog]:::aggregate
     wal --> checks{{"checks judge every sample in the write path"}}:::policy

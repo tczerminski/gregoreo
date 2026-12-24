@@ -1008,10 +1008,10 @@ before local recovery. Kept as the tests' oracle (`open_full_read_store`)
 and as `gregoreo verify`'s read. Not an oracle for how a plain projection
 warms up. Its opposite is a *local start*. → [ADR 0042](adr/0042-local-recovery.md)
 
-**Gateway (`gregoreo/gateway/`, `IngestStream`).** The process that stands between the
+**Gateway (`gregoreo/gateway/`, `IngestStream`, `GatewayServer`).** The process that stands between the
 senders of samples and `ingest`: a client of the *ingest port* that makes *frames* of a
-request, settles them on its one *stream* and turns the answers into one outcome. It writes
-no file. Today its core only; planned: HTTP, which then leaves `ingest`.
+request, settles them on its one *stream* and turns the answers into one *outcome*, an HTTP
+status. It writes no file. `ingest` still takes HTTP itself too; planned: that goes.
 → [gregoreo/gateway/README.md](../gregoreo/gateway/README.md), [ADR 0080](adr/0080-the-gateway.md)
 
 **Group commit.** Writing a whole batch (a scrape, a remote-write request)
@@ -1557,7 +1557,8 @@ event.
 recorded as a fact: a quarantined check (`check_quarantined`) or a
 delivery that keeps failing (`delivery_failing`). `/status` answers 503
 while one is open. A client of the *ingest port* reads one of a kind it does not
-know as `unknown`: still a problem. Not a log line. → [ADR 0038](adr/0038-problems-are-facts.md)
+know as `unknown`: still a problem. The *gateway*'s `/status` says `"unknown"` in place of
+`"ok"` or `"degraded"` when `ingest` does not answer. Not a log line. → [ADR 0038](adr/0038-problems-are-facts.md)
 
 **Projection (`Projection`).** A view derived from the log, such as a check's
 state: feeding it the log from the start always rebuilds the same state,
@@ -1680,10 +1681,11 @@ decision's `cause` key (`sample`, `config`, `series_dropped`,
 **Remote write (`remote_write.decode`, `WRITE_PATH`).** Prometheus' protocol
 for pushing samples: a protobuf `WriteRequest` in one snappy block (or, as
 vmagent may send it, one zstd frame) POSTed to `/api/v1/write`, version
-1.0. One of the two ways samples enter `ingest`, beside the Prometheus text
-format; Prometheus and vmagent send it unchanged. Decoded by hand, with the
+1.0. One of the two ways samples enter `ingest` or the *gateway* over HTTP, beside the
+*text format*; Prometheus and vmagent send it unchanged. Decoded by hand, with the
 standard library only.
 → [`ingest/adapters/remote_write/`](../gregoreo/ingest/adapters/remote_write/),
+[`gateway/adapters/http/`](../gregoreo/gateway/adapters/http/),
 [ADR 0033](adr/0033-remote-write-ingestion.md)
 
 **Replay (marble diagram, `static/chart.js`).** On an alert's page, the
@@ -2170,6 +2172,12 @@ which gregoreo itself runs through. →
 [ADR 0070](adr/0070-tests-use-public-api-only.md),
 [ADR 0069](adr/0069-dead-code-is-a-gate.md),
 [ADR 0024](adr/0024-tested-like-sqlite.md)
+
+**Text format (`text_format.parse`, `TextParser`).** Prometheus' lines of
+`name{label="value"} value [timestamp]`, POSTed to `/api/v1/import/prometheus`. The
+*gateway* reads it as strictly as Prometheus does and refuses a bad line by its number;
+`ingest`'s own parser takes some lines that Prometheus does not.
+→ [ADR 0080](adr/0080-the-gateway.md), [ADR 0015](adr/0015-http-ingestion-prometheus-text.md)
 
 **Tier, tiered retention (planned).** A tier is one resolution of
 aggregates (for example 5 min or 1 h) that `downsample` writes and `query`

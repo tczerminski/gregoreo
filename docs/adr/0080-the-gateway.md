@@ -1,14 +1,18 @@
 # 80. The gateway: a request settled on one stream to `ingest`
 
-- Status: Accepted; the core exists, HTTP in the gateway is planned
+- Status: Accepted; the gateway takes HTTP, beside `ingest`, which keeps its own until the
+  senders have moved
 - Date: 2026-12-24
 - Amends: [0065](0065-one-directory-per-process.md) (a fifth process, `gateway`),
   [0079](0079-the-ingest-port-is-a-stream-of-facts.md) (its page: the order a gateway
-  keeps, and what it looks labels up by)
+  keeps, and what it looks labels up by), [0033](0033-remote-write-ingestion.md) (a write can
+  be answered 503), [0038](0038-problems-are-facts.md) (`/status` and `/health` through the
+  gateway)
 - Builds on: [0022](0022-python-prototype-correctness-first-rust-later.md) (the reference is
   written to be read), [0072](0072-ingest-has-one-thread.md) (`ingest` has one thread),
   [0037](0037-labels-normalized-at-ingest.md) (the label rules are `ingest`'s),
-  [0033](0033-remote-write-ingestion.md) (a repeated sample is a duplicate)
+  [0033](0033-remote-write-ingestion.md) (a repeated sample is a duplicate),
+  [0015](0015-http-ingestion-prometheus-text.md) (the text format)
 
 ## Context
 
@@ -27,8 +31,9 @@ repeat what can never succeed.
 
 Decided: a process `gateway`, in `gregoreo/gateway/`, which imports only `facts` and
 itself, and speaks to `ingest` by the port's page like any other client. It has one
-thread, takes one request at a time and keeps one stream to `ingest`. This record is about
-its core, which has no HTTP.
+thread, takes one request at a time and keeps one stream to `ingest`. The sections up to
+"The state of `ingest` is asked for" are about its core, which knows no HTTP; those after it
+are about HTTP.
 
 ### One frame in flight
 
@@ -110,7 +115,7 @@ left to send is answered without `ingest`.
 
 ### What becomes of a request
 
-| What happened | Outcome | Planned status |
+| What happened | Outcome | Status |
 |---|---|---|
 | all settled, none refused | `Accepted` | 204 |
 | all settled, some refused | `SomeRefused`, each with its index in the request | 400 |
@@ -180,9 +185,106 @@ What the last request brought would be free, but as old as that request. A timer
 would be one more thing for the one thread to do. Cost: a round trip per question, and up to
 the deadline with an `ingest` that hangs.
 
+### HTTP: one thread, one request at a time
+
+- **A thread per connection** lets a slow sender hold up nobody. But there is one stream to
+  `ingest`, so the threads need a lock or a queue before it and a hand-over of each answer
+  after it.
+- **An event loop** needs the same by other means, and an HTTP server that the standard
+  library does not have.
+- **One loop (chosen):** a request is read, settled and answered, then the next connection
+  is accepted. The reasons of ADR 0072 for `ingest` hold here: this is the reference, one
+  path from the socket to the answer.
+
+Cost: a slow request holds up every other one, `/health` included. A client may be silent
+for 5 seconds, and is then dropped. Nothing is lost by that, as it sends again. A gateway
+made for speed takes many connections at once.
+
+### Who is told what
+
+The table above, with what could not be read of a request beside it. An unread line and a
+native histogram are lines of the 400, next to the refused samples. A 503 has none of them,
+only its reason: the request comes again, and is told them then.
+
+- `sample {i}` is the i-th sample decoded from the request, from 0, whichever frame it went
+  in. `ingest`'s own HTTP does not count the samples of a series whose labels it refuses, and
+  names that series once. Here labels are judged by `ingest` with each sample, so each sample
+  is told.
+- `ingest` sends no text from the 101st refusal of a frame on. The name of the code stands
+  for it.
+- A series with bad labels and no samples is not refused: there is no fact to refuse. 204,
+  where `ingest`'s HTTP says 400.
+
+### The text format is Prometheus', and no laxer
+
+The gateway reads what Prometheus' lexer and parser read
+(`model/textparse/promlex.l`, `promparse.go`), a line at a time.
+
+- **Python's own idea of blanks and numbers**, as `ingest`'s parser has it, is less code. But
+  it makes samples of lines Prometheus refuses, and nobody is told.
+- **Refusing the whole request at the first bad line**, as Prometheus does with a scrape,
+  would lose the good lines, since a 400 is not sent again.
+- **Prometheus' rules, line by line (chosen).** Cost: a line that `ingest` took is refused
+  now. It is told by its number, and the others are written.
+
+Accepted by `ingest`'s parser, and refused by the gateway's:
+
+| What | Example | What it became |
+|---|---|---|
+| `_` in a number | `m 1_0` | 10 |
+| digits that are not ASCII | `m ٣` | 3 |
+| a NaN with a sign | `m -nan`, `m +nan` | NaN |
+| a value too large for a double | `m 1e400` | infinity |
+| a timestamp with a sign | `m 1 +5`, `m 1 -5` | 5, -5 |
+| a timestamp past 64 bits | `m 1 9223372036854775808` | a sample no log can hold |
+| a blank other than space and tab, between two parts or at the line's end | U+00A0, U+0085, U+2028, `\v`, `\f`, a `\r` inside the line | a blank |
+| bytes that are not UTF-8 | `m{a="\xff"} 1` | U+FFFD, so two series could become one |
+| a metric name Prometheus does not have | `1m 1`, `a-b 1`, `é 1` | a series of that name |
+| label pairs without a comma between them | `m{a="1"b="2"} 1` | two labels |
+
+Two kinds of lines that Prometheus takes are refused still, as before: a name with its value
+right after it (`m+1`, more likely a name that is not allowed than `m` at 1), and a metric
+name in quotes inside the braces (`{"m"}`).
+
+### `/health` and `/status` ask `ingest`
+
+Both send the frame of no facts. `/health` is 200 when it was acknowledged, also with a
+problem open: it says that samples can be written. `/status` is 200 with no open problem and
+503 with one. Without an answer both are 503 with the reason, and `/status` says
+`"status": "unknown"` with no problems.
+
+```json
+{
+  "status": "unknown",
+  "reason": "no acknowledgement from ingest: [Errno 2] No such file or directory",
+  "problems": []
+}
+```
+
+- **`/health` about the gateway alone** would be 200 with nobody to write the samples.
+- **The last known problems with "unknown"** would be read as today's.
+- `durable_lsn` is not in the body, as the port does not tell it.
+- A problem of a kind the gateway does not know, from a newer `ingest`, is still
+  "degraded". Its `impact` and `remedy` say that the gateway does not know it.
+
+Cost: a liveness probe on the gateway's `/health` restarts the gateway for a fault of
+`ingest`.
+
+### It starts without `ingest`
+
+The two start in any order. A start refused without `ingest` would show a wrong `--socket`
+at once, but a restart of both could then fail by its order. Cost: a wrong path shows as a
+503 with the reason, at the first request.
+
+### The decoders are there twice
+
+`remote_write.py` and `snappy.py` are copies of `ingest`'s, as a process imports no other's
+modules. In `facts` they would be one, but they are not part of the shared language, and
+`ingest` loses its own with its HTTP. Until then the same tests hold both.
+
 ## Consequences
 
-- `gateway` is the fifth process of ADR 0065. Its composition root will be
+- `gateway` is the fifth process of ADR 0065. Its composition root is
   `gregoreo/gateway/compose.py`.
 - The limit of a frame's BODY, `MAX_LENGTH`, is in `facts/domain/port.py`, as a domain
   cuts by it and may not import the codec.
@@ -205,3 +307,10 @@ and compares the log with one written by `append_batch`.
 `tests/test_port_connection_client.py` is the socket against a scripted peer, on the test's
 clock. `tests/test_ingest_stream_process.py` kills a real `ingest`. `tests/test_architecture.py`
 holds what the gateway may import, and that it has one thread.
+
+HTTP: `tests/test_gateway_http.py` holds each row of the table of answers, with a real port
+and store. `tests/test_gateway_server.py` holds each outcome with and without an unread line,
+and an `ingest` that restarts, dies and hangs. `tests/test_text_format.py` has the table
+above, `tests/test_gateway_status.py` the bodies of `/status`. `tests/test_gateway_process.py`
+(`-m process`) runs both processes. The fuzzer sends good and damaged requests, and compares
+what the good ones left in the log with a store written by `append_batch`.

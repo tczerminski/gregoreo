@@ -50,6 +50,35 @@ in the root [gotchas](../../../docs/gotchas.md).
 - **Where:** `ScrapingLeaders`, ADR
   [0034](../../../docs/adr/0034-ha-pairs-a-leader-per-cluster.md).
 
+### A 400 after a 503 can name samples that are in the log
+
+- **You might expect:** a sample named in a 400 is not written.
+- **What happens:** a request of two frames is written in part and answered 503, as `ingest`
+  went away between them. The sender repeats it. What was written is a duplicate, and
+  accepted, as long as `ingest` still holds it in memory. A sample that it holds no longer
+  is refused as late (code 7): the 400 names it, and it is in the log. The
+  [failover](#a-repeated-request-is-refused-for-a-sample-that-was-accepted-before) is another
+  way to the same.
+- **What it costs:** the sender counts a refused sample that is not lost.
+- **Why:** older samples than the hot tail are not looked up in the log at each write (ADR
+  [0042](../../../docs/adr/0042-local-recovery.md)), so `ingest` cannot tell late from
+  repeated.
+- **Where:** `answer` in `gregoreo/gateway/adapters/http/http_gateway.py`, ADR
+  [0080](../../../docs/adr/0080-the-gateway.md).
+
+### A text line without a timestamp, sent again, is a second sample
+
+- **You might expect:** a request that was answered 503 and is sent again writes nothing
+  twice.
+- **What happens:** `up 1` gets the time at which the gateway read the request. If the first
+  one was written and only its acknowledgement was lost, the repeat has a later time and is
+  another sample.
+- **Why:** a repeat is known by its series, time and value, and the time is new. Keeping
+  requests to compare them would be a store of its own. A sender that repeats has to send
+  timestamps. Remote write always does.
+- **Where:** `parse` in `gregoreo/gateway/adapters/http/text_format.py`, ADR
+  [0033](../../../docs/adr/0033-remote-write-ingestion.md) ("Idempotent retries").
+
 ### One new series sends the whole request with labels
 
 - **You might expect:** a series that has its id always goes by id.
@@ -70,6 +99,19 @@ in the root [gotchas](../../../docs/gotchas.md).
 - **Why:** neither has anything for `ingest`, and a 503 would make the sender repeat what
   can never succeed.
 - **Where:** `IngestStream.settle` in `gregoreo/gateway/application/ingest_stream.py`.
+
+### `/health` is 503 while the gateway is well
+
+- **You might expect:** `/health` says whether the process that answers it is up.
+- **What happens:** it says whether `ingest` can be written to. It is 503 when `ingest` is
+  down, and after 10 seconds when `ingest` hangs or recovers its log. A liveness probe on it
+  restarts the gateway, which is the wrong process: the gateway finds `ingest` again by
+  itself, and a restart helps nobody.
+- **Rule:** use it as a readiness probe, with a timeout over 10 seconds. For liveness, probe
+  the TCP port.
+- **Why:** a 200 with nobody to write the samples would be of no use to a sender.
+- **Where:** `do_GET` in `gregoreo/gateway/adapters/http/http_gateway.py`, ADR
+  [0080](../../../docs/adr/0080-the-gateway.md).
 
 ## Time
 
