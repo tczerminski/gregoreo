@@ -30,7 +30,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.audit import ScrapersConfigEntry, ScrapingLeaderEntry
-from gregoreo.facts.domain.checks import Alert, Check, Samples
+from gregoreo.facts.domain.checks import Alert, Check, Samples, SeriesPhaseChanged
 from gregoreo.facts.domain.scraping import MissingClusterLabel, MissingReplicaLabel, ScrapersConfig
 from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
@@ -206,6 +206,21 @@ def test_a_non_leader_s_sample_is_answered_as_accepted() -> None:
     assert result.not_leader == (0,)
     assert result.lsns == (None,)
     assert answer(result, []) == (204, b"")
+
+
+def test_a_check_decides_on_the_series_labels_not_on_the_sent_ones() -> None:
+    # The replica label is not the series', so a check that asks for it observes
+    # nothing. Shown the labels as sent when it decides, it would fire in the log, and
+    # not when the sample is applied.
+    store = _open(MemoryMedium(), checks=[Check("hot", {"__replica__": "a"}, threshold=0.0)])
+    store.append_batch([(_sent("eu", "a"), 1, 1.0), (_sent("eu", "a"), 2, 1.0)])
+    assert _logged(store, SeriesPhaseChanged) == []
+    assert _logged(store, SampleAppended) == [
+        SampleAppended(SeriesId(1), Sample(1, 1.0)),
+        SampleAppended(SeriesId(1), Sample(2, 1.0)),
+    ]
+    assert store.quarantined == ()
+    store.close()
 
 
 def test_a_duplicate_elects_no_leader() -> None:

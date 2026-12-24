@@ -228,33 +228,35 @@ def test_a_non_leaders_sample_is_accepted_whatever_a_later_rule_says(fault: Faul
 
 
 @pytest.mark.parametrize(
-    ("cluster", "replica", "others", "code"),
+    ("cluster", "replica", "others", "time", "code"),
     [
-        ("c" * 256, "a", (), RefusalCode.LABEL_TOO_LONG),
-        ("c" * 65_536, "a", (), RefusalCode.LABEL_TOO_LONG),
+        ("c" * 256, "a", (), 500, RefusalCode.LABEL_TOO_LONG),
+        ("c" * 65_536, "a", (), 500, RefusalCode.LABEL_TOO_LONG),
         # The replica label is taken off before the labels are judged, so its length
         # is only a matter of room.
-        ("eu", "r" * 65_535, (), RefusalCode.TOO_LARGE),
-        ("eu", "r" * 65_536, (), RefusalCode.TOO_LARGE),
-        ("eu", "r" * 65_536, (("long", "x" * 256),), RefusalCode.LABEL_TOO_LONG),
+        ("eu", "r" * 65_535, (), 500, RefusalCode.TOO_LARGE),
+        ("eu", "r" * 65_536, (), 500, RefusalCode.TOO_LARGE),
+        ("eu", "r" * 65_536, (), -1, RefusalCode.TIME_OUT_OF_RANGE),
+        ("eu", "r" * 65_536, (("long", "x" * 256),), 500, RefusalCode.LABEL_TOO_LONG),
     ],
     ids=[
         "cluster-over-a-label",
         "cluster-over-a-string",
         "replica-over-a-record",
         "replica-over-a-string",
+        "replica-over-a-string-below-0",
         "replica-over-a-string-and-a-long-label",
     ],
 )
 def test_a_leader_change_the_log_cannot_hold(
-    cluster: str, replica: str, others: Pairs, code: RefusalCode
+    cluster: str, replica: str, others: Pairs, time: int, code: RefusalCode
 ) -> None:
     medium = MemoryMedium()
     store = open_test_store(medium, scrapers=SCRAPERS)
     try:
         before = files(medium)
         labels = dict(NAME + others + (("gregoreo_cluster", cluster), ("__replica__", replica)))
-        assert _refused(store.append_batch([(labels, 500, 1.0)])) == code
+        assert _refused(store.append_batch([(labels, time, 1.0)])) == code
         assert files(medium) == before
     finally:
         store.close()
@@ -350,6 +352,28 @@ def test_decisions_that_do_not_fit_beside_their_sample(name_bytes: int) -> None:
         store.close()
 
 
+@pytest.mark.parametrize(
+    ("last_name_bytes", "message"),
+    [
+        (13_301, "WAL - one sample's events exceed a record"),
+        (13_302, "BACK 65536 is outside 1..65535"),
+    ],
+    ids=["at-65535", "at-65536"],
+)
+def test_the_farthest_a_decision_can_be_from_its_sample(last_name_bytes: int, message: str) -> None:
+    # A known series' unit: the sample's 25 bytes, then each check's two entries, 45 and
+    # 37 bytes and its name twice (decision_codec.py's layouts). So the last entry is
+    # 25 + 2 * (82 + 26,000) + 45 + `last_name_bytes` from the sample.
+    names = ["a" * 13_000, "b" * 13_000, "c" * last_name_bytes]
+    store = open_test_store(MemoryMedium(), [Check(name, {}, threshold=0.0) for name in names])
+    try:
+        store.append(dict(NAME), 1, 0.0)
+        [(_, error)] = store.append_batch([(dict(NAME), 2, 1.0)]).rejected
+        assert (refusal_code(error), str(error)) == (RefusalCode.TOO_LARGE, message)
+    finally:
+        store.close()
+
+
 # --- the types, where the bytes are made ------------------------------------------------
 
 
@@ -397,6 +421,18 @@ def test_what_the_log_cannot_hold_has_a_type(
 ) -> None:
     with pytest.raises(refusal, match=message):
         encode([event])
+
+
+def test_the_largest_definition_the_catalog_holds() -> None:
+    # Its entry there is the definition behind an LSN of 8 bytes: 65,536 in all, 7 more
+    # than in the WAL, whose entry has a type of 1 byte.
+    def _definition(catalog_entry: int) -> SeriesDefined:
+        # `_of_size` counts the sample's 25 bytes and the type too, and no LSN.
+        return SeriesDefined(SeriesId(1), Labels.of(_of_size(catalog_entry - 8 + 1 + 25)))
+
+    assert len(LogWriter.encode([_definition(65_536)]).data) == 65_529
+    with pytest.raises(TooLargeForTheLog, match=r"^series definition too large for the catalog$"):
+        LogWriter.encode([_definition(65_537)])
 
 
 @pytest.mark.parametrize(
