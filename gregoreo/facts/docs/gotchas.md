@@ -405,9 +405,15 @@ root [gotchas](../../../docs/gotchas.md).
   - the active segment's file is gone when a start has read it (a start only).
 - **What to do:** don't delete the unfinished file to get `ingest` up: it is
   what says that data is missing. Bring the lost file back from a copy, or move
-  the data directory away and start a new log. A restart alone changes nothing.
-- **Watch out:** the newest segment's own last records can be lost unseen, when
-  no unfinished segment follows it and nothing else names them. And a start
+  the data directory away and start a new log. A restart alone changes nothing,
+  but for one message.
+- **That one message:** "segment 1682, the active one, is gone from the medium".
+  Don't restart before the file is back in `wal/`. It is said once: the next start
+  doesn't know of the file, takes the segment before it as the newest and goes
+  on from its end. The lost samples are then gone without a word, `gregoreo
+  verify` accepts the log, and once that start wrote, the file fits no more.
+- **Watch out:** the log's last records, back to any roll, can be lost unseen,
+  when neither the audit nor the catalog names them. And a start
   does not see that the catalog lost a series' definition together with its
   drop, for a segment older than the hot tail. If no later series was defined,
   and no catalog generation written since, the next new series takes the lost ID
@@ -482,6 +488,24 @@ root [gotchas](../../../docs/gotchas.md).
   belongs with cold storage, out of scope for local recovery.
 - **Where:** ADR [0031](../../../docs/adr/0031-audit-log.md) (Consequences),
   [0042](../../../docs/adr/0042-local-recovery.md) ("Not in scope").
+
+### Entries lost from an audit log are noticed by nobody
+
+- **You might expect:** a start, or `gregoreo verify`, finds that `audit.log` was
+  cut or lacks entries in the middle, and writes them again from the log.
+- **What happens:** both ask only that the entries are in order and that the last
+  one does not lead the log. A start writes again what comes after the last
+  entry, and only from the hot tail. Anything older stays lost, and so does an
+  entry missing in the middle, wherever it was.
+- **Consequence:** `deliver` follows the audit, so a notification lost there
+  before `deliver` journaled it is never delivered.
+- **What to do:** bring `audit.log` back from the newest copy of the same log. A
+  start adds to it only what follows its last entry and is in the hot tail.
+- **Why:** a crash leaves the audit behind by the last write at most, and that is
+  what a start makes good. What could close it is `verify` deriving the audit
+  again over its full read.
+- **Where:** `AuditScanner`, `LogReader.recover`; ADR
+  [0078](../../../docs/adr/0078-a-log-that-lost-data-is-refused.md) (Consequences).
 
 ### A data directory from before local recovery is refused
 

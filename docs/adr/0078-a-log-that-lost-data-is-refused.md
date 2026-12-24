@@ -112,6 +112,18 @@ that lacks an entry of a closed segment too, and the fourth rule refuses it.
 It is looked for when the read ends. A file removed later is not noticed, and
 records appended to it are lost with its handle, as before.
 
+And it is refused once. The start had listed the file, and found it gone at the
+end of its read. The next start does not list it, so the segment before it is
+simply the newest one. That start, `query` and `verify` accept the medium, and
+the lost segment's records are gone without a word, unless the audit or the
+catalog names one of their LSNs. A refusal writes nothing, so it can leave no
+mark for the next start. The rule still earns its place: no sample is
+acknowledged into a file without a name, and the message is there once.
+
+So at this message (`segment N, the active one, is gone from the medium`) the
+file has to be put back before any restart. A start that wrote on goes past the
+place where the lost segment began, and the file fits no more.
+
 - **Options:** a listing of the directory before every append (it still leaves
   a moment between the two), or once per start (chosen).
 - Without the lock nothing changes: `query` appends nothing, and `verify` holds
@@ -171,19 +183,24 @@ with the later ones in its notes (`close_all`, `medium.py`).
   and raises it at the end.
 - **Cost:** raised while another error is handled, the first failure has that
   error as its context, and loses a context of its own (what a file was handling
-  as its close failed).
+  as its close failed). And a Ctrl-C that, after a first failure, cuts a later
+  close becomes a note of that failure: the interrupt itself is lost.
 
 ## Consequences
 
 - **`ingest` stays down until someone looks.** That is the cost. Samples are
   not taken meanwhile, and the senders keep what their own buffers hold. A
-  restart does not help, so a supervisor should not retry exit 65.
+  restart does not help, so a supervisor should not retry exit 65. One refusal
+  does not last: that of an active segment whose file went during the start. A
+  restart is taken, and the loss with it.
 - A refused log stays byte for byte as it was found, so the lost part can still
   be brought back: a file from a copy, a volume that was not mounted.
 - There is no command that accepts the loss and goes on. Until there is one, an
   operator who has no copy moves the data directory away and starts a new log.
-- Whatever a start refuses, `verify` refuses. The other way does not hold: a
-  start does not read the segments older than the hot tail (ADR 0042).
+- Whatever a start refuses, `verify` refuses, but for the active segment whose
+  file went during the start: `verify`, run after it, never sees that file. The
+  other way does not hold: a start does not read the segments older than the hot
+  tail (ADR 0042).
 - **What a start still accepts and `verify` refuses:** a definition and its drop
   lost together, from a segment older than the hot tail. A drop lost alone is
   refused by the snapshot. So is a definition lost alone, or, if the catalog
@@ -196,9 +213,18 @@ with the later ones in its notes (`close_all`, `medium.py`).
   its LSN. A start reads the audit, but does not compare it with the catalog.
   The comparison would be that each audited drop at or above the oldest retained
   segment is in the catalog. It has not been tried.
-- **What still passes unseen:** the last records of the newest segment, when no
-  unfinished one follows it and neither the audit nor the catalog names them.
-  Nothing on the medium says where such a log ended.
+- **What still passes unseen, the log's end:** the log's last records, back to any
+  roll, when neither the audit nor the catalog names them. The newest segments
+  can be gone whole, or the newest cut back into its snapshot, which then looks
+  like an unfinished segment. Nothing on the medium says where such a log ended.
+- **What still passes unseen, the audit's entries:** an audit that was cut, or that
+  lacks entries in the middle. A start and `verify` ask only that it is in order
+  and does not lead the log. A start writes again what comes after the audit's
+  last entry, and only from the hot tail, so older entries stay lost. `deliver`
+  follows the audit, so a notification it had not journaled and that was lost
+  there is never delivered. `verify` could close this, and the hole of the lost
+  definition and drop, by deriving the audit again over its full read and
+  comparing.
 - The first start is not touched: whatever write or delete it is cut at, it
   leaves generation 0 or none, and the next start creates the log.
 

@@ -27,7 +27,10 @@ Exit codes:
 - 65 (EX_DATAERR) when the log is corrupted (WALCorrupted while the store
   opens): one line on stderr naming the data directory and the damage.
   Restarting can't repair it, so a supervisor must stop and page a human,
-  not loop; a code of its own lets it tell this from 70 (ADR 0039).
+  not loop; a code of its own lets it tell this from 70 (ADR 0039). After
+  "segment N, the active one, is gone from the medium" a restart does harm:
+  it would accept the log without that segment (ADR 0078), so the file goes
+  back first.
 - 1, with Python's traceback, for anything else.
 
 Its own output is one line on stderr once bound, `gregoreo listening on

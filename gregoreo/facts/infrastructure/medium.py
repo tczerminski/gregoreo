@@ -132,7 +132,8 @@ def close_all(held: Iterable[Closable | None]) -> None:
 
     Accepted: called while another error is handled, the first failure is raised
     with that error as its context, in place of one of its own (what a file
-    was handling as its close failed).
+    was handling as its close failed). And a Ctrl-C that cuts a later close
+    becomes a note of the first failure: the interrupt itself is lost.
     """
     first: BaseException | None = None
     for one in held:
