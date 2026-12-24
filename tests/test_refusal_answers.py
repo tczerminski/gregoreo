@@ -1,32 +1,34 @@
 """The whole body of a 400, for each kind of refusal, on both ways in over HTTP.
 
 A sender's log shows these words, so giving a refusal a type must leave every byte of
-them. One request each to a real server, over a real store, with a sample before it
-where the refusal needs one.
+them. One request each to a gateway before a real store, with a sample before it where
+the refusal needs one. The words are `ingest`'s, but for what no frame can carry, which
+the gateway refuses itself.
 """
 
-import http.client
 import struct
+from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.scraping import ScrapersConfig
-from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.ingest.adapters.remote_write.http_ingest import PATH, WRITE_PATH
-from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.ingest.application.config import Retention
+from tests.gateway_peers import Served
+from tests.gateway_serving import Front
 from tests.medium_tools import files
+from tests.port_client import socket_directory
+from tests.port_serving import AT
 from tests.rw_reference import encode_write_request
-from tests.serving import WAIT, serving_store, woken_and_stopped
-from tests.stores import open_test_store
 
 type Pairs = tuple[tuple[str, str], ...]
 
 M: Pairs = (("__name__", "m"),)
 SCRAPER: Pairs = (("gregoreo_cluster", "eu"), ("__replica__", "a"))
-NOW = 100_000  # with the retention below: from 90,000 to 100,100
+OLDEST, NEWEST = AT - 10_000, AT + 100  # with the retention below
 
 
 def _pack_error(layout: str, *values: float) -> str:
@@ -49,6 +51,7 @@ class Case:
 
 
 BOUNDS = Retention(ttl_ms=10_000, future_margin_ms=100)
+OVER_A_STRING = "a label name or value of 65536 bytes, over 65535"
 LARGE = M + tuple((f"l{i:03}".ljust(255, "n"), "v" * 255) for i in range(130))
 CASES = [
     Case("out-of-order", M, 500, "series 1: sample at 500 is not after 600", held=(600, 1.0)),
@@ -59,12 +62,18 @@ CASES = [
         "series 1: sample at 600 is 2.0, but 1.0 is already written there",
         held=(600, 1.0),
     ),
-    Case("too-old", M, 89_999, "sample at 89999 is older than 90000", retention=BOUNDS),
+    Case(
+        "too-old",
+        M,
+        OLDEST - 1,
+        f"sample at {OLDEST - 1} is older than {OLDEST}",
+        retention=BOUNDS,
+    ),
     Case(
         "too-far-ahead",
         M,
-        100_101,
-        "sample at 100101 is after 100100",
+        NEWEST + 1,
+        f"sample at {NEWEST + 1} is after {NEWEST}",
         retention=BOUNDS,
     ),
     Case("replica-alone", M + SCRAPER[1:], 500, "replica label without a cluster label"),
@@ -107,11 +116,12 @@ CASES = [
         "replica-over-a-string",
         M + SCRAPER[:1] + (("__replica__", "r" * 65_536),),
         500,
-        f"string too long for the log: '{'r' * 40}'...",
+        OVER_A_STRING,
     ),
     # An electing sample's unit starts with the leader change, which holds the time, the
     # cluster and the replica. The labels are judged first all the same (the port's page),
-    # so each of these says what a sample that elects nobody is told for the same fault.
+    # so each of these says what a sample that elects nobody is told for the same fault. A
+    # string that no frame can carry is refused before all of them, by the gateway.
     Case(
         "value-too-long-and-below-0-electing",
         (*M, ("a", "v" * 256), *SCRAPER),
@@ -128,59 +138,58 @@ CASES = [
         "cluster-over-a-string",
         (*M, ("gregoreo_cluster", "c" * 65_536), *SCRAPER[1:]),
         500,
-        f"label too long: '{'c' * 65_536}'",
+        OVER_A_STRING,
     ),
     Case(
         "value-too-long-and-replica-over-a-string",
         (*M, ("a", "v" * 256), *SCRAPER[:1], ("__replica__", "r" * 65_536)),
         500,
-        f"label too long: '{'v' * 256}'",
+        OVER_A_STRING,
     ),
 ]
 
 
-def _sent(case: Case, way: str) -> tuple[int, str]:
+@pytest.fixture
+def path() -> Iterator[Path]:
+    with socket_directory() as directory:
+        yield directory / "port"
+
+
+def _sent(path: Path, case: Case, way: str) -> tuple[int, str]:
     """The answer to one request with the case's sample, value 2.0; the medium holds
     what it held before."""
 
-    def _request() -> tuple[str, bytes, dict[str, str]]:
+    checks = [Check(c * case.check_names, {}, 0.0) for c in "abc"] if case.check_names else []
+    with (
+        Served(
+            path, projections=checks, retention=case.retention, scrapers=ScrapersConfig()
+        ) as served,
+        Front(served.gateway) as front,
+    ):
+        if case.held is not None:
+            served.store.append(dict(case.pairs), *case.held)
+        before = files(served.medium)
         if way == "text":
             labels = ",".join(f'{name}="{value}"' for name, value in case.pairs)
-            return PATH, f"{{{labels}}} 2.0 {case.time}\n".encode(), {}
-        series = TimeSeries(case.pairs, ((case.time, 2.0),), 0)
-        headers = {"Content-Type": "application/x-protobuf", "Content-Encoding": "snappy"}
-        return WRITE_PATH, encode_write_request([series]), headers
-
-    medium = MemoryMedium()
-    checks = [Check(c * case.check_names, {}, 0.0) for c in "abc"] if case.check_names else []
-    store = open_test_store(
-        medium,
-        checks,
-        clock=lambda: NOW,
-        retention=case.retention,
-        scrapers=ScrapersConfig(),
-    )
-    if case.held is not None:
-        store.append(dict(case.pairs), *case.held)
-    before = files(medium)
-    path, body, headers = _request()
-    with serving_store(store) as (url, server, _):
-        client = http.client.HTTPConnection(url.removeprefix("http://"), timeout=WAIT)
-        client.request("POST", path, body, headers)
-        answer = client.getresponse()
-        status, said = answer.status, answer.read().decode()
-        client.close()
-        assert files(medium) == before
-        woken_and_stopped(server)
-    return status, said
+            answer = front.text(f"{{{labels}}} 2.0 {case.time}\n")
+        else:
+            series = TimeSeries(case.pairs, ((case.time, 2.0),), 0)
+            answer = front.write(encode_write_request([series]))
+        assert files(served.medium) == before
+    return answer
 
 
 @pytest.mark.parametrize("way", ["text", "remote-write"])
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
-def test_a_refused_sample_is_a_400_with_its_reason(case: Case, way: str) -> None:
-    assert _sent(case, way) == (400, f"sample 0: {case.reason}\n")
+def test_a_refused_sample_is_a_400_with_its_reason(path: Path, case: Case, way: str) -> None:
+    if way == "text" and case.time < 0:
+        said = f"line 1: bad timestamp '{case.time}'"  # the text format has none below 0
+    else:
+        said = f"sample 0: {case.reason[:256]}"  # `ingest` cuts a text to 256 bytes
+    assert _sent(path, case, way) == (400, f"{said}\n")
 
 
+@pytest.mark.parametrize("way", ["text", "remote-write"])
 @pytest.mark.parametrize(
     ("pairs", "reason"),
     [
@@ -189,8 +198,8 @@ def test_a_refused_sample_is_a_400_with_its_reason(case: Case, way: str) -> None
     ],
     ids=["name-twice", "no-metric-name"],
 )
-def test_refused_labels_are_a_400_with_their_reason(pairs: Pairs, reason: str) -> None:
+def test_refused_labels_are_a_400_with_their_reason(
+    path: Path, pairs: Pairs, reason: str, way: str
+) -> None:
     case = Case("labels", pairs, 500, reason)
-    head = "{" + ",".join(f'{name}="{value}"' for name, value in pairs) + "}"
-    assert _sent(case, "text") == (400, f"line 1: {reason}: {head!r}\n")
-    assert _sent(case, "remote-write") == (400, f"series 0: {reason}\n")
+    assert _sent(path, case, way) == (400, f"sample 0: {reason}\n")
