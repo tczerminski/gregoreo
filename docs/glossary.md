@@ -1628,10 +1628,10 @@ one-cause case of ADR 0067, under its kept code name.
 
 **Refusal (`port.Refusal`, `port.RefusalCode`).** What a client of the *ingest
 port* is told of a *reported fact* that `ingest` will not accept as sent: its place
-in the *frame*, a code and a text. Clients act on the code
-only. Permanent, except for a dropped series' id. Not a *bad frame*. It is made of
-a *rejected* sample's error, which has a type of its own: `refusal_code` gives the
-code of each. What the log cannot hold is
+in the *frame*, a code and a text. Clients act on the code only. Permanent, except
+for a dropped series' id. Not a *bad frame*. Inside `ingest` a refused sample is an
+error with a type of its own, and `refusal_code` gives the code of each: what the
+log cannot hold is
 `LabelTooLong`, `TooManyLabels`, `TimeOutOfRange` or `TooLargeForTheLog`.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
@@ -1640,8 +1640,8 @@ code of each. What the log cannot hold is
 one batch as *admission* leaves them: each sample's index in the batch, from 0, and
 the error. Only the name of that list: the act is "refuse", and a sample is
 "refused". HTTP makes the lines of a 400 of it, the *ingest port* a *refusal* each.
-A sample by the id of a dropped series is refused before there is a batch, so it is
-a refusal and never in this list.
+A sample whose labels fail *label normalization*, or sent by the id of a dropped
+series, is refused before there is a batch, so it is never in this list.
 → [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
 
 **Relation (`"role"`: `"cause"`, `"context"` in today's answers; planned
