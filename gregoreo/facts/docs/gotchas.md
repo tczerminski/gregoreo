@@ -1,7 +1,7 @@
 # Gotchas: the facts' language
 
 Behaviour of the checks, the domain events, the log's formats and storage,
-and its reading that is correct, deliberate, and still likely to surprise
+its reading, and the port's frames that is correct, deliberate, and still likely to surprise
 you. Each entry says what you might expect, what happens instead, why, and
 where the decision is recorded. A gotcha that spans packages stays in the
 root [gotchas](../../../docs/gotchas.md).
@@ -468,7 +468,8 @@ root [gotchas](../../../docs/gotchas.md).
 - **What happens:** it opens every retained segment, to check its name,
   form and size, and keeps each open for the process's life; each roll
   adds one. With `RLIMIT_NOFILE` below the segment count plus a few (the
-  catalog, the audit log, the lock), a start or the next roll fails with
+  catalog, the audit log, the lock) and, with `--socket`, up to 64 for the
+  port's clients, a start or the next roll fails with
   `EMFILE` (exit 70). Linux's default soft limit, 1,024, is reached at
   about 1,000 samples/s kept a month in 64 MiB segments.
 - **What to do:** raise the limit for `ingest` (systemd: `LimitNOFILE=`)
@@ -755,6 +756,22 @@ root [gotchas](../../../docs/gotchas.md).
   `gregoreo/facts/infrastructure/log_reader.py`; held by
   `test_an_opened_log_read_later_is_refused_only_when_its_facts_do_not_say_why`
   (`tests/test_reader_beside_writer.py`).
+
+## The port
+
+### A body of the port cut between two blocks still decodes
+
+- **You might expect:** `port_codec.decode` refuses a BODY shorter than its head says,
+  as every other damage.
+- **What happens:** a SAMPLES body is blocks to its end. Cut where a block ends, it is
+  another valid body with fewer samples, and `decode` returns it. Bytes missing from
+  the padding pass too.
+- **Why:** `decode` is given what the head announced and trusts its caller for that. The
+  check would repeat what whoever reads a socket has to do anyway: wait until all
+  the bytes are there.
+- **What to do:** give `decode` exactly `Head.length + Head.padding` bytes.
+- **Where:** `gregoreo/facts/infrastructure/port_codec.py`, the comment in
+  `Connection.read` (`gregoreo/ingest/adapters/port/port_server.py`).
 
 ## Testing
 

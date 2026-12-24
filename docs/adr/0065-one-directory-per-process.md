@@ -4,7 +4,9 @@
   [0072](0072-ingest-has-one-thread.md): a build is a plain child process, and
   a third module may import the `.col` codec; amended 2026-12-23 by
   [0075](0075-a-log-reader-and-a-log-writer.md): the log's reader and its
-  writer, rules 9 and 12
+  writer, rules 9 and 12; amended 2026-12-24 by
+  [0079](0079-the-ingest-port-is-a-stream-of-facts.md): the ingest port over a
+  Unix domain socket exists
 - Date: 2026-12-18
 - Amends: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (`deliver`'s journal is an adapter's output it resumes from, not a
@@ -270,7 +272,9 @@ process, and everything on one host for an end-to-end test.
   reports no `Delivered`: `ingest` keeps its `Refusing` notifier, and
   `/status` keeps saying `delivery_failing` while the journal holds the
   notification. No CLI is a way in either: the ingest port is the only
-  one, over HTTP today and over UDS once it exists. Everything runs on
+  one, over HTTP today and over UDS once it exists. (Since 2026-12-24 it
+  exists and takes samples, beside HTTP, ADR 0079. `deliver` still reports
+  nothing through it, so the rest of this point holds.) Everything runs on
   one host, so the end-to-end test enters by remote write, lets the
   checks decide, reads the result through `query`, and reads the
   journal back.
@@ -344,8 +348,8 @@ process, and everything on one host for an end-to-end test.
 - **What `deliver` gives today.** Ingest, the checks, a query and a
   delivery run end to end on one host, and the journal can be read
   back. A deleted journal means the whole audit is journaled again.
-- **What stays open.** The ingest port over UDS and `Delivered` reported
-  by `deliver`; the `TenantLog` reader/writer split, which removes the
+- **What stays open.** `Delivered` reported by `deliver` through the ingest
+  port (ADR 0079); the `TenantLog` reader/writer split, which removes the
   allow-list entries; `compact` and `audit` as processes of their own;
   notification adapters to other hosts (Slack, mail, PagerDuty) and cold
   storage (S3), each in its place in this layout.

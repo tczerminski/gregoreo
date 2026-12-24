@@ -1,7 +1,8 @@
 # 52. Linux only: gregoreo supports Linux, and the gates run in a Linux container
 
 - Status: Accepted; amended 2026-12-17 (the refusal off Linux, the `dev`
-  service, CI's gates in the image)
+  service, CI's gates in the image), 2026-12-24 by
+  [0079](0079-the-ingest-port-is-a-stream-of-facts.md) (no `SOCK_SEQPACKET`)
 - Date: 2026-12-15
 
 ## Context
@@ -36,7 +37,9 @@ Decided: option 2.
 
 - gregoreo supports Linux only. Linux-only facilities are allowed where they
   simplify the code: `SOCK_SEQPACKET` now; `SO_PEERCRED`, `eventfd` and
-  `memfd` later, and only when a change needs them.
+  `memfd` later, and only when a change needs them. (Since 2026-12-24 nothing
+  uses `SOCK_SEQPACKET`: the ingest port is a `SOCK_STREAM` socket, as a
+  message would have to fit the send buffer, ADR 0079.)
 - The macOS-specific branches (`F_FULLFSYNC` and its `pragma: no cover`
   partner) are removed. Off Linux, every `python -m gregoreo` command
   refuses to start before it opens anything: one line on stderr naming the

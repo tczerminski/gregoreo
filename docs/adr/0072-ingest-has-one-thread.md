@@ -1,6 +1,8 @@
 # 72. `ingest` has one thread
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-24 by
+  [0079](0079-the-ingest-port-is-a-stream-of-facts.md): the ingest port is a
+  second listener in the same loop
 - Date: 2026-12-22
 - Supersedes: "Writer thread" and "Amended 2026-12-22: the writer is
   crash-only" in [0033](0033-remote-write-ingestion.md)
@@ -102,6 +104,13 @@ a module that takes the server, the handler and the fail-stop as parameters
 and has one caller. The cost: an adapter holds the process's loop and its
 fail-stop. The planned ingest port over Unix sockets is a second listener,
 and the loop moves out then.
+
+Amended 2026-12-24: the port exists (ADR
+[0079](0079-the-ingest-port-is-a-stream-of-facts.md)) and is served in this loop.
+Between steps 2 and 3 it takes one frame of each client of the port that has sent
+one, and never waits for the rest of a frame. The loop did not move: `serve` takes the
+port as a parameter with a type of its own (`IngestPort`), and HTTP is to leave
+`ingest`, so moving the loop now would mean moving it twice.
 
 ### A log failure
 

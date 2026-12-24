@@ -65,7 +65,8 @@ so it needs the codec as long as `ingest` does either. Two more are in
 
 - In: HTTP (remote write and the text import), and with `--socket` the ingest
   port on a Unix domain socket, whose protocol is
-  [port.md](../facts/docs/port.md). It takes samples. Planned: the other processes
+  [port.md](../facts/docs/port.md) (why it is so: ADR
+  [0079](../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md)). It takes samples. Planned: the other processes
   report their facts through it, and it becomes the only way in.
 - Out: the `Notifier` port. `ingest` runs with `Refusing`, so every alert
   stays owed and `/status` shows `delivery_failing` (ADR 0039).

@@ -29,7 +29,7 @@ names the earlier facts that caused it. A derived fact (decided while
 another fact was applied) cites a trigger in the same record (today
 `BACK`, a decision's sample) and, for kinds that need them, context roles
 further back (an escalation's `awaited_since`); a reported fact
-(submitted through the ingest port, such as a planned `Delivered`) has no
+(reported by a client of the ingest port, such as a planned `Delivered`) has no
 trigger, only context roles (the notification it delivered). A sample is
 a root. Evidence (a debounce window), the definition in force and actors
 are not edges. Today only a decision's edge to its sample is recorded;
@@ -81,7 +81,9 @@ restart alike.
 The ingest port, on a Unix domain socket (`--socket`): a client reports samples
 in frames. `PortServer` reads them, and a `Stream`, one per connection, makes each
 frame one `append_batch`, so what follows is the same whichever way a sample came
-([port.md](../gregoreo/facts/docs/port.md)).
+([port.md](../gregoreo/facts/docs/port.md), ADR 0079). Before it acknowledges a
+frame, the `Stream` tells its client what changed in the open problems and in what
+is owed (section 8).
 
 Scraping clusters (ADR 0034, ADR 0073): before the registry sees a sample, `ScrapingLeaders`
 decides whether it is its cluster's leader's. A non-leader's is dropped and
@@ -389,7 +391,8 @@ flowchart LR
 When gregoreo cannot do its job, that is a fact in the log, not a log line.
 Only transitions are facts. `Problems` is a projection of them (live and on
 replay, and part of the snapshot, version 3), `/status` is its read model, and
-the audit keeps them past retention.
+the audit keeps them past retention. A client of the ingest port is told the same
+view in its stream, before each acknowledgement that follows a change (ADR 0079).
 
 ```mermaid
 flowchart LR
@@ -405,9 +408,11 @@ flowchart LR
   config[ConfigApplied] --> closeq{{"identity no longer listed → its quarantine closes"}}:::policy
   closeq --> problems
   problems --> snapshot[snapshot v3]:::read
-  problems --> view[StatusView, built by the store for each request]:::read
+  problems --> view[StatusView, built by the store for each request and each frame]:::read
   view --> status[GET /status: 200 ok, 503 degraded]:::read
   monitor([monitor outside gregoreo]):::actor --> status
+  view --> told[ProblemOpen · ProblemClosed · Owed: what changed since this client was last told]:::read
+  told --> reporter([client of the ingest port]):::actor
   quarantined --> audit[audit kinds 9, 10, 11]:::read
   failing --> audit
   restored --> audit

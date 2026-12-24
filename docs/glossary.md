@@ -394,8 +394,8 @@ check. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.
 caused a *fact*: one *signature* tag from the closed list its kind
 declares, and one ordered tuple of 0..n LSNs of earlier facts, its
 *roles*: the *trigger* first, where the fact is derived (decided while
-another fact was applied), then the *context*; a reported fact
-(submitted through the ingest port) has context only. In answers it is
+another fact was applied), then the *context*; a *reported fact*
+has context only. In answers it is
 the `cause` object, `signature` and `roles` (each a `role` and an
 `lsn`), from when those answers next change. Exactly one per fact, the
 one that obtained, never alternatives; an empty signature makes a *root
@@ -551,8 +551,8 @@ every operator it names is implemented. → [gregoreo/facts/docs/check-language.
 [ADR 0057](adr/0057-the-check-language-standard.md)
 
 **Context (of a cause).** The *roles* of a *cause* after its *trigger*,
-or all of them for a reported fact: earlier facts, known when the effect
-was decided or submitted, that put the aggregate in the state from which
+or all of them for a *reported fact*: earlier facts, known when the effect
+was decided or reported, that put the aggregate in the state from which
 the effect could happen (the notification an escalation awaited, an
 override in force, the notification a `Delivered` reports). Each further
 back than the trigger, or before the fact's own record where there is no
@@ -1081,7 +1081,7 @@ client of the port. Until then remote write and the text import go beside it.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [`port_server.py`](../gregoreo/ingest/adapters/port/port_server.py),
 [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
-"Decision 7: one ingest port"
+"Decision 7: one ingest port", [ADR 0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md)
 
 **Ingest (`python -m gregoreo ingest`; code name `_ingest` in `__main__.py`).** The process that ingests, writes,
 runs checks, delivers and compacts, for one shard. The *write* side of
@@ -1363,6 +1363,12 @@ in the state now: always visible after any length of history, and the
 same state as the row's badge.
 → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
+**Number (of a reported fact).** Its place in its *stream*, from 1. Not sent: both
+sides count, and an *acknowledgement* names the last one *settled*
+(`Acknowledged.up_to`). Not its LSN, nor its place in the *frame*, which a
+*refusal* gives.
+→ [`port.md`](../gregoreo/facts/docs/port.md)
+
 **Out-of-order sample (`OutOfOrderSample`).** A sample not after its
 series' newest time (an earlier one of the same batch included) and at no
 time the series holds a sample at: refused, never written. At a time it
@@ -1388,7 +1394,8 @@ delivery's banner counts them (`N notifications owed`, `data-owed`), a
 check page's episode one tells of says "not sent ✗". It equals `ingest`'s
 own pending count, not the sum of the episodes' `blocked_by`.
 `deliver`'s `owed` is its own case of the word: the *audited
-notifications* of a poll after the *journal*'s last *audit position*.
+notifications* of a poll after the *journal*'s last *audit position*. `port.Owed`
+tells a client of the *ingest port* `ingest`'s own count, and the oldest one's LSN.
 → `query/domain/shard_view.py`, [`deliver/domain/owed.py`](../gregoreo/deliver/domain/owed.py), [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **On-call schedule (planned).** Who is on call when: layers, each a
@@ -1619,14 +1626,23 @@ one-cause case of ADR 0067, under its kept code name.
 → [`events.py`](../gregoreo/facts/domain/events.py),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
-**Refusal (`port.Refusal`, `port.RefusalCode`).** A fact `ingest` will not accept
-as sent: its place in the *frame*, a code and a text. Clients act on the code
-only. Permanent, except for a dropped series' id. Not a *bad frame*. Inside
-`ingest` a refused sample is an error with a type of its own, and
-`refusal_code` gives the code of each: what the log cannot hold is
+**Refusal (`port.Refusal`, `port.RefusalCode`).** What a client of the *ingest
+port* is told of a *reported fact* that `ingest` will not accept as sent: its place
+in the *frame*, a code and a text. Clients act on the code
+only. Permanent, except for a dropped series' id. Not a *bad frame*. It is made of
+a *rejected* sample's error, which has a type of its own: `refusal_code` gives the
+code of each. What the log cannot hold is
 `LabelTooLong`, `TooManyLabels`, `TimeOutOfRange` or `TooLargeForTheLog`.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
+
+**Rejected (`BatchResult.rejected`, `Admitted.rejected`).** The refused samples of
+one batch as *admission* leaves them: each sample's index in the batch, from 0, and
+the error. Only the name of that list: the act is "refuse", and a sample is
+"refused". HTTP makes the lines of a 400 of it, the *ingest port* a *refusal* each.
+A sample by the id of a dropped series is refused before there is a batch, so it is
+a refusal and never in this list.
+→ [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
 
 **Relation (`"role"`: `"cause"`, `"context"` in today's answers; planned
 `"relation"`: `"about"`, `"during"`).** Why an episode's fact is in its
@@ -1684,6 +1700,12 @@ the hour, the same for both databases and recorded in the report; a window
 that would cross a UTC month's start moves back before it. Not the
 anonymization's shift, which moved the committed corpora to a fixed epoch
 once. → [ADR 0041](adr/0041-codec-corpus.md)
+
+**Reported fact.** A *fact* a client reports through the *ingest port*, as against
+one `ingest` derives while it applies another. `ingest` writes it or refuses it (a
+*refusal*). It has no *trigger*, only *context*. Today samples; planned: deliveries,
+check definitions, ticks, drops, acknowledgements of alerts.
+→ [ADR 0067](adr/0067-facts-form-a-causal-dag.md), [ADR 0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md)
 
 **Retained segments (`RetainedSegments`).** The segments a log holds, oldest
 first, the active one last: each one's open file, the form that holds it,
@@ -2179,7 +2201,7 @@ returns for the default cause. Not the *second look*'s
 
 **Trigger (of a cause).** The first *role* of a derived fact's *cause*:
 the fact whose application produced the effect, always in the same
-record as it. A reported fact, submitted through the ingest port, has
+record as it. A *reported fact* has
 none: it is itself the fact applied. Its encoding is `BACK` (u16), and
 `Recorded.cause` is its LSN, both under their kept names. Not
 compaction's trigger (a batch's end, a job's end or `ingest`'s start,

@@ -368,7 +368,8 @@ Each line in detail in [docs/features.md](docs/features.md).
   ([ADR 0033](docs/adr/0033-remote-write-ingestion.md)).
 - **The ingest port**, with `--socket`: a stream of samples over a Unix domain
   socket, by series id after the first time, acknowledged once durable
-  ([protocol](gregoreo/facts/docs/port.md)).
+  ([protocol](gregoreo/facts/docs/port.md),
+  [ADR 0079](docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md)).
 - **One check type, threshold with debounce** (`"type": "threshold"`):
   `debounce` and `resolve_debounce`, each a count of samples per series or
   a duration in data time, never the wall clock

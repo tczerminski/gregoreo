@@ -66,7 +66,7 @@ recorded. A gotcha that spans packages stays in the root
 - **You might expect:** a batch (a scrape, a remote-write request) is accepted or
   refused as a whole.
 - **What happens:** bad samples (out of order, an empty label value, labels the
-  log can't encode) are rejected one by one and reported in the result. The
+  log can't encode) are refused one by one and reported in the result. The
   rest of the batch is written.
 - **Where:** [docs/features.md](../../../docs/features.md#group-commit), ADR [0013](../../../docs/adr/0013-group-commit-one-record-per-batch.md),
   [0037](../../../docs/adr/0037-labels-normalized-at-ingest.md).
@@ -192,6 +192,40 @@ recorded. A gotcha that spans packages stays in the root
   stream are not held back by it.
 - **Where:** [port.md](../../facts/docs/port.md) ("ACKNOWLEDGED"),
   `Stream.take` in `gregoreo/ingest/application/stream.py`.
+
+### Part of a frame can be in the log
+
+- **You might expect:** a frame of the port is written whole or not at all, as it is
+  acknowledged as a whole.
+- **What happens:** a frame is written as records of up to 64 KiB, each synced before
+  the next, and a full frame is 9 of them. If `ingest` is killed in between, the
+  first samples of the frame are in the log and the rest are not. Checks have
+  decided on the first ones, and an alert may have fired. No acknowledgement was sent.
+- **What to do:** report the whole frame again on a new stream. The samples already
+  written are not written twice.
+- **Why:** a request over HTTP was never atomic either. A frame that is would need a
+  mark in the WAL where it ends, and a recovery that takes back what comes before a
+  missing one.
+- **Where:** [port.md](../../facts/docs/port.md) ("Frames"), ADR
+  [0079](../../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md).
+
+### Code 7, out of order, can mean "already written"
+
+- **You might expect:** a refused sample is not in the log.
+- **What happens:** a client reports its samples again after a lost connection. Those
+  `ingest` still holds in memory are accepted as duplicates. An older one gets code 7,
+  though it was written the first time. It cannot be told from a sample that is
+  really late.
+- **Example:** a frame has samples of one series at 1000 and at 2000, and both are
+  written, but the acknowledgement is lost. Two segments roll before the client is back. Reported again,
+  2000 is accepted, as each series' newest sample is always held, and 1000 is refused
+  with code 7.
+- **What to do:** do not count code 7 as a loss for facts that are reported again.
+- **Why:** `ingest` holds the hot tail and each series' newest sample, not all it ever
+  wrote, as over HTTP
+  ([above](#a-resend-older-than-the-hot-tail-is-refused-as-late)).
+- **Where:** [port.md](../../facts/docs/port.md) ("When the stream ends"),
+  `SeriesRegistry`.
 
 ### The socket's file is there, and nobody listens
 

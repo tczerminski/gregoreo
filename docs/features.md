@@ -24,7 +24,7 @@ write (truncated) from corruption (fatal). ADR
 request) as one record with one sync; `append()` is a batch of one. Each
 sample still gets its own LSN, the offset of its entry inside the record.
 Bad samples (out of order, an empty label value, labels the log can't
-encode) are rejected one by one and reported in the result; the rest are
+encode) are refused one by one and reported in the result; the rest are
 written. Checks see a batch's samples once it is durable. One request is one
 batch: requests of different senders share no sync. ADR
 [0013](adr/0013-group-commit-one-record-per-batch.md),
@@ -150,7 +150,7 @@ answered after the checks have run. Others wait in the listen backlog.
 | Answer | When |
 |---|---|
 | 204 | written (or accepted as already written: a resent request is a duplicate, so a sender's retry is idempotent) |
-| 400 | some samples were rejected; the body lists them, and the rest is written |
+| 400 | some samples were refused; the body lists them, and the rest is written |
 | 413 | the body is over 32 MiB, or it declares more than 64 MiB once decompressed |
 | 415 | remote write 2.0 |
 
@@ -168,7 +168,7 @@ Limits and refusals:
 - Remote write 2.0 gets 415. Prometheus 3.17 does not fall back on it but
   drops the batches, so a Prometheus set to 2.0 must be set back to 1.0
   (ADR 0033, "What the real senders do").
-- Native histograms are rejected.
+- Native histograms are refused.
 - Both endpoints turn labels into a series by one rule: an empty value is
   no label, a label name sent twice or no `__name__` is refused (ADR
   [0037](adr/0037-labels-normalized-at-ingest.md)).
@@ -186,7 +186,8 @@ decisions, or refused, with a code per refused sample. Before it, the client is 
 what changed in `ingest`'s open problems and in what it still owes.
 
 - The protocol, enough to write a client in any language:
-  [port.md](../gregoreo/facts/docs/port.md).
+  [port.md](../gregoreo/facts/docs/port.md). Why it is so: ADR
+  [0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md).
 - Clients are served in turn, a frame each. One that is slow, silent or does not
   read its acknowledgements holds up nobody else.
 - Bytes that do not follow the protocol end that client's stream, with a code, and
@@ -346,7 +347,7 @@ labels. Explained with marble diagrams in [gregoreo/facts/docs/checks.md](../gre
 
 **Unique check names.** Decisions identify a check by name, so a second
 check with a name already taken (including by a quarantined check) is
-rejected, both at construction and in `subscribe()`.
+refused, both at construction and in `subscribe()`.
 
 ### Notifications, at least once
 

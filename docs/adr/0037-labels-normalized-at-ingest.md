@@ -1,6 +1,8 @@
 # 37. Labels are normalized by one rule on every ingest path, and the store refuses an empty value
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-24 by
+  [0079](0079-the-ingest-port-is-a-stream-of-facts.md): where the rule lives, and
+  what it raises
 - Date: 2026-12-11
 - Refines: [0033](0033-remote-write-ingestion.md) (its per-series label
   rules are now this ADR's, for the text endpoint too)
@@ -86,3 +88,20 @@ noticing.
   refuses its samples with empty values; a duplicate name it lets through as
   last-wins is still its own bug, which only the rule in the decoder can
   catch.
+
+## Amendment (2026-12-24): the rule is in `ingest`'s domain, and each refusal has a type
+
+The ingest port (ADR [0079](0079-the-ingest-port-is-a-stream-of-facts.md)) is a
+third path. An adapter imports no other adapter, so the rule could not stay in the
+HTTP one.
+
+- `normalize_labels` is in `gregoreo/ingest/domain/label_rules.py`. The rule and its
+  messages are as above. Remote write and the text parser call it in the HTTP adapter
+  (now `gregoreo/ingest/adapters/remote_write/http_ingest.py`), the port calls it in
+  `Stream`.
+- It raises `DuplicateLabelName` or `NoMetricName`, both a `ValueError`. The port
+  answers with a code per reason, and a code must not be read out of a message.
+- A sample sent by its series' id does not pass the rule again: its series did.
+- The text parser also refuses a blank inside the metric name before the brace. Two
+  samples with no `\n` between them would otherwise become one series with a name
+  nobody sent.

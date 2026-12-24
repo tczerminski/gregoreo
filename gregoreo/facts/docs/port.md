@@ -10,6 +10,9 @@ The port is the one way into `ingest`. A client (the gateway, `deliver`) opens
 a connection and reports facts, one after another. `ingest` decides which of
 them it writes, and acknowledges how far it has got.
 
+Why the protocol is as it is: ADR
+[0079](../../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md).
+
 The port is not HTTP and does not imitate it. It has no requests, no
 responses and no statuses. A client that serves HTTP translates on its own
 side (see "The gateway", below).
@@ -19,7 +22,7 @@ are written from this page, never from the output of a program.
 
 ## Terms
 
-- **Reported fact**: a fact submitted through the port (ADR 0067). `ingest`
+- **Reported fact**: a fact a client reports through the port (ADR 0067). `ingest`
   writes it or refuses it.
 - **Stream**: the facts of one connection, in the order sent. It ends with the
   connection and is never resumed. What `ingest` has settled of a stream is
