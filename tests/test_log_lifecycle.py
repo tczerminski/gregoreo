@@ -175,6 +175,38 @@ def test_an_encoding_asks_no_state(state: str) -> None:
     driven.close()
 
 
+def _read_over_a_torn_tail() -> Driven:
+    """READ, a write torn after the active segment's last record."""
+    driven = Driven()
+    driven.medium.tear(segment_name(starts()[-1]))
+    driven.take("recover read")
+    return driven
+
+
+def test_the_segments_are_refused_until_a_torn_tail_is_cut() -> None:
+    # The active one has no end until then, and an end is part of the answer.
+    driven = _read_over_a_torn_tail()
+    ask, expected = READS["segments"]
+    refused(driven, ask, "not recovered yet")
+    driven.finish()
+    assert ask(driven.log) == expected()
+    driven.close()
+
+
+@pytest.mark.parametrize("read", sorted({*KNOWN, *READS} - {"segments"}))
+def test_every_other_read_answers_over_a_torn_tail(read: str) -> None:
+    driven = _read_over_a_torn_tail()
+    ask, expected = (KNOWN | READS)[read]
+    before = files(driven.medium)
+    answer = ask(driven.log)
+    if read == "size":  # the bytes on the medium, the torn ones too
+        assert answer == sum(driven.medium.size(n) for n in driven.medium.names() if n != AUDIT)
+    else:
+        assert answer == expected()
+    assert files(driven.medium) == before
+    driven.close()
+
+
 # --- its edges ------------------------------------------------------------------------
 
 
