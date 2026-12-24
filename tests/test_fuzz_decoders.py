@@ -90,6 +90,7 @@ from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.facts.domain.status_json import series_text
 from gregoreo.facts.infrastructure import compacted, port_codec, snapshot_codec
 from gregoreo.facts.infrastructure.audit_codec import (
     AuditKind,
@@ -162,16 +163,15 @@ from gregoreo.facts.infrastructure.wal import (
     encode_record,
     parse_records,
 )
+from gregoreo.gateway.adapters.http import http_gateway, text_format
 from gregoreo.gateway.adapters.http import remote_write as gateway_codec
 from gregoreo.gateway.adapters.http import snappy as gateway_snappy
-from gregoreo.gateway.adapters.http import text_format
 from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.gateway.domain.packing import ReportedSample
+from gregoreo.ingest.adapters.remote_write import http_ingest
 from gregoreo.ingest.adapters.remote_write import remote_write as ingest_codec
 from gregoreo.ingest.adapters.remote_write import snappy as ingest_snappy
-from gregoreo.ingest.adapters.remote_write.http_ingest import Refused, TextParser
-from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request as decode_request
-from gregoreo.ingest.adapters.remote_write.status import series_text
+from gregoreo.ingest.adapters.remote_write.http_ingest import TextParser
 from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.domain.label_rules import normalize_labels
 from gregoreo.query import open_live_shard
@@ -2374,15 +2374,18 @@ def test_a_damaged_write_request_decodes_or_is_refused(
         codec.decode(bytes(body))
 
 
-def _decodes_or_is_refused_as_encoded(body: bytes, encoding: str) -> None:
+_BODIES = pytest.mark.parametrize("adapter", [http_ingest, http_gateway], ids=["ingest", "gateway"])
+
+
+def _decodes_or_is_refused_as_encoded(adapter: ModuleType, body: bytes, encoding: str) -> None:
     """The handler's contract for one body: samples, or Refused with 400/413; never anything else."""
     headers = Message()
     headers["Content-Type"] = "application/x-protobuf"
     headers["Content-Encoding"] = encoding
     status = None
     try:
-        decode_request(headers, body)
-    except Refused as refused:
+        adapter.decode_write_request(headers, body)
+    except adapter.Refused as refused:
         status = refused.status
     # 4xx only: a 5xx would be retried by the sender for ever (ADR 0033).
     assert status in (None, 400, 413)
@@ -2391,15 +2394,19 @@ def _decodes_or_is_refused_as_encoded(body: bytes, encoding: str) -> None:
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 
 
+@_BODIES
 @given(data=st.binary(max_size=256), with_magic=st.booleans())
-def test_any_bytes_as_zstd_decode_or_are_refused(data: bytes, *, with_magic: bool) -> None:
+def test_any_bytes_as_zstd_decode_or_are_refused(
+    adapter: ModuleType, data: bytes, *, with_magic: bool
+) -> None:
     # Random bytes are nearly always refused at the header; the magic gets some past it.
-    _decodes_or_is_refused_as_encoded((_ZSTD_MAGIC if with_magic else b"") + data, "zstd")
+    _decodes_or_is_refused_as_encoded(adapter, (_ZSTD_MAGIC if with_magic else b"") + data, "zstd")
 
 
+@_BODIES
 @given(series=st.lists(_WRITE_SERIES, max_size=3), checksum=st.booleans(), data=st.data())
 def test_a_damaged_zstd_frame_decodes_or_is_refused(
-    series: list[TimeSeries], *, checksum: bool, data: st.DataObject
+    adapter: ModuleType, series: list[TimeSeries], *, checksum: bool, data: st.DataObject
 ) -> None:
     # Damage to a valid frame reaches the block decoder and the protobuf parsers under it.
     frame = bytearray(
@@ -2411,7 +2418,7 @@ def test_a_damaged_zstd_frame_decodes_or_is_refused(
         frame[data.draw(st.integers(0, len(frame) - 1))] = data.draw(st.integers(0, 255))
     del frame[data.draw(st.integers(0, len(frame))) :]
     frame += data.draw(st.binary(max_size=8))
-    _decodes_or_is_refused_as_encoded(bytes(frame), "zstd")
+    _decodes_or_is_refused_as_encoded(adapter, bytes(frame), "zstd")
 
 
 @given(_U64, _LEADER_CHANGES, _LABELS, st.integers(0, 2**64 - 1))
