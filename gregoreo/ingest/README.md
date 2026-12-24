@@ -9,7 +9,8 @@ shard per process, one `ingest` per data directory.
 
 - `domain/`: the series registry (`registry.py`, `SeriesRegistry`), the
   aggregate that admits a sample into its series and holds the hot tail in
-  memory.
+  memory, and the rules a sender's labels pass first (`label_rules.py`,
+  `normalize_labels`).
 - `application/`: the store (`store.py`, `TimeSeriesStore`), a batch's
   admission (`admission.py`), the checks' decisions on it (`deciding.py`),
   delivery inside `ingest` with its `Notifier` port (`delivery.py`), and

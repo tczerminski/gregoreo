@@ -36,7 +36,8 @@ unencodable, its unit too big for a record), dropped as a non-leader's, a
 duplicate, or accepted with its events encoded, its *tentative decisions*
 (*deciding*) after it in its unit. It writes and applies nothing, undoing
 what a refused sample decided; `Admitted` is what `append_batch` then
-makes durable.
+makes durable. It also says which series each sample's labels name
+(`series_ids`), whatever became of the sample.
 → [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
 
 **ADR (`docs/adr/NNNN-kebab-title.md`).** An architecture decision record:
@@ -1129,8 +1130,10 @@ stream. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check
 
 **Label normalization (`normalize_labels`).** The one rule every ingest
 path applies to turn labels into a series: an empty value is no label; a
-name sent twice, or no `__name__`, is refused.
-→ [ADR 0037](adr/0037-labels-normalized-at-ingest.md)
+name sent twice (`DuplicateLabelName`), or no `__name__` (`NoMetricName`), is
+refused.
+→ [ADR 0037](adr/0037-labels-normalized-at-ingest.md),
+[`ingest/domain/label_rules.py`](../gregoreo/ingest/domain/label_rules.py)
 
 **Labels (`Labels`).** A series' name/value pairs, `__name__` included,
 kept canonical (sorted). Ours that stay in the data are `gregoreo_*`;
@@ -1617,8 +1620,12 @@ one-cause case of ADR 0067, under its kept code name.
 
 **Refusal (`port.Refusal`, `port.RefusalCode`).** A fact `ingest` will not accept
 as sent: its place in the *frame*, a code and a text. Clients act on the code
-only. Permanent, except for a dropped series' id. Not a *bad frame*.
-→ [`port.md`](../gregoreo/facts/docs/port.md)
+only. Permanent, except for a dropped series' id. Not a *bad frame*. Inside
+`ingest` a refused sample is an error with a type of its own, and
+`refusal_code` gives the code of each: what the log cannot hold is
+`LabelTooLong`, `TooManyLabels`, `TimeOutOfRange` or `TooLargeForTheLog`.
+→ [`port.md`](../gregoreo/facts/docs/port.md),
+[`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
 
 **Relation (`"role"`: `"cause"`, `"context"` in today's answers; planned
 `"relation"`: `"about"`, `"during"`).** Why an episode's fact is in its

@@ -18,6 +18,7 @@ import struct
 from enum import IntEnum
 
 from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.series import TooLargeForTheLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 
 _U16 = struct.Struct("<H")
@@ -42,7 +43,7 @@ class EntryType(IntEnum):
 def encode_str(s: str) -> bytes:
     raw = s.encode("utf-8")
     if len(raw) > 0xFFFF:
-        raise ValueError(f"string too long for the log: {s[:40]!r}...")
+        raise TooLargeForTheLog(f"string too long for the log: {s[:40]!r}...")
     return _U16.pack(len(raw)) + raw
 
 

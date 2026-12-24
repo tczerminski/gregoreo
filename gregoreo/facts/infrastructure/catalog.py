@@ -11,7 +11,13 @@ import struct
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
-from gregoreo.facts.domain import Recorded, SeriesDefined, SeriesId
+from gregoreo.facts.domain import (
+    DomainEvent,
+    Recorded,
+    SeriesDefined,
+    SeriesId,
+    TooLargeForTheLog,
+)
 from gregoreo.facts.infrastructure.event_log import (
     HASH_SIZE,
     LOG_ID_SIZE,
@@ -228,6 +234,24 @@ def catalog_records(
     yield from ((RecordType.DEFINITIONS, p) for p in definition_payloads(run))
 
 
+def check_entries_fit(events: Iterable[DomainEvent]) -> None:
+    """TooLargeForTheLog if a definition among `events` fits no catalog record.
+
+    For the log to ask before anything is written: a definition the catalog
+    can't hold, found only after its WAL record is durable, would leave
+    a series recovery can never catalog. A catalog entry is 7 bytes
+    longer than the WAL's (an LSN for the entry type), so a definition
+    that fits a WAL record may not fit a catalog record. Through the
+    store it always does (a definition comes with its sample's 25
+    bytes), but the log doesn't rely on its caller for that.
+    """
+    for event in events:
+        if isinstance(event, SeriesDefined):
+            size = ENTRY_LSN.size + len(encode_definition(event.series_id, event.labels))
+            if size > MAX_PAYLOAD_SIZE:
+                raise TooLargeForTheLog("series definition too large for the catalog")
+
+
 def definition_payloads(entries: Iterable[tuple[int, bytes]]) -> Iterator[bytes]:
     """DEFINITIONS payloads for (LSN, encoded definition) entries: as few as fit.
 
@@ -240,7 +264,7 @@ def definition_payloads(entries: Iterable[tuple[int, bytes]]) -> Iterator[bytes]
     for lsn, definition in entries:
         entry = ENTRY_LSN.pack(lsn) + definition
         # `chunk` non-empty: never an empty record, which the decoder
-        # refuses (encode guarantees any single entry fits).
+        # refuses (check_entries_fit: any single entry fits).
         if chunk and size + len(entry) > MAX_PAYLOAD_SIZE:
             yield b"".join(chunk)
             chunk, size = [], 0

@@ -261,7 +261,9 @@ PLACE is the fact's place in the frame, from 1.
 
 ID is the series the labels name once the frame is settled, whether or not this
 frame defined it. It is 0 when there is no such series, or when its id does not
-fit a `u32`; the client then goes on sending labels. When the same labels are
+fit a `u32`; the client then goes on sending labels. Labels refused with code 5
+or 6 name no series, so their ID is 0 too, even if a series with just those labels
+was written before there were scrapers configured. When the same labels are
 acknowledged more than once, the latest id holds.
 
 REPLICA stands for the scraping cluster and the scraper replica the labels named.

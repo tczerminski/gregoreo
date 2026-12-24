@@ -10,11 +10,66 @@ nothing; `Admitted` is what the store then makes durable.
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from gregoreo.facts.domain import DomainEvent, Labels, OutOfOrderSample, Sample
+from gregoreo.facts.domain import (
+    DomainEvent,
+    Labels,
+    LabelTooLong,
+    OutOfOrderSample,
+    Sample,
+    SampleConflict,
+    SeriesId,
+    TimeOutOfRange,
+    TooFarInFuture,
+    TooLargeForTheLog,
+    TooManyLabels,
+    TooOld,
+)
 from gregoreo.facts.domain.audit import DecidingSample
 from gregoreo.facts.domain.checks.decisions import Decision
-from gregoreo.facts.domain.scraping import ScrapingScratchpad
+from gregoreo.facts.domain.port import RefusalCode
+from gregoreo.facts.domain.scraping import (
+    MissingClusterLabel,
+    MissingReplicaLabel,
+    ScrapingScratchpad,
+)
+from gregoreo.ingest.domain.label_rules import DuplicateLabelName, NoMetricName
 from gregoreo.ingest.domain.registry import RecordScratchpad
+
+# The port's table of refusals (gregoreo/facts/docs/port.md, ACKNOWLEDGED), by the
+# type of the error.
+#
+# Why a table and not a code on each error: the errors belong to the domain, which
+# raises them for every path, HTTP and replay included, and the codes are one
+# protocol's. A code on each would spread the page's table over three modules; here it
+# is read against the page row by row. The cost: a new refusal without a row is found
+# when it is first raised, so `refusal_code` refuses it loudly.
+_CODES: dict[type[Exception], RefusalCode] = {
+    NoMetricName: RefusalCode.NO_METRIC_NAME,
+    DuplicateLabelName: RefusalCode.REPEATED_LABEL_NAME,
+    LabelTooLong: RefusalCode.LABEL_TOO_LONG,
+    TooManyLabels: RefusalCode.TOO_MANY_LABELS,
+    MissingClusterLabel: RefusalCode.MISSING_CLUSTER_LABEL,
+    MissingReplicaLabel: RefusalCode.MISSING_REPLICA_LABEL,
+    OutOfOrderSample: RefusalCode.OUT_OF_ORDER,
+    SampleConflict: RefusalCode.SAMPLE_CONFLICT,
+    TooOld: RefusalCode.TOO_OLD,
+    TooFarInFuture: RefusalCode.TOO_FAR_IN_FUTURE,
+    TimeOutOfRange: RefusalCode.TIME_OUT_OF_RANGE,
+    TooLargeForTheLog: RefusalCode.TOO_LARGE,
+}
+
+
+def refusal_code(error: Exception) -> RefusalCode:
+    """The port's code for a refused sample's error; TypeError for one that is no
+    refusal of the table.
+
+    No code stands for "something else": a client never sends a refused sample
+    again, so a bug reported to it as a refusal would lose the sample in silence.
+    """
+    code = _CODES.get(type(error))
+    if code is None:
+        raise TypeError(f"no refusal code for {error!r}")
+    return code
 
 
 @dataclass(frozen=True)
@@ -23,10 +78,11 @@ class Admitted[Encoded = object]:
 
     `accepted` holds each written sample's events and the sample as stored,
     `encoded` the log's encoding of each, in the same order; `count` is how
-    many samples the batch held. `Encoded` is the log's encoding, whatever
-    its encoder returns; admission only keeps it, in order. A Sequence, read
-    only, so an Admitted of one log's encoding is an Admitted of object too
-    (the default, for a reader that never looks inside).
+    many samples the batch held; `series_ids` is BatchResult's. `Encoded` is
+    the log's encoding, whatever its encoder returns; admission only keeps it,
+    in order. A Sequence, read only, so an Admitted of one log's encoding is
+    an Admitted of object too (the default, for a reader that never looks
+    inside).
     """
 
     accepted: list[tuple[int, list[DomainEvent], DecidingSample]]
@@ -35,6 +91,7 @@ class Admitted[Encoded = object]:
     duplicates: list[int]
     not_leader: list[int]
     count: int
+    series_ids: tuple[SeriesId | None, ...]
 
 
 @dataclass(frozen=True)
@@ -54,6 +111,11 @@ class BatchResult:
     scraper replica's that isn't its cluster's leader (docs/adr/0034). Answered
     as accepted, so the sender doesn't resend them; they wrote nothing, so
     their LSN is None.
+
+    `series_ids[i]` is the series sample i's labels name once the batch is
+    written, whatever became of the sample: a refused one, a duplicate and a
+    non-leader's name theirs too. None when there is no such series, and for a
+    sample with the cluster or the replica label alone, which names none.
     """
 
     # Why None and not the original sample's LSN: the registry keeps samples,
@@ -67,6 +129,7 @@ class BatchResult:
     rejected: tuple[tuple[int, Exception], ...]
     duplicates: tuple[int, ...] = ()
     not_leader: tuple[int, ...] = ()
+    series_ids: tuple[SeriesId | None, ...] = ()
 
 
 def admit[Encoded](
@@ -98,9 +161,13 @@ def admit[Encoded](
     rejected: list[tuple[int, Exception]] = []
     duplicates: list[int] = []
     not_leader: list[int] = []
+    # Per sample, the labels of the series it names; None for one refused before
+    # that is known.
+    named: list[Labels | None] = []
     count = 0
     for index, (labels, timestamp, value) in enumerate(samples):
         count += 1
+        named.append(None)
         # docs/adr/0037. A label with an empty value is no label (the
         # decoders drop it, `normalize_labels`), so a sample still holding
         # one came by a path that skipped the rule, and stored as given it
@@ -121,13 +188,17 @@ def admit[Encoded](
         except ValueError as error:  # the cluster or the replica label alone
             rejected.append((index, error))
             continue
+        # Made once here for every use below. A non-leader's sample needs them too,
+        # though it is dropped: its sender is told the series' id as well.
+        series = Labels.of(scraping.series_labels(labels) if stripped is None else stripped)
+        named[index] = series
         if stripped is None:
             # A non-leader's: dropped, answered as accepted. Undoing it
             # would change nothing, and nothing below can refuse it.
             not_leader.append(index)
             continue
         try:
-            events = registry.record(Labels.of(stripped), Sample(timestamp, value))
+            events = registry.record(series, Sample(timestamp, value))
         except (OutOfOrderSample, ValueError) as error:
             scraping.undo()
             rejected.append((index, error))
@@ -144,7 +215,7 @@ def admit[Encoded](
         # its decisions are part of its unit, so a unit too big for a record
         # with them refuses the sample, and the decisions are undone with it.
         if decide is not None:
-            events = [*events, *decide(events, Labels.of(stripped))]
+            events = [*events, *decide(events, series)]
         try:
             encoded.append(encode(events))
         except ValueError as error:
@@ -156,5 +227,11 @@ def admit[Encoded](
             continue
         # The sample as stored, which a change's audit entry carries as its
         # cause: the WAL event holds neither its labels nor its value.
-        accepted.append((index, events, DecidingSample(Labels.of(stripped), value)))
-    return Admitted(accepted, encoded, rejected, duplicates, not_leader, count)
+        accepted.append((index, events, DecidingSample(series, value)))
+    # The ids after the last sample, not as each one passes: a refused first sample
+    # names the series a later one defines. Made for every batch, also for HTTP, which
+    # does not read them: options were a flag (two ways through admission, one of them
+    # tested less) or this. The cost: one lookup by labels per sample, and the labels of
+    # a non-leader's sample, sorted, which were not made before.
+    series_ids = tuple(None if labels is None else registry.series_id(labels) for labels in named)
+    return Admitted(accepted, encoded, rejected, duplicates, not_leader, count, series_ids)

@@ -36,13 +36,12 @@ from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
-from gregoreo.facts.infrastructure.catalog import ENTRY_LSN
+from gregoreo.facts.infrastructure.catalog import check_entries_fit
 from gregoreo.facts.infrastructure.event_log import (
     LOG_ID_SIZE,
     Encoded,
     RecordType,
     SegmentHeader,
-    encode_definition,
     encode_events,
     encode_segment_header,
     event_lsns,
@@ -61,7 +60,6 @@ from gregoreo.facts.infrastructure.segments import (
     segment_events,
     segment_name,
 )
-from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE
 from gregoreo.facts.infrastructure.wire import EntryType
 from gregoreo.ingest.infrastructure.catalog_writer import CatalogWriter, write_generation
 from gregoreo.ingest.infrastructure.compaction import Compaction
@@ -255,18 +253,7 @@ class LogWriter:
     def encode(events: Sequence[DomainEvent]) -> Encoded:
         """Encode one sample's events; ValueError if the WAL or the catalog can't hold them."""
         encoded = encode_events(events)
-        # Checked here, before anything is written: a definition the catalog
-        # can't hold, found only after its WAL record is durable, would leave
-        # a series recovery can never catalog. A catalog entry is 7 bytes
-        # longer than the WAL's (an LSN for the entry type), so a definition
-        # that fits a WAL record may not fit a catalog record. Through the
-        # store it always does (a definition comes with its sample's 26
-        # bytes), but the log doesn't rely on its caller for that.
-        for event in events:
-            if isinstance(event, SeriesDefined):
-                size = ENTRY_LSN.size + len(encode_definition(event.series_id, event.labels))
-                if size > MAX_PAYLOAD_SIZE:
-                    raise ValueError("series definition too large for the catalog")
+        check_entries_fit(events)
         return encoded
 
     @property

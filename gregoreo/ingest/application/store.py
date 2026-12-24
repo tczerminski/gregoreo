@@ -1390,6 +1390,7 @@ class TimeSeriesStore:
             tuple(admitted.rejected),
             tuple(admitted.duplicates),
             tuple(admitted.not_leader),
+            admitted.series_ids,
         )
 
     def deliver(self) -> None:

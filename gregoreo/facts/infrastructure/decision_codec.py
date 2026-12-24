@@ -58,6 +58,7 @@ from gregoreo.facts.domain.checks import Alert, AlertChanged, Cause, SeriesPhase
 from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
 from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.checks.phases import CODE_PHASE, PHASE_CODE, PhaseEdge, Window
+from gregoreo.facts.domain.series import TooLargeForTheLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.facts.infrastructure.wire import (
     EntryType,
@@ -90,9 +91,11 @@ def encode(event: Decision, back: int | None) -> bytes:
     log can't hold: a decision no sample caused, a BACK outside 1..0xFFFF, a
     string over 0xFFFF bytes, a SINCE or COUNT out of its field's range."""
     # None: no sample before it in the record (CanonicalOrder refuses that
-    # first, so the log never gets here with one).
+    # first, so the log never gets here with one). So what gets here is a sample
+    # whose decisions take more room than BACK can say: too large, like a unit
+    # that ends past the record.
     if back is None or not 1 <= back <= _MAX_BACK:
-        raise ValueError(f"BACK {back} is outside 1..{_MAX_BACK}")
+        raise TooLargeForTheLog(f"BACK {back} is outside 1..{_MAX_BACK}")
     try:
         match event:
             case SeriesPhaseChanged(cause=Cause.SAMPLE, window=Window(since, count)):
