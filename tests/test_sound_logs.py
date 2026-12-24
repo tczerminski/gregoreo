@@ -17,6 +17,7 @@ from typing import Any, override
 import pytest
 
 from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import (
     TORN,
@@ -193,6 +194,8 @@ def test_no_crash_leaves_what_a_reader_refuses(
             READERS["query"](m)
         except LogNotCreated:
             assert written == []
+            # A later generation, finished or not, is only beside a whole segment.
+            assert medium_tools.generations(m) in ([], [catalog_name(0)])
             seen.add("not created")
             return
         # What the refusals rest on, from the files' own records.
