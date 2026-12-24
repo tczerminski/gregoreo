@@ -23,7 +23,7 @@ from gregoreo.facts.domain.port import (
 from gregoreo.gateway.application.ports import Connect, Connection
 from gregoreo.gateway.domain.packing import LabelPairs, ReportedSample, pack
 
-# The most series the table of ids holds. One more clears it, and every series then goes
+# The most entries the table of ids holds. One more clears it, and every series then goes
 # with its labels once more.
 #
 # Options were no limit (a sender whose labels never repeat fills the memory), dropping
@@ -118,9 +118,9 @@ class IngestStream:
             # request's own bytes (no decoding of a known series, but a table for each
             # format; right for a gateway made for speed) or this.
             self.ids: dict[LabelPairs, tuple[int, int]] = {}
-            self.problems: dict[int, ProblemOpen] = {}  # by the fact that opened each
-            # Told before the first acknowledgement, and never read before that.
-            self.owed = Owed(0, 0)
+            self.state: StateOfIngest = Unknown("ingest has acknowledged nothing yet")
+            self._problems: dict[int, ProblemOpen] = {}  # by the fact that opened each
+            self._owed: Owed | None = None  # None until it is told
             self._max_known = max_known
             self._reported = 0  # the number of the last fact settled
 
@@ -132,10 +132,10 @@ class IngestStream:
                 facts, series = sum(len(block.values) for block in frame.blocks), 0
             else:
                 facts, series = sum(len(one.samples) for one in frame.series), len(frame.series)
-            # Whether it went out whole is not asked. After a send that failed, what
-            # `ingest` said before it closed is still there, and may be the one word that
-            # keeps this frame from being sent for ever: that it is to blame.
-            self.connection.send(frame)
+            # After a send that failed, what `ingest` said before it closed is still there,
+            # and may be the one word that keeps this frame from being sent for ever: that
+            # it is to blame. So it is read all the same.
+            whole = self.connection.send(frame)
             while not isinstance(heard := self.connection.receive(), Acknowledged):
                 match heard:
                     case None:
@@ -144,20 +144,23 @@ class IngestStream:
                         told = f"ingest ended the stream (code {code}): {text}"
                         return Blamed(told) if code in _BLAMES else Unsettled(told)
                     case ProblemOpen():
-                        self.problems[heard.problem.id] = heard
+                        self._problems[heard.problem.id] = heard
                     case ProblemClosed(fact):
-                        self.problems.pop(fact, None)
-                    case _:
-                        # Owed. A client's own kinds are in the type, and no connection
-                        # gives one: it skips them.
-                        self.owed = heard if isinstance(heard, Owed) else self.owed
+                        self._problems.pop(fact, None)
+                    case _:  # Owed, the one kind left
+                        self._owed = heard
+            # Each of these is a bug on one side. A frame that did not go out whole cannot
+            # be settled, and "none owed" would be made up here if OWED was never told.
             if (
-                heard.up_to != self._reported + facts
+                not whole
+                or self._owed is None
+                or heard.up_to != self._reported + facts
                 or len(heard.series) != series
                 or not all(1 <= refusal.place <= facts for refusal in heard.refused)
             ):
-                return Unsettled("ingest acknowledged another frame than the one sent")
+                return Unsettled("ingest acknowledged a frame it was not sent, or told no state")
             self._reported = heard.up_to
+            self.state = Known(tuple(self._problems.values()), self._owed)
             if isinstance(frame, LabelledSamples):
                 for one, (series_id, replica) in zip(frame.series, heard.series, strict=True):
                     # The latest id told holds, and 0 is none: an older one goes.
@@ -190,7 +193,7 @@ class IngestStream:
         # With no stream there are no ids either, and the first frame opens one. So a
         # request of which no frame can carry anything is answered without `ingest`.
         packed = pack(samples, stream.ids if stream else {})
-        reasons = list(packed.refused)
+        reasons = packed.refused
         dropped: set[LabelPairs] = set()
         for frame, indices in packed.frames:
             answer = self._report(frame)
@@ -203,7 +206,6 @@ class IngestStream:
                 index = indices[refusal.place - 1]
                 if refusal.code == RefusalCode.SERIES_DROPPED:
                     dropped.add(samples[index][0])
-                    continue
                 # `ingest` sends no text from the 101st refusal of a frame on.
                 code = refusal.code
                 name = code.name if isinstance(code, RefusalCode) else f"refused with code {code}"
@@ -212,7 +214,8 @@ class IngestStream:
             # After the last frame, not at the first refusal: every dropped series of the
             # request is then found in one round, and the sender repeats once.
             stream.forget(dropped)
-            return Unsettled(f"{len(dropped)} series in use were dropped by ingest")
+            # No number: one series can be here under two spellings.
+            return Unsettled("ingest dropped series that this request reports by their ids")
         return SomeRefused(tuple(reasons)) if reasons else Accepted()
 
     def state(self) -> StateOfIngest:
@@ -227,7 +230,7 @@ class IngestStream:
         if isinstance(answer, Blamed):
             return Unknown(answer.text)
         stream, _ = answer
-        return Known(tuple(stream.problems.values()), stream.owed)
+        return stream.state
 
     def close(self) -> None:
         """End the stream, if there is one; `settle` and `state` would open another."""
