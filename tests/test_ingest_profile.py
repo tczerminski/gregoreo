@@ -75,6 +75,17 @@ def test_a_sample_not_written_fails_the_profile(tmp_path: Path) -> None:
         ingest_profile.profile([second, first], tmp_path)
 
 
+@pytest.mark.usefixtures("profilers_off")
+def test_a_profile_that_failed_is_in_the_way_of_no_other(tmp_path: Path) -> None:
+    # A process has one profiler at a time: left on, it would fail the next profile with
+    # an error that says nothing of the sample refused before.
+    first, second = ingest_profile.bodies(series=5, scrapes=2, per_request=5)
+    with pytest.raises(RuntimeError, match="not written"):
+        ingest_profile.profile([second, first], tmp_path)
+    _, _, written = ingest_profile.profile([first, second], tmp_path)
+    assert written == 10
+
+
 def test_main_prints_the_table_and_the_shares(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
