@@ -730,7 +730,8 @@ above stays as it was written, and so does what it decides. Its names are now:
 
 The manifest lists closed segments only, so nothing looked for the active
 one's file. A start now looks for it by name at the end of its read, and refuses
-a log without it. "A newest segment without a whole snapshot" is still a
+a log whose file went meanwhile; the next start does not know of the file and
+does not refuse. "A newest segment without a whole snapshot" is still a
 crash's leftover, if the segment before it ends where it starts. A definition or
 drop of a closed segment that the catalog lacks is refused by `verify` as by a
 start (ADR [0078](0078-a-log-that-lost-data-is-refused.md)). Of the catalog's
