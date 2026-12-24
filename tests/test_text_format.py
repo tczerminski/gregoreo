@@ -7,11 +7,15 @@ the same name and empty values included: what makes a series is `ingest`'s to ju
 """
 
 import math
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from gregoreo.gateway.adapters.http.text_format import parse
 
+ROOT = Path(__file__).resolve().parent.parent
 NOW = 42
 M = (("__name__", "m"),)
 
@@ -95,6 +99,10 @@ def test_spaces_and_tabs_may_stand_between_any_two_parts(line: str) -> None:
         "m 2{c}2",
         "m 2 2{c}x",  # not the last: a "\r" there is of the line's end
         "m 2{c} 2",
+        "m {c}2 2",
+        "m 2 {c}2",
+        "m{{{c}}} 2 2",
+        'm{{a="1",{c}}} 2 2',
         'm{c}{{a="1"}} 2 2',
         'm{{{c}a="1"}} 2 2',
         'm{{a{c}="1"}} 2 2',
@@ -157,6 +165,7 @@ def test_a_comment_is_not_read_whatever_its_bytes() -> None:
         ("m{}", M),
         ('m{a="1",}', (*M, ("a", "1"))),
         ("a:b:c", (("__name__", "a:b:c"),)),
+        (":m1", (("__name__", ":m1"),)),
         ("_m1", (("__name__", "_m1"),)),
         ('m{a=""}', (*M, ("a", ""))),
         ('m{a="1",a="2"}', (*M, ("a", "1"), ("a", "2"))),
@@ -195,6 +204,7 @@ def test_a_brace_needs_no_blank_after_it() -> None:
         'm{1a="1"} 1 5',
         'm{a:b="1"} 1 5',
         'm{é="1"} 1 5',
+        'm{aé="1"} 1 5',
         'm{a="1"b="2"} 1 5',
         'm{a="1",,b="2"} 1 5',
         'm{,a="1"} 1 5',
@@ -204,11 +214,72 @@ def test_a_brace_needs_no_blank_after_it() -> None:
         "1m 1 5",
         "a-b 1 5",
         "é 1 5",
+        "mé 1 5",
+        # Prometheus reads a name and a value here. More likely it is a name that nobody
+        # may have, so the gateway is stricter (docs/adr/0080).
+        "m+1",
+        "m+1 5",
+        "m.5",
+        "m-1",
         "= 1 5",
     ],
 )
 def test_a_line_the_format_does_not_have_is_refused(line: str) -> None:
     _refused(line)
+
+
+def test_only_one_carriage_return_goes_with_the_newline() -> None:
+    _refused("m 1 5\r\r")
+
+
+@pytest.mark.parametrize(
+    ("line", "reason"),
+    [
+        ("m\v1 5", r"expected name{labels} value [timestamp], got 'm\x0b1 5'"),
+        ('m{a="1",b=2} 1 5', "bad labels at 'b=2} 1 5'"),
+        ('m{a="1"} 1 2 3', "expected value [timestamp], got ' 1 2 3'"),
+        ("m 2\v", r"bad value '2\x0b'"),
+        ("m \u0130nf", "bad value '\u0130nf'"),
+        ("m -1e999", "value out of range '-1e999'"),
+        ("m x y", "bad timestamp 'y'"),
+    ],
+)
+def test_a_refusal_quotes_what_is_wrong(line: str, reason: str) -> None:
+    assert _refused(line) == reason
+
+
+@pytest.mark.parametrize(
+    ("line", "before", "quoted"),
+    [
+        ("{x}", "expected name{labels} value [timestamp], got ", "'"),
+        ("m{{{x}}} 1 5", "bad labels at ", "'"),
+        ("m 1 2 {x}", "expected value [timestamp], got ", "'1 2 "),
+        ("m {x}", "bad value ", "'"),
+        ("m 1 {x}", "bad timestamp ", "'"),
+    ],
+)
+def test_what_a_refusal_quotes_is_cut_to_100_characters(
+    line: str, before: str, quoted: str
+) -> None:
+    # A line may be as long as a body, and a sender logs the answer.
+    said = _refused(line.format(x="x" * 1000))
+    assert said == before + quoted + "x" * (100 - len(quoted))
+
+
+def test_a_value_out_of_range_is_cut_too() -> None:
+    assert _refused("m " + "9" * 1000) == "value out of range '" + "9" * 99
+
+
+def test_a_label_value_without_an_end_is_refused_in_one_pass() -> None:
+    # A pattern that gives back what it took tries each way to cut the value in two, and
+    # never ends. It cannot be stopped from a thread, so it has a process of its own.
+    code = (
+        "from gregoreo.gateway.adapters.http.text_format import parse\n"
+        "body = b'm{a=\"' + b'x' * 1_000_000 + b'\\\\n' * 100_000\n"
+        "samples, errors = parse(body, 0)\n"
+        "assert (samples, len(errors)) == ([], 1)\n"
+    )
+    subprocess.run([sys.executable, "-c", code], cwd=ROOT, check=True, timeout=60)
 
 
 # --- values and times ----------------------------------------------------------------------

@@ -123,8 +123,7 @@ def test_a_port_in_use_exits_2(capsys: pytest.CaptureFixture[str], path: Path) -
         assert main(_argv(path, port), on_signal=signals) == 2
     out, err = capsys.readouterr()
     assert out == ""
-    assert err.startswith(f"cannot listen on 127.0.0.1:{port}: ")
-    assert err.count("\n") == 1
+    assert err == f"cannot listen on 127.0.0.1:{port}: Address already in use\n"
     assert signals.handlers == {}
 
 

@@ -83,10 +83,14 @@ TWO_WRITTEN = [("a", 10, 0.5), ("a", 20, 0.7), ("b", 10, 0.95)]
         {"Content-Encoding": " Snappy ", "Content-Type": ""},
         SNAPPY | {"Content-Type": f"{PROTOBUF}; proto=prometheus.WriteRequest"},
         SNAPPY | {"Content-Type": f'{PROTOBUF};proto="prometheus.WriteRequest"'},
+        SNAPPY | {"Content-Type": "Application/X-Protobuf"},
         ZSTD,
         {"Content-Encoding": " ZSTD "},
     ],
-    ids=["snappy", "no-type", "empty-type", "proto", "proto-quoted", "zstd", "zstd-no-type"],
+    ids=[
+        *("snappy", "no-type", "empty-type", "proto", "proto-quoted", "type-in-capitals"),
+        *("zstd", "zstd-no-type"),
+    ],
 )
 def test_a_remote_write_is_written_and_answered_204(
     served: Served, front: Front, headers: Mapping[str, str]
@@ -142,6 +146,8 @@ def test_exemplars_and_metadata_are_skipped(served: Served, front: Front) -> Non
 NOTHING = [
     pytest.param(TEXT, b"", {}, id="empty-text"),
     pytest.param(TEXT, b"# a comment\n\n", {}, id="a-comment"),
+    # The probe is remote write's: here the query says nothing.
+    pytest.param(f"{TEXT}?get_vm_proto_version=1", b"", {}, id="a-probe-of-the-text"),
     pytest.param(WRITE, b"\x00", SNAPPY, id="empty-snappy-block"),
     pytest.param(WRITE, _zstd(b""), ZSTD, id="empty-zstd-frame"),
     pytest.param(WRITE, struct.pack("<II", 0x184D2A50, 3) + b"abc", ZSTD, id="skippable-frame"),
@@ -164,7 +170,7 @@ def test_a_request_without_a_sample_is_204_and_does_not_ask_ingest(
 # --- vmagent's probe -----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("query", ["?get_vm_proto_version=1", "?x=2&get_vm_proto_version=1"])
+@pytest.mark.parametrize("query", ["?get_vm_proto_version=1", "?x=2&get_vm_proto_version=3"])
 def test_vmagent_s_probe_is_answered_1(served: Served, front: Front, query: str) -> None:
     assert front.ask("POST", WRITE + query).said == (200, "1")
     assert served.connects == 0
@@ -177,7 +183,8 @@ def test_a_body_is_a_write_whatever_the_query_says(served: Served, front: Front)
     assert front.ask("POST", target, body, SNAPPY).said == (204, "")
     assert written(served.store) == [("a", 10, 0.5)]
     assert front.ask("POST", target, b"\x05\x00a", SNAPPY).status == 400
-    assert front.ask("POST", f"{WRITE}?x=1").status == 400  # no probe, and no encoding
+    for query in ("x=1", "x=get_vm_proto_version"):  # no probe, and no encoding
+        assert front.ask("POST", f"{WRITE}?{query}").status == 400
 
 
 # --- 400: some samples are refused, the others written -----------------------------------------
@@ -329,8 +336,9 @@ def _dictionary_frame() -> tuple[int, bytes]:
     return dictionary.dict_id(), frame
 
 
-def _wide_window() -> bytes:
-    params = zstandard.ZstdCompressionParameters(window_log=27)  # 128 MiB
+def _window(log: int) -> bytes:
+    """A frame that asks its decoder for a window of 2**log bytes."""
+    params = zstandard.ZstdCompressionParameters(window_log=log)
     compressor = zstandard.ZstdCompressor(compression_params=params).compressobj()
     return compressor.compress(TWO) + compressor.flush()
 
@@ -366,7 +374,11 @@ UNREADABLE = [
     pytest.param(
         DICTIONARY_FRAME, ZSTD, f"zstd frame needs dictionary {DICTIONARY}, gregoreo has none", id="dictionary"
     ),
-    pytest.param(_wide_window(), ZSTD, "too much memory", id="window"),
+    pytest.param(  # the header alone: flags, dictionary 5, a size over the limit
+        b"\x28\xb5\x2f\xfd\xe1\x05" + struct.pack("<Q", MAX_DECOMPRESSED + 1), ZSTD,
+        "zstd frame needs dictionary 5, gregoreo has none", id="dictionary-and-too-large"
+    ),
+    pytest.param(_window(27), ZSTD, "too much memory", id="window"),
     pytest.param(
         _zstd(TWO) + b"junk", ZSTD, "4 bytes after the zstd frame, one frame is expected", id="bytes-after"
     ),
@@ -407,6 +419,10 @@ def test_a_body_that_never_decodes_is_400(
             f"Content-Type 'application/json' is not supported, only {PROTOBUF}",
         ),
         (
+            {"Content-Type": "text/plain ", "Content-Encoding": "gzip"},
+            f"Content-Type 'text/plain' is not supported, only {PROTOBUF}",
+        ),
+        (
             {"Content-Type": "protobuf"},
             f"Content-Type 'protobuf' is not supported, only {PROTOBUF}",
         ),
@@ -415,7 +431,7 @@ def test_a_body_that_never_decodes_is_400(
             "Content-Encoding 'gzip' is not supported, only snappy and zstd",
         ),
     ],
-    ids=["remote-write-2", "json", "no-type-at-all", "gzip"],
+    ids=["remote-write-2", "json", "type-before-encoding", "no-type-at-all", "gzip"],
 )
 def test_a_form_the_gateway_does_not_read_is_415(
     served: Served, front: Front, headers: dict[str, str], reason: str
@@ -423,6 +439,11 @@ def test_a_form_the_gateway_does_not_read_is_415(
     body = encode_write_request([_host("a", (10, 0.5))])
     assert front.write(body, SNAPPY | headers) == (415, f"{reason}\n")
     assert served.connects == 0
+
+
+def test_another_form_is_told_before_a_missing_encoding(front: Front) -> None:
+    # Another form may have no encoding, and a 415 has its sender change the form.
+    assert front.write(TWO, {"Content-Type": "application/json"})[0] == 415
 
 
 @pytest.mark.parametrize("target", [TEXT, WRITE])
@@ -492,13 +513,22 @@ def test_a_body_that_turns_out_too_large_is_413_and_not_decoded_to_its_end(
     assert served.connects == 0
 
 
-def test_a_body_that_decodes_to_the_limit_is_written(served: Served, front: Front) -> None:
+def test_a_window_as_large_as_the_limit_is_read(served: Served, front: Front) -> None:
+    # The window of a body sent as one frame may be as large as the body.
+    assert front.write(_window(26), ZSTD) == (204, "")
+    assert written(served.store) == TWO_WRITTEN
+
+
+@pytest.mark.parametrize("frame", [_streamed, _zstd], ids=["streamed", "declared"])
+def test_a_body_that_decodes_to_the_limit_is_written(
+    served: Served, front: Front, frame: Callable[[bytes], bytes]
+) -> None:
     raw = _raw(_host("a", (10, 0.5)))
     # An unknown field, which a reader skips, up to the limit: a tag and 4 bytes of length.
     size = MAX_DECOMPRESSED - len(raw) - 5
     padded = raw + b"\x7a" + _declares(size) + bytes(size)
     assert len(padded) == MAX_DECOMPRESSED
-    assert front.write(_streamed(padded), ZSTD) == (204, "")
+    assert front.write(frame(padded), ZSTD) == (204, "")
     assert written(served.store) == [("a", 10, 0.5)]
 
 
@@ -520,7 +550,10 @@ def test_a_body_cut_short_is_a_dropped_connection_and_nothing_is_written(
 
 @pytest.mark.parametrize(
     ("method", "target"),
-    [("GET", "/"), ("GET", TEXT), ("GET", WRITE), ("POST", "/health"), ("POST", f"{TEXT}/x")],
+    [
+        *(("GET", "/"), ("GET", TEXT), ("GET", WRITE), ("GET", "/healthz"), ("GET", "/status/x")),
+        *(("POST", "/health"), ("POST", f"{TEXT}/x")),
+    ],
 )
 def test_another_path_is_404(served: Served, front: Front, method: str, target: str) -> None:
     assert front.ask(method, target).said == (404, "not found\n")

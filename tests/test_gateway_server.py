@@ -251,7 +251,9 @@ def test_a_client_gone_is_one_log_line_and_a_bug_a_traceback(
         with caplog.at_level(logging.INFO, logger=http_gateway.__name__):
             assert front.exchange(cut, finish=True) == b""
         [gone] = caplog.records
+        assert gone.levelno == logging.INFO  # it happens every day
         assert "127.0.0.1" in gone.getMessage()
+        assert "19 of 100 bytes" in gone.getMessage()
         assert gone.exc_info is None
         assert capsys.readouterr().err == ""
         assert front.exchange(message("POST", TEXT, TEXTS)) == b""
@@ -266,6 +268,41 @@ def test_a_server_without_a_client_does_not_wait_for_one() -> None:
     # A connection may be gone again when it is accepted, and a wait would not see a stop.
     with scripted() as front:
         in_background(front.server.handle_request).result(WAIT)
+
+
+def test_an_error_that_is_not_the_client_s_is_a_traceback(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with scripted() as front, socket.socket() as request:
+        try:
+            raise OSError("a bug")
+        except OSError:
+            front.server.handle_error(request, ("127.0.0.1", 1))
+    assert "OSError: a bug" in capsys.readouterr().err
+
+
+def test_a_connection_has_one_request(front: Front) -> None:
+    # Kept open, it would hold up every other sender until its timeout.
+    sent = message("POST", TEXT, FIRST.encode()).replace(b"HTTP/1.0", b"HTTP/1.1")
+    heard = front.exchange(sent * 2)
+    assert Reply.read(heard).said == (204, "")
+    assert heard.count(b"HTTP/1.") == 1
+
+
+def test_the_length_of_an_answer_is_in_bytes(front: Front) -> None:
+    reply = front.ask("POST", TEXT, "é 1\n".encode())
+    assert "é" in reply.said[1]
+    assert reply.headers["Content-Length"] == str(len(reply.body))
+
+
+def test_the_server_does_not_look_its_own_name_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    # http.server asks the DNS for it, which takes seconds where the DNS is slow.
+    def lookup(_name: str = "") -> str:
+        raise AssertionError("looked up")
+
+    monkeypatch.setattr(socket, "getfqdn", lookup)
+    with scripted():
+        pass
 
 
 # --- `serve` ------------------------------------------------------------------------------
