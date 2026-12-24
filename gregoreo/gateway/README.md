@@ -126,10 +126,11 @@ decompressed) or 415, and nothing of it is written. The whole table is in
   is found before the next request, and a new one opened.
 - **Memory.** The table of ids takes some 1.5 KB for a series of 8 labels, so 1.5 GB at
   its limit of 1,000,000 entries. It is then cleared. On top of it comes one request at a
-  time. Its peak, per byte of the decoded body: 7 for text lines of 100 bytes, 73 for lines
-  `m 1`, 78 for empty samples in remote write, 120 for lines `x` that are all refused.
+  time. Its peak, per byte of the decoded body: 12 for text lines of about 100
+  bytes with a name, four labels and a timestamp, 76 for lines `m 1`, 82 for empty samples in
+  remote write, 123 for lines `x` that are all refused.
   (Measured 2026-12-24 in the project's container: the peak of a process that decodes 4 MiB and
-  builds the answer, less what it had before.)
+  builds the answer, less what it had with the body alone.)
 - **Senders are trusted.** A body may be 64 MiB decoded, and compresses well: 415 bytes with 2
   million empty samples kept the gateway busy for 19 seconds, and by proportion (not
   run) a few KB that decode to 64 MiB hold it for minutes and take gigabytes. Such senders have to be kept away by what stands in front.

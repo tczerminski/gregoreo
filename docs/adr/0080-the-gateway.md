@@ -274,6 +274,12 @@ And where it reads something else:
   `le="1"` as `le="1.0"`, and `quantile` of a summary likewise. The gateway skips the TYPE line,
   so it cannot know. For a sender: the same bucket sent as text and scraped by Prometheus can be
   two series, `le="1"` and `le="1.0"`.
+- **A NaN has Python's bits**, `0x7ff8000000000000`. Prometheus gives every NaN of a text its
+  own, `0x7ff8000000000001`. `ingest` compares bits, so for a sender: the same NaN sample sent
+  as text and then by remote write is refused the second time (400), not a duplicate.
+- **A NUL byte ends nothing.** At the start of a line, or in a comment, Prometheus takes it for
+  the end of the body and drops the rest without a word. The gateway refuses that line, or skips
+  that comment, and reads on. For a sender: the good lines after it are written.
 
 ### No cap on the lines of a 400
 
