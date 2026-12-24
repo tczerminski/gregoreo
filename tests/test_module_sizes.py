@@ -63,7 +63,8 @@ The ceilings:
   files), listed by name: 600 each;
 - the modules cut out of `log_writer.py` (the open `.col`, the catalog as
   `ingest` changes it), listed by name: 600 each;
-- every module of `deliver`'s hexagon (ADR 0065), listed by name: 600 each.
+- every module of `deliver`'s hexagon (ADR 0065), listed by name: 600 each;
+- every module of the gateway's hexagon, listed by name: 600 each.
 """
 
 from pathlib import Path
@@ -117,6 +118,11 @@ NEW_MODULES = [
     "gregoreo/deliver/application/deliverer.py",
     "gregoreo/deliver/adapters/audit/followed_audit.py",
     "gregoreo/deliver/adapters/journal/journal.py",
+    # The gateway's hexagon.
+    "gregoreo/gateway/domain/packing.py",
+    "gregoreo/gateway/application/ports.py",
+    "gregoreo/gateway/application/ingest_stream.py",
+    "gregoreo/gateway/adapters/port/port_connection.py",
 ]
 
 

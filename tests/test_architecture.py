@@ -2,8 +2,8 @@
 
 gregoreo is one directory per process (docs/adr/0065): `facts/`, the shared
 language, every process imports and that imports none of them; the
-processes `ingest`, `query`, `compact` and `deliver`; the read-only tool
-`verify/`; the launcher `__main__.py`, the one module that wires several
+processes `ingest`, `query`, `compact`, `deliver` and `gateway`; the
+read-only tool `verify/`; the launcher `__main__.py`, the one module that wires several
 processes; and `__init__.py`, which imports nothing, so importing one
 process never loads another (the compaction child imports `ingest`'s
 modules by name and would otherwise load `query` too).
@@ -21,8 +21,8 @@ a dependency of the tests). This module is the checker: `violations()`
 returns one line per broken rule, naming the module, the import (or the
 call, the file) and the rule.
 
-`P` is a process (`ingest`, `query`, `compact`, `deliver`); `X` is `facts`
-or a `P`. What an import names: the module after `import`, the module
+`P` is a process (`ingest`, `query`, `compact`, `deliver`, `gateway`); `X` is
+`facts` or a `P`. What an import names: the module after `import`, the module
 after `from`, and `X.Y` of `from X import Y` when `X.Y` is a module of
 the tree (so `from gregoreo.ingest import infrastructure` is an import of
 `gregoreo.ingest.infrastructure`).
@@ -110,8 +110,8 @@ the tree (so `from gregoreo.ingest import infrastructure` is an import of
     imports either is stale, and refused. The walk also enters the
     `__init__` of every ancestor package of each module it visits, since
     Python runs them on import.
-13. `ingest` has one thread: no module under `gregoreo/ingest/` imports
-    `threading`, `queue`, `concurrent.futures`, `multiprocessing` or
+13. `ingest` and the gateway have one thread each: no module under
+    `gregoreo/ingest/` or `gregoreo/gateway/` (`ONE_THREAD`) imports `threading`, `queue`, `concurrent.futures`, `multiprocessing` or
     `asyncio` (`THREADED`), and none calls `to_thread` or
     `run_in_executor`. A thread a library starts by itself is not seen
     here; tests/test_one_thread.py counts those of the running process.
@@ -131,7 +131,7 @@ import pytest
 from tests.test_check_purity import ESCAPES, followed, imports
 
 ROOT = Path(__file__).resolve().parent.parent
-PROCESSES = ("ingest", "query", "compact", "deliver")
+PROCESSES = ("ingest", "query", "compact", "deliver", "gateway")
 PACKAGES = ("facts", *PROCESSES, "verify")
 # What each package may import from gregoreo (rule 3).
 REACH = {
@@ -154,7 +154,7 @@ RULES = {
     10: "each package has a README.md and docs/, every other directory is a package",
     11: "a term is defined only in the root glossary",
     12: "ingest does not know the .col format",
-    13: "ingest has one thread",
+    13: "ingest and the gateway have one thread each",
 }
 
 # The modules that wire adapters into their process.
@@ -162,6 +162,7 @@ COMPOSITION_ROOTS = {
     "gregoreo.__main__": "ADR 0065: the launcher wires every role",
     # Created by the deliver role; named before it exists.
     "gregoreo.deliver.compose": "ADR 0065: deliver's wiring, which the launcher calls",
+    "gregoreo.gateway.compose": "ADR 0065: the gateway's wiring, which the launcher calls",
 }
 # The modules outside ingest/ that implement a writable mode.
 _SHARED = (
@@ -212,7 +213,9 @@ COL_ALLOWED = {
     ),
 }
 
-# What starts a thread or a pool, or is of use only between threads (rule 13).
+# The processes of one thread (rule 13).
+ONE_THREAD = ("ingest", "gateway")
+# What starts a thread or a pool, or is of use only between threads.
 THREADED = ("threading", "queue", "concurrent", "multiprocessing", "asyncio")
 
 
@@ -506,10 +509,10 @@ def _col(modules: dict[str, Path], targets: dict[str, list[str]]) -> list[str]:
 
 
 def _threads(sources: dict[str, str]) -> list[str]:
-    """Rule 13: nothing under ingest/ imports a module of threads, or hands work to one."""
+    """Rule 13: a process of one thread imports no module of threads, and hands no work to one."""
     wrong = []
     for name, source in sources.items():
-        if not _under(name, "gregoreo.ingest"):
+        if not any(_under(name, f"gregoreo.{process}") for process in ONE_THREAD):
             continue
         wrong += [
             _line(name, f"imports {target!r}", 13)
@@ -542,6 +545,7 @@ def test_every_module_of_the_package_is_scanned() -> None:
         "gregoreo.__main__",
         "gregoreo.facts.domain.checks.check",
         "gregoreo.facts.domain.checks.series_phase_machine",
+        "gregoreo.gateway.application.ingest_stream",
         "gregoreo.ingest.adapters.port.port_server",
         "gregoreo.ingest.adapters.remote_write.http_ingest",
         "gregoreo.query.application.live_shard",
@@ -609,7 +613,8 @@ CLEAN = {
     **{f"gregoreo/{package}/README.md": f"# {package}\n" for package in PACKAGES},
     **{f"gregoreo/{package}/docs/notes.md": "Notes.\n" for package in PACKAGES},
 }
-del CLEAN["gregoreo/deliver/README.md"], CLEAN["gregoreo/deliver/docs/notes.md"]
+for absent in ("deliver", "gateway"):
+    del CLEAN[f"gregoreo/{absent}/README.md"], CLEAN[f"gregoreo/{absent}/docs/notes.md"]
 
 
 def _tree(tmp_path: Path, files: dict[str, str]) -> Path:
@@ -867,6 +872,36 @@ def test_an_application_imports_its_own_layer_and_the_domains(tmp_path: Path) ->
         "# infrastructure/status.py\nX = 'gregoreo.ingest.infrastructure'\n"
     )
     assert _lines(tmp_path, {"gregoreo/ingest/application/a.py": source}) == []
+
+
+GATEWAY = {
+    "gregoreo/gateway/__init__.py": "",
+    "gregoreo/gateway/README.md": "# gateway\n",
+    "gregoreo/gateway/docs/notes.md": "Notes.\n",
+    "gregoreo/gateway/adapters/port/__init__.py": "",
+}
+
+
+@pytest.mark.parametrize("other", ["ingest", "query", "compact", "deliver"])
+def test_the_gateway_imports_no_other_process(tmp_path: Path, other: str) -> None:
+    # It speaks to `ingest` by the port's page alone, as any other client does.
+    target = f"gregoreo.{other}.domain"
+    files = {**GATEWAY, "gregoreo/gateway/adapters/port/x.py": f"import {target}\n"}
+    assert _lines(tmp_path, files) == [_import("gregoreo.gateway.adapters.port.x", target, 3)]
+
+
+def test_the_gateway_s_core_imports_no_adapter_and_its_composition_root_does(
+    tmp_path: Path,
+) -> None:
+    source = "from gregoreo.gateway.adapters.port import x\n"
+    target = "gregoreo.gateway.adapters.port"
+    assert _lines(tmp_path, {**GATEWAY, "gregoreo/gateway/compose.py": source}) == []
+    assert _lines(tmp_path, {**GATEWAY, "gregoreo/gateway/application/a.py": source}) == [
+        _import("gregoreo.gateway.application.a", target, rule) for rule in (5, 6)
+    ]
+    assert _lines(tmp_path, {**GATEWAY, "gregoreo/gateway/domain/a.py": source}) == [
+        _import("gregoreo.gateway.domain.a", target, rule) for rule in (4, 6)
+    ]
 
 
 DELIVER = {
@@ -1352,16 +1387,26 @@ def test_the_failure_names_every_violation(tmp_path: Path) -> None:
         ("def f():\n    import asyncio\n", "asyncio"),
     ],
 )
-def test_ingest_imports_nothing_of_threads(tmp_path: Path, source: str, target: str) -> None:
-    files = {"gregoreo/ingest/infrastructure/x.py": source}
-    assert _lines(tmp_path, files) == [_import("gregoreo.ingest.infrastructure.x", target, 13)]
+def test_a_process_of_one_thread_imports_nothing_of_threads(
+    tmp_path: Path, source: str, target: str
+) -> None:
+    files = {
+        **GATEWAY,
+        "gregoreo/ingest/infrastructure/x.py": source,
+        "gregoreo/gateway/adapters/port/x.py": source,
+    }
+    assert _lines(tmp_path, files) == [
+        _import("gregoreo.gateway.adapters.port.x", target, 13),
+        _import("gregoreo.ingest.infrastructure.x", target, 13),
+    ]
 
 
-def test_ingest_hands_no_work_to_a_thread(tmp_path: Path) -> None:
+@pytest.mark.parametrize("process", ONE_THREAD)
+def test_a_process_of_one_thread_hands_no_work_to_another(tmp_path: Path, process: str) -> None:
     # Through an event loop it was given: no import names a thread.
     source = "async def f(loop):\n    await loop.run_in_executor(None, f)\n    await to_thread(f)\n"
-    lines = _lines(tmp_path, {"gregoreo/ingest/application/x.py": source})
-    subject = "gregoreo.ingest.application.x"
+    lines = _lines(tmp_path, {**GATEWAY, f"gregoreo/{process}/application/x.py": source})
+    subject = f"gregoreo.{process}.application.x"
     assert lines == [
         f"{subject}: calls run_in_executor on line 2 (rule 13: {RULES[13]})",
         f"{subject}: calls to_thread on line 3 (rule 13: {RULES[13]})",

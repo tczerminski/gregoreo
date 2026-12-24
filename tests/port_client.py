@@ -127,12 +127,12 @@ class PortClient:
         self._waiting.append((facts, self._reported, series))
         self.send_bytes(encode(frame))
 
-    def send_bytes(self, data: Buffer) -> None:
+    def send_bytes(self, data: Buffer) -> bool:
         """Send bytes as they are. It reads while it sends, as a client must: `ingest`
         reads nothing more from one whose acknowledgement does not fit the socket.
 
         A stream that has ended takes no bytes: its last frames are still to be read,
-        so that is not an error here."""
+        so that is not an error here. Returns False then, and True once all are sent."""
         rest = memoryview(data)
         while rest:
             try:
@@ -141,9 +141,15 @@ class PortClient:
                 if not self._receive():
                     self._wait(sending=True)
             except ConnectionError:
-                return
+                return False
+        return True
 
     # Receiving --------------------------------------------------------------------
+
+    def over(self) -> bool:
+        """Whether anything has come, asked when no frame waits for its acknowledgement:
+        then it can only be the end of the stream, or `ingest`'s last word before it."""
+        return self._receive()
 
     def read(self) -> Frame | None:
         """The next frame of a kind the page has; None once the stream has ended,

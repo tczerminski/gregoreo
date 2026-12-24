@@ -1,0 +1,193 @@
+"""The `ingest` a test gives the gateway's `IngestStream`: one that says what the test
+wrote, or a real one on the test's own thread.
+
+`IngestStream.settle` waits for an answer. So whatever answers has to act inside the
+gateway's own `send` and `receive`: each class here is behind a `Connection` of the
+gateway's port (gregoreo/gateway/application/ports.py), and no test needs a thread, a
+pause or a real timeout.
+"""
+
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from gregoreo.facts.domain.port import (
+    Acknowledged,
+    Frame,
+    LabelledSamples,
+    Owed,
+    Refusal,
+    Samples,
+    StreamEnded,
+)
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.port_codec import decode, encode, head
+from gregoreo.gateway.application.ingest_stream import IngestStream
+from gregoreo.ingest.application.store import TimeSeriesStore
+from tests.port_client import PortClient
+from tests.port_serving import Loop, port_store
+
+type Heard = Frame | BaseException | None
+
+NONE_OWED = Owed(0, 0)
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What becomes of one frame: whether the send succeeds (or what it raises), then what
+    each `receive` gives, or raises."""
+
+    heard: tuple[Heard, ...]
+    sent: bool | BaseException = True
+
+
+def says(*heard: Heard, sent: bool | BaseException = True) -> Answer:
+    return Answer(heard, sent)
+
+
+def ack(up_to: int, *series: tuple[int, int], refused: tuple[Refusal, ...] = ()) -> Frame:
+    """An acknowledgement as a connection reads it: a code is a `RefusalCode` if it has
+    a name."""
+    data = encode(Acknowledged(up_to, series, refused))
+    return decode(head(data[:8], from_ingest=True), data[8:])
+
+
+class Scripted:
+    """A connection whose `ingest` gives the answers in turn, one a frame.
+
+    It holds the gateway to one frame in flight, to a closed connection being left alone,
+    and to never waiting for what cannot come: each fails the test at the call."""
+
+    def __init__(self, *answers: Answer) -> None:
+        self._answers = deque(answers)
+        self._unheard: deque[Heard] = deque()
+        self._ended = False
+        self.sent: list[Samples | LabelledSamples] = []
+        self.gone = False  # what `over` says: the test ends the stream between requests
+        self.closed = False
+
+    def send(self, frame: Samples | LabelledSamples) -> bool:
+        assert not self.closed, "a frame sent on a closed connection"
+        assert not self._unheard, "a frame sent before the last one was acknowledged"
+        assert self._answers, f"a frame nobody expects: {frame}"
+        self.sent.append(frame)
+        answer = self._answers.popleft()
+        self._unheard.extend(answer.heard)
+        if isinstance(answer.sent, BaseException):
+            raise answer.sent
+        return answer.sent
+
+    def receive(self) -> Frame | None:
+        assert not self.closed, "a closed connection is read"
+        if self._ended and not self._unheard:
+            return None  # the end stays the end, however often it is asked for
+        assert self._unheard, "it waits, and nothing more comes"
+        heard = self._unheard.popleft()
+        if isinstance(heard, BaseException):
+            raise heard
+        self._ended = heard is None or isinstance(heard, StreamEnded)
+        return heard
+
+    def over(self) -> bool:
+        assert not self.closed, "a closed connection is asked whether it is over"
+        return self.gone
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class Connects:
+    """The gateway's `Connect`: the connections given, in turn, or the errors."""
+
+    def __init__(self, *ends: Scripted | OSError) -> None:
+        self._ends = deque(ends)
+        self.made = 0
+
+    def __call__(self) -> Scripted:
+        assert self._ends, "one connect too many"
+        self.made += 1
+        end = self._ends.popleft()
+        if isinstance(end, OSError):
+            raise end
+        return end
+
+
+class Served:
+    """A real store behind a real `PortServer` at `path`, which a test stops and starts.
+
+    It takes its rounds whenever the gateway waits for it: `meanwhile` is what happens
+    then, by default all that `ingest` can do. A test puts in a hang or a crash."""
+
+    class Reached:
+        """A `Connection` over the tests' own client of the port."""
+
+        def __init__(self, served: Served) -> None:
+            self._client = PortClient.connected(served.path, lambda: served.meanwhile())
+            self._frames = served.frames
+
+        def send(self, frame: Samples | LabelledSamples) -> bool:
+            self._frames.append(frame)
+            return self._client.send_bytes(encode(frame))
+
+        def receive(self) -> Frame | None:
+            return self._client.read()
+
+        def over(self) -> bool:
+            return self._client.over()
+
+        def close(self) -> None:
+            self._client.close()
+
+    def __init__(self, path: Path, **settings: Any) -> None:
+        self.path = path
+        self.medium = MemoryMedium()
+        self.connects = 0
+        self.frames: list[Samples | LabelledSamples] = []  # every one the gateway sent
+        self.gateway = IngestStream(self._connect)
+        self.start(**settings)
+
+    def _connect(self) -> Served.Reached:
+        self.connects += 1
+        return self.Reached(self)
+
+    def start(self, **settings: Any) -> None:
+        self.store: TimeSeriesStore = port_store(self.medium, **settings)
+        self.loop = Loop(self.store, self.path)
+        self.meanwhile: Callable[[], object] = self.loop.settle
+        self.stopped = False
+
+    def stop(self) -> None:
+        """`ingest` is gone: its connections end, and nobody listens at the path."""
+        self.meanwhile = lambda: None
+        self.loop.__exit__()
+        self.store.close()
+        self.medium = self.medium.crash()
+        self.stopped = True
+
+    def dies_before_it_acknowledges(self) -> None:
+        """Whatever it is sent next, it writes, and stops with the answer unsent."""
+
+        its = self.loop.listener.accepted[-1]
+
+        def written_and_gone() -> None:
+            while not its.unsent:
+                assert self.loop.round(), "nothing was sent to it"
+            self.stop()
+
+        its.takes = lambda _offered: 0
+        self.meanwhile = written_and_gone
+
+    def lives_on(self) -> None:
+        """Take back what was to happen `meanwhile`, if it has not."""
+        self.loop.listener.accepted[-1].takes = None
+        self.meanwhile = self.loop.settle
+
+    def __enter__(self) -> Served:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.gateway.close()
+        self.loop.__exit__()
+        self.store.close()
