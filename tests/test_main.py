@@ -11,6 +11,7 @@ step (`pytest -m process`, .github/workflows/ci.yml).
 import errno
 import json
 import os
+import re
 import runpy
 import signal
 import socket
@@ -27,6 +28,7 @@ from gregoreo.__main__ import main
 from gregoreo.facts.domain import Recorded
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.series import Sample
+from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.segments import base_of
@@ -38,6 +40,7 @@ from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.verify import LogKeptMoving
 from tests.background import in_background
 from tests.ingest_process import IngestProcess, line_said, run_ingest, series, status, write
+from tests.small_logs import without_record
 from tests.stores import log_of, open_disk_store
 
 CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
@@ -441,6 +444,30 @@ def test_ingest_exits_65_on_a_missing_middle_segment_and_changes_nothing(
     before = contents(data)
     err = refused(capsys, ingest_argv(config, data), code=65)
     assert err.startswith(f"data directory {data}: corrupted log: segment {middle}: ")
+    assert contents(data) == before
+
+
+def test_ingest_exits_65_on_a_catalog_that_lost_an_older_segment_s_drop(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+) -> None:
+    # Started, it would exit 70 at the series' next sample, and again after each
+    # restart. `verify`, which reads the segment, exits 65 too.
+    with open_disk_store(data, segment_size=256) as store:
+        store.append({"__name__": "temp"}, 1, 0.1)
+        store.append({"__name__": "gone"}, 1, 0.1)
+        store.drop_series({"__name__": "gone"}, "")
+        t = 1
+        while len(log_of(store).segments()) < 4:
+            t += 1
+            store.append({"__name__": "temp"}, t, 0.1)
+    with DiskMedium(data, base_of) as medium:
+        # After the header, the end and a definition of each.
+        without_record(medium, catalog_name(0), 4)
+    before = contents(data)
+    err = refused(capsys, ingest_argv(config, data), code=65)
+    assert err.startswith(f"data directory {data}: corrupted log: ")
+    assert re.search(r"segment \d+\b.*\bseries 2\b", err)
+    refused(capsys, ["verify", "--data", str(data)], code=65)
     assert contents(data) == before
 
 

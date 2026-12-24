@@ -12,34 +12,41 @@ from pathlib import Path
 import pytest
 
 from gregoreo.facts.domain import Labels, SeriesDefined, SeriesDropped, SeriesId
+from gregoreo.facts.domain.checks import MalformedState
 from gregoreo.facts.infrastructure.audit_log import AUDIT
-from gregoreo.facts.infrastructure.catalog import catalog_name, catalog_record_entries
+from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium
 from gregoreo.facts.infrastructure.segments import base_of, segment_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.infrastructure.catalog_writer import write_generation
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.log_tools import recovered, refused_as_found
-from tests.medium_tools import PortSpy, append_record, files
+from tests.medium_tools import PortSpy, files
 from tests.small_logs import (
+    NEVER,
     READERS,
     SIZE,
     Clock,
     aged,
+    cataloged,
     end_by_hand,
     host,
     lineage_by_hand,
     newest,
     rolling,
     shorten,
+    starts_of,
     store_on,
     until_it_rolls,
+    without_entry,
+    write,
     write_on,
 )
-from tests.stores import copied, locked_reader, whole_records
+from tests.stores import copied, locked_reader
 
 
 def _refused(reader: str, m: MemoryMedium, match: str) -> None:
@@ -266,20 +273,6 @@ def test_the_least_later_generation_without_a_segment_is_refused(reader: str) ->
 # --- a closed segment's definition or drop that the catalog lacks -----------------------
 
 
-def _without_entry(m: MemoryMedium, catalog: str, lsn: int) -> None:
-    """The catalog written again without its appended record for the event at `lsn`."""
-    kept = [
-        (rtype, payload)
-        for _, rtype, payload in whole_records(m, catalog)
-        if rtype not in (RecordType.DEFINITIONS, RecordType.CATALOG_DROPS)
-        or lsn not in {at for at, _ in catalog_record_entries(rtype, payload)}
-    ]
-    assert len(kept) == len(m.content(catalog)) - 1
-    m.replace(catalog, [])
-    for rtype, payload in kept:
-        append_record(m, catalog, rtype, payload)
-
-
 @pytest.mark.parametrize("kind", [SeriesDefined, SeriesDropped], ids=["definition", "drop"])
 @pytest.mark.parametrize(
     ("where", "readers"),
@@ -304,9 +297,45 @@ def test_a_closed_segment_s_entry_that_the_catalog_lacks_is_refused(
     assert lacking
     for start, lsn in lacking:
         m = copied(log.medium)
-        _without_entry(m, log.catalog, lsn)
+        without_entry(m, log.catalog, lsn)
         # That segment alone, and the entry: it is what to look for in a copy.
         match = rf"^segment {start}\b(?!.*segment \d).*catalog.*\b{lsn}\b"
         refused_as_found(m, match, full_read=True)
         for reader in readers:
             _refused(reader, m, match)
+
+
+# --- an older segment's drop that the catalog lacks -------------------------------------
+
+
+@pytest.mark.parametrize(("lost", "lowest"), [("c", 3), ("h", 8), ("ch", 3)])
+def test_a_drop_of_an_older_segment_that_the_catalog_lacks_is_refused(
+    lost: str, lowest: int
+) -> None:
+    # A start does not read that segment, so the series would be defined again, with no
+    # newest time: its next sample a KeyError, at every start. But a snapshot has the
+    # newest time of every series there is, one written once included.
+    m, clock = MemoryMedium(), Clock(0)
+    drops: dict[str, int] = {}
+    with store_on(m, clock, ttl=NEVER) as store:
+        write(store, clock, "abcdefgh", [])  # series 1 to 8
+        for name in "ch":
+            before = set(cataloged(m))
+            store.drop_series({"host": name}, "")
+            [drops[name]] = cataloged(m) - before
+        while len(starts_of(m)) < 4:
+            write(store, clock, "ab", [])
+    *_, hot, active = starts_of(m)
+    assert max(drops.values()) < hot
+    for name in lost:
+        without_entry(m, catalog_name(0), drops[name])
+    before_start = files(m)
+    match = rf"segment ({hot}|{active})\b.*\bseries {lowest}\b"
+    with pytest.raises(MalformedState, match=match):
+        TimeSeriesStore(LogWriter(m, SIZE), (), None, lambda: 0)
+    with pytest.raises(WALCorrupted, match=match):
+        store_on(m, clock)
+    assert files(m) == before_start
+    # It reads the segment itself, and names that one.
+    holder = max(s for s in starts_of(m) if s <= min(drops[name] for name in lost))
+    _refused("verify", m, rf"segment {holder}\b.*catalog")

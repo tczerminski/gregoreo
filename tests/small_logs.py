@@ -14,7 +14,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.infrastructure import compacted
-from gregoreo.facts.infrastructure.catalog import catalog_name
+from gregoreo.facts.infrastructure.catalog import catalog_name, catalog_record_entries
 from gregoreo.facts.infrastructure.event_log import RecordType, decode_record
 from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
@@ -158,6 +158,35 @@ def write_on(m: MemoryMedium) -> None:
 def shorten(m: MemoryMedium, name: str, by: int) -> None:
     """The file without its last `by` records."""
     m.replace(name, m.content(name)[:-by], base_of(name))
+
+
+def _records(m: Medium, name: str) -> list[tuple[int, int, bytes]]:
+    """A file's records, on any medium."""
+    file = m.open(name, base_of(name))
+    try:
+        return list(file.recover(strict=True))
+    finally:
+        file.close()
+
+
+def without_record(m: Medium, catalog: str, at: int) -> None:
+    """The catalog written again without its record number `at`."""
+    kept = _records(m, catalog)
+    del kept[at]
+    m.delete(catalog)
+    for _, rtype, payload in kept:
+        medium_tools.append_record(m, catalog, rtype, payload)
+
+
+def without_entry(m: Medium, catalog: str, lsn: int) -> None:
+    """The catalog without its appended record for the event at `lsn`."""
+    [at] = [
+        i
+        for i, (_, rtype, payload) in enumerate(_records(m, catalog))
+        if rtype in (RecordType.DEFINITIONS, RecordType.CATALOG_DROPS)
+        and lsn in {of for of, _ in catalog_record_entries(rtype, payload)}
+    ]
+    without_record(m, catalog, at)
 
 
 def end_by_hand(m: MemoryMedium, name: str) -> int:

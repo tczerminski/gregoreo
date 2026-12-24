@@ -4,7 +4,8 @@ A start reads the hot tail and trusts the manifest for every older segment; `ver
 reads all of the log. So `verify` may know more, never less: an operator whose `ingest`
 will not start asks it what is wrong, and "the log is sound" is then a lie. Each file of
 a log is taken away, shortened by each count of its last records, exchanged with each
-other file, and replaced by the same file of another log.
+other file, and replaced by the same file of another log; and the catalog loses each of
+its records alone.
 
 What only `verify` refuses, and what neither can, are listed whole below, each with its
 reason: a new line in either is a decision.
@@ -21,8 +22,18 @@ from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.verify import verify_log
-from tests.medium_tools import files
-from tests.small_logs import NEVER, OTHER, Aged, Clock, aged, rolling, shorten, store_on
+from tests.medium_tools import files, generations
+from tests.small_logs import (
+    NEVER,
+    OTHER,
+    Aged,
+    Clock,
+    aged,
+    rolling,
+    shorten,
+    store_on,
+    without_record,
+)
 from tests.stores import copied
 
 type Damage = tuple[str, str]  # the file, what was done to it
@@ -41,6 +52,12 @@ def _damaged(m: MemoryMedium, other: MemoryMedium) -> Iterator[tuple[Damage, Mem
         replaced = copied(m)
         replaced.replace(name, other.content(name), base_of(name))
         yield (name, "another log's"), replaced
+    # An entry of the catalog alone, whichever segment holds what it names.
+    [catalog] = generations(m)
+    for at in range(len(m.content(catalog)) - 1):
+        lacking = copied(m)
+        without_record(lacking, catalog, at)
+        yield (catalog, f"without record {at}"), lacking
     for a, b in itertools.combinations(m.names(), 2):
         swapped = copied(m)
         swapped.replace(a, m.content(b), base_of(a))
