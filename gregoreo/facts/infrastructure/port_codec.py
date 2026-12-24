@@ -269,6 +269,8 @@ def decode_reported(head: Head, rest: bytes) -> Samples | LabelledSamples:
     """`decode` for `ingest`, which takes only what a client reports; BadFrame (code 2)
     for any other kind, whatever its body. `head` refuses those before the rest is read;
     here the type says so too."""
+    # The `isinstance` is for the type checker, to which `decode` returns any frame. It is
+    # never false once the kind is a client's.
     if head.kind in _FROM_CLIENT and isinstance(
         frame := decode(head, rest), Samples | LabelledSamples
     ):

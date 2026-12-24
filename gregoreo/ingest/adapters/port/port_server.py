@@ -39,8 +39,10 @@ _HEAD_SIZE = 8
 # The most connections at once; one more is accepted and closed without a word.
 #
 # Without a limit, a client that leaks connections takes every descriptor, and the log
-# cannot open its next segment, which ends the process. 64 leaves the log its files under
-# the usual limit of 1,024 descriptors, and holds 16 MiB at most in frames not whole yet.
+# cannot open its next segment, which ends the process. The log holds a descriptor per
+# retained segment, so under the usual limit of 1,024 these 64 leave it some 950; more
+# segments need a higher limit, with the port or without. 64 parts of frames are 16 MiB
+# at most.
 # `ingest` has one thread, so more streams would write no faster: a gateway needs one
 # for each thread of its own, and `deliver` one.
 #
