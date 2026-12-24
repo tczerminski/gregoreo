@@ -34,7 +34,7 @@ from bench.corpus_collect import (
 )
 from bench.images import NODE_EXPORTER_IMAGE, PROMETHEUS_IMAGE, VICTORIA_METRICS_IMAGE
 from bench.remote_write_client import HEADERS, encode_write_request
-from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from tests.unclosed_answers import left_open, server_answering
 
 UP = (("__name__", "up"), ("job", "t"))
