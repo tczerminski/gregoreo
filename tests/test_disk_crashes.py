@@ -35,7 +35,7 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.disk_faults import ALLOCATING, CachingOps, Unsynced, for_each_syscall_failure
 from tests.explain_store import Receipts
 from tests.port_client import StreamOver
-from tests.serving import WAIT, Exited, port_serving
+from tests.serving import WAIT, Exited, serving_port
 from tests.stores import log_of, open_test_store, with_log
 from tests.test_retention import Clock
 
@@ -408,7 +408,7 @@ def _through_ingest(journal: Journal, ops: CachingOps) -> BaseException | None:
     with DiskMedium(ops.root, base_of, ops=ops) as m:
         store = _store(m, clock, Retention(ttl_ms=_TTL))
         journal.opened = len(ops.calls)
-        with port_serving(store) as (client, serving):
+        with serving_port(store) as (client, serving):
             for t in range(1, _LAST + 1):
                 clock.now = t
                 journal.start(("batch", t))

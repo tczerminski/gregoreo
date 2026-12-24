@@ -89,10 +89,6 @@ def _files_closed() -> Iterator[None]:
     assert not left, f"{len(left)} files left open, the first {next(iter(left.values()))}"
 
 
-# What the last tests left in reference cycles is collected while a test can
-# still be failed for it. pytest collects at the end of the process too, and in
-# one process that fails the run; a pytest-xdist worker has sent its last report
-# by then, and the warning is lost.
 @pytest.fixture
 def gateway() -> Iterator[Gateway]:
     """A gateway process that outlives each `ingest` a test starts at its path."""
@@ -100,6 +96,10 @@ def gateway() -> Iterator[Gateway]:
         yield process
 
 
+# What the last tests left in reference cycles is collected while a test can
+# still be failed for it. pytest collects at the end of the process too, and in
+# one process that fails the run; a pytest-xdist worker has sent its last report
+# by then, and the warning is lost.
 @pytest.fixture(scope="session", autouse=True)
 def _garbage_collected_before_the_last_report() -> Iterator[None]:
     yield

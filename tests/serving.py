@@ -73,7 +73,7 @@ def serving_store(
 
 
 @contextlib.contextmanager
-def port_serving(
+def serving_port(
     store: TimeSeriesStore, **options: Any
 ) -> Iterator[tuple[PortClient, Future[None]]]:
     """`start_serving`, with a client of its port; stopped on exit, which must return
