@@ -505,12 +505,7 @@ def handler(
     """A request handler that writes what it decodes to `store`.
 
     `request_timeout`: the socket timeout of each read and write (REQUEST_TIMEOUT).
-    `fail_stop`: ends the process when the log fails (`log_failure_exits`).
-
-    The container tests' request log (tests/containers/conftest.py) is a
-    subclass of this handler that overrides `_read_body` and `_reply`:
-    renaming either breaks it, and so does changing `_reply`'s parameters
-    (its override must take and pass on the same ones)."""
+    `fail_stop`: ends the process when the log fails (`log_failure_exits`)."""
     parser = TextParser()
 
     class Handler(BaseHTTPRequestHandler):
@@ -538,13 +533,53 @@ def handler(
         do_HEAD = do_GET  # http.server's name
 
         def do_POST(self) -> None:  # http.server's name
+            def read_body() -> bytes:
+                """The whole body, read before any answer, unless it is over MAX_BODY.
+
+                Both endpoints read their body here, so both have the same limits."""
+                raw = self.headers.get("Content-Length")
+                if raw is None:
+                    # Without it the body's end is unknown: a chunked body (which
+                    # http.server doesn't decode), or an HTTP/1.0 body that runs
+                    # to the close. Reading none and going on would answer 204
+                    # for samples never read. Options were this, reading to the
+                    # close (a sender keeping the connection open would hang it
+                    # until the timeout), or decoding chunked (code for a form
+                    # no remote write sender uses: they all send the length).
+                    raise Refused(400, "Content-Length is required")
+                try:
+                    length = int(raw)
+                except ValueError:
+                    length = -1
+                if length < 0:
+                    raise Refused(400, f"Content-Length {raw!r} is not a size")
+                if length > MAX_BODY:
+                    # Refused on the header, before a byte is read. The connection
+                    # then closes with the body unread (HTTP/1.0: one request per
+                    # connection), and the sender may see a reset instead of the
+                    # 413. The other option, reading and discarding up to the whole
+                    # body, spends exactly what the limit is there to save.
+                    raise Refused(413, f"body of {length} bytes, limit is {MAX_BODY}")
+                # Read in full even when the headers already refuse the request
+                # (a 415): answering with the body unread could reach the sender
+                # as a reset, which it retries as is, instead of the refusal.
+                body = self.rfile.read(length)
+                if len(body) < length:
+                    # The client closed before the end: it is gone, and nothing of
+                    # its request is decoded. A text body cut anywhere may still
+                    # parse (`m 1 1000` cut to `m 1 10`), as a sample nobody sent.
+                    # Options were a 400, but Prometheus drops a batch on one, and
+                    # resends it after a dropped connection (this).
+                    raise ConnectionResetError(f"{len(body)} of {length} bytes of the body came")
+                return body
+
             path, _, query = self.path.partition("?")
             try:
                 if path == PATH:
-                    text = self._read_body().decode("utf-8", errors="replace")
+                    text = read_body().decode("utf-8", errors="replace")
                     samples, errors = parser.parse(text, time.time_ns() // 1_000_000)
                 elif path == WRITE_PATH:
-                    body = self._read_body()
+                    body = read_body()
                     if not body and "get_vm_proto_version" in parse_qs(query):
                         # vmagent up to v1.115 asks before its first write
                         # which protocol to use: 200 and a number >= 1 means
@@ -569,46 +604,6 @@ def handler(
             with log_failure_exits(fail_stop):
                 result = store.append_batch(samples)
             self._reply(*answer(result, errors))
-
-        def _read_body(self) -> bytes:
-            """The whole body, read before any answer, unless it is over MAX_BODY.
-
-            Both endpoints read their body here, so both have the same limits."""
-            raw = self.headers.get("Content-Length")
-            if raw is None:
-                # Without it the body's end is unknown: a chunked body (which
-                # http.server doesn't decode), or an HTTP/1.0 body that runs
-                # to the close. Reading none and going on would answer 204
-                # for samples never read. Options were this, reading to the
-                # close (a sender keeping the connection open would hang it
-                # until the timeout), or decoding chunked (code for a form
-                # no remote write sender uses: they all send the length).
-                raise Refused(400, "Content-Length is required")
-            try:
-                length = int(raw)
-            except ValueError:
-                length = -1
-            if length < 0:
-                raise Refused(400, f"Content-Length {raw!r} is not a size")
-            if length > MAX_BODY:
-                # Refused on the header, before a byte is read. The connection
-                # then closes with the body unread (HTTP/1.0: one request per
-                # connection), and the sender may see a reset instead of the
-                # 413. The other option, reading and discarding up to the whole
-                # body, spends exactly what the limit is there to save.
-                raise Refused(413, f"body of {length} bytes, limit is {MAX_BODY}")
-            # Read in full even when the headers already refuse the request
-            # (a 415): answering with the body unread could reach the sender
-            # as a reset, which it retries as is, instead of the refusal.
-            body = self.rfile.read(length)
-            if len(body) < length:
-                # The client closed before the end: it is gone, and nothing of
-                # its request is decoded. A text body cut anywhere may still
-                # parse (`m 1 1000` cut to `m 1 10`), as a sample nobody sent.
-                # Options were a 400, but Prometheus drops a batch on one, and
-                # resends it after a dropped connection (this).
-                raise ConnectionResetError(f"{len(body)} of {length} bytes of the body came")
-            return body
 
         def _reply(self, status: int, body: bytes, headers: Iterable[tuple[str, str]] = ()) -> None:
             # Only the headers given: the other answers never had a

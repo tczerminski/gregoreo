@@ -352,9 +352,50 @@ def handler(stream: IngestStream, request_timeout: float) -> type[BaseHTTPReques
         do_HEAD = do_GET  # http.server's name
 
         def do_POST(self) -> None:  # http.server's name
+            def read_body() -> bytes:
+                """The whole body, read before any answer, unless it is over MAX_BODY.
+
+                Every POST, one to an unknown path too, so all have the same limits."""
+                raw = self.headers.get("Content-Length")
+                if raw is None:
+                    # Without it the body's end is unknown: a chunked body (which
+                    # http.server doesn't decode), or an HTTP/1.0 body that runs
+                    # to the close. Reading none and going on would answer 204
+                    # for samples never read. Options were this, reading to the
+                    # close (a sender keeping the connection open would hang it
+                    # until the timeout), or decoding chunked (code for a form
+                    # no remote write sender uses: they all send the length).
+                    raise Refused(400, "Content-Length is required")
+                # ASCII digits, as HTTP has it. Python's `int` alone also takes `1_0` and `+8`,
+                # and refuses over 4,300 digits; 19 are far more than any body has. HTTP allows
+                # blanks around the value, and http.server leaves those after it.
+                digits = raw.strip(" \t")
+                if re.fullmatch(r"[0-9]{1,19}", digits) is None:
+                    raise Refused(400, f"Content-Length {raw!r} is not a size")
+                length = int(digits)
+                if length > MAX_BODY:
+                    # Refused on the header, before a byte is read. The connection
+                    # then closes with the body unread (HTTP/1.0: one request per
+                    # connection), and the sender may see a reset instead of the
+                    # 413. The other option, reading and discarding up to the whole
+                    # body, spends exactly what the limit is there to save.
+                    raise Refused(413, f"body of {length} bytes, limit is {MAX_BODY}")
+                # Read in full even when the path or the headers already refuse the
+                # request (404, 415): answering with the body unread could reach the
+                # sender as a reset, which it retries as is, instead of the refusal.
+                body = self.rfile.read(length)
+                if len(body) < length:
+                    # The client closed before the end: it is gone, and nothing of
+                    # its request is decoded. A text body cut anywhere may still
+                    # parse (`m 1 1000` cut to `m 1 10`), as a sample nobody sent.
+                    # Options were a 400, but Prometheus drops a batch on one, and
+                    # resends it after a dropped connection (this).
+                    raise ConnectionResetError(f"{len(body)} of {length} bytes of the body came")
+                return body
+
             path, _, query = self.path.partition("?")
             try:
-                body = self._read_body()
+                body = read_body()
                 if path == PATH:
                     # The time of the request for a sample without one: this gateway's clock.
                     samples, errors = text_format.parse(body, time.time_ns() // 1_000_000)
@@ -379,47 +420,6 @@ def handler(stream: IngestStream, request_timeout: float) -> type[BaseHTTPReques
                 self._reply(refused.status, (refused.reason + "\n").encode())
                 return
             self._reply(*answer(stream.settle(samples), errors))
-
-        def _read_body(self) -> bytes:
-            """The whole body, read before any answer, unless it is over MAX_BODY.
-
-            Every POST, one to an unknown path too, so all have the same limits."""
-            raw = self.headers.get("Content-Length")
-            if raw is None:
-                # Without it the body's end is unknown: a chunked body (which
-                # http.server doesn't decode), or an HTTP/1.0 body that runs
-                # to the close. Reading none and going on would answer 204
-                # for samples never read. Options were this, reading to the
-                # close (a sender keeping the connection open would hang it
-                # until the timeout), or decoding chunked (code for a form
-                # no remote write sender uses: they all send the length).
-                raise Refused(400, "Content-Length is required")
-            # ASCII digits, as HTTP has it. Python's `int` alone also takes `1_0` and `+8`,
-            # and refuses over 4,300 digits; 19 are far more than any body has. HTTP allows
-            # blanks around the value, and http.server leaves those after it.
-            digits = raw.strip(" \t")
-            if re.fullmatch(r"[0-9]{1,19}", digits) is None:
-                raise Refused(400, f"Content-Length {raw!r} is not a size")
-            length = int(digits)
-            if length > MAX_BODY:
-                # Refused on the header, before a byte is read. The connection
-                # then closes with the body unread (HTTP/1.0: one request per
-                # connection), and the sender may see a reset instead of the
-                # 413. The other option, reading and discarding up to the whole
-                # body, spends exactly what the limit is there to save.
-                raise Refused(413, f"body of {length} bytes, limit is {MAX_BODY}")
-            # Read in full even when the path or the headers already refuse the
-            # request (404, 415): answering with the body unread could reach the
-            # sender as a reset, which it retries as is, instead of the refusal.
-            body = self.rfile.read(length)
-            if len(body) < length:
-                # The client closed before the end: it is gone, and nothing of
-                # its request is decoded. A text body cut anywhere may still
-                # parse (`m 1 1000` cut to `m 1 10`), as a sample nobody sent.
-                # Options were a 400, but Prometheus drops a batch on one, and
-                # resends it after a dropped connection (this).
-                raise ConnectionResetError(f"{len(body)} of {length} bytes of the body came")
-            return body
 
         def _reply(self, status: int, body: bytes, headers: Iterable[tuple[str, str]] = ()) -> None:
             self.send_response(status)
