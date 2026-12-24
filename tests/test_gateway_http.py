@@ -447,12 +447,27 @@ def test_another_form_is_told_before_a_missing_encoding(front: Front) -> None:
 
 
 @pytest.mark.parametrize("target", [TEXT, WRITE])
-@pytest.mark.parametrize("length", ["many", "-1", "1.5", ""])
+@pytest.mark.parametrize(
+    "length",
+    ["many", "-1", "1.5", "", "1_0", "+8", "0xa", "9" * 5_000],
+    ids=lambda length: length[:9],
+)
 def test_a_length_that_is_not_a_size_is_400(
     served: Served, front: Front, target: str, length: str
 ) -> None:
-    reply = front.ask("POST", target, b"", SNAPPY | {"Content-Length": length})
+    # ASCII digits only. Python's `int` also takes `1_0` and `+8`, and refuses more than
+    # 4,300 digits. The body is of a length that a server which takes one of them reads.
+    reply = front.ask("POST", target, b"#" * 10, SNAPPY | {"Content-Length": length})
     assert reply.said == (400, f"Content-Length {length!r} is not a size\n")
+    assert served.connects == 0
+
+
+@pytest.mark.parametrize("target", [TEXT, WRITE])
+def test_a_length_in_other_digits_is_400(served: Served, front: Front, target: str) -> None:
+    # The byte B2 is a superscript two as http.server reads a header: a digit to
+    # `str.isdigit`, and no number to `int`.
+    sent = message("POST", target, b"", SNAPPY | {"Content-Length": "two"}).replace(b"two", b"\xb2")
+    assert Reply.read(front.exchange(sent)).status == 400
     assert served.connects == 0
 
 
@@ -463,7 +478,7 @@ def test_a_missing_length_is_400(served: Served, front: Front, target: str) -> N
     assert served.connects == 0
 
 
-@pytest.mark.parametrize("target", [TEXT, WRITE, f"{WRITE}?get_vm_proto_version=1"])
+@pytest.mark.parametrize("target", [TEXT, WRITE, f"{WRITE}?get_vm_proto_version=1", "/other"])
 def test_a_body_over_the_limit_is_413_and_not_read(
     served: Served, front: Front, target: str
 ) -> None:
@@ -557,4 +572,11 @@ def test_a_body_cut_short_is_a_dropped_connection_and_nothing_is_written(
 )
 def test_another_path_is_404(served: Served, front: Front, method: str, target: str) -> None:
     assert front.ask(method, target).said == (404, "not found\n")
+    assert served.connects == 0
+
+
+def test_the_body_of_a_request_to_another_path_is_read(served: Served, front: Front) -> None:
+    # More than the sockets hold, so the sender gets to the end of it only if it is read.
+    # Unread, it would see a broken pipe, send all of it again, and never learn why.
+    assert front.ask("POST", "/other", b"#" * MAX_BODY).said == (404, "not found\n")
     assert served.connects == 0

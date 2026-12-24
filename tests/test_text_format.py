@@ -1,5 +1,5 @@
-"""Prometheus' text format as the gateway reads it: what Prometheus' own lexer takes, and
-no more (docs/adr/0080).
+"""Prometheus' text format as the gateway reads it: as Prometheus does, but for the
+differences docs/adr/0080 lists.
 
 Each expectation is written by hand from Prometheus' rules (`model/textparse/promlex.l`,
 and Go's `strconv.ParseFloat` for a value). Labels come out as they were written, twice
@@ -109,6 +109,7 @@ def test_spaces_and_tabs_may_stand_between_any_two_parts(line: str) -> None:
         'm{{a={c}"1"}} 2 2',
         'm{{a="1"{c}}} 2 2',
         'm{{a="1",{c}b="2"}} 2 2',
+        'm{{a="1"{c}b="2"}} 2 2',
         'm{{a="1"}}{c}2 2',
     ],
 )
@@ -164,6 +165,9 @@ def test_a_comment_is_not_read_whatever_its_bytes() -> None:
     [
         ("m{}", M),
         ('m{a="1",}', (*M, ("a", "1"))),
+        # The comma between two pairs may be left out, as in Prometheus' `parseLVals`.
+        ('m{a="1"b="2"}', (*M, ("a", "1"), ("b", "2"))),
+        ('m{a="1" b="2",c="3"}', (*M, ("a", "1"), ("b", "2"), ("c", "3"))),
         ("a:b:c", (("__name__", "a:b:c"),)),
         (":m1", (("__name__", ":m1"),)),
         ("_m1", (("__name__", "_m1"),)),
@@ -183,6 +187,14 @@ def test_labels_are_given_as_they_are_written(
     head: str, labels: tuple[tuple[str, str], ...]
 ) -> None:
     assert _read(f"{head} 1 5") == (labels, 5, 1.0)
+
+
+def test_a_newline_ends_the_line_also_inside_a_label_value() -> None:
+    # Prometheus reads on to the closing quote, and has one sample here. In a value a
+    # newline is written `\\n`, so this is a body gone wrong, and each line is read alone.
+    samples, errors = parse(b'm{a="x\nghost 7 5\n"} 1 5\n', NOW)
+    assert samples == [((("__name__", "ghost"),), 5, 7.0)]
+    assert [error.partition(": ")[0] for error in errors] == ["line 1", "line 3"]
 
 
 def test_a_brace_needs_no_blank_after_it() -> None:
@@ -205,9 +217,11 @@ def test_a_brace_needs_no_blank_after_it() -> None:
         'm{a:b="1"} 1 5',
         'm{é="1"} 1 5',
         'm{aé="1"} 1 5',
-        'm{a="1"b="2"} 1 5',
         'm{a="1",,b="2"} 1 5',
+        'm{a="1",,} 1 5',
         'm{,a="1"} 1 5',
+        "m{,} 1 5",
+        'm{"a"="1"} 1 5',  # Prometheus takes a label's name in quotes
         "m} 1 5",
         "m n 1 5",
         'm n{a="1"} 1 5',

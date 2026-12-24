@@ -135,6 +135,19 @@ def test_a_host_that_is_not_this_machine_s_exits_2(
     assert capsys.readouterr().err.startswith("cannot listen on 192.0.2.1:0: ")
 
 
+@pytest.mark.parametrize("port", [70000, -1])
+def test_a_port_nobody_can_have_exits_2(
+    capsys: pytest.CaptureFixture[str], path: Path, port: int
+) -> None:
+    # Python refuses it itself, with an OverflowError, which is no OSError.
+    signals = Signals()
+    assert main(_argv(path, port), on_signal=signals) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert re.fullmatch(rf"cannot listen on 127\.0\.0\.1:{port}: .+\n", err)
+    assert signals.handlers == {}
+
+
 def test_an_os_error_after_binding_is_not_a_usage_error(path: Path) -> None:
     def on_signal(_number: int, _handler: Handler) -> None:
         raise OSError("a bug")

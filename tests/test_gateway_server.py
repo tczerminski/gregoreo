@@ -220,6 +220,9 @@ def test_the_limits_and_the_paths() -> None:
     assert (http_gateway.PATH, http_gateway.WRITE_PATH) == (TEXT, WRITE)
     assert http_gateway.REQUEST_TIMEOUT == 5.0
     assert http_gateway.GatewayServer.request_queue_size == 128
+    # How long the loop waits for a connection: how late it may see a stop, and how often
+    # it wakes with nothing to do.
+    assert http_gateway.GatewayServer.timeout == 0.5
 
 
 @pytest.mark.parametrize(
@@ -262,12 +265,6 @@ def test_a_client_gone_is_one_log_line_and_a_bug_a_traceback(
         # goes on.
         assert ingest.closed
         assert front.text(TEXTS) == (204, "")
-
-
-def test_a_server_without_a_client_does_not_wait_for_one() -> None:
-    # A connection may be gone again when it is accepted, and a wait would not see a stop.
-    with scripted() as front:
-        in_background(front.server.handle_request).result(WAIT)
 
 
 def test_an_error_that_is_not_the_client_s_is_a_traceback(
