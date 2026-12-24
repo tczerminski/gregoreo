@@ -5,8 +5,13 @@ way or the other, and meta.json records which (`protocol`; a run from before
 remote write has none and was fed the text format). The CPU chart's subtitle
 names the input, so it follows that record, as the report's input-path
 sentence does, rather than a fixed wording that is wrong for the other run.
+
+It also says what of gregoreo was measured: `ingest` and the gateway, summed, or the one
+process that a run from before the gateway had.
 """
 
+import csv
+import json
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +19,7 @@ import matplotlib.pyplot as plt
 import pytest
 
 from bench.charts import BLOG
-from bench.stack_report import chart_cpu, stacks, write_report
+from bench.stack_report import chart_cpu, load, stacks, write_report
 
 
 def _rows() -> list[dict[str, Any]]:
@@ -104,3 +109,49 @@ def test_a_report_names_no_scraping_cluster_its_meta_does_not(
 ) -> None:
     # The former key is not read (docs/adr/0073): such a run loses its note.
     assert "scraping cluster" not in _report(tmp_path, fed).lower()
+
+
+# --- the processes of gregoreo -----------------------------------------------------------
+
+
+def _written(results: Path, rows: list[dict[str, Any]]) -> tuple[list[str], str]:
+    """STACK.md of a run read back from its files, as `bench stack-report` reads it: the
+    cells of gregoreo's row with checks, and the caveats."""
+    with open(results / "stack.csv", "w", newline="") as f:
+        # Every column any row has, as a run writes them: the others' cells are empty.
+        out = csv.DictWriter(f, list(dict.fromkeys(key for row in rows for key in row)))
+        out.writeheader()
+        out.writerows(rows)
+    run = {"victoriametrics": "v1", "workload_ticks": 30, "warmup_s": 30, "preset": "test"}
+    (results / "meta.json").write_text(json.dumps(_meta(protocol="remote_write") | run))
+    read, meta = load(results)
+    write_report(results, stacks(read), meta, [])
+    report = (results / "STACK.md").read_text()
+    [row] = [line for line in report.splitlines() if line.startswith("| gregoreo | 1,000 | 10 |")]
+    return [cell.strip() for cell in row.split("|")[1:-1]], report.partition("## Caveats")[2]
+
+
+def test_every_figure_of_gregoreo_covers_ingest_and_the_gateway(tmp_path: Path) -> None:
+    rows = _rows()
+    for row, ingest, gateway in ((rows[0], 0.01, 0.004), (rows[1], 0.02, 0.005)):
+        row |= {"ingest_cpu": ingest, "gateway_cpu": gateway}
+        row |= {"ingest_rss_mib": row.pop("gregoreo_rss_mib"), "gateway_rss_mib": 30.0}
+        del row["gregoreo_cpu"]
+    rows[1]["gateway_rss_mib"] = 32.0
+    cells, caveats = _written(tmp_path, rows)
+    # The checks' part is of both too: (20 + 5) - (10 + 4) and (60 + 32) - (50 + 30).
+    assert cells[3:10] == [
+        *("25", "ingest 20 + gateway 5"),
+        *("92", "ingest 60 + gateway 32"),
+        *("1.0", "11", "12"),
+    ]
+    assert "**gregoreo is two processes**" in caveats
+
+
+def test_a_run_from_before_the_gateway_is_reported_as_the_one_process_it_was(
+    tmp_path: Path,
+) -> None:
+    cells, caveats = _written(tmp_path, _rows())
+    assert cells[3:10] == ["20", "", "60", "", "1.0", "10", "10"]
+    assert "gateway" not in caveats
+    assert "two processes" not in caveats

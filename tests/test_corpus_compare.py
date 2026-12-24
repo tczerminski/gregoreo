@@ -50,7 +50,9 @@ from bench.corpus_compare import (
     write_report,
 )
 from bench.images import VICTORIA_METRICS_IMAGE
+from bench.remote_write_client import encode_write_request
 from gregoreo.facts.infrastructure import wal as wal_module
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from tests.rw_reference import decode_write_request
 
 STALE = 0x7FF0000000000002
@@ -283,6 +285,32 @@ def test_measure_gregoreo_fails_when_a_sample_is_missing(
     monkeypatch.setattr(corpus_compare, "requests", one_request_short)
     corpus = synthetic(4, 40)
     with pytest.raises(AssertionError, match=f"{corpus.samples() - 4} .*{corpus.samples()}"):
+        measure_gregoreo(corpus, 64, tmp_path)
+
+
+@pytest.mark.usefixtures("no_fsync")
+@pytest.mark.parametrize(
+    ("samples", "histograms"),
+    [(((1, 99.5),), 0), ((), 1)],
+    ids=["by the store, a sample older than its series' newest", "by the decoder, a histogram"],
+)
+def test_measure_gregoreo_fails_on_anything_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    samples: tuple[tuple[int, float], ...],
+    histograms: int,
+) -> None:
+    # One more than the corpus has, so the count of the samples held is right all the same:
+    # nothing but the refusal can fail the run.
+    corpus = synthetic(4, 40)
+    real = corpus_compare.requests
+
+    def one_refused(corpus: Corpus, max_samples: int = 2000) -> Iterator[bytes]:
+        yield from real(corpus, max_samples)
+        yield encode_write_request([TimeSeries(corpus.series[0].labels, samples, histograms)])
+
+    monkeypatch.setattr(corpus_compare, "requests", one_refused)
+    with pytest.raises(AssertionError, match="gregoreo refused: "):
         measure_gregoreo(corpus, 64, tmp_path)
 
 

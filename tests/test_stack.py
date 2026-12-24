@@ -25,6 +25,7 @@ from bench.stack import (
 from bench.workload import Anomaly, Workload
 from gregoreo.facts.domain.checks import Check, Duration, Samples
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.domain.label_rules import normalize_labels
 from tests.port_client import socket_directory
 from tests.unclosed_answers import left_open, server_answering
 
@@ -333,17 +334,16 @@ class _Recorder:
 
 
 class _Proc:
-    """subprocess.Popen without a process: keeps its args, is always running until stopped."""
+    """subprocess.Popen without a process: keeps its args, is always running until stopped.
+    Its pid is its place among those started, so that they can be told apart."""
 
     started: ClassVar[list[list[str]]] = []
 
     def __init__(self, args: Iterable[object], **_: object) -> None:
-        import os
-
         self.args = [str(a) for a in args]
-        self.pid = os.getpid()
         self._stopped = False
         _Proc.started.append(self.args)
+        self.pid = len(_Proc.started)
 
     def poll(self) -> int | None:
         return 0 if self._stopped else None
@@ -359,10 +359,10 @@ class _Proc:
 
 
 class _Meter:
-    measured: ClassVar[list[set[str]]] = []
+    measured: ClassVar[list[dict[str, int]]] = []
 
     def __init__(self, procs: Mapping[str, int]) -> None:
-        _Meter.measured.append(set(procs))
+        _Meter.measured.append(dict(procs))
 
     def start(self) -> None:
         pass
@@ -410,7 +410,8 @@ def _decoded(request: tuple[str, Message, bytes]) -> list[tuple[dict[str, str], 
     _, headers, body = request
     samples, errors = decode_write_request(headers, body)
     assert errors == []
-    return [(dict(labels), at, value) for labels, at, value in samples]
+    # The rules `ingest` has for labels: a name sent twice is refused, not lost in a dict.
+    return [(normalize_labels(labels), at, value) for labels, at, value in samples]
 
 
 def test_stack_drives_both_through_api_v1_write(recorder: _Recorder, tmp_path: Path) -> None:
@@ -448,15 +449,28 @@ def test_stack_drives_both_through_api_v1_write(recorder: _Recorder, tmp_path: P
 
     vm_args, node_args, gateway_args = _Proc.started
     # The gateway takes the requests, for the `ingest` that listens on its socket, and
-    # what is measured of gregoreo is both.
+    # what is measured of gregoreo is both, each under its own name.
     [socket] = [a.removeprefix("--socket=") for a in node_args if a.startswith("--socket=")]
     assert gateway_args[1:] == [
         *("-m", "gregoreo", "gateway"),
         *("--socket", socket, "--port", str(recorder.port)),
     ]
-    assert _Meter.measured[-1] == {"ingest", "gateway"}
+    assert _Meter.measured == [{"vm": 1}, {"ingest": 2, "gateway": 3}]
     assert not any(a.startswith(("-dedup", "-relabelConfig")) for a in vm_args)
     assert "--scraping-cluster" not in node_args
+
+
+@pytest.mark.usefixtures("recorder")
+@pytest.mark.parametrize(
+    ("name", "module"), [("ingest", "bench.stack_node"), ("gateway", "gregoreo")]
+)
+def test_a_process_gone_after_the_last_scrape_fails_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, module: str
+) -> None:
+    # Every request was answered, so nothing else says that the figures miss a process.
+    monkeypatch.setattr(_Proc, "poll", lambda proc: 1 if module in proc.args else None)
+    with pytest.raises(RuntimeError, match=f"{name} exited early"):
+        _run_both(tmp_path, Workload.generate("mixed", 5, 30, 7), ticks=1)
 
 
 def test_scraping_cluster_run_sends_two_replicas(recorder: _Recorder, tmp_path: Path) -> None:
