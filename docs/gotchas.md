@@ -17,7 +17,9 @@ those about admission, delivery inside `ingest` and compaction in
 those about the pages, the answers and the followers of `query` in
 [gregoreo/query/docs/gotchas.md](../gregoreo/query/docs/gotchas.md), and
 those about the journal of `deliver` in
-[gregoreo/deliver/docs/gotchas.md](../gregoreo/deliver/docs/gotchas.md). An
+[gregoreo/deliver/docs/gotchas.md](../gregoreo/deliver/docs/gotchas.md), and
+those about the requests that go through the gateway in
+[gregoreo/gateway/docs/gotchas.md](../gregoreo/gateway/docs/gotchas.md). An
 entry that spans packages stays here.
 
 ## Storage

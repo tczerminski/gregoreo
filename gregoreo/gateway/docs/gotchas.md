@@ -32,6 +32,24 @@ in the root [gotchas](../../../docs/gotchas.md).
   `gregoreo/gateway/application/ingest_stream.py`, ADR
   [0080](../../../docs/adr/0080-the-gateway.md).
 
+### A repeated request is refused for a sample that was accepted before
+
+- **You might expect:** a request sent again after a lost acknowledgement gets the answer the
+  first one would have had.
+- **What happens:** not if it brought a failover of a scraping cluster. For example, replica
+  `x` leads, and one request brings `x` at time 11, `y` at 12 and `y` at 20, by when `x` has
+  been silent too long. The sample of `y` at 12 is left out, as `y` does not lead yet; `y`
+  takes over with the one at 20. The acknowledgement is lost and the request comes again.
+  Now `y` leads, so its sample at 12 is judged as the leader's, is older than the one at 20
+  and is refused as late (code 7): a 400 in place of a 204.
+- **What it costs:** nothing is written twice and nothing is lost that was to be written. The
+  sender counts a refused sample.
+- **Why:** who leads is part of what `ingest` knows when a sample comes, and the first
+  request changed it. The rule is `ingest`'s own and holds for its HTTP too. The gateway
+  passes the answer on.
+- **Where:** `ScrapingLeaders`, ADR
+  [0034](../../../docs/adr/0034-ha-pairs-a-leader-per-cluster.md).
+
 ### One new series sends the whole request with labels
 
 - **You might expect:** a series that has its id always goes by id.
@@ -61,10 +79,12 @@ in the root [gotchas](../../../docs/gotchas.md).
   `ingest` at all.
 - **What happens:** the write waits until the frame's deadline and is then unsettled.
   Requests go one at a time, so those behind it wait as well: the k-th hears after k
-  times the timeout.
+  times the timeout. That ends when the connections given up have filled the listener's
+  backlog (129 were counted on Linux). From then on a connect fails at once, and so does
+  the write.
 - **Why:** `ingest` makes its socket before it opens the log, so that a path it cannot use
-  leaves the log untouched. The kernel accepts the connection and the frame, and nothing
-  tells the gateway that nobody reads yet.
+  leaves the log untouched. A connect does not wait for `ingest` to accept it, and the
+  kernel takes the frame, so nothing tells the gateway that nobody reads yet.
 - **Where:** `PortConnection` in
   `gregoreo/gateway/adapters/port/port_connection.py`, ADR
   [0080](../../../docs/adr/0080-the-gateway.md), ADR

@@ -58,20 +58,31 @@ What becomes of a request, and the HTTP status it is meant for:
 
 ## SLA and failure behaviour
 
-- **A good sample is not lost in silence.** The sender is told `Accepted` or
-  `SomeRefused` only when `ingest` has settled every sample. Whatever else happens (no
-  `ingest`, an end, a reset, silence, bytes that do not follow the page) is `Unsettled`,
-  and the sender's repeat writes nothing twice. There is
-  [one exception](docs/gotchas.md#a-good-sample-is-refused-after-its-series-was-dropped-under-two-spellings).
+- **A good sample is lost in two cases only.** The sender is told `Accepted` or
+  `SomeRefused` only when every sample is settled, or could not be put in a frame. No
+  `ingest`, an end, a reset, silence and bytes that do not follow the page are `Unsettled`,
+  and the sender's repeat writes nothing twice. The two cases, both a 400:
+  - **`Blamed`.** `ingest` ended the stream because of a frame (codes 2 to 4). The good
+    samples of that frame, those of the frames after it, and those that got code 14 before
+    it are not written, and the sender does not repeat them. It takes a bug in the gateway,
+    as it judges itself what a frame can carry.
+  - **[A series under two spellings](docs/gotchas.md#a-good-sample-is-refused-after-its-series-was-dropped-under-two-spellings)**
+    that was dropped between two requests.
+
+  A 400 on a repeat is not always a loss: the sample may be in the log already (code 7), or
+  be [one that a failover left out](docs/gotchas.md#a-repeated-request-is-refused-for-a-sample-that-was-accepted-before).
 - **One request at a time, one frame in flight.** The gateway has one thread, as `ingest`
   has.
 - **A frame has 10 seconds** (decided; the timeout is an argument of `connect`, and
   the process that will pass it is not there yet). They cover its send and its
-  acknowledgement, and connecting has as long. Then the stream is closed at once. It
+  acknowledgement, and are the only wait: a connect succeeds or fails at once. Then the
+  stream is closed. The deadline
   bounds the silence of `ingest`, not a request: one of several frames may take longer.
   Three consequences:
   - With an `ingest` that hangs, each request waits its own 10 seconds, one after the
-    other. The k-th sender in the queue hears after k times 10 seconds.
+    other. The k-th sender in the queue hears after k times 10 seconds. Each of these requests
+    leaves a connection that nobody accepted. Once there is no room for more of them (129
+    were counted on Linux), a connect fails, and every further sender gets its 503 at once.
   - While `ingest` recovers its log, its socket listens already. A write then waits 10
     seconds for its 503. It is not refused at once, as it is with no `ingest`.
   - A frame given up may still be written, once `ingest` goes on. The sender's repeat is
@@ -79,7 +90,7 @@ What becomes of a request, and the HTTP status it is meant for:
 - **`ingest` may restart between two requests** and nobody notices: a stream that is over
   is found before the next request, and a new one opened.
 - **Memory.** The table of ids takes some 1.5 KB for a series of 8 labels, so 1.5 GB at
-  its limit of 1,000,000 series. It is then cleared.
+  its limit of 1,000,000 entries. It is then cleared.
 
 ## Running and testing
 

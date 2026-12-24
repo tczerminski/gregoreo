@@ -130,8 +130,10 @@ left to send is answered without `ingest`.
   sender a round, but needs an order between them and later samples of the same series. The
   sender has the request and repeats it anyway.
 
-An acknowledgement that does not fit the frame sent (its number, its count of series, a
-place outside the frame) is a bug on one side. The frame is then not acknowledged.
+An acknowledgement that does not fit is a bug on one side, and the frame is then not
+acknowledged. It does not fit if its number, its count of series or a place is not the
+frame's, if the frame never went out whole, or if it is the stream's first and OWED was not
+told before it. In the last case the gateway would otherwise have to make up what is owed.
 
 ### What belongs to a stream lives and goes with it
 
@@ -154,8 +156,8 @@ stream.
 
 ### One deadline per frame, of 10 seconds
 
-The deadline runs from the start of a frame's send to its acknowledgement, and connecting has
-as long. When it has passed, the stream is closed with nothing more read. A send that fails
+The deadline runs from the start of a frame's send to its acknowledgement. It is the only
+wait: on Linux a connect to a Unix socket succeeds or fails at once. When it has passed, the stream is closed with nothing more read. A send that fails
 because `ingest` is gone does read to the end, within the same deadline, as the reason may
 still be there.
 
@@ -166,7 +168,9 @@ still be there.
 - **A deadline per frame (chosen).**
 
 Consequences: with an `ingest` that hangs, requests wait one after another, so the k-th sender
-hears after k times 10 seconds. While `ingest` recovers its log, its socket listens already,
+hears after k times 10 seconds. That holds while the listener's backlog has room for the
+connections given up (129 were counted on Linux). After that a connect fails, and the 503
+comes at once. While `ingest` recovers its log, its socket listens already,
 and a write waits 10 seconds for its 503.
 
 ### The state of `ingest` is asked for
@@ -182,7 +186,8 @@ the deadline with an `ingest` that hangs.
   `gregoreo/gateway/compose.py`.
 - The limit of a frame's BODY, `MAX_LENGTH`, is in `facts/domain/port.py`, as a domain
   cuts by it and may not import the codec.
-- **A good sample can still be lost with a 400**, in one case. A sender spells one series in
+- **A good sample can still be lost with a 400**, in two cases. One is a frame that is
+  blamed, as said above: it takes a bug in the gateway. In the other a sender spells one series in
   two ways, retention drops the series, and one spelling gets the new id while the other
   keeps the old one. A request with both by id writes the later sample, the earlier one
   gets code 14, and on the repeat it is late. The gateway cannot tell that the two are one

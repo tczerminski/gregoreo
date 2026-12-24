@@ -1440,6 +1440,11 @@ of what a definition may name: each operator with its version and its
 status, `planned` or `implemented`. An operator enters the language only
 through it. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 17
 
+**Outcome (`ingest_stream.Outcome`).** What became of a request at the *gateway*, one of
+four: `Accepted` (every sample *settled*, none refused), `SomeRefused` (every sample
+settled, these refused, each named by its index in the request), *unsettled* or *blamed*.
+→ [ADR 0080](adr/0080-the-gateway.md)
+
 **Override (planned).** "This person instead, from then until then",
 laid on top of an *on-call schedule*. A fact in the WAL, never an edit of
 the schedule. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
@@ -2077,6 +2082,11 @@ exceeds it. A parameter each check states, not an implicit lookback; the
 drop is processed as shard time advances, so it replays the same, and the
 evidence names it. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
+**State of `ingest` (`StateOfIngest`; `Known`, `Unknown`).** What the *gateway* can say of
+`ingest` when asked: its open *problems* and what is *owed*, as told up to the
+*acknowledgement* of a frame sent for the question, or the reason why it is not known. Not
+kept from an earlier frame. → [ADR 0080](adr/0080-the-gateway.md)
+
 **Status board.** What the explorer's pages are: each answers one question
 at first glance (the status page: is anything wrong, and does anyone know?;
 a check's: how is it behaving?; an alert's: why, and who knows?), problems
@@ -2117,9 +2127,11 @@ samples to rebuild the segment. → [ADR 0040](adr/0040-compacted-segments.md)
 **Stream (of the port, `Stream`; `port.StreamEnded` ends one).** The facts of one
 connection to the *ingest port*, in the order sent. It ends with the
 connection and is never resumed; *series ids* and replica numbers told in it
-hold until it ends. No order holds between two streams.
+hold until it ends. No order holds between two streams. The *gateway*'s side of one is
+`IngestStream.Stream`.
 → [`port.md`](../gregoreo/facts/docs/port.md),
-[`ingest/application/stream.py`](../gregoreo/ingest/application/stream.py)
+[`ingest/application/stream.py`](../gregoreo/ingest/application/stream.py),
+[`ingest_stream.py`](../gregoreo/gateway/application/ingest_stream.py)
 
 **Stretched plot (`svg_parts.stretched`, `svg_parts.share`).** The inner SVG
 of a chart or a time strip: the layout's viewBox drawn across the whole
@@ -2134,7 +2146,7 @@ taller. → `query/application/svg_parts.py`,
 **Table of ids (`IngestStream.Stream.ids`, `MAX_KNOWN`).** The *gateway*'s map from a series'
 labels, as the sender gave them, to the *series id* and replica number `ingest` told. One
 series spelled in two ways has two entries. It ends with the *stream*, holds at most
-`MAX_KNOWN` series and is cleared when full. → [ADR 0080](adr/0080-the-gateway.md)
+`MAX_KNOWN` entries and is cleared when full. → [ADR 0080](adr/0080-the-gateway.md)
 
 **Tentative decision.** A *decision* a check's *scratchpad* returns for a sample
 not yet durable, so it can be written in the same record as its sample.
