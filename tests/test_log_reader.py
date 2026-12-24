@@ -1945,6 +1945,7 @@ def test_a_creation_that_fails_and_then_a_close_says_both(
     with pytest.raises(OSError, match=f"injected at {second}") as raised:
         log.recover()
     assert f"injected at {first}" in str(raised.value.__context__)
+    assert not raised.value.__suppress_context__  # and a traceback shows it
     assert spy.left_open == []
     # And the log is created all the same, once it can be.
     for _ in log.recover()[1]:

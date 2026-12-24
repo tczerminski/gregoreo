@@ -5,7 +5,8 @@ reads all of the log. So `verify` may know more, never less: an operator whose `
 will not start asks it what is wrong, and "the log is sound" is then a lie. Each file of
 a log is taken away, shortened by each count of its last records, exchanged with each
 other file, and replaced by the same file of another log; and the catalog loses each of
-its records alone.
+its records alone. All before the read: a file that goes during a start is refused by that
+start alone (tests/test_log_refusals.py, "gone under the lock").
 
 What only `verify` refuses, and what neither can, are listed whole below, each with its
 reason: a new line in either is a decision.
@@ -142,7 +143,9 @@ def test_verify_refuses_whatever_a_start_refuses(*, cut_roll: bool) -> None:
         else _short(last, range(1, 2))
     )
     assert neither == {
-        # The audit may be behind the log: a start writes again what it lacks.
+        # The audit may be behind the log. A start writes again what the hot tail decided;
+        # an entry of an older segment stays lost, unseen: a start does not read that
+        # segment, and `verify` does not derive the audit again.
         *_short(AUDIT, range(1, len(m.content(AUDIT)))),
         # The catalog may be behind by the active segment's definition.
         *_short(log.catalog, range(1, 2)),
