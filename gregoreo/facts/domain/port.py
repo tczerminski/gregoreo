@@ -14,6 +14,11 @@ from enum import IntEnum
 
 from gregoreo.facts.domain.problems import Problem
 
+# The most bytes a BODY may have. It bounds the buffer of a connection, and how
+# long one client's frame keeps `ingest` from the others. Here, not in the codec: a
+# client's domain cuts its facts into frames by it.
+MAX_LENGTH = 262_144
+
 
 class EndCode(IntEnum):
     """Why `ingest` ends a stream: CODE of STREAM_ENDED."""

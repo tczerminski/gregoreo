@@ -24,6 +24,7 @@ from enum import IntEnum
 from gregoreo.facts.domain.events import ErrorValue, QuarantineCause
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.port import (
+    MAX_LENGTH,
     Acknowledged,
     BadFrame,
     Block,
@@ -43,10 +44,6 @@ from gregoreo.facts.domain.problems import Problem, ProblemKind
 
 # MAGIC, VERSION and three zeros: all a client says before its first frame.
 OPENING = b"GREG\x01\0\0\0"
-
-# The most bytes a BODY may have. It bounds the buffer of a connection, and how
-# long one client's frame keeps `ingest` from the others.
-MAX_LENGTH = 262_144
 
 # How much of the refusals' texts is sent: this many bytes of each, on this many
 # refusals of a frame. Without both bounds, a full frame of refused samples would
