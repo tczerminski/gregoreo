@@ -19,7 +19,6 @@ from gregoreo.facts.domain.events import ErrorValue
 from gregoreo.facts.domain.port import (
     Acknowledged,
     Block,
-    Frame,
     LabelledSamples,
     LabelledSeries,
     Owed,
@@ -37,11 +36,12 @@ from gregoreo.gateway.application.ingest_stream import (
     SomeRefused,
     Unsettled,
 )
+from gregoreo.gateway.application.ports import FromIngest
 from gregoreo.ingest.application.store import TimeSeriesStore
 from tests.port_client import PortClient
 from tests.port_serving import Loop, port_store
 
-type Heard = Frame | BaseException | None
+type Heard = FromIngest | BaseException | None
 
 NONE_OWED = Owed(0, 0)
 
@@ -59,11 +59,13 @@ def says(*heard: Heard, sent: bool | BaseException = True) -> Answer:
     return Answer(heard, sent)
 
 
-def ack(up_to: int, *series: tuple[int, int], refused: tuple[Refusal, ...] = ()) -> Frame:
+def ack(up_to: int, *series: tuple[int, int], refused: tuple[Refusal, ...] = ()) -> Acknowledged:
     """An acknowledgement as a connection reads it: a code is a `RefusalCode` if it has
     a name."""
     data = encode(Acknowledged(up_to, series, refused))
-    return decode(head(data[:8], from_ingest=True), data[8:])
+    read = decode(head(data[:8], from_ingest=True), data[8:])
+    assert isinstance(read, Acknowledged)
+    return read
 
 
 class Scripted:
@@ -91,7 +93,7 @@ class Scripted:
             raise answer.sent
         return answer.sent
 
-    def receive(self) -> Frame | None:
+    def receive(self) -> FromIngest | None:
         assert not self.closed, "a closed connection is read"
         if self._ended and not self._unheard:
             return None  # the end stays the end, however often it is asked for
@@ -143,8 +145,10 @@ class Served:
             self._frames.append(frame)
             return self._client.send_bytes(encode(frame))
 
-        def receive(self) -> Frame | None:
-            return self._client.read()
+        def receive(self) -> FromIngest | None:
+            frame = self._client.read()
+            assert not isinstance(frame, Samples | LabelledSamples), "a client's frame"
+            return frame
 
         def over(self) -> bool:
             return self._client.over()

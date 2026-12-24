@@ -371,6 +371,16 @@ def test_an_acknowledgement_of_other_series_leaves_the_request_unsettled(
     assert sent(second) == [labelled(2, A)]
 
 
+def test_labels_that_did_not_go_out_whole_are_not_settled_and_give_no_ids() -> None:
+    first = Scripted(says(NONE_OWED, ack(1, (7, 0)), sent=False))
+    second = Scripted(says(NONE_OWED, ack(1, (17, 0))))
+    stream = IngestStream(Connects(first, second))
+    reason(stream.settle(at(1, A)))
+    assert first.closed
+    assert stream.settle(at(1, A)) == Accepted()
+    assert sent(second) == [labelled(1, A)]
+
+
 def test_the_facts_of_every_frame_of_a_stream_are_counted() -> None:
     # An acknowledgement that would fit a stream with this frame alone does not fit.
     first = knowing(says(ack(4)), says(ack(4)), says(ack(2)))

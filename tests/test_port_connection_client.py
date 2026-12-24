@@ -167,8 +167,8 @@ def test_an_answer_in_parts_is_read_to_its_end_and_no_further(port: Port) -> Non
 def test_a_kind_ingest_has_no_name_for_is_skipped_with_its_body(port: Port, kind: int) -> None:
     ours, its = port.connected()
     # LENGTH 5, so 3 bytes of padding, and a BODY that is no frame of any kind. A client's
-    # own kinds are no answer either.
-    _says(its, bytes([5, 0, 0, 0, kind, 0, 0, 0]) + b"\xff" * 5 + bytes(3), ACK)
+    # own kinds are no answer either. However many come, the answer is after them.
+    _says(its, *[bytes([5, 0, 0, 0, kind, 0, 0, 0]) + b"\xff" * 5 + bytes(3)] * 100, ACK)
     ours.send(NO_FACTS)
     assert ours.receive() == ACK
 
@@ -272,13 +272,24 @@ def test_a_last_word_between_requests_is_over_too(port: Port) -> None:
 
 
 def test_over_does_not_wait(port: Port) -> None:
+    """A thread that waits gives the processor up, and Linux counts that (`ru_nvcsw`): once
+    a call or more, however short the wait. A time would depend on the machine.
+
+    Load does not hide or fake it. A thread the kernel puts aside for another process is
+    counted apart (`ru_nivcsw`), and the count is this thread's alone, so other workers
+    are not in it. What can add to it is a block inside this process: another
+    thread that holds the interpreter's lock, or a page that has to be read. So one round
+    of ten without a wait is enough, where an `over` that waits has none.
+    """
     ours, _ = port.connected()
-    before = resource.getrusage(resource.RUSAGE_THREAD).ru_nvcsw
-    for _ in range(100):
-        assert ours.over() is False
-    # A wait, however short, gives the processor up. Counted, as a time would depend on
-    # the machine.
-    assert resource.getrusage(resource.RUSAGE_THREAD).ru_nvcsw - before < 50
+
+    def waits() -> int:
+        before = resource.getrusage(resource.RUSAGE_THREAD).ru_nvcsw
+        for _ in range(10):
+            assert ours.over() is False
+        return resource.getrusage(resource.RUSAGE_THREAD).ru_nvcsw - before
+
+    assert min(waits() for _ in range(10)) == 0
 
 
 def test_over_works_for_a_descriptor_past_1023(port: Port) -> None:

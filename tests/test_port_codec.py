@@ -614,3 +614,28 @@ def test_any_kind_but_the_two_a_client_sends_is_unknown_whatever_its_body() -> N
             with pytest.raises(port.BadFrame) as bad:
                 port_codec.decode_reported(port_codec.Head(kind, 16), body)
             assert bad.value.code == port.EndCode.UNKNOWN_KIND, kind
+
+
+# --- a frame of `ingest`, as a client reads one -------------------------------------------
+
+
+@pytest.mark.parametrize("name", [n for n, v in GOOD.items() if v["from"] == "ingest"])
+def test_a_told_frame_is_read_as_any_other(name: str) -> None:
+    data = bytes.fromhex(GOOD[name]["bytes"])
+    told = port_codec.decode_told(port_codec.head(data[:8], from_ingest=True), data[8:])
+    assert told is not None
+    assert bits(told) == bits(meant(GOOD[name]["means"]))
+
+
+@pytest.mark.parametrize("kind", ["ACKNOWLEDGED", "STREAM_ENDED", "PROBLEM_OPEN", "OWED"])
+def test_a_bad_told_frame_is_not_skipped(kind: str) -> None:
+    with pytest.raises(port.BadFrame) as bad:
+        port_codec.decode_told(port_codec.Head(KINDS[kind], 1), bytes(8))
+    assert bad.value.code == port.EndCode.BAD_BODY
+
+
+def test_a_client_skips_its_own_kinds_and_the_unknown_whatever_their_body() -> None:
+    named = {"ACKNOWLEDGED", "STREAM_ENDED", "PROBLEM_OPEN", "PROBLEM_CLOSED", "OWED"}
+    for kind in set(range(256)) - {KINDS[name] for name in named}:
+        for body in (b"", bytes(16), b"\xff" * 16):
+            assert port_codec.decode_told(port_codec.Head(kind, len(body)), body) is None, kind

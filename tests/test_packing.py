@@ -210,6 +210,9 @@ def test_one_frame_of_a_request_is_in_memory_at_a_time(
     def alive() -> int:
         return sum(isinstance(one, Samples | LabelledSamples) for one in gc.get_objects())
 
+    # A frame that another test left in a reference cycle would be counted now and freed
+    # later, and the count come out one too low.
+    gc.collect()
     before = alive()
     packed = pack([(A, 1, 1.0)] * (3 * BLOCKFUL), known)
     counts = [alive() - before]
