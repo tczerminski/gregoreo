@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.facts.domain import SeriesDefined, SeriesDropped
+from gregoreo.facts.domain import Labels, SeriesDefined, SeriesDropped, SeriesId
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.catalog import catalog_name, catalog_record_entries
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -29,6 +29,7 @@ from tests.small_logs import (
     Clock,
     aged,
     end_by_hand,
+    host,
     lineage_by_hand,
     newest,
     rolling,
@@ -184,6 +185,35 @@ def test_a_later_generation_without_a_whole_segment_is_refused(reader: str, besi
     else:
         m.replace(segment_name(0), m.content(segment_name(0))[:head])
     _refused(reader, m, r"catalog generation 1000\b")
+
+
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("head", [None, 0, 1], ids=["no segment", "empty segment 0", "its header"])
+@pytest.mark.parametrize("begun", [0, 1, 2], ids=["empty", "header", "cut before its end"])
+def test_a_later_generation_never_finished_without_a_whole_segment_is_refused(
+    reader: str, begun: int, head: int | None
+) -> None:
+    # The first generation is whole, so it is the current one; but a later one is only
+    # begun by a log that has segments, and it is all that says they were lost.
+    m = MemoryMedium()
+    log = recovered(m)
+    log_id = log.log_id
+    log.close()
+    defined = SeriesDefined(SeriesId(1), Labels.of(host("a")))
+    write_generation(m, log_id, 1_000, 7, [(500, defined)]).close()
+    later = m.content(catalog_name(1_000))
+    assert [r[1] for r in later if isinstance(r, tuple)] == [
+        RecordType.CATALOG_HEADER,
+        RecordType.DEFINITIONS,
+        RecordType.CATALOG_END,
+    ]
+    if head is None:
+        m.delete(segment_name(0))
+    else:
+        m.replace(segment_name(0), m.content(segment_name(0))[:head])
+    for torn in ([], [TORN]):
+        m.replace(catalog_name(1_000), [*later[:begun], *torn])
+        _refused(reader, m, r"catalog generation 1000\b")
 
 
 # --- a closed segment's definition or drop that the catalog lacks -----------------------
