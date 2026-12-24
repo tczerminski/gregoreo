@@ -22,8 +22,9 @@ Exit codes:
   file system, a file where `wal/` should be, data inside the config; a
   `--socket` that is taken, too long or something else than a socket; an HTTP
   port in use). One line on stderr naming the path or the port. Nothing is
-  created, but for the HTTP port, which is bound last: the log is open by then,
-  and its first files and the socket's file stay.
+  created, with two exceptions. The HTTP port is bound last: the log is open by
+  then, and its first files stay. And the socket is made before the log is opened,
+  so its file stays whenever the start is refused after it, with 65 and 70 too.
 - 70 (EX_SOFTWARE) after a log failure: fail-stop
   (http_ingest.exit_process), so the supervisor restarts the process and
   recovery replays the log. The same for any other system call that fails

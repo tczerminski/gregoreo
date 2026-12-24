@@ -194,7 +194,8 @@ what changed in `ingest`'s open problems and in what it still owes.
   nothing of the bad frame is written.
 - No acknowledgement means resend on a new connection. A sample already written is
   not written twice.
-- The socket is mode 0600, for the user `ingest` runs as.
+- The socket is mode 0600, for the user `ingest` runs as. Its directory should be one
+  that only this user can write.
 
 Reports of deliveries through the port are planned.
 
@@ -526,7 +527,7 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | 0 | after SIGTERM or SIGINT: the request in hand is finished, the log closes |
-| 2 | it can't start with what it was given: a usage error, a missing or invalid `--config`, a missing, unreadable or unwritable `--data`, a data directory in use, a port in use, a `--socket` that cannot be used; one line on stderr. Nothing is created, but for a port in use, which is found last: the log is open by then, and its first files and the socket's file stay |
+| 2 | it can't start with what it was given: a usage error, a missing or invalid `--config`, a missing, unreadable or unwritable `--data`, a data directory in use, a port in use, a `--socket` that cannot be used; one line on stderr. Nothing is created, with two exceptions. A port in use is found last: the log is open by then, and its first files stay. And the file of `--socket` is made before the log is opened, so it stays whenever the start is refused after it, with 65 and 70 too |
 | 70 | after a log failure (fail-stop; a supervisor restarts it and recovery replays the log), also when the log can't be opened for a disk error such as ENOSPC |
 | 65 | `EX_DATAERR`: the log is corrupted. A restart can't fix it, so tell the supervisor not to restart on 65 (systemd: `RestartPreventExitStatus=65`) and look at the data directory (ADR [0039](adr/0039-the-disk-medium.md)). A log that lost acknowledged data is refused with it too (ADR [0078](adr/0078-a-log-that-lost-data-is-refused.md)). At `segment N, the active one, is gone from the medium`, put the file back in `wal/` before any restart: the next start would accept the log without it |
 | 1 | anything else, with a traceback |

@@ -227,6 +227,21 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** [port.md](../../facts/docs/port.md) ("When the stream ends"),
   `SeriesRegistry`.
 
+### A send on the port fails, and the reason is still there to be read
+
+- **You might expect:** once a send fails (a broken pipe, a reset), the connection has
+  nothing more to say.
+- **What happens:** a frame that does not follow the page ends the stream. `ingest` sends
+  the last acknowledgements and STREAM_ENDED, then closes with the client's later frames
+  unread. A client that had more frames on their way sees its send fail first. What
+  `ingest` said can still be read, up to the end or a reset.
+- **What to do:** after a failed send, read to the end before you open a new stream.
+- **What goes wrong otherwise:** the client does not learn which frame ended the stream. It
+  reports all that is not acknowledged again, that frame first, and so ends every new
+  stream too, for ever. In a gateway that is the stream of every request.
+- **Where:** [port.md](../../facts/docs/port.md) ("When the stream ends"),
+  `Connection.send` in `gregoreo/ingest/adapters/port/port_server.py`.
+
 ### The socket's file is there, and nobody listens
 
 - **You might expect:** the file given to `--socket` exists only while `ingest`

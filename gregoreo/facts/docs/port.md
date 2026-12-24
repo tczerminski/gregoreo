@@ -43,7 +43,8 @@ are written from this page, never from the output of a program.
 ## Connection
 
 - A Unix domain socket, `SOCK_STREAM`, mode 0600, in a directory of its own,
-  so that a client needs no access to the data directory.
+  so that a client needs no access to the data directory. Only `ingest`'s user may be
+  able to write that directory: whoever else can could put another file at the path.
 - The socket's file stays when `ingest` stops, as it does after a crash, and the
   next start replaces it. So the file does not say that `ingest` runs: a connect
   does, and it is refused when nobody listens.
@@ -186,9 +187,15 @@ A sample goes to the series of its id or nowhere. These are code 4:
   label, or only one of the two has a cluster;
 - with scrapers configured, a series whose own labels hold the replica label.
 
-A client that uses what it was told in this stream meets none of them. An id
-learnt in another stream is still the same series, as ids are never reused, but
-a REPLICA is not the same replica.
+Two of the rules here can apply to one sample. A REPLICA not given in this stream
+is code 4 whatever the id, that of a dropped series included. With any other
+REPLICA, the id of a dropped series is refusal 14, and the last two rules are not
+asked.
+
+A client that uses only what it was told in this stream meets none of the four. It
+must not use an id or a REPLICA learnt in another stream. `ingest` cannot always tell:
+ids are never reused, so such an id is taken for the series it always was, though the
+client's labels may name another one by now.
 
 ### LABELLED_SAMPLES (4)
 
@@ -291,9 +298,10 @@ series and its id, so the id alone would not say whose sample it is.
 `ingest` may have restarted with another scrapers' config, under which the same
 labels are another series.
 
-The client counts too. If UP_TO is not the number of the frame's last fact, or
-a refusal's place is not in the frame, one side has a bug: the client closes
-the connection and treats the frame as not acknowledged.
+The client counts too. If UP_TO is not the number of the frame's last fact,
+SERIES_COUNT is not the number of series in its LABELLED_SAMPLES frame (0 for any
+other kind), or a refusal's place is not in the frame, one side has a bug: the
+client closes the connection and treats the frame as not acknowledged.
 
 A fact up to UP_TO that is not listed was accepted. That includes a fact that
 needed no write: a sample already written, or one from a scraper that is not
@@ -337,7 +345,7 @@ repeat to its own source.
 In this order. The first rule that applies gives the code. Rules 1 to 3 and 7 are
 about labels, so a known series has passed them. A rule about the labels refuses
 every sample of the series in the frame. An id of a dropped series is 14 before
-any other rule.
+any rule of this list (see SAMPLES for what ends the stream first).
 
 1. A label name given twice, even with an empty value: 2. A name may be empty.
 2. Labels with an empty value are dropped. An empty value means no label.
@@ -350,7 +358,9 @@ any other rule.
    than the allowed margin is 10.
 6. Not after the newest sample of its series: accepted without a write if the
    same value, bit for bit, is held for that time; 8 if another value is held;
-   7 if none is.
+   7 if none is. Held are the samples of the newest closed segment and the active
+   one, and each series' newest
+   (ADR [0042](../../../docs/adr/0042-local-recovery.md), "Memory is the hot tail").
 7. More than 255 labels: 4. A name or value over 255 bytes: 3.
 8. A time below 0: 11.
 9. The sample, with its series' labels and the decisions it causes, does not
@@ -432,6 +442,14 @@ It can also end without a word: `ingest` crashed, stopped, or could not write
 its log. The client sees the end of the stream or a reset connection, which
 mean the same.
 
+**A send that fails does not mean that `ingest` said nothing.** When a frame ends the
+stream, `ingest` sends STREAM_ENDED and closes, with the client's later frames unread.
+The client's next send then fails, while the acknowledgements of earlier frames and
+STREAM_ENDED are still there to be read. So after a failed send the client reads what is
+left, to the end of the stream or a reset, before it decides what to report again. A
+client that gives up at the failed send never learns which frame was to blame. It
+reports that frame again on every new stream, and each ends in the same way, for ever.
+
 A fact without an acknowledgement then has an unknown fate: it may be written
 or not. The client opens a new connection, whose numbers start at 1 again, and
 reports those facts again in the same order, except a frame that codes 2 to 4
@@ -498,7 +516,8 @@ mention of HTTP.
 
 The client opens the stream and reports two samples of `up{job="api"}`: 1.0
 at time 1000 and 0.0 at time 500. The second is out of order. Nothing is wrong
-with `ingest`.
+with `ingest`. It is a new log, so the series gets the id 1. Times this small need an
+`ingest` without a retention time: with one, both samples would be too old (code 9).
 
 Opening:
 
@@ -536,18 +555,21 @@ ACKNOWLEDGED, once the first sample is synced:
 00 00 00 00 00 00 00 00      none owed
 00 00 00 00 00 00 00 00      no oldest
 
-2e 00 00 00                  length 46
+49 00 00 00                  length 73
 80                           ACKNOWLEDGED
 00 00 00                     zeros
 02 00 00 00 00 00 00 00      settled up to number 2
 01 00 00 00                  1 series
 01 00 00 00                  1 refusal
-07 00 00 00                  id 7
+01 00 00 00                  id 1
 00 00 00 00                  no replica
 02 00 00 00                  place 2
 07 00                        out of order
-0e 00 6e 6f 74 20 61 66 74 65 72 20 31 30 30 30   "not after 1000"
-00 00                        padding
+29 00                        a text of 41 bytes
+73 65 72 69 65 73 20 31 3a 20   "series 1: "
+73 61 6d 70 6c 65 20 61 74 20 35 30 30 20   "sample at 500 "
+69 73 20 6e 6f 74 20 61 66 74 65 72 20 31 30 30 30   "is not after 1000"
+00 00 00 00 00 00 00         padding
 ```
 
 The next sample of the series, 1.0 at time 2000, goes by its id, in SAMPLES:
@@ -560,6 +582,6 @@ d0 07 00 00 00 00 00 00      time 2000
 01 00 00 00                  1 sample
 00 00 00 00                  no replica
 00 00 00 00 00 00 f0 3f      1.0
-07 00 00 00                  id 7
+01 00 00 00                  id 1
 00 00 00 00                  zeros
 ```

@@ -154,6 +154,12 @@ sends a frame of no facts when it wants to know.
 So the rules on labels (ADR 0037) are judged by `ingest`, not by the client. The client
 sends labels as it got them, a name given twice included.
 
+The page also fixes the order of the rules, so that a sample with two faults has one code
+in every implementation. HTTP shares that order, and there it changed the words of some
+400s, not their status. An example is a sample that would elect a scraping leader, with a
+label too long and a time below 0. The answer named the time before, and names the label
+now, as it did for a sample that elects nobody.
+
 ### 256 KiB to a frame
 
 The BODY of a frame has at most 262,144 bytes, which is 21,844 samples by id. The limit
@@ -224,7 +230,8 @@ own (`IngestPort`), as no adapter imports another. It moves out when HTTP goes.
 
 ### The socket's file
 
-- **Mode 0600.** Only the user `ingest` runs as, and root, can connect. That is all
+- **Mode 0600.** Only the user `ingest` runs as, and root, can connect, in a directory
+  nobody else can write (the socket is made and replaced by its name). That is all
   the access control there is, and why a client is trusted, for instance with the
   number of replica names it reports.
 - **It stays after a stop**, as after a crash, and the next start replaces it. A stop

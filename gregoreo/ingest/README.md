@@ -111,7 +111,8 @@ mkdir -p run
 uv run python -m gregoreo ingest --config config --data data --socket run/ingest.sock
 ```
 
-The path is 107 bytes at most, and its directory must exist. The socket is mode
+The path is 107 bytes at most, and its directory must exist and be writable by
+`ingest`'s user only. The socket is mode
 0600: only the user `ingest` runs as (and root) can connect. A socket that another
 process listens on, a file that is no socket, or a symlink is refused with exit 2,
 before the log is opened; a socket left by an `ingest` that is gone is replaced.
