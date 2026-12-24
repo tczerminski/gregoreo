@@ -108,7 +108,7 @@ def test_restart_mid_stream_loses_and_duplicates_nothing(
     gregoreo.stop()  # while Prometheus scrapes and writes
     down_at = metrics_target.scrapes
     eventually(lambda: metrics_target.scrapes >= down_at + 3, what="3 scrapes while down")
-    gregoreo.start()  # the same directory, the same port
+    gregoreo.start()  # the same directory, the same socket: the gateway stayed, and said 503
     up_at = metrics_target.scrapes
     eventually(lambda: _acked_counter(gregoreo) >= up_at + 3, what="3 scrapes after the restart")
 

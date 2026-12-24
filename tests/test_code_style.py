@@ -795,7 +795,7 @@ def test_no_module_takes_a_private_name_of_another() -> None:
 
 
 def test_every_test_class_with_a_private_method_names_its_bases() -> None:
-    # Name the base as the class it is: `class Logged(Handler)`, not a base
+    # Name the base as the class it is: `class Deleting(LogSeries)`, not a base
     # held in a variable, so the guard sees what a test overrides.
     wrong = unresolved_bases(package(), package("tests"))
     assert wrong == [], "\n".join(wrong)
@@ -808,8 +808,6 @@ def test_the_private_methods_tests_override_are_listed() -> None:
     # public API instead, or record why not before adding the row.
     found = private_overrides(package(), {**package("tests"), **package("bench")})
     assert found == [
-        "tests/containers/conftest.py Logged._read_body (Handler)",
-        "tests/containers/conftest.py Logged._reply (Handler)",
         "tests/test_chart_reads.py Deleting._ended (LogSeries)",
         "tests/test_chart_reads.py Removing._ended (LogSeries)",
         "tests/test_decisions_recorded.py BuggyOn66._decide (Check)",

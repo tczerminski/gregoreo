@@ -31,12 +31,14 @@ They take real time (scrapes and sends happen at 1 s intervals), but never
 sleep for a fixed time: `eventually` polls a condition with a deadline.
 """
 
+import contextlib
 import functools
 import http.client
 import itertools
 import json
 import os
 import struct
+import tempfile
 import threading
 import time
 import urllib.error
@@ -44,11 +46,10 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from email.message import Message
-from http.server import HTTPServer
 from pathlib import Path
-from typing import Any, NoReturn, override
+from typing import Any, NoReturn, Self, override
 
 import docker
 import pytest
@@ -80,20 +81,19 @@ from gregoreo.facts.domain.delivery import Delivered, Receipt
 from gregoreo.facts.domain.events import ConfigApplied, Recorded
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.gateway.adapters.http.http_gateway import WRITE_PATH
 from gregoreo.ingest import open_store
-from gregoreo.ingest.adapters.remote_write.http_ingest import (
-    WRITE_PATH,
-    Refused,
-    decode_write_request,
-    serve,
-)
+from gregoreo.ingest.adapters.port.port_server import PortServer, listen
+from gregoreo.ingest.adapters.remote_write.http_ingest import serve
 from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.application.config import Config, load_config
 from gregoreo.ingest.application.delivery import Notifier
 from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.containers.relay import LoggedRequest, relay
 from tests.containers.targets import MetricsTarget
+from tests.ingest_process import Gateway
 from tests.stores import locked_reader
 
 # Pinned by version and digest, as the actions in ci.yml are: a tag can be
@@ -283,24 +283,7 @@ def _contents(entries: Iterator[Recorded], audit: list[Any]) -> WALContents:
     return WALContents(samples, events, sample_at, audit)
 
 
-# --- the server under test ------------------------------------------------------------
-
-
-@dataclass
-class LoggedRequest:
-    """One request gregoreo answered: what the request-log hook saw."""
-
-    path: str
-    query: str
-    content_encoding: str | None
-    status: int
-    body_size: int
-    samples: list[tuple[dict[str, str], int, float]] = field(default_factory=list)
-    # From the request's own BatchResult, when it reached the store: how
-    # many of its samples were already written (a resend), and whether the
-    # answer was a 503 dropped by the test after the write.
-    duplicates: int = 0
-    written: bool = False
+# --- the servers under test ------------------------------------------------------------
 
 
 class Recorder:
@@ -332,23 +315,24 @@ NEVER = {"type": "threshold", "name": "never", "matcher": {"__name__": "up_test"
 
 
 class Gregoreo:
-    """gregoreo serving on 0.0.0.0 on a free port, in a thread, on a store the test reads back.
+    """A gateway, and `ingest` in a thread, on a store the test reads back.
 
-    The store is what `ingest` runs: `open_store` over a `DiskMedium`
-    in the test's directory (`data/`, apart from the config, as `--config`
-    and `--data` are): segments, the series catalog, a snapshot per
-    segment, the hash chain and the audit log, all on real files, fsynced.
-    Segments are kept small, so real traffic rolls them. A restart is a new
-    `DiskMedium` and store on the same directory, what a new process finds.
-    Still in this process, not `python -m gregoreo ingest`, for the hooks
-    (the request log and what its handler answers, `answer`, the
-    `Recorder` notifier, `fail_stop`); the real process has its own
-    end-to-end test. Options were the single file and the memory medium
-    side by side (two logs, the reason the single file went), or this one.
+    The gateway is a process of its own (tests/ingest_process.py), and the senders reach it
+    through `relay`, on 0.0.0.0 on a free port, which logs what passes. Both stay while
+    `ingest` stops and starts.
 
-    `answer`: a test's override of gregoreo's answer, `(headers, path) ->
-    (status, body) or None`, for a request gregoreo would read; the body is
-    read first, as gregoreo does. Used to play a receiver that refuses zstd.
+    `ingest` listens on the gateway's socket. Its store is what `ingest` runs: `open_store` over
+    a `DiskMedium` in the test's directory (`data/`, apart from the config, as `--config` and
+    `--data` are): segments, the series catalog, a snapshot per segment, the hash chain and the
+    audit log, all on real files, fsynced. Segments are kept small, so real traffic rolls them.
+    A restart is a new `DiskMedium` and store on the same directory, what a new process finds.
+    Still in this process, not `python -m gregoreo ingest`, for what the tests see of it (each
+    batch's result, the `Recorder` notifier, `fail_stop`); the real process has its own
+    end-to-end test. Options were the single file and the memory medium side by side (two logs,
+    the reason the single file went), or this one.
+
+    `answer`: a test's override of gregoreo's answer, `(headers, path) -> (status, body) or
+    None`; the body is read first, as gregoreo does. Used to play a receiver that refuses zstd.
 
     `segment_size`: 2 KiB by default (above). `compact`: run segment
     compaction in the background as `ingest` does (`disk_compactor`: a
@@ -360,6 +344,7 @@ class Gregoreo:
         self,
         directory: Path,
         host_alias: str,
+        gateway: Gateway,
         *,
         checks: tuple[dict[str, Any], ...] = (),
         scrapers: Mapping[str, Any] | None = None,
@@ -369,6 +354,7 @@ class Gregoreo:
     ) -> None:
         self.directory = directory
         self.host_alias = host_alias
+        self.gateway = gateway
         self.compact = compact
         # 2 KiB segments by default, so a test's traffic rolls at least one:
         # each segment begins with a snapshot (the scraping leaders, the checks'
@@ -389,13 +375,26 @@ class Gregoreo:
         self.answer = answer
         self.unavailable_until = 0.0
         self.drop_answers_until = 0.0
-        # The BatchResult of the request being served, kept from the store's
-        # `append_batch` for the request log's `_reply`: ingest has one thread.
-        self.batch_result: BatchResult | None = None
+        # What the store said of each frame since the relay last cleared this.
+        self.batches: list[BatchResult] = []
         self.fatal = threading.Event()
-        self.port = 0
+        self._relay = relay(self)
+        self.port = self._relay.server_address[1]
+        self._relaying = threading.Thread(target=self._relay.serve_forever, daemon=True)
+        self._relaying.start()
         self._server: Any = None
         self._thread: threading.Thread | None = None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        try:
+            self.stop()
+        finally:
+            self._relay.shutdown()
+            self._relay.server_close()
+            self._relaying.join(10)
 
     @property
     def write_url(self) -> str:
@@ -416,7 +415,7 @@ class Gregoreo:
         self.drop_answers_until = time.monotonic() + seconds
 
     def start(self) -> None:
-        """Serve; on the port of the last run, if there was one (the senders' config names it)."""
+        """Have `ingest` serve, on the socket of its last run if there was one."""
         assert self._thread is None, "already serving"
         self._server = None
         # Held until stop(): serve closes the store, the opener the medium.
@@ -430,8 +429,8 @@ class Gregoreo:
         append_batch = store.append_batch
 
         def kept(samples: Iterable[tuple[Mapping[str, str], int, float]]) -> BatchResult:
-            self.batch_result = append_batch(samples)
-            return self.batch_result
+            self.batches.append(append_batch(samples))
+            return self.batches[-1]
 
         vars(store)["append_batch"] = kept
         started = threading.Event()
@@ -440,10 +439,7 @@ class Gregoreo:
             self.fatal.set()
             raise SystemExit(70)  # ends this thread alone, and says nothing
 
-        def ready(server: HTTPServer) -> None:
-            # Typed a factory; serve passes its handler class, which is subclassed.
-            assert isinstance(server.RequestHandlerClass, type)
-            server.RequestHandlerClass = _logging(server.RequestHandlerClass, self)
+        def ready(server: Any) -> None:
             self._server = server
             started.set()
 
@@ -451,8 +447,8 @@ class Gregoreo:
             target=serve,
             args=(store,),
             kwargs={
-                "host": "0.0.0.0",  # noqa: S104 (the sender's container reaches it through the host gateway)
-                "port": self.port,
+                "port": 0,  # its own HTTP, which nobody uses here
+                "port_server": PortServer(store, listen(self.gateway.path)),
                 "ready": ready,
                 "fail_stop": fail_stop,
                 "compactor": disk_compactor(store, self.data) if self.compact else None,
@@ -466,7 +462,6 @@ class Gregoreo:
             self._thread = None
             self._release()
             raise AssertionError("gregoreo did not start")
-        self.port = self._server.server_address[1]
 
     def stop(self) -> None:
         """Stop as on SIGTERM: the request in hand is answered, the store is closed."""
@@ -542,79 +537,19 @@ class Gregoreo:
                 log.close()
 
 
-def _logging(Handler: type, gregoreo: Gregoreo) -> type:
-    """The request-log hook: gregoreo's own handler, recording each answer.
-
-    A subclass set in `serve`'s `ready` callback, so production code has no
-    hook for it. It keeps the body that `_read_body` read, and in `_reply`
-    (every answer goes through it, once) records the request with its
-    status; a write answered 204 is decoded again here, so a test knows
-    exactly which samples gregoreo acknowledged.
-
-    `Handler` is the class `http_ingest.handler` made (the server's
-    RequestHandlerClass), named as it is named there: tests/test_code_style.py
-    matches bases by simple name, so it sees that `_read_body` and `_reply`
-    are overridden here and keeps them methods."""
-    # The hooks below override the handler's own methods: if `_read_body` were
-    # ever folded away, the override would silently stop running.
-    assert "_read_body" in vars(Handler), Handler
-    assert "_reply" in vars(Handler), Handler
-
-    class Logged(Handler):  # type: ignore[misc]
-        _body: bytes | None = None
-
-        def do_POST(self) -> None:  # http.server's name
-            if gregoreo.answer is not None:
-                path = self.path.partition("?")[0]
-                override = gregoreo.answer(self.headers, path)
-                if override is not None:
-                    self._body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                    self._reply(*override)
-                    return
-            super().do_POST()
-
-        def _read_body(self) -> bytes:
-            body: bytes = super()._read_body()
-            self._body = body
-            # An empty body is vmagent's question, not a write.
-            if body and time.monotonic() < gregoreo.unavailable_until:
-                raise Refused(503, "unavailable, held by a test")
-            return body
-
-        def _reply(self, status: int, body: bytes, headers: Iterable[tuple[str, str]] = ()) -> None:
-            path, _, query = self.path.partition("?")
-            encoding = self.headers.get("Content-Encoding")
-            result, gregoreo.batch_result = gregoreo.batch_result, None
-            if result is not None and time.monotonic() < gregoreo.drop_answers_until:
-                status, body = 503, b"written, but the answer is dropped by a test\n"
-            logged = LoggedRequest(path, query, encoding, status, len(self._body or b""))
-            if result is not None:
-                logged.written, logged.duplicates = True, len(result.duplicates)
-            if path == WRITE_PATH and status == 204 and self._body:
-                # Decoded once already, by gregoreo, or it would not be a 204.
-                logged.samples, _ = decode_write_request(self.headers, self._body)
-            gregoreo.requests.append(logged)
-            super()._reply(status, body, headers)
-
-    return Logged
-
-
 @pytest.fixture
 def gregoreo_server(tmp_path: Path, host_alias: str) -> Iterator[Callable[..., Gregoreo]]:
     """`gregoreo_server(**options) -> Gregoreo`, started; see `Gregoreo` for the options."""
-    made: list[Gregoreo] = []
+    with contextlib.ExitStack() as stack:
 
-    def make(**options: Any) -> Gregoreo:
-        directory = tmp_path / f"gregoreo{len(made)}"
-        directory.mkdir()
-        server = Gregoreo(directory, host_alias, **options)
-        made.append(server)
-        server.start()
-        return server
+        def make(**options: Any) -> Gregoreo:
+            directory = Path(tempfile.mkdtemp(prefix="gregoreo", dir=tmp_path))
+            gateway = stack.enter_context(Gateway())
+            server = stack.enter_context(Gregoreo(directory, host_alias, gateway, **options))
+            server.start()
+            return server
 
-    yield make
-    for server in made:
-        server.stop()
+        yield make
 
 
 @pytest.fixture

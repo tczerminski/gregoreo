@@ -138,7 +138,6 @@ IGNORES = [
     "tests/test_store_over_a_reader.py: return reader  # type: ignore[return-value]",
     # Stand-ins a type cannot describe.
     # A subclass of a class made at run time.
-    "tests/containers/conftest.py: class Logged(Handler):  # type: ignore[misc]",
     # psutil's Process, whose tuples can't be built.
     "tests/test_stack.py: process: psutil.Process = tree  # type: ignore[assignment]",
     # Nothing behind an HTTP handler's factory: the class reads what it is
