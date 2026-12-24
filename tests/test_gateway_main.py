@@ -144,15 +144,27 @@ def test_a_port_nobody_can_have_exits_2(
     assert main(_argv(path, port), on_signal=signals) == 2
     out, err = capsys.readouterr()
     assert out == ""
-    assert re.fullmatch(rf"cannot listen on 127\.0\.0\.1:{port}: .+\n", err)
+    assert re.fullmatch(rf"cannot listen on 127\.0\.0\.1:{port}: .*0-65535.*\n", err)
     assert signals.handlers == {}
 
 
-def test_an_os_error_after_binding_is_not_a_usage_error(path: Path) -> None:
-    def on_signal(_number: int, _handler: Handler) -> None:
-        raise OSError("a bug")
+def test_a_bug_before_binding_is_not_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, path: Path
+) -> None:
+    def serve(*_: object) -> None:
+        raise RuntimeError("a bug")
 
-    with pytest.raises(OSError, match="a bug"):
+    monkeypatch.setattr(compose, "serve", serve)
+    with pytest.raises(RuntimeError, match="a bug"):
+        main(_argv(path), on_signal=Signals())
+
+
+@pytest.mark.parametrize("bug", [OSError, OverflowError])
+def test_an_error_after_binding_is_not_a_usage_error(path: Path, bug: type[Exception]) -> None:
+    def on_signal(_number: int, _handler: Handler) -> None:
+        raise bug("a bug")
+
+    with pytest.raises(bug, match="a bug"):
         main(_argv(path), on_signal=on_signal)
 
 

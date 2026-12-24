@@ -449,14 +449,14 @@ def test_another_form_is_told_before_a_missing_encoding(front: Front) -> None:
 @pytest.mark.parametrize("target", [TEXT, WRITE])
 @pytest.mark.parametrize(
     "length",
-    ["many", "-1", "1.5", "", "1_0", "+8", "0xa", "9" * 5_000],
-    ids=lambda length: length[:9],
+    ["many ", "-1", "1.5", "", "1_0", "+8", "1 0", "0xa", "9" * 20, "0" * 19 + "5"],
+    ids=lambda length: length or "empty",
 )
 def test_a_length_that_is_not_a_size_is_400(
     served: Served, front: Front, target: str, length: str
 ) -> None:
-    # ASCII digits only. Python's `int` also takes `1_0` and `+8`, and refuses more than
-    # 4,300 digits. The body is of a length that a server which takes one of them reads.
+    # 1 to 19 ASCII digits. Python's `int` also takes `1_0` and `+8`, and refuses more than
+    # 4,300 digits; no body needs 20. The body is of a length that a server which takes one of them reads.
     reply = front.ask("POST", target, b"#" * 10, SNAPPY | {"Content-Length": length})
     assert reply.said == (400, f"Content-Length {length!r} is not a size\n")
     assert served.connects == 0
@@ -471,20 +471,38 @@ def test_a_length_in_other_digits_is_400(served: Served, front: Front, target: s
     assert served.connects == 0
 
 
-@pytest.mark.parametrize("target", [TEXT, WRITE])
+@pytest.mark.parametrize(
+    ("before", "after", "status"),
+    [(b" \t", b"", 204), (b"", b"\t ", 204), (b"", b"\xa0", 400), (b"", b"\x0b", 400)],
+    ids=["before", "after", "no-break-space", "vertical-tab"],
+)
+def test_blanks_may_stand_around_a_length(
+    served: Served, front: Front, before: bytes, after: bytes, status: int
+) -> None:
+    # HTTP allows a space and a tab there, and nothing else that Python takes for a blank.
+    sent = message("POST", TEXT, b'cpu{host="a"} 1 10\n')
+    padded = sent.replace(b"Length: 19", b"Length: " + before + b"19" + after)
+    assert padded != sent
+    assert Reply.read(front.exchange(padded)).status == status
+    assert written(served.store) == ([("a", 10, 1.0)] if status == 204 else [])
+
+
+# Another path too: every body is read before the path is looked at.
+@pytest.mark.parametrize("target", [TEXT, WRITE, "/other"])
 def test_a_missing_length_is_400(served: Served, front: Front, target: str) -> None:
     sent = f"POST {target} HTTP/1.0\r\nContent-Encoding: snappy\r\n\r\n".encode()
     assert Reply.read(front.exchange(sent)).said == (400, "Content-Length is required\n")
     assert served.connects == 0
 
 
+@pytest.mark.parametrize("length", [MAX_BODY + 1, 10**19 - 1])
 @pytest.mark.parametrize("target", [TEXT, WRITE, f"{WRITE}?get_vm_proto_version=1", "/other"])
 def test_a_body_over_the_limit_is_413_and_not_read(
-    served: Served, front: Front, target: str
+    served: Served, front: Front, target: str, length: int
 ) -> None:
     # None of it is sent: a server that read it would wait.
-    reply = front.ask("POST", target, b"", SNAPPY | {"Content-Length": str(MAX_BODY + 1)})
-    assert reply.said == (413, f"body of {MAX_BODY + 1} bytes, limit is {MAX_BODY}\n")
+    reply = front.ask("POST", target, b"", SNAPPY | {"Content-Length": str(length)})
+    assert reply.said == (413, f"body of {length} bytes, limit is {MAX_BODY}\n")
     assert served.connects == 0
 
 

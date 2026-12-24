@@ -267,15 +267,16 @@ def test_a_client_gone_is_one_log_line_and_a_bug_a_traceback(
         assert front.text(TEXTS) == (204, "")
 
 
-def test_an_error_that_is_not_the_client_s_is_a_traceback(
-    capsys: pytest.CaptureFixture[str],
+@pytest.mark.parametrize(("error", "a_bug"), [(BrokenPipeError, False), (OSError, True)])
+def test_only_an_error_that_is_not_the_client_s_is_a_traceback(
+    capsys: pytest.CaptureFixture[str], error: type[OSError], *, a_bug: bool
 ) -> None:
     with scripted() as front, socket.socket() as request:
         try:
-            raise OSError("a bug")
+            raise error("it failed")
         except OSError:
             front.server.handle_error(request, ("127.0.0.1", 1))
-    assert "OSError: a bug" in capsys.readouterr().err
+    assert (f"{error.__name__}: it failed" in capsys.readouterr().err) == a_bug
 
 
 def test_a_connection_has_one_request(front: Front) -> None:
