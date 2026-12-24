@@ -8,6 +8,10 @@
 | WRITABLE | READING   | -               | refused           | CLOSED  |
 | CLOSED   | refused   | -               | refused           | CLOSED  |
 
+A `finish_recovery` that fails leaves READING. While it repairs, the log answers as
+in READ, and takes neither a write nor a second `finish_recovery`: it is WRITABLE
+once every repair is made, so nothing leaves WRITABLE but `recover` and `close`.
+
 And what is asked in each:
 
 | state    | what `recover` makes known | the other reads | writes  |
@@ -498,11 +502,13 @@ def test_a_finish_that_failed_is_not_gone_on_with() -> None:
         try:
             log.finish_recovery()
         except OSError as error:
-            before = files(medium)
+            assert state_of(log) == "READING"
+            before, calls = files(medium), len(spy.calls)
             for refused in (lambda: log.finish_recovery(), lambda: log.append(DROP)):
                 with pytest.raises(RuntimeError):
                     refused()
             assert files(medium) == before
+            assert len(spy.calls) == calls  # not even a repair begun
             failure = str(error).removeprefix("[Errno 5] injected at ")
             for _ in log.recover()[1]:
                 pass
@@ -526,6 +532,49 @@ def test_a_finish_that_failed_is_not_gone_on_with() -> None:
         f"delete {compacted_name(0)}",
         f"append {catalog}",
     ]
+
+
+FINISH = Write("finish_recovery", LogWriter.finish_recovery)
+
+
+@pytest.mark.parametrize("asked", [*WRITES, *IDLE_WRITES, FINISH], ids=_write_id)
+def test_a_log_takes_no_write_while_it_is_repaired(asked: Write) -> None:
+    # Asked at the port, before each call a repair makes there: the tail to append
+    # after may be torn yet, and a repair begun again would be made twice.
+    class AsksBack(PortSpy):
+        asks = False
+
+        @override
+        def called(self, call: str, *, change: bool = False) -> None:
+            super().called(call, change=change)
+            if self.asks:
+                self.asks = False  # not of what the question itself calls
+                assert state_of(driven.log) == "READ"
+                refused(driven, asked.call, "recover" if asked is FINISH else NO_WRITE)
+                asked_at.append(call)
+                self.asks = True
+
+    asked_at: list[str] = []
+    driven = Driven()
+    driven.medium = copied(_to_repair())
+    driven.spy = spy = AsksBack(driven.medium)
+    driven.log = writer(spy)
+    driven.take("recover read")
+    spy.asks = True
+    driven.finish()
+    spy.asks = False
+    active, [catalog] = segment_name(starts()[-1]), generations(_to_repair())
+    assert asked_at == [
+        f"cut_tail {catalog}",
+        f"cut_tail {active}",
+        f"cut_tail {AUDIT}",
+        f"delete {compacted_name(0)}",
+        f"append {catalog}",
+    ]
+    assert state_of(driven.log) == "WRITABLE"
+    assert samples_of(driven.log.replay(0)) == [*WRITTEN, NEW_SERIES]
+    driven.close()
+    assert spy.left_open == []
 
 
 def test_a_finish_that_was_interrupted_is_not_gone_on_with() -> None:
