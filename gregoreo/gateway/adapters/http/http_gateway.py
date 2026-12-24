@@ -76,7 +76,8 @@ WRITE_PATH = "/api/v1/write"
 # 3.14.11): VmHWM of a process that decodes 4 MiB and builds the answer, less what it was
 # before. Those 415 bytes sent to a gateway with a real `ingest` kept it busy for 19 s. So
 # the limits do not stop a hostile sender: by proportion (not run) a few KB that decode to
-# 64 MiB hold the gateway for minutes and take gigabytes. Senders are trusted, as they are with no authentication.
+# 64 MiB hold the gateway for minutes and take gigabytes. Senders are trusted, as
+# there is no authentication.
 MAX_BODY = 32 * 1024 * 1024
 MAX_DECOMPRESSED = 64 * 1024 * 1024
 
