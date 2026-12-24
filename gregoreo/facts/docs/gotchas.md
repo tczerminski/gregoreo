@@ -499,8 +499,10 @@ root [gotchas](../../../docs/gotchas.md).
   entry missing in the middle, wherever it was.
 - **Consequence:** `deliver` follows the audit, so a notification lost there
   before `deliver` journaled it is never delivered.
-- **What to do:** bring `audit.log` back from the newest copy of the same log. A
-  start adds to it only what follows its last entry and is in the hot tail.
+- **What to do:** bring `audit.log` back from the newest copy of the same log, but
+  only if the copy holds more entries than the file it replaces. A start adds to
+  it only what follows its last entry and is in the hot tail, so an older copy
+  can lose more than it brings back.
 - **Why:** a crash leaves the audit behind by the last write at most, and that is
   what a start makes good. What could close it is `verify` deriving the audit
   again over its full read.
