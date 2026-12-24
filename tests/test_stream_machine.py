@@ -228,6 +228,9 @@ class Client:
     def hear(self, answer: Sequence[Any]) -> Acknowledged:
         """Take the frames of one answer; each must change what the client knew."""
         *news, ack = answer
+        kinds = [ProblemOpen, ProblemClosed, Owed]
+        ranks = [kinds.index(type(frame)) for frame in news]
+        assert ranks == sorted(ranks), "a problem that opens, one that closes, what is owed"
         for frame in news:
             match frame:
                 case ProblemOpen(problem):

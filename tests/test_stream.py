@@ -62,6 +62,7 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.faults import for_each_failure
 from tests.medium_tools import PortSpy, files
 from tests.stores import events_from, log_of, open_test_store, whole_records
+from tests.traced_memory import traced_peak
 
 CPU = {"__name__": "cpu"}
 MEM = {"__name__": "mem"}
@@ -376,6 +377,19 @@ def test_a_rule_about_the_labels_refuses_every_sample_of_the_series() -> None:
         none = (0, 0)
         assert ack.series == (none, (cpu, 0), none, none, none, none, none, (cpu, 0), none)
         assert _written(store) == [(cpu, 1, 1.0), (cpu, 2, 1.0)]
+
+
+def test_an_error_the_page_has_no_code_for_is_not_acknowledged() -> None:
+    # No sender's bytes decode to such a label: it stands for a bug. A code for it would
+    # make the client drop a sample nobody judged, so there is no answer at all, and
+    # what the frame wrote is written once when it is sent again.
+    with _open() as store:
+        bug = _labelled((CPU, (1, 1.0)), ({**MEM, "host": "\ud800"}, (1, 1.0)))
+        with pytest.raises(TypeError, match="no refusal code"):
+            Stream(store).take(bug)
+        ack = _ack(Stream(store), _labelled((CPU, (1, 1.0)), (MEM, (1, 1.0))))
+        assert (ack.up_to, ack.refused) == (2, ())
+        assert _written(store) == [(1, 1, 1.0), (_ids(store)[Labels.of(MEM)], 1, 1.0)]
 
 
 def test_a_frame_of_nothing_but_bad_labels_is_acknowledged() -> None:
@@ -916,7 +930,10 @@ def _lsn(store: TimeSeriesStore, labels: Mapping[str, str], time: int) -> int:
 
 
 def _same(news: list[Frame], *expected: Frame) -> None:
-    """Each frame once, in any order: the page gives none among them."""
+    """Each frame once: the open problems, then the closed ones, then what is owed. The
+    order of several open ones, or of several closed ones, is left open."""
+    kinds = [ProblemOpen, ProblemClosed, Owed]
+    assert [type(frame) for frame in news] == sorted(map(type, expected), key=kinds.index)
     assert sorted(map(repr, news)) == sorted(map(repr, expected))
 
 
@@ -994,6 +1011,19 @@ def test_a_delivery_problem_opens_grows_and_closes() -> None:
         assert len(_events(store, DeliveryRestored)) == 1
         _same(news, ProblemClosed(opened), NOTHING_OWED)
         assert _news(stream) == []
+
+
+def test_a_problem_that_opens_is_told_before_the_one_that_closes_in_the_same_frame() -> None:
+    # The notifier is back and a check raises, both in one frame. A client that acts on
+    # each frame as it comes never sees a moment without a problem.
+    outbox = Outbox(down=True)
+    with _open(projections=[Buggy()], notifier=outbox) as store:
+        stream = Stream(store)
+        stream.take(_labelled((_host("a"), (1, 99.0))))
+        outage = _outage(store).problem.id
+        outbox.down = False
+        news = _news(stream, _labelled((_host("a"), (2, POISON))))
+        assert news == [_quarantine(store, 1), ProblemClosed(outage), NOTHING_OWED]
 
 
 def test_what_changed_between_two_frames_is_told_with_the_next_one_also_an_empty_one() -> None:
@@ -1089,6 +1119,41 @@ def test_a_cause_that_is_not_a_number_is_told_once() -> None:
         assert news.problem.cause is not None
         assert math.isnan(news.problem.cause.value)
         assert _news(stream) == []
+
+
+def test_an_idle_frame_costs_the_same_however_much_is_owed() -> None:
+    # `ingest` looks at what is owed for every frame, and has no notifier yet, so what is
+    # owed only grows. It needs the count and the oldest, never the notifications.
+    def held(owed: int) -> int:
+        with _open(projections=[Buggy()], notifier=Outbox(down=True)) as store:
+            stream = Stream(store)
+            fired = _labelled(*((_host(f"h{i}"), (1, 99.0)) for i in range(owed)))
+            news = _news(stream, fired)
+            _same(news, _outage(store), Owed(owed, _lsn(store, _host("h0"), 1)))
+            answer, peak = traced_peak(lambda: stream.take(NO_FACTS))
+            assert answer == [Acknowledged(owed, (), ())]
+            return peak
+
+    # A copy of the longer list is 16,000 bytes. The slack is for the numbers themselves.
+    assert held(2_000) < held(10) + 1_000
+
+
+def test_an_idle_frame_costs_the_same_however_many_alerts_a_quarantined_check_closed() -> None:
+    # The alerts still open are counted. Going through the others is accepted, as a
+    # quarantine is rare; a sorted copy of them is not.
+    def held(closed: int) -> int:
+        with _open(projections=[Buggy()], notifier=Outbox()) as store:
+            stream = Stream(store)
+            hosts = [_host(f"h{i}") for i in range(closed)]
+            stream.take(_labelled(*((host, (1, 99.0), (2, 1.0)) for host in hosts)))
+            stream.take(_labelled((_host("open"), (1, 99.0))))
+            news = _news(stream, _labelled((_host("open"), (2, POISON))))
+            assert news == [_quarantine(store, 1)]
+            answer, peak = traced_peak(lambda: stream.take(NO_FACTS))
+            assert answer == [Acknowledged(2 * closed + 2, (), ())]
+            return peak
+
+    assert held(1_000) < held(10) + 1_000
 
 
 # --- what the store says for it ------------------------------------------------------------------
