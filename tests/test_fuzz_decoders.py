@@ -86,6 +86,7 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
@@ -3661,7 +3662,7 @@ _PORT_FRAMES: st.SearchStrategy[port.Frame] = st.one_of(
     st.builds(port.StreamEnded, st.integers(0, 2**16 - 1), _PORT_REFUSAL_TEXT),
     _port_problems(),
     st.builds(port.ProblemClosed, _PORT_U64),
-    st.builds(port.Owed, _PORT_U64, _PORT_U64),
+    st.builds(Owed.Summary, _PORT_U64, _PORT_U64),
 )
 
 

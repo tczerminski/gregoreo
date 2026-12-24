@@ -19,12 +19,12 @@ from typing import override
 import pytest
 
 from gregoreo.facts.domain.events import ErrorValue
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
     BadFrame,
     EndCode,
     Frame,
-    Owed,
     ProblemClosed,
     ProblemOpen,
     StreamEnded,
@@ -103,11 +103,11 @@ def _read(its: socket.socket, size: int) -> bytes:
 
 def test_a_frame_goes_out_whole_and_the_answers_come_in_turn(port: Port) -> None:
     ours, its = port.connected()
-    _says(its, Owed(0, 0), ACK)
+    _says(its, Owed.Summary(0, 0), ACK)
     frame = labelled(1, "a")
     assert ours.send(frame) is True
     assert _read(its, len(encode(frame))) == encode(frame)
-    assert [ours.receive(), ours.receive()] == [Owed(0, 0), ACK]
+    assert [ours.receive(), ours.receive()] == [Owed.Summary(0, 0), ACK]
 
 
 def test_the_clock_is_the_machine_s_unless_told_otherwise(port: Port) -> None:
@@ -142,7 +142,13 @@ def test_every_kind_ingest_sends_is_given(port: Port) -> None:
     ours, its = port.connected()
     problem = Problem(3, "delivery_failing", "notifier", 3, 1_000, ErrorValue("E", "down"), None)
     ended = StreamEnded(1, "bye")
-    frames: list[Frame] = [ProblemOpen(problem, 1), ProblemClosed(2), Owed(1, 3), ACK, ended]
+    frames: list[Frame] = [
+        ProblemOpen(problem, 1),
+        ProblemClosed(2),
+        Owed.Summary(1, 3),
+        ACK,
+        ended,
+    ]
     _says(its, *frames)
     assert [ours.receive() for _ in frames] == frames
 
@@ -159,8 +165,8 @@ def test_an_answer_in_parts_is_read_to_its_end_and_no_further(port: Port) -> Non
     ours, its = port.connected(WAIT, clock)
     ours.send(NO_FACTS)
     data = encode(ACK)
-    parts += [data[:3], data[3:12], data[12:] + encode(Owed(0, 0))]
-    assert [ours.receive(), ours.receive()] == [ACK, Owed(0, 0)]
+    parts += [data[:3], data[3:12], data[12:] + encode(Owed.Summary(0, 0))]
+    assert [ours.receive(), ours.receive()] == [ACK, Owed.Summary(0, 0)]
 
 
 @pytest.mark.parametrize("kind", [1, 2, 4, 127, 133, 255])
@@ -199,19 +205,19 @@ def test_bytes_off_the_page_are_a_bad_frame(port: Port, data: bytes, code: EndCo
 @pytest.mark.parametrize("size", [0, 3, 8, 12])
 def test_the_end_is_none_also_inside_a_frame(port: Port, size: int) -> None:
     ours, its = port.connected()
-    _says(its, Owed(0, 0), encode(ACK)[:size])
+    _says(its, Owed.Summary(0, 0), encode(ACK)[:size])
     its.close()
-    assert ours.receive() == Owed(0, 0)
+    assert ours.receive() == Owed.Summary(0, 0)
     assert ours.receive() is None
 
 
 def test_after_a_send_that_failed_the_last_word_is_still_read(port: Port) -> None:
     ours, its = port.connected()
-    _says(its, Owed(0, 0), StreamEnded(4, "a bug"))
+    _says(its, Owed.Summary(0, 0), StreamEnded(4, "a bug"))
     its.close()
     assert ours.send(NO_FACTS) is False
     assert [ours.receive(), ours.receive(), ours.receive()] == [
-        Owed(0, 0),
+        Owed.Summary(0, 0),
         StreamEnded(4, "a bug"),
         None,
     ]
@@ -325,11 +331,11 @@ def test_the_deadline_of_a_frame_is_not_moved_by_what_comes(port: Port) -> None:
     # What is there after the deadline is refused all the same, so a wrong deadline shows
     # as an answer and not as a wait.
     ours, its = port.connected(TIMEOUT)
-    _says(its, Owed(0, 0), Owed(1, 1), ACK)
+    _says(its, Owed.Summary(0, 0), Owed.Summary(1, 1), ACK)
     port.now = 100.0
     ours.send(NO_FACTS)
     port.now += TIMEOUT / 2
-    assert [ours.receive(), ours.receive()] == [Owed(0, 0), Owed(1, 1)]
+    assert [ours.receive(), ours.receive()] == [Owed.Summary(0, 0), Owed.Summary(1, 1)]
     port.now += TIMEOUT / 2
     with pytest.raises(TimeoutError):
         ours.receive()

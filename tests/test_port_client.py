@@ -10,13 +10,13 @@ from collections.abc import Iterator
 
 import pytest
 
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
     BadFrame,
     Frame,
     LabelledSamples,
     LabelledSeries,
-    Owed,
     ProblemClosed,
     Refusal,
     Samples,
@@ -51,11 +51,11 @@ def test_it_counts_its_facts_and_takes_what_it_is_told(
     ends: tuple[PortClient, socket.socket],
 ) -> None:
     client, its = ends
-    _answers(its, PROBLEM, Owed(1, 3), Acknowledged(2, ((7, 0),), ()))
+    _answers(its, PROBLEM, Owed.Summary(1, 3), Acknowledged(2, ((7, 0),), ()))
     client.send(ONE)
     client.send(Samples(()))
     ack = client.acknowledged()
-    assert (ack.series, client.settled, client.owed) == (((7, 0),), 2, Owed(1, 3))
+    assert (ack.series, client.settled, client.owed) == (((7, 0),), 2, Owed.Summary(1, 3))
     assert list(client.problems) == [3]
     _answers(its, ProblemClosed(3), Acknowledged(2, (), ()))
     client.acknowledged()
@@ -77,7 +77,7 @@ def test_it_refuses_an_acknowledgement_of_other_facts(
     ends: tuple[PortClient, socket.socket], wrong: Acknowledged
 ) -> None:
     client, its = ends
-    _answers(its, Owed(0, 0), wrong)
+    _answers(its, Owed.Summary(0, 0), wrong)
     with pytest.raises(AssertionError):
         client.report(ONE)
 
@@ -86,7 +86,7 @@ def test_it_refuses_an_acknowledgement_before_the_state_or_of_nothing(
     ends: tuple[PortClient, socket.socket],
 ) -> None:
     client, its = ends
-    _answers(its, Acknowledged(0, (), ()), Owed(0, 0), Acknowledged(0, (), ()))
+    _answers(its, Acknowledged(0, (), ()), Owed.Summary(0, 0), Acknowledged(0, (), ()))
     client.send(Samples(()))
     with pytest.raises(AssertionError, match="before the state"):
         client.acknowledged()
@@ -97,8 +97,8 @@ def test_it_refuses_an_acknowledgement_before_the_state_or_of_nothing(
 def test_it_skips_a_kind_it_does_not_know(ends: tuple[PortClient, socket.socket]) -> None:
     client, its = ends
     # 9 bytes nobody can read, and padding.
-    _answers(its, b"\x09\0\0\0\xc8\0\0\0" + b"\xff" * 9 + bytes(7), Owed(0, 0))
-    assert client.read() == Owed(0, 0)
+    _answers(its, b"\x09\0\0\0\xc8\0\0\0" + b"\xff" * 9 + bytes(7), Owed.Summary(0, 0))
+    assert client.read() == Owed.Summary(0, 0)
 
 
 @pytest.mark.parametrize("bad", [b"\x01\0\0\0\x84\0\0\0" + bytes(8), b"\x01\0\x04\0\x84\0\0\0"])
@@ -128,7 +128,7 @@ def test_a_frame_cut_short_is_an_end_without_a_word(
     ends: tuple[PortClient, socket.socket],
 ) -> None:
     client, its = ends
-    _answers(its, encode(Owed(0, 0))[:-1])
+    _answers(its, encode(Owed.Summary(0, 0))[:-1])
     its.close()
     assert client.read() is None
 
@@ -147,7 +147,7 @@ def test_a_reporter_goes_back_to_labels_for_a_dropped_series(
     client, its = ends
     a, b = {"__name__": "a"}, {"__name__": "b"}
     reporter = Reporter(client)
-    _answers(its, Owed(0, 0), Acknowledged(2, ((7, 0), (8, 0)), ()))
+    _answers(its, Owed.Summary(0, 0), Acknowledged(2, ((7, 0), (8, 0)), ()))
     assert reporter.report(1, [(a, 1.0), (b, 1.0)]) == []
     dropped, late = Refusal(1, 14, ""), Refusal(2, 7, "late")
     _answers(its, Acknowledged(4, (), (dropped, late)), Acknowledged(5, ((9, 0),), ()))

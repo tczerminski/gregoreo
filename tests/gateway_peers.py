@@ -21,7 +21,6 @@ from gregoreo.facts.domain.port import (
     Block,
     LabelledSamples,
     LabelledSeries,
-    Owed,
     ProblemOpen,
     Refusal,
     Samples,
@@ -42,8 +41,6 @@ from tests.port_client import PortClient
 from tests.port_serving import Loop, port_store
 
 type Heard = FromIngest | BaseException | None
-
-NONE_OWED = Owed(0, 0)
 
 
 @dataclass(frozen=True)
@@ -244,11 +241,6 @@ def sent(connection: Scripted) -> list[Samples | LabelledSamples]:
 def at(time: int, *series: Pairs) -> list[tuple[Pairs, int, float]]:
     """One sample of each series, as a request has them."""
     return [(one, time, 1.0) for one in series]
-
-
-def knowing(*later: Answer) -> Scripted:
-    """A connection whose first answer gives A the id 7 and B the id 8, to number 2."""
-    return Scripted(says(NONE_OWED, ack(2, (7, 0), (8, 0))), *later)
 
 
 def learnt(*ends: Scripted | OSError) -> tuple[IngestStream, Connects]:

@@ -15,13 +15,14 @@ from typing import override
 
 import pytest
 
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import Refusal, RefusalCode, StreamEnded
 from gregoreo.gateway.adapters.http import http_gateway
 from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.gateway.application.ingest_stream import IngestStream
 from gregoreo.gateway.application.ports import FromIngest
 from tests.background import in_background
-from tests.gateway_peers import NONE_OWED, Answer, Connects, Scripted, Served, ack, says
+from tests.gateway_peers import Answer, Connects, Scripted, Served, ack, says
 from tests.gateway_serving import (
     SNAPPY,
     TEXT,
@@ -36,6 +37,8 @@ from tests.gateway_serving import (
 from tests.port_client import socket_directory
 from tests.port_serving import written
 from tests.rw_reference import encode_write_request
+
+NONE_OWED = Owed.Summary(0, 0)
 
 
 @pytest.fixture

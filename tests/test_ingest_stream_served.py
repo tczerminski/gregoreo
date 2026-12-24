@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from gregoreo.facts.domain import DomainEvent, ScrapingLeaderChanged, SeriesDefined
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import LabelledSamples, Samples
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.gateway.application.ingest_stream import (
@@ -23,7 +24,7 @@ from gregoreo.gateway.application.ingest_stream import (
 )
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.store import TimeSeriesStore
-from tests.gateway_peers import NONE_OWED, Served
+from tests.gateway_peers import Served
 from tests.port_client import socket_directory
 from tests.port_serving import AT, port_store, written
 from tests.stores import events_from, log_of
@@ -227,7 +228,7 @@ def test_an_ingest_that_hangs_is_left_and_found_again(served: Served) -> None:
     assert isinstance(served.gateway.state(), Unknown)
     served.meanwhile = served.loop.settle
     # It takes up the frame of the stream that was left, and the sender's repeat of it.
-    assert served.gateway.state() == Known((), NONE_OWED)
+    assert served.gateway.state() == Known((), Owed.Summary(0, 0))
     assert served.gateway.settle([(A, 20, 2.0)]) == Accepted()
     assert written(served.store) == [("a", 10, 1.0), ("a", 20, 2.0)]
     served.loop.settle()

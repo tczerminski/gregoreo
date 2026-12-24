@@ -15,12 +15,12 @@ from typing import override
 
 import pytest
 
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     BadFrame,
     Block,
     EndCode,
     LabelledSamples,
-    Owed,
     ProblemClosed,
     ProblemOpen,
     Refusal,
@@ -38,7 +38,6 @@ from gregoreo.gateway.application.ingest_stream import (
 from tests.gateway_peers import (
     A2,
     FRAMEFUL,
-    NONE_OWED,
     A,
     Answer,
     B,
@@ -50,7 +49,6 @@ from tests.gateway_peers import (
     at,
     by_id,
     delivery,
-    knowing,
     labelled,
     learnt,
     reason,
@@ -58,6 +56,14 @@ from tests.gateway_peers import (
     says,
     sent,
 )
+
+NONE_OWED = Owed.Summary(0, 0)
+
+
+def knowing(*later: Answer) -> Scripted:
+    """A connection whose first answer gives A the id 7 and B the id 8, to number 2."""
+    return Scripted(says(NONE_OWED, ack(2, (7, 0), (8, 0))), *later)
+
 
 # --- labels first, ids from then on ------------------------------------------------------
 
@@ -284,7 +290,7 @@ BAD = BadFrame(EndCode.BAD_BODY, "a body that does not follow the page")
 # What can come in place of the acknowledgement of a frame of ids with facts 3 and 4.
 ENDINGS = {
     "an end without a word": says(None),
-    "an end after some news": says(Owed(1, 5), None),
+    "an end after some news": says(Owed.Summary(1, 5), None),
     "code 1": says(StreamEnded(1, "the version is unknown")),
     "a code with no name": says(StreamEnded(99, "not the leader")),
     "no answer in time": says(TimeoutError("10 s")),
@@ -313,7 +319,7 @@ ENDINGS = {
 @pytest.mark.parametrize("ending", ENDINGS.values(), ids=ENDINGS)
 def test_a_stream_that_ends_first_leaves_the_request_unsettled(ending: Answer) -> None:
     first = Scripted(
-        says(delivery(3), Owed(1, 3), ack(2, (7, 0), (8, 0))),
+        says(delivery(3), Owed.Summary(1, 3), ack(2, (7, 0), (8, 0))),
         ending,
     )
     # Nothing of the old stream is kept: neither the ids, nor the count of facts, nor
@@ -415,7 +421,7 @@ def test_after_an_end_the_rest_of_the_request_is_not_sent() -> None:
 @pytest.mark.parametrize("whole", [True, False], ids=["sent", "a failed send"])
 def test_a_blamed_frame_is_never_sent_again(code: int, whole: bool) -> None:  # noqa: FBT001 (pytest names it)
     # News may stand before the last word, also after a send that failed.
-    first = knowing(says(Owed(1, 3), StreamEnded(code, "why it was"), sent=whole))
+    first = knowing(says(Owed.Summary(1, 3), StreamEnded(code, "why it was"), sent=whole))
     second = Scripted(says(NONE_OWED, ack(1, (17, 0))))
     stream, _ = learnt(first, second)
     # Two frames: the second is not sent.
@@ -508,18 +514,20 @@ def test_an_exception_before_the_acknowledgement_closes_the_stream(
 def test_the_state_is_what_ingest_told_up_to_its_last_acknowledgement() -> None:
     unknown = delivery(9, kind="unknown")
     end = Scripted(
-        says(delivery(3), delivery(5), Owed(2, 3), ack(0)),
+        says(delivery(3), delivery(5), Owed.Summary(2, 3), ack(0)),
         says(delivery(3, "still down", alerts=1), ack(0)),  # the same FACT: it replaces
-        says(unknown, ProblemClosed(3), ProblemClosed(5), Owed(4, 6), ack(0)),
+        says(unknown, ProblemClosed(3), ProblemClosed(5), Owed.Summary(4, 6), ack(0)),
         # The first FACT names no problem that was told: nothing to close.
         says(ProblemClosed(77), ProblemClosed(9), NONE_OWED, ack(0)),
         says(ack(0)),
     )
     stream = IngestStream(Connects(end))
-    assert stream.state() == Known((delivery(3), delivery(5)), Owed(2, 3))
-    assert stream.state() == Known((delivery(3, "still down", alerts=1), delivery(5)), Owed(2, 3))
+    assert stream.state() == Known((delivery(3), delivery(5)), Owed.Summary(2, 3))
+    assert stream.state() == Known(
+        (delivery(3, "still down", alerts=1), delivery(5)), Owed.Summary(2, 3)
+    )
     # A kind this version does not know is an open problem all the same.
-    assert stream.state() == Known((unknown,), Owed(4, 6))
+    assert stream.state() == Known((unknown,), Owed.Summary(4, 6))
     assert stream.state() == Known((), NONE_OWED)
     assert stream.state() == Known((), NONE_OWED)
     # Each question is a frame of no facts, so each answer is current.
@@ -528,13 +536,13 @@ def test_the_state_is_what_ingest_told_up_to_its_last_acknowledgement() -> None:
 
 def test_what_was_told_with_a_request_is_known_and_ids_outlive_a_question() -> None:
     end = Scripted(
-        says(delivery(3), Owed(1, 3), ack(1, (7, 0))),
+        says(delivery(3), Owed.Summary(1, 3), ack(1, (7, 0))),
         says(ack(1)),
         says(ack(2)),
     )
     stream = IngestStream(Connects(end))
     stream.settle(at(1, A))
-    assert stream.state() == Known((delivery(3),), Owed(1, 3))
+    assert stream.state() == Known((delivery(3),), Owed.Summary(1, 3))
     stream.settle(at(2, A))
     assert sent(end)[2] == by_id(2, 7)
 

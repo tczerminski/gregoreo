@@ -19,6 +19,7 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine
 
 from gregoreo.facts.domain import Labels, SampleAppended, SeriesDefined
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import LabelledSamples
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.gateway.application.ingest_stream import (
@@ -30,7 +31,7 @@ from gregoreo.gateway.application.ingest_stream import (
 )
 from gregoreo.ingest.application.store import TimeSeriesStore
 from tests.drawn_types import initialize, rule
-from tests.gateway_peers import NONE_OWED, Served
+from tests.gateway_peers import Served
 from tests.hypothesis_profiles import examples
 from tests.port_serving import port_store
 from tests.stores import events_from, log_of
@@ -192,7 +193,7 @@ class GatewayIsABatch(RuleBasedStateMachine):
 
     @rule()
     def ask(self) -> None:
-        assert self.served.gateway.state() == Known((), NONE_OWED)
+        assert self.served.gateway.state() == Known((), Owed.Summary(0, 0))
 
     @override
     def teardown(self) -> None:

@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from gregoreo.facts.domain import ErrorValue, Labels, QuarantineCause, port
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.infrastructure import port_codec
 
@@ -147,7 +148,7 @@ def meant(means: Vector) -> port.Frame:
         case "PROBLEM_CLOSED":
             return port.ProblemClosed(means["fact"])
         case "OWED":
-            return port.Owed(means["count"], means["oldest"])
+            return Owed.Summary(means["count"], means["oldest"])
         case kind:
             raise AssertionError(f"no such kind on the page: {kind}")
 
@@ -266,7 +267,7 @@ def test_a_frame_never_changes() -> None:
         port.StreamEnded,
         port.ProblemOpen,
         port.ProblemClosed,
-        port.Owed,
+        Owed.Summary,
     }
     for value in seen.values():
         assert not hasattr(value, "__dict__")
@@ -554,7 +555,7 @@ _SERIES = port.LabelledSeries((("__name__", "up"),), ((1, 1.0),))
         port.LabelledSamples((dataclasses.replace(_SERIES, labels=(("a", "\ud800"),)),)),
         port.LabelledSamples((_SERIES,) * 8_000),
         port.Acknowledged(2**64, (), ()),
-        port.Owed(-1, 0),
+        Owed.Summary(-1, 0),
     ],
     ids=[
         "a block of no samples",

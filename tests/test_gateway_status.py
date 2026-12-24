@@ -17,13 +17,16 @@ import pytest
 from gregoreo.facts.domain import CheckQuarantined, DeliveryFailing, SampleAppended
 from gregoreo.facts.domain.events import ErrorValue, QuarantineCause
 from gregoreo.facts.domain.labels import Labels
-from gregoreo.facts.domain.port import Owed, ProblemClosed, ProblemOpen, Samples, StreamEnded
+from gregoreo.facts.domain.owed import Owed
+from gregoreo.facts.domain.port import ProblemClosed, ProblemOpen, Samples, StreamEnded
 from gregoreo.facts.domain.problems import Problem
-from tests.gateway_peers import NONE_OWED, Answer, Scripted, Served, ack, delivery, says
+from tests.gateway_peers import Answer, Scripted, Served, ack, delivery, says
 from tests.gateway_serving import Front, scripted
 from tests.port_client import socket_directory
 from tests.stores import events_from, log_of
 from tests.test_status import POISON, BuggyCheck, Notifier
+
+NONE_OWED = Owed.Summary(0, 0)
 
 AT = 1_796_997_731_000  # 2026-12-11T14:02:11Z
 QUARANTINE_REMEDY = "fix the check and deploy a new definition, or re-arm it"
@@ -45,7 +48,7 @@ def _quarantined(
     return ProblemOpen(problem, alerts)
 
 
-def _status(*told: ProblemOpen | ProblemClosed | Owed) -> tuple[int, dict[str, Any]]:
+def _status(*told: ProblemOpen | ProblemClosed | Owed.Summary) -> tuple[int, dict[str, Any]]:
     """The answer of `/status` when `ingest` tells this before it acknowledges."""
 
     def refuse(name: str) -> NoReturn:
@@ -59,7 +62,7 @@ def _status(*told: ProblemOpen | ProblemClosed | Owed) -> tuple[int, dict[str, A
     return reply.status, json.loads(reply.body, parse_constant=refuse)
 
 
-def _row(told: ProblemOpen, owed: Owed = NONE_OWED) -> dict[str, Any]:
+def _row(told: ProblemOpen, owed: Owed.Summary = NONE_OWED) -> dict[str, Any]:
     """The one row of a `/status` with this problem."""
     status, body = _status(told, owed)
     assert (status, body["status"]) == (503, "degraded")
@@ -78,7 +81,7 @@ def test_no_problem_is_200_and_ok() -> None:
 
 
 def test_notifications_owed_are_no_problem_by_themselves() -> None:
-    assert _status(Owed(3, 9)) == (200, {"status": "ok", "problems": []})
+    assert _status(Owed.Summary(3, 9)) == (200, {"status": "ok", "problems": []})
 
 
 def test_a_quarantine_with_its_cause() -> None:
@@ -136,12 +139,12 @@ def test_a_cause_that_is_no_json_number_is_a_string(value: float, shown: float |
 @pytest.mark.parametrize(
     ("owed", "impact"),
     [
-        (Owed(3, 916_000), "3 notifications pending, oldest from LSN 916000"),
-        (Owed(1, 7), "1 notification pending, oldest from LSN 7"),
+        (Owed.Summary(3, 916_000), "3 notifications pending, oldest from LSN 916000"),
+        (Owed.Summary(1, 7), "1 notification pending, oldest from LSN 7"),
         (NONE_OWED, "0 notifications pending"),
     ],
 )
-def test_a_failing_delivery_with_what_is_owed(owed: Owed, impact: str) -> None:
+def test_a_failing_delivery_with_what_is_owed(owed: Owed.Summary, impact: str) -> None:
     assert _row(delivery(917_100, "down"), owed) == {
         "id": 917100,
         "kind": "delivery_failing",
@@ -157,7 +160,7 @@ def test_a_failing_delivery_with_what_is_owed(owed: Owed, impact: str) -> None:
 def test_a_problem_of_a_kind_the_gateway_does_not_know() -> None:
     # A newer `ingest` may tell one. It is a problem all the same, so not 200, and the
     # gateway does not make up what it breaks.
-    row = _row(delivery(9, "?", kind="unknown"), Owed(3, 1))
+    row = _row(delivery(9, "?", kind="unknown"), Owed.Summary(3, 1))
     impact, remedy = row.pop("impact"), row.pop("remedy")
     assert row == {
         "id": 9,
