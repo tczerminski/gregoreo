@@ -120,9 +120,11 @@ def test_lazyfs_catches_a_medium_that_skips_the_segment_fsync(
 ) -> None:
     """The cut drops batches acknowledged and never synced, and gregoreo notices.
 
-    Either catch proves it: the acknowledgement rule finds an acknowledged
-    batch missing from the log, or recovery refuses because the audit leads
-    the log (an audit entry names an LSN past the log's end). The audit is
+    Any of three catches proves it: the acknowledgement rule finds an
+    acknowledged batch missing from the log, recovery refuses because the
+    audit leads the log (an audit entry names an LSN past the log's end), or
+    it refuses because the catalog holds a series' drop whose fact the log
+    lost (the catalog is synced too, as the audit is). The audit is
     synced on its own append, which the mutant leaves alone, so it keeps
     entries for the WAL records the cut dropped; a correct medium syncs the
     WAL before the audit is written, so the audit can't lead. Since a sample
@@ -138,7 +140,12 @@ def test_lazyfs_catches_a_medium_that_skips_the_segment_fsync(
     """
     code, output = _driver(client, image, "skip-segment-fsync")
     assert code != 0, output
-    assert "acknowledged batch" in output or "audit leads the log" in output, output
+    catches = (
+        "acknowledged batch",
+        "audit leads the log",
+        "catalog holds a drop the log doesn't",
+    )
+    assert any(catch in output for catch in catches), output
 
 
 def test_a_cut_torn_tail_and_the_next_append_survive_power_cuts(
