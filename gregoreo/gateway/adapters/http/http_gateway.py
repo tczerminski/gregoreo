@@ -70,14 +70,15 @@ WRITE_PATH = "/api/v1/write"
 # the samples as Python objects take far more, by what the body holds. Once, not
 # per sender: one request is in memory at a time.
 #
-# How much more, as a peak per decoded byte: 12 for text lines of about 100 bytes
-# with a name, four labels and a timestamp; 76 for lines `m 1`; 82 for empty samples of one
-# series, which 415 bytes of zstd hold 2 million of; 123 for lines `x`, each an error. Measured 2026-12-24 in the project's container (CPython
-# 3.14.11): VmHWM of a process that decodes 4 MiB and builds the answer, less what it was
-# with the body alone. Those 415 bytes sent to a gateway with a real `ingest` kept it busy for 19 s. So
-# the limits do not stop a hostile sender: by proportion (not run) a few KB that decode to
-# 64 MiB hold the gateway for minutes and take gigabytes. Senders are trusted, as
-# there is no authentication.
+# How much more, as a peak per decoded byte: 12 for text lines of about 100 bytes with a
+# name, four labels and a timestamp; 76 for lines `m 1`; 82 for empty samples of one
+# series, which 415 bytes of zstd hold 2 million of; 123 for lines `x`, each an error.
+# Measured 2026-12-24 in the project's container (CPython 3.14.11): VmHWM of a process
+# that decodes 4 MiB and builds the answer, less what it was with the body alone. Those
+# 415 bytes sent to a gateway with a real `ingest` kept it busy for 19 s. So the limits do
+# not stop a hostile sender: by proportion (not run) a few KB that decode to 64 MiB hold
+# the gateway for minutes and take gigabytes. Senders are trusted, as there is no
+# authentication.
 MAX_BODY = 32 * 1024 * 1024
 MAX_DECOMPRESSED = 64 * 1024 * 1024
 
