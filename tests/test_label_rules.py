@@ -1,11 +1,12 @@
 """The rules every sender's labels pass before the store sees them (docs/adr/0037):
 `normalize_labels`, and the type of each refusal.
-
-The property that holds the rule against its older self is beside the decoders
-that call it (tests/test_http_ingest.py).
 """
 
+from collections.abc import Iterable
+
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from gregoreo.ingest.domain.label_rules import (
     DuplicateLabelName,
@@ -54,6 +55,38 @@ def test_a_name_given_twice_is_refused(pairs: list[tuple[str, str]]) -> None:
 def test_labels_without_a_metric_name_are_refused(pairs: list[tuple[str, str]]) -> None:
     with pytest.raises(NoMetricName, match=r"^no __name__ label$"):
         normalize_labels(pairs)
+
+
+def _by_the_letter(pairs: Iterable[tuple[str, str]]) -> str | dict[str, str]:
+    """The rule as it was before `normalize_labels`: the labels, or the refusal. The
+    reference for the property below."""
+    labels: dict[str, str] = {}
+    seen: set[str] = set()
+    for name, value in pairs:
+        if name in seen:
+            return f"duplicate label name {name!r}"
+        seen.add(name)
+        if value:
+            labels[name] = value
+    if "__name__" not in labels:
+        return "no __name__ label"
+    return labels
+
+
+_PAIRS = st.lists(
+    st.tuples(st.sampled_from(["__name__", "a", "b", "c"]), st.sampled_from(["", "x", "y"])),
+    max_size=6,
+)
+
+
+@given(_PAIRS)
+def test_any_labels_are_judged_as_the_reference_judges_them(pairs: list[tuple[str, str]]) -> None:
+    got: dict[str, str] | str
+    try:
+        got = normalize_labels(pairs)
+    except ValueError as error:
+        got = str(error)
+    assert got == _by_the_letter(pairs)
 
 
 @pytest.mark.parametrize("refusal", [DuplicateLabelName, NoMetricName])

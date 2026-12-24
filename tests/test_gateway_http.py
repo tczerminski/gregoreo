@@ -18,6 +18,7 @@ import pytest
 import zstandard
 
 from gregoreo.facts.domain import SampleAppended
+from gregoreo.facts.domain.checks import Alert, AlertChanged, Check
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from tests.gateway_peers import Served
 from tests.gateway_serving import SNAPPY, TEXT, WRITE, ZSTD, Front, Reply, message
@@ -105,6 +106,16 @@ def test_a_text_request_is_written_and_answered_204(served: Served, front: Front
     body = 'cpu{host="a"} 0.5 10\ncpu{host="a"} 0.7 20\ncpu{host="b"} 0.95 10\n'
     assert front.text(body) == (204, "")
     assert written(served.store) == TWO_WRITTEN
+
+
+def test_the_checks_have_decided_when_the_204_is_said(path: Path) -> None:
+    check = Check("hot", {"__name__": "cpu"}, threshold=0.9, independent_by=["host"])
+    with Served(path, projections=[check]) as served, Front(served.gateway) as front:
+        assert front.text('cpu{host="a"} 0.5 10\ncpu{host="b"} 0.95 10\n') == (204, "")
+        alerts = [e.event for e in events_from(log_of(served.store))]
+    [fired] = [e for e in alerts if isinstance(e, AlertChanged)]
+    assert (fired.check, fired.to_state) == ("hot", Alert.State.FIRING)
+    assert dict(fired.group.pairs)["host"] == "b"
 
 
 def test_a_series_is_one_whichever_way_it_comes(served: Served, front: Front) -> None:

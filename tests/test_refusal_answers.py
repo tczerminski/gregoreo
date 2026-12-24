@@ -21,7 +21,7 @@ from tests.gateway_peers import Served
 from tests.gateway_serving import Front
 from tests.medium_tools import files
 from tests.port_client import socket_directory
-from tests.port_serving import AT
+from tests.port_serving import AT, written
 from tests.rw_reference import encode_write_request
 
 type Pairs = tuple[tuple[str, str], ...]
@@ -78,6 +78,13 @@ CASES = [
     ),
     Case("replica-alone", M + SCRAPER[1:], 500, "replica label without a cluster label"),
     Case("cluster-alone", M + SCRAPER[:1], 500, "cluster label without a replica label"),
+    # An empty label is no label, so it names no replica.
+    Case(
+        "cluster-and-an-empty-replica",
+        (*M, *SCRAPER[:1], ("__replica__", "")),
+        500,
+        "cluster label without a replica label",
+    ),
     Case("too-many-labels", M + tuple((f"l{i}", "v") for i in range(255)), 500, "too many labels"),
     Case("name-too-long", (*M, ("n" * 256, "v")), 500, f"label too long: '{'n' * 256}'"),
     Case("value-too-long", (*M, ("a", "v" * 256)), 500, f"label too long: '{'v' * 256}'"),
@@ -203,3 +210,18 @@ def test_refused_labels_are_a_400_with_their_reason(
 ) -> None:
     case = Case("labels", pairs, 500, reason)
     assert _sent(path, case, way) == (400, f"sample 0: {reason}\n")
+
+
+@pytest.mark.parametrize("way", ["text", "remote-write"])
+def test_a_sample_of_a_replica_that_does_not_lead_is_a_204(path: Path, way: str) -> None:
+    # It is left out by design, so its sender must not count it as failed.
+    def sent(replica: str, time: int) -> tuple[int, str]:
+        pairs = (*M, *SCRAPER[:1], ("__replica__", replica))
+        if way == "text":
+            labels = ",".join(f'{name}="{value}"' for name, value in pairs)
+            return front.text(f"{{{labels}}} 1 {time}\n")
+        return front.write(encode_write_request([TimeSeries(pairs, ((time, 1.0),), 0)]))
+
+    with Served(path, scrapers=ScrapersConfig()) as served, Front(served.gateway) as front:
+        assert [sent("a", 1), sent("b", 2)] == [(204, "")] * 2
+        assert [time for _, time, _ in written(served.store)] == [1]
