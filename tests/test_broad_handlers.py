@@ -10,6 +10,13 @@ part raises something that is not an `Exception` (`Dies`, below, as
 handler unchanged. A handler narrowed by a later cleanup fails the first;
 one widened to `BaseException` fails the second.
 
+One row catches `BaseException` on purpose: `close_all`, which closes the files
+that are left before anything goes on. Such a handler must raise what it caught to
+its caller: the first failure as itself, the later ones as its notes, once the
+other files are closed. Its two tests hold that, for an `Exception` and for what
+is not one, and it fails the second when narrowed to `Exception`. No other row may
+do so: the line of each waiver is pinned in tests/test_type_gate.py.
+
 A waiver is known by its file, the function its handler sits in, and its
 reason, not by its line, so an edit above it moves no row.
 """
@@ -29,7 +36,7 @@ class Dies(BaseException):
 Waiver = tuple[str, str, str]  # (path, enclosing function, reason)
 
 # One row per waiver: what the part raising an `Exception` leads to, and the
-# part raising `Dies`.
+# part raising `Dies` (`close_all`: raised as itself, once the others are closed).
 WAIVERS: list[tuple[Waiver, tuple[str, ...]]] = [
     (
         ("gregoreo/facts/domain/events.py", "of", "a fallback name"),
@@ -43,6 +50,17 @@ WAIVERS: list[tuple[Waiver, tuple[str, ...]]] = [
         (
             "tests/test_event_log.py::test_an_error_value_is_made_from_any_exception",
             "tests/test_event_log.py::test_an_error_value_lets_what_is_not_an_exception_pass",
+        ),
+    ),
+    (
+        (
+            "gregoreo/facts/infrastructure/medium.py",
+            "close_all",
+            "raised once the others are closed",
+        ),
+        (
+            "tests/test_log_closing.py::test_the_first_failed_close_is_raised_once_the_others_are_closed",
+            "tests/test_log_closing.py::test_a_close_that_ends_the_process_ends_it_once_the_others_are_closed",
         ),
     ),
     (

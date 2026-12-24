@@ -35,6 +35,7 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests.log_tools import CPU, compact
 from tests.medium_tools import PortSpy, files, segment_start, segments
 from tests.stores import copied, disk_events, events_from, memory_events
+from tests.test_broad_handlers import Dies
 
 WRITTEN = [(t, float(t)) for t in range(1, 7)]  # one series' samples: time, value
 DROP = SeriesDropped((SeriesId(1),), DropReason.TTL, "", 0)
@@ -384,12 +385,11 @@ class _Held:
             raise self._failure
 
 
-@pytest.mark.parametrize("first_kind", [OSError, KeyboardInterrupt])
-@pytest.mark.parametrize("later_kind", [OSError, KeyboardInterrupt])
-def test_the_first_failure_is_raised_with_the_later_ones_in_its_notes(
+def _all_closed_then_raised(
     first_kind: type[BaseException], later_kind: type[BaseException]
 ) -> None:
-    # An interrupt too: whoever catches it may go on with the process.
+    """The first failure comes out as itself, with the later ones in its notes, once
+    every file was closed, in order."""
     closed: list[str] = []
     first, later, last = first_kind("a"), later_kind("c"), ValueError("e")
     failing = {"a": first, "c": later, "e": last}
@@ -402,6 +402,18 @@ def test_the_first_failure_is_raised_with_the_later_ones_in_its_notes(
         f"then another close failed: {later_kind.__name__}('c')",
         "then another close failed: ValueError('e')",
     ]
+
+
+def test_the_first_failed_close_is_raised_once_the_others_are_closed() -> None:
+    _all_closed_then_raised(OSError, OSError)
+
+
+@pytest.mark.parametrize(("first", "later"), [(Dies, OSError), (OSError, Dies), (Dies, Dies)])
+def test_a_close_that_ends_the_process_ends_it_once_the_others_are_closed(
+    first: type[BaseException], later: type[BaseException]
+) -> None:
+    # Whoever catches it, a Ctrl-C say, may go on with the process.
+    _all_closed_then_raised(first, later)
 
 
 def test_a_log_whose_close_failed_is_closed_and_starts_again() -> None:
