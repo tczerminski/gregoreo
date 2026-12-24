@@ -68,17 +68,18 @@ jobs:
     # (tests/conftest.py): the same examples, and so the same coverage, on
     # every run.
     runs-on: ubuntu-latest
-    # Measured on a runner while the suite ran twice in one process: 15:20 and
-    # 15:10 in one run (51244154235), 23:20 and 23:06 on the slowest runner
-    # seen (51297066527), with about 2 minutes for the rest of the job. No
-    # parallel run on a runner has been measured. Estimated: the runner has 4
-    # virtual CPUs on 2 physical ones, so `-n logical` starts 4 workers, and 2
-    # to 3 times faster makes 5 to 8 minutes of those 15:20.
-    # Decided: 30. It holds even if the workers won nothing on the slowest
-    # runner seen: 23:20, the rest and the fuzzer's seconds are about 26
-    # minutes. A job timeout stops a hang from holding the runner for GitHub's
-    # default of 6 hours. Lower it once parallel runs have been measured.
-    timeout-minutes: 30
+    # Measured on the slowest runner seen (51297066527), while the suite ran in
+    # one process: 23:20 for one run of it, with about 2 minutes for the rest of
+    # the job. No parallel run on a runner has been measured, but it should not
+    # be slower: the runner has 4 virtual CPUs, so `-n logical` starts 4 workers.
+    # Decided: 45, not 30, which a green run would keep. A red one can take much
+    # longer: Hypothesis shrinks a failure for up to 5 minutes per test, and two
+    # of them may stand one after the other in one worker (661 s against 89,
+    # measured on 10 CPUs). Under `-q` pytest names the failures only at the
+    # end, so a job cancelled before that names none. A job timeout stops a hang
+    # from holding the runner for GitHub's default of 6 hours. Lower it once
+    # parallel runs have been measured on a runner.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Gates in the container (100% branch coverage)
@@ -89,9 +90,11 @@ jobs:
       # tests are, so they run here, in the same image. --no-cov: their code
       # runs in child processes, and in-process tests of main keep the gate
       # at 100%.
+      # faulthandler_timeout: a hung test must print its stacks before this
+      # step's 10 minutes end, and at pyproject.toml's 600 s it would not.
       - name: Tests that kill a real ingest process
         timeout-minutes: 10
-        run: docker compose --profile dev run --rm dev uv run --locked pytest -m process --no-cov -v
+        run: docker compose --profile dev run --rm dev uv run --locked pytest -m process --no-cov -v -o faulthandler_timeout=300
 
   js:
     # The page scripts (`-m js`): under node (tests/test_shard_js.py,
