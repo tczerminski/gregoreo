@@ -10,13 +10,11 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from gregoreo.facts.domain.port import Frame, LabelledSamples, Samples
-from gregoreo.facts.infrastructure.port_codec import OPENING, decode, encode, head
+from gregoreo.facts.domain.port import LabelledSamples, Samples
+from gregoreo.facts.infrastructure.port_codec import OPENING, decode_told, encode, head
+from gregoreo.gateway.application.ports import FromIngest
 
 _HEAD_SIZE = 8
-# ACKNOWLEDGED to OWED, the kinds this client reads. Any other is skipped with its body, a
-# client's own included: a new kind does not change the version of the protocol.
-_FROM_INGEST = range(128, 133)
 
 
 class PortConnection:
@@ -55,7 +53,7 @@ class PortConnection:
             return False
         return True
 
-    def receive(self) -> Frame | None:
+    def receive(self) -> FromIngest | None:
         """The next frame `ingest` sent; None at the end of the stream, inside a frame
         too, and after a reset, which means the same."""
 
@@ -81,8 +79,9 @@ class PortConnection:
             rest = take(its.length + its.padding)
             if rest is None:
                 return None
-            if its.kind in _FROM_INGEST:
-                return decode(its, rest)
+            told = decode_told(its, rest)
+            if told is not None:  # None: a kind to skip
+                return told
 
     def over(self) -> bool:
         """Whether there is anything to read, the end of the stream included. Nothing is
@@ -106,7 +105,12 @@ def connect(
     path: Path, timeout: float, *, clock: Callable[[], float] = time.monotonic
 ) -> PortConnection:
     """A connection to the `ingest` that listens at `path`, the stream opened; OSError when
-    there is none. `timeout` bounds the connect, and then each frame.
+    there is none. `timeout` is each frame's.
+
+    On Linux a connect to a Unix socket does not wait: it succeeds, although nobody may
+    have accepted it yet, or fails at once, also when too many already wait to be accepted
+    (EAGAIN). The opening is 8 bytes into an empty buffer. The socket's timeout is
+    set all the same, as without one a full backlog would be waited for without end.
 
     `clock` is what the deadlines are read from, so that a test can let one pass.
     """

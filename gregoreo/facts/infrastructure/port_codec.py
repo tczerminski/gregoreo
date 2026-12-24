@@ -66,6 +66,7 @@ class _Kind(IntEnum):
 
 
 _FROM_CLIENT = (_Kind.SAMPLES, _Kind.LABELLED_SAMPLES)
+_FROM_INGEST = tuple(kind for kind in _Kind if kind not in _FROM_CLIENT)
 
 # ABOUT of PROBLEM_OPEN is a place in this tuple. "unknown" is not in it: it is
 # read from any other number, and there is no number to write it as.
@@ -273,6 +274,19 @@ def decode_reported(head: Head, rest: bytes) -> Samples | LabelledSamples:
     ):
         return frame
     raise BadFrame(EndCode.UNKNOWN_KIND, f"kind {head.kind} is not one a client sends")
+
+
+def decode_told(
+    head: Head, rest: bytes
+) -> Acknowledged | StreamEnded | ProblemOpen | ProblemClosed | Owed | None:
+    """`decode` for a client, which reads what `ingest` tells; None for a kind it has to
+    skip, whatever its body: one this version does not know, or a client's own."""
+    # The `isinstance` is for the type checker, as in `decode_reported`.
+    if head.kind in _FROM_INGEST and not isinstance(
+        frame := decode(head, rest), Samples | LabelledSamples
+    ):
+        return frame
+    return None
 
 
 def encode(frame: Frame) -> bytes:

@@ -7,7 +7,18 @@ and no bytes, and a test can be the other side with no thread and no wait.
 from collections.abc import Callable
 from typing import Protocol
 
-from gregoreo.facts.domain.port import Frame, LabelledSamples, Samples
+from gregoreo.facts.domain.port import (
+    Acknowledged,
+    LabelledSamples,
+    Owed,
+    ProblemClosed,
+    ProblemOpen,
+    Samples,
+    StreamEnded,
+)
+
+# What `ingest` may say. A client's own frames are none of it.
+type FromIngest = Acknowledged | StreamEnded | ProblemOpen | ProblemClosed | Owed
 
 
 class Connection(Protocol):
@@ -19,10 +30,10 @@ class Connection(Protocol):
 
     def send(self, frame: Samples | LabelledSamples) -> bool:
         """Send the whole frame; False if `ingest` is gone. What it said before it went
-        can still be received."""
+        can still be received, but it cannot have settled this frame."""
         ...
 
-    def receive(self) -> Frame | None:
+    def receive(self) -> FromIngest | None:
         """The next frame of a kind that `ingest` sends, any other being skipped; None once
         the stream has ended or was reset. BadFrame if it does not follow the page."""
         ...
