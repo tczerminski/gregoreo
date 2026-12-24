@@ -40,7 +40,7 @@ from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application.store import TimeSeriesStore
 from tests.background import in_background
 from tests.rw_reference import encode_write_request
-from tests.serving import WAIT, serving_store
+from tests.serving import WAIT, serving_store, woken_and_stopped
 from tests.stores import log_of, open_disk_store
 from tests.traced_memory import traced_peak
 
@@ -108,13 +108,9 @@ def server(tmp_path: Path) -> Iterator[tuple[str, TimeSeriesStore, _Recorder]]:
     store = open_disk_store(tmp_path / "data", [check], recorder)
     with serving_store(store) as (url, serving, _):
         yield url, store, recorder
-        # An idle loop notices a stop within half a second, and a request at
-        # once: one more request saves each test here that wait. The loop may
-        # have ended first, and the request is then refused. A stop that no
-        # request follows is tests/test_serve_loop.py's.
-        serving.stop()
-        with contextlib.suppress(OSError):
-            urllib.request.urlopen(url + "/health", timeout=WAIT).close()
+        # Saves each test here the idle loop's half second. A stop that no
+        # client follows is tests/test_serve_loop.py's.
+        woken_and_stopped(serving)
 
 
 def _post(url: str, body: str) -> tuple[int, str]:

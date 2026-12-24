@@ -17,7 +17,6 @@ The modules under test are imported as modules, so a member one of them lacks
 fails the tests that use it, by name, and this file still collects.
 """
 
-import contextlib
 import inspect
 import logging
 import os
@@ -67,6 +66,7 @@ from tests.serving import (
     request,
     serving_store,
     start_serving,
+    woken_and_stopped,
 )
 from tests.stores import copied, disk_events, fd_path, memory_events, open_disk_store
 from tests.test_broad_handlers import Dies
@@ -711,7 +711,7 @@ def waits(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
     is stretched past the test's own: only something to do wakes the loop, so
     no test here passes on the half-second tick.
 
-    `_woken_and_stopped` ends such a loop."""
+    `woken_and_stopped` ends such a loop."""
     asked: list[float | None] = []
     select = selectors.DefaultSelector.select
 
@@ -721,13 +721,6 @@ def waits(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
 
     monkeypatch.setattr(selectors.DefaultSelector, "select", stretched)
     return asked
-
-
-def _woken_and_stopped(server: http_ingest.IngestServer) -> None:
-    server.stop()
-    # Refused if the loop saw the stop first, at the end of a round.
-    with contextlib.suppress(ConnectionError):
-        socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=WAIT).close()
 
 
 def test_one_step_is_done_between_two_requests() -> None:
@@ -785,7 +778,7 @@ def test_a_request_that_wakes_the_loop_goes_before_a_step(waits: list[float | No
     compaction = _Compaction(lambda: done.append("step"))
     with serving_store(store, compactor=compaction) as (url, server, _):
         assert post_body(url, "m 1 1") == (204, "")
-        _woken_and_stopped(server)
+        woken_and_stopped(server)
     assert done[:2] == ["request", "step"]
     assert set(waits) == {0.5}
 
@@ -832,7 +825,7 @@ def test_the_loop_wakes_on_the_output_of_each_build(waits: list[float | None]) -
                 assert steps.acquire(timeout=WAIT)
                 os.write(child, b"x")
                 assert steps.acquire(timeout=WAIT), "the build's output woke nobody"
-            _woken_and_stopped(server)
+            woken_and_stopped(server)
     finally:
         os.close(output)
         os.close(child)
@@ -858,7 +851,7 @@ def test_the_loop_does_not_wait_while_there_is_a_col_to_write(waits: list[float 
     with serving_store(open_memory_store(MemoryMedium()), compactor=compaction) as (url, server, _):
         assert post_body(url, "") == (204, "")  # one request, then none
         assert written.wait(WAIT), "the loop waited with a slice to write"
-        _woken_and_stopped(server)
+        woken_and_stopped(server)
     assert set(waits) == {0, 0.5}
 
 

@@ -70,6 +70,16 @@ def serving_store(
         serving.result(WAIT)
 
 
+def woken_and_stopped(server: http_ingest.IngestServer) -> None:
+    """Stop `server`, and wake its loop to see it: an idle loop looks for a stop
+    every half second, and at once when a client comes. The client only connects
+    and closes: a loop that ended with its socket open would never answer one
+    that waits. Refused if the loop saw the stop first, at the end of a round."""
+    server.stop()
+    with contextlib.suppress(ConnectionError):
+        socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=WAIT).close()
+
+
 def post_body(url: str, body: str) -> tuple[int, str]:
     req = urllib.request.Request(url + PATH, data=body.encode(), method="POST")
     try:
