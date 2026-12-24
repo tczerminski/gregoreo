@@ -182,7 +182,14 @@ class TextParser:
 
         samples, errors = [], []
         cache = self._labels
-        for number, raw in enumerate(body.splitlines(), 1):
+        # Only "\n" ends a line, as in Prometheus' text format; the "\r" of a
+        # "\r\n" goes with `strip`. Not `splitlines()`: it also cuts at a lone
+        # "\r", \v, \f, U+001C to U+001E, U+0085, U+2028 and U+2029, and each may
+        # stand in a label value. `m{a="x<U+2028>y"} 1 5` was a line error and
+        # a sample of a series `y"}` nobody sent. The price: a body whose lines
+        # end in a bare "\r" is one line, a bad one (or, if it starts with "#",
+        # one comment).
+        for number, raw in enumerate(body.split("\n"), 1):
             line = raw.strip()
             if not line or line[0] == "#":
                 continue
