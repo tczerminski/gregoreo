@@ -60,7 +60,10 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 # matplotlib keeps its fonts open on purpose. A thread of a wider fixture (a
 # server's poller) may be reading a file at the moment of the look: a file is left
 # open only if it is there at every look until the wait ends, which only a
-# failing test spends.
+# failing test spends. The limits: a file that a module's or a session's fixture
+# leaks is blamed on nobody; pipes are not looked at; and a wider fixture that
+# keeps a file open, first asked for inside a test (`getfixturevalue`), blames
+# that test.
 @pytest.fixture(autouse=True)
 def _files_closed() -> Iterator[None]:
     def opened() -> dict[tuple[str, int, int], str]:
