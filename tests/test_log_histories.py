@@ -48,12 +48,14 @@ from gregoreo.facts.domain.audit import (
 )
 from gregoreo.facts.domain.snapshot import ManifestEntry
 from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.catalog import CatalogDrop
-from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.disk_faults import Unsynced
 from tests.hypothesis_profiles import examples
 from tests.stores import locked_reader, read_segment, with_log, writer_of
 
@@ -73,17 +75,26 @@ def _labels(host: str) -> dict[str, str]:
 # --- the process that is killed ---------------------------------------------------
 
 
-class Killed(OSError):
-    """The process ended at this call."""
-
-
-class Mortal(FileOps):
+class Mortal(Unsynced):
     """The real calls of a process that can be killed at the n-th call that changes
     a file: before it, or after it (a write, half done). Nothing written is lost, as
     after `kill -9`; what a power cut loses is CachingOps' (tests/disk_faults.py),
-    so no call syncs here."""
+    so no call syncs here.
 
-    def __init__(self) -> None:
+    It also weighs the directory at each segment's delete, for the disk limit:
+    `decided_at`, by the segment's start, the bytes there were before the fact of the
+    deletion, which is the last record written before it but for the audit's; `left_at`,
+    the bytes there were after the last delete."""
+
+    class Killed(OSError):
+        """The process ended at this call."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._audit = -1
+        self._last_record = 0
+        self.decided_at: dict[int, int] = {}
+        self.left_at = 0
         self._until: int | None = None
         self._torn = False
         self.dead = False
@@ -100,7 +111,7 @@ class Mortal(FileOps):
             if self.dead and self._torn:
                 return True
         if self.dead:
-            raise Killed
+            raise Mortal.Killed
         return False
 
     @override
@@ -111,18 +122,22 @@ class Mortal(FileOps):
         except FileExistsError:
             # The log opens a file that is there after this refusal: dead, it does not.
             if dies:
-                raise Killed from None
+                raise Mortal.Killed from None
             raise
         if dies:
             super().close(fd)
-            raise Killed
+            raise Mortal.Killed
+        if Path(path).name == AUDIT:
+            self._audit = fd
         return fd
 
     @override
     def write(self, fd: int, data: bytes) -> int:
         if self._dies():
             super().write(fd, data[: len(data) // 2])
-            raise Killed
+            raise Mortal.Killed
+        if fd != self._audit:
+            self._last_record = len(data)
         return super().write(fd, data)
 
     @override
@@ -130,29 +145,28 @@ class Mortal(FileOps):
         dies = self._dies()
         super().truncate(fd, size)
         if dies:
-            raise Killed
+            raise Mortal.Killed
 
     @override
     def unlink(self, path: str | os.PathLike[str]) -> None:
         dies = self._dies()
+        name = Path(path)
+        if name.parent.name == "wal":
+            start, counted = int(name.stem), Files(self._root).counted
+            # Its open `.col` goes first, if it has one: only then was it decided.
+            self.decided_at.setdefault(start, counted - self._last_record)
+            self.left_at = counted - name.stat().st_size
         super().unlink(path)
         if dies:
-            raise Killed
-
-    @override
-    def fsync(self, fd: int) -> None:
-        pass
-
-    @override
-    def sync_directory(self, path: str | os.PathLike[str]) -> None:
-        pass
+            raise Mortal.Killed
 
 
 # --- the model ----------------------------------------------------------------------
 
 
 class Files:
-    """The directory's listing: each segment's forms by its start, and every size."""
+    """The directory's listing: each segment's forms by its start, every size, and
+    `counted`, the bytes the disk limit counts: every file's but the audit's."""
 
     def __init__(self, root: Path) -> None:
         self.sizes = {
@@ -160,6 +174,7 @@ class Files:
             for path in root.rglob("*")
             if path.is_file()
         }
+        self.counted = sum(size for name, size in self.sizes.items() if name != AUDIT)
         self.forms: dict[int, set[str]] = {}
         for name in sorted(self.sizes):
             if name.startswith("wal/"):
@@ -335,28 +350,6 @@ def _events(recorded: Iterable[Recorded[DomainEvent]]) -> list[Event]:
     return [e for r in recorded for e in plain(r.event)]
 
 
-def _audited(entries: Iterable[AuditEntry]) -> list[Event]:
-    """A drop as its count or its labels, which is all the audit keeps of it."""
-
-    def plain(entry: AuditEntry) -> Event:
-        match entry:
-            case RetentionEntry(_, forced):
-                return "deleted", forced.start
-            case SegmentCompactedEntry(_, fact):
-                return "compacted", fact.start
-            case TTLDropEntry() | OperatorDropEntry():
-                count = entry.count if isinstance(entry, TTLDropEntry) else len(entry.labels)
-                return "dropped", count
-            case _:
-                raise AssertionError(f"no history audits {entry}")
-
-    return [plain(e) for e in entries]
-
-
-def _manifest(entries: Iterable[ManifestEntry]) -> list[tuple[int, int | None, bool, int]]:
-    return [(e.start, e.newest_timestamp, e.compacted, e.size) for e in entries]
-
-
 class History:
     """One directory's life under one seed."""
 
@@ -375,7 +368,7 @@ class History:
     # The process.
 
     def _start(self, *, kill: tuple[int, bool] | None = None, full_read: bool = False) -> None:
-        self.ops = Mortal()
+        self.ops = Mortal(self.root)
         self.medium = DiskMedium(self.root, base_of, ops=self.ops)
         if kill is not None:
             self.ops.kill_at(kill[0], torn=kill[1])
@@ -399,8 +392,9 @@ class History:
             raise
         self.ops.kill_at(None)
         self.store = with_log(store, log, self.medium)
-        # Known when the log is read, and never lower than an ID given to a series that
-        # has left the catalog since.
+        # One above the highest ID given, also when that series has left the catalog since
+        # and only the generation's header knows it. A history seldom starts again after
+        # a second generation without it: tests/test_drop_series.py holds that one.
         assert log.next_series_id() == (self.model.given + 1 if self.model.given else 0)
         self.unread = {s.start for s in log.segments()} - {*log.replay_starts()}
 
@@ -488,7 +482,7 @@ class History:
         while kill is not None:
             try:
                 self._start(kill=kill)
-            except Killed:
+            except Mortal.Killed:
                 self.reached["killed in a start"] += 1
                 self._check_readers()
                 kill = self._drawn_kill(4) if self.rng.random() < 0.5 else None
@@ -505,9 +499,10 @@ class History:
         the process is killed."""
         if kill is not None:
             self.ops.kill_at(kill[0], torn=kill[1])
+        self.ops.decided_at.clear()
         try:
             work()
-        except Killed:
+        except Mortal.Killed:
             self._stop()
             self._find_what_was_written(own)
             self._recover(self._drawn_kill(4) if self.rng.random() < 0.3 else None)
@@ -524,7 +519,8 @@ class History:
         self.reached["roll"] += 1
         self.reached["deleted a segment never read"] += len(self.unread & {*gone})
         self.reached["deleted a .col"] += len(model.named("compacted") & {*gone})
-        self.reached["series past the TTL"] += len(model.stale())
+        stale = model.stale()
+        self.reached["series past the TTL"] += len(stale)
         before = copy.deepcopy(model)
         model.roll(start, len(gone))
         model.left = model.may_leave()
@@ -534,7 +530,17 @@ class History:
         self.reached["deleted the newest closed"] += len(gone) == len(closed)
         self.reached["deleted by size"] += len(gone) - by_age
         assert len(gone) >= by_age
-        assert len(gone) == by_age or model.limit is not None, "a segment within the TTL went"
+        if model.limit is None:
+            assert len(gone) == by_age, "a segment within the TTL went"
+        else:
+            # Each one more was decided over the limit, and it was enough. The drop past
+            # the TTL is written after the last delete, so it may go over again.
+            for segment in gone[by_age:]:
+                assert self.ops.decided_at[segment] > model.limit, "deleted within the limit"
+            if gone or not stale:
+                left = self.ops.left_at if gone else files.counted
+                assert left <= model.limit or len(gone) == len(closed), "still over the limit"
+                self.reached["left within the limit"] += left <= model.limit
         if self.job is not None and self.job[0] in gone:
             assert not self.store.compaction_write(self.job[0], [])
             self.job = None
@@ -549,6 +555,9 @@ class History:
         wrote.write(own)
         allowed = [self.model, wrote] if own else [self.model]
         if (start := max(files.forms)) != self.model.active:
+            # A roll begins once the step's record is whole: beside a newer segment's
+            # file, finished or not, a log without that record has lost it.
+            allowed = [wrote]
             for deleted in range(len(wrote.closed()) + 2):
                 for dropped in (False, True):
                     model = copy.deepcopy(wrote)
@@ -578,7 +587,7 @@ class History:
 
     def _check_manifest(self, manifest: Iterable[ManifestEntry], files: Files) -> None:
         model, done = self.model, self.model.named("compacted")
-        assert _manifest(manifest) == [
+        assert [(e.start, e.newest_timestamp, e.compacted, e.size) for e in manifest] == [
             (
                 s,
                 model.newest_in(s),
@@ -589,12 +598,27 @@ class History:
         ]
 
     def _check_audit(self, entries: Iterable[AuditEntry], *, behind: int) -> None:
-        """Every fact but the data's, in order; at most `behind` of the last not there."""
+        """Every fact but the data's, in order; at most `behind` of the last not there.
+        A drop is compared by its count, which is all the audit keeps of one past the TTL."""
+
+        def plain(entry: AuditEntry) -> Event:
+            match entry:
+                case RetentionEntry(_, forced):
+                    return "deleted", forced.start
+                case SegmentCompactedEntry(_, fact):
+                    return "compacted", fact.start
+                case TTLDropEntry():
+                    return "dropped", entry.count
+                case OperatorDropEntry():
+                    return "dropped", len(entry.labels)
+                case _:
+                    raise AssertionError(f"no history audits {entry}")
+
         expected = [
             (kind, len(what)) if isinstance(what, tuple) else (kind, what)
             for kind, what in self.model.facts("deleted", "dropped", "compacted")
         ]
-        got = _audited(entries)
+        got = [plain(e) for e in entries]
         assert got == expected[: len(got)]
         assert len(got) >= len(expected) - behind
 
@@ -649,7 +673,9 @@ class History:
         assert files.forms == {s: {form[1:] for form in both} for s, both in forms.items()}
         assert sum(name.endswith(".catalog") for name in files.sizes) == 1
         log = writer_of(self.store)
-        assert [s.start for s in log.segments()] == starts
+        assert [(s.start, s.newest_timestamp, s.compacted) for s in log.segments()] == [
+            (s, model.newest_in(s), s in done) for s in starts
+        ]
         self._check_manifest(log.manifest(), files)
         self._check_audit(log.read_audit(), behind=0)
         oldest = model.now - model.ttl
@@ -669,7 +695,6 @@ class History:
             assert [(sid, s.timestamp, s.value) for sid, _, s in rows] == samples
             self.unread = set()
         self._check_readers(behind=0)
-        self.reached["steps"] += 1
         self.reached["a segment never read"] += bool(self.unread)
         self.reached["a later catalog generation"] += f"series.{0:020d}.catalog" not in files.sizes
 
@@ -680,8 +705,10 @@ _REACHED = {
     "roll",
     "deleted by age",
     "deleted by size",
+    "left within the limit",
     "deleted the newest closed",
     "deleted a .col",
+    "a segment never read",
     "deleted a segment never read",
     "deleted under an open compaction",
     "series past the TTL",

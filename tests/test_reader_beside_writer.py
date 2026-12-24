@@ -11,18 +11,20 @@ may see it, so every record of every file is met torn.
 Two questions, one per test:
 
 - the log read at once, between two calls: all of what was written by then;
-- a log opened, then read only after the writer went on: when may the answer be
-  "gone, read again" (an error, or `LogReader.gone`), which `verify` and `query`
-  read again on.
+- a log opened, then read only after the writer went on: when the read is refused,
+  so that `query` and `verify` must read again, and when it stands but names files
+  in `LogReader.gone`, which `verify` then holds to the log's facts, and reads again
+  only if none explains them.
 
 The kill sweeps read what a dead writer left, after its last call. What they leave
 to this file is the living one: no lock is free, no repair comes, and files go while
 a reader holds them open.
 """
 
+import contextlib
 import os
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import override
 
@@ -30,23 +32,34 @@ import pytest
 
 from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.infrastructure import compacted
-from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application.config import Retention
+from tests.disk_faults import Unsynced
 from tests.stores import compact_inline, open_test_store, read_segment
 
 TTL = 12
 
 
-class Watched(FileOps):
+@contextlib.contextmanager
+def _noted(note: str) -> Iterator[None]:
+    """A failure inside carries `note`: where in the script it was."""
+    try:
+        yield
+    except BaseException as error:
+        error.add_note(note)
+        raise
+
+
+class Watched(Unsynced):
     """The writer's calls, `look` run after each that changes a file, and in the middle
     of each write. The other calls (a read, a sync, a lock) leave the files as the look
     before them saw them.
 
-    `whole`: the bytes of each file's finished writes, by name, from the writes
+    `changes`: how many looks there were, this one too; `whole`: the bytes of each file's finished writes, by name, from the writes
     themselves; `writes`: how many there were; `half`: the file whose write is half
     done; `deleted`: the files deleted, in order, each with the segment that holds the
     fact its deletion follows: the active one, as the fact is the writer's last write
@@ -55,6 +68,7 @@ class Watched(FileOps):
     def __init__(self, root: Path) -> None:
         self.root = root
         self.look: Callable[[], None] = lambda: None
+        self.changes = 0
         self.whole: Counter[str] = Counter()
         self.writes: Counter[str] = Counter()
         self.half: str | None = None
@@ -71,6 +85,11 @@ class Watched(FileOps):
         """The files there are now: an aborted `.col` may have been begun again."""
         return {self._name(path) for path in self.root.rglob("*")}
 
+    def _look(self, where: str) -> None:
+        self.changes += 1
+        with _noted(f"at change {self.changes}, {where}"):
+            self.look()
+
     def _name(self, path: str | os.PathLike[str]) -> str:
         return os.path.relpath(path, self.root)
 
@@ -79,7 +98,11 @@ class Watched(FileOps):
         fd = super().open(path, flags, mode)
         self._names[fd] = self._name(path)
         if flags & os.O_CREAT:
-            self.look()
+            try:
+                self._look(f"after the create of {self._names[fd]}")
+            except BaseException:
+                self.close(fd)  # the caller never gets it
+                raise
         return fd
 
     @override
@@ -87,12 +110,12 @@ class Watched(FileOps):
         name, half = self._names[fd], len(data) // 2
         assert super().write(fd, data[:half]) == half
         self.half = name
-        self.look()
+        self._look(f"in the middle of a write to {name}")
         self.half = None
         assert super().write(fd, data[half:]) == len(data) - half
         self.whole[name] += len(data)
         self.writes[name] += 1
-        self.look()
+        self._look(f"after a write to {name}")
         return len(data)
 
     @override
@@ -101,24 +124,16 @@ class Watched(FileOps):
         name = self._name(path)
         aborted = name.endswith(".col") and (self.root / name).with_suffix(".seg").exists()
         self.deleted.append((name, None if aborted else self.segments()[-1]))
-        self.look()
+        self._look(f"after the delete of {name}")
 
     @override
     def mkdir(self, path: str | os.PathLike[str]) -> None:
         super().mkdir(path)
-        self.look()
+        self._look(f"after the mkdir of {self._name(path)}")
 
     @override
     def truncate(self, fd: int, size: int) -> None:
         raise AssertionError("a writer that was never killed cuts nothing")
-
-    @override
-    def fsync(self, fd: int) -> None:
-        pass
-
-    @override
-    def sync_directory(self, path: str | os.PathLike[str]) -> None:
-        pass
 
 
 type Sample = tuple[int, float]  # time, value: no two of the script are equal
@@ -191,6 +206,7 @@ class Opened:
 
     def __init__(self, root: Path, *, full_read: bool) -> None:
         self.full_read = full_read
+        self.mode = "full" if full_read else "local"
         self.medium = DiskMedium(root, base_of, read_only=True)
         self.names = set(self.medium.names())
         self.log = LogReader(self.medium, full_read=full_read)
@@ -227,15 +243,13 @@ def test_a_reader_opened_at_every_call_reads_all_that_was_written(tmp_path: Path
                 looks["not created"] += 1
                 continue
             opened = Opened(tmp_path, full_read=full_read)
-            try:
+            with _noted(f"{opened.mode} read"), contextlib.closing(opened):
                 read = segments if full_read else segments[-2:]
                 assert opened.read() == [s for start in read for s in script.written(start)]
                 # To the last whole record: no byte of a write half done, none less.
                 active = segments[-1]
                 assert opened.log.replayed_to() == active + script.ops.whole[_seg(active)]
                 assert opened.log.gone() == {}
-            finally:
-                opened.close()
         names = {p.name for p in (tmp_path / "wal").glob("*")}
         half = script.ops.half or ""
         looks["half of a WAL record"] += half.endswith(".seg")
@@ -253,24 +267,26 @@ def test_a_reader_opened_at_every_call_reads_all_that_was_written(tmp_path: Path
 
 
 @pytest.mark.parametrize(
-    ("held", "reached"),
+    ("held", "shares", "full"),
     [
         # Read again after one change: only an aborted `.col`, as no roll fits in one.
-        (1, {"whole", "explained", "read again"}),
-        (10, {"whole", "explained", "gone", "read again"}),
-        (30, {"whole", "explained", "gone", "read again"}),
-        (80, {"whole", "explained", "gone", "read again"}),
-        (1_000, {"whole", "explained", "gone", "read again"}),
+        (1, 1, {"whole", "explained", "read again"}),
+        (10, 1, {"whole", "explained", "gone", "read again"}),
+        # The aborted `.col` is there again by then, begun anew, and no other goes so soon.
+        (30, 3, {"whole", "explained", "gone"}),
+        (80, 8, {"whole", "explained", "gone", "read again"}),
+        (1_000, 20, {"whole", "explained", "gone", "read again"}),
     ],
     ids=["for 1 change", "for 10 changes", "for 30 changes", "for 80 changes", "to the end"],
 )
-def test_a_log_opened_and_read_later_is_gone_only_when_its_facts_do_not_say_why(
-    tmp_path: Path, held: int, reached: set[str]
+def test_an_opened_log_read_later_is_refused_only_when_its_facts_do_not_say_why(
+    tmp_path: Path, held: int, shares: int, full: set[str]
 ) -> None:
-    """When a reader must read again, exactly: every other read, however late, is whole.
+    """When a log already opened must be read again, exactly: every other read of it,
+    however late, stands.
 
     A reader opens every segment file it lists, and reads the facts of its last
-    segment as it reads that one. So of a file deleted meanwhile:
+    segment as it reads that one. So of a file deleted after the opening:
 
     - the fact is in a segment it reads (no roll in between): the log explains the
       deletion, and the read is whole;
@@ -281,13 +297,33 @@ def test_a_log_opened_and_read_later_is_gone_only_when_its_facts_do_not_say_why(
       was committed since: nothing was read of it, and both modes refuse.
 
     Each refusal is one of the two errors `verify` and `query` read again on, and a
-    log opened at that same moment is read whole: the test above, at every call."""
-    script = Script(tmp_path)
-    outcomes: Counter[str] = Counter()
-    waiting: list[tuple[int, Opened, list[int], int]] = []
-    changes = 0
+    log opened at that same moment is read whole: the test above, at every call.
 
-    def read(opened: Opened, segments: list[int], before: int) -> None:
+    A file deleted before the reader opened it, between its listing and its open, is
+    not met here: the opening itself then raises FileNotFoundError. For `verify` that is
+    test_verify_retries_when_a_segment_goes_under_it (tests/test_verify.py), for `query`
+    test_a_segment_retention_deletes_as_the_active_one_is_opened_is_read_again
+    (tests/test_chart_reads.py).
+
+    A log held open costs a descriptor for each of its files, up to 5,000 at once with
+    one opened at every change and held to the end, and 1,024 is a common limit. So the
+    script runs `shares` times, and each run opens the log at its share of the changes:
+    together, at every one. Options were raising the process's limit, which would raise
+    it for every test after this one, or fewer changes."""
+    outcomes: Counter[str] = Counter()
+    for share in range(shares):
+        _hold_a_share(tmp_path / str(share), held, share, shares, outcomes)
+    local = {"whole", "explained", "read again"}
+    expected = {*(f"local: {o}" for o in local), *(f"full: {o}" for o in full)}
+    assert set(outcomes) == expected, outcomes
+
+
+def _hold_a_share(root: Path, held: int, share: int, shares: int, outcomes: Counter[str]) -> None:
+    root.mkdir()
+    script = Script(root)
+    waiting: list[tuple[int, Opened, list[int], int]] = []
+
+    def read(opened: Opened, segments: list[int], before: int) -> str:
         active = segments[-1]
         deleted = script.ops.deleted[before:]
         names = {name for name, _ in deleted}
@@ -306,38 +342,36 @@ def test_a_log_opened_and_read_later_is_gone_only_when_its_facts_do_not_say_why(
             and _col(s) in names - script.ops.present()
             and (_col(s) in opened.names or _seg(s) in told)
         }
-        mode = "full" if opened.full_read else "local"
         if late or (past and not opened.full_read):
             with pytest.raises((WALCorrupted, FileNotFoundError)):
                 opened.read()
-            outcomes[f"{mode}: read again"] += 1
-            return
+            return "read again"
         replayed = segments if opened.full_read else segments[-2:]
         assert opened.read() == [x for start in replayed for x in script.written(start)]
         assert opened.log.gone().keys() == past
-        lost = opened.names & names
-        outcomes[f"{mode}: {'gone' if past else 'explained' if lost else 'whole'}"] += 1
+        return "gone" if past else "explained" if opened.names & names else "whole"
+
+    def read_those_opened_by(change: int) -> None:
+        while waiting and waiting[0][0] <= change:
+            at, opened, segments, before = waiting.pop(0)
+            with (
+                _noted(f"{opened.mode} read of a log opened at change {at}, share {share}"),
+                contextlib.closing(opened),
+            ):
+                outcomes[f"{opened.mode}: {read(opened, segments, before)}"] += 1
 
     def look() -> None:
-        nonlocal changes
-        changes += 1
-        while waiting and waiting[0][0] <= changes:
-            _, opened, segments, before = waiting.pop(0)
-            try:
-                read(opened, segments, before)
-            finally:
-                opened.close()
-        if segments := script.ops.segments():
+        now = script.ops.changes
+        read_those_opened_by(now - held)
+        if now % shares == share and (segments := script.ops.segments()):
             for full_read in (False, True):
-                opened = Opened(tmp_path, full_read=full_read)
-                waiting.append((changes + held, opened, segments, len(script.ops.deleted)))
+                opened = Opened(root, full_read=full_read)
+                waiting.append((now, opened, segments, len(script.ops.deleted)))
 
     script.ops.look = look
     try:
         script.run()
-        changes += held
-        look()
+        read_those_opened_by(script.ops.changes)
     finally:
         for _, opened, _, _ in waiting:
             opened.close()
-    assert {outcome.split(": ")[1] for outcome in outcomes} == reached, outcomes
