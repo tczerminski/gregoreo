@@ -63,7 +63,8 @@ count of its samples or a duration in data time, before it fires or
 resolves.
 
 `ingest` has one thread, and `serve` is its loop (ADR 0072): one request is
-read, decoded, written by one `append_batch` and answered, then the next.
+read, decoded, written by one `append_batch` and answered, then one frame of each
+client of the ingest port that has sent one, then the next.
 When the log fails, it fails stop: the process exits with status 70 at once,
 with no answer to anyone, so recovery from the WAL rebuilds memory that may
 be half applied.
@@ -77,9 +78,9 @@ active one) and each series' newest sample (ADR 0042), so a resend of an
 older sample is refused as late (`OutOfOrderSample`), live and after a
 restart alike.
 
-The ingest port (planned: nothing listens on it yet): a client reports samples
-in frames, and a `Stream`, one per connection, makes each frame one
-`append_batch`, so what follows is the same whichever way a sample came
+The ingest port, on a Unix domain socket (`--socket`): a client reports samples
+in frames. `PortServer` reads them, and a `Stream`, one per connection, makes each
+frame one `append_batch`, so what follows is the same whichever way a sample came
 ([port.md](../gregoreo/facts/docs/port.md)).
 
 Scraping clusters (ADR 0034, ADR 0073): before the registry sees a sample, `ScrapingLeaders`
@@ -114,8 +115,9 @@ flowchart LR
   rw --> serve{{"serve: one request at a time, one append_batch each; the log fails → exit 70 at once, no answer"}}:::policy
   client([HTTP client, text format]):::actor --> serve
   serve --> append[append_batch]:::command
-  reporter([client of the ingest port]):::planned -.-> stream{{"Stream: each frame one append_batch; samples by id get their labels back; a frame that does not follow the page → the stream ends, nothing written"}}:::planned
-  stream -.-> append
+  reporter([client of the ingest port]):::actor --> portserver{{"PortServer: one whole frame per client in turn; a client with an unsent acknowledgement is not read; the log fails → exit 70 at once, no acknowledgement"}}:::policy
+  portserver --> stream{{"Stream: each frame one append_batch; samples by id get their labels back; a frame that does not follow the page → the stream ends, nothing written"}}:::policy
+  stream --> append
   append --> scraping{{"scraping cluster: the leader's sample → accept, replica label removed; no leader, or the leader silent past failover_timeout → elect the sender; another replica's → drop, answer 204"}}:::policy
   scraping --> leaders[ScrapingLeaders]:::aggregate
   leaders --> changed[ScrapingLeaderChanged]:::event

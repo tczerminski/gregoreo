@@ -2,8 +2,8 @@
 
 > Version 1. The Python side reads and writes its frames with
 > `facts/infrastructure/port_codec.py`; any other implementation is written from
-> this page and its vectors. Planned: `ingest` does not listen on the
-> port yet. DELIVERED and DELIVERY_FAILED are planned too: they are described
+> this page and its vectors. `ingest` listens when it is started with
+> `--socket`. DELIVERED and DELIVERY_FAILED are planned: they are described
 > here, but until `ingest` takes them either one is an unknown kind (code 2).
 
 The port is the one way into `ingest`. A client (the gateway, `deliver`) opens
@@ -41,6 +41,9 @@ are written from this page, never from the output of a program.
 
 - A Unix domain socket, `SOCK_STREAM`, mode 0600, in a directory of its own,
   so that a client needs no access to the data directory.
+- The socket's file stays when `ingest` stops, as it does after a crash, and the
+  next start replaces it. So the file does not say that `ingest` runs: a connect
+  does, and it is refused when nobody listens.
 - `ingest` serves several connections in one thread. It takes one whole frame
   from each connection that has one, in turn. One sync may cover several turns.
   A client that sends half a frame and stops delays nobody else.

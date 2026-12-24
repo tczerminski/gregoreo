@@ -3,8 +3,8 @@
 The process that hands notifications on (ADR 0065). It follows `audit.log`
 read-only, as `query` does, and appends each alert transition and check
 removal to a journal on the host, one JSON line each. It is minimal: it
-reports no `Delivered` back to `ingest` yet, because the ingest port over
-Unix domain sockets does not exist, so `ingest` keeps its `Refusing`
+reports no `Delivered` back to `ingest` yet, because the ingest port
+takes only samples, so `ingest` keeps its `Refusing`
 notifier and `/status` keeps saying `delivery_failing`.
 
 ## What it holds

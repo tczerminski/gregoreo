@@ -366,6 +366,9 @@ Each line in detail in [docs/features.md](docs/features.md).
 - **Remote write ingestion** from Prometheus and vmagent, decoded by hand
   with the standard library, plus the Prometheus text format
   ([ADR 0033](docs/adr/0033-remote-write-ingestion.md)).
+- **The ingest port**, with `--socket`: a stream of samples over a Unix domain
+  socket, by series id after the first time, acknowledged once durable
+  ([protocol](gregoreo/facts/docs/port.md)).
 - **One check type, threshold with debounce** (`"type": "threshold"`):
   `debounce` and `resolve_debounce`, each a count of samples per series or
   a duration in data time, never the wall clock

@@ -736,7 +736,7 @@ segment. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-st
 **Deliver (`gregoreo/deliver`).** The process that follows `audit.log`
 read-only and hands each *audited notification* to its *notification
 sink*, today the *journal*. Minimal: it reports no `Delivered` yet, as the
-ingest port over UDS does not exist, so `ingest` keeps its `Refusing`
+*ingest port* takes only samples, so `ingest` keeps its `Refusing`
 notifier. → [gregoreo/deliver](../gregoreo/deliver/README.md), [ADR 0065](adr/0065-one-directory-per-process.md)
 
 **Deliverer (`Deliverer`).** `deliver`'s use case: each `poll` reads its
@@ -1071,15 +1071,15 @@ whose own `apply` raised a class of that name would count as a
 mismatch. → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
 [`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
 
-**Ingest port (planned).** `ingest`'s one inbound port: typed
-submissions (sample batches, check definitions, wall-clock ticks, TTL
-drops, later acknowledgements) that become facts in the WAL or a refusal
-with diagnostics, each kind validated its own way (the admission gate,
-the analyzer). Adapters translate protocols into submissions: remote
-write and the text import for samples today, files for definitions. Its
-protocol is written down, its *frames* have a codec, and a *stream* of them
-becomes batches for the store; `ingest` does not listen on it yet.
+**Ingest port (`PortServer`, `listen`; `IngestPort` to the loop).** `ingest`'s
+one inbound port, on a Unix domain socket (`--socket`): clients report facts,
+which `ingest` writes to the WAL or refuses. A connection is a *stream* of
+*frames*, and each frame becomes a batch for the store. It takes samples today.
+Planned: the other kinds (deliveries, check definitions, wall-clock ticks, TTL
+drops), each validated its own way, and HTTP leaving `ingest` for a gateway, a
+client of the port. Until then remote write and the text import go beside it.
 → [`port.md`](../gregoreo/facts/docs/port.md),
+[`port_server.py`](../gregoreo/ingest/adapters/port/port_server.py),
 [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
 "Decision 7: one ingest port"
 

@@ -125,11 +125,12 @@ recorded. A gotcha that spans packages stays in the root
 
 - **You might expect:** a client that is slow, or connects and says nothing,
   costs only itself.
-- **What happens:** `ingest` serves one request at a time. A silent
+- **What happens:** `ingest` serves one HTTP request at a time. A silent
   connection is dropped after 5 s (`REQUEST_TIMEOUT`), and nobody else is
   served until then; ten in a row cost 50 s. A client that keeps sending,
-  however slowly, is not dropped: every other request, the alerts and
-  `/health` wait until it is done.
+  however slowly, is not dropped: every other request, the clients of the
+  ingest port, the alerts and `/health` wait until it is done. A slow client of
+  the port itself holds up nobody.
 - **A sender that gave up is still served.** Its request waits in the backlog
   and is written like any other, and its resend is a duplicate. No request is
   turned away with a 503, so an overloaded `ingest` spends time on requests
@@ -176,6 +177,46 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** `MAX_BODY` and `MAX_DECOMPRESSED` in
   `gregoreo/ingest/adapters/remote_write/http_ingest.py`, ADR
   [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("Known limit").
+
+### An acknowledgement on the port does not say that anything was written
+
+- **You might expect:** a sample `ingest` will not take, such as one older than
+  the retention time, ends the stream or gets some error, as a 400 does over HTTP.
+- **What happens:** its frame is acknowledged like any other. The refusal is a
+  line inside the acknowledgement, and a frame whose every sample is refused is
+  acknowledged with nothing written. A client that only counts acknowledgements
+  loses those samples in silence.
+- **What to do:** read the refusals of every acknowledgement.
+- **Why:** acknowledged means settled: the client never has to send the fact
+  again. A refusal is permanent, so it is settled too, and the other facts of the
+  stream are not held back by it.
+- **Where:** [port.md](../../facts/docs/port.md) ("ACKNOWLEDGED"),
+  `Stream.take` in `gregoreo/ingest/application/stream.py`.
+
+### The socket's file is there, and nobody listens
+
+- **You might expect:** the file given to `--socket` exists only while `ingest`
+  runs.
+- **What happens:** it stays after a stop, as after a crash. A connect to it is
+  refused, and the next start replaces it.
+- **Why:** a stop that removed it by its name could remove the socket of another
+  `ingest` started there since, and a start has to cope with a crash's file
+  anyway.
+- **Where:** `listen` in `gregoreo/ingest/adapters/port/port_server.py`.
+
+### Two `ingest`s started at one moment can share a stale socket's path
+
+- **You might expect:** the second `ingest` given the same `--socket` always
+  exits with 2, as it does when the first one is serving.
+- **What happens:** if a stale file is there and both start at the same moment,
+  both can find it stale. The later one takes the name. The first one goes on,
+  serving a socket nobody can reach.
+- **Why:** a start tells a stale socket by connecting to it, and between that
+  and its own `listen` another start can do the same. It takes a wrong config:
+  with one data directory, its lock lets only one of them get that far. The log
+  is safe either way. A lock file beside the socket would close the gap, at the
+  cost of one more file.
+- **Where:** `listen` in `gregoreo/ingest/adapters/port/port_server.py`.
 
 ## Configuration
 

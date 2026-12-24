@@ -1,7 +1,7 @@
 # ingest
 
 The write side (ADR 0032, ADR 0065): the only process that writes the WAL.
-It takes samples in over HTTP, runs every check on them in the write path,
+It takes samples in over HTTP and through the ingest port, runs every check on them in the write path,
 and acknowledges a write only once it and its decisions are synced. One
 shard per process, one `ingest` per data directory.
 
@@ -30,6 +30,9 @@ shard per process, one `ingest` per data directory.
   Prometheus remote write at `/api/v1/write`, decoded by hand
   (`remote_write.py`, `snappy.py`), the text import at
   `/api/v1/import/prometheus`, and `GET /status` (`status.py`).
+- `adapters/port/`: the ingest port on a Unix domain socket (`port_server.py`).
+  `listen` makes the socket, `PortServer` turns the bytes of each connection into
+  frames for its `Stream`, inside the same loop.
 - `__init__.py`: the composition roots, `open_store` and
   `open_memory_store`, and the builder both go through, `open_store_over`.
 - `docs/`: the gotchas about admission, configuration, delivery inside
@@ -46,7 +49,8 @@ It writes the shard's log in `--data` through `LogWriter`
 [0075](../../docs/adr/0075-a-log-reader-and-a-log-writer.md)): the WAL's segments, the series
 catalog, a snapshot at each segment's start, and `audit.log`, written
 after each WAL write and before the write is acknowledged. It reads its
-config from `--config`. Every other process reads what it writes, read-only.
+config from `--config`. With `--socket` it makes a socket file, which holds nothing
+and stays after a stop. Every other process reads what it writes, read-only.
 
 `ingest` does not know the `.col` format (ADR 0065), with four
 allow-listed exceptions of its own. Until `compact` runs as its own
@@ -59,10 +63,10 @@ so it needs the codec as long as `ingest` does either. Two more are in
 
 ## Ports and adapters
 
-- In: HTTP (remote write and the text import). The planned way in is one
-  ingest port over Unix domain sockets, where the other processes report
-  their facts. Its frames already become batches (`application/stream.py`);
-  the adapter that listens on a socket does not exist yet.
+- In: HTTP (remote write and the text import), and with `--socket` the ingest
+  port on a Unix domain socket, whose protocol is
+  [port.md](../facts/docs/port.md). It takes samples. Planned: the other processes
+  report their facts through it, and it becomes the only way in.
 - Out: the `Notifier` port. `ingest` runs with `Refusing`, so every alert
   stays owed and `/status` shows `delivery_failing` (ADR 0039).
 - Inside: the store's log port, `EventLog[Encoded]`
@@ -79,7 +83,11 @@ elsewhere can never delay an alert. One request does hold up the next, and
 `/health` with it: `ingest` has one thread
 ([ADR 0072](../../docs/adr/0072-ingest-has-one-thread.md), and what that means
 for a probe in the [gotchas](docs/gotchas.md#one-client-holds-up-everyone)).
-A log failure is fail-stop (exit 70 with no answer, the supervisor restarts it
+A client of the port holds up nobody: a round of the loop takes one frame at most
+from each, never waits for the rest of one, and does not read a client that leaves
+its acknowledgements unread. Bytes that do not follow the protocol, or a client that
+goes away, end that client's stream only.
+A log failure is fail-stop (exit 70 with no answer and no acknowledgement, the supervisor restarts it
 and recovery replays the log); a corrupted log
 exits 65 and is never repaired by a restart. One refusal must not be restarted at
 all: at `segment N, the active one, is gone from the medium`, put the file back
@@ -92,6 +100,18 @@ in `wal/` first, as the next start would accept the log without it
 ```sh
 uv run python -m gregoreo ingest --config config --data data
 ```
+
+With the ingest port too:
+
+```sh
+mkdir -p run
+uv run python -m gregoreo ingest --config config --data data --socket run/ingest.sock
+```
+
+The path is 107 bytes at most, and its directory must exist. The socket is mode
+0600: only the user `ingest` runs as (and root) can connect. A socket that another
+process listens on, a file that is no socket, or a symlink is refused with exit 2,
+before the log is opened; a socket left by an `ingest` that is gone is replaced.
 
 Its tests run in the gates (AGENTS.md, "Gates"):
 `docker compose --profile dev run --rm gates`; as a real process in
