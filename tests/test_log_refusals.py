@@ -32,6 +32,7 @@ from tests.small_logs import (
     READERS,
     SIZE,
     Clock,
+    Sample,
     aged,
     cataloged,
     end_by_hand,
@@ -39,6 +40,7 @@ from tests.small_logs import (
     lineage_by_hand,
     newest,
     rolling,
+    samples,
     shorten,
     starts_of,
     store_on,
@@ -191,6 +193,36 @@ def test_a_start_whose_active_segment_goes_beside_an_unfinished_one_is_refused()
             pass
     writer.close()
     assert files(m) == before
+
+
+def test_a_start_after_the_one_that_missed_its_active_segment_is_accepted() -> None:
+    """A known limit, pinned so that closing it is a decision and not an accident.
+
+    A refusal writes nothing, so it leaves no mark for the next start; and the segment
+    before the lost one is then simply the newest, of a log that may well end there. So
+    the loss is told once, and a second start goes on without the acknowledged samples.
+    """
+    m, clock, written = MemoryMedium(), Clock(0), list[Sample]()
+    with store_on(m, clock) as store:
+        write(store, clock, "ab", written)
+        until_it_rolls(m, store, clock, written)
+        until_it_rolls(m, store, clock, written)
+        write(store, clock, "ab", written)
+    active = newest(m)
+    kept = [s for s in written if s[0] < active]
+    assert len(kept) == len(written) - 2
+    writer = LogWriter(m, SIZE)
+    events = writer.recover()[1]
+    m.delete(segment_name(active))
+    before = files(m)
+    with pytest.raises(WALCorrupted, match=rf"segment {active}\b.*gone"):
+        for _ in events:
+            pass
+    writer.close()
+    assert files(m) == before
+    for reader in ("query", "verify", "start", "verify"):
+        READERS[reader](m)
+    assert samples(m) == kept
 
 
 # --- a later catalog generation without a segment ---------------------------------------

@@ -4,13 +4,17 @@ whatever `ingest` does under the read.
 The other half of tests/test_log_refusals.py. Each refusal there rests on something
 no crash of ours leaves, and what a crash does leave is here: a roll cut short
 beside a whole segment, the catalog behind the active segment by its last write,
-a creation cut short. Read by a start, by `query` and by `verify`, and by
-`verify` with `ingest` at work between any two of its calls to the medium.
+a creation cut short, a start cut short after any of these. Read by a start, by
+`query` and by `verify`, and by the last two with `ingest` at work between any two of
+their calls to the medium.
 """
 
 import contextlib
 import errno
+import itertools
 import os
+import re
+from collections import Counter
 from collections.abc import Callable
 from typing import Any, override
 
@@ -29,7 +33,7 @@ from gregoreo.facts.infrastructure.medium import (
 )
 from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.segments import base_of, segment_name
-from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE
+from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.verify import LogKeptMoving, verify_log
 from tests import medium_tools
 from tests.faults import for_each_failure
@@ -57,6 +61,8 @@ from tests.stores import compact_inline, copied
 
 # How many of the calls the sweep under `verify` passes over between two it tries.
 STRIDE = 5
+
+type Files = dict[str, Any]
 
 
 def _accepted(m: MemoryMedium, written: list[Sample]) -> None:
@@ -243,6 +249,65 @@ def test_no_crash_leaves_what_a_reader_refuses(
     assert ("two generations" in seen) == (scenario is _lived)
 
 
+# --- a start cut short, and the start after it ------------------------------------------
+
+
+@pytest.mark.parametrize("scenario", [_lived, _split_drop])
+def test_a_start_after_a_crash_cut_at_any_write_or_delete_is_made_good_by_the_next(
+    scenario: Callable[[MemoryMedium, list[Sample]], None],
+) -> None:
+    # Two crashes: `ingest`'s at any of its writes, then its next start's at any of its
+    # own, the repairs, the facts and the deletes. The start after both leaves what one
+    # never cut would have left, so nothing is made twice and nothing is left undone;
+    # and every sample, definition and drop that was durable is there. A crash often
+    # leaves what another did, to end as that one: such a log is started once.
+    written: list[Sample] = []
+    seen: set[tuple[str, str, int]] = set()
+    cut_at: Counter[int] = Counter()
+
+    def start(m: MemoryMedium) -> None:
+        store_on(m, Clock(written[-1][1] if written else 0)).close()
+
+    def run(m: MemoryMedium) -> None:
+        written.clear()
+        scenario(m, written)
+
+    def made_good(m: MemoryMedium, once: Files, facts: dict[int, Any]) -> None:
+        start(m)
+        assert files(m) == once
+        acknowledged = retained(m, written)
+        assert samples(m)[: len(acknowledged)] == acknowledged
+        held = {lsn for lsn in facts if lsn >= starts_of(m)[0]}
+        kept = {lsn: e for s in starts_of(m) for lsn, e in lineage_by_hand(m, s).items()}
+        assert kept == {lsn: facts[lsn] for lsn in held}
+        assert held <= cataloged(m)
+        verify_log(m, None)
+
+    def cut_again(m: MemoryMedium) -> None:
+        facts = {lsn: e for s in starts_of(m) for lsn, e in lineage_by_hand(m, s).items()}
+        whole = copied(m)
+        start(whole)
+        once = files(whole)
+        for n in itertools.count(1):
+            for torn in (False, True):
+                second = copied(m)
+                second.fail_after(n, torn=torn, deletes=True)
+                try:
+                    start(second)
+                except SimulatedCrash:
+                    cut_at[n] += 1
+                    left = second.crash()
+                    known = (repr(files(left)), repr(once), len(written))
+                    if known not in seen:
+                        seen.add(known)
+                        made_good(left, once, facts)
+                else:
+                    return
+
+    for_each_failure(run, cut_again, deletes=True)
+    assert set(cut_at) >= set(range(1, 8))
+
+
 # --- a first start ----------------------------------------------------------------------
 
 
@@ -286,9 +351,6 @@ def test_a_first_start_cut_twice_at_any_write_or_delete_is_followed_by_one_that_
 
 
 # --- `verify` with `ingest` at work under it --------------------------------------------
-
-
-type Files = dict[str, Any]
 
 
 def _become(m: MemoryMedium, held: Files) -> None:
@@ -369,6 +431,30 @@ class _Directory:
         raise AssertionError(f"a reader deletes {name}")
 
 
+class _Beside(PortSpy):
+    """The log at one of its `states`, `jump` changes further from the `when`-th call on:
+    `ingest` makes them between two calls of the reader, all at once."""
+
+    def __init__(self, states: list[Files], at: int, when: int, jump: int) -> None:
+        self.held = MemoryMedium()
+        _become(self.held, states[at])
+        super().__init__(_Directory(self.held))
+        self._coming = states[at + 1 : at + 1 + jump]
+        self._when = when
+
+    @override
+    def called(self, call: str, *, change: bool = False) -> None:
+        if len(self.calls) == self._when:
+            for held in self._coming:
+                _become(self.held, held)
+        super().called(call, change=change)
+
+
+def _created(states: list[Files]) -> int:
+    """The first state with a whole segment 0."""
+    return next(i for i, held in enumerate(states) if len(held.get(segment_name(0), ())) == 3)
+
+
 def test_verify_never_refuses_a_log_that_ingest_works_on_under_it() -> None:
     # From each state of the log, `ingest` makes its next few changes between two of
     # the calls `verify` makes to the medium: between each two, over the states. The
@@ -376,32 +462,56 @@ def test_verify_never_refuses_a_log_that_ingest_works_on_under_it() -> None:
     # rule's (tests/test_verify.py).
     states = _ingest_at_work()
     calls: set[int] = set()
-
-    class Beside(PortSpy):
-        """The log at state `at`, `jump` changes further from the `when`-th call on."""
-
-        def __init__(self, at: int, when: int, jump: int) -> None:
-            self.held = MemoryMedium()
-            _become(self.held, states[at])
-            super().__init__(_Directory(self.held))
-            self._coming = states[at + 1 : at + 1 + jump]
-            self._when = when
-
-        @override
-        def called(self, call: str, *, change: bool = False) -> None:
-            if len(self.calls) == self._when:
-                calls.add(self._when)
-                for held in self._coming:
-                    _become(self.held, held)
-            super().called(call, change=change)
-
-    created = next(i for i, held in enumerate(states) if len(held.get(segment_name(0), ())) == 3)
-    for at in range(created, len(states)):
+    for at in range(_created(states), len(states)):
         for when in range(at % STRIDE, 200, STRIDE):
-            beside = Beside(at, when, jump=(1, 3, 8, 20)[(at // STRIDE + when) % 4])
+            beside = _Beside(states, at, when, jump=(1, 3, 8, 20)[(at // STRIDE + when) % 4])
             with contextlib.suppress(LogKeptMoving):
                 verify_log(beside, None)
             assert beside.left_open == []
             if len(beside.calls) <= when:
                 break
+            calls.add(when)
     assert calls >= set(range(50))
+
+
+# What a local read beside `ingest` may say of a sound log, all older than the refusals
+# of docs/adr/0078: the files read first are behind those read after. `query` reads again.
+_MOVED = re.compile(
+    r"the manifest lists"
+    r"|was compacted, but its \.col is missing"
+    r"|audit leads the log"
+    r"|catalog holds (?:definitions|a drop) the log doesn't"
+)
+
+
+def test_query_meets_only_files_that_moved_while_ingest_works_under_its_read() -> None:
+    # Every state and every call, and one of the five jumps for each: all of them take
+    # five times as long. The longest is as far as it takes the segment that was active
+    # at the start of the read to be closed and deleted.
+    states = _ingest_at_work()
+    met: Counter[str] = Counter()
+    refused: list[str] = []
+    calls: set[int] = set()
+    for at in range(_created(states), len(states)):
+        for when in range(200):
+            jump = (1, 3, 8, 20, 80)[(at + when) % 5]
+            beside = _Beside(states, at, when, jump)
+            try:
+                READERS["query"](beside)
+            except FileNotFoundError:
+                met["gone"] += 1
+            except WALCorrupted as error:
+                if (moved := _MOVED.search(str(error))) is None:
+                    refused.append(f"state {at}, call {when}, {jump} on: {error}")
+                else:
+                    met[moved[0]] += 1
+                    READERS["query"](beside.held)  # it stands still now
+            else:
+                met["read"] += 1
+            assert beside.left_open == []
+            if len(beside.calls) <= when:
+                break
+            calls.add(when)
+    assert refused == []
+    assert calls >= set(range(30))
+    assert set(met) >= {"read", "gone", "the manifest lists", "audit leads the log"}
