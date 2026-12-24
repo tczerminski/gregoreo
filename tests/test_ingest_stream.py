@@ -22,6 +22,7 @@ from gregoreo.facts.domain.port import (
     LabelledSamples,
     Owed,
     ProblemClosed,
+    ProblemOpen,
     Refusal,
     Samples,
     StreamEnded,
@@ -35,6 +36,7 @@ from gregoreo.gateway.application.ingest_stream import (
     Unknown,
 )
 from tests.gateway_peers import (
+    A2,
     FRAMEFUL,
     NONE_OWED,
     A,
@@ -231,6 +233,19 @@ def test_a_dropped_id_is_forgotten_under_every_spelling_and_replica() -> None:
     assert sent(end)[2:] == [by_id(3, 8), labelled(4, x2), labelled(5, y)]
 
 
+def test_the_reason_after_a_drop_counts_no_series() -> None:
+    # One series in two spellings: only `ingest` knows that it is one.
+    end = Scripted(
+        says(NONE_OWED, ack(2, (7, 0), (7, 0))),
+        says(ack(4, refused=(Refusal(1, 14, "dropped"), Refusal(2, 14, "dropped")))),
+    )
+    stream = IngestStream(Connects(end))
+    stream.settle(at(1, A, A2))
+    why = reason(stream.settle(at(2, A, A2)))
+    assert all(word in why for word in ("ingest", "dropped", "series"))
+    assert not any(letter.isdigit() for letter in why)
+
+
 @pytest.mark.parametrize("before", [(), (B,)], ids=["first frame", "a later one"])
 def test_a_drop_told_of_labels_without_an_id_is_unsettled_too(before: tuple[Pairs, ...]) -> None:
     # The page has code 14 for ids alone, but a sample it names is not written.
@@ -282,6 +297,8 @@ ENDINGS = {
     "a place in the frame and one past it": says(
         ack(4, refused=(Refusal(1, 7, "late"), Refusal(3, 7, "late")))
     ),
+    # It fits, but `ingest` cannot have settled a frame it never had whole.
+    "a failed send and an acknowledgement": says(ack(4), sent=False),
     # The peer was gone before it had the whole frame: what it said last is read.
     "a failed send and an end": says(None, sent=False),
     "a failed send and code 1": says(StreamEnded(1, "the version is unknown"), sent=False),
@@ -324,6 +341,21 @@ def test_the_reason_holds_what_was_heard(ending: Answer, told: tuple[str, ...]) 
     stream, _ = learnt(knowing(ending))
     why = reason(stream.settle(at(2, A)))
     assert all(part in why for part in told)
+
+
+@pytest.mark.parametrize("told", [(), (delivery(3),)], ids=["nothing", "a problem"])
+def test_a_first_acknowledgement_without_owed_settles_nothing(
+    told: tuple[ProblemOpen, ...],
+) -> None:
+    # The page has OWED before it. "None owed" would be the gateway's invention.
+    first, second = (Scripted(says(*told, ack(1, (7, 0)))) for _ in range(2))
+    third = Scripted(says(NONE_OWED, ack(1, (17, 0))))
+    stream = IngestStream(Connects(first, second, third))
+    reason(stream.settle(at(1, A)))
+    reason(stream.settle(at(1, A)))
+    assert (first.closed, second.closed) == (True, True)
+    assert stream.settle(at(1, A)) == Accepted()
+    assert sent(third) == [labelled(1, A)]
 
 
 @pytest.mark.parametrize("named", [(), ((7, 0),), ((7, 0), (8, 0), (9, 0))])
@@ -506,7 +538,10 @@ def test_what_was_told_with_a_request_is_known_and_ids_outlive_a_question() -> N
         says(TimeoutError("10 s")),
         says(BAD),
         says(NONE_OWED, ack(1)),
+        says(ack(0)),  # no OWED, so the state is not whole
+        says(delivery(3), ack(0)),
         says(None, sent=False),
+        says(NONE_OWED, ack(0), sent=False),
         says(ack(0), sent=TimeoutError("10 s")),
     ],
 )
