@@ -46,7 +46,7 @@ from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import compacted_name, segment_name
-from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests.drawn_types import rule
 from tests.hypothesis_profiles import examples
@@ -274,6 +274,41 @@ def test_a_generator_not_begun_at_the_close_is_refused_at_its_first_item(
     refused(driven, lambda _log: next(asked), CLOSED)
 
 
+@pytest.mark.parametrize("path", ["close", "recover", "recover read"])
+def test_a_batch_half_written_is_not_gone_on_with(path: str) -> None:
+    # Too much for one record, so its second is written only when asked for: by
+    # then the log may be closed, or read again and its tail not cut.
+    driven = Driven()
+    driven.take(WHOLE)
+    batch = [sample(t) for t in range(10, 10 + 2 * MAX_PAYLOAD_SIZE // len(sample(9).data))]
+    written_so_far = driven.log.append_encoded(batch)
+    before = driven.medium.size(segment_name(starts()[-1]))
+    next(written_so_far)
+    grown = driven.medium.size(segment_name(starts()[-1])) - before
+    assert 0 < grown < sum(len(encoded.data) for encoded in batch)
+    driven.take(path)
+
+    def goes_on(_log: LogWriter) -> None:
+        for _ in written_so_far:
+            pass
+
+    refused(driven, goes_on, CLOSED if path == "close" else NO_WRITE)
+    driven.close()
+
+
+def test_a_log_recovered_again_has_no_compaction_open() -> None:
+    # Its `.col` is a leftover the recovery deletes: the segment can begin anew.
+    driven = Driven()
+    driven.take(WHOLE)
+    driven.log.begin_compaction(0)
+    driven.take("recover read finish")
+    assert compacted_name(0) not in driven.medium.names()
+    assert driven.log.compactable() == 0
+    driven.log.begin_compaction(0)
+    driven.close()
+    assert driven.spy.left_open == []
+
+
 @pytest.mark.parametrize("at_once", [True, False], ids=["at recover", "in the read"])
 def test_a_writable_log_refused_by_its_next_recovery_takes_no_write(*, at_once: bool) -> None:
     driven = Driven()
@@ -491,3 +526,31 @@ def test_a_finish_that_failed_is_not_gone_on_with() -> None:
         f"delete {compacted_name(0)}",
         f"append {catalog}",
     ]
+
+
+def test_a_finish_that_was_interrupted_is_not_gone_on_with() -> None:
+    # A Ctrl-C is no Exception, and leaves the same half of the repairs.
+    class Interrupted(PortSpy):
+        interrupts = True
+
+        @override
+        def delete(self, name: str) -> None:
+            if self.interrupts:
+                raise KeyboardInterrupt
+            super().delete(name)
+
+    medium = copied(_to_repair())
+    spy = Interrupted(medium)
+    log = writer(spy)
+    for _ in log.recover()[1]:
+        pass
+    with pytest.raises(KeyboardInterrupt):
+        log.finish_recovery()
+    spy.interrupts = False
+    assert state_of(log) == "READING"
+    for _ in log.recover()[1]:
+        pass
+    log.finish_recovery()
+    assert samples_of(log.replay(0)) == [*WRITTEN, NEW_SERIES]
+    log.close()
+    assert spy.left_open == []

@@ -22,7 +22,7 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.log_reader import LogReader
-from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.medium import MemoryMedium, close_all
 from gregoreo.facts.infrastructure.open_log import OpenLog
 from gregoreo.facts.infrastructure.segments import (
     RetainedSegments,
@@ -317,6 +317,11 @@ HOLDERS: dict[str, Callable[[PortSpy], Close]] = {
 }
 
 
+# Those that hold their files themselves, and let go of them before they close one. What
+# a reader still holds it closes again, which is nothing (`PortSpy.closed_again`).
+LET_GO = {"a writer at the end of the read", "a writer", "a writer with a compaction open"}
+
+
 def _files_of(holder: str) -> list[str]:
     """The files it has to hold, from the names on the medium."""
     names = _written().names()
@@ -349,7 +354,54 @@ def test_a_close_that_fails_closes_every_other_file(holder: str, failures: int) 
         before = len(spy.calls)
         close()
         assert len(spy.calls) == before
+        if holder in LET_GO:
+            assert spy.closed_again == []
         READS_LEFT.clear()
+
+
+def test_a_writer_closes_its_files_in_one_order() -> None:
+    # Which failure is raised, and which are its notes, follows from it.
+    spy = PortSpy(copied(_written()))
+    log = _recovered(spy)
+    _compacting(log)
+    before = len(spy.calls)
+    log.close()
+    job = compacted_name(segment_start(segments(_written())[1]))
+    [catalog] = [name for name in _written().names() if name.endswith(".catalog")]
+    order = [*segments(_written()), job, catalog, AUDIT]
+    assert spy.calls[before:] == [f"close {name}" for name in order]
+
+
+class _Held:
+    """Something to close: its name goes into `closed`, then it fails, if it is to."""
+
+    def __init__(self, name: str, closed: list[str], failure: BaseException | None) -> None:
+        self._name, self._closed, self._failure = name, closed, failure
+
+    def close(self) -> None:
+        self._closed.append(self._name)
+        if self._failure is not None:
+            raise self._failure
+
+
+@pytest.mark.parametrize("first_kind", [OSError, KeyboardInterrupt])
+@pytest.mark.parametrize("later_kind", [OSError, KeyboardInterrupt])
+def test_the_first_failure_is_raised_with_the_later_ones_in_its_notes(
+    first_kind: type[BaseException], later_kind: type[BaseException]
+) -> None:
+    # An interrupt too: whoever catches it may go on with the process.
+    closed: list[str] = []
+    first, later, last = first_kind("a"), later_kind("c"), ValueError("e")
+    failing = {"a": first, "c": later, "e": last}
+    held = [_Held(name, closed, failing.get(name)) for name in "0abcde"]
+    with pytest.raises(first_kind) as raised:
+        close_all([None, *held[:3], None, *held[3:]])
+    assert raised.value is first
+    assert closed == list("0abcde")
+    assert raised.value.__notes__ == [
+        f"then another close failed: {later_kind.__name__}('c')",
+        "then another close failed: ValueError('e')",
+    ]
 
 
 def test_a_log_whose_close_failed_is_closed_and_starts_again() -> None:
