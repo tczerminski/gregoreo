@@ -47,7 +47,7 @@ from tests.stores import (
 )
 
 if TYPE_CHECKING:
-    from gregoreo.ingest.application.store import Log
+    from gregoreo.ingest.application.ports import Log
 
     def _no_log_that_writes(reader: LogReader) -> Log:
         # For the type checker alone: a `LogReader` is refused where a log that

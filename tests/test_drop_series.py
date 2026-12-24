@@ -45,7 +45,7 @@ from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, Simulated
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
-from gregoreo.ingest.application.store import EventLog
+from gregoreo.ingest.application.ports import EventLog
 from gregoreo.ingest.domain.registry import DuplicateSeries, SeriesRegistry
 from gregoreo.ingest.infrastructure.catalog_writer import CatalogWriter
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot

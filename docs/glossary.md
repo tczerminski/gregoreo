@@ -1206,7 +1206,7 @@ generation 0 only.
 [ADR 0078](adr/0078-a-log-that-lost-data-is-refused.md)
 
 **Log port (`EventLog[Encoded]`, `Log`, `ReadableLog`).** What the store holds
-of its log, in `ingest/application/store.py`. `ReadableLog` recovers and
+of its log, in `ingest/application/ports.py`. `ReadableLog` recovers and
 answers (a `LogReader` is one); `Log` adds the writes; `EventLog[Encoded]` is
 `Log` with its encoding, what a log that writes implements (`LogWriter`
 does), generic in the opaque token `encode` returns and `append_encoded`

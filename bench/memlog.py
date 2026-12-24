@@ -16,7 +16,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.ingest.application.store import EventLog, Segment
+from gregoreo.ingest.application.ports import EventLog, Segment
 
 
 class MemoryEventLog(EventLog[int]):

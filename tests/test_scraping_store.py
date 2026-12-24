@@ -39,7 +39,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.adapters.remote_write.http_ingest import TextParser, answer, to_samples
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
-from gregoreo.ingest.application.store import EventLog
+from gregoreo.ingest.application.ports import EventLog
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools, restart_tools
 from tests.faults import for_each_failure

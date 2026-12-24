@@ -65,7 +65,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.delivery import Notifier
-from gregoreo.ingest.application.store import EventLog
+from gregoreo.ingest.application.ports import EventLog
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
 from tests import medium_tools, restart_tools

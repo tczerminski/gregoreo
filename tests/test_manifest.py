@@ -44,7 +44,7 @@ from gregoreo.facts.infrastructure.segments import (
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
-from gregoreo.ingest.application.store import Log
+from gregoreo.ingest.application.ports import Log
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
 from tests.drawn_types import rule

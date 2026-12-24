@@ -11,7 +11,8 @@ shard per process, one `ingest` per data directory.
   aggregate that admits a sample into its series and holds the hot tail in
   memory, and the rules a sender's labels pass first (`label_rules.py`,
   `normalize_labels`).
-- `application/`: the store (`store.py`, `TimeSeriesStore`), a batch's
+- `application/`: the store (`store.py`, `TimeSeriesStore`), its port to the
+  log (`ports.py`), a batch's
   admission (`admission.py`), the checks' decisions on it (`deciding.py`),
   delivery inside `ingest` with its `Notifier` port (`delivery.py`), and
   the shard's config (`config.py`, `load_config`).
@@ -62,7 +63,7 @@ so it needs the codec as long as `ingest` does either. Two more are in
 - Out: the `Notifier` port. `ingest` runs with `Refusing`, so every alert
   stays owed and `/status` shows `delivery_failing` (ADR 0039).
 - Inside: the store's log port, `EventLog[Encoded]`
-  (`application/store.py`), which `LogWriter` implements; the encoding is
+  (`application/ports.py`), which `LogWriter` implements; the encoding is
   the log's own, bound once when the store is made. Given a log that can
   only be read (`ReadableLog`, a `LogReader`), the store recovers and
   answers, and refuses every write: `verify` uses it so.
