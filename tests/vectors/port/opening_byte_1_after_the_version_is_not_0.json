@@ -1,0 +1,6 @@
+{
+  "name": "opening byte 1 after the version is not 0",
+  "from": "client",
+  "bytes": "47 52 45 47 01 01 00 00",
+  "ends_with": 1
+}

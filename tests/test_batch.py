@@ -10,12 +10,14 @@ import gregoreo.facts.infrastructure.wal as wal_module
 from gregoreo.facts.domain import (
     Delivered,
     Labels,
+    LabelTooLong,
     OutOfOrderSample,
     Sample,
     SampleAppended,
     SampleConflict,
     SeriesDefined,
     SeriesId,
+    TimeOutOfRange,
 )
 from gregoreo.facts.domain.checks import (
     Alert,
@@ -164,8 +166,8 @@ def test_bad_samples_are_rejected_one_by_one_and_leave_no_trace(path: Path) -> N
     assert [(i, type(e)) for i, e in result.rejected] == [
         (0, OutOfOrderSample),
         (2, OutOfOrderSample),
-        (3, ValueError),
-        (4, ValueError),
+        (3, LabelTooLong),
+        (4, LabelTooLong),
     ]
     assert [lsn is not None for lsn in result.lsns] == [False, True, False, False, False, True]
     defined = [r.event for r in events(path) if isinstance(r.event, SeriesDefined)]
@@ -287,7 +289,10 @@ def test_a_sample_the_log_cannot_encode_leaves_its_series_clock_alone() -> None:
             (CPU_A, 7, 0.5),
         ]
     )
-    assert [(i, type(e)) for i, e in result.rejected] == [(0, ValueError), (2, ValueError)]
+    assert [(i, type(e)) for i, e in result.rejected] == [
+        (0, TimeOutOfRange),
+        (2, TimeOutOfRange),
+    ]
     assert [lsn is not None for lsn in result.lsns] == [False, True, False, True]
     [(_, _, latest)] = store.latest(CPU_A)
     assert latest == Sample(7, 0.5)

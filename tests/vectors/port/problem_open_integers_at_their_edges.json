@@ -1,0 +1,21 @@
+{
+  "name": "problem open integers at their edges",
+  "from": "ingest",
+  "bytes": "44 00 00 00 82 00 00 00 ff ff ff ff ff ff ff ff 00 00 00 00 00 00 00 00 80 0c 00 63 70 75 40 30 31 32 33 61 62 63 64 00 00 00 00 ff ff ff ff 01 ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff 7f 00 00 00 00 00 00 f8 3f 00 00 00 00 00 00 00 00",
+  "means": {
+    "kind": "PROBLEM_OPEN",
+    "fact": 18446744073709551615,
+    "about": 0,
+    "at": -9223372036854775808,
+    "subject": "cpu@0123abcd",
+    "error_type": "",
+    "error_message": "",
+    "open_alerts": 4294967295,
+    "cause": {
+      "fact": 18446744073709551615,
+      "time": 9223372036854775807,
+      "value": 1.5,
+      "series": []
+    }
+  }
+}

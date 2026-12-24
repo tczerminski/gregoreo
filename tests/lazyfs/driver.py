@@ -47,11 +47,13 @@ run in this file's `ingest` command over a `FileOps` subclass that skips one
 durability step, to show whether LazyFS catches the bug. No production code
 is patched; the variable is not read by gregoreo.
 
-- `skip-segment-fsync`: a segment (wal/) is synced only when the next
-  one is created; the catalog and the audit log still on every append.
+- `skip-segment-fsync`: a segment (a `.seg`) is synced only when the next
+  file of wal/ is created; a `.col`, the catalog and the audit log are synced
+  as they should be.
   A cut drops acknowledged batches: either recovery refuses because the
-  audit, synced, leads the log, or the log recovers and the acknowledgement
-  rule finds an acknowledged batch gone. Options were skipping every
+  audit or the catalog, both synced, hold what the log lost, or the log
+  recovers and the acknowledgement rule finds an acknowledged batch gone.
+  Options were skipping every
   fsync (the first version: the catalog is lost too, and recovery fails
   with WALCorrupted before the rule is ever asked, so it proved the
   clear, not the rule), never syncing a segment (closed segments lose
@@ -93,7 +95,7 @@ sys.path.insert(0, str(ROOT))  # run as a script: `tests` must import as a packa
 
 from gregoreo.__main__ import ready  # noqa: E402
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps  # noqa: E402
-from gregoreo.facts.infrastructure.segments import base_of  # noqa: E402
+from gregoreo.facts.infrastructure.segments import SEGMENT_SUFFIX, base_of  # noqa: E402
 from gregoreo.facts.infrastructure.wal import encode_record  # noqa: E402
 from gregoreo.ingest import open_store  # noqa: E402
 from gregoreo.ingest.adapters.remote_write.http_ingest import serve  # noqa: E402
@@ -149,11 +151,15 @@ class SkipSegmentFsync(FileOps):
     closed segment is complete, so recovery succeeds (a newest segment
     whose snapshot didn't survive is deleted, as after a cut mid-roll) and
     the acknowledged batches of the active one are gone: the rule finds
-    them missing, or, when the audit (synced) holds an entry of one of
-    them, recovery refuses first because the audit leads the log.
+    them missing, or, when the audit or the catalog (both synced) holds an
+    entry of one of them, recovery refuses first, as the log lacks it.
 
-    By fd: `fsync` gets no path, so the fds `open` returned for files under
-    wal/ are remembered (and forgotten on `close`, as the number is reused).
+    A `.col` is left alone. Its `.seg` is deleted once it is sealed, so a cut
+    after an unsynced seal leaves neither, and recovery refuses the empty `.col`
+    of a closed segment, before the rule is asked.
+
+    By fd: `fsync` gets no path, so the fds `open` returned for segments are
+    remembered (and forgotten on `close`, as the number is reused).
     """
 
     def __init__(self) -> None:
@@ -170,7 +176,8 @@ class SkipSegmentFsync(FileOps):
         for older in self._segments:
             super().fsync(older)
         fd = super().open(path, flags, mode)
-        self._segments.add(fd)
+        if os.fspath(path).endswith(SEGMENT_SUFFIX):
+            self._segments.add(fd)
         return fd
 
     @override

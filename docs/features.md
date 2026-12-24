@@ -24,7 +24,7 @@ write (truncated) from corruption (fatal). ADR
 request) as one record with one sync; `append()` is a batch of one. Each
 sample still gets its own LSN, the offset of its entry inside the record.
 Bad samples (out of order, an empty label value, labels the log can't
-encode) are rejected one by one and reported in the result; the rest are
+encode) are refused one by one and reported in the result; the rest are
 written. Checks see a batch's samples once it is durable. One request is one
 batch: requests of different senders share no sync. ADR
 [0013](adr/0013-group-commit-one-record-per-batch.md),
@@ -150,7 +150,7 @@ answered after the checks have run. Others wait in the listen backlog.
 | Answer | When |
 |---|---|
 | 204 | written (or accepted as already written: a resent request is a duplicate, so a sender's retry is idempotent) |
-| 400 | some samples were rejected; the body lists them, and the rest is written |
+| 400 | some samples were refused; the body lists them, and the rest is written |
 | 413 | the body is over 32 MiB, or it declares more than 64 MiB once decompressed |
 | 415 | remote write 2.0 |
 
@@ -168,12 +168,36 @@ Limits and refusals:
 - Remote write 2.0 gets 415. Prometheus 3.17 does not fall back on it but
   drops the batches, so a Prometheus set to 2.0 must be set back to 1.0
   (ADR 0033, "What the real senders do").
-- Native histograms are rejected.
+- Native histograms are refused.
 - Both endpoints turn labels into a series by one rule: an empty value is
   no label, a label name sent twice or no `__name__` is refused (ADR
   [0037](adr/0037-labels-normalized-at-ingest.md)).
 
 See `gregoreo.ingest.adapters.remote_write.http_ingest.serve`.
+
+### The ingest port
+
+With `--socket PATH`, `ingest` also takes samples on a Unix domain socket, beside
+HTTP and in the same loop. A client opens a connection and sends frames of samples,
+the first time with a series' labels, then by the id it was told. It does not wait
+for one frame to be acknowledged before it sends the next. An acknowledgement says
+up to which sample everything is settled: synced to the log with the checks'
+decisions, or refused, with a code per refused sample. Before it, the client is told
+what changed in `ingest`'s open problems and in what it still owes.
+
+- The protocol, enough to write a client in any language:
+  [port.md](../gregoreo/facts/docs/port.md). Why it is so: ADR
+  [0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md).
+- Clients are served in turn, a frame each. One that is slow, silent or does not
+  read its acknowledgements holds up nobody else.
+- Bytes that do not follow the protocol end that client's stream, with a code, and
+  nothing of the bad frame is written.
+- No acknowledgement means resend on a new connection. A sample already written is
+  not written twice.
+- The socket is mode 0600, for the user `ingest` runs as. Its directory should be one
+  that only this user can write.
+
+Reports of deliveries through the port are planned.
 
 ### Pointing Prometheus and vmagent at gregoreo
 
@@ -324,7 +348,7 @@ labels. Explained with marble diagrams in [gregoreo/facts/docs/checks.md](../gre
 
 **Unique check names.** Decisions identify a check by name, so a second
 check with a name already taken (including by a quarantined check) is
-rejected, both at construction and in `subscribe()`.
+refused, both at construction and in `subscribe()`.
 
 ### Notifications, at least once
 
@@ -472,7 +496,7 @@ cat > config/checks/cpu_high.json <<'JSON'
   "threshold": 0.9
 }
 JSON
-uv run python -m gregoreo ingest --config config --data data   # [--host 127.0.0.1] [--port 8428]
+uv run python -m gregoreo ingest --config config --data data   # [--host 127.0.0.1] [--port 8428] [--socket PATH]
 ```
 
 - **Two directories.** `--config` is the config repo above. `--data` is
@@ -481,6 +505,10 @@ uv run python -m gregoreo ingest --config config --data data   # [--host 127.0.0
   exist; nothing is created for a typo. Other files in `--data` are ignored
   and never deleted. One `ingest` per data directory: a second one is
   refused (an `flock` on the directory, no lock file).
+- **The ingest port.** `--socket PATH` serves it on a Unix socket made at PATH, of
+  107 bytes at most, in a directory that exists. The file stays after a stop, and
+  the next start replaces it. A socket another process listens on, a symlink, or
+  anything else than a socket is refused.
 - **Output.** One line on stderr once bound, `gregoreo listening on
   HOST:PORT` (`--port 0` picks a free port and names it), plus a WARNING
   with its traceback when delivery starts failing (with no notifier, at
@@ -499,7 +527,7 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | 0 | after SIGTERM or SIGINT: the request in hand is finished, the log closes |
-| 2 | it can't start with what it was given: a usage error, a missing or invalid `--config`, a missing, unreadable or unwritable `--data`, a data directory in use, a port in use; one line on stderr, nothing created |
+| 2 | it can't start with what it was given: a usage error, a missing or invalid `--config`, a missing, unreadable or unwritable `--data`, a data directory in use, a port in use, a `--socket` that cannot be used; one line on stderr. Nothing is created, with two exceptions. A port in use is found last: the log is open by then, and its first files stay. And the file of `--socket` is made before the log is opened, so it stays whenever the start is refused after it, with 65 and 70 too |
 | 70 | after a log failure (fail-stop; a supervisor restarts it and recovery replays the log), also when the log can't be opened for a disk error such as ENOSPC |
 | 65 | `EX_DATAERR`: the log is corrupted. A restart can't fix it, so tell the supervisor not to restart on 65 (systemd: `RestartPreventExitStatus=65`) and look at the data directory (ADR [0039](adr/0039-the-disk-medium.md)). A log that lost acknowledged data is refused with it too (ADR [0078](adr/0078-a-log-that-lost-data-is-refused.md)). At `segment N, the active one, is gone from the medium`, put the file back in `wal/` before any restart: the next start would accept the log without it |
 | 1 | anything else, with a traceback |
@@ -752,7 +780,7 @@ each with its own README:
 ```
 gregoreo/
 ├── facts/             # the shared language: events, the checks, the log's formats and its one reading
-├── ingest/            # the write path: TimeSeriesStore, SeriesRegistry, the log's writer, the serve loop, remote write
+├── ingest/            # the write path: TimeSeriesStore, SeriesRegistry, the log's writer, the serve loop, remote write, the ingest port
 ├── query/             # the shard explorer: ShardView, Explorer, SeriesCache, LiveShard, the page, explain
 ├── compact/           # the planned compaction process (compaction runs inside ingest today)
 ├── deliver/           # follows the audit, journals each notification; compose.py wires it

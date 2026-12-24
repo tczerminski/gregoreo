@@ -1,0 +1,10 @@
+{
+  "name": "owed three",
+  "from": "ingest",
+  "bytes": "10 00 00 00 84 00 00 00 03 00 00 00 00 00 00 00 00 10 00 00 00 00 00 00",
+  "means": {
+    "kind": "OWED",
+    "count": 3,
+    "oldest": 4096
+  }
+}

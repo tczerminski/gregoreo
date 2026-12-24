@@ -1,0 +1,6 @@
+{
+  "name": "the first byte of the padding is not 0",
+  "from": "client",
+  "bytes": "26 00 00 00 04 00 00 00 01 00 00 00 08 00 5f 5f 6e 61 6d 65 5f 5f 02 00 75 70 01 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 f0 3f 01 00",
+  "ends_with": 4
+}

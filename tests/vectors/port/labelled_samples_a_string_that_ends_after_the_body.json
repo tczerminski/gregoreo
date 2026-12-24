@@ -1,0 +1,6 @@
+{
+  "name": "labelled samples a string that ends after the body",
+  "from": "client",
+  "bytes": "1e 00 00 00 04 00 00 00 01 00 00 00 01 00 61 f4 01 78 01 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 f0 3f 00 00",
+  "ends_with": 4
+}

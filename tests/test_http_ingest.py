@@ -16,7 +16,7 @@ import zstandard
 from hypothesis import given
 from hypothesis import strategies as st
 
-from gregoreo.facts.domain import Labels, SeriesDefined
+from gregoreo.facts.domain import Labels, Sample, SampleAppended, SeriesDefined
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, Notification
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -32,12 +32,12 @@ from gregoreo.ingest.adapters.remote_write.http_ingest import (
     TextParser,
     answer,
     decode_write_request,
-    normalize_labels,
     serve,
     to_samples,
 )
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application.store import TimeSeriesStore
+from gregoreo.ingest.domain.label_rules import normalize_labels
 from tests.background import in_background
 from tests.rw_reference import encode_write_request
 from tests.serving import WAIT, serving_store, woken_and_stopped
@@ -75,6 +75,90 @@ def test_comments_and_blank_lines_are_skipped_bad_lines_reported() -> None:
     assert len(errors) == 2
     assert errors[0].startswith("line 4:")
     assert errors[1].startswith("line 5:")
+
+
+# Everything `str.splitlines()` cuts at besides "\n" and "\r\n". None of them ends
+# a line of the text format: each may stand, unescaped, in a label value.
+_NOT_LINE_ENDS = [
+    pytest.param("\u2028", id="line-separator"),
+    pytest.param("\u2029", id="paragraph-separator"),
+    pytest.param("\x85", id="next-line"),
+    pytest.param("\v", id="vertical-tab"),
+    pytest.param("\f", id="form-feed"),
+    pytest.param("\x1c", id="file-separator"),
+    pytest.param("\x1d", id="group-separator"),
+    pytest.param("\x1e", id="record-separator"),
+    pytest.param("\r", id="lone-carriage-return"),
+]
+
+
+@pytest.mark.parametrize("c", _NOT_LINE_ENDS)
+def test_only_a_newline_ends_a_line_not_a_character_in_a_label_value(c: str) -> None:
+    # Cut at `c`, the second half, `y"} 1 5`, was a sample of a series named `y"}`.
+    samples, errors = TextParser().parse(f'm{{a="x{c}y"}} 1 5\n', 0)
+    assert samples == [({"__name__": "m", "a": f"x{c}y"}, 5, 1.0)]
+    assert errors == []
+
+
+@pytest.mark.parametrize("c", _NOT_LINE_ENDS)
+def test_a_comment_goes_on_to_the_newline(c: str) -> None:
+    # Cut at `c`, the rest of the comment was a sample nobody sent.
+    samples, errors = TextParser().parse(f"# HELP m help{c}m 2 5\nm 1 5\n", 0)
+    assert samples == [({"__name__": "m"}, 5, 1.0)]
+    assert errors == []
+
+
+@pytest.mark.parametrize("c", _NOT_LINE_ENDS)
+def test_two_samples_without_a_newline_between_them_are_one_bad_line(c: str) -> None:
+    samples, errors = TextParser().parse(f"a 1 5{c}b 2 5\nc 3 5\n", 0)
+    assert samples == [({"__name__": "c"}, 5, 3.0)]
+    assert len(errors) == 1
+    assert errors[0].startswith("line 1:")
+
+
+@pytest.mark.parametrize("c", _NOT_LINE_ENDS)
+def test_an_error_names_the_line_counted_in_newlines(c: str) -> None:
+    # The number is what an editor or `sed -n 3p` shows the sender.
+    samples, errors = TextParser().parse(f'# x{c}y\nm{{a="x{c}y"}} 1 5\nm notanumber 5\n', 0)
+    assert samples == [({"__name__": "m", "a": f"x{c}y"}, 5, 1.0)]
+    assert len(errors) == 1
+    assert errors[0].startswith("line 3:")
+
+
+@pytest.mark.parametrize("c", [*_NOT_LINE_ENDS, pytest.param(" ", id="space")])
+@pytest.mark.parametrize("before", ["a 1 5", "a"], ids=["a-sample", "a-word"])
+def test_a_metric_name_with_a_blank_inside_is_refused(before: str, c: str) -> None:
+    # Two samples with no newline between them, of which only the last has labels:
+    # everything before the brace, `a 1 5` and all, was taken as the metric name.
+    # After a word alone `c` is the only blank: a check for spaces misses it.
+    samples, errors = TextParser().parse(f'{before}{c}b{{x="1"}} 2 5\nc 3 5\n', 0)
+    assert samples == [({"__name__": "c"}, 5, 3.0)]
+    assert len(errors) == 1
+    assert errors[0].startswith("line 1:")
+
+
+@pytest.mark.parametrize("name", ["up ", "up\t", "up  ", " up", "\tup "])
+def test_blanks_around_a_metric_name_are_not_part_of_it(name: str) -> None:
+    samples, errors = TextParser().parse(f'{name}{{job="a"}} 1 5\n', 0)
+    assert samples == [({"__name__": "up", "job": "a"}, 5, 1.0)]
+    assert errors == []
+
+
+def test_blank_lines_before_the_first_sample_are_counted() -> None:
+    samples, errors = TextParser().parse("\n\nm notanumber 5\n", 0)
+    assert samples == []
+    assert len(errors) == 1
+    assert errors[0].startswith("line 3:")
+
+
+def test_a_carriage_return_before_the_newline_is_not_part_of_the_line() -> None:
+    samples, errors = TextParser().parse("a 1 5\r\nb 2 5\r\n", 0)
+    assert samples == [({"__name__": "a"}, 5, 1.0), ({"__name__": "b"}, 5, 2.0)]
+    assert errors == []
+    samples, errors = TextParser().parse("a 1 5\r\n\r\nb notanumber 5\r\n", 0)
+    assert samples == [({"__name__": "a"}, 5, 1.0)]
+    assert len(errors) == 1
+    assert errors[0].startswith("line 3:")
 
 
 def test_a_label_set_is_parsed_once() -> None:
@@ -142,6 +226,37 @@ def test_rejected_samples_are_reported_and_the_rest_written(
     assert "sample 0" in body
     assert "line 3" in body
     assert store.latest({"job": "db"})  # the valid sample was written
+
+
+def test_a_label_value_with_line_separators_is_one_series_in_the_log(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
+    url, store, _ = server
+    value = "x\u2028\u2029\x85\v\f\x1c\x1d\x1e\ry"
+    assert _post(url, f'm{{a="{value}"}} 1 1000\n') == (204, "")
+    # The log, not the store's memory: a series defined there by mistake stays.
+    events = [e.event for e in log_of(store).replay(0)]  # the store has the directory
+    defined = [e for e in events if isinstance(e, SeriesDefined)]
+    assert [e.labels for e in defined] == [Labels.of({"__name__": "m", "a": value})]
+    assert [e for e in events if isinstance(e, SampleAppended)] == [
+        SampleAppended(defined[0].series_id, Sample(1000, 1.0))
+    ]
+
+
+def test_a_metric_name_with_a_blank_inside_defines_no_series_in_the_log(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
+    url, store, _ = server
+    status, body = _post(url, 'a 1 1000\rb{x="1"} 2 1000\nc 3 1000\n')
+    # The log, not the store's memory: a series defined there by mistake stays.
+    events = [e.event for e in log_of(store).replay(0)]  # the store has the directory
+    defined = [e for e in events if isinstance(e, SeriesDefined)]
+    assert [e.labels for e in defined] == [Labels.of({"__name__": "c"})]
+    assert [e for e in events if isinstance(e, SampleAppended)] == [
+        SampleAppended(defined[0].series_id, Sample(1000, 3.0))
+    ]
+    assert status == 400
+    assert "line 1:" in body
 
 
 def test_health_and_unknown_paths(server: tuple[str, TimeSeriesStore, _Recorder]) -> None:
@@ -786,18 +901,23 @@ def _zstd(raw: bytes, **options: Any) -> bytes:
     return zstandard.ZstdCompressor(**options).compress(raw)
 
 
-def _frame_header(*, size: int) -> bytes:
-    """A zstd frame header that declares `size` bytes of content, and nothing after it."""
-    # Magic, descriptor 0xC0 (an 8-byte content size, a window byte), window, size.
-    return b"\x28\xb5\x2f\xfd\xc0\x00" + struct.pack("<Q", size)
-
-
 def test_zstd_bomb_with_declared_size_is_413_before_decoding(
     server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
 ) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
-    body = _frame_header(size=MAX_DECOMPRESSED + 1)  # 14 bytes asking for 64 MiB + 1
+    # The whole content is there, a few KiB compressed: a decoder run before the
+    # check would produce it. After a bare header it would have nothing to
+    # produce, and the peak would not tell the two orders apart.
+    compressor = zstandard.ZstdCompressor().compressobj(size=MAX_DECOMPRESSED + 1)
+    parts = [compressor.compress(bytes(MAX_DECOMPRESSED // 4)) for _ in range(4)]
+    body = b"".join([*parts, compressor.compress(b"\0"), compressor.flush()])
+    assert len(body) < 10_000
+    # A process's first request makes the client import `encodings.idna`, 3.5 MB
+    # at its peak: made here, so that the peak below is the refused request's,
+    # whichever test runs first.
+    with urllib.request.urlopen(url + "/health") as r:
+        assert r.read() == b"OK"
     (status, text), peak = traced_peak(lambda: _rw(url, body, encoding="zstd"))
     assert status == 413
     assert f"declares {MAX_DECOMPRESSED + 1} bytes, limit is {MAX_DECOMPRESSED}" in text

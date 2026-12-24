@@ -47,7 +47,7 @@ from tests.stores import (
 )
 
 if TYPE_CHECKING:
-    from gregoreo.ingest.application.store import Log
+    from gregoreo.ingest.application.ports import Log
 
     def _no_log_that_writes(reader: LogReader) -> Log:
         # For the type checker alone: a `LogReader` is refused where a log that
@@ -284,6 +284,8 @@ ANSWERS: dict[str, Callable[[TimeSeriesStore], object]] = {
     "quarantined": lambda store: store.quarantined,
     "problems": lambda store: store.problems(),
     "audit": lambda store: list(store.audit()),
+    "series_labels": lambda store: store.series_labels(1),
+    "scrapers": lambda store: store.scrapers,
 }
 # What the compactor asks to know its next job: a store that writes nothing has none.
 FOR_THE_COMPACTOR: dict[str, Callable[[TimeSeriesStore], object]] = {

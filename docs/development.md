@@ -348,3 +348,25 @@ uv run python -m bench.ingest_syncs   # about 15 seconds
 It counts the WAL's syncs and bytes where the store makes them, each request
 a batch of its own beside every sender's request merged into one. No clock is
 read, so a run prints the same JSON on any machine.
+
+### The same samples by remote write and by the port
+
+Where `ingest`'s CPU goes on a remote write (ADR
+[0014](adr/0014-alerting-cost-against-a-real-stack.md), "Where ingest's CPU goes"),
+then what the same samples cost through the ingest port (ADR
+[0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md), "Measured through the
+port"):
+
+```sh
+uv run python -m bench.ingest_profile   # [--per-frame 100 2000]
+```
+
+The profile's shares are times, and stay internal. The port's part, printed last as
+JSON, is counts: bytes, receives, sends, and the WAL's writes and syncs.
+
+The bytes per sample of each layout the port could have had (ADR
+[0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md), "Samples by id, in columns"):
+
+```sh
+uv run python -m bench.port_layouts
+```

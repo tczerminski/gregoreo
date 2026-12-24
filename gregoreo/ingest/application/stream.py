@@ -1,0 +1,210 @@
+"""A client's stream of reported facts: each frame becomes a batch for the store.
+
+gregoreo/facts/docs/port.md is the authority on what is refused, what ends a stream
+and what a client is told, and when.
+"""
+
+from collections.abc import Iterator, Sequence
+
+from gregoreo.facts.domain.port import (
+    Acknowledged,
+    BadFrame,
+    Block,
+    EndCode,
+    Frame,
+    LabelledSamples,
+    LabelledSeries,
+    Owed,
+    ProblemClosed,
+    ProblemOpen,
+    Refusal,
+    RefusalCode,
+    Samples,
+)
+from gregoreo.ingest.application.admission import refusal_code
+from gregoreo.ingest.application.store import TimeSeriesStore
+from gregoreo.ingest.domain.label_rules import (
+    DuplicateLabelName,
+    NoMetricName,
+    normalize_labels,
+)
+
+# ID in ACKNOWLEDGED and SERIES in a block are u32; the store's own ids go further.
+_MAX_ID = 2**32 - 1
+
+# A fact as it goes on: the labels its sample is written with, or why it is refused
+# before the store sees it; then the sample's time and value.
+type _Refused = tuple[RefusalCode, str]
+type _Fact = tuple[dict[str, str] | _Refused, int, float]
+
+
+class Stream:
+    """One connection's facts, from its first frame to its end.
+
+    No I/O: it is given frames and returns the frames to send back, so who reads and
+    writes the socket is the adapter's. It holds only what the page gives a stream: how
+    many facts were settled, the numbers of the scraper replicas it told of, and what
+    it told this client of the store's state. All of it ends with the connection.
+    """
+
+    def __init__(self, store: TimeSeriesStore) -> None:
+        self._store = store
+        self._up_to = 0
+        # (cluster, replica) -> its REPLICA. The numbers are 1, 2, ... in the dict's own
+        # order, so it is read the other way without a second map to keep in step.
+        self._replicas: dict[tuple[str, str], int] = {}
+        # What this client was told last: the open problems by FACT, and what is owed
+        # (None before the first acknowledgement, which always says it).
+        self._problems: dict[int, ProblemOpen] = {}
+        self._owed: Owed | None = None
+
+    def take(self, frame: Samples | LabelledSamples) -> list[Frame]:
+        """Settle the facts of `frame`; returns what changed in the store's state since
+        this client was last told, then the frame's one `Acknowledged`.
+
+        BadFrame (code 4) for samples by id that no client using what it was told could
+        send. Nothing of the frame is written then, and the stream is over.
+        """
+
+        # The phases: the closures (a frame's facts, by id or by labels; then the two
+        # parts of the answer), then judge the frame, write it, answer.
+        def by_id(blocks: Sequence[Block]) -> Iterator[_Fact]:
+            config = self._store.scrapers
+            # By REPLICA; 0 is none.
+            replicas: list[tuple[str | None, str | None]] = [(None, None), *self._replicas]
+
+            def named(series_id: int, replica: int) -> dict[str, str] | _Refused:
+                """The labels as the replica would have sent them."""
+                if replica >= len(replicas):
+                    raise BadFrame(
+                        EndCode.BAD_BODY, f"replica {replica} was not given in this stream"
+                    )
+                try:
+                    series = self._store.series_labels(series_id)
+                except KeyError:
+                    raise BadFrame(
+                        EndCode.BAD_BODY, f"id {series_id} was never given to a series"
+                    ) from None
+                if series is None:
+                    return RefusalCode.SERIES_DROPPED, f"series {series_id} was dropped"
+                labels = dict(series.pairs)
+                if config is None:
+                    return labels  # and `replica` is 0: without scrapers none gets a number
+                # A series written before there were scrapers can hold the replica label.
+                # The label means something else now, so its samples would go to
+                # another series than the id says.
+                if config.replica_label in labels:
+                    raise BadFrame(
+                        EndCode.BAD_BODY, f"series {series_id} holds the replica label itself"
+                    )
+                cluster, name = replicas[replica]
+                if labels.get(config.cluster_label) != cluster:
+                    raise BadFrame(
+                        EndCode.BAD_BODY,
+                        f"replica {replica} is not of the cluster of series {series_id}",
+                    )
+                return labels if name is None else {**labels, config.replica_label: name}
+
+            for block in blocks:
+                for series_id, value in zip(block.series, block.values, strict=True):
+                    yield named(series_id, block.replica), block.time, value
+
+        def by_labels(series: Sequence[LabelledSeries]) -> Iterator[_Fact]:
+            for one in series:
+                labels: dict[str, str] | _Refused
+                try:
+                    labels = normalize_labels(one.labels)
+                except (DuplicateLabelName, NoMetricName) as error:
+                    labels = refusal_code(error), str(error)
+                for time, value in one.samples:
+                    yield labels, time, value
+
+        def told_series(series: Sequence[LabelledSeries]) -> Iterator[tuple[int, int]]:
+            """(ID, REPLICA) of each series of the frame, now that it is written."""
+            config = self._store.scrapers
+            ids = dict(zip(batch, result.series_ids, strict=True))
+            place = 1
+            for one in series:
+                # All samples of `one` have its labels, so the first says it for them.
+                series_id = ids.get(place)
+                if series_id is None or series_id > _MAX_ID:
+                    yield 0, 0
+                elif config is None or config.replica_label not in batch[place][0]:
+                    yield series_id, 0
+                else:
+                    # A series has an id here only with both labels or neither: one
+                    # alone names no series.
+                    sent = batch[place][0]
+                    replica = (sent[config.cluster_label], sent[config.replica_label])
+                    yield (
+                        series_id,
+                        self._replicas.setdefault(replica, len(self._replicas) + 1),
+                    )
+                place += len(one.samples)
+
+        def news() -> list[Frame]:
+            """What this client was not told yet of the state, now told."""
+            view = self._store.status_view()
+            problems = {
+                problem.id: ProblemOpen(problem, view.quarantined_alerts.get(problem.subject, 0))
+                for problem in view.problems
+            }
+            owed = Owed(view.pending, view.oldest_pending_lsn or 0)
+            # Opened before closed, as the page says: no moment without a problem while
+            # one takes the place of another.
+            #
+            # A cause whose value is NaN, which equals nothing, is still not told again:
+            # the store gives the very `QuarantineCause` of the fact each time, and a
+            # dataclass equals itself. With a copy, PROBLEM_OPEN would go out before every
+            # acknowledgement; an implementation without that identity compares the bits.
+            frames: list[Frame] = [
+                problem for fact, problem in problems.items() if self._problems.get(fact) != problem
+            ]
+            frames += [ProblemClosed(fact) for fact in self._problems if fact not in problems]
+            if owed != self._owed:
+                frames.append(owed)
+            self._problems, self._owed = problems, owed
+            return frames
+
+        # The whole frame is judged before any of it is written: a BadFrame in the last
+        # block must leave the log as it was. A list, not the iterator, for that reason.
+        facts = list(by_id(frame.blocks) if isinstance(frame, Samples) else by_labels(frame.series))
+        batch: dict[int, tuple[dict[str, str], int, float]] = {}  # by place, as `refused`
+        refused: dict[int, _Refused] = {}
+        for place, (labels, time, value) in enumerate(facts, 1):
+            if isinstance(labels, dict):
+                batch[place] = labels, time, value
+            else:
+                refused[place] = labels
+
+        # One frame is one batch, with a sync of its own. The page lets `ingest` write
+        # several waiting frames under one sync, which is what makes small frames cheap
+        # under load. Options were that (the batch then outlives a frame: what each
+        # client is told has to be cut out of a shared result) or this. Decided: this
+        # reference is the oracle, and a frame alone is the simplest thing to compare
+        # with. Cost: a sync per small frame. An implementation made for speed shares.
+        #
+        # A sample by id takes the same way as one with labels, though its series is
+        # known: options were a second way in by id (no lookup by labels, but the rules
+        # on order, leaders and checks written twice) or this, one admission for both.
+        result = self._store.append_batch(batch.values())
+        places = list(batch)
+        # `refusal_code` raises TypeError for an error the page has no code for. The
+        # rest of the batch is durable by then and stays so. The error is not caught:
+        # `ingest` ends without an acknowledgement, and the client reports the frame
+        # again on a new stream, which writes nothing twice. That is right for a bug:
+        # any code sent here would make the client drop a sample nobody judged. The
+        # cost: a client that repeats such a frame ends `ingest` each time, loudly.
+        for index, error in result.rejected:
+            refused[places[index]] = refusal_code(error), str(error)
+
+        self._up_to += len(facts)
+        acknowledged = Acknowledged(
+            self._up_to,
+            () if isinstance(frame, Samples) else tuple(told_series(frame.series)),
+            # The texts are whole here: the codec cuts them to what a frame can carry.
+            tuple(Refusal(place, *refused[place]) for place in sorted(refused)),
+        )
+        # Read after the write, and sent before the acknowledgement: a problem this very
+        # frame caused is known to the client by the time the frame is settled for it.
+        return [*news(), acknowledged]

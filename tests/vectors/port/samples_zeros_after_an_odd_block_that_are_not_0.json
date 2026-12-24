@@ -1,0 +1,6 @@
+{
+  "name": "samples zeros after an odd block that are not 0",
+  "from": "client",
+  "bytes": "20 00 00 00 01 00 00 00 d0 07 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 f0 3f 07 00 00 00 00 00 00 01",
+  "ends_with": 4
+}

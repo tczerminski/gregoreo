@@ -1,0 +1,6 @@
+{
+  "name": "acknowledged a body of fifteen bytes",
+  "from": "ingest",
+  "bytes": "0f 00 00 00 80 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  "ends_with": 4
+}

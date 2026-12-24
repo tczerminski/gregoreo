@@ -29,6 +29,26 @@ class TooFarInFuture(ValueError):
     """Further ahead of the wall clock than the future margin allows."""
 
 
+# What the log cannot hold: raised where a sample's events are encoded, before
+# anything is written. ValueError, as above. A type each, so that who answers the
+# sender tells them apart without reading the message
+# (`refusal_code`, ingest/application/admission.py).
+class TooManyLabels(ValueError):
+    """More labels than a series' definition can count (255)."""
+
+
+class LabelTooLong(ValueError):
+    """A label's name or value longer than a definition can hold (255 bytes of UTF-8)."""
+
+
+class TimeOutOfRange(ValueError):
+    """A time the log cannot hold: below 0, or 2**64 and above."""
+
+
+class TooLargeForTheLog(ValueError):
+    """Events, or one string of them, larger than the place the log has for them."""
+
+
 @dataclass(frozen=True, slots=True)
 class Sample:
     timestamp: int

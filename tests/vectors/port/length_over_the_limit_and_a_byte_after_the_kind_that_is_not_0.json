@@ -1,0 +1,6 @@
+{
+  "name": "length over the limit and a byte after the kind that is not 0",
+  "from": "client",
+  "bytes": "01 00 04 00 01 00 00 01",
+  "ends_with": 3
+}

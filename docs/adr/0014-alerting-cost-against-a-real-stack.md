@@ -1,6 +1,7 @@
 # 14. Measured against a real VictoriaMetrics + vmalert, stack against stack
 
-- Status: Accepted; amended 2026-12-20: the in-process poll's rows publish
+- Status: Accepted; amended 2026-12-24: what the profile's samples cost
+  through the ingest port, in counts; amended 2026-12-20: the in-process poll's rows publish
   outcomes and data-time delay only; amended 2026-12-13: the mixed workload's 3-of-5 rules
   became `threshold` with `Samples(3)` ([0043](0043-one-check-type.md))
 - Date: 2026-12-09
@@ -368,6 +369,13 @@ the readable reference, not the fast one):
   gregoreo answers 2.0 with 415 today (ADR 0033).
 - **A decoder in Rust** (ADR 0036), where a varint is a few instructions,
   not a Python call.
+
+**The same samples through the ingest port (2026-12-24).** The module now sends them
+through the port as well (ADR [0079](0079-the-ingest-port-is-a-stream-of-facts.md)) and
+prints counts, no times. In frames of 2,000 samples, the first scrape, with labels, is
+88.53 bytes per sample into `ingest`, and the others, by series id, 12.01, with two
+receives, one send and one sync per frame. There is no protobuf and no snappy on that
+way. The whole table is in ADR 0079, "Measured through the port".
 
 ## The mixed workload's rules change (2026-12-13)
 

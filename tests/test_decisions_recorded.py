@@ -32,6 +32,7 @@ from gregoreo.facts.domain import (
     DropReason,
     ErrorValue,
     Labels,
+    LabelTooLong,
     Projection,
     QuarantineCause,
     Recorded,
@@ -419,7 +420,7 @@ def test_a_refused_sample_leaves_no_trace() -> None:
         result = s.append_batch(batch)
     with _open(twin, [Check("hot", CPU, 50.0)]) as t:
         t.append_batch([batch[0], batch[2]])
-    assert [(i, type(e)) for i, e in result.rejected] == [(1, ValueError)]
+    assert [(i, type(e)) for i, e in result.rejected] == [(1, LabelTooLong)]
     assert files_of(m) == files_of(twin)
     hot, twin_hot = Check("hot", CPU, 50.0), Check("hot", CPU, 50.0)
     with _open(m.crash(), [hot]), _open(twin.crash(), [twin_hot]):
@@ -541,7 +542,7 @@ def test_a_check_raising_when_deciding_a_refused_sample_is_never_undone() -> Non
     m = MemoryMedium()
     with _open(m, [RaisesWhenDeciding("fragile", CPU, 50.0)]) as s:
         result = s.append_batch([(_UNENCODABLE, 1, 66.0)])
-        assert [type(e) for _, e in result.rejected] == [ValueError]
+        assert [type(e) for _, e in result.rejected] == [LabelTooLong]
         s.append(host("a"), 1, 99.0)
         assert s.quarantined == ()
     assert [type(d) for d in _decisions(m)] == [SeriesPhaseChanged, AlertChanged]

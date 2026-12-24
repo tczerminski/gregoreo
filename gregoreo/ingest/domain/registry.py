@@ -434,6 +434,12 @@ class RecordScratchpad:
         self._undo = ("new", labels, series_id, sample.timestamp)
         return [SeriesDefined(series_id, labels), SampleAppended(series_id, sample)]
 
+    def series_id(self, labels: Labels) -> SeriesId | None:
+        """The series with these labels, the registry's or one this batch defines so
+        far; None for none. The definition of an undone `record` is not one."""
+        series = self._registry_by_labels.get(labels)
+        return self._new.get(labels) if series is None else series.id
+
     def undo(self) -> None:
         """Take back the last `record`."""
         match self._undo:

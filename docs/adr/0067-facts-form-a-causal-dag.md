@@ -1,6 +1,9 @@
 # 67. Facts form a causal graph: each fact names the earlier facts that caused it
 
-- Status: Accepted (direction; each fact kind implements it when it is added or changed)
+- Status: Accepted (direction; each fact kind implements it when it is added or
+  changed); amended 2026-12-24 by
+  [0079](0079-the-ingest-port-is-a-stream-of-facts.md): the port exists, and
+  "reported" is the one word for what comes through it
 - Date: 2026-12-18
 - Amends: [0045](0045-query-process-and-explain.md) (the answers' `"role"`
   field becomes `"relation"`, its values `"about"` and `"during"`; a
@@ -129,12 +132,12 @@ differ in their first role:
   the effect (a sample and its decisions are one unit, ADR 0049; a tick
   and the escalations it decides are one unit likewise). So today's
   `BACK`, u16, *is* the trigger, unchanged.
-- A **reported** fact is submitted through the ingest port. It has no
+- A **reported** fact is one a client reports through the ingest port. It has no
   trigger: it is itself the fact being applied, and nothing in its record
   produced it. Its signature has context roles only (`Delivered`: the
   notification it delivered).
-- The **context** is the earlier facts, known at decision or submission
-  time, that put the aggregate in the state from which the effect could
+- The **context** is the earlier facts, known when the fact was decided or
+  reported, that put the aggregate in the state from which the effect could
   happen (the notification an escalation awaited, the override in force,
   the notification a delivery reports).
 

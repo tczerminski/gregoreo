@@ -60,11 +60,13 @@ _TTL_MS = 24 * 3_600_000
 _SEGMENT_SIZE = 1 << 30
 
 
-class _SegmentOps(FileOps):
-    """The medium's system calls, counting the syncs of, and bytes written to, `.seg` files."""
+class SegmentOps(FileOps):
+    """The medium's system calls, counting the writes to, the bytes written to and the
+    syncs of `.seg` files. `bench.ingest_profile` counts with it too."""
 
     def __init__(self) -> None:
         self.syncs = 0
+        self.writes = 0
         self.written = 0
         self._segments: set[int] = set()
 
@@ -79,6 +81,7 @@ class _SegmentOps(FileOps):
     def write(self, fd: int, data: bytes) -> int:
         written = super().write(fd, data)
         if fd in self._segments:
+            self.writes += 1
             self.written += written
         return written
 
@@ -97,7 +100,7 @@ class _SegmentOps(FileOps):
 def measure(senders: int, samples_per_request: int) -> dict[str, Any]:
     """One cell: a round of requests written one by one, and the next round merged."""
     samples = senders * samples_per_request
-    ops = _SegmentOps()
+    ops = SegmentOps()
 
     def _requests(scrape: int) -> list[list[tuple[dict[str, str], int, float]]]:
         """Each sender's request: one sample of each of its own series."""

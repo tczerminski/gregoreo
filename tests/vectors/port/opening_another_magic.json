@@ -1,0 +1,6 @@
+{
+  "name": "opening another magic",
+  "from": "client",
+  "bytes": "47 52 45 48 01 00 00 00",
+  "ends_with": 1
+}

@@ -1,0 +1,22 @@
+{
+  "name": "acknowledged integers at their edges",
+  "from": "ingest",
+  "bytes": "20 00 00 00 80 00 00 00 ff ff ff ff ff ff ff ff 01 00 00 00 01 00 00 00 01 00 00 00 00 00 00 00 ff ff ff ff ff ff 00 00",
+  "means": {
+    "kind": "ACKNOWLEDGED",
+    "up_to": 18446744073709551615,
+    "series": [
+      {
+        "id": 1,
+        "replica": 0
+      }
+    ],
+    "refused": [
+      {
+        "place": 4294967295,
+        "code": 65535,
+        "text": ""
+      }
+    ]
+  }
+}

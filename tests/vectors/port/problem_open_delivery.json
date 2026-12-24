@@ -1,0 +1,16 @@
+{
+  "name": "problem open delivery",
+  "from": "ingest",
+  "bytes": "3d 00 00 00 82 00 00 00 00 10 00 00 00 00 00 00 01 00 68 e5 cf 8b 01 00 00 08 00 6e 6f 74 69 66 69 65 72 0f 00 43 6f 6e 6e 65 63 74 69 6f 6e 45 72 72 6f 72 0a 00 6f 64 6d c3 b3 77 69 6f 6e 6f 00 00 00 00 00 00 00 00",
+  "means": {
+    "kind": "PROBLEM_OPEN",
+    "fact": 4096,
+    "about": 1,
+    "at": 1700000000000,
+    "subject": "notifier",
+    "error_type": "ConnectionError",
+    "error_message": "odm\u00f3wiono",
+    "open_alerts": 0,
+    "cause": null
+  }
+}

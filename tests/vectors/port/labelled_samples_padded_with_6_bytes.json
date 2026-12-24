@@ -1,0 +1,28 @@
+{
+  "name": "labelled samples padded with 6 bytes",
+  "from": "client",
+  "bytes": "32 00 00 00 04 00 00 00 02 00 00 00 08 00 5f 5f 6e 61 6d 65 5f 5f 02 00 75 70 01 00 61 07 00 78 78 78 78 78 78 78 01 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 f0 3f 00 00 00 00 00 00",
+  "means": {
+    "kind": "LABELLED_SAMPLES",
+    "series": [
+      {
+        "labels": [
+          [
+            "__name__",
+            "up"
+          ],
+          [
+            "a",
+            "xxxxxxx"
+          ]
+        ],
+        "samples": [
+          {
+            "time": 1,
+            "value": 1.0
+          }
+        ]
+      }
+    ]
+  }
+}

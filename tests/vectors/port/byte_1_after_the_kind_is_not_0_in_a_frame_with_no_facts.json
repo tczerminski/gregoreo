@@ -1,0 +1,6 @@
+{
+  "name": "byte 1 after the kind is not 0 in a frame with no facts",
+  "from": "client",
+  "bytes": "00 00 00 00 01 01 00 00",
+  "ends_with": 4
+}

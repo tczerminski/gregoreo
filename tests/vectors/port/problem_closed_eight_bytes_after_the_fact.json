@@ -1,0 +1,6 @@
+{
+  "name": "problem closed eight bytes after the fact",
+  "from": "ingest",
+  "bytes": "10 00 00 00 83 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  "ends_with": 4
+}

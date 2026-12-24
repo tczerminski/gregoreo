@@ -41,7 +41,8 @@ from gregoreo.facts.infrastructure.open_log import OpenLog
 from gregoreo.facts.infrastructure.segments import RetainedSegments, base_of, segment_name
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
-from gregoreo.ingest.application.store import Log, Quarantine, Segment
+from gregoreo.ingest.application.ports import Log, Segment
+from gregoreo.ingest.application.store import Quarantine
 from gregoreo.ingest.infrastructure.compaction import Compaction
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 

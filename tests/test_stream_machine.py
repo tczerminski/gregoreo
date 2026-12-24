@@ -1,0 +1,496 @@
+"""The same samples through a `Stream` and through `append_batch` leave the same bytes.
+
+The subject takes frames from clients that hold to the page
+(gregoreo/facts/docs/port.md): a series goes with its labels until an acknowledgement
+gave its id, then by its id or its labels, as drawn. The twin takes the same samples as
+batches, one per frame, with their labels. After every step the two media hold the same
+bytes, audit and snapshots included, so a stream adds nothing to what a batch does.
+
+What a client is told is held to a model of the page: which ids are in use, which
+alerts are open and what is owed are folded here from the facts of the log, one by one
+as they are written (`Told`), not asked of the store.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Any, override
+
+import pytest
+from hypothesis import event, settings
+from hypothesis import strategies as st
+from hypothesis.stateful import RuleBasedStateMachine
+
+from gregoreo import ingest
+from gregoreo.facts.domain import (
+    CheckQuarantined,
+    Delivered,
+    DeliveryFailing,
+    DeliveryRestored,
+    Labels,
+    SampleAppended,
+    ScrapingLeaderChanged,
+    SeriesDefined,
+    SeriesDropped,
+    SeriesId,
+)
+from gregoreo.facts.domain.checks import Check, Notification, SeriesPhase, SeriesPhaseChanged
+from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.port import (
+    Acknowledged,
+    BadFrame,
+    Block,
+    LabelledSamples,
+    LabelledSeries,
+    Owed,
+    ProblemClosed,
+    ProblemOpen,
+    RefusalCode,
+    Samples,
+)
+from gregoreo.facts.domain.problems import Problem
+from gregoreo.facts.domain.scraping import ScrapersConfig
+from gregoreo.facts.domain.series import Sample
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.application.stream import Stream
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.drawn_types import initialize, rule
+from tests.hypothesis_profiles import examples
+from tests.medium_tools import files
+from tests.stores import events_from, log_of, with_log
+
+POISON = 666.0
+SCRAPERS = ScrapersConfig(failover_timeout_ms=6)
+RETENTION = Retention(ttl_ms=40, future_margin_ms=4)
+
+type Pairs = tuple[tuple[str, str], ...]
+type Sent = tuple[Pairs, int, float]
+type Drawn = tuple[str, str, int, float]  # host, sender, time from now, value
+
+
+class Buggy(Check):
+    """One alert per host, over 50; raises on POISON."""
+
+    def __init__(self) -> None:
+        super().__init__("buggy", {"__name__": "cpu"}, 50.0, independent_by=["host"])
+
+    @override
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
+        if sample.value == POISON:
+            raise ZeroDivisionError("float division by zero")
+        return super().evaluate(current, sample)
+
+
+class Outbox(Notifier):
+    """Takes every notification, or none while `down`."""
+
+    def __init__(self) -> None:
+        self.down = False
+
+    @override
+    def notify(self, notification: Notification) -> tuple[()]:
+        if self.down:
+            raise RuntimeError("notifier is down")
+        return ()
+
+
+# A host's series as each sender has it, with the label an exporter left empty and in an
+# order of its own: no scraper, replica a or b of a cluster, and three the page refuses.
+_REFUSED: dict[str, tuple[RefusalCode, Pairs]] = {
+    "lone": (RefusalCode.MISSING_REPLICA_LABEL, (("gregoreo_cluster", "eu"),)),
+    "long": (RefusalCode.LABEL_TOO_LONG, (("long", "x" * 256),)),
+    "nameless": (RefusalCode.NO_METRIC_NAME, ()),
+}
+
+
+def _labels(host: str, sender: str) -> Pairs:
+    pairs: Pairs = (("host", host), ("zone", ""))
+    if sender in ("a", "b"):
+        pairs = (("__replica__", sender), *pairs, ("gregoreo_cluster", "eu"))
+    if sender in _REFUSED:
+        pairs = (*pairs, *_REFUSED[sender][1])
+    return pairs if sender == "nameless" else (*pairs, ("__name__", "cpu"))
+
+
+_MISFITS = [
+    "an id not given",
+    "a replica not given",
+    "no replica, a series of a cluster",
+    "a replica, a series of no cluster",
+]
+_HOSTS = ["h0", "h1", "h2"]
+_SAMPLES = st.lists(
+    st.tuples(
+        st.sampled_from(_HOSTS),
+        st.sampled_from(["", "a", "a", "b", "b", "lone", "long", "nameless"]),
+        st.sampled_from([0, 0, 0, 0, 1, 2, -1, -5, -45, 9]),
+        st.sampled_from([10.0, 10.0, 10.0, 10.0, 99.0, 99.0, 99.0, 99.0, POISON]),
+    ),
+    min_size=1,
+    max_size=8,
+)
+# Whose frame, its samples, whether by id, and how long after the last one: past the
+# failover timeout, or past the retention time.
+_FRAME = st.tuples(
+    st.integers(0, 1),
+    _SAMPLES,
+    st.sampled_from([True, True, True, False]),
+    st.sampled_from([0, 1, 1, 2, 7, 7, 25, 45]),
+)
+
+
+class Told:
+    """The page's "state of `ingest`", folded from the log's facts, one by one."""
+
+    def __init__(self, identities: Sequence[str]) -> None:
+        self.problems: dict[int, ProblemOpen] = {}
+        self._failing: int | None = None
+        self._quarantined: set[str] = set()
+        # Per check, its firing series and the group each belongs to.
+        self._firing: dict[str, dict[int, str]] = {i: {} for i in identities}
+        self._decided: list[int] = []  # LSN of each alert's opening or closing
+        self._delivered = -1
+        self.live: dict[Labels, SeriesId] = {}  # series defined and not dropped
+        # `live` as the last batch left it, before the retention its write may have run:
+        # what an acknowledgement names.
+        self.named: dict[Labels, SeriesId] = {}
+        self.given: set[int] = set()
+
+    def _move(self, identity: str, lsn: int, series_id: int, group: str, *, firing: bool) -> None:
+        """A series of `group` starts or stops firing; the alert follows the first and last."""
+        now = self._firing[identity]
+        before = group in now.values()
+        if firing:
+            now[series_id] = group
+        else:
+            now.pop(series_id, None)
+        if before != (group in now.values()):
+            self._decided.append(lsn)
+
+    def fact(self, lsn: int, fact: Any, cause: int | None) -> None:
+        match fact:
+            case SeriesDefined(series_id, labels):
+                self.live[labels] = series_id
+                self.given.add(series_id)
+                self.named[labels] = series_id
+            case SeriesDropped(series_ids):
+                for labels in [x for x, i in self.live.items() if i in series_ids]:
+                    series_id = self.live.pop(labels)
+                    for identity in self._firing.keys() - self._quarantined:
+                        group = dict(labels.pairs)["host"]
+                        self._move(identity, lsn, series_id, group, firing=False)
+            case SeriesPhaseChanged() if SeriesPhase.FIRING in (fact.from_phase, fact.to_phase):
+                assert cause is not None
+                [group] = [
+                    dict(x.pairs)["host"] for x, i in self.live.items() if i == fact.series_id
+                ]
+                identity, firing = (
+                    f"{fact.check}@{fact.version}",
+                    fact.to_phase is SeriesPhase.FIRING,
+                )
+                if (fact.series_id in self._firing[identity]) != firing:
+                    self._move(identity, cause, fact.series_id, group, firing=firing)
+            case Delivered(up_to):
+                self._delivered = up_to
+            case CheckQuarantined(identity, _, at_sample, error, at):
+                self._quarantined.add(identity)
+                held = len(set(self._firing[identity].values()))
+                problem = Problem(lsn, "check_quarantined", identity, lsn, at, error, at_sample)
+                self.problems[lsn] = ProblemOpen(problem, held)
+            case DeliveryFailing(error=error, at=at):
+                self._failing = lsn
+                problem = Problem(lsn, "delivery_failing", "notifier", lsn, at, error, None)
+                self.problems[lsn] = ProblemOpen(problem, 0)
+            case DeliveryRestored():
+                assert self._failing is not None
+                del self.problems[self._failing]
+            case _:
+                pass  # no other fact changes what a client is told
+
+    @property
+    def owed(self) -> Owed:
+        waiting = [lsn for lsn in self._decided if lsn > self._delivered]
+        return Owed(len(waiting), min(waiting, default=0))
+
+
+@dataclass
+class Client:
+    """One connection's client: what the acknowledgements gave it, and what it was told."""
+
+    stream: Stream
+    count: int = 0
+    known: dict[Pairs, tuple[int, int]] = field(default_factory=dict)
+    replicas: dict[str, int] = field(default_factory=dict)  # sender -> its number
+    problems: dict[int, ProblemOpen] = field(default_factory=dict)
+    owed: Owed | None = None
+
+    def hear(self, answer: Sequence[Any]) -> Acknowledged:
+        """Take the frames of one answer; each must change what the client knew."""
+        *news, ack = answer
+        kinds = [ProblemOpen, ProblemClosed, Owed]
+        ranks = [kinds.index(type(frame)) for frame in news]
+        assert ranks == sorted(ranks), "a problem that opens, one that closes, what is owed"
+        for frame in news:
+            match frame:
+                case ProblemOpen(problem):
+                    assert self.problems.get(problem.id) != frame, "told twice"
+                    self.problems[problem.id] = frame
+                case ProblemClosed(fact):
+                    del self.problems[fact]
+                case _:
+                    assert isinstance(frame, Owed)
+                    assert self.owed != frame, "told twice"
+                    self.owed = frame
+        assert sum(isinstance(frame, Owed) for frame in news) <= 1
+        assert isinstance(ack, Acknowledged)
+        return ack
+
+
+class StreamIsABatch(RuleBasedStateMachine):
+    """Two clients of the subject, one twin, the same clock, checks, notifier and config."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.now = 1_000
+        self.outboxes = Outbox(), Outbox()
+        self.media = MemoryMedium(), MemoryMedium()
+        self.stores: list[TimeSeriesStore] = []
+
+    @initialize(scrapers=st.sampled_from([SCRAPERS, SCRAPERS, None]))
+    def start(self, scrapers: ScrapersConfig | None) -> None:
+        self.scrapers = scrapers
+        self.told = Told([Buggy().identity, self._sound().identity])
+        self.seen = -1  # the newest fact folded
+        self._open()
+
+    @staticmethod
+    def _sound() -> Check:
+        return Check("sound", {"__name__": "cpu"}, 50.0, independent_by=["host"])
+
+    def _open(self) -> None:
+        for medium, outbox in zip(self.media, self.outboxes, strict=True):
+            log = LogWriter(medium, 512, new_log_id=lambda: bytes(16))
+            store = ingest.open_store_over(
+                log,
+                [Buggy(), self._sound()],
+                outbox,
+                lambda: self.now,
+                retention=RETENTION,
+                scrapers=self.scrapers,
+            )
+            self.stores.append(with_log(store, log, medium))
+        self.clients = [Client(Stream(self.stores[0])) for _ in range(2)]
+        self._fold()
+
+    def _fold(self) -> list[Any]:
+        """The facts the last step wrote, taken into `told`; the media are the same."""
+        subject, twin = self.media
+        assert files(subject) == files(twin)
+        self.told.named = dict(self.told.live)
+        new = list(events_from(log_of(self.stores[1]), self.seen + 1))
+        for r in new:
+            self.told.fact(r.lsn, r.event, r.cause)
+            self.seen = r.lsn
+        return [r.event for r in new]
+
+    def _stored(self, labels: Pairs) -> Labels | None:
+        """The series the page says these labels name, None for none."""
+        kept = {name: value for name, value in labels if value}
+        if self.scrapers is not None:
+            if ("gregoreo_cluster" in kept) != ("__replica__" in kept):
+                return None
+            kept.pop("__replica__", None)
+        return Labels.of(kept)
+
+    @rule(frames=st.lists(_FRAME, min_size=1, max_size=5))
+    def send(self, frames: list[tuple[int, list[Drawn], bool, int]]) -> None:
+        """Several frames a step: what a run must reach (a failover by id, an id whose
+        series is gone) takes some of each kind, one after another."""
+        for who, drawn, by_id, later in frames:
+            self._send(who, drawn, later, by_id=by_id)
+
+    @rule(who=st.integers(0, 1))
+    def scrape(self, who: int) -> None:
+        """A client's first frame as a gateway sends it: every series of every sender,
+        with its labels. What goes by id later needs it."""
+        everything = [(host, sender, 0, 10.0) for sender in ("", "a", "b") for host in _HOSTS]
+        self._send(who, everything, 1, by_id=False)
+
+    def _send(self, who: int, drawn: list[Drawn], later: int, *, by_id: bool) -> None:
+        """One frame of a client, and the same samples as one batch of the twin."""
+        self.now += later
+        client = self.clients[who]
+        sent: list[Sent] = [
+            (_labels(host, sender), self.now + dt, value) for host, sender, dt, value in drawn
+        ]
+        # A frame is of one kind. By id go the samples of the series the client knows;
+        # when it knows none of them, all go with their labels.
+        known = [s for s in sent if s[0] in client.known] if by_id else []
+        gone: set[int] = set()  # places
+        if known:
+            sent = known
+            in_use = set(self.told.live.values())
+            gone = {p for p, s in enumerate(sent, 1) if client.known[s[0]][0] not in in_use}
+        refused = dict.fromkeys(gone, int(RefusalCode.SERIES_DROPPED))
+        nameless = {p for p, s in enumerate(sent, 1) if "__name__" not in dict(s[0])}
+        refused |= dict.fromkeys(nameless, int(RefusalCode.NO_METRIC_NAME))
+        places = [p for p in range(1, len(sent) + 1) if p not in refused]
+        batch = [
+            ({n: v for n, v in sent[p - 1][0] if v}, sent[p - 1][1], sent[p - 1][2]) for p in places
+        ]
+        result = self.stores[1].append_batch(batch)
+        refused |= {places[i]: _CODES[type(error).__name__] for i, error in result.rejected}
+
+        frame = self._by_id(client, sent) if known else self._by_labels(sent)
+        ack = client.hear(client.stream.take(frame))
+        facts = self._fold()
+
+        client.count += len(sent)
+        assert ack.up_to == client.count
+        assert [(r.place, r.code) for r in ack.refused] == sorted(refused.items())
+        if known:
+            assert ack.series == ()
+            for place in gone:
+                client.known.pop(sent[place - 1][0], None)
+        else:
+            self._learn(client, sent, ack)
+        # The state is complete at the first acknowledgement and current at every one.
+        assert client.problems == self.told.problems
+        assert client.owed == self.told.owed
+        self._count(facts, by_id=bool(known), refused=refused, written=len(sent) - len(refused))
+
+    @staticmethod
+    def _by_id(client: Client, sent: Sequence[Sent]) -> Samples:
+        """Blocks as the gateway makes them: a sample joins the current one if it can."""
+        blocks: list[tuple[int, int, list[float], list[int]]] = []
+        for labels, time, value in sent:
+            series_id, replica = client.known[labels]
+            if not blocks or blocks[-1][:2] != (time, replica):
+                blocks.append((time, replica, [], []))
+            blocks[-1][2].append(value)
+            blocks[-1][3].append(series_id)
+        return Samples(tuple(Block(t, r, tuple(v), tuple(s)) for t, r, v, s in blocks))
+
+    @staticmethod
+    def _by_labels(sent: Sequence[Sent]) -> LabelledSamples:
+        series: list[tuple[Pairs, list[tuple[int, float]]]] = []
+        for labels, time, value in sent:
+            if not series or series[-1][0] != labels:
+                series.append((labels, []))
+            series[-1][1].append((time, value))
+        return LabelledSamples(tuple(LabelledSeries(x, tuple(s)) for x, s in series))
+
+    def _learn(self, client: Client, sent: Sequence[Sent], ack: Acknowledged) -> None:
+        """The ids are those of the log, each replica has a number of its own."""
+        named = self._by_labels(sent).series
+        assert len(ack.series) == len(named)
+        for one, (series_id, replica) in zip(named, ack.series, strict=True):
+            stored = self._stored(one.labels)
+            assert series_id == (0 if stored is None else self.told.named.get(stored, 0))
+            sender = dict(one.labels).get("__replica__")
+            if series_id and self.scrapers is not None and sender is not None:
+                assert replica == client.replicas.setdefault(sender, replica) != 0
+            else:
+                assert replica == 0
+            if series_id:
+                client.known[one.labels] = series_id, replica
+                if series_id not in self.told.live.values():
+                    event("an id of a series the frame's own write dropped")
+            else:
+                # The latest answer holds: these labels name no series now.
+                client.known.pop(one.labels, None)
+        assert len(set(client.replicas.values())) == len(client.replicas)
+
+    @staticmethod
+    def _count(facts: list[Any], *, by_id: bool, refused: dict[int, int], written: int) -> None:
+        how = "by id" if by_id else "with labels"
+        for reached, name in (
+            (written, "samples accepted"),
+            (any(isinstance(f, SampleAppended) for f in facts), "a sample written"),
+            (
+                any(isinstance(f, ScrapingLeaderChanged) and f.previous for f in facts),
+                "a failover",
+            ),
+            (RefusalCode.SERIES_DROPPED in refused.values(), "code 14"),
+            (any(isinstance(f, CheckQuarantined) for f in facts), "a quarantine in a frame"),
+            (any(isinstance(f, SeriesDropped) for f in facts), "a drop by its own write"),
+        ):
+            if reached:
+                event(f"{name}, {how}")
+
+    @rule(who=st.integers(0, 1), labelled=st.booleans())
+    def send_nothing(self, *, who: int, labelled: bool) -> None:
+        client = self.clients[who]
+        ack = client.hear(client.stream.take(LabelledSamples(()) if labelled else Samples(())))
+        assert ack == Acknowledged(client.count, (), ())
+        assert self._fold() == []
+        assert client.problems == self.told.problems
+        assert client.owed == self.told.owed
+
+    @rule(who=st.integers(0, 1), kind=st.sampled_from(_MISFITS))
+    def send_a_misfit(self, *, who: int, kind: str) -> None:
+        """After good samples of the client's, one the page ends the stream for."""
+        client = self.clients[who]
+        good = [Block(self.now, r, (1.0,), (i,)) for i, r in client.known.values()]
+        given = max(self.told.given, default=0)
+        misfits = {
+            "an id not given": (given + 1, 0),
+            "a replica not given": (max(given, 1), len(client.replicas) + 1),
+        }
+        for series_id, replica in client.known.values():
+            if series_id not in self.told.live.values():
+                continue  # dropped: code 14, whatever the replica
+            if replica:
+                misfits["no replica, a series of a cluster"] = series_id, 0
+            elif client.replicas:
+                misfits["a replica, a series of no cluster"] = series_id, 1
+        if kind not in misfits:
+            return
+        series_id, replica = misfits[kind]
+        bad = Block(self.now, replica, (1.0,), (series_id,))
+        with pytest.raises(BadFrame):
+            client.stream.take(Samples((*good, bad)))
+        assert self._fold() == []
+        self.clients[who] = Client(Stream(self.stores[0]))
+        event(f"a misfit: {kind}")
+
+    @rule(host=st.sampled_from(_HOSTS))
+    def drop(self, host: str) -> None:
+        for store in self.stores:
+            store.drop_series({"host": host}, "a test")
+        self._fold()
+
+    @rule()
+    def the_notifier_goes_down_or_up(self) -> None:
+        for outbox in self.outboxes:
+            outbox.down = not outbox.down
+
+    @rule()
+    def restart(self) -> None:
+        """The process dies: every stream ends, and every id a client held with it."""
+        for store in self.stores:
+            store.close()
+        self.media = self.media[0].crash(), self.media[1].crash()
+        self.stores = []
+        self._open()
+
+    @override
+    def teardown(self) -> None:
+        for store in self.stores:
+            store.close()
+
+
+_CODES = {
+    "MissingReplicaLabel": 6,
+    "LabelTooLong": 3,
+    "OutOfOrderSample": 7,
+    "SampleConflict": 8,
+    "TooOld": 9,
+    "TooFarInFuture": 10,
+}
+
+test_a_stream_is_a_batch = StreamIsABatch.TestCase
+test_a_stream_is_a_batch.settings = settings(
+    max_examples=examples(150), stateful_step_count=30, deadline=None
+)

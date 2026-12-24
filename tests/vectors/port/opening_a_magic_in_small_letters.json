@@ -1,0 +1,6 @@
+{
+  "name": "opening a magic in small letters",
+  "from": "client",
+  "bytes": "67 72 65 67 01 00 00 00",
+  "ends_with": 1
+}

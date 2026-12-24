@@ -21,12 +21,16 @@ from gregoreo.facts.domain.events import (
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.projection import Observer, Projection
 from gregoreo.facts.domain.series import (
+    LabelTooLong,
     OutOfOrderSample,
     Sample,
     SampleConflict,
     Series,
     SeriesId,
+    TimeOutOfRange,
     TooFarInFuture,
+    TooLargeForTheLog,
+    TooManyLabels,
     TooOld,
 )
 
@@ -41,6 +45,7 @@ __all__ = [
     "DomainEvent",
     "DropReason",
     "ErrorValue",
+    "LabelTooLong",
     "Labels",
     "Observer",
     "OutOfOrderSample",
@@ -59,6 +64,9 @@ __all__ = [
     "SeriesDefined",
     "SeriesDropped",
     "SeriesId",
+    "TimeOutOfRange",
     "TooFarInFuture",
+    "TooLargeForTheLog",
+    "TooManyLabels",
     "TooOld",
 ]

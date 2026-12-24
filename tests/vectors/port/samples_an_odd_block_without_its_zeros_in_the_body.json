@@ -1,0 +1,6 @@
+{
+  "name": "samples an odd block without its zeros in the body",
+  "from": "client",
+  "bytes": "1c 00 00 00 01 00 00 00 d0 07 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 f0 3f 07 00 00 00 00 00 00 00",
+  "ends_with": 4
+}

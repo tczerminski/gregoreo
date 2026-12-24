@@ -15,6 +15,7 @@ from gregoreo.facts.domain import (
     DropReason,
     ErrorValue,
     Labels,
+    LabelTooLong,
     QuarantineCause,
     Recorded,
     RetentionForced,
@@ -26,6 +27,9 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesDropped,
     SeriesId,
+    TimeOutOfRange,
+    TooLargeForTheLog,
+    TooManyLabels,
 )
 from gregoreo.facts.domain.checks import Alert
 from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
@@ -325,6 +329,10 @@ def encode_events(events: Sequence[DomainEvent | Decision]) -> Encoded:
     A decision follows its sample in the same list, in the canonical order
     (decision_codec.CanonicalOrder), and gets BACK, its distance in bytes
     from that sample's entry. One list may hold several units.
+
+    With several reasons to refuse, the first in the order of the port's page
+    (gregoreo/facts/docs/port.md, "How `ingest` judges a sample") is raised: the
+    labels, the time, the size.
     """
 
     def _encode_entry(event: DomainEvent | Decision, back: int | None) -> bytes:
@@ -333,10 +341,10 @@ def encode_events(events: Sequence[DomainEvent | Decision]) -> Encoded:
                 try:
                     packed = _SAMPLE.pack(series_id, timestamp, value)
                 except struct.error as error:  # a negative or huge timestamp
-                    raise ValueError(f"sample can't be encoded: {error}") from None
+                    raise TimeOutOfRange(f"sample can't be encoded: {error}") from None
                 return _U8.pack(EntryType.SAMPLE) + packed
-            case SeriesDefined(series_id, labels):
-                return _U8.pack(EntryType.DEFINITION) + encode_definition(series_id, labels)
+            case SeriesDefined():
+                return _U8.pack(EntryType.DEFINITION) + next(definitions)
             case ScrapingLeaderChanged():
                 return _U8.pack(EntryType.SCRAPING_LEADER_CHANGED) + encode_scraping_leader_changed(
                     event
@@ -348,6 +356,16 @@ def encode_events(events: Sequence[DomainEvent | Decision]) -> Encoded:
             case _:
                 raise TypeError(f"unsupported event {event!r}")
 
+    # The definitions first, though the unit of a sample that elects a leader starts
+    # with the leader change, which holds the sample's time and the cluster. Encoded
+    # in the unit's order, a label too long at a time below 0 was refused for its
+    # time if the sample happened to elect, and for its label if not. Options were
+    # that, the leader change after the definition in the record (another format), a
+    # definition encoded twice for an electing sample, or this. The cost: one more
+    # look at each event; the entries and their order in the record are the same.
+    definitions = iter(
+        [encode_definition(e.series_id, e.labels) for e in events if isinstance(e, SeriesDefined)]
+    )
     parts, offsets, size = [], [], 0
     order = decision_codec.CanonicalOrder(ValueError)
     for event in events:
@@ -356,7 +374,7 @@ def encode_events(events: Sequence[DomainEvent | Decision]) -> Encoded:
         parts.append(entry)
         size += len(entry)
     if size > MAX_PAYLOAD_SIZE:
-        raise ValueError("WAL - one sample's events exceed a record")
+        raise TooLargeForTheLog("WAL - one sample's events exceed a record")
     times = [e.sample.timestamp for e in events if isinstance(e, SampleAppended)]
     return Encoded(b"".join(parts), tuple(offsets), max(times, default=None))
 
@@ -454,7 +472,7 @@ def encode_scraping_leader_changed(change: ScrapingLeaderChanged) -> bytes:
     try:
         head = _SCRAPING_LEADER_CHANGE.pack(change.at, change.previous is not None)
     except struct.error as error:  # a negative or huge timestamp
-        raise ValueError(f"leader change can't be encoded: {error}") from None
+        raise TimeOutOfRange(f"leader change can't be encoded: {error}") from None
     previous = b"" if change.previous is None else encode_str(change.previous)
     return head + encode_str(change.cluster) + encode_str(change.leader) + previous
 
@@ -1019,13 +1037,13 @@ def decode_entry(lsn: int, item: bytes) -> Recorded[DomainEvent | Decision]:
 
 def encode_definition(series_id: SeriesId, labels: Labels) -> bytes:
     if len(labels.pairs) > 0xFF:
-        raise ValueError("too many labels")
+        raise TooManyLabels("too many labels")
     parts = [_DEFINITION.pack(series_id, len(labels.pairs))]
     for name, value in labels.pairs:
         for s in (name, value):
             raw = s.encode("utf-8")
             if len(raw) > 0xFF:
-                raise ValueError(f"label too long: {s!r}")
+                raise LabelTooLong(f"label too long: {s!r}")
             parts.append(_U8.pack(len(raw)))
             parts.append(raw)
     return b"".join(parts)

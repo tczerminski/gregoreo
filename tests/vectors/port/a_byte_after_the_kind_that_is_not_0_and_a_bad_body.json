@@ -1,0 +1,6 @@
+{
+  "name": "a byte after the kind that is not 0 and a bad body",
+  "from": "client",
+  "bytes": "08 00 00 00 01 00 00 01 00 00 00 00 00 00 00 00",
+  "ends_with": 4
+}

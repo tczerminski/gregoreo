@@ -1,0 +1,6 @@
+{
+  "name": "acknowledged a text that is not utf 8",
+  "from": "ingest",
+  "bytes": "19 00 00 00 80 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 07 00 01 00 ff 00 00 00 00 00 00 00",
+  "ends_with": 4
+}

@@ -1,4 +1,5 @@
-"""`python -m gregoreo ingest --config <dir> --data <dir> [--host 127.0.0.1] [--port 8428]`,
+"""`python -m gregoreo ingest --config <dir> --data <dir> [--host 127.0.0.1] [--port 8428]
+[--socket <path>]`,
 `python -m gregoreo verify --data <dir> [--config <dir>]`,
 `python -m gregoreo explain <check> --data <dir> [...]`,
 `python -m gregoreo query --data <dir> [--config <dir>] [--host 127.0.0.1] [--port 9091]` and
@@ -7,18 +8,23 @@
 The process's composition (docs/adr/0039, "`python -m gregoreo ingest`"): the
 shard's config from `--config` (`load_config`), its log on a `DiskMedium` in
 `--data`, the store over both (`open_store`) with the `Refusing`
-notifier, the loop that serves HTTP (`serve`), and the segment compaction
-beside it (`disk_compactor`: a child process builds, the loop writes between
-requests; docs/adr/0040). One shard per process.
+notifier, the loop that serves HTTP (`serve`), the ingest port on a Unix domain
+socket with `--socket` (`PortServer`), and the segment compaction beside them
+(`disk_compactor`: a child process builds, the loop writes between requests;
+docs/adr/0040). One shard per process.
 
 Exit codes:
 - 0 after SIGTERM or SIGINT: the server stops, the store and then the
   medium close.
-- 2 when `ingest` can't start with what it was given, before it binds:
+- 2 when `ingest` can't start with what it was given:
   argparse's code for usage errors, which this is too (a path that doesn't
   work: missing, not a directory, not ours to read or write, a read-only
-  file system, a file where `wal/` should be, data inside the config). One
-  line on stderr naming the path; nothing is created.
+  file system, a file where `wal/` should be, data inside the config; a
+  `--socket` that is taken, too long or something else than a socket; an HTTP
+  port in use). One line on stderr naming the path or the port. Nothing is
+  created, with two exceptions. The HTTP port is bound last: the log is open by
+  then, and its first files stay. And the socket is made before the log is opened,
+  so its file stays whenever the start is refused after it, with 65 and 70 too.
 - 70 (EX_SOFTWARE) after a log failure: fail-stop
   (http_ingest.exit_process), so the supervisor restarts the process and
   recovery replays the log. The same for any other system call that fails
@@ -134,6 +140,7 @@ from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_store
+from gregoreo.ingest.adapters.port.port_server import PortServer, listen
 from gregoreo.ingest.adapters.remote_write.http_ingest import IngestServer, serve
 from gregoreo.ingest.application.config import Config, load_config
 from gregoreo.ingest.application.delivery import Refusing
@@ -291,7 +298,10 @@ def main(
     run.add_argument("--config", required=True, help="the shard's config directory")
     run.add_argument("--data", required=True, help="the data directory; must exist")
     run.add_argument("--host", default="127.0.0.1")
-    run.add_argument("--port", type=int, default=8428, help="0 for any free port")
+    run.add_argument(
+        "--port", type=int, default=8428, help="the TCP port of HTTP, 0 for any free one"
+    )
+    run.add_argument("--socket", help="also serve the ingest port, on a Unix socket made here")
     check = commands.add_parser("verify", help="read the whole log and check it, read-only")
     check.add_argument("--data", required=True, help="the data directory")
     check.add_argument("--config", help="the shard's config: its checks' sections are checked")
@@ -480,7 +490,18 @@ def main(
             raise _Refused(f"data directory in use: {data}") from None
         except OSError as error:
             raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
-        with medium:
+        with medium, ExitStack() as opened:
+            # After the lock on the data directory, so a second `ingest` on it does not
+            # get as far as the socket; before the store, which writes to the log as it
+            # opens, and a refused start leaves the log as it was. A client that
+            # connects while the store recovers waits in the backlog. Whatever the
+            # reason, 2: it is the path that cannot be used, not the log.
+            listener = None
+            if args.socket is not None:
+                try:
+                    listener = opened.enter_context(listen(Path(args.socket)))
+                except OSError as error:
+                    raise _Refused(f"cannot listen on {args.socket}: {_reason(error)}") from None
             try:
                 store = open_store(medium, config, Refusing())
             except OSError as error:
@@ -503,8 +524,8 @@ def main(
                 # where.
                 line = f"data directory {data}: corrupted log: {error}"
                 raise _Refused(line, EXIT_CORRUPTED) from None
-            # `serve` owns the store from here and closes it when it returns; the
-            # medium (this `with`) closes after it, releasing the directory.
+            # `serve` owns the store and the port from here and closes them when it
+            # returns; the medium (this `with`) closes after them, releasing the directory.
             bound = False
 
             def on_bound(server: IngestServer) -> None:
@@ -516,7 +537,14 @@ def main(
             # closed segment's `.col` from its file in `data`, and the loop
             # appends it between requests.
             try:
-                serve(store, host, port, ready=on_bound, compactor=disk_compactor(store, data_root))
+                serve(
+                    store,
+                    host,
+                    port,
+                    ready=on_bound,
+                    compactor=disk_compactor(store, data_root),
+                    port_server=None if listener is None else PortServer(store, listener),
+                )
             except OSError as error:
                 if bound:
                     raise

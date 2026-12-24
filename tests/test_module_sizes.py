@@ -11,7 +11,7 @@ shrinks a module lowers its ceiling by a one-line change in the same
 commit, so the space freed is not quietly filled again.
 
 The ceilings:
-- `store.py`: 2509 lines: 2453, 60 below the 2513 it had before a batch's
+- `store.py`: 2308 lines: 2453, 60 below the 2513 it had before a batch's
   admission moved to `gregoreo/ingest/application/admission.py`, then 11
   more when its single-use helpers were folded into their callers as
   closures (ADR 0066, held by tests/test_code_style.py), then 26 more when
@@ -28,7 +28,10 @@ The ceilings:
   one thread, less 12 for longer names and comments since; then 5 more to
   refuse a snapshot that lacks a series the log defines and never drops
   (ADR 0078): asked where the snapshot is restored, the one place that knows
-  both. Its split follows the TLA+ spec;
+  both; then 226 fewer when its port to the log moved to
+  `gregoreo/ingest/application/ports.py`; then 25 more for what a stream of the
+  ingest port asks the store: the labels of a series by its id, and the scrapers
+  config in force. Its split follows the TLA+ spec;
 - `log_writer.py`: 909, once the reading of a log (`log_reader.py`), the open
   `.col` (`compaction.py`) and the catalog (`catalog_writer.py`) had left it:
   over the new-module bound, because what stays needs the whole log (what is
@@ -73,7 +76,7 @@ SPLIT_DUE = {
     # Each with its growth from folding single-use helpers into closures
     # (indentation) and from the strict type check (refusals, annotations,
     # the reasons of its pragmas, the log port's encoding): no new behaviour.
-    "gregoreo/ingest/application/store.py": 2513 - 60 + 11 + 26 + 2 + 35 + 2 + 10 - 8 - 27 + 5,
+    "gregoreo/ingest/application/store.py": 2509 - 226 + 25,
     "gregoreo/ingest/infrastructure/log_writer.py": 909 + 58 + 3,
     "gregoreo/facts/infrastructure/log_reader.py": 769,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
@@ -86,6 +89,7 @@ NEW_MODULE_LIMIT = 600
 NEW_MODULES = [
     "gregoreo/ingest/application/admission.py",
     "gregoreo/ingest/application/deciding.py",
+    "gregoreo/ingest/application/ports.py",
     # What moved out of `log_writer.py`.
     "gregoreo/ingest/infrastructure/compaction.py",
     "gregoreo/ingest/infrastructure/catalog_writer.py",

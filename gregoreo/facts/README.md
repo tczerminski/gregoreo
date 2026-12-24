@@ -12,7 +12,7 @@ share only what is in this package.
 - `domain/`: the facts (domain events, `events.py`, `delivery.py`,
   `scraping.py`, `series.py`), the audit's entries (`audit.py`), the check
   language and its one check (`checks/`), the problem fold
-  (`problems.py`), the projections (`projection.py`, `open_alerts.py`),
+  (`problems.py`), the frames of the ingest port as values (`port.py`), the projections (`projection.py`, `open_alerts.py`),
   the snapshot's state (`snapshot.py`), the log's layout as a read sees it
   (`layout.py`) and the shared JSON shape (`status_json.py`). A pure
   domain: the standard library and itself, nothing else
@@ -25,13 +25,15 @@ share only what is in this package.
   `FilesCheck`, the files held to what the replay said; over
   `segments.py`, `catalog.py` and `log_checks.py`; and `layout_read.py`),
   and the audit's follower with its second look (`audit_follower.py`,
-  `second_look.py`). Which file holds which format:
+  `second_look.py`), and the bytes of the ingest port's frames, both ways
+  (`port_codec.py`). Which file holds which format:
   [formats.md](docs/formats.md).
 - `docs/`: the series phase machine drawn as marble diagrams
   ([checks.md](docs/checks.md), run as tests by
   `tests/test_marble_docs.py`), the check language's specification
   ([check-language.md](docs/check-language.md)), the formats
-  ([formats.md](docs/formats.md)) and the gotchas about the checks, the
+  ([formats.md](docs/formats.md)), the ingest port's protocol, enough to write a
+  client in any language ([port.md](docs/port.md)), and the gotchas about the checks, the
   log's formats and storage, and its reading ([gotchas.md](docs/gotchas.md)).
 
 Terms are defined in the [glossary](../../docs/glossary.md), decisions in

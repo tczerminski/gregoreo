@@ -18,7 +18,7 @@ import socket
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NoReturn, override
 
@@ -40,6 +40,7 @@ from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.verify import LogKeptMoving
 from tests.background import in_background
 from tests.ingest_process import IngestProcess, line_said, run_ingest, series, status, write
+from tests.port_client import PortClient, labelled, socket_directory
 from tests.small_logs import without_record
 from tests.stores import log_of, open_disk_store
 
@@ -792,6 +793,24 @@ def test_a_port_in_use_exits_2(
         pass
 
 
+def test_http_is_served_on_loopback_port_8428_unless_told_otherwise(
+    monkeypatch: pytest.MonkeyPatch, config: Path, data: Path
+) -> None:
+    # The address the README has senders and scrapers' configs write to. Not bound
+    # here: another test, or another program, may hold the port.
+    class Served(Exception):
+        pass
+
+    def serve(store: TimeSeriesStore, host: str, port: int, *_: object, **_options: object) -> None:
+        store.close()
+        raise Served(host, port)
+
+    monkeypatch.setattr("gregoreo.__main__.serve", serve)
+    with pytest.raises(Served) as served:
+        main(["ingest", "--config", str(config), "--data", str(data)])
+    assert served.value.args == ("127.0.0.1", 8428)
+
+
 def test_an_os_error_after_binding_is_not_a_usage_error(
     monkeypatch: pytest.MonkeyPatch, config: Path, data: Path
 ) -> None:
@@ -817,6 +836,241 @@ def test_an_os_error_after_binding_is_not_a_usage_error(
     monkeypatch.setattr("gregoreo.__main__.serve", serve)
     with pytest.raises(OSError, match="Bad file descriptor"):
         main(ingest_argv(config, data), on_signal=lambda _number, _handler: None)
+
+
+# --- The port's socket ----------------------------------------------------------
+
+
+@pytest.fixture
+def short() -> Iterator[Path]:
+    """A directory for sockets, whose path leaves room for a name."""
+    with socket_directory() as directory:
+        yield directory
+
+
+def _cannot_listen(capsys: pytest.CaptureFixture[str], config: Path, data: Path, path: Path) -> str:
+    """Why `ingest` refuses to listen at `path`. Nothing is written, not to the log either:
+    the medium's lock file, which any opened data directory has, is all there may be."""
+    before = tree(data)
+    err = refused(capsys, [*ingest_argv(config, data), "--socket", str(path)])
+    start = f"cannot listen on {path}: "
+    assert start in err
+    assert [entry for entry in tree(data) if entry not in before and "wal/" in entry[0]] == []
+    return err.partition(start)[2].strip()
+
+
+def _started(config: Path, data: Path, path: Path, then: Callable[[], None]) -> int:
+    """`main` with a socket at `path`: `then` runs once the socket is served, and it is
+    told to stop. Its exit code."""
+
+    def on_signal(number: int, handler: Callable[[int, object], object]) -> None:
+        if number == signal.SIGTERM:
+            then()
+            handler(number, None)
+
+    return main([*ingest_argv(config, data), "--socket", str(path)], on_signal=on_signal)
+
+
+def _file(path: Path) -> None:
+    path.write_text("not a socket")
+
+
+def _link(path: Path) -> None:
+    path.with_name("target").write_text("not a socket")
+    path.symlink_to("target")
+
+
+@pytest.mark.parametrize("make", [_file, Path.mkdir, os.mkfifo, _link])
+def test_a_path_that_holds_something_else_is_refused_and_left(
+    capsys: pytest.CaptureFixture[str],
+    config: Path,
+    data: Path,
+    short: Path,
+    make: Callable[[Path], None],
+) -> None:
+    # A connect to a plain file is refused just as one to a stale socket is, so that
+    # alone must not be what a file is removed on.
+    path = short / "port"
+    make(path)
+    before = tree(short)
+    assert "socket" in _cannot_listen(capsys, config, data, path)
+    assert tree(short) == before
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_a_link_to_a_socket_is_refused_and_left(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path, short: Path, *, live: bool
+) -> None:
+    # A link is no socket, whatever it points at. Followed, a stale one would have the
+    # link replaced, or a file removed that `--socket` does not name.
+    path = short / "port"
+    path.symlink_to("target")
+    with socket.socket(socket.AF_UNIX) as target:
+        target.bind(str(short / "target"))
+        if live:
+            target.listen(1)
+        before = tree(short)
+        assert "socket" in _cannot_listen(capsys, config, data, path)
+        assert tree(short) == before
+        assert path.is_symlink()
+
+
+def test_a_socket_of_another_kind_is_refused_and_left(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path, short: Path
+) -> None:
+    path = short / "port"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as other:
+        other.bind(str(path))
+        before = tree(short)
+        assert _cannot_listen(capsys, config, data, path)
+        assert tree(short) == before
+
+
+def test_a_socket_in_a_missing_directory_is_refused(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path, short: Path
+) -> None:
+    assert "No such file" in _cannot_listen(capsys, config, data, short / "none" / "port")
+    assert tree(short) == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write anywhere")
+def test_a_socket_in_a_directory_that_cannot_be_written_is_refused(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path, short: Path
+) -> None:
+    short.chmod(0o500)
+    try:
+        assert "ermission" in _cannot_listen(capsys, config, data, short / "port")
+    finally:
+        short.chmod(0o700)
+
+
+def _of_length(directory: Path, count: int, letter: str) -> Path:
+    """A path in `directory` of `count` bytes, its name made of `letter`."""
+    room = count - len(os.fsencode(directory)) - 1
+    size = len(letter.encode())
+    return directory / (letter * (room // size) + "x" * (room % size))
+
+
+@pytest.mark.parametrize("letter", ["a", "\u017c"])
+def test_a_socket_s_path_is_107_bytes_at_most(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path, short: Path, letter: str
+) -> None:
+    # Bytes, not characters: what sockaddr_un has room for, with the zero that ends it.
+    reason = _cannot_listen(capsys, config, data, _of_length(short, 108, letter))
+    assert "107 bytes" in reason
+    assert tree(short) == []
+    path = _of_length(short, 107, letter)
+    assert _started(config, data, path, lambda: PortClient.connected(path).close()) == 0
+
+
+def test_a_live_socket_is_refused_and_goes_on(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path, short: Path
+) -> None:
+    path = short / "port"
+    with socket.socket(socket.AF_UNIX) as live:
+        live.bind(str(path))
+        live.listen(1)
+        inode = path.stat().st_ino
+        assert "in use" in _cannot_listen(capsys, config, data, path)
+        assert path.stat().st_ino == inode
+
+
+def test_a_stale_socket_is_replaced(config: Path, data: Path, short: Path) -> None:
+    path = short / "port"
+    with socket.socket(socket.AF_UNIX) as stale:
+        stale.bind(str(path))
+    modes: list[int] = []
+
+    def then() -> None:
+        PortClient.connected(path).close()
+        modes.append(path.stat().st_mode & 0o777)
+
+    assert _started(config, data, path, then) == 0
+    assert modes == [0o600]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write anywhere")
+def test_a_stale_socket_that_cannot_be_replaced_is_refused_with_the_reason(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path, short: Path
+) -> None:
+    # Not "in use": nobody uses it, and who looks for that process finds none.
+    path = short / "port"
+    with socket.socket(socket.AF_UNIX) as stale:
+        stale.bind(str(path))
+    short.chmod(0o500)
+    try:
+        assert "ermission" in _cannot_listen(capsys, config, data, path)
+    finally:
+        short.chmod(0o700)
+    assert path.is_socket()
+
+
+def test_an_empty_socket_path_is_refused(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+) -> None:
+    # `--socket "$PORT"` with PORT not set: it must not start as if none were asked for.
+    err = refused(capsys, [*ingest_argv(config, data), "--socket", ""])
+    assert err.startswith("cannot listen on ")
+
+
+def test_a_data_directory_in_use_is_refused_before_the_socket_is_touched(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path, short: Path
+) -> None:
+    path = short / "port"
+    with socket.socket(socket.AF_UNIX) as stale:
+        stale.bind(str(path))
+    inode = path.stat().st_ino
+    with DiskMedium(data, base_of):
+        refused(capsys, [*ingest_argv(config, data), "--socket", str(path)])
+    assert path.stat().st_ino == inode
+
+
+def test_a_log_that_is_refused_leaves_no_open_socket(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    config: Path,
+    data: Path,
+    short: Path,
+) -> None:
+    monkeypatch.setattr("gregoreo.__main__.open_store", _raises(WALCorrupted("bad CRC")))
+    path = short / "port"
+    refused(capsys, [*ingest_argv(config, data), "--socket", str(path)], 65)
+    if path.exists():
+        with socket.socket(socket.AF_UNIX) as late, pytest.raises(ConnectionRefusedError):
+            late.connect(str(path))
+
+
+def test_a_client_of_the_socket_is_answered_and_its_sample_is_in_the_log(
+    config: Path, data: Path, short: Path
+) -> None:
+    # An answer, not a connection: the kernel completes one for a socket nobody serves.
+    signals, now = Signals(), int(time.time() * 1000)
+    serving = in_background(
+        main, [*ingest_argv(config, data), "--socket", str(short / "port")], on_signal=signals
+    )
+    assert signals.installed.wait(10), "ingest did not bind within 10 s"
+    try:
+        with PortClient.connected(short / "port", timeout=10) as client:
+            assert client.report(labelled(now, "a")).refused == ()
+    finally:
+        signals.handlers[signal.SIGTERM](signal.SIGTERM, None)
+        assert serving.result(10) == 0
+    with (
+        DiskMedium(data, base_of) as medium,
+        open_store(medium, load_config(config), Refusing()) as store,
+    ):
+        [(_, _, sample)] = store.read_series({}, now, now + 1)
+        assert (sample.timestamp, sample.value) == (now, 1.0)
+
+
+def test_without_a_socket_only_http_is_served(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+) -> None:
+    def on_signal(number: int, handler: Callable[[int, object], object]) -> None:
+        handler(number, None)
+
+    assert main(ingest_argv(config, data), on_signal=on_signal) == 0
+    assert capsys.readouterr().err.startswith("gregoreo listening on 127.0.0.1:")
 
 
 # --- Ingest, in this process --------------------------------------------------

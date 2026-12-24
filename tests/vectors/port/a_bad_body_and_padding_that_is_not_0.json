@@ -1,0 +1,6 @@
+{
+  "name": "a bad body and padding that is not 0",
+  "from": "client",
+  "bytes": "01 00 00 00 04 00 00 00 01 00 00 00 00 00 00 01",
+  "ends_with": 4
+}

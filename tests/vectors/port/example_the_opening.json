@@ -1,0 +1,9 @@
+{
+  "name": "example the opening",
+  "from": "client",
+  "bytes": "47 52 45 47 01 00 00 00",
+  "means": {
+    "kind": "OPENING",
+    "version": 1
+  }
+}

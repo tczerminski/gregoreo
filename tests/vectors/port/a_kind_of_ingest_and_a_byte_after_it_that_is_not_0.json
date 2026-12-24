@@ -1,0 +1,6 @@
+{
+  "name": "a kind of ingest and a byte after it that is not 0",
+  "from": "client",
+  "bytes": "10 00 00 00 84 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  "ends_with": 2
+}

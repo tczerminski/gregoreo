@@ -1,0 +1,24 @@
+{
+  "name": "acknowledged series with and without an id",
+  "from": "ingest",
+  "bytes": "28 00 00 00 80 00 00 00 03 00 00 00 00 00 00 00 03 00 00 00 00 00 00 00 07 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 ff ff ff ff ff ff ff ff",
+  "means": {
+    "kind": "ACKNOWLEDGED",
+    "up_to": 3,
+    "series": [
+      {
+        "id": 7,
+        "replica": 1
+      },
+      {
+        "id": 0,
+        "replica": 0
+      },
+      {
+        "id": 4294967295,
+        "replica": 4294967295
+      }
+    ],
+    "refused": []
+  }
+}

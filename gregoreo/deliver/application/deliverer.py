@@ -14,7 +14,7 @@ moves to the WAL's tail.
 Why resume from the sink (`sink.last_position()`): the sink already holds
 what was handed on, so it can say where to go on. Options were a cursor
 file (a stateful file of its own, ADR 0018), `Delivered` facts read back
-from the log (needs the ingest port over UDS, which does not exist yet), or
+from the log (needs the ingest port to take them, which it does not yet), or
 journaling the whole audit at every start (a duplicate of every
 notification at every start). A sink that cannot read its own output back
 (a chat, mail) needs the ingest port and `Delivered`.

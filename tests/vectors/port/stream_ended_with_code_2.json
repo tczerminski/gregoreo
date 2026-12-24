@@ -1,0 +1,10 @@
+{
+  "name": "stream ended with code 2",
+  "from": "ingest",
+  "bytes": "17 00 00 00 81 00 00 00 02 00 13 00 6b 69 6e 64 20 32 20 69 73 20 6e 6f 74 20 6b 6e 6f 77 6e 00",
+  "means": {
+    "kind": "STREAM_ENDED",
+    "code": 2,
+    "text": "kind 2 is not known"
+  }
+}

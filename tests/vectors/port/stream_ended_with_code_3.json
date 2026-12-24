@@ -1,0 +1,10 @@
+{
+  "name": "stream ended with code 3",
+  "from": "ingest",
+  "bytes": "20 00 00 00 81 00 00 00 03 00 1c 00 6c 65 6e 67 74 68 20 32 36 32 31 34 35 20 69 73 20 6f 76 65 72 20 32 36 32 31 34 34",
+  "means": {
+    "kind": "STREAM_ENDED",
+    "code": 3,
+    "text": "length 262145 is over 262144"
+  }
+}

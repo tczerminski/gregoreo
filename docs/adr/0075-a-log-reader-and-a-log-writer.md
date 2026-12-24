@@ -136,7 +136,8 @@ again.
 
 ### The log a store is given says whether it may write
 
-The store's port is two protocols in `gregoreo/ingest/application/store.py`:
+The store's port is two protocols in `gregoreo/ingest/application/store.py`
+(since 2026-12-24 in `ports.py` beside it):
 `ReadableLog` (recover and answer) and `Log`, which adds the writes.
 `EventLog[Encoded]` is `Log` with its encoding (ADR 0068). The store's
 `read_only` argument is gone. Over a `LogReader` it recovers and answers, and

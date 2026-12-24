@@ -1,0 +1,6 @@
+{
+  "name": "opening version 2",
+  "from": "client",
+  "bytes": "47 52 45 47 02 00 00 00",
+  "ends_with": 1
+}

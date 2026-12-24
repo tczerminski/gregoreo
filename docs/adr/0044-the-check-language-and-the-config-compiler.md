@@ -1,11 +1,15 @@
 # 44. The check language and the config compiler
 
-- Status: Accepted as direction; every part planned. Only the one check
-  type it builds on is implemented ([0043](0043-one-check-type.md)).
+- Status: Accepted as direction; every part planned but the ingest port
+  (Decision 7). The one check type it builds on is implemented
+  ([0043](0043-one-check-type.md)).
   Amended by [0065](0065-one-directory-per-process.md): adapters live at
   `gregoreo/<process>/adapters/<name>/` (Decision 7). Amended 2026-12-23 by
   [0075](0075-a-log-reader-and-a-log-writer.md): `tenant_log.py` is split
-  ("Order").
+  ("Order"). Amended 2026-12-24 by
+  [0079](0079-the-ingest-port-is-a-stream-of-facts.md): the port exists and
+  takes samples, and what goes through it is a "reported fact", no longer a
+  "submission" (Decision 7).
 - Date: 2026-12-13
 - Builds on: [0043](0043-one-check-type.md) (one check type, the phase
   machine every check ends in)
@@ -348,14 +352,14 @@ differential testing turned toward operators.
   dependencies are isolated under `gregoreo/adapters/` and explicit in
   config.
 
-## Decision 7: one ingest port (planned)
+## Decision 7: one ingest port
 
 `ingest` is the log's single writer (ADR 0032). It gets **one inbound
-port**, in the hexagonal sense: a typed submission goes in, and either
-facts in the WAL or a refusal with diagnostics come out. The kinds of
-submission:
+port**, in the hexagonal sense: reported facts of a few kinds go in, and
+each is either written to the WAL or refused, with the reason. The kinds:
 
-- sample batches;
+- samples;
+- what `deliver` has sent, and that it could not (ADR 0079);
 - check definitions;
 - wall-clock ticks from `deliver` (Decision 5);
 - TTL drops from `compact` (planned, Decision 5);
@@ -365,7 +369,7 @@ Each kind has its own validation: the admission gate for samples, the
 analyzer (Decision 6) for definitions. Nothing reaches a check except
 through this port and the log.
 
-**Inbound adapters translate a protocol into submissions.**
+**Inbound adapters translate a protocol into reported facts.**
 
 - Samples: Prometheus remote write 1.0 (`POST /api/v1/write`, exists),
   the Prometheus text format (`POST /api/v1/import/prometheus`, the path
@@ -395,8 +399,26 @@ Options:
 - **Two ports, one for samples and one for definitions.** Rejected: the
   same single writer and the same outcome (facts or diagnostics), so a
   second port only splits the gate in two.
-- **One port with typed submissions (chosen).** One gate, one outcome
-  shape, and a new protocol is an adapter, not a new path into the log.
+- **One port that takes reported facts of several kinds (chosen).** One
+  gate, one outcome shape, and a new protocol is an adapter, not a new path
+  into the log.
+
+**Amended 2026-12-24** (ADR
+[0079](0079-the-ingest-port-is-a-stream-of-facts.md)):
+
+- **The port exists**, on a Unix domain socket, and takes samples. The other
+  kinds are planned. Its protocol is a stream of frames
+  ([port.md](../../gregoreo/facts/docs/port.md)). HTTP still goes beside it,
+  into the same `append_batch`, until a gateway takes HTTP over and becomes a
+  client of the port. The adapters for gRPC, OTLP or Kafka are then such
+  clients too, not modules of `ingest`.
+- **"Reported fact" replaces "submission".** The two words meant one thing:
+  ADR [0067](0067-facts-form-a-causal-dag.md) had already named the fact that
+  comes from outside *reported*. A submission was also easily taken for the
+  message that carries it, which holds many facts and is not taken or refused
+  as a whole. That message is a *frame*. The older text of this decision is
+  changed to the new word; ADRs 0020 and 0059 still say "submission" and mean
+  a reported fact.
 
 ## Decision 8: the check contract
 

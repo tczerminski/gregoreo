@@ -201,12 +201,12 @@ class ScrapingScratchpad:
         config = self._leaders.config
         if config is None:
             self._undo = ()
-            return dict(labels), None
+            return self.series_labels(labels), None
         cluster = labels.get(config.cluster_label)
         replica = labels.get(config.replica_label)
         if cluster is None and replica is None:
             self._undo = ()
-            return dict(labels), None
+            return self.series_labels(labels), None
         if cluster is None:
             raise MissingClusterLabel()
         if replica is None:
@@ -239,9 +239,20 @@ class ScrapingScratchpad:
 
         self._undo = (cluster, self._table.get(cluster))
         self._table[cluster] = entry
+        return self.series_labels(labels), change
+
+    def series_labels(self, labels: Mapping[str, str]) -> dict[str, str]:
+        """The labels of the series a sample names: as sent, less the replica label.
+
+        The one place that label is removed. Also for a non-leader's sample, which
+        `decide` drops: it names its leader's series all the same.
+        """
+        config = self._leaders.config
+        if config is None:
+            return dict(labels)
         # Only the replica label goes: the cluster label stays, it is part of
         # the series' identity and what replay rebuilds `last_seen` from.
-        return {k: v for k, v in labels.items() if k != config.replica_label}, change
+        return {k: v for k, v in labels.items() if k != config.replica_label}
 
     def undo(self) -> None:
         """Take back the last `decide`: the registry refused its sample, and a

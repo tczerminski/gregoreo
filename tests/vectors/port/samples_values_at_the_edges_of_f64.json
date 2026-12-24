@@ -1,0 +1,24 @@
+{
+  "name": "samples values at the edges of f64",
+  "from": "client",
+  "bytes": "38 00 00 00 01 00 00 00 e8 03 00 00 00 00 00 00 03 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 ff ff ff ff ff ff ef 7f ff ff ff ff ff ff ef ff 01 00 00 00 02 00 00 00 03 00 00 00 00 00 00 00",
+  "means": {
+    "kind": "SAMPLES",
+    "blocks": [
+      {
+        "time": 1000,
+        "replica": 0,
+        "values": [
+          5e-324,
+          1.7976931348623157e+308,
+          -1.7976931348623157e+308
+        ],
+        "series": [
+          1,
+          2,
+          3
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "labelled samples a sample that goes on into the padding",
+  "from": "client",
+  "bytes": "24 00 00 00 04 00 00 00 01 00 00 00 08 00 5f 5f 6e 61 6d 65 5f 5f 04 00 75 70 78 78 01 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  "ends_with": 4
+}

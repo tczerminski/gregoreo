@@ -1,0 +1,6 @@
+{
+  "name": "samples a count whose size is right only in 32 bits",
+  "from": "client",
+  "bytes": "20 00 00 00 01 00 00 00 d0 07 00 00 00 00 00 00 01 00 00 40 00 00 00 00 00 00 00 00 00 00 f0 3f 07 00 00 00 00 00 00 00",
+  "ends_with": 4
+}

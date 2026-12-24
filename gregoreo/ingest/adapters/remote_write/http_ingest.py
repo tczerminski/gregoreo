@@ -15,7 +15,8 @@ Two ways in, one way to the store:
 `ingest` has one thread, and `serve` is its loop: a request is read, decoded
 into samples, handed to the store (`append_batch`: one WAL record per 64 KiB,
 one sync per record, the checks run) and answered before the next one is
-accepted. 204 when every sample was written (or was already: a resent request
+accepted. The same loop serves the ingest port beside HTTP, when it is given one
+(adapters/port/). 204 when every sample was written (or was already: a resent request
 is idempotent); 400 with the reasons when some were rejected (the rest are
 written, as Prometheus does).
 
@@ -41,8 +42,9 @@ text: a scrape repeats the same series every time, and parsing labels is most
 of the work.
 
 Both endpoints turn labels into a series by one rule, `normalize_labels`
-(docs/adr/0037): empty values dropped, a name sent twice or no `__name__`
-refused. So the same labels make the same series whichever way they came.
+(ingest/domain/label_rules.py, docs/adr/0037): empty values dropped, a name
+sent twice or no `__name__` refused. So the same labels make the same series
+whichever way they came.
 """
 
 import contextlib
@@ -58,7 +60,7 @@ from collections.abc import Callable, Iterable, Iterator
 from compression import zstd
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import ClassVar, NoReturn, override
+from typing import ClassVar, NoReturn, Protocol, override
 from urllib.parse import parse_qs
 
 from gregoreo.ingest.adapters.remote_write import remote_write, snappy
@@ -67,6 +69,7 @@ from gregoreo.ingest.adapters.remote_write.status import CONTENT_TYPE as STATUS_
 from gregoreo.ingest.adapters.remote_write.status import render_status
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.admission import BatchResult
+from gregoreo.ingest.domain.label_rules import normalize_labels
 from gregoreo.ingest.infrastructure.compactor import Compactor
 
 logger = logging.getLogger(__name__)
@@ -163,6 +166,11 @@ class TextParser:
             # alone names the metric, as Prometheus' text format allows.
             name, brace, rest = head.partition("{")
             name = name.strip()
+            # Two samples with no "\n" between them, only the last with labels,
+            # get here as one head: `up 1 5\rcpu{job="a"} 2 5` was stored as a
+            # sample of a series named `up 1 5\rcpu`. A plain space did the same.
+            if len(name.split()) > 1:
+                raise ValueError(f"blank inside the metric name: {head!r}")
             pairs = [("__name__", name)] if name else []
             if brace:
                 if not rest.endswith("}"):
@@ -182,7 +190,14 @@ class TextParser:
 
         samples, errors = [], []
         cache = self._labels
-        for number, raw in enumerate(body.splitlines(), 1):
+        # Only "\n" ends a line, as in Prometheus' text format; the "\r" of a
+        # "\r\n" goes with `strip`. Not `splitlines()`: it also cuts at a lone
+        # "\r", \v, \f, U+001C to U+001E, U+0085, U+2028 and U+2029, and each may
+        # stand in a label value. `m{a="x<U+2028>y"} 1 5` was a line error and
+        # a sample of a series `y"}` nobody sent. The price: samples joined
+        # by a bare "\r" are one line, a bad one (or, if the first line is a
+        # comment, all of it is that comment).
+        for number, raw in enumerate(body.split("\n"), 1):
             line = raw.strip()
             if not line or line[0] == "#":
                 continue
@@ -219,42 +234,6 @@ class Refused(Exception):
         super().__init__(reason)
         self.status = status
         self.reason = reason
-
-
-def normalize_labels(pairs: Iterable[tuple[str, str]]) -> dict[str, str]:
-    """Label pairs as a sender wrote them -> the series' labels (docs/adr/0037).
-
-    The one rule for every ingest path, so that the same labels make the
-    same series whichever way they came:
-    - a label with an empty value is dropped: in Prometheus' data model an
-      empty value is the same as no label, so m{a="1",b=""} is m{a="1"};
-    - a label name sent twice is refused (`duplicate label name 'a'`): which
-      value would be meant is a guess, and a guess would make a series the
-      sender never had;
-    - no `__name__` (absent, or empty and so dropped) is refused
-      (`no __name__ label`).
-
-    Why one function the decoders call, and not the rule in each decoder
-    (where it was: remote write had it, the text parser kept empty values
-    and let the last of two values win), nor the store dropping empty values
-    itself: the store gets a dict, so it can't see a name sent twice, and
-    silently changing what it was given hides a decoder that forgot the
-    rule. The store refuses an empty value instead (its guard in
-    `append_batch`), so such a decoder fails loudly.
-    """
-    labels: dict[str, str] = {}
-    seen: set[str] = set()
-    for name, value in pairs:
-        # Duplicates are checked over the labels as sent, empty ones too:
-        # `a=""` next to `a="x"` is still a name sent twice.
-        if name in seen:
-            raise ValueError(f"duplicate label name {name!r}")
-        seen.add(name)
-        if value:
-            labels[name] = value
-    if "__name__" not in labels:
-        raise ValueError("no __name__ label")
-    return labels
 
 
 def to_samples(series: list[TimeSeries]) -> tuple[Samples, list[str]]:
@@ -490,9 +469,10 @@ def log_failure_exits(fail_stop: Callable[[], NoReturn]) -> Iterator[None]:
 
     `append_batch` refuses bad samples one by one and never raises for them,
     so what it raises is the log failing (or a bug), and the same goes for a
-    step of a compaction. A write spans several records, each synced before the
-    next: some may be durable and applied and the rest not, so memory is half
-    applied, and only recovery from the WAL makes it whole again. Carrying on
+    frame of the port and a step of a compaction. A write spans several
+    records, each synced before the next: some may be durable and applied and
+    the rest not, so memory is half applied, and only recovery from the WAL
+    makes it whole again. Carrying on
     was rejected: a store that answers from such memory can decide alerts on
     data the WAL doesn't have.
 
@@ -695,6 +675,23 @@ class IngestServer(HTTPServer):
         socketserver.TCPServer.server_bind(self)
 
 
+class IngestPort(Protocol):
+    """What `serve` asks of the ingest port's server, to run it in its loop.
+
+    Its own type here, because an adapter imports no other: `__main__` makes the
+    server (adapters/port/port_server.py) and hands it over."""
+
+    def register(self, selector: selectors.BaseSelector) -> None:
+        """Have `selector` watch the port's sockets."""
+
+    def serve(self, key: selectors.SelectorKey, mask: int) -> None:
+        """Serve one of them that is ready, without waiting. What it raises is the log
+        failing, or a bug."""
+
+    def close(self) -> None:
+        """Close them all."""
+
+
 def serve(
     store: TimeSeriesStore,
     host: str = "127.0.0.1",
@@ -704,29 +701,35 @@ def serve(
     timeout: float = REQUEST_TIMEOUT,
     fail_stop: Callable[[], NoReturn] = exit_process,
     compactor: Compactor | None = None,
+    port_server: IngestPort | None = None,
 ) -> None:
     """Serve ingestion until `IngestServer.stop`. Port 8428 is VictoriaMetrics' default, on purpose.
 
     The whole of `ingest` is this loop, on the caller's thread: one request,
-    then one step of the compaction, and again. `ready` is given the server
-    once it is bound. Takes the store and the compactor over, and closes both
-    after a stop.
+    one frame of each client of the port that has sent one, then one step of the
+    compaction, and again. `ready` is given the server once it is bound. Takes the
+    store, the compactor and the port over, and closes them after a stop.
 
     `fail_stop` ends the process when the log fails, and nothing is closed
     then (`log_failure_exits`). A test's raises instead, something that is not
     an `Exception`: socketserver swallows those, and the loop would go on.
 
     `compactor`: None compacts nothing, as for a store on a MemoryMedium,
-    whose segments no child process could read by path."""
+    whose segments no child process could read by path. `port_server`: None serves
+    HTTP only."""
     try:
         server = IngestServer((host, port), handler(store, timeout, fail_stop))
     except BaseException:
+        if port_server is not None:
+            port_server.close()
         store.close()
         raise
     if ready is not None:
         ready(server)
     with selectors.DefaultSelector() as selector:
         selector.register(server, selectors.EVENT_READ)
+        if port_server is not None:
+            port_server.register(selector)
         while not server.stopping:
             # A build's output is waited for beside the connections. Without
             # it an idle `ingest` would read one pipe's worth (64 KiB) per idle
@@ -738,16 +741,27 @@ def serve(
                 selector.register(output, selectors.EVENT_READ)
             # No wait with a `.col` to write, so an idle `ingest` finishes it.
             writing = compactor is not None and compactor.state is Compactor.State.WRITING
-            selector.select(0 if writing else _IDLE_WAIT_S)
+            found = selector.select(0 if writing else _IDLE_WAIT_S)
             if output is not None:
                 selector.unregister(output)
             # Returns at once when nobody waits (`IngestServer.timeout`).
             server.handle_request()
+            if port_server is not None:
+                # One context for the round. After a failure no other client's frame may
+                # be taken, as it would be judged from half-applied memory: `fail_stop`
+                # sees to that, as it never returns.
+                with log_failure_exits(fail_stop):
+                    for key, mask in found:
+                        # The rest of what the selector watches is the port's.
+                        if key.fileobj not in (server, output):
+                            port_server.serve(key, mask)
             # At most one step, so a request that waits goes before the next.
             if compactor is not None:
                 with log_failure_exits(fail_stop):
                     compactor.step()
     server.server_close()
+    if port_server is not None:
+        port_server.close()
     if compactor is not None:
         compactor.close()
     store.close()

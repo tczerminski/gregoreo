@@ -1,0 +1,9 @@
+{
+  "name": "problem closed the last fact there can be",
+  "from": "ingest",
+  "bytes": "08 00 00 00 83 00 00 00 ff ff ff ff ff ff ff ff",
+  "means": {
+    "kind": "PROBLEM_CLOSED",
+    "fact": 18446744073709551615
+  }
+}
