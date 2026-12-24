@@ -90,9 +90,11 @@ def test_a_body_that_exits_has_failed() -> None:
 
 
 def test_a_body_that_ends_the_process_has_failed() -> None:
-    # Whatever the status says: the body did not come to its end.
+    # Whatever the status says: the body did not come to its end. The status is
+    # 0 in a child alone: were the body run here, pytest must not end in a pass.
+    here = os.getpid()
     with pytest.raises(AssertionError, match=r"^ends: failed\n"):
-        _checked(("ends", lambda: os._exit(0)))
+        _checked(("ends", lambda: os._exit(int(os.getpid() == here))))
 
 
 def test_a_failure_is_raised_at_the_next_check_which_does_not_start(tmp_path: Path) -> None:
