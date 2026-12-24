@@ -18,6 +18,12 @@ here treats it as a finding.
 once the job's `SegmentCompacted` is durable, because from then on the
 `.col` is the segment. → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Acknowledgement (`port.Acknowledged`).** `ingest`'s word on the *ingest
+port* that every fact of a *stream* up to a number is *settled*, with the
+*refusals* among the facts of one *frame*. Not a person's acknowledgement of
+an alert (*escalation policy*).
+→ [`port.md`](../gregoreo/facts/docs/port.md)
+
 **Active segment.** The newest segment, the only one still written to. When
 it is full, it rolls. Never deleted by retention, never compacted. Not the
 same as the *hot tail*, which also includes the newest closed segment.
@@ -228,12 +234,22 @@ each differing alert. Possible because replay is deterministic. Run by the
 analyzer's data-aware level, a process that only reads the logs.
 → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
+**Bad frame (`port.BadFrame`, `port.EndCode`).** Bytes on the *ingest port* that
+do not follow its page. They end the *stream*, with a code that says why, and
+nothing of the frame is written. Not a *refusal*, which is about one fact.
+→ [`port.md`](../gregoreo/facts/docs/port.md)
+
 **Block (`COL_BLOCK`).** One series' samples, at most `MAX_BLOCK_SAMPLES`, as
 two columns (timestamps, values) encoded by the column codec. Blocks are
 packed into `COL_BLOCK` records, so a record holds many blocks; a block
 read decodes only its own bytes. Its times strictly increase, which every
 reader of a block checks (`read_block`). Not a record.
 → [ADR 0040](adr/0040-compacted-segments.md)
+
+**Block (of the port, `port.Block`).** Samples of one time, from one *scraper
+replica*, in columns: values, then *series ids*. Not a `COL_BLOCK`, which
+holds one series over many times.
+→ [`port.md`](../gregoreo/facts/docs/port.md)
 
 **Bucketed strip (`row_strips.columns`, `COLUMNS`).** A row strip cut into at
 most 63 columns of whole LSNs, each drawn in the worst state of its LSNs
@@ -967,6 +983,12 @@ The manifest records it (`ManifestEntry.compacted`, FORM 0 or 1).
 constant like `COL_RECORD_TARGET` included) means a new version or a
 migration. → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Frame (of the port, `port.Frame`).** Consecutive facts of one kind sent
+together through the *ingest port*, or one message of `ingest` back. Not one
+atomic write: after a crash, a first part of it may be in the WAL. Not a *build
+frame*, nor `COL_FRAME`.
+→ [`port.md`](../gregoreo/facts/docs/port.md), [`port_codec.py`](../gregoreo/facts/infrastructure/port_codec.py)
+
 **Framing (of a `COL_BLOCK` record, `framed_blocks`).** Reading a block
 record as blocks head to head that fill it exactly, by their 12-byte heads,
 without decoding them. `expand` frames every record; a range read frames
@@ -1053,8 +1075,10 @@ submissions (sample batches, check definitions, wall-clock ticks, TTL
 drops, later acknowledgements) that become facts in the WAL or a refusal
 with diagnostics, each kind validated its own way (the admission gate,
 the analyzer). Adapters translate protocols into submissions: remote
-write and the text import for samples today, files for definitions.
-→ [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
+write and the text import for samples today, files for definitions. Its
+protocol is written down, and its *frames* have a codec; `ingest` does not
+listen on it yet. → [`port.md`](../gregoreo/facts/docs/port.md),
+[ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
 "Decision 7: one ingest port"
 
 **Ingest (`python -m gregoreo ingest`; code name `_ingest` in `__main__.py`).** The process that ingests, writes,
@@ -1505,7 +1529,8 @@ event.
 **Problem (`/status`).** Something that keeps gregoreo from doing its job,
 recorded as a fact: a quarantined check (`check_quarantined`) or a
 delivery that keeps failing (`delivery_failing`). `/status` answers 503
-while one is open. Not a log line. → [ADR 0038](adr/0038-problems-are-facts.md)
+while one is open. A client of the *ingest port* reads one of a kind it does not
+know as `unknown`: still a problem. Not a log line. → [ADR 0038](adr/0038-problems-are-facts.md)
 
 **Projection (`Projection`).** A view derived from the log, such as a check's
 state: feeding it the log from the start always rebuilds the same state,
@@ -1589,6 +1614,11 @@ itself holds no LSN, so the place and the cause's place live on the
 one-cause case of ADR 0067, under its kept code name.
 → [`events.py`](../gregoreo/facts/domain/events.py),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
+
+**Refusal (`port.Refusal`, `port.RefusalCode`).** A fact `ingest` will not accept
+as sent: its place in the *frame*, a code and a text. Clients act on the code
+only. Permanent, except for a dropped series' id. Not a *bad frame*.
+→ [`port.md`](../gregoreo/facts/docs/port.md)
 
 **Relation (`"role"`: `"cause"`, `"context"` in today's answers; planned
 `"relation"`: `"about"`, `"during"`).** Why an episode's fact is in its
@@ -1792,6 +1822,11 @@ already synced as they were appended. → [ADR 0040](adr/0040-compacted-segments
 **`.seg`.** A segment as WAL records, `wal/<start:020d>.seg`. The hot tail
 is always `.seg`; older segments become `.col`.
 → [ADR 0025](adr/0025-segments-and-series-catalog.md)
+
+**Settled (`Acknowledged.up_to`).** Of a reported fact: durable in the WAL, or
+needing no write, or *refused*. It never has to be sent again. What is settled of
+a *stream* is always a prefix of it.
+→ [`port.md`](../gregoreo/facts/docs/port.md)
 
 **Severity (of a check, planned).** What a check's alert does beyond
 being recorded, declared for every check with no default: one of
@@ -2036,6 +2071,12 @@ Not the `.col` *stream* below, which is a storage term.
 one zstd frame cut into `COL_RECORD_TARGET`-sized records: RECORDS holds
 every record that isn't samples, FRAME says how to interleave them with
 samples to rebuild the segment. → [ADR 0040](adr/0040-compacted-segments.md)
+
+**Stream (of the port, `port.StreamEnded` ends one).** The facts of one
+connection to the *ingest port*, in the order sent. It ends with the
+connection and is never resumed; *series ids* and replica numbers told in it
+hold until it ends. No order holds between two streams.
+→ [`port.md`](../gregoreo/facts/docs/port.md)
 
 **Stretched plot (`svg_parts.stretched`, `svg_parts.share`).** The inner SVG
 of a chart or a time strip: the layout's viewBox drawn across the whole

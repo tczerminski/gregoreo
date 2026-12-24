@@ -44,4 +44,9 @@ How the files are read and written:
   never writes it, and `facts/infrastructure/second_look.py` judges what a
   follower's failed poll means (ADR [0045](../../../docs/adr/0045-query-process-and-explain.md)).
 
+One more contract is not a file: the frames a client and `ingest` exchange over
+the port. Their bytes are in [port.md](port.md), their module is
+`facts/infrastructure/port_codec.py`, and the version is a byte of the
+connection's opening.
+
 Surprising behaviour of these formats is in [gotchas.md](gotchas.md).

@@ -22,7 +22,14 @@ from gregoreo.facts.domain.events import (
     holds,
 )
 
-type ProblemKind = Literal["check_quarantined", "delivery_failing"]
+# "unknown" is made by the port's decoder only, for a problem of a kind a newer
+# `ingest` names and this client does not (gregoreo/facts/docs/port.md,
+# PROBLEM_OPEN). `Problems` below never makes one: it knows every fact it folds.
+# Options were refusing the frame or skipping it (either way an old client would
+# go on saying that all is well), a type of its own for a problem read from the
+# port (two shapes of one thing), or this. Cost: a third value in the type, which
+# readers of a store's own problems never meet and need no case for.
+type ProblemKind = Literal["check_quarantined", "delivery_failing", "unknown"]
 
 # The subject of the delivery problem: there is one notifier per store.
 NOTIFIER = "notifier"

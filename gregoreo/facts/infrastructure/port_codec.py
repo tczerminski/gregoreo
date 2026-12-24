@@ -1,0 +1,352 @@
+"""The bytes of the port's frames, as gregoreo/facts/docs/port.md lays them out.
+
+A stream is read in three steps: `check_opening` on its first 8 bytes, then for
+each frame `head` on 8 bytes, which says how many more there are, and `decode` on
+those. `encode` gives a whole frame, padding included. Nothing here reads a socket.
+
+The decoders raise `BadFrame` and nothing else, whatever the bytes. What decodes
+encodes back to the same bytes, but for a PROBLEM_OPEN about something this version
+does not know.
+
+The strings and labels look like the log's (wire.py) and are written again here.
+Options were importing those or this. The two formats have a version each: a change
+to the log's strings would silently change what clients of the port must send. And
+a client that reads a bad frame would be told of a corrupt log (`WALCorrupted`).
+Cost: a few lines that say the same thing twice.
+"""
+
+import struct
+from dataclasses import dataclass
+from enum import IntEnum
+
+from gregoreo.facts.domain.events import ErrorValue, QuarantineCause
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.port import (
+    Acknowledged,
+    BadFrame,
+    Block,
+    EndCode,
+    Frame,
+    LabelledSamples,
+    LabelledSeries,
+    Owed,
+    ProblemClosed,
+    ProblemOpen,
+    Refusal,
+    RefusalCode,
+    Samples,
+    StreamEnded,
+)
+from gregoreo.facts.domain.problems import Problem, ProblemKind
+
+# MAGIC, VERSION and three zeros: all a client says before its first frame.
+OPENING = b"GREG\x01\0\0\0"
+
+# The most bytes a BODY may have. It bounds the buffer of a connection, and how
+# long one client's frame keeps `ingest` from the others.
+MAX_LENGTH = 262_144
+
+# How much of the refusals' texts is sent: this many bytes of each, on this many
+# refusals of a frame. Without both bounds, a full frame of refused samples would
+# have an acknowledgement that does not fit a frame.
+MAX_TEXT_BYTES = 256
+MAX_TEXTS = 100
+
+
+class _Kind(IntEnum):
+    """KIND. DELIVERED (2) and DELIVERY_FAILED (3) are planned: not here, so they
+    are refused as any unknown kind is."""
+
+    SAMPLES = 1
+    LABELLED_SAMPLES = 4
+    ACKNOWLEDGED = 128
+    STREAM_ENDED = 129
+    PROBLEM_OPEN = 130
+    PROBLEM_CLOSED = 131
+    OWED = 132
+
+
+_FROM_CLIENT = (_Kind.SAMPLES, _Kind.LABELLED_SAMPLES)
+
+# ABOUT of PROBLEM_OPEN is a place in this tuple. "unknown" is not in it: it is
+# read from any other number, and there is no number to write it as.
+_ABOUT: tuple[ProblemKind, ...] = ("check_quarantined", "delivery_failing")
+
+
+@dataclass(frozen=True, slots=True)
+class Head:
+    """A frame's first 8 bytes: what follows is `length` bytes of BODY and
+    `padding` zeros. `kind` is a plain number, as a client may meet one it does
+    not know and has to skip it."""
+
+    kind: int
+    length: int
+
+    @property
+    def padding(self) -> int:
+        return -self.length % 8
+
+
+def check_opening(first: bytes) -> None:
+    """BadFrame (code 1) unless `first`, a stream's first 8 bytes, is the opening."""
+    if first != OPENING:
+        raise BadFrame(
+            EndCode.BAD_OPENING, f"the opening is {first.hex(' ')}, not {OPENING.hex(' ')}"
+        )
+
+
+def head(first: bytes, *, from_ingest: bool = False) -> Head:
+    """The head in a frame's first 8 bytes, before the rest is read.
+
+    The order of the checks is the page's, so that every implementation gives one
+    code for a frame with two faults. LENGTH comes first: whatever the kind, more
+    than the limit is never read. The rest is judged by who reads:
+
+    - `ingest` reads what a client sent. KIND is next, and any kind but a client's
+      two is code 2, `ingest`'s own kinds included.
+    - A client reads what `ingest` sent (`from_ingest=True`). KIND is not judged:
+      a new kind does not change VERSION and a client skips one it does not know,
+      for which it needs LENGTH.
+
+    Options were one order for both (a kind of `ingest` sent by a client would then
+    get 4 or 2 by the three bytes after it, or a client could not skip) or a flag
+    (this).
+    """
+    length, kind, zeros = struct.unpack("<IB3s", first)
+    if length > MAX_LENGTH:
+        raise BadFrame(EndCode.TOO_LONG, f"a body of {length} bytes, over {MAX_LENGTH}")
+    if not from_ingest and kind not in _FROM_CLIENT:
+        raise BadFrame(EndCode.UNKNOWN_KIND, f"kind {kind} is not one a client sends")
+    if any(zeros):
+        raise BadFrame(EndCode.BAD_BODY, "the three bytes after KIND are not 0")
+    return Head(kind, length)
+
+
+class _Body:
+    """A BODY read from its start on, never past its end."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+        self._at = 0
+
+    def left(self) -> int:
+        """How many bytes are not read yet."""
+        return len(self._data) - self._at
+
+    def take(self, size: int) -> bytes:
+        """The next `size` bytes.
+
+        Every read goes through here, so no count from the wire is trusted: the
+        size it asks for is only a number, compared with the bytes that are left
+        before anything of that size is made. A count of 2**32 - 1 costs no
+        memory. Python's integers do not wrap; where they do, count times size
+        must be computed in 64 bits, or a huge count comes out small.
+        """
+        if size > self.left():
+            raise BadFrame(
+                EndCode.BAD_BODY, f"the body ends {size - self.left()} bytes before a field does"
+            )
+        start = self._at
+        self._at += size
+        return self._data[start : self._at]
+
+    def text(self) -> str:
+        """A `str`: LENGTH u16, then UTF-8."""
+        (length,) = struct.unpack("<H", self.take(2))
+        try:
+            return self.take(length).decode()
+        except UnicodeDecodeError:
+            raise BadFrame(EndCode.BAD_BODY, "a string is not UTF-8") from None
+
+    def labels(self) -> tuple[tuple[str, str], ...]:
+        """`labels`: COUNT u32, then NAME and VALUE each, in the order they stand."""
+        (count,) = struct.unpack("<I", self.take(4))
+        # One by one, not by the count: a false one fails at the first pair that
+        # is not there.
+        return tuple((self.text(), self.text()) for _ in range(count))
+
+
+def decode(head: Head, rest: bytes) -> Frame:
+    """The frame of `head`, `rest` being its BODY and padding; BadFrame otherwise."""
+    # The padding is cut off first, so no field can be read out of it.
+    body = _Body(rest[: head.length])
+
+    def block() -> Block:
+        time, count, replica = struct.unpack("<qII", body.take(16))
+        if count == 0:
+            raise BadFrame(EndCode.BAD_BODY, "a block of no samples")
+        # The page puts the samples in columns so that a reader can use them where
+        # they lie: VALUES at a multiple of 8, SERIES at one of 4. Here they are
+        # copied into tuples. Options were views of the buffer (`memoryview.cast`:
+        # no copy, but in the host's byte order, and the buffer must outlive them)
+        # or tuples (this): values that compare and are the same on any host.
+        # Cost: an object per number, which an implementation made for speed avoids.
+        values = struct.unpack(f"<{count}d", body.take(8 * count))
+        series = struct.unpack(f"<{count}I", body.take(4 * count))
+        if count % 2 and any(body.take(4)):
+            raise BadFrame(EndCode.BAD_BODY, "the bytes after an odd block are not 0")
+        return Block(time, replica, values, series)
+
+    def labelled_series() -> LabelledSeries:
+        labels = body.labels()
+        (count,) = struct.unpack("<I", body.take(4))
+        if count == 0:
+            raise BadFrame(EndCode.BAD_BODY, "a series of no samples")
+        return LabelledSeries(
+            labels, tuple(struct.unpack("<qd", body.take(16)) for _ in range(count))
+        )
+
+    def refusal(index: int) -> Refusal:
+        place, code = struct.unpack("<IH", body.take(6))
+        text = body.text()
+        # Refused, not cut: `ingest` cuts what it sends, so a longer text is not
+        # from a writer that follows the page.
+        if len(text.encode()) > (MAX_TEXT_BYTES if index < MAX_TEXTS else 0):
+            raise BadFrame(EndCode.BAD_BODY, f"the text of refusal {index + 1} is too long")
+        return Refusal(place, RefusalCode(code) if code in RefusalCode else code, text)
+
+    def problem_open() -> ProblemOpen:
+        fact, about, at = struct.unpack("<QBq", body.take(17))
+        subject, error_type, error_message = body.text(), body.text(), body.text()
+        open_alerts, causes = struct.unpack("<IB", body.take(5))
+        if causes > 1:
+            raise BadFrame(EndCode.BAD_BODY, f"{causes} causes of one problem")
+        sample = struct.unpack("<Qqd", body.take(24)) if causes else None
+        labels = body.labels() if causes else ()
+        # The bounds of the error's texts and the order of the labels are the
+        # facts' own rules, so the facts' types check them.
+        try:
+            error, series = ErrorValue(error_type, error_message), Labels(labels)
+        except ValueError as refused:
+            raise BadFrame(EndCode.BAD_BODY, str(refused)) from None
+        cause = None
+        if sample is not None:
+            lsn, time, value = sample
+            cause = QuarantineCause(series, time, value, lsn)
+        kind: ProblemKind = _ABOUT[about] if about < len(_ABOUT) else "unknown"
+        return ProblemOpen(Problem(fact, kind, subject, fact, at, error, cause), open_alerts)
+
+    frame: Frame
+    match head.kind:
+        case _Kind.SAMPLES:
+            blocks = []
+            while body.left():
+                blocks.append(block())
+            frame = Samples(tuple(blocks))
+        case _Kind.LABELLED_SAMPLES:
+            series = []
+            while body.left():
+                series.append(labelled_series())
+            frame = LabelledSamples(tuple(series))
+        case _Kind.ACKNOWLEDGED:
+            up_to, series_count, refused_count = struct.unpack("<QII", body.take(16))
+            ids = tuple(struct.unpack("<II", body.take(8)) for _ in range(series_count))
+            frame = Acknowledged(up_to, ids, tuple(refusal(i) for i in range(refused_count)))
+        case _Kind.STREAM_ENDED:
+            (code,) = struct.unpack("<H", body.take(2))
+            frame = StreamEnded(code, body.text())
+        case _Kind.PROBLEM_OPEN:
+            frame = problem_open()
+        case _Kind.PROBLEM_CLOSED:
+            frame = ProblemClosed(*struct.unpack("<Q", body.take(8)))
+        case _Kind.OWED:
+            frame = Owed(*struct.unpack("<QQ", body.take(16)))
+        case _:
+            raise BadFrame(EndCode.UNKNOWN_KIND, f"kind {head.kind} is unknown")
+    if body.left():
+        raise BadFrame(EndCode.BAD_BODY, f"{body.left()} bytes after the last field")
+    # Refused, not ignored, here and in the other bytes that must be 0. Ignored, a
+    # client that miscounts or leaves its buffer's old bytes there would go
+    # unnoticed until it met a stricter reader. Refused, each frame has one
+    # spelling. Cost: a pass over at most 7 bytes.
+    if any(rest[head.length :]):
+        raise BadFrame(EndCode.BAD_BODY, "the padding is not 0")
+    return frame
+
+
+def encode(frame: Frame) -> bytes:
+    """The whole frame: its head, BODY and padding.
+
+    ValueError or struct.error for a frame the page does not allow (an empty block,
+    columns of two lengths, a number out of its field, a string over 65,535 bytes,
+    a BODY over the limit, a problem of kind "unknown"). That is a bug of the
+    caller, and sending the bytes would end a stream that other facts share.
+    """
+
+    def text(value: str) -> bytes:
+        raw = value.encode()
+        return struct.pack("<H", len(raw)) + raw
+
+    def labels(pairs: tuple[tuple[str, str], ...]) -> bytes:
+        return struct.pack("<I", len(pairs)) + b"".join(text(x) for pair in pairs for x in pair)
+
+    def block(of: Block) -> bytes:
+        n = len(of.values)
+        if n == 0:
+            raise ValueError("a block of no samples")
+        # The head is 16 bytes and VALUES 8 each, so only SERIES can end off a
+        # multiple of 8: after an odd count, by 4 bytes. `struct` counts what it is
+        # given, so columns of two lengths are refused by it.
+        return struct.pack(
+            f"<qII{n}d{n}I{4 * (n % 2)}x", of.time, n, of.replica, *of.values, *of.series
+        )
+
+    def labelled_series(of: LabelledSeries) -> bytes:
+        if not of.samples:
+            raise ValueError("a series of no samples")
+        samples = (struct.pack("<qd", time, value) for time, value in of.samples)
+        count = struct.pack("<I", len(of.samples))
+        return b"".join((labels(of.labels), count, *samples))
+
+    def refusal(index: int, of: Refusal) -> bytes:
+        # The bounds on the texts are kept here and not by whoever refuses: an
+        # acknowledgement then fits a frame whatever the caller gives. The cut may
+        # fall inside a character, whose first bytes "ignore" drops; nothing else
+        # can be invalid in text that was just encoded.
+        room = MAX_TEXT_BYTES if index < MAX_TEXTS else 0
+        cut = of.text.encode()[:room].decode(errors="ignore")
+        return struct.pack("<IH", of.place, of.code) + text(cut)
+
+    def problem_open(problem: Problem, open_alerts: int) -> bytes:
+        # `index` raises ValueError for "unknown": the number it was read from is
+        # lost, and `ingest`, the only one to send this frame, knows its problems.
+        about = _ABOUT.index(problem.kind)
+        cause = problem.cause
+        return b"".join(
+            (
+                struct.pack("<QBq", problem.id, about, problem.since_at),
+                text(problem.subject),
+                text(problem.error.type),
+                text(problem.error.message),
+                struct.pack("<IB", open_alerts, cause is not None),
+                b""
+                if cause is None
+                else struct.pack("<Qqd", cause.lsn, cause.timestamp, cause.value)
+                + labels(cause.labels.pairs),
+            )
+        )
+
+    def kind_and_body() -> tuple[_Kind, bytes]:
+        match frame:
+            case Samples(blocks):
+                return _Kind.SAMPLES, b"".join(map(block, blocks))
+            case LabelledSamples(series):
+                return _Kind.LABELLED_SAMPLES, b"".join(map(labelled_series, series))
+            case Acknowledged(up_to, ids, refused):
+                counts = struct.pack("<QII", up_to, len(ids), len(refused))
+                pairs = (struct.pack("<II", series_id, replica) for series_id, replica in ids)
+                refusals = (refusal(i, r) for i, r in enumerate(refused))
+                return _Kind.ACKNOWLEDGED, b"".join((counts, *pairs, *refusals))
+            case StreamEnded(code, reason):
+                return _Kind.STREAM_ENDED, struct.pack("<H", code) + text(reason)
+            case ProblemOpen(problem, open_alerts):
+                return _Kind.PROBLEM_OPEN, problem_open(problem, open_alerts)
+            case ProblemClosed(fact):
+                return _Kind.PROBLEM_CLOSED, struct.pack("<Q", fact)
+            case _:  # Owed, the one frame left: another would have no such fields
+                return _Kind.OWED, struct.pack("<QQ", frame.count, frame.oldest)
+
+    kind, body = kind_and_body()
+    if len(body) > MAX_LENGTH:
+        raise ValueError(f"a body of {len(body)} bytes, over {MAX_LENGTH}")
+    return struct.pack("<IB3x", len(body), kind) + body + bytes(-len(body) % 8)

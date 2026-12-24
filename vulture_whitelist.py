@@ -61,6 +61,24 @@ encode_catalog  # catalog: a DEFINITIONS payload, against decode_catalog
 drop_series  # an operator's drop: the ingest port over Unix domain sockets will call it
 subscribe  # a check added at runtime: checks as facts in the WAL settle whether it stays
 
+# The port's protocol, ahead of `ingest` serving it: its frames have a codec, and
+# nothing opens a connection yet. Each name goes from here when the port uses it.
+check_opening  # port_codec: a connection's first 8 bytes, which the port will check
+padding  # port_codec.Head: how many zeros the port will read after a body
+NO_METRIC_NAME  # port.RefusalCode 1: the port will refuse a sample with it
+REPEATED_LABEL_NAME  # port.RefusalCode 2: the port will refuse a sample with it
+LABEL_TOO_LONG  # port.RefusalCode 3: the port will refuse a sample with it
+TOO_MANY_LABELS  # port.RefusalCode 4: the port will refuse a sample with it
+MISSING_CLUSTER_LABEL  # port.RefusalCode 5: the port will refuse a sample with it
+MISSING_REPLICA_LABEL  # port.RefusalCode 6: the port will refuse a sample with it
+OUT_OF_ORDER  # port.RefusalCode 7: the port will refuse a sample with it
+SAMPLE_CONFLICT  # port.RefusalCode 8: the port will refuse a sample with it
+TOO_OLD  # port.RefusalCode 9: the port will refuse a sample with it
+TOO_FAR_IN_FUTURE  # port.RefusalCode 10: the port will refuse a sample with it
+TIME_OUT_OF_RANGE  # port.RefusalCode 11: the port will refuse a sample with it
+TOO_LARGE  # port.RefusalCode 12: the port will refuse a sample with it
+NOT_OWED  # port.RefusalCode 13: a planned report of a delivery is refused with it
+
 # Records: provenance kept beside the files it describes, and a value a
 # benchmark run records. The vendoring record (where a static file came from,
 # its hash and licence) is read by tests, which check the files against it;
