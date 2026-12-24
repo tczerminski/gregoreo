@@ -60,7 +60,7 @@ classes of `tests/` are read for the methods they override (see "Exempt").
 Why an AST scan over mypy's references and not a linter: no linter knows
 "one caller"; names alone can't tell `self._run` from another module's
 `_run`, mypy's resolved targets can. mypy runs once per set of sources
-(the package's once per process), on a copy in a temporary directory.
+(the package's once per import of this module), on a copy in a temporary directory.
 
 Also here: a private name stays in its module (`private_uses`), over
 `gregoreo/`, `bench/` and `tests/`; and the census of the private methods of
@@ -85,6 +85,7 @@ from pathlib import Path
 from typing import Any
 
 import mypy.api
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -127,9 +128,9 @@ def _mypy(work: Path, cache: Path, paths: Iterable[str]) -> str:
     """Check `paths` of `work`, exporting each module's references into
     `cache`; what mypy printed.
 
-    Through `mypy.api`, in this process. The tests here start mypy some 90
-    times, each time on another few lines, and as a process of its own each
-    took 0.50 s: half of it Python and mypy starting, most of the rest mypy
+    Through `mypy.api`, in this process. The tests here start mypy again
+    and again, each time on another few lines, and as a process of its own
+    each took 0.50 s: half of it Python and mypy starting, most of the rest mypy
     reading typeshed's builtins. In this process, with the builtins already
     in `cache` (`_builtins`), it takes 0.03 s. The other option was one
     mypy run over the modules of many tests: as fast, but a test would no
@@ -138,7 +139,10 @@ def _mypy(work: Path, cache: Path, paths: Iterable[str]) -> str:
 
     The cost: mypy raises the garbage collector's thresholds and the
     recursion limit for its whole process, which is this one, so both are
-    put back.
+    put back. And mypy's memory stays with this process, where a child gave
+    it back at its end: about four times the memory (525 MiB at its peak for
+    the two files of the guard's tests, 133 MiB with children), in each
+    pytest-xdist worker that runs one of them.
     """
     thresholds, limit = gc.get_threshold(), sys.getrecursionlimit()
     try:
@@ -160,13 +164,18 @@ def _mypy(work: Path, cache: Path, paths: Iterable[str]) -> str:
 @functools.cache
 def _builtins() -> Path:
     """A mypy cache that holds what checking an empty module reads: typeshed's
-    builtins and what they import. Made once per process, and copied for
-    each run: no run sees another's modules."""
+    builtins and what they import. Made once per import of this module (pytest
+    and `tests.test_code_style` import it apart), and copied for each run: no
+    run sees another's modules."""
     directory = tempfile.TemporaryDirectory()
     atexit.register(directory.cleanup)
     work = Path(directory.name)
     (work / "empty.py").touch()
     _mypy(work, work / "cache", ["empty.py"])
+    # A source named like one of these modules is answered by its own
+    # references or, when mypy cannot parse it, by none.
+    for refs in (work / "cache").rglob("*.refs.json"):
+        refs.unlink()
     return work / "cache"
 
 
@@ -174,9 +183,9 @@ def _builtins() -> Path:
 def _refs(sources: tuple[tuple[str, str], ...]) -> dict[str, list[dict[str, Any]]]:
     """Each module's references as mypy resolves them: (line, column,
     fully qualified target) entries from `--export-ref-info`. One mypy run
-    per set of sources, cached for the process: the package's is shared by
-    every test there that reads it. Type errors don't stop the export; a
-    missing file of refs (a syntax error, a crash) fails here."""
+    per set of sources, cached: the package's is shared by the tests that
+    read it. Type errors don't stop the export; a missing file of refs (a
+    syntax error, a crash) fails here."""
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         for path, source in sources:
@@ -1120,6 +1129,14 @@ def test_a_reference_from_another_module_exempts() -> None:
     # Called from one function of another module only: still not foldable.
     other = "import a\n\n\ndef g():\n    return a._h()\n"
     assert _check(a="def _h():\n    return 1\n", b=other) == ([], [])
+
+
+@pytest.mark.parametrize("path", ["typing.py", "types.py", "empty.py", "a.py"])
+def test_a_module_mypy_cannot_parse_is_refused_whatever_its_name(path: str) -> None:
+    """The first three are named like modules of the cache each run starts from
+    (`_builtins`), whose references must not answer for a source's."""
+    with pytest.raises(AssertionError, match=f"exported no references for {path}"):
+        violations({path: "def f(:\n"})
 
 
 def test_a_same_named_attribute_mypy_cannot_resolve_is_no_reference() -> None:
