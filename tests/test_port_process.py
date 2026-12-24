@@ -10,6 +10,7 @@ import http.client
 import json
 import random
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -266,12 +267,17 @@ def test_a_flood_of_connections_leaves_the_log_its_descriptors(
     limited = ["sh", "-c", 'ulimit -n 128 && exec "$@"', "sh", *_command(path)]
     ingest = IngestProcess(config, data, command=limited)
     flood: list[socket.socket] = []
+    wait = struct.pack("ll", int(DEADLINE), 0)  # a timeval: seconds, microseconds
     try:
         with PortClient.connected(path) as client:
             assert client.report(labelled(t, "a")).refused == ()
             for _ in range(200):
                 flood.append(socket.socket(socket.AF_UNIX))
-                flood[-1].settimeout(DEADLINE)
+                # These connects come faster than `ingest` accepts, so its backlog (128) fills.
+                # The kernel's own timeout waits for room then, and an `ingest` that never
+                # makes any fails the test. `settimeout` makes the socket non-blocking, and
+                # such a connect fails at once (EAGAIN).
+                flood[-1].setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, wait)
                 flood[-1].connect(str(path))
             for n in range(1, 200):
                 assert client.report(labelled(t + n, "a", value=float(n))).refused == ()
