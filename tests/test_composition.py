@@ -31,10 +31,10 @@ from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.segments import base_of, segment_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import Notifier, TimeSeriesStore, open_memory_store, open_store
-from gregoreo.ingest.adapters.remote_write.status import render_status
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.delivery import NotifierUnavailable, Refusing
 from tests import restart_tools
+from tests.port_serving import gateway_status
 from tests.stores import disk_events, memory_events
 
 CPU = {"__name__": "cpu"}
@@ -129,7 +129,7 @@ def test_refusing_keeps_alerts_pending_and_status_shows_delivery_failing(tmp_pat
         assert view.problems[0].error.type == "NotifierUnavailable"
         assert view.problems[0].error.message == "no notifier is configured"
         assert (view.pending, view.oldest_pending_lsn) == (1, owed.lsn)
-        assert render_status(view)[0] == 503
+        assert gateway_status(store)[0] == 503
     events = [r.event for r in disk_events(tmp_path)]
     assert not any(isinstance(e, Delivered) and e.deliveries for e in events)
     assert sum(isinstance(e, DeliveryFailing) for e in events) == 1

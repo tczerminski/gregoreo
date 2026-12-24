@@ -55,7 +55,6 @@ from gregoreo.facts.domain.status_json import error_text, number
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.ingest.adapters.remote_write.status import render_status
 from gregoreo.ingest.application.config import Config
 from gregoreo.query import open_explorer
 from gregoreo.query.application import facts
@@ -114,6 +113,7 @@ from tests.explain_store import (
 )
 from tests.hypothesis_profiles import examples
 from tests.page_tools import EVERY_KIND
+from tests.port_serving import gateway_status
 from tests.stores import audit_writes, open_disk_store
 
 CAUSES = ("sample", "config", "series_dropped", "removed")
@@ -1222,15 +1222,15 @@ def test_a_quarantine_that_failed_on_no_sample_has_a_null_failure() -> None:
 
 def test_the_shards_problems_are_the_problems_status_shows(data: Path) -> None:
     """One problem, one shape: a real store with a quarantine (its cause a NaN)
-    and a failing notifier, its `/status` rendered from the store itself, and
+    and a failing notifier, the gateway's `/status` of it, and
     the shard answer folded from its audit. Each problem row is `/status`'s,
     key for key, without `impact` and `remedy`, which `/status` computes
     from the store's state now and the audit does not hold."""
     with open_disk_store(data, [hot(), NanBuggy()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         store.append(A, 2_000, math.nan)
-        _, body = render_status(store.status_view())
-    shown = json.loads(body)["problems"]
+        _, body = gateway_status(store)
+    shown = body["problems"]
     assert [p["kind"] for p in shown] == ["delivery_failing", "check_quarantined"]
     with explored(data) as explorer:
         found = shard(explorer.view)

@@ -33,7 +33,6 @@ After every step:
 """
 
 import errno
-import json
 import math
 import shutil
 import sys
@@ -55,7 +54,6 @@ from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.segments import base_of
-from gregoreo.ingest.adapters.remote_write.status import render_status
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.query import open_explorer
 from gregoreo.query.application.evidence import shard
@@ -67,6 +65,7 @@ from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.drawn_types import initialize, rule
 from tests.explain_store import TEMP, WALL, NanBuggy, Switch, hot, warm
 from tests.hypothesis_profiles import examples
+from tests.port_serving import gateway_status
 from tests.restart_tools import snapshot_now
 from tests.stores import open_disk_store
 from tests.test_shard_view import everything
@@ -444,8 +443,8 @@ class ShardMachine(RuleBasedStateMachine):
         event(f"sections: {sorted({s.section for s in checks.values()})}")
 
     def _problems(self, view: ShardView) -> None:
-        _, body = render_status(self.store.status_view())
-        rows = [_without_impact(row) for row in json.loads(body)["problems"]]
+        _, body = gateway_status(self.store)
+        rows = [_without_impact(row) for row in body["problems"]]
         assert shard(view)["problems"] == rows
         event(f"problems: {sorted({row['kind'] for row in rows})}")
 

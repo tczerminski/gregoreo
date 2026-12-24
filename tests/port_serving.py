@@ -7,6 +7,7 @@ happens in one round can be counted. The server's side of each connection is a
 sends, and makes the kernel take as little of a send as it wants.
 """
 
+import json
 import selectors
 import socket
 from collections.abc import Buffer, Callable, Sequence
@@ -17,10 +18,12 @@ from gregoreo.facts.domain import SampleAppended, SeriesDefined
 from gregoreo.facts.domain.port import Acknowledged, Frame, LabelledSamples, LabelledSeries
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.port_codec import OPENING, decode, head
+from gregoreo.gateway.adapters.http.status import render_status
+from gregoreo.gateway.application.ingest_stream import Known
 from gregoreo.ingest.adapters.port import port_server
 from gregoreo.ingest.application.store import TimeSeriesStore
 from tests.medium_tools import PortSpy
-from tests.port_client import PortClient, host_labels, labelled
+from tests.port_client import NO_FACTS, PortClient, host_labels, labelled, socket_directory
 from tests.stores import events_from, log_of, open_test_store
 
 # More rounds than any test needs: a loop still busy after these is spinning on a
@@ -229,6 +232,17 @@ def written(store: TimeSeriesStore) -> list[tuple[str, int, float]]:
             case _:
                 pass
     return found
+
+
+def gateway_status(store: TimeSeriesStore) -> tuple[int, dict[str, Any]]:
+    """What a gateway answers to `GET /status` when an `ingest` over `store` tells it how
+    it is: the HTTP status, and the body."""
+    with socket_directory() as directory, Loop(store, directory / "port") as loop:
+        client = loop.client()
+        client.report(NO_FACTS)
+        assert client.owed is not None
+        status, body = render_status(Known(tuple(client.problems.values()), client.owed))
+    return status, json.loads(body)
 
 
 def frames_of(data: bytes) -> list[Frame]:
