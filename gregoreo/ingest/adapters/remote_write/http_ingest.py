@@ -654,10 +654,11 @@ class IngestServer(HTTPServer):
     def handle_error(
         self, request: socket.socket | tuple[bytes, socket.socket], client_address: object
     ) -> None:
-        # A client that went away (a reset, a broken pipe) or went silent (the
-        # request timeout) is not gregoreo's error, and happens every day: one
-        # line, not a traceback per disconnect. Anything else is a bug, and
-        # keeps socketserver's traceback.
+        # A client that went away (a reset, a broken pipe) is not gregoreo's
+        # error, and happens every day: one line, not a traceback per
+        # disconnect. Anything else is a bug, and keeps socketserver's
+        # traceback. A client that went silent leaves no line: http.server
+        # catches a request's timeout itself, and `log_message` is muted.
         error = sys.exception()
         if isinstance(error, ConnectionError | TimeoutError):
             logger.info("client %s gone: %r", client_address, error)

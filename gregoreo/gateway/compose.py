@@ -65,10 +65,10 @@ def run(socket: Path, host: str, port: int, on_signal: Callable[[int, Any], obje
     ) as stream:
         try:
             serve(stream, host, port, ready)
-        except OSError as error:
+        except (OSError, OverflowError) as error:  # the second for a port over 65535 or below 0
             if bound:  # not about the address any more: a bug, which keeps its traceback
                 raise
-            reason = error.strerror or str(error)
+            reason = error.strerror if isinstance(error, OSError) else error
             print(f"cannot listen on {host}:{port}: {reason}", file=sys.stderr)
             return EXIT_USAGE
     return 0

@@ -1,12 +1,13 @@
 """Prometheus' text format: `name{label="value",...} value [timestamp in ms]`, a sample per line.
 
-Read as Prometheus' own lexer reads it (`model/textparse/promlex.l`), and no laxer. What
-Python takes for a blank, a digit or a number is wider: `str.split` cuts at U+00A0,
-`float` takes `1_0` and Arabic digits. With those a line that Prometheus refuses would
-become a sample nobody meant. docs/adr/0080 lists what was taken before and is not now.
+Read as Prometheus reads it (`model/textparse/promlex.l`, `promparse.go`), but for a few
+differences, some stricter and some laxer: docs/adr/0080 lists them all, and what `ingest`'s
+own parser takes that is refused here. What Python takes for a blank, a digit or a number is
+wider: `str.split` cuts at U+00A0, `float` takes `1_0` and Arabic digits. With those a line
+that Prometheus refuses would become a sample nobody meant.
 
-Not read: HELP and TYPE (a comment is skipped), OpenMetrics' exemplars and `# EOF`, and a
-metric's name in quotes inside the braces.
+Not read: HELP and TYPE (a comment is skipped), OpenMetrics' exemplars and `# EOF`, and
+names in quotes.
 """
 
 import math
@@ -19,11 +20,9 @@ _MAX_TIME = 2**63 - 1
 # Blanks are space and tab, everywhere. After a name without labels there has to be one:
 # Prometheus reads `m+1` as `m` at 1, which is more likely a name it does not allow.
 _HEAD = re.compile(r"([A-Za-z_:][A-Za-z0-9_:]*)?(?:[ \t]*(\{)|[ \t]+)")
-# A comma, or the brace that closes. So `a="1"b="2"` is refused, `a="1",}` is not. The `++`
-# and `*+` never give back what they took: a value of megabytes costs one pass.
-_PAIR = re.compile(
-    r'[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*"((?:[^"\\]++|\\.)*+)"[ \t]*(?:,|(?=\}))'
-)
+# The comma may be left out, as in Prometheus. The `*+` never gives back what it took, so a
+# value without an end costs one pass; a plain `*` would try each way to cut it in two.
+_PAIR = re.compile(r'[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*"((?:[^"\\]+|\\.)*+)"[ \t]*,?')
 _CLOSE = re.compile(r"[ \t]*\}")
 _TAIL = re.compile(r"[ \t]*([^ \t]+)(?:[ \t]+([^ \t]+))?")
 
@@ -96,7 +95,9 @@ def parse(body: bytes, now_ms: int) -> tuple[list[ReportedSample], list[str]]:
     samples: list[ReportedSample] = []
     errors: list[str] = []
     # Cut as bytes and only at "\n", as in Prometheus: `splitlines` also cuts at U+2028 and
-    # others, which may stand in a label value. The "\r" of a "\r\n" goes with it.
+    # others, which may stand in a label value. The "\r" of a "\r\n" goes with it. A real
+    # newline inside a label value cuts there too, where Prometheus reads on to the quote:
+    # that value was written wrong (it asks for `\\n`), and each line is read by itself.
     for number, raw in enumerate(body.split(b"\n"), 1):
         line = raw.removesuffix(b"\r").strip(b" \t")
         # A comment may hold any bytes, so it is skipped before it is decoded.

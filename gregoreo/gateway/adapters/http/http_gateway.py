@@ -19,6 +19,7 @@ What it isn't: no auth, no TLS, no gzip, no remote write 2.0, no native histogra
 """
 
 import logging
+import re
 import socket
 import socketserver
 import sys
@@ -66,8 +67,16 @@ WRITE_PATH = "/api/v1/write"
 # decoding holds a small multiple of it (both decoders hold the output about
 # twice at their peak: snappy's bytearray and its `bytes` copy, zstd's blocks
 # and their join; zstd adds a window of at most the limit, see `_unzstd`), and
-# the samples as Python objects take several times that. Once, not per sender:
-# one request is in memory at a time.
+# the samples as Python objects take far more, by what the body holds. Once, not
+# per sender: one request is in memory at a time.
+#
+# How much more, as a peak per decoded byte: 7 for text lines of 100 bytes; 73 for lines
+# `m 1`; 78 for empty samples of one series, which 415 bytes of zstd hold 2 million of; 120
+# for lines `x`, each an error. Measured 2026-12-24 in the project's container (CPython
+# 3.14.11): VmHWM of a process that decodes 4 MiB and builds the answer, less what it was
+# before. Those 415 bytes sent to a gateway with a real `ingest` kept it busy for 19 s. So
+# the limits do not stop a hostile sender: by proportion (not run) a few KB that decode to
+# 64 MiB hold the gateway for minutes and take gigabytes. Senders are trusted, as they are with no authentication.
 MAX_BODY = 32 * 1024 * 1024
 MAX_DECOMPRESSED = 64 * 1024 * 1024
 
@@ -80,9 +89,14 @@ MAX_DECOMPRESSED = 64 * 1024 * 1024
 # twice that, and so on: 5 s leaves room for four). A dropped sender resends, which is
 # safe. It bounds a silence, not a request: a client that sends a byte at a time is not cut
 # off, and keeping such a one away is the job of what stands in front of the gateway.
+#
+# For the answer it is stricter: the timeout of a send covers the whole of it, also when the
+# client reads all the time. That cuts off only an answer of many MB, a 400 with a line for
+# each of very many refusals.
 REQUEST_TIMEOUT = 5.0
 
-# The longest wait for a connection: how late a stop may be noticed.
+# The longest wait for a connection: how late a stop may be noticed, and how often the loop
+# wakes with nothing to do.
 _IDLE_WAIT_S = 0.5
 
 # What vmagent's old protocol probe (`?get_vm_proto_version=1`) is answered:
@@ -338,13 +352,11 @@ def handler(stream: IngestStream, request_timeout: float) -> type[BaseHTTPReques
         def do_POST(self) -> None:  # http.server's name
             path, _, query = self.path.partition("?")
             try:
+                body = self._read_body()
                 if path == PATH:
                     # The time of the request for a sample without one: this gateway's clock.
-                    samples, errors = text_format.parse(
-                        self._read_body(), time.time_ns() // 1_000_000
-                    )
+                    samples, errors = text_format.parse(body, time.time_ns() // 1_000_000)
                 elif path == WRITE_PATH:
-                    body = self._read_body()
                     if not body and "get_vm_proto_version" in parse_qs(query):
                         # vmagent up to v1.115 asks before its first write
                         # which protocol to use: 200 and a number >= 1 means
@@ -369,7 +381,7 @@ def handler(stream: IngestStream, request_timeout: float) -> type[BaseHTTPReques
         def _read_body(self) -> bytes:
             """The whole body, read before any answer, unless it is over MAX_BODY.
 
-            Both endpoints read their body here, so both have the same limits."""
+            Every POST, one to an unknown path too, so all have the same limits."""
             raw = self.headers.get("Content-Length")
             if raw is None:
                 # Without it the body's end is unknown: a chunked body (which
@@ -380,12 +392,13 @@ def handler(stream: IngestStream, request_timeout: float) -> type[BaseHTTPReques
                 # until the timeout), or decoding chunked (code for a form
                 # no remote write sender uses: they all send the length).
                 raise Refused(400, "Content-Length is required")
-            try:
-                length = int(raw)
-            except ValueError:
-                length = -1
-            if length < 0:
+            # ASCII digits, as HTTP has it. Python's `int` alone also takes `1_0` and `+8`,
+            # and refuses over 4,300 digits; 19 are far more than any body has. HTTP allows
+            # blanks around the value, and http.server leaves those after it.
+            digits = raw.strip(" \t")
+            if re.fullmatch(r"[0-9]{1,19}", digits) is None:
                 raise Refused(400, f"Content-Length {raw!r} is not a size")
+            length = int(digits)
             if length > MAX_BODY:
                 # Refused on the header, before a byte is read. The connection
                 # then closes with the body unread (HTTP/1.0: one request per
@@ -393,9 +406,9 @@ def handler(stream: IngestStream, request_timeout: float) -> type[BaseHTTPReques
                 # 413. The other option, reading and discarding up to the whole
                 # body, spends exactly what the limit is there to save.
                 raise Refused(413, f"body of {length} bytes, limit is {MAX_BODY}")
-            # Read in full even when the headers already refuse the request
-            # (a 415): answering with the body unread could reach the sender
-            # as a reset, which it retries as is, instead of the refusal.
+            # Read in full even when the path or the headers already refuse the
+            # request (404, 415): answering with the body unread could reach the
+            # sender as a reset, which it retries as is, instead of the refusal.
             body = self.rfile.read(length)
             if len(body) < length:
                 # The client closed before the end: it is gone, and nothing of
@@ -412,7 +425,7 @@ def handler(stream: IngestStream, request_timeout: float) -> type[BaseHTTPReques
                 self.send_header(name, value)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            if body and self.command != "HEAD":
+            if self.command != "HEAD":
                 self.wfile.write(body)
 
         @override
@@ -431,9 +444,9 @@ class GatewayServer(HTTPServer):
     # the backlog is dropped, and waits for its sender's SYN to be
     # retransmitted, a second or more later.
     request_queue_size = 128
-    # How long `handle_request` waits for a connection: not at all, until `serve` says
-    # otherwise. With socketserver's default, None, it would wait for good.
-    timeout: float | None = 0
+    # How long `handle_request` waits for a connection. With socketserver's default, None,
+    # it would wait for good, and the loop would not see a stop.
+    timeout: float | None = _IDLE_WAIT_S
 
     stopping = False
 
@@ -446,12 +459,14 @@ class GatewayServer(HTTPServer):
     def handle_error(
         self, request: socket.socket | tuple[bytes, socket.socket], client_address: object
     ) -> None:
-        # A client that went away (a reset, a broken pipe) or went silent (the
-        # request timeout) is not gregoreo's error, and happens every day: one
-        # line, not a traceback per disconnect. Anything else is a bug, and
-        # keeps socketserver's traceback.
+        # A client that went away (a reset, a broken pipe) is not gregoreo's
+        # error, and happens every day: one line, not a traceback per
+        # disconnect. Anything else is a bug, and keeps socketserver's
+        # traceback. A client that went silent does not come here and leaves no
+        # line: http.server ends its connection itself, and says so only to
+        # `log_message`, which is muted.
         error = sys.exception()
-        if isinstance(error, ConnectionError | TimeoutError):
+        if isinstance(error, ConnectionError):
             logger.info("client %s gone: %r", client_address, error)
             return
         super().handle_error(request, client_address)
@@ -471,9 +486,9 @@ def serve(
     stream: IngestStream, host: str, port: int, ready: Callable[[GatewayServer], object]
 ) -> None:
     """Serve until `GatewayServer.stop`, on the caller's thread. `ready` is given the server
-    once it is bound; OSError before that if the address cannot be had."""
+    once it is bound. Before that, if the address cannot be had: OSError, or OverflowError
+    for a port that is no port."""
     with GatewayServer((host, port), handler(stream, REQUEST_TIMEOUT)) as server:
         ready(server)
-        server.timeout = _IDLE_WAIT_S
         while not server.stopping:
             server.handle_request()
