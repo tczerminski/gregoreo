@@ -85,8 +85,14 @@ def test_a_body_that_exits_has_failed() -> None:
     def exits() -> None:
         raise SystemExit(0)
 
-    with pytest.raises(AssertionError, match=r"^exits: failed\n"):
+    with pytest.raises(AssertionError, match=r"(?s)^exits: failed\n.*in exits.*SystemExit: 0"):
         _checked(("exits", exits))
+
+
+def test_a_body_that_ends_the_process_has_failed() -> None:
+    # Whatever the status says: the body did not come to its end.
+    with pytest.raises(AssertionError, match=r"^ends: failed\n"):
+        _checked(("ends", lambda: os._exit(0)))
 
 
 def test_a_failure_is_raised_at_the_next_check_which_does_not_start(tmp_path: Path) -> None:
@@ -140,6 +146,22 @@ def test_a_child_past_the_wait_is_killed_and_says_where_it_was() -> None:
         Forked(limit=1, wait_s=0.2) as forked,
     ):
         forked.check("hour 4", _hangs)
+
+
+def test_the_wait_holds_whatever_the_parent_does_on_an_alarm() -> None:
+    def rings(_signal: int, _frame: object) -> None:
+        raise InterruptedError("the parent's own alarm")
+
+    before = signal.signal(signal.SIGALRM, rings)
+    try:
+        with (
+            pytest.raises(AssertionError, match=r"^hour 4: still running after 0\.2 s\n"),
+            Forked(limit=1, wait_s=0.2) as forked,
+        ):
+            forked.check("hour 4", _hangs)
+        assert signal.getsignal(signal.SIGALRM) is rings
+    finally:
+        signal.signal(signal.SIGALRM, before)
 
 
 def test_as_many_as_the_limit_run_at_once_and_no_more(tmp_path: Path) -> None:

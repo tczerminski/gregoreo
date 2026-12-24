@@ -12,8 +12,9 @@ stores included, so the comparing can go on in it while the scenario moves:
 
 Options were threads (they share the stores, which move on), a pool of
 processes (the stores would have to be pickled) or this. The cost: what a body
-changes is lost with its child, so a body only compares; what it counts, the
-coverage it reaches and the warnings of its finalisers are lost as well.
+changes is lost with its child, and so is what its reads leave behind in the
+stores, what it counts, the coverage it reaches and the warnings of its
+finalisers. A test that needs any of it does it again itself, after `check`.
 """
 
 import faulthandler
@@ -25,6 +26,10 @@ import traceback
 from collections import deque
 from collections.abc import Callable
 from typing import NamedTuple, Self
+
+# A child's status when its body returned. Not 0: a body, or what it calls, that
+# ends the process in passing (`os._exit(0)`) has compared nothing.
+_PASSED = 99
 
 
 class Forked:
@@ -82,12 +87,13 @@ class Forked:
         # holds at that moment stays locked in the child for ever, and what the
         # thread was changing stays half changed. So a thread the test, or
         # gregoreo, started refuses the fork. `threading` lists each of those.
-        # Two threads it does not list are there in every run, and are safe:
-        # - a pytest-xdist worker's receiver (execnet, which starts it through
-        #   `_thread`): it waits in a read of the pipe from the main process,
-        #   and holds locks of execnet's alone, which no body uses;
-        # - faulthandler's watchdog (pytest's `faulthandler_timeout`), C code
-        #   that waits for its time and touches no Python object.
+        # Two it does not list are the runner's, and are safe:
+        # - in every run, faulthandler's watchdog (pytest's
+        #   `faulthandler_timeout`), C code that waits for its time and touches
+        #   no Python object;
+        # - under pytest-xdist, the worker's receiver (execnet, which starts it
+        #   through `_thread`): it waits in a read of the pipe from the main
+        #   process, and holds locks of execnet's alone, which no body uses.
         # The interpreter's own locks are not at stake: whoever forks holds the
         # GIL, and CPython and the C library mend theirs in the child.
         others = [t.name for t in threading.enumerate() if t is not threading.current_thread()]
@@ -110,6 +116,8 @@ class Forked:
         try:
             # The child bounds itself: a timer of the kernel's needs no parent
             # that watches, and ends the child even when the parent was killed.
+            # A killed pytest-xdist worker is reported only then: its children
+            # hold its pipe open until the last of them ends.
             # On the alarm faulthandler writes where the child is, then lets
             # the signal kill it.
             signal.signal(signal.SIGALRM, signal.SIG_DFL)
@@ -119,7 +127,7 @@ class Forked:
             # too, it would run its finalisers twice, a file's flush included.
             gc.freeze()
             body()
-            code = 0
+            code = _PASSED
         except BaseException:  # noqa: BLE001 - the parent raises it, by name
             os.write(said, traceback.format_exc().encode())
         finally:
@@ -137,5 +145,5 @@ class Forked:
             raise AssertionError(f"{child.name}: still running after {self._wait_s} s\n{said}")
         if code < 0:
             raise AssertionError(f"{child.name}: killed by {signal.Signals(-code).name}\n{said}")
-        if code:
+        if code != _PASSED:
             raise AssertionError(f"{child.name}: failed\n{said}")
