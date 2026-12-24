@@ -5,7 +5,7 @@ fails, dies or hangs in its child fails the test that started it, by name, and
 no child is left behind, however the test ends.
 """
 
-import _thread
+import faulthandler
 import gc
 import os
 import signal
@@ -228,19 +228,12 @@ def test_a_fork_beside_a_thread_of_the_tests_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_fork_beside_a_thread_of_the_runners_is_quiet() -> None:
-    # As execnet starts its receiver in a pytest-xdist worker. CPython warns
-    # of the fork, which must neither fail the test nor stop the child.
-    ends, ended = _thread.allocate_lock(), _thread.allocate_lock()
-    ends.acquire()
-    ended.acquire()
-
-    def waits() -> None:
-        ends.acquire()
-        ended.release()
-
-    _thread.start_new_thread(waits, ())
+    # faulthandler's watchdog, as pytest arms it for each test (and again for
+    # the next one); under pytest-xdist its receiver is there as well. CPython
+    # warns of the fork, which must neither fail the test nor stop the child.
+    faulthandler.dump_traceback_later(10 * WAIT_S)
     try:
+        assert len(os.listdir("/proc/self/task")) > 1
         _checked(("quiet", lambda: None))
     finally:
-        ends.release()
-        ended.acquire()
+        faulthandler.cancel_dump_traceback_later()
