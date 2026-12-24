@@ -27,7 +27,8 @@ from gregoreo.facts.domain import (
     TooLargeForTheLog,
     TooManyLabels,
 )
-from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks import Check, SeriesPhase, SeriesPhaseChanged
+from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.port import RefusalCode
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.event_log import encode_events
@@ -66,7 +67,7 @@ class Fault(Enum):
 
 
 CODES = {
-    Fault.NAME_TWICE: RefusalCode.REPEATED_LABEL_NAME,
+    Fault.NAME_TWICE: RefusalCode.DUPLICATE_LABEL_NAME,
     Fault.NO_METRIC_NAME: RefusalCode.NO_METRIC_NAME,
     Fault.REPLICA_ALONE: RefusalCode.MISSING_CLUSTER_LABEL,
     Fault.CLUSTER_ALONE: RefusalCode.MISSING_REPLICA_LABEL,
@@ -421,6 +422,22 @@ def test_what_the_log_cannot_hold_has_a_type(
 ) -> None:
     with pytest.raises(refusal, match=message):
         encode([event])
+
+
+def test_a_decision_whose_count_does_not_fit_its_field() -> None:
+    # COUNT is a u32 (decision_codec.py's layout). Through the log's encoder, not
+    # a store: a count past the field takes 2**32 real samples in one window.
+    def _encode(count: int) -> bytes:
+        fired = SeriesPhaseChanged(
+            "hot", "0" * 16, SeriesId(1), SeriesPhase.PENDING, SeriesPhase.FIRING, Window(1, count)
+        )
+        return encode_events([SampleAppended(SeriesId(1), Sample(2, 1.0)), fired]).data
+
+    # After the sample's 25 bytes: TYPE, BACK, SERIES_ID, FROM, TO and SINCE, 21 bytes.
+    assert _encode(2**32 - 1)[25 + 21 :][:4] == b"\xff" * 4
+    with pytest.raises(TooLargeForTheLog, match=r"^decision can't be encoded: ") as refused:
+        _encode(2**32)
+    assert refusal_code(refused.value) == RefusalCode.TOO_LARGE
 
 
 def test_the_largest_definition_the_catalog_holds() -> None:

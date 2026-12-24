@@ -288,6 +288,55 @@ def test_a_dropped_series_is_not_named_and_its_id_not_given_again() -> None:
     store.close()
 
 
+@pytest.mark.parametrize(
+    ("replica", "time", "refused"),
+    [("b", 12_000, []), ("a", 1_999, [(2, TooOld)]), ("a", 12_101, [(2, TooFarInFuture)])],
+    ids=["not-the-leaders", "too-old", "too-far-ahead"],
+)
+def test_a_series_dropped_by_the_batchs_own_roll_is_still_named(
+    replica: str, time: int, refused: list[tuple[int, type[Exception]]]
+) -> None:
+    # The write that settles a batch may roll the log, and retention then drops a series
+    # none of its samples refreshed. The sample is told the id its labels named before the
+    # roll. The page allows it: a series can be dropped a moment after any answer, and its
+    # samples sent by id then get code 14.
+    def _stale(replica: str, time: int) -> tuple[dict[str, str], int, float]:
+        return _sent(replica), time, 1.0
+
+    now = [1_000]
+    store = open_test_store(
+        MemoryMedium(),
+        clock=lambda: now[0],
+        segment_size=32,  # every batch rolls the log
+        retention=Retention(ttl_ms=10_000, future_margin_ms=100),
+        scrapers=SCRAPERS,
+    )
+    try:
+        fresh = [_sent("a", MEM), _sent("a", DISK)]
+        first = [(fresh[0], 1_000, 1.0), _stale("a", 1_000), (fresh[1], 1_000, 1.0)]
+        assert store.append_batch(first).series_ids == (1, 2, 3)
+        now[0] = 12_000
+        result = store.append_batch(
+            [(fresh[0], 12_000, 1.0), (fresh[1], 12_000, 1.0), _stale(replica, time)]
+        )
+        assert _refusals(result) == refused
+        assert result.not_leader == (() if refused else (2,))
+        # Its own id, 2: not one of the two series beside it.
+        assert result.series_ids == (1, 3, 2)
+        # And gone when the call returns: from the store, and by a record of the log.
+        assert store.held(CPU) == []
+        assert [series_id for series_id, _, _ in store.held(MEM) + store.held(DISK)] == [1, 3]
+        dropped = [
+            r.event for r in events_from(log_of(store)) if isinstance(r.event, SeriesDropped)
+        ]
+        assert [event.series_ids for event in dropped] == [(2,)]
+        # The next batch: no series while nothing defines it, then a new id, never 2.
+        assert store.append_batch([_stale("b", 12_001)]).series_ids == (None,)
+        assert store.append_batch([_stale("a", 12_001)]).series_ids == (4,)
+    finally:
+        store.close()
+
+
 def test_a_series_keeps_its_id_after_a_restart() -> None:
     medium = MemoryMedium()
     before = open_test_store(medium, scrapers=SCRAPERS)

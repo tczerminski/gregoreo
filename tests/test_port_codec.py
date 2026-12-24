@@ -221,7 +221,7 @@ def test_the_codes_are_the_pages() -> None:
     }
     assert {code.name: code.value for code in port.RefusalCode} == {
         "NO_METRIC_NAME": 1,
-        "REPEATED_LABEL_NAME": 2,
+        "DUPLICATE_LABEL_NAME": 2,
         "LABEL_TOO_LONG": 3,
         "TOO_MANY_LABELS": 4,
         "MISSING_CLUSTER_LABEL": 5,
