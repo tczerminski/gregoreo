@@ -240,6 +240,11 @@ do not follow its page. They end the *stream*, with a code that says why, and
 nothing of the frame is written. Not a *refusal*, which is about one fact.
 → [`port.md`](../gregoreo/facts/docs/port.md)
 
+**Blamed (`ingest_stream.Blamed`).** Of a request at the *gateway*: one of its *frames*
+made `ingest` end the *stream* as a *bad frame*, and would again, so the request must not
+be repeated. The one end of a stream that does not leave a request *unsettled*.
+→ [ADR 0080](adr/0080-the-gateway.md)
+
 **Block (of a `.col`, `COL_BLOCK`).** One series' samples, at most `MAX_BLOCK_SAMPLES`, as
 two columns (timestamps, values) encoded by the column codec. Blocks are
 packed into `COL_BLOCK` records, so a record holds many blocks; a block
@@ -519,7 +524,7 @@ fails or runs past its timeout, or when it is cancelled: a WARNING says
 which, and when the next try comes. Not the builder.
 → [compaction.md](../gregoreo/compact/docs/compaction.md), [ADR 0040](adr/0040-compacted-segments.md), [ADR 0072](adr/0072-ingest-has-one-thread.md), [`compactor.py`](../gregoreo/ingest/infrastructure/compactor.py)
 
-**Composition root (`gregoreo/__main__.py`, `gregoreo/deliver/compose.py`).**
+**Composition root (`gregoreo/__main__.py`, `gregoreo/deliver/compose.py`; planned: `gregoreo/gateway/compose.py`).**
 The one module of a process that builds its adapters and hands them to
 its core through the ports; the only modules that import a process's
 adapters. `__main__.py` wires `ingest`, `query`, `verify` and `explain`,
@@ -1003,6 +1008,12 @@ before local recovery. Kept as the tests' oracle (`open_full_read_store`)
 and as `gregoreo verify`'s read. Not an oracle for how a plain projection
 warms up. Its opposite is a *local start*. → [ADR 0042](adr/0042-local-recovery.md)
 
+**Gateway (`gregoreo/gateway/`, `IngestStream`).** The process that stands between the
+senders of samples and `ingest`: a client of the *ingest port* that makes *frames* of a
+request, settles them on its one *stream* and turns the answers into one outcome. It writes
+no file. Today its core only; planned: HTTP, which then leaves `ingest`.
+→ [gregoreo/gateway/README.md](../gregoreo/gateway/README.md), [ADR 0080](adr/0080-the-gateway.md)
+
 **Group commit.** Writing a whole batch (a scrape, a remote-write request)
 as one WAL record with one sync; a batch over 64 KiB is cut into several
 records. Each sample still has its own LSN. Not across requests: each is a
@@ -1076,7 +1087,7 @@ one inbound port, on a Unix domain socket (`--socket`): clients report facts,
 which `ingest` writes to the WAL or refuses. A connection is a *stream* of
 *frames*, and each frame becomes a batch for the store. It takes samples today.
 Planned: the other kinds (deliveries, check definitions, wall-clock ticks, TTL
-drops), each validated its own way, and HTTP leaving `ingest` for a gateway, a
+drops), each validated its own way, and HTTP leaving `ingest` for the *gateway*, a
 client of the port. Until then remote write and the text import go beside it.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [`port_server.py`](../gregoreo/ingest/adapters/port/port_server.py),
@@ -1855,7 +1866,8 @@ is always `.seg`; older segments become `.col`.
 
 **Settled (`Acknowledged.up_to`).** Of a reported fact: durable in the WAL, or
 needing no write, or *refused*. It never has to be sent again. What is settled of
-a *stream* is always a prefix of it.
+a *stream* is always a prefix of it. A request at the *gateway* is settled when all its
+samples are (*unsettled*).
 → [`port.md`](../gregoreo/facts/docs/port.md)
 
 **Severity (of a check, planned).** What a check's alert does beyond
@@ -2119,6 +2131,11 @@ centre stays on its fact). A wider screen draws the picture wider, never
 taller. → `query/application/svg_parts.py`,
 [gotcha](../gregoreo/query/docs/gotchas.md#an-svg-with-a-viewbox-scales-its-text-with-the-screen)
 
+**Table of ids (`IngestStream.Stream.ids`, `MAX_KNOWN`).** The *gateway*'s map from a series'
+labels, as the sender gave them, to the *series id* and replica number `ingest` told. One
+series spelled in two ways has two entries. It ends with the *stream*, holds at most
+`MAX_KNOWN` series and is cleared when full. → [ADR 0080](adr/0080-the-gateway.md)
+
 **Tentative decision.** A *decision* a check's *scratchpad* returns for a sample
 not yet durable, so it can be written in the same record as its sample.
 After the record is durable, `apply` decides the same one again and
@@ -2225,6 +2242,11 @@ local start opened but didn't read (older than the hot tail). Its first
 reader (`read_series`, `replay` below the hot tail) recovers it strictly
 and checks its frames, CRCs and header; its physical hash and chain are
 `verify`'s. Retention deletes one unread. → [ADR 0042](adr/0042-local-recovery.md)
+
+**Unsettled (`ingest_stream.Unsettled`).** Of a request at the *gateway*: some of its samples
+may not be written, as the *stream* ended or was silent before all were *settled*, or a
+series in use was dropped. The sender sends the whole request again, which writes nothing
+twice. Not *refused*, and not *blamed*. → [ADR 0080](adr/0080-the-gateway.md)
 
 **Verify (`gregoreo verify`, `verify_log`, `VerifyReport`).** The full check
 a local start skips: `python -m gregoreo verify --data DIR [--config DIR]`

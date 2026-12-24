@@ -1,6 +1,8 @@
 # 79. The ingest port is a stream of reported facts
 
-- Status: Accepted; the kinds DELIVERED and DELIVERY_FAILED are planned
+- Status: Accepted; the kinds DELIVERED and DELIVERY_FAILED are planned; amended
+  2026-12-24 by [0080](0080-the-gateway.md): the order a gateway keeps, and what it looks
+  labels up by
 - Date: 2026-12-24
 - Amends: [0037](0037-labels-normalized-at-ingest.md) (where the label rules
   live), [0044](0044-the-check-language-and-the-config-compiler.md)

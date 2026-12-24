@@ -784,6 +784,7 @@ gregoreo/
 ├── query/             # the shard explorer: ShardView, Explorer, SeriesCache, LiveShard, the page, explain
 ├── compact/           # the planned compaction process (compaction runs inside ingest today)
 ├── deliver/           # follows the audit, journals each notification; compose.py wires it
+├── gateway/           # the ingest port's client that will take HTTP over; its core only, no HTTP yet
 ├── verify/            # the read-only full check of a log, a tool, not a process
 ├── __init__.py        # a docstring; imports nothing from gregoreo
 └── __main__.py        # python -m gregoreo ingest | verify | explain | query | deliver
@@ -793,6 +794,7 @@ docs/bench/            # the latest master's benchmark charts, committed by CI; 
 
 [facts](../gregoreo/facts/README.md), [ingest](../gregoreo/ingest/README.md),
 [query](../gregoreo/query/README.md), [compact](../gregoreo/compact/README.md),
-[deliver](../gregoreo/deliver/README.md), [verify](../gregoreo/verify/README.md).
+[deliver](../gregoreo/deliver/README.md), [gateway](../gregoreo/gateway/README.md),
+[verify](../gregoreo/verify/README.md).
 
 How to test, benchmark and develop it: [docs/development.md](development.md).

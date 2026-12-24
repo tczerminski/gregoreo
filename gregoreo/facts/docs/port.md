@@ -491,12 +491,14 @@ mention of HTTP.
 - `/health`: a frame with no facts was acknowledged in time.
 - `/status`: 200 when no problem is open, 503 when one is, and 503 when there is
   no stream or its state is not complete yet.
-- The gateway looks labels up as the sender's bytes, so a series known to the
-  stream is neither decoded nor compared label by label.
+- What the gateway looks labels up by is its own choice. The sender's bytes are the
+  fastest: a series known to the stream is then neither decoded nor compared label by
+  label. The reference uses the decoded pairs, in the sender's order.
 - A sample joins the current block if it has its time and replica. Otherwise it
   starts a new one. So the samples keep the sender's order. When a request has
-  series with and without an id, the samples of one series keep their order
-  across the two kinds of frames.
+  series with and without an id, all its samples keep the sender's order across
+  the two kinds of frames, as one series can be spelled in two ways and the
+  gateway cannot tell. The reference then sends the whole request with labels.
 - The gateway keeps no queue on disk and repeats nothing: the sender does.
 
 ## Changing the protocol

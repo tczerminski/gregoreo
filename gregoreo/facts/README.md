@@ -4,7 +4,7 @@ The language every gregoreo process shares (ADR 0065). It is not a process:
 nothing runs here on its own. `domain/` is pure: nothing there reads a
 clock, a file or a socket. `infrastructure/` holds the shared formats and
 the log, so it reads and writes files, and nothing else here does.
-`ingest`, `query`, `compact` and `deliver` each keep their own model and
+`ingest`, `query`, `compact`, `deliver` and `gateway` each keep their own model and
 share only what is in this package.
 
 ## What it holds

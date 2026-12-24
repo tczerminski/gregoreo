@@ -291,6 +291,7 @@ rebuilt.
 | Role | Does | Today |
 |---|---|---|
 | `ingest` | writes, runs the checks; the only WAL writer, recording the events other processes report | a command (it also delivers today) |
+| `gateway` | takes HTTP from the senders and reports their samples to `ingest` through its port | its core only, started by no command; HTTP is still `ingest`'s ([ADR 0080](docs/adr/0080-the-gateway.md)) |
 | `verify` | reads every retained segment and checks it, read-only, beside `ingest` | a command |
 | `compact` | rewrites closed segments as `.col` | runs in a child of `ingest`; its own process is planned |
 | `query` | the shard explorer: explains alerts from the audit, with charts, as a page, an API and a live stream; later dashboards and the Prometheus query API, from its own read-optimized indexes | a command, read-only beside `ingest` ([ADR 0045](docs/adr/0045-query-process-and-explain.md)); PromQL planned |
@@ -310,7 +311,8 @@ per process, each with its own README
 ([ADR 0065](docs/adr/0065-one-directory-per-process.md)):
 [facts](gregoreo/facts/README.md) (the language they share),
 [ingest](gregoreo/ingest/README.md), [query](gregoreo/query/README.md),
-[compact](gregoreo/compact/README.md), [deliver](gregoreo/deliver/README.md) and the read-only tool
+[compact](gregoreo/compact/README.md), [deliver](gregoreo/deliver/README.md),
+[gateway](gregoreo/gateway/README.md) and the read-only tool
 [verify](gregoreo/verify/README.md).
 
 ```mermaid

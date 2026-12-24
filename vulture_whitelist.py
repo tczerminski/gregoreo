@@ -61,6 +61,10 @@ encode_catalog  # catalog: a DEFINITIONS payload, against decode_catalog
 drop_series  # an operator's drop: the ingest port will call it once it takes one
 subscribe  # a check added at runtime: checks as facts in the WAL settle whether it stays
 
+# The gateway's core, ahead of its HTTP side, which will call it (ADR 0080). The name goes
+# from here with its first caller.
+settle  # IngestStream.settle: a write request's samples; the tests call it until then
+
 # The port's protocol, ahead of `ingest` taking every kind of its frames. The name
 # goes from here when the port uses it.
 NOT_OWED  # port.RefusalCode 13: a planned report of a delivery is refused with it

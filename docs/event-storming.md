@@ -17,7 +17,8 @@ commands from `TimeSeriesStore`.
 
 A dashed border means planned, not built yet: escalations, cold storage,
 the `compact`, `downsample`, `audit` and `deliver` processes reporting
-events to `ingest` (`deliver` exists and only journals), hash-linked
+events to `ingest` (`deliver` exists and only journals), the gateway's
+HTTP, hash-linked
 audit chunks, the query side's PromQL (ADR 0032, ADR 0019 and ADR 0031,
 amendments of 2026-12-13), the check language
 with its watermark and config compiler (ADR 0044), notification adapters,
@@ -85,6 +86,12 @@ frame one `append_batch`, so what follows is the same whichever way a sample cam
 frame, the `Stream` tells its client what changed in the open problems and in what
 is owed (section 8).
 
+The gateway (ADR 0080) is a client of that port. Its `IngestStream` settles a request:
+`pack` makes frames of its samples, all by id or all with labels, and each is acknowledged
+before the next is sent. An end, silence or a dropped series leaves the request unsettled,
+and its sender repeats it. The core exists; its HTTP, and with it the way from the senders
+to it, is planned.
+
 Scraping clusters (ADR 0034, ADR 0073): before the registry sees a sample, `ScrapingLeaders`
 decides whether it is its cluster's leader's. A non-leader's is dropped and
 answered as accepted; the first replica of a cluster is elected, and one
@@ -118,6 +125,9 @@ flowchart LR
   client([HTTP client, text format]):::actor --> serve
   serve --> append[append_batch]:::command
   reporter([client of the ingest port]):::actor --> portserver{{"PortServer: one whole frame per client in turn; a client with an unsent acknowledgement is not read; the log fails → exit 70 at once, no acknowledgement"}}:::policy
+  scraper -.-> gatewayhttp[HTTP of the gateway]:::planned
+  gatewayhttp -.-> gateway{{"IngestStream (gateway): a request → frames, one in flight; all settled → accepted or some refused; an end, silence or a dropped series → unsettled, the sender repeats; a blamed frame → never sent again"}}:::policy
+  gateway -.-> portserver
   portserver --> stream{{"Stream: each frame one append_batch; samples by id get their labels back; a frame that does not follow the page → the stream ends, nothing written"}}:::policy
   stream --> append
   append --> scraping{{"scraping cluster: the leader's sample → accept, replica label removed; no leader, or the leader silent past failover_timeout → elect the sender; another replica's → drop, answer 204"}}:::policy

@@ -6,7 +6,8 @@
   [0075](0075-a-log-reader-and-a-log-writer.md): the log's reader and its
   writer, rules 9 and 12; amended 2026-12-24 by
   [0079](0079-the-ingest-port-is-a-stream-of-facts.md): the ingest port over a
-  Unix domain socket exists
+  Unix domain socket exists; amended 2026-12-24 by
+  [0080](0080-the-gateway.md): a fifth process, `gateway`
 - Date: 2026-12-18
 - Amends: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (`deliver`'s journal is an adapter's output it resumes from, not a
