@@ -270,6 +270,10 @@ And where it reads something else:
   one. For a sender: escape newlines, as the format says.
 - **A blank before the name is no part of it.** `m 1` with a blank in front is `m`, where
   Prometheus keeps the blank in the name.
+- **`le` and `quantile` stay as they were written.** After `# TYPE m histogram` Prometheus reads
+  `le="1"` as `le="1.0"`, and `quantile` of a summary likewise. The gateway skips the TYPE line,
+  so it cannot know. For a sender: the same bucket sent as text and scraped by Prometheus can be
+  two series, `le="1"` and `le="1.0"`.
 
 ### No cap on the lines of a 400
 
