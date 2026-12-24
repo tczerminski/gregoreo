@@ -61,11 +61,11 @@ encode_catalog  # catalog: a DEFINITIONS payload, against decode_catalog
 drop_series  # an operator's drop: the ingest port over Unix domain sockets will call it
 subscribe  # a check added at runtime: checks as facts in the WAL settle whether it stays
 
-# The port's protocol, ahead of `ingest` serving it: its frames have a codec, and
-# nothing opens a connection yet. Each name goes from here when the port uses it.
+# The port's protocol, ahead of `ingest` serving it: its frames have a codec and
+# become batches (ingest/application/stream.py), and nothing opens a connection
+# yet. Each name goes from here when the port uses it.
 check_opening  # port_codec: a connection's first 8 bytes, which the port will check
 padding  # port_codec.Head: how many zeros the port will read after a body
-refusal_code  # admission: the port will tell a client why a sample is refused
 NOT_OWED  # port.RefusalCode 13: a planned report of a delivery is refused with it
 
 # Records: provenance kept beside the files it describes, and a value a

@@ -58,11 +58,12 @@ class Problem:
 
 @dataclass(frozen=True, slots=True)
 class StatusView:
-    """What `GET /status` shows, as the store had it at one moment: the open
-    problems and the numbers their impact is computed from.
+    """What `GET /status` shows and a client of the ingest port is told, as the
+    store had it at one moment: the open problems and the numbers their impact
+    is computed from.
 
-    Built by the store (TimeSeriesStore.status_view) for each request, between
-    two writes, so it is never stale and needs no word on how old it is.
+    Built by the store (TimeSeriesStore.status_view) for each request or frame,
+    between two writes, so it is never stale and needs no word on how old it is.
     Immutable: `quarantined_alerts` is a read-only mapping. Here, in the
     domain, and not in ingest/adapters/remote_write/status.py next to its
     rendering: the store builds it, and the application layer imports nothing

@@ -77,6 +77,11 @@ active one) and each series' newest sample (ADR 0042), so a resend of an
 older sample is refused as late (`OutOfOrderSample`), live and after a
 restart alike.
 
+The ingest port (planned: nothing listens on it yet): a client reports samples
+in frames, and a `Stream`, one per connection, makes each frame one
+`append_batch`, so what follows is the same whichever way a sample came
+([port.md](../gregoreo/facts/docs/port.md)).
+
 Scraping clusters (ADR 0034, ADR 0073): before the registry sees a sample, `ScrapingLeaders`
 decides whether it is its cluster's leader's. A non-leader's is dropped and
 answered as accepted; the first replica of a cluster is elected, and one
@@ -109,6 +114,8 @@ flowchart LR
   rw --> serve{{"serve: one request at a time, one append_batch each; the log fails → exit 70 at once, no answer"}}:::policy
   client([HTTP client, text format]):::actor --> serve
   serve --> append[append_batch]:::command
+  reporter([client of the ingest port]):::planned -.-> stream{{"Stream: each frame one append_batch; samples by id get their labels back; a frame that does not follow the page → the stream ends, nothing written"}}:::planned
+  stream -.-> append
   append --> scraping{{"scraping cluster: the leader's sample → accept, replica label removed; no leader, or the leader silent past failover_timeout → elect the sender; another replica's → drop, answer 204"}}:::policy
   scraping --> leaders[ScrapingLeaders]:::aggregate
   leaders --> changed[ScrapingLeaderChanged]:::event

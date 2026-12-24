@@ -1881,6 +1881,24 @@ class TimeSeriesStore:
             self.pending[0].lsn if self.pending else None,
         )
 
+    def series_labels(self, series_id: int) -> Labels | None:
+        """Read-only: the labels of the series with this id, None once it was dropped;
+        KeyError for an id never given to a series.
+
+        The two are told apart by the counter alone: ids are never reused (docs/adr/0030),
+        so one below it that is not here had a series once."""
+        try:
+            return self._registry.labels_of(SeriesId(series_id))
+        except KeyError:
+            if 0 < series_id < self._registry.next_id:
+                return None
+            raise
+
+    @property
+    def scrapers(self) -> ScrapersConfig | None:
+        """The scrapers' config in force, None for none."""
+        return self._scraping_leaders.config
+
     def subscribe(self, projection: Projection) -> None:
         """Attach a new projection: warm it up from history, then keep it live.
 

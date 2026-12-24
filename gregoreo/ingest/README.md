@@ -14,6 +14,8 @@ shard per process, one `ingest` per data directory.
 - `application/`: the store (`store.py`, `TimeSeriesStore`), its port to the
   log (`ports.py`), a batch's
   admission (`admission.py`), the checks' decisions on it (`deciding.py`),
+  the ingest port's side of one connection, each frame a batch (`stream.py`,
+  `Stream`),
   delivery inside `ingest` with its `Notifier` port (`delivery.py`), and
   the shard's config (`config.py`, `load_config`).
 - `infrastructure/`: the log's writer (`log_writer.py`, `LogWriter`),
@@ -59,7 +61,8 @@ so it needs the codec as long as `ingest` does either. Two more are in
 
 - In: HTTP (remote write and the text import). The planned way in is one
   ingest port over Unix domain sockets, where the other processes report
-  their facts; it does not exist yet.
+  their facts. Its frames already become batches (`application/stream.py`);
+  the adapter that listens on a socket does not exist yet.
 - Out: the `Notifier` port. `ingest` runs with `Refusing`, so every alert
   stays owed and `/status` shows `delivery_failing` (ADR 0039).
 - Inside: the store's log port, `EventLog[Encoded]`

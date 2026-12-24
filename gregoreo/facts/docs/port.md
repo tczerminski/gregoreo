@@ -130,10 +130,15 @@ WAL and the rest not.
 
 `ingest` may write several waiting frames, of one stream or of many, with one
 sync, and then acknowledge each. The samples written, their order and the checks'
-decisions are the same as if it had taken the frames one by one. What a client is
-told of a sample already written (accepted, or code 7), and where a segment ends
-or retention runs, may differ. `ingest` never waits for more frames to come. So
-under load small frames share syncs, and an idle `ingest` answers at once.
+decisions are the same as if it had taken the frames one by one, but for this:
+
+- where a segment ends may differ, and with it what a client is told of a sample
+  at a time already written: accepted, or code 7 or 8;
+- where retention runs may differ, and with it which series it drops. Then those
+  series' ids and alerts differ too, and so does which samples by id get code 14.
+
+`ingest` never waits for more frames to come. So under load small frames share
+syncs, and an idle `ingest` answers at once.
 
 A frame may hold no facts: LENGTH 0 for the two kinds of samples, a COUNT of 0
 for the two of delivery. It is acknowledged like any other and takes no number. A client sends one when it has nothing to report and wants

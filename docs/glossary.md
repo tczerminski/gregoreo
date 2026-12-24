@@ -1077,8 +1077,9 @@ drops, later acknowledgements) that become facts in the WAL or a refusal
 with diagnostics, each kind validated its own way (the admission gate,
 the analyzer). Adapters translate protocols into submissions: remote
 write and the text import for samples today, files for definitions. Its
-protocol is written down, and its *frames* have a codec; `ingest` does not
-listen on it yet. → [`port.md`](../gregoreo/facts/docs/port.md),
+protocol is written down, its *frames* have a codec, and a *stream* of them
+becomes batches for the store; `ingest` does not listen on it yet.
+→ [`port.md`](../gregoreo/facts/docs/port.md),
 [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
 "Decision 7: one ingest port"
 
@@ -2079,11 +2080,12 @@ one zstd frame cut into `COL_RECORD_TARGET`-sized records: RECORDS holds
 every record that isn't samples, FRAME says how to interleave them with
 samples to rebuild the segment. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Stream (of the port, `port.StreamEnded` ends one).** The facts of one
+**Stream (of the port, `Stream`; `port.StreamEnded` ends one).** The facts of one
 connection to the *ingest port*, in the order sent. It ends with the
 connection and is never resumed; *series ids* and replica numbers told in it
 hold until it ends. No order holds between two streams.
-→ [`port.md`](../gregoreo/facts/docs/port.md)
+→ [`port.md`](../gregoreo/facts/docs/port.md),
+[`ingest/application/stream.py`](../gregoreo/ingest/application/stream.py)
 
 **Stretched plot (`svg_parts.stretched`, `svg_parts.share`).** The inner SVG
 of a chart or a time strip: the layout's viewBox drawn across the whole
