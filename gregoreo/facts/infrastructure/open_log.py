@@ -25,7 +25,7 @@ from gregoreo.facts.infrastructure.catalog import (
     stray_entry,
 )
 from gregoreo.facts.infrastructure.event_log import RecordType
-from gregoreo.facts.infrastructure.medium import Medium, RecordFile, closed_on_failure
+from gregoreo.facts.infrastructure.medium import Medium, RecordFile, close_all, closed_on_failure
 from gregoreo.facts.infrastructure.segments import (
     COL_SUFFIX,
     SEGMENT_PREFIX,
@@ -296,9 +296,6 @@ class OpenLog:
         return self.catalog, self.audit
 
     def close(self) -> None:
-        """Close every file held; a second close is nothing."""
-        self.segments.close()
-        if self.catalog is not None:
-            self.catalog.close()
-        if self.audit is not None:
-            self.audit.close()
+        """Close every file held, also when closing one fails (close_all); a second
+        close is nothing."""
+        close_all((self.segments, self.catalog, self.audit))

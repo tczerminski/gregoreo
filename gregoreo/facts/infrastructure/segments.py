@@ -25,7 +25,7 @@ from gregoreo.facts.infrastructure.event_log import (
     decode_segment_header,
     hash_record,
 )
-from gregoreo.facts.infrastructure.medium import RecordFile
+from gregoreo.facts.infrastructure.medium import RecordFile, close_all
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 
 # What a segment's file name is made of (segment_name), and read back by.
@@ -427,9 +427,8 @@ class RetainedSegments:
         file.close()
 
     def close(self) -> None:
-        """Close every segment's file."""
-        for file in self._files.values():
-            file.close()
+        """Close every segment's file, also when closing one fails (close_all)."""
+        close_all(self._files.values())
 
     # --- the reads over segments alone
 

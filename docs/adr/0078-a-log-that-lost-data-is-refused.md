@@ -8,7 +8,8 @@
   [0027](0027-snapshot-at-the-start-of-each-segment.md) (where the segment
   before an unfinished one ends),
   [0042](0042-local-recovery.md) (the active segment's file),
-  [0075](0075-a-log-reader-and-a-log-writer.md) ("Known limits")
+  [0075](0075-a-log-reader-and-a-log-writer.md) ("Known limits"; what a closed
+  writer answers; a close that fails)
 
 ## Context
 
@@ -19,6 +20,11 @@ a start went on, and acknowledged data was gone without a word. In the fourth
 `ingest` refused and `gregoreo verify` said the log was sound.
 
 Each of them holds the proof that something is missing. Nobody looked at it.
+
+The writer had holes of its own. How far it was, was told by a flag and by
+attributes that were None until then, and each method asked another of them. So
+a closed writer still began and aborted a compaction and deleted a segment, on
+the medium. And a `close` that failed at one file left the ones after it open.
 
 ## Options
 
@@ -78,6 +84,49 @@ records appended to it are lost with its handle, as before.
 - Without the lock nothing changes: `query` appends nothing, and `verify` holds
   the missing file to the log read again (ADR 0042).
 
+### The writer is a state machine
+
+`LogWriter`'s lifecycle is one inner `Enum`, `_State`. It changes in one method,
+by one table.
+
+| State | `recover` | last event read | `finish_recovery` | `close` |
+|---|---|---|---|---|
+| NEW | READING | - | refused | CLOSED |
+| READING | READING | READ | refused | CLOSED |
+| READ | READING | - | WRITABLE; READING if it fails | CLOSED |
+| WRITABLE | READING | - | refused | CLOSED |
+| CLOSED | refused | - | refused | CLOSED |
+
+- From READING on, what `recover` alone makes known is answered
+  (`first_snapshot`, `replay_starts`), from READ on every read, and in WRITABLE
+  alone a write is taken. A refusal is a `RuntimeError`.
+- **`log_id` and `next_series_id` answer in READ**: they are reads, and known by
+  then. They were refused as writes are.
+- **`size` waits for READ** like any read, where it used to answer at once.
+- **The state is asked before the arguments.** A closed log says that it is
+  closed, whatever it was asked with.
+- **A `finish_recovery` that failed leads back to READING.** Some repairs are
+  made by then, and made again they could define a series twice. So the log is
+  read again first. Options were a sixth state, which would allow exactly what
+  READING does, or this. The cost: the reads that still answered after such a
+  failure are refused. No process asked them.
+- **What a READ log holds has no value before** (`_segments`, `_catalog`,
+  `_audit` are declared, not set). Options were None in each, checked at each
+  use, which is a second answer to "how far is this log?", or this. A read that
+  forgets to ask the state is an AttributeError, not an empty answer.
+
+### A close closes everything
+
+`close` of `RetainedSegments`, `OpenLog`, `LogReader` and `LogWriter` closes
+every file it holds, also when closing one fails, and raises the first failure
+with the later ones in its notes (`close_all`, `medium.py`).
+
+- **Options:** `contextlib.ExitStack` closes them all too, but raises the last
+  failure. And run while another error is handled, as after a creation that
+  failed, it drops that error from the first failure's context, so the reason
+  of it all is lost. An `ExceptionGroup` would have to be known to every caller
+  that catches `OSError`. A loop of ten lines is what is left.
+
 ## Consequences
 
 - **`ingest` stays down until someone looks.** That is the cost. Samples are
@@ -103,6 +152,10 @@ and delete of a roll, a creation, a drop and a catalog compaction, and `verify`
 with `ingest`'s next changes between any two of its calls.
 `tests/test_log_agreement.py` damages every file of a log in every way it knows
 and holds `verify` to whatever a start refuses.
+
+`tests/test_log_lifecycle.py` asks every public name of the writer in every
+state, takes every edge and draws whole lives, all held to one table.
+`tests/test_log_closing.py` fails the close of each file, and of each two.
 
 What would change this: a way to write the loss into the log as a fact
 (option 2), or replication, where a node could take the lost part from another.

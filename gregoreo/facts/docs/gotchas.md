@@ -430,13 +430,20 @@ root [gotchas](../../../docs/gotchas.md).
   over refuses too. Known from `recover()` alone, so answered during the
   replay: `first_snapshot`, `replay_starts`, and on a reader
   `catalog_entries` and `snapshot_of` a segment the replay skips.
+  A closed `LogWriter` refuses everything but `close` ("the log is closed").
 - **Why:** an empty answer reads as a true one: "no segment to compact" when
   there is one.
+- **Watch out:** over a torn active segment, `LogWriter.segments()` is refused
+  until `finish_recovery` has cut the tail ("WAL not recovered yet"), though the
+  other reads answer: the active segment has no end before that. And a
+  `finish_recovery` that failed is not called again: `recover()` first.
 - **Watch out:** `replay` is a generator, so it refuses at its first
   item, not at the call. And a `LogReader` refuses a second `recover()`,
   whatever became of the first: a log read again needs a new reader, which
   the writer's `recover` (`ingest`) makes each time.
-- **Where:** `LogReader._known`, `LogWriter._opened` (`ingest`); `tests/test_log_reader.py`.
+- **Where:** `LogReader._known`, `LogWriter._needs` (`ingest`); ADR
+  [0078](../../../docs/adr/0078-a-log-that-lost-data-is-refused.md);
+  `tests/test_log_reader.py`, `tests/test_log_lifecycle.py`.
 
 ### Every retained segment holds a file descriptor
 
