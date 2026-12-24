@@ -300,9 +300,10 @@ def test_an_http_port_that_cannot_be_had_closes_the_port_too() -> None:
     assert (port.closes, closes) == (1, [0])
 
 
-def test_a_failover_spans_http_the_port_and_a_restart(path: Path) -> None:
-    # One replica of a scraper over HTTP, the other by id on the port. Who leads is in the
-    # log, whichever way its samples came; a replica's number is of its stream alone.
+def test_a_failover_spans_two_streams_and_a_restart(path: Path) -> None:
+    # One replica of a scraper on a stream of its own for each sample, with labels, the
+    # other by id on one that stays. Who leads is in the log, whichever stream its samples
+    # came on; a replica's number is of its stream alone.
     medium, scrapers = MemoryMedium(), ScrapersConfig()
     ids: list[tuple[int, int]] = []  # as told: r2's series and number, stream by stream
     held: list[tuple[str, int, float]] = []
@@ -316,15 +317,15 @@ def test_a_failover_spans_http_the_port_and_a_restart(path: Path) -> None:
             scrapers.replica_label: replica,
         }
 
-    def run(steps: Callable[[http_ingest.IngestServer, socket.socket], Script]) -> None:
+    def run(steps: Callable[[socket.socket], Script]) -> None:
         """One life of `ingest` over the same log, and what the log holds after it."""
         nonlocal held, leaders
         store = open_test_store(medium, scrapers=scrapers)
 
-        def script(server: http_ingest.IngestServer) -> Script:
+        def script(_server: http_ingest.IngestServer) -> Script:
             client = _connected(path, OPENING)
             try:
-                yield from steps(server, client)
+                yield from steps(client)
             finally:
                 client.close()
             nonlocal held, leaders
@@ -337,14 +338,15 @@ def test_a_failover_spans_http_the_port_and_a_restart(path: Path) -> None:
 
         _serve(store, script, _port(store, path))
 
-    def over_http(server: http_ingest.IngestServer, time: int) -> Script:
-        """r1's sample, 1.0: taken with a 204 whether it leads or not."""
-        labels = ",".join(f'{k}="{v}"' for k, v in sent("a", "eu", "r1").items() if k[:3] != "__n")
-        client = _posted(server, f"up{{{labels}}} 1 {time}\n")
-        yield from _rounds(3)
-        answer, _ = received(client)
+    def on_another(time: int) -> Script:
+        """r1's sample, 1.0: taken with no refusal whether it leads or not."""
+        one = LabelledSeries(tuple(sent("a", "eu", "r1").items()), ((time, 1.0),))
+        client = _connected(path, OPENING + encode(LabelledSamples((one,))))
+        yield from _rounds(4)
+        ack = frames_of(received(client)[0])[-1]
         client.close()
-        assert b" 204 " in answer
+        assert isinstance(ack, Acknowledged)
+        assert ack.refused == ()
 
     def on_the_port(client: socket.socket, frame: Samples | LabelledSamples) -> Script:
         client.sendall(encode(frame))
@@ -369,24 +371,24 @@ def test_a_failover_spans_http_the_port_and_a_restart(path: Path) -> None:
         series, replica = ids[-1]
         return Samples((Block(time, replica, (2.0,), (series,)),))
 
-    def r1_leads(server: http_ingest.IngestServer, client: socket.socket) -> Script:
-        yield from over_http(server, 1_000)
+    def r1_leads(client: socket.socket) -> Script:
+        yield from on_another(1_000)
         yield from on_the_port(client, by_labels(1_000, ("a", "eu", "r2")))
         yield from on_the_port(client, by_id(11_000))  # r1 is not silent yet
 
-    def r1_falls_silent(server: http_ingest.IngestServer, client: socket.socket) -> Script:
+    def r1_falls_silent(client: socket.socket) -> Script:
         # Other clusters' replicas are named before it and after: the first takes the
         # number r2 had.
         yield from on_the_port(
             client, by_labels(21_000, ("b", "us", "r9"), ("a", "eu", "r2"), ("c", "ap", "r8"))
         )
-        yield from over_http(server, 21_000)  # it leads still
+        yield from on_another(21_000)  # it leads still
         yield from on_the_port(client, by_id(51_000))  # 30 s of silence, and not yet more
         yield from on_the_port(client, by_id(51_001))
-        yield from over_http(server, 51_001)
+        yield from on_another(51_001)
 
-    def r2_leads(server: http_ingest.IngestServer, client: socket.socket) -> Script:
-        yield from over_http(server, 61_000)
+    def r2_leads(client: socket.socket) -> Script:
+        yield from on_another(61_000)
         yield from on_the_port(client, by_labels(61_000, ("a", "eu", "r2")))
 
     run(r1_leads)
