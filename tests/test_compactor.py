@@ -72,7 +72,8 @@ from gregoreo.verify import verify_log
 from tests.background import in_background
 from tests.drawn_types import rule
 from tests.ingest_process import ROOT, Gateway, IngestProcess, series
-from tests.serving import post_body, serving_store
+from tests.port_client import labelled
+from tests.serving import port_serving
 from tests.stores import (
     compact_inline,
     disk_events,
@@ -1422,9 +1423,9 @@ def test_disk_compactor_reads_the_segment_files_of_its_directory(
     store.close()
 
 
-def test_a_build_larger_than_the_pipe_completes_while_requests_are_served(tmp_path: Path) -> None:
-    # Through HTTP, with the real child: its output, more than a pipe holds,
-    # is read as it comes, between requests.
+def test_a_build_larger_than_the_pipe_completes_while_frames_are_served(tmp_path: Path) -> None:
+    # Through the port, with the real child: its output, more than a pipe holds,
+    # is read as it comes, between frames.
     path, log_id, start = _segment(tmp_path, series=6000)
     assert len(encode(build_from_path(path, log_id, start))) > 2 * PIPE_BUFFER
     store = _disk(tmp_path)
@@ -1439,16 +1440,17 @@ def test_a_build_larger_than_the_pipe_completes_while_requests_are_served(tmp_pa
     vars(job)["close"] = closing
     col = compacted_name(start).removeprefix("wal/")
     served = 0
-    with serving_store(store, compactor=job) as (url, _, _):
+    with port_serving(store, compactor=job) as (client, _):
 
-        def compacted_after_a_request() -> bool:
+        def compacted_after_a_frame() -> bool:
             nonlocal served
             served += 1
-            assert post_body(url, f"during {served} {1000 + served}\n") == (204, "")
+            during = labelled(1000 + served, "during", value=served)
+            assert client.report(during).refused == ()
             names = _wal(tmp_path)
             return col in names and Path(path).name not in names
 
-        _until(compacted_after_a_request, "the .col")
+        _until(compacted_after_a_frame, "the .col")
         assert closes == []
     assert closes == [True]  # serve closed it as it returned
     assert _no_children()

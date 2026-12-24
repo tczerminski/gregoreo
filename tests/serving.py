@@ -13,11 +13,13 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future
 from typing import Any, NoReturn
 
+from gregoreo.ingest.adapters.port.port_server import PortServer, listen
 from gregoreo.ingest.adapters.remote_write import http_ingest
 from gregoreo.ingest.adapters.remote_write.http_ingest import PATH
 from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.application.store import TimeSeriesStore
 from tests.background import in_background
+from tests.port_client import PortClient, socket_directory
 
 # Seconds: only ever reached when a test is already failing, so long enough for
 # a machine running a test on every CPU.
@@ -68,6 +70,33 @@ def serving_store(
     finally:
         server.stop()
         serving.result(WAIT)
+
+
+@contextlib.contextmanager
+def port_serving(
+    store: TimeSeriesStore, **options: Any
+) -> Iterator[tuple[PortClient, Future[None]]]:
+    """`start_serving`, with a client of its port; stopped on exit, which must return
+    cleanly unless the log failed."""
+
+    def gone() -> NoReturn:
+        port.close()  # as the end of the process would: its clients hear the end
+        raise Exited
+
+    with socket_directory() as directory:
+        port = PortServer(store, listen(directory / "port"))
+        server, serving = start_serving(store, port_server=port, fail_stop=gone, **options)
+        try:
+            with PortClient.connected(directory / "port", timeout=WAIT) as client:
+                try:
+                    yield client, serving
+                finally:
+                    server.stop()  # and the client's end wakes an idle loop to see it
+        finally:
+            ended = serving.exception(WAIT)
+            server.server_close()
+        if not isinstance(ended, Exited):
+            serving.result()
 
 
 def woken_and_stopped(server: http_ingest.IngestServer) -> None:
