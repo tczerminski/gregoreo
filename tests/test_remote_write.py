@@ -7,7 +7,7 @@ text, so the branch coverage does not lean on the fuzz test (docs/adr/0024).
 
 Each test runs on `ingest`'s decoder and on the gateway's, which is a copy: a process
 imports no other's modules (docs/adr/0065), so nothing else holds the two together. The
-reference gives `ingest`'s `TimeSeries`, and two classes are never equal, so where the
+reference gives the gateway's `TimeSeries`, and two classes are never equal, so where the
 two meet they are compared as tuples.
 """
 
@@ -21,9 +21,9 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from gregoreo.gateway.adapters.http import remote_write as gateway_codec
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.ingest.adapters.remote_write import remote_write as ingest_codec
 from gregoreo.ingest.adapters.remote_write import snappy
-from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from tests.rw_reference import decode_write_request, encode_write_request
 
 _LABELS = st.lists(st.tuples(st.text(max_size=20), st.text(max_size=20)), max_size=5)

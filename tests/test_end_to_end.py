@@ -1,6 +1,6 @@
 """ingest → checks → query → deliver, as real processes on one host (ADR 0065).
 
-Samples enter `ingest` by remote write here, and by the ingest port in
+Samples enter by remote write to the gateway here, and by the ingest port in
 tests/test_port_process.py. `query` answers from the same data directory, and
 `deliver` follows its audit and appends each notification to its journal,
 which the test reads back.
@@ -22,7 +22,7 @@ from typing import IO, Any
 import pytest
 
 from gregoreo.ingest.application.config import load_config
-from tests.ingest_process import ROOT, IngestProcess, series
+from tests.ingest_process import ROOT, Gateway, IngestProcess, series
 from tests.test_query_http import get
 
 pytestmark = pytest.mark.process
@@ -159,18 +159,18 @@ def expected(version: str, states: tuple[str, str], timestamp: int, value: float
 
 
 def test_a_sample_is_shown_by_query_and_journaled_by_deliver(
-    tmp_path: Path, config: Path, data: Path
+    tmp_path: Path, config: Path, data: Path, gateway: Gateway
 ) -> None:
     [check] = load_config(config).checks
     journal = tmp_path / "journal.jsonl"
-    ingest = IngestProcess(config, data)
+    ingest = IngestProcess(config, data, gateway.path)
     deliver = start_deliver(data, journal)
     query = start("query", "--data", str(data), "--config", str(config), "--port", "0")
     try:
         url = listening(query)
         t = int(time.time() * 1000) - 60_000
-        assert ingest.write([series(SERIES, t, 0.95)]) == 204
-        assert ingest.write([series(SERIES, t + 15_000, 0.5)]) == 204
+        assert gateway.write([series(SERIES, t, 0.95)]) == 204
+        assert gateway.write([series(SERIES, t + 15_000, 0.5)]) == 204
         first, second = wait_for_lines(journal, 2, deliver)
         fired, resolved = transition(first), transition(second)
         assert fired.pop("lsn") == opening_lsn(url)
@@ -185,24 +185,26 @@ def test_a_sample_is_shown_by_query_and_journaled_by_deliver(
         killed(query, deliver, ingest)
 
 
-def _restarted(tmp_path: Path, config: Path, data: Path, torn: bytes) -> list[bytes]:
+def _restarted(
+    tmp_path: Path, config: Path, data: Path, gateway: Gateway, torn: bytes
+) -> list[bytes]:
     """Two lines journaled, `deliver` stopped, `torn` appended to its journal, a
     third firing written, `deliver` started again: the journal's bytes split
     at each `\\n` (its last piece, after the final one, left out)."""
     [check] = load_config(config).checks
     journal = tmp_path / "journal.jsonl"
-    ingest = IngestProcess(config, data)
+    ingest = IngestProcess(config, data, gateway.path)
     deliver = start_deliver(data, journal)
     again = None
     try:
         t = int(time.time() * 1000) - 60_000
-        assert ingest.write([series(SERIES, t, 0.95)]) == 204
-        assert ingest.write([series(SERIES, t + 15_000, 0.5)]) == 204
+        assert gateway.write([series(SERIES, t, 0.95)]) == 204
+        assert gateway.write([series(SERIES, t + 15_000, 0.5)]) == 204
         before = wait_for_lines(journal, 2, deliver)
         assert terminate(deliver)[0] == 0
         with journal.open("ab") as file:
             file.write(torn)
-        assert ingest.write([series(SERIES, t + 30_000, 0.95)]) == 204
+        assert gateway.write([series(SERIES, t + 30_000, 0.95)]) == 204
         again = start_deliver(data, journal)
         wait_for_lines(journal, 3 + (1 if torn else 0), again)
         assert terminate(again)[0] == 0
@@ -218,21 +220,23 @@ def _restarted(tmp_path: Path, config: Path, data: Path, torn: bytes) -> list[by
 
 
 def test_a_restarted_deliver_resumes_after_its_last_line(
-    tmp_path: Path, config: Path, data: Path
+    tmp_path: Path, config: Path, data: Path, gateway: Gateway
 ) -> None:
-    held = _restarted(tmp_path, config, data, b"")
+    held = _restarted(tmp_path, config, data, gateway, b"")
     assert len(held) == 3
 
 
-def test_deliver_resumes_after_a_torn_last_line(tmp_path: Path, config: Path, data: Path) -> None:
-    held = _restarted(tmp_path, config, data, TORN)
+def test_deliver_resumes_after_a_torn_last_line(
+    tmp_path: Path, config: Path, data: Path, gateway: Gateway
+) -> None:
+    held = _restarted(tmp_path, config, data, gateway, TORN)
     # The half line stands alone, sealed, and the third notification follows it whole.
     assert len(held) == 4
     assert held[2] == TORN
 
 
 def test_deliver_started_before_ingest_journals_its_first_write(
-    tmp_path: Path, config: Path, data: Path
+    tmp_path: Path, config: Path, data: Path, gateway: Gateway
 ) -> None:
     """`deliver` on a data directory no `ingest` has written yet: it follows
     an audit that does not exist, and journals the first firing once
@@ -249,9 +253,9 @@ def test_deliver_started_before_ingest_journals_its_first_write(
             assert deliver.poll() is None, stderr(deliver).read()
             assert time.monotonic() < deadline, "deliver did not open its journal"
             time.sleep(0.05)
-        ingest = IngestProcess(config, data)
+        ingest = IngestProcess(config, data, gateway.path)
         t = int(time.time() * 1000) - 60_000
-        assert ingest.write([series(SERIES, t, 0.95)]) == 204
+        assert gateway.write([series(SERIES, t, 0.95)]) == 204
         [line] = wait_for_lines(journal, 1, deliver)
         fired = transition(line)
         fired.pop("lsn")

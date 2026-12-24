@@ -41,10 +41,10 @@ from gregoreo.facts.domain.checks import AlertTransition, Check, Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.remote_write import http_ingest
 from gregoreo.ingest.adapters.remote_write.http_ingest import PATH, WRITE_PATH, TextParser
-from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.infrastructure import compactor
 from tests.background import in_background

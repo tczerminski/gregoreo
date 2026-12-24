@@ -21,7 +21,7 @@ import pytest
 from gregoreo.__main__ import main
 from tests.background import in_background
 from tests.explain_store import hot
-from tests.ingest_process import ROOT, IngestProcess, line_said, series
+from tests.ingest_process import ROOT, Gateway, IngestProcess, line_said, series
 from tests.test_live_shard import fired, wait_until
 from tests.test_query_http import get_json, tree
 
@@ -194,12 +194,12 @@ def test_an_os_error_after_binding_is_not_a_usage_error(
 
 
 @pytest.mark.process
-def test_query_beside_ingest_end_to_end(tmp_path: Path, config: Path) -> None:
+def test_query_beside_ingest_end_to_end(tmp_path: Path, config: Path, gateway: Gateway) -> None:
     """`ingest` and `query` as real processes on one data directory: a remote
-    write fires the check, and `query` shows the alert open."""
+    write to the gateway fires the check, and `query` shows the alert open."""
     data = tmp_path / "data"
     data.mkdir()
-    ingest = IngestProcess(config, data)
+    ingest = IngestProcess(config, data, gateway.path)
     query = subprocess.Popen(
         [
             *(sys.executable, "-m", "gregoreo", "query", "--data", str(data)),
@@ -217,7 +217,7 @@ def test_query_beside_ingest_end_to_end(tmp_path: Path, config: Path) -> None:
         assert line.startswith("gregoreo listening on 127.0.0.1:"), line
         url = "http://" + line.removeprefix("gregoreo listening on ").strip()
         now = int(time.time() * 1000)
-        assert ingest.write([series({"__name__": "temp", "host": "a"}, now, 0.95)]) == 204
+        assert gateway.write([series({"__name__": "temp", "host": "a"}, now, 0.95)]) == 204
 
         def open_alerts() -> list[Any]:
             alerts: list[Any] = get_json(url, "/api/shard")[1]["open_alerts"]

@@ -3,7 +3,7 @@ process, over the wire, as tests/test_answer_keys.py checks them in process.
 
 In process a chart's points are tuples and an answer is a dict; on the wire
 both are JSON, read back here: what a client gets is what is checked. Real
-processes (`-m process`): `ingest` takes samples by remote write that fire
+processes (`-m process`): the gateway takes samples by remote write that fire
 and resolve an alert, `query` serves the same data directory, and every
 route's answer is walked with the in-process test's walker and its table of
 documented keys, never with gregoreo's own output.
@@ -17,7 +17,7 @@ from urllib.parse import quote, urlencode
 
 import pytest
 
-from tests.ingest_process import IngestProcess, series
+from tests.ingest_process import Gateway, IngestProcess, series
 from tests.test_answer_keys import Seen, expected, walk
 from tests.test_end_to_end import CHECK, DEADLINE, SERIES, killed, listening, start, terminate
 from tests.test_query_http import get
@@ -47,19 +47,20 @@ def _episodes(url: str, count: int) -> list[dict[str, Any]]:
 
 def test_every_answer_read_from_the_query_process_holds_its_documented_keys(
     tmp_path: Path,
+    gateway: Gateway,
 ) -> None:
     config = tmp_path / "config"
     (config / "checks").mkdir(parents=True)
     (config / "checks" / "hot.json").write_text(json.dumps(CHECK))
     data = tmp_path / "data"
     data.mkdir()
-    ingest = IngestProcess(config, data)
+    ingest = IngestProcess(config, data, gateway.path)
     query = start("query", "--data", str(data), "--config", str(config), "--port", "0")
     try:
         url = listening(query)
         t = int(time.time() * 1000) - 60_000
         for i, value in enumerate([0.95, 0.5, 0.95, 0.5, 0.95]):
-            assert ingest.write([series(SERIES, t + i * 15_000, value)]) == 204
+            assert gateway.write([series(SERIES, t + i * 15_000, value)]) == 204
         episodes = _episodes(url, 2)
         seen = Seen({}, [])
         shard = _json(url, "/api/shard")

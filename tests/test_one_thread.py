@@ -6,11 +6,13 @@ them (`Threads:` in /proc/<pid>/status). The loop itself is
 tests/test_serve_loop.py's; here are its ends that only a process has: the
 exit codes, signals, a disk that fails.
 
+The samples come from clients of the port: `ingest` has as many connections at once as
+there are senders, where a gateway in front would make them one.
+
 A compaction is held by stopping its child (SIGSTOP), so what is asserted
 during one is not a matter of timing.
 """
 
-import argparse
 import contextlib
 import errno
 import functools
@@ -25,17 +27,12 @@ from typing import override
 
 import pytest
 
-from gregoreo.__main__ import ready
 from gregoreo.facts.domain import SampleAppended
-from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.facts.infrastructure.segments import base_of
-from gregoreo.ingest import open_store
-from gregoreo.ingest.adapters.remote_write.http_ingest import PATH, serve
-from gregoreo.ingest.application.config import load_config
-from gregoreo.ingest.application.delivery import Refusing
-from gregoreo.ingest.infrastructure.compactor import disk_compactor
+from gregoreo.facts.infrastructure.disk_medium import FileOps
+from gregoreo.ingest.adapters.remote_write.http_ingest import PATH
 from tests.background import in_background
-from tests.ingest_process import IngestProcess, series
+from tests.ingest_process import Gateway, IngestProcess, series
+from tests.port_client import PortClient, labelled, socket_directory
 from tests.proc import WAIT, sockets, status, threads, until
 from tests.stores import disk_events
 
@@ -55,9 +52,15 @@ def config(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def ingest(config: Path, tmp_path: Path) -> Iterator[IngestProcess]:
+def path() -> Iterator[Path]:
+    with socket_directory() as directory:
+        yield directory / "port"
+
+
+@pytest.fixture
+def ingest(config: Path, tmp_path: Path, path: Path) -> Iterator[IngestProcess]:
     (tmp_path / "data").mkdir()
-    process = IngestProcess(config, tmp_path / "data")
+    process = IngestProcess(config, tmp_path / "data", path)
     try:
         yield process
     finally:
@@ -65,13 +68,12 @@ def ingest(config: Path, tmp_path: Path) -> Iterator[IngestProcess]:
         process.proc.wait(WAIT)
 
 
-def _send(process: IngestProcess, sender: int, n: int) -> None:
-    """One request of one sample, value `n`, which must be answered 204. A sender's
-    `n` rises from each request to its next."""
-    labels = {"__name__": "load", "sender": str(sender)}
-    # Not the time now: a request takes a fifth of a millisecond, and a series'
-    # second sample with the timestamp of its first is refused (400).
-    assert process.write([series(labels, START_MS + n, n)]) == 204
+def _send(client: PortClient, sender: str, n: int) -> None:
+    """One frame of one sample, value `n`, which must be written. A sender's
+    `n` rises from each frame to its next."""
+    # Not the time now: a frame takes a fifth of a millisecond, and a series'
+    # second sample with the timestamp of its first is refused.
+    assert client.report(labelled(START_MS + n, sender, value=n)).refused == ()
 
 
 def _builds(pid: int) -> bool:
@@ -88,14 +90,14 @@ def _settled(child: int) -> str | None:
     return state if state in ("T", "Z", "gone") else None
 
 
-def _held_compaction(process: IngestProcess) -> tuple[int, int]:
+def _held_compaction(process: IngestProcess, client: PortClient) -> tuple[int, int]:
     """Write, as a sender no test uses, until a compaction builds, and stop its child:
-    the child's pid, and how many requests it took. That build now never ends by itself."""
+    the child's pid, and how many frames it took. That build now never ends by itself."""
     sent = 0
 
     def held() -> int | None:
         nonlocal sent
-        _send(process, -1, sent)
+        _send(client, "other", sent)
         sent += 1
         for child in map(int, filter(str.isdigit, os.listdir("/proc"))):
             # Only once it runs its own program: subprocess starts it with vfork, which
@@ -119,27 +121,30 @@ def _values(data: Path) -> set[float]:
     return {r.event.sample.value for r in disk_events(data) if isinstance(r.event, SampleAppended)}
 
 
-def test_ingest_has_one_thread_at_every_moment(ingest: IngestProcess) -> None:
+def test_ingest_has_one_thread_at_every_moment(ingest: IngestProcess, path: Path) -> None:
     assert threads(ingest.proc.pid) == 1  # bound, nothing served yet
 
     def sender(number: int) -> set[int]:
         seen = set()
-        for n in range(number, 200, 16):
-            _send(ingest, number, n)
-            seen.add(threads(ingest.proc.pid))
+        with PortClient.connected(path) as client:
+            for n in range(number, 200, 16):
+                _send(client, str(number), n)
+                seen.add(threads(ingest.proc.pid))
         return seen
 
     sending = [in_background(sender, number) for number in range(16)]
     assert set().union(*(future.result(2 * WAIT) for future in sending)) == {1}
-    _held_compaction(ingest)
-    assert threads(ingest.proc.pid) == 1
+    with PortClient.connected(path) as client:
+        _held_compaction(ingest, client)
+        assert threads(ingest.proc.pid) == 1
 
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
 def test_a_signal_while_idle_exits_0(
-    ingest: IngestProcess, tmp_path: Path, number: signal.Signals
+    ingest: IngestProcess, tmp_path: Path, path: Path, number: signal.Signals
 ) -> None:
-    _send(ingest, 0, 1)
+    with PortClient.connected(path) as client:
+        _send(client, "a", 1)
     assert ingest.terminate(number) == 0, "".join(ingest.lines)
     assert _values(tmp_path / "data") == {1.0}
 
@@ -148,8 +153,7 @@ def test_a_signal_while_idle_exits_0(
 def test_a_signal_in_the_middle_of_a_body_lets_the_request_finish_and_exits_0(
     ingest: IngestProcess, tmp_path: Path, number: signal.Signals
 ) -> None:
-    assert ingest.url is not None
-    host, port = ingest.url.removeprefix("http://").split(":")
+    host, port = ingest.listening().split(":")  # its own HTTP
     pid, idle = ingest.proc.pid, sockets(ingest.proc.pid)
     body = b'load{i="1"} 1\nload{i="2"} 2\n'  # stamped by ingest: now
     with socket.create_connection((host, int(port)), timeout=WAIT) as client:
@@ -171,10 +175,11 @@ def test_a_signal_in_the_middle_of_a_body_lets_the_request_finish_and_exits_0(
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
 def test_a_signal_during_a_compaction_exits_0_and_leaves_no_child(
-    ingest: IngestProcess, tmp_path: Path, number: signal.Signals
+    ingest: IngestProcess, tmp_path: Path, path: Path, number: signal.Signals
 ) -> None:
-    child, sent = _held_compaction(ingest)
-    assert ingest.terminate(number) == 0, "".join(ingest.lines)
+    with PortClient.connected(path) as client:
+        child, sent = _held_compaction(ingest, client)
+        assert ingest.terminate(number) == 0, "".join(ingest.lines)
     # Killed, not waited for. Reaped by ingest, or by the init of the container.
     until(lambda: status(child, "State") == "", "the child gone")
     assert _values(tmp_path / "data") == {float(n) for n in range(sent)}
@@ -201,37 +206,28 @@ class BrokenDisk(FileOps):
         super().close(fd)
 
 
-def broken_ingest(argv: list[str]) -> None:
-    """`python -m gregoreo ingest`'s composition over a BrokenDisk, its own `ready` and
-    compactor included (`main`'s DiskMedium takes no FileOps)."""
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--data", required=True)
-    parser.add_argument("--port", type=int, required=True)
-    args = parser.parse_args(argv)
-    with DiskMedium(args.data, base_of, ops=BrokenDisk()) as medium:
-        store = open_store(medium, load_config(args.config), Refusing())
-        serve(
-            store,
-            port=args.port,
-            ready=lambda server: ready(server, signal.signal, server.stop),
-            compactor=disk_compactor(store, args.data),
-        )
+# `ingest` over a BrokenDisk, with the arguments of `python -m gregoreo ingest`.
+BROKEN_INGEST = (
+    sys.executable,
+    "-c",
+    "import sys; from tests.ingest_process import ingest_over; "
+    "from tests.test_one_thread import BrokenDisk; ingest_over(BrokenDisk(), sys.argv[1:])",
+)
 
 
 def test_an_append_that_fails_exits_70_even_when_closing_would_hang(
-    config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    config: Path, tmp_path: Path, gateway: Gateway, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     broken, data = tmp_path / "broken", tmp_path / "data"
     monkeypatch.setenv(BROKEN, str(broken))
     data.mkdir()
-    script = "import sys; from tests.test_one_thread import broken_ingest as b; b(sys.argv[1:])"
-    process = IngestProcess(config, data, command=[sys.executable, "-c", script])
+    process = IngestProcess(config, data, gateway.path, command=BROKEN_INGEST)
+    labels = {"__name__": "load"}
     try:
-        _send(process, 0, 1)
+        assert gateway.write([series(labels, START_MS + 1, 1.0)]) == 204
         broken.touch()
-        with pytest.raises(OSError, match=r"closed connection|reset by peer"):
-            _send(process, 0, 2)  # no answer: its sender resends
+        # No acknowledgement, which a sender hears as a 503: it sends the sample again.
+        assert gateway.write([series(labels, START_MS + 2, 2.0)]) == 503
         assert process.proc.wait(WAIT) == 70
     finally:
         process.proc.kill()

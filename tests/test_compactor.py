@@ -71,7 +71,7 @@ from gregoreo.ingest.infrastructure.build_child import encode
 from gregoreo.verify import verify_log
 from tests.background import in_background
 from tests.drawn_types import rule
-from tests.ingest_process import ROOT, write
+from tests.ingest_process import ROOT, Gateway, IngestProcess, series
 from tests.serving import post_body, serving_store
 from tests.stores import (
     compact_inline,
@@ -1546,21 +1546,20 @@ def test_time_lapse_through_the_compactor_long() -> None:
     assert lapse.compactions > 100
 
 
-# --- the real child, over HTTP -----------------------------------------------------------
+# --- the real child, in a real process ---------------------------------------------------
 
 
 @pytest.mark.process
-def test_serve_writes_col_files(tmp_path: Path) -> None:
+def test_serve_writes_col_files(tmp_path: Path, gateway: Gateway) -> None:
     # `python -m gregoreo ingest` with tiny segments: `.col` files appear
     # (the real child builds them, by path) while batches flow.
-    from tests.ingest_process import IngestProcess, series
     from tests.kill_rule import write_config
 
     config = tmp_path / "config"
     write_config(config)
     data = tmp_path / "data"
     data.mkdir()
-    process = IngestProcess(config, data)
+    process = IngestProcess(config, data, gateway.path)
     try:
         n = timestamp = 0
 
@@ -1572,8 +1571,7 @@ def test_serve_writes_col_files(tmp_path: Path) -> None:
             # all the same, since the config's TTL is two seconds.
             timestamp = max(int(time.time() * 1000), timestamp + 1)
             batch = [series({"__name__": "load", "host": "h"}, timestamp, n)]
-            assert process.url is not None
-            assert write(process.url, batch) == 204
+            assert gateway.write(batch) == 204
             return any(name.endswith(".col") for name in os.listdir(data / "wal"))
 
         _until(compacted_any, "a .col")

@@ -2,7 +2,7 @@
 
 `encode_write_request(series)` returns the body a Prometheus would POST: a
 WriteRequest, snappy-compressed. It is the oracle for the hand-written decoder
-(gregoreo/ingest/adapters/remote_write/remote_write.py): it uses `google.protobuf` and
+(gregoreo/gateway/adapters/http/remote_write.py): it uses `google.protobuf` and
 cramjam, so the encoding is not written by the same hands as the decoding.
 
 Why descriptors and not protoc: a generated `_pb2.py` would be a checked-in
@@ -14,14 +14,27 @@ Imports nothing from pytest. The benchmark has its own copy
 one byte for byte by tests/test_stack.py.
 """
 
-from typing import Any
+from collections.abc import Sequence
+from typing import Any, Protocol
 
 import cramjam
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 
-from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 
 _F = descriptor_pb2.FieldDescriptorProto
+
+
+class Series(Protocol):
+    """What the encoder reads: the `TimeSeries` of the gateway's decoder, or of `ingest`'s,
+    of which the first is a copy (two classes that are never equal)."""
+
+    @property
+    def labels(self) -> tuple[tuple[str, str], ...]: ...
+    @property
+    def samples(self) -> tuple[tuple[int, float], ...]: ...
+    @property
+    def histograms(self) -> int: ...
 
 
 def _build_classes() -> dict[str, Any]:
@@ -78,7 +91,7 @@ def _build_classes() -> dict[str, Any]:
 _CLASSES = _build_classes()
 
 
-def encode_write_request(series: list[TimeSeries], *, snappy: bool = True) -> bytes:
+def encode_write_request(series: Sequence[Series], *, snappy: bool = True) -> bytes:
     """Encode `series` as a WriteRequest; snappy-compressed unless `snappy=False`."""
     request = _CLASSES["WriteRequest"]()
     for item in series:

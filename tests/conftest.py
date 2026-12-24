@@ -12,6 +12,7 @@ import pytest
 # (`examples`) and test them (tests/test_hypothesis_profiles.py).
 from tests.drawn_types import check_drawn_types
 from tests.hypothesis_profiles import load
+from tests.ingest_process import Gateway
 
 load()
 
@@ -92,6 +93,13 @@ def _files_closed() -> Iterator[None]:
 # still be failed for it. pytest collects at the end of the process too, and in
 # one process that fails the run; a pytest-xdist worker has sent its last report
 # by then, and the warning is lost.
+@pytest.fixture
+def gateway() -> Iterator[Gateway]:
+    """A gateway process that outlives each `ingest` a test starts at its path."""
+    with Gateway() as process:
+        yield process
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _garbage_collected_before_the_last_report() -> Iterator[None]:
     yield

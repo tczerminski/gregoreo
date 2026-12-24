@@ -25,8 +25,9 @@ from typing import NoReturn, override
 import pytest
 
 from gregoreo.__main__ import main
-from gregoreo.facts.domain import Recorded
+from gregoreo.facts.domain import DeliveryFailing, Recorded
 from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.port import LabelledSamples, LabelledSeries
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
@@ -39,10 +40,10 @@ from gregoreo.ingest.application.config import Config, Retention, load_config
 from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.verify import LogKeptMoving
 from tests.background import in_background
-from tests.ingest_process import IngestProcess, line_said, run_ingest, series, status, write
-from tests.port_client import PortClient, labelled, socket_directory
+from tests.ingest_process import Gateway, IngestProcess, line_said, run_ingest, series
+from tests.port_client import NO_FACTS, PortClient, labelled, socket_directory
 from tests.small_logs import without_record
-from tests.stores import log_of, open_disk_store
+from tests.stores import disk_events, log_of, open_disk_store
 
 CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
 
@@ -1091,29 +1092,32 @@ class Signals:
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
 def test_sigterm_closes_store_and_medium_and_returns_0(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path, number: signal.Signals
+    capsys: pytest.CaptureFixture[str],
+    config: Path,
+    data: Path,
+    short: Path,
+    number: signal.Signals,
 ) -> None:
-    signals = Signals()
-    result: list[int] = []
-    thread = threading.Thread(
-        target=lambda: result.append(main(ingest_argv(config, data), on_signal=signals)),
-        daemon=True,
-    )
-    thread.start()
+    signals, path = Signals(), short / "port"
+    argv = [*ingest_argv(config, data), "--socket", str(path)]
+    serving = in_background(main, argv, on_signal=signals)
     assert signals.installed.wait(10), "ingest did not bind within 10 s"
     assert set(signals.handlers) == {signal.SIGTERM, signal.SIGINT}
     err = line_said(lambda: capsys.readouterr().err)
     assert err.startswith("gregoreo listening on 127.0.0.1:")
     assert err.count("\n") == 1
-    url = "http://" + err.removeprefix("gregoreo listening on ").strip()
 
     now = int(time.time() * 1000)
-    assert write(url, [series({"__name__": "temp", "host": "a"}, now, 0.95)]) == 204
-    assert status(url)[0] == 503  # the alert can't go out: Refusing
+    with PortClient.connected(path, timeout=10) as client:
+        labels = (("__name__", "temp"), ("host", "a"))
+        hot = LabelledSamples((LabelledSeries(labels, ((now, 0.95),)),))
+        assert client.report(hot).refused == ()
+        # The alert can't go out: Refusing. Told before the next acknowledgement at the latest.
+        client.report(NO_FACTS)
+        assert [p.problem.kind for p in client.problems.values()] == ["delivery_failing"]
 
     signals.handlers[number](number, None)
-    thread.join(10)
-    assert result == [0]
+    assert serving.result(10) == 0
     # The store and the medium are closed: the directory is free, and holds the sample.
     with (
         DiskMedium(data, base_of) as medium,
@@ -1167,15 +1171,16 @@ def test_ingest_compacts_what_the_last_run_left(config: Path, data: Path) -> Non
 
 
 @pytest.mark.process
-def test_ingest_end_to_end(config: Path, data: Path) -> None:
-    """Write, kill -9, restart: /status agrees, and every 204'd sample is in the log."""
+def test_ingest_end_to_end(config: Path, data: Path, gateway: Gateway) -> None:
+    """Write, kill -9, restart: /status agrees with what it was and with the log, and every
+    204'd sample is in the log."""
     now = int(time.time() * 1000)
     sent = [({"__name__": "temp", "host": f"h{i}"}, now + i, 0.5 + i / 10) for i in range(6)]
-    first = IngestProcess(config, data)
+    first = IngestProcess(config, data, gateway.path)
     try:
         for labels, timestamp, value in sent:
-            assert first.write([series(labels, timestamp, value)]) == 204
-        code, before = first.status()
+            assert gateway.write([series(labels, timestamp, value)]) == 204
+        code, before = gateway.status()
     finally:
         first.kill9()
     # h4 (0.9) is not above the threshold, h5 (1.0) is: one alert, which
@@ -1183,9 +1188,9 @@ def test_ingest_end_to_end(config: Path, data: Path) -> None:
     assert code == 503
     assert [p["kind"] for p in before["problems"]] == ["delivery_failing"]
 
-    second = IngestProcess(config, data)
+    second = IngestProcess(config, data, gateway.path)
     try:
-        code, after = second.status()
+        code, after = gateway.status()
         assert code == 503
         assert after == before
     finally:
@@ -1202,17 +1207,20 @@ def test_ingest_end_to_end(config: Path, data: Path) -> None:
         }
         assert found == {(labels["host"], timestamp, value) for labels, timestamp, value in sent}
         assert len(store.pending) == 1
-        assert store.status_view().durable_lsn == after["durable_lsn"]
+    [failing] = [r.lsn for r in disk_events(data) if isinstance(r.event, DeliveryFailing)]
+    assert after["problems"][0]["since"]["lsn"] == failing
 
 
 @pytest.mark.process
-def test_second_ingest_on_the_same_data_exits_2(tmp_path: Path, config: Path, data: Path) -> None:
-    first = IngestProcess(config, data)
+def test_second_ingest_on_the_same_data_exits_2(
+    tmp_path: Path, config: Path, data: Path, gateway: Gateway
+) -> None:
+    first = IngestProcess(config, data, gateway.path)
     try:
         before = tree(tmp_path)
-        second = run_ingest(config, data)
+        second = run_ingest(config, data, gateway.path)
         assert tree(tmp_path) == before
-        assert first.status()[0] == 200  # the first one serves on
+        assert gateway.status()[0] == 200  # the first one serves on
     finally:
         exit_code = first.terminate()
     assert (second.returncode, second.stdout, second.stderr) == (
@@ -1226,7 +1234,7 @@ def test_second_ingest_on_the_same_data_exits_2(tmp_path: Path, config: Path, da
 @pytest.mark.process
 def test_bad_data_directory_exits_2_in_a_real_process(tmp_path: Path, config: Path) -> None:
     before = tree(tmp_path)
-    result = run_ingest(config, tmp_path / "nowhere")
+    result = run_ingest(config, tmp_path / "nowhere", tmp_path / "port")
     assert result.returncode == 2
     assert result.stderr.count("\n") == 1
     assert str(tmp_path / "nowhere") in result.stderr

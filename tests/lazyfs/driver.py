@@ -14,7 +14,8 @@ on command: `lazyfs::clear-cache` through its faults FIFO. Each cut:
 2. check the log left by the previous cut (as test_kill9 does: every
    acknowledged batch present, unless retention may have deleted it as a
    prefix; nothing unsent), with a fresh mount, so nothing cached survives;
-3. start `python -m gregoreo ingest` with --data on the mount, send batches
+3. start `python -m gregoreo ingest` with --data on the mount, send batches to
+   the gateway beside it, which lives through every cut and holds nothing
    (rolls of 1 KiB segments and a 2 s retention, as test_kill9);
 4. at a seeded random moment, cut the power: SIGSTOP ingest, clear LazyFS's
    cache and wait for LazyFS to say it is done, then SIGKILL ingest;
@@ -43,9 +44,9 @@ already in LazyFS completes (as a disk completes a write in flight), but
 no thread runs another line, so no acknowledgement leaves after the clear.
 
 The mutants (GREGOREO_LAZYFS_MUTANT, read here only): ingest's composition
-run in this file's `ingest` command over a `FileOps` subclass that skips one
-durability step, to show whether LazyFS catches the bug. No production code
-is patched; the variable is not read by gregoreo.
+(tests/ingest_process.py, `ingest_over`) run in this file's `ingest` command over a
+`FileOps` subclass that skips one durability step, to show whether LazyFS
+catches the bug. No production code is patched; the variable is not read by gregoreo.
 
 - `skip-segment-fsync`: a segment (a `.seg`) is synced only when the next
   file of wal/ is created; a `.col`, the catalog and the audit log are synced
@@ -93,17 +94,11 @@ from gregoreo.facts.infrastructure.wal import WriteAheadLog
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))  # run as a script: `tests` must import as a package
 
-from gregoreo.__main__ import ready  # noqa: E402
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps  # noqa: E402
 from gregoreo.facts.infrastructure.segments import SEGMENT_SUFFIX, base_of  # noqa: E402
 from gregoreo.facts.infrastructure.wal import encode_record  # noqa: E402
-from gregoreo.ingest import open_store  # noqa: E402
-from gregoreo.ingest.adapters.remote_write.http_ingest import serve  # noqa: E402
-from gregoreo.ingest.application.config import load_config  # noqa: E402
-from gregoreo.ingest.application.delivery import Refusing  # noqa: E402
-from gregoreo.ingest.infrastructure.compactor import disk_compactor  # noqa: E402
 from tests.background import in_background  # noqa: E402
-from tests.ingest_process import IngestProcess  # noqa: E402
+from tests.ingest_process import GREGOREO, Gateway, IngestProcess, ingest_over  # noqa: E402
 from tests.kill_rule import check, recovered, sent_batches, write_config  # noqa: E402
 
 LAZYFS = "/opt/lazyfs/lazyfs"
@@ -218,35 +213,6 @@ class SkipTruncateSync(FileOps):
 
 
 SHRINK_MUTANTS: dict[str, type[FileOps]] = {"skip-truncate-sync": SkipTruncateSync}
-
-
-def ingest_mutant(argv: list[str]) -> None:
-    """`python -m gregoreo ingest`'s composition over the mutant named in MUTANT.
-
-    Not `gregoreo.__main__.main`: its DiskMedium takes no FileOps, and
-    patching it would be patching production code. The refusals and exit
-    codes of __main__ are left out; a mutant run only needs the store, the
-    server, the listening line IngestProcess waits for and the stop on SIGTERM.
-    """
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--data", required=True)
-    parser.add_argument("--port", type=int, required=True)
-    args = parser.parse_args(argv)
-    ops = MUTANTS[os.environ[MUTANT]]()
-    with DiskMedium(args.data, base_of, ops=ops) as medium:
-        store = open_store(medium, load_config(args.config), Refusing())
-        # __main__'s own `ready`: the listening line, and SIGTERM stopping
-        # the server as in production (the final start terminates it and
-        # expects 0). And its compactor: the run waits for a `.col` (COL_CUTS),
-        # and the mutant must fail the rule, not that wait.
-        serve(
-            store,
-            "127.0.0.1",
-            args.port,
-            ready=lambda server: ready(server, signal.signal, server.stop),
-            compactor=disk_compactor(store, args.data),
-        )
 
 
 # --- LazyFS ----------------------------------------------------------------------
@@ -431,11 +397,11 @@ def power_cut(process: IngestProcess, lazyfs: LazyFS) -> None:
 # --- the run ---------------------------------------------------------------------
 
 
-def run(seed: int, cuts: int) -> int:
+def run(seed: int, cuts: int, gateway: Gateway) -> int:
     mutant = os.environ.get(MUTANT)
     if mutant is not None and mutant not in MUTANTS:
         raise SystemExit(f"{MUTANT}={mutant}: one of {sorted(MUTANTS)}")
-    command = None if mutant is None else [sys.executable, __file__, "ingest"]
+    command = [*GREGOREO, "ingest"] if mutant is None else [sys.executable, __file__, "ingest"]
     print(f"seed {seed}, {cuts} cuts, medium: {mutant or 'DiskMedium'}", flush=True)
     work = Path(tempfile.mkdtemp(prefix="lazyfs-"))
     config = work / "config"
@@ -466,11 +432,11 @@ def run(seed: int, cuts: int) -> int:
                     flush=True,
                 )
             if cut == cuts:
-                final = IngestProcess(config, data, command=command)
+                final = IngestProcess(config, data, gateway.path, command=command)
                 # 503: the check fired and its alerts are pending (Refusing);
                 # from /status, as tests/test_kill9.py, since the TTL deletes
                 # the segment of the one DeliveryFailing fact.
-                code, body = final.status()
+                code, body = gateway.status()
                 assert code == 503, body
                 assert [p["kind"] for p in body["problems"]] == ["delivery_failing"], body
                 assert final.terminate() == 0, "".join(final.lines)
@@ -479,19 +445,21 @@ def run(seed: int, cuts: int) -> int:
                 # 20 ms of Popen, before the interpreter can reach the bind,
                 # so `unbound_cuts` below can't flake; the others within
                 # the time the last start took (as tests/test_kill9.py).
-                process = IngestProcess(config, data, wait=False, command=command)
+                process = IngestProcess(config, data, gateway.path, wait=False, command=command)
                 first = cut == min(STARTUP_CUTS)
                 time.sleep(rng.uniform(0.0, 0.02 if first else startup))
                 power_cut(process, lazyfs)
                 # After the kill, the drain thread has read every line: no
                 # listening line means it was cut before it bound.
-                unbound_cuts += process.url is None
+                unbound_cuts += process.address is None
             else:
                 started = time.monotonic()
-                process = IngestProcess(config, data, command=command)
+                process = IngestProcess(config, data, gateway.path, command=command)
                 startup = time.monotonic() - started
                 stop = threading.Event()
-                sending = in_background(sent_batches, process, cut, len(out["sent"]), stop, out)
+                sending = in_background(
+                    sent_batches, gateway, process, cut, len(out["sent"]), stop, out
+                )
                 try:
                     time.sleep(rng.uniform(0.1, 0.8))
                     if cut in COL_CUTS:
@@ -617,7 +585,7 @@ def shrink() -> int:
 
 def main(argv: list[str]) -> int:
     if argv[:1] == ["ingest"]:
-        ingest_mutant(argv[1:])
+        ingest_over(MUTANTS[os.environ[MUTANT]](), argv[1:])
         return 0
     parser = argparse.ArgumentParser(prog="driver.py")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -634,7 +602,8 @@ def main(argv: list[str]) -> int:
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if args.command == "shrink":
         return shrink()
-    return run(args.seed, args.cuts)
+    with Gateway() as gateway:
+        return run(args.seed, args.cuts, gateway)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,6 @@ holds while the other side reads, and a stream that finds a killed `ingest` agai
 """
 
 import json
-import sys
 import time
 from collections.abc import Iterator
 from functools import partial
@@ -41,12 +40,11 @@ def test_large_requests_and_a_killed_ingest_lose_and_repeat_nothing(
     (config / "checks" / "hot.json").write_text(json.dumps(CHECK))
     data.mkdir()
     start = int(time.time() * 1000) - 60_000  # inside the retention
-    command = [sys.executable, "-m", "gregoreo", "ingest", "--socket", str(path)]
     requests = [
         [(LABELS, start + n, 0.5) for n in range(first, first + COUNT)]
         for first in (0, COUNT, 2 * COUNT)
     ]
-    running: list[IngestProcess] = [IngestProcess(config, data, command=command)]
+    running: list[IngestProcess] = [IngestProcess(config, data, path)]
     stream = IngestStream(partial(connect, path, 10.0))
     try:
         assert stream.settle(requests[0]) == Accepted()
@@ -54,7 +52,7 @@ def test_large_requests_and_a_killed_ingest_lose_and_repeat_nothing(
         running[0].kill9()
         assert isinstance(stream.settle(requests[2]), Unsettled)
         assert isinstance(stream.state(), Unknown)
-        running.append(IngestProcess(config, data, command=command))
+        running.append(IngestProcess(config, data, path))
         assert stream.settle(requests[2]) == Accepted()
         assert stream.settle(requests[1]) == Accepted()  # a repeat: all of it is there
         assert running[1].terminate() == 0

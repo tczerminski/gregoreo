@@ -165,12 +165,12 @@ from gregoreo.facts.infrastructure.wal import (
 from gregoreo.gateway.adapters.http import remote_write as gateway_codec
 from gregoreo.gateway.adapters.http import snappy as gateway_snappy
 from gregoreo.gateway.adapters.http import text_format
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.gateway.domain.packing import ReportedSample
 from gregoreo.ingest.adapters.remote_write import remote_write as ingest_codec
 from gregoreo.ingest.adapters.remote_write import snappy as ingest_snappy
 from gregoreo.ingest.adapters.remote_write.http_ingest import Refused, TextParser
 from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request as decode_request
-from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.adapters.remote_write.status import series_text
 from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.domain.label_rules import normalize_labels
