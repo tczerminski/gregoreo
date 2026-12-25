@@ -280,7 +280,14 @@ COUNT `u32`, then COUNT facts. Each says that sending one notification failed:
 
 The client cuts the two texts. A longer one is code 4.
 
-`ingest` writes only the first failure of an outage. The others are settled
+**The delivery problem.** A DELIVERY_FAILED that is written opens it (PROBLEM_OPEN with ABOUT 1 and
+SUBJECT `deliver`), and any accepted DELIVERED closes it, whichever notification that names. So a client
+reports what went out first and the failure last, and sends no DELIVERED of a later
+notification until its sink works again. A client that reports the failure of the fifth of ten first, and then
+the four that went out, closes the problem it has just opened: `/status` is 200 while its receiver is
+down, until something has been owed for 60 seconds.
+
+`ingest` writes only the first failure while the problem is open. The others are settled
 without a write. So only one that would be written can be too large for the log (code 12);
 the next one that is owed then takes its place.
 
