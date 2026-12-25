@@ -186,6 +186,19 @@ def test_a_check_s_name_too_long_for_the_port_exits_2_and_creates_nothing(
     assert tree(tmp_path) == before
 
 
+def test_a_check_s_name_that_is_not_unicode_text_exits_2_and_creates_nothing(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
+) -> None:
+    # JSON can spell half of a surrogate pair, and UTF-8 cannot. Taken, such a name got as
+    # far as the first record that names the check: a traceback, with a log already made.
+    half = {"type": "threshold", "name": "a\ud800", "matcher": {"a": "b"}, "threshold": 1}
+    (config / "checks" / "half.json").write_text(json.dumps(half))
+    before = tree(tmp_path)
+    err = refused(capsys, ingest_argv(config, data))
+    assert str(config / "checks" / "half.json") in err
+    assert tree(tmp_path) == before
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
 def test_unreadable_config_exits_2_and_creates_nothing(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
