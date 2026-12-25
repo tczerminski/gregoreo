@@ -212,6 +212,15 @@ class Beside(RuleBasedStateMachine):
                 self._reach("killed with lines nobody reported")
             self._deliver_starts()
 
+    @rule(moved=_MOVED, config=st.sampled_from(CONFIGS))
+    def checks_change_with_a_frame_in_flight(
+        self, moved: dict[str, float], config: tuple[str, ...]
+    ) -> None:
+        """What is in flight may be superseded, which the steps above seldom come to."""
+        self.deliver_polls(moved, ["away"], 0, None)
+        self.ingest_starts_again(config)
+        self.deliver_polls(moved, ["settled"], 0, None)
+
     # --- what holds ----------------------------------------------------------------------
 
     @invariant()
