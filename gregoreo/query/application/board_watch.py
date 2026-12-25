@@ -8,7 +8,7 @@ overdue, so that an open page hears of each time once. No fact marks that moment
 
 The watch must be told only when the audit was read soundly to its end. Told the same summary
 while the audit cannot be read, it would call `deliver` late when `deliver` may be delivering.
-A silence costs nothing: the wait goes on from its start, and the next word judges it.
+A silence costs nothing: the wait goes on from its start, and is judged at the next summary.
 """
 
 import time
@@ -21,8 +21,8 @@ from gregoreo.query.domain.shard_view import ShardView
 
 
 class BoardWatch:
-    """An `OwedWatch` with its clocks. `overdue` is as of the last word, None unless the
-    oldest is overdue; `crossings` counts the times it turned overdue.
+    """An `OwedWatch` with its clocks. `overdue` is as of the last summary, None unless
+    the oldest is overdue; `crossings` counts the times it turned overdue.
 
     `clock` never goes back: ValueError from `told` if it does, and nothing is changed.
     """
@@ -47,13 +47,13 @@ class BoardWatch:
         self._since = 0  # the wall time at which the wait began; says nothing before one
 
     def told(self, summary: Owed.Summary) -> bool:
-        """`summary` is owed now. True if this word turned the oldest overdue."""
+        """`summary` is owed now. True if this summary turned the oldest overdue."""
         # Read once: between two reads the clock moves, and no wait would begin at 0.
         now = self._clock()
         self._watch.told(summary, now)
-        # A wait of exactly 0 (`now - now`) began at this word. The other option, to compare
-        # the oldest with the last one here, is a second copy of the rule of when a wait
-        # starts. Cost: a second word at the same moment of the clock reads the wall again.
+        # A wait of exactly 0 (`now - now`) began at this summary. The other option, to
+        # compare the oldest with the last one here, is a second copy of the rule of when a wait
+        # starts. Cost: a second summary at the same moment of the clock reads the wall again.
         if self._watch.waited(now) == 0:
             self._since = self._wall()
         was = self.overdue
