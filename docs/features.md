@@ -721,8 +721,10 @@ uv run python -m gregoreo deliver --data data --journal journal.jsonl
 ```
 
 `deliver` follows `audit.log` in `--data` read-only, without a lock, as
-`query` does, and appends each alert transition and check removal to the
-journal, one compact JSON line each, synced line by line. It polls every
+`query` does, and appends each notification owed (an alert's transition or a
+removed check's closing) to the
+journal, one compact JSON line each, synced line by line. One that was
+superseded or delivered by the time it is read is left out. It polls every
 200 ms and resumes after the journal's last complete line, so a restart
 neither repeats nor skips a notification (a torn last line is journaled
 again). It reports no `Delivered` to `ingest` yet, so `ingest`'s own

@@ -4,7 +4,7 @@ notification (gregoreo/deliver/docs/journal.md, docs/adr/0065).
 Each line carries the audit position it came from, so the journal is also
 where `deliver` resumes: its last complete line's position. It is the
 adapter's output, not a second source of truth: deleted, it loses nothing,
-and the next start journals the audit again from its beginning.
+and the next start journals again all that the audit still owes.
 
 Why fsync per line: the line is what `deliver` resumes from, so a line that
 is lost after it was reported written would be a notification never handed
@@ -45,7 +45,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from gregoreo.deliver.domain.lifecycle import step
-from gregoreo.deliver.domain.owed import AuditedNotification, AuditPosition
+from gregoreo.deliver.domain.owed import AuditPosition
 from gregoreo.facts.domain.audit import TransitionEntry
 from gregoreo.facts.domain.status_json import number
 

@@ -15,8 +15,8 @@ Why resume from the sink (`sink.last_position()`): the sink already holds
 what was handed on, so it can say where to go on. Options were a cursor
 file (a stateful file of its own, ADR 0018), `Delivered` facts read back
 from the log (needs the ingest port to take them, which it does not yet), or
-journaling the whole audit at every start (a duplicate of every
-notification at every start). A sink that cannot read its own output back
+journaling all that the audit owes at every start (a duplicate of every
+notification at every start, as nothing reports one delivered). A sink that cannot read its own output back
 (a chat, mail) needs the ingest port and `Delivered`.
 
 Why fail-stop: a sink that failed may or may not hold the notification
@@ -34,7 +34,8 @@ from types import MappingProxyType
 
 from gregoreo.deliver.application.ports import AuditSource, NotificationSink
 from gregoreo.deliver.domain.lifecycle import step
-from gregoreo.deliver.domain.owed import owed
+from gregoreo.deliver.domain.owed import AuditPosition
+from gregoreo.facts.domain.owed import AuditedNotification, Owed, audited
 
 
 class AuditDamaged(Exception):
@@ -44,10 +45,11 @@ class AuditDamaged(Exception):
 class Deliverer:
     """Follows an `AuditSource` into a `NotificationSink`, resuming after what it holds.
 
-    A finite state machine, `Deliverer.State`. It hands on what is owed after
-    the position its sink held at start (`after`); the source never repeats
-    a write, so later polls need no other guard. It is built only once its
-    sink is open, so it starts in RESUMING; STOPPED and FAILED are final.
+    A finite state machine, `Deliverer.State`. It hands on what is owed (`Owed`,
+    folded from the audit) after the position its sink held at start (`after`);
+    the source never repeats a write, so later polls need no other guard. It is
+    built only once its sink is open, so it starts in RESUMING; STOPPED and
+    FAILED are final.
     """
 
     # Why the machine's types live inside the class (ADR 0066): they are this
@@ -79,6 +81,9 @@ class Deliverer:
         self._source = source
         self._sink = sink
         self._after = sink.last_position()
+        # Each with where it was read. Empty between polls: what the sink holds is
+        # delivered as far as `deliver` goes (`poll`).
+        self._owed = Owed[tuple[AuditPosition, AuditedNotification]]()
         self._state = Deliverer.State.RESUMING
 
     @property
@@ -105,9 +110,23 @@ class Deliverer:
         # doubt it retries, damage a `problem`), so what is raised here is an
         # error no port promised to handle.
         try:
-            for position, notification in owed(self._source.poll(), self._after):
-                self._sink.notify(notification, position)
-                count += 1
+            # The whole poll first: a closing, a quarantine or a `Delivered` later in
+            # it may take a notification off what is owed. Options were handing on
+            # entry by entry (a `deliver` that was down for an hour would tell every
+            # alert of a check removed since) or this. What an earlier poll handed on
+            # is not taken back.
+            for position, entry in self._source.poll():
+                audited(self._owed, entry, lambda told, at=position: (at, told))
+            # What the sink holds is owed no more here. The audit owes it until a
+            # `Delivered` names it, and nothing reports one yet. Options were keeping
+            # it owed as the audit does (every notification there ever was, walked
+            # over at each poll, with a mark of where the last one ended) or this. A
+            # `Delivered` that names it later is passed over, as `audited` does.
+            for name, (position, notification) in [*self._owed]:
+                if self._after is None or position > self._after:
+                    self._sink.notify(notification, position)
+                    count += 1
+                self._owed.delivered(name)
         except Exception:
             self._state = step(Deliverer.TRANSITIONS, self._state, Deliverer.Event.FAILED)
             raise

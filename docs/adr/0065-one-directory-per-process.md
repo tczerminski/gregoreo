@@ -10,7 +10,9 @@
   [0080](0080-the-gateway.md): a fifth process, `gateway`; amended 2026-12-25:
   `ingest` has one adapter, the port;
   amended 2026-12-25 by [0038](0038-problems-are-facts.md):
-  `DeliveryFailing` is now `DeliveryFailed`
+  `DeliveryFailing` is now `DeliveryFailed`; amended 2026-12-25 by
+  [0082](0082-delivered-names-its-notifications.md): `deliver` hands on what is
+  owed, not every entry
 - Date: 2026-12-18
 - Amends: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (`deliver`'s journal is an adapter's output it resumes from, not a
@@ -422,3 +424,13 @@ The other rules are unchanged.
 [0080](0080-the-gateway.md)). What is left under `ingest/adapters/` is `port/`, with
 the socket's server and the process's loop. Samples enter `ingest` over the Unix domain
 socket only. The rules are unchanged.
+
+## Amended 2026-12-25: `deliver` hands on what is owed
+
+`deliver` journaled every transition and removal after its journal's position. It
+now folds the audit into `Owed`, the machine that `ingest` and `query` use (ADR
+[0082](0082-delivered-names-its-notifications.md)), and journals what is owed at the
+end of a poll and lies after that position. What a closing or a quarantine superseded
+in the meantime, or a `Delivered` names, is not journaled. So a deleted journal means
+that all the audit still owes is journaled again, not the whole audit. The resume is
+unchanged.

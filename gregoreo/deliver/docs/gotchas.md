@@ -26,15 +26,17 @@ in the root [gotchas](../../../docs/gotchas.md).
   `gregoreo/deliver/adapters/journal/journal.py`, [journal.md](journal.md),
   ADR [0065](../../../docs/adr/0065-one-directory-per-process.md).
 
-### A deleted journal means the whole audit is journaled again
+### A deleted journal means all that the audit owes is journaled again
 
 - **You might expect:** a fresh journal to start with what happens next.
 - **What happens:** `deliver` resumes from the journal's last line, and an
-  empty journal has none, so it journals every notification the audit
-  holds, from its beginning.
+  empty journal has none, so it journals every notification that the audit
+  still owes, from its beginning. Those that a closing or a quarantine has
+  superseded since are not written again.
 - **Why:** there is no cursor file; the journal is the adapter's output
   and the only record of how far it went, and the audit is the truth it is
-  rebuilt from. Deleting it loses nothing, at the cost of the replay.
+  rebuilt from. Deleting it loses nothing that is still to be told, at the
+  cost of the replay.
 - **Where:** `Deliverer.__init__` in
   `gregoreo/deliver/application/deliverer.py`, ADR
   [0065](../../../docs/adr/0065-one-directory-per-process.md).
@@ -53,9 +55,24 @@ in the root [gotchas](../../../docs/gotchas.md).
   audit's log id, and a mismatch at open is refused (exit 65). Until then,
   a new data directory gets a new journal.
 - **Where:** `Journal.__init__` in
-  `gregoreo/deliver/adapters/journal/journal.py`, `owed` in
+  `gregoreo/deliver/adapters/journal/journal.py`, `AuditPosition` in
   `gregoreo/deliver/domain/owed.py`, ADR
   [0065](../../../docs/adr/0065-one-directory-per-process.md).
+
+### A `deliver` that was down journals less than one that ran
+
+- **You might expect:** the same journal whether `deliver` followed the audit
+  all along or started an hour later.
+- **What happens:** an alert fires at LSN 10 and its check is removed at LSN
+  40. A `deliver` that polled in between journals both. One that reads both in
+  one poll journals only the closing. The same goes for an alert that a
+  quarantine superseded and for a notification that a `Delivered` names.
+- **Why:** a poll is folded whole into `Owed` before anything of it is handed
+  on, and only what is still owed goes out. The closing closes every alert of
+  the check at the receiver, so an alert told just before it says nothing.
+  What was handed on is not taken back.
+- **Where:** `Deliverer.poll` in `gregoreo/deliver/application/deliverer.py`,
+  ADR [0082](../../../docs/adr/0082-delivered-names-its-notifications.md).
 
 ### The journal is read as UTF-8 only
 

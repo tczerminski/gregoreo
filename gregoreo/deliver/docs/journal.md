@@ -62,7 +62,9 @@ A check removal:
 
 At open, the journal's last position is the audit position of its last
 line that is JSON in UTF-8, and `deliver` hands on only the audit's
-entries strictly after it, compared as pairs (offset, then index). That
+notifications owed strictly after it, compared as pairs (offset, then
+index). It reads the audit from the beginning all the same, as an entry after
+the position can take off what is owed one from before it. That
 line must be a notification line: an object whose `audit_offset` and
 `audit_index` are integers (booleans not counted) in [0, 2**64), unsigned
 64-bit as a Rust reader holds them. Any other JSON there is a file this
@@ -71,7 +73,7 @@ not a notification", N counted from 1), no byte changes, and `deliver`
 exits 65. What is no JSON (a torn line, invalid UTF-8, a number past
 Python's digit limit, nesting past its recursion limit) is skipped.
 `\n` terminates a line; it does not commit one. A new or empty journal has
-no position, and the whole audit is journaled.
+no position, and all that the audit still owes is journaled.
 
 - A last line without `\n` is torn (a `deliver` killed mid-write, or a
   write that failed partway). It is sealed with `\n` at open, so the next
@@ -83,5 +85,5 @@ no position, and the whole audit is journaled.
 - A line whose sync failed is in the file whole, so it is the last
   position on the next open, not journaled again (see the limit in the
   [README](../README.md#sla-and-failure-behaviour)).
-- A journal that is deleted loses nothing: the next start journals the
-  audit from its beginning (docs/adr/0065).
+- A journal that is deleted loses nothing: the next start journals all that
+  the audit still owes (docs/adr/0065).

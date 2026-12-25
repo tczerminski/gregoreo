@@ -15,8 +15,9 @@ tests/test_notification_sink_contract.py).
 
 from typing import Protocol
 
-from gregoreo.deliver.domain.owed import AuditedNotification, AuditPosition
+from gregoreo.deliver.domain.owed import AuditPosition
 from gregoreo.facts.domain.audit import AuditEntry
+from gregoreo.facts.domain.owed import AuditedNotification
 
 
 class AuditSource(Protocol):

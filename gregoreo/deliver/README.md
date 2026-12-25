@@ -1,26 +1,31 @@
 # deliver
 
 The process that hands notifications on (ADR 0065). It follows `audit.log`
-read-only, as `query` does, and appends each alert transition and check
-removal to a journal on the host, one JSON line each. It is minimal: it
+read-only, as `query` does, and appends each notification owed (an alert's
+transition or a removed check's closing) to a journal on the host, one JSON
+line each. What is owed is said by `Owed`, the facts' machine that `ingest`
+and `query` use too, folded from the audit
+([owed.md](../facts/docs/owed.md)). It is minimal: it
 reports no `Delivered` back to `ingest` yet, because the ingest port
 takes only samples, so `ingest` keeps its `Refusing`
 notifier and `/status` keeps saying `delivery_failed`.
 
 ## What it holds
 
-Ports and adapters: the domain says what is owed, the application is the
+Ports and adapters: the domain says where in the audit a notification is
+and how a machine steps, the application is the
 use case and the two ports it owns, and the adapters implement them. Only
 the composition root, `compose.py`, imports the adapters.
 
 ```mermaid
 flowchart LR
   subgraph core["gregoreo/deliver (core)"]
-    D["domain: owed(), step()"]
+    D["domain: AuditPosition, step()"]
     A["application: Deliverer<br/>(Deliverer.State)"]
     PS(["port AuditSource"])
     PN(["port NotificationSink"])
     A --> D
+    A --> O["facts' domain: Owed, audited()"]
     A --> PS
     A --> PN
   end
@@ -31,8 +36,8 @@ flowchart LR
   M --> J
 ```
 
-- `domain/`: what is owed after an audit position (`owed.py`, `owed`,
-  `AuditPosition`, `AuditedNotification`) and the one `step` both
+- `domain/`: where a notification is in the audit (`owed.py`,
+  `AuditPosition`) and the one `step` both
   machines take (`lifecycle.py`, `IllegalTransition`).
 - `application/`: the use case (`deliverer.py`, `Deliverer`,
   `AuditDamaged`) and its ports (`ports.py`, `AuditSource`,
@@ -66,7 +71,12 @@ audit.
 
 ## SLA and failure behaviour
 
-A notification is journaled within a poll of its audit write. Delivery is
+A notification is journaled within a poll of its audit write, unless the same
+poll reads that it is owed no more: a closing or a quarantine superseded it,
+or a `Delivered` names it
+([gotchas](docs/gotchas.md#a-deliver-that-was-down-journals-less-than-one-that-ran)).
+Between polls `deliver` keeps nothing of what it handed on, so its memory and
+the cost of a poll grow with what is new, not with the audit. Delivery is
 at least once: a torn last line that is no whole JSON object is journaled
 again after a restart. A line whose sync failed is in the file whole, so
 on reopen it is the last position, not journaled again. Fail-stop: a sink
