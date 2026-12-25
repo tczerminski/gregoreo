@@ -7,7 +7,8 @@ tests/test_reports_contract.py) pin by running the same tests on the fake and on
 
 - `FollowedAudit` returns only whole writes, and once the follower believes
   damage, `problem` stays set and every later poll returns nothing. The
-  fake's `problem_after` sets `problem` once that many polls have returned.
+  fake's `problem_after` sets `problem` once that many polls have returned. A poll that
+  could not read to the end returns what it had, and says so in `doubt`: the fake's `doubts`.
 - `Journal` writes a line, then syncs it. A sync that fails leaves the line
   whole in the file, raises the `OSError`, and refuses every later
   `notify` (its tail stays unsynced) until it is reopened. A write that fails
@@ -57,18 +58,22 @@ class ScriptedAuditSource:
     then on a poll returns nothing, as a follower that believed damage.
     `raises`, when set, is raised by the next poll (once), which returns
     nothing and consumes no scripted poll. `polled` counts the calls of
-    `poll`, a raising one included.
+    `poll`, a raising one included. `doubts` is what the next polls leave as `doubt`, in
+    turn, and None once it is used up.
     """
 
     def __init__(
         self,
         polls: list[list[tuple[AuditPosition, AuditEntry]]],
         problem_after: int | None = None,
+        doubts: Sequence[str | None] = (),
     ) -> None:
         self.polls = polls
         self.problem_after = problem_after
         self.raises: Exception | None = None
         self.polled = 0
+        self.doubts = deque(doubts)
+        self._doubt: str | None = None
         self._next = 0
 
     @property
@@ -77,12 +82,17 @@ class ScriptedAuditSource:
             return SCRIPTED_PROBLEM
         return None
 
+    @property
+    def doubt(self) -> str | None:
+        return self._doubt
+
     def poll(self) -> list[tuple[AuditPosition, AuditEntry]]:
         stopped = self.problem is not None
         self.polled += 1
         if self.raises is not None:
             raised, self.raises = self.raises, None
             raise raised
+        self._doubt = self.doubts.popleft() if self.doubts else None
         if stopped or self._next >= len(self.polls):
             return []
         self._next += 1

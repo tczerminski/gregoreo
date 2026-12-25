@@ -120,6 +120,10 @@ class Beside(RuleBasedStateMachine):
     def problem(self) -> str | None:
         return self.source.problem
 
+    @property
+    def doubt(self) -> str | None:
+        return self.source.doubt
+
     def poll(self) -> Iterable[tuple[AuditPosition, AuditEntry]]:
         if self.late:
             self.late -= 1
