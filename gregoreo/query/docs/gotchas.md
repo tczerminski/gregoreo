@@ -469,7 +469,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   `gregoreo/query/application/evidence.py`, ADR
   [0045](../../../docs/adr/0045-query-process-and-explain.md) ("Notifications owed").
 
-### The board and `/status` can call a delivery overdue at different moments
+### The status page and `/status` can call a delivery overdue at different moments
 
 - **You might expect:** the status page and the gateway's `/status` to agree at every moment on
   whether a delivery is overdue, as both go by one rule and one limit.
@@ -497,7 +497,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   [0045](../../../docs/adr/0045-query-process-and-explain.md) ("What the status page says of what is
   owed").
 
-### A board that cannot read the audit does not call a delivery overdue
+### A status page that cannot read the audit does not call a delivery overdue
 
 - **You might expect:** the page to say "delivery overdue" once 60 seconds went by with the same oldest
   owed, whatever else is wrong.

@@ -779,7 +779,7 @@ only the final one (`last`) delivers the notification.
 oldest has been the oldest for this `query`, and which one it is, with a link to its alert's
 page, or to its check's when it has none. No fact opened it, so it is not a *problem*, and
 `/api/shard` lists none; the header counts it all the same, since the header counts what the
-board shows as wrong.
+page shows as wrong.
 → `query/application/banners.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Delivery problem (`DeliveryFailed`, `DeliveryRestored`).** Facts written
@@ -1488,9 +1488,9 @@ by as much as those moments do.
 
 **Overdue event (`Event.kind` `overdue`, `LiveShard.overdue_at`).** A stream event saying that the
 oldest notification owed is *overdue*: how many are owed, which is the oldest, and since when.
-Every stream gets one for each time a wait turns overdue, and one on connect while it is, after its
-catch-up and its *reader event*. It is named by the position the client is at, and moves nothing.
-There is none for the end, which a delta or a reset carries.
+A stream gets one each time a wait turns overdue, unless the oldest has changed by the time the
+stream looks, and one on connect while it is overdue, after its catch-up and its *reader event*.
+It is named by the position the client is at, and moves nothing. There is none for the end, which a delta or a reset carries.
 → `query/application/live_shard.py`,
 [ADR 0084](adr/0084-query-judges-what-is-owed-by-its-own-watch.md)
 
@@ -2196,7 +2196,8 @@ new timeline rows prepended. The live timeline holds the newest
 `PAGE_ROWS` (50) rows; a delta deletes, by id (`f-<lsn>-<index>`), the rows it pushes
 out. Rendered at a position its stream starts from (`/events?after=`); its
 own script (`static/shard.js`) moves that URL to each event's id. The
-header counts the open problems. → `query/application/fragments.py`
+header counts the open problems, and a *delivery overdue* as one more.
+→ `query/application/fragments.py`
 
 **Stream (of the check language, planned).** What an operator produces:
 updates `(key, time, value or none)`, with a key schema and a *clock*.

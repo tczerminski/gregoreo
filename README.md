@@ -275,7 +275,7 @@ from one that names it: while a delivery problem is open, a `blocked` line says
 which decisions wait and names the fact that opened the problem.
 `--json` prints the same answer as JSON. The same answers, live in a
 browser, as a status board: the shard's open problems first, with how
-many notifications are owed when a delivery failed or is overdue, each check's state and history, and per alert
+many notifications are owed, each check's state and history, and per alert
 whether it was sent or not sent, why it fired, who knows, a chart of the
 series that decided, and the series phase machine sample by sample:
 

@@ -138,7 +138,7 @@ The count matters only when it is 0. When it goes down, something was delivered 
 which need not be the oldest. A time before the last one is refused.
 
 `query` keeps a watch of its own by the same rule, for its status page, and
-[the two can differ](../query/docs/gotchas.md#the-board-and-status-can-call-a-delivery-overdue-at-different-moments).
+[the two can differ](../query/docs/gotchas.md#the-status-page-and-status-can-call-a-delivery-overdue-at-different-moments).
 
 ## Reads and writes
 

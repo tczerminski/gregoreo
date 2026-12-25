@@ -1083,7 +1083,7 @@ more, and nobody will be told of it.
 - **Why a failed delivery comes first.** Its banner counts the same notifications and
   has the error. A second banner would tell one outage twice.
 - **Why the header counts an overdue delivery**, though no fact opened it and
-  `/api/shard` lists no problem for it: the header counts what the board shows as
+  `/api/shard` lists no problem for it: the header counts what the page shows as
   wrong, and "no problems" above that banner would deny it. The banner has
   `data-overdue` and no `data-problem`, so the banners with `data-problem` still match
   the answer's problems, but for the reader's own (`log_unreadable`).

@@ -61,7 +61,7 @@ only its `checks` (`ConfiguredChecks`). It writes nothing but its answers.
   | `delta` | entries were folded | moves to the last of them |
   | `reset` | the client's position is unknown, or too old for the deltas kept | moves to the view's |
   | `reader` | once a client caught up, then at each change of the reader state | stays |
-  | `overdue` | the oldest notification owed turned overdue, and on connect while it is | stays |
+  | `overdue` | the oldest notification owed turned overdue and is still the oldest, and on connect while it is overdue | stays |
 
   `page_renderers` (`fragments.py`) makes their data, HTML fragments, and gives them to
   `open_live_shard` as options. It takes the overdue word as a function asked at each render
@@ -80,9 +80,9 @@ what it folded and says why it stopped following in `/api/shard`'s
 With a `deliver` that does not run, the status page says "delivery overdue" once the oldest
 notification owed has been the same one for 60 seconds, as this `query` saw it
 ([ADR 0084](../../docs/adr/0084-query-judges-what-is-owed-by-its-own-watch.md)). It can
-[differ from `/status`](docs/gotchas.md#the-board-and-status-can-call-a-delivery-overdue-at-different-moments),
+[differ from `/status`](docs/gotchas.md#the-status-page-and-status-can-call-a-delivery-overdue-at-different-moments),
 starts again with the process, and
-[is not judged while the audit cannot be read](docs/gotchas.md#a-board-that-cannot-read-the-audit-does-not-call-a-delivery-overdue).
+[is not judged while the audit cannot be read](docs/gotchas.md#a-status-page-that-cannot-read-the-audit-does-not-call-a-delivery-overdue).
 
 The exit codes and output:
 [The shard explorer](../../docs/features.md#the-shard-explorer-query-and-explain).
