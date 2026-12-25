@@ -10,13 +10,20 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
 from gregoreo.facts.domain import Delivered
 from gregoreo.facts.domain.delivery import NotificationName
-from tests.ingest_process import ROOT, Gateway, series
+from tests.ingest_process import (
+    GREGOREO,
+    ROOT,
+    Gateway,
+    IngestProcess,
+    ServerProcess,
+    series,
+)
 from tests.proc import until
 from tests.stores import disk_events
 from tests.test_end_to_end import transition
@@ -37,6 +44,56 @@ def write_config(tmp_path: Path, **shard: Any) -> Path:
     (directory / "checks" / "hot.json").write_text(json.dumps(CHECK))
     (directory / "shard.json").write_text(json.dumps(shard))
     return directory
+
+
+class ShardProcesses:
+    """The processes of one shard, each of which can be started again alone."""
+
+    def __init__(
+        self,
+        tmp_path: Path,
+        directory: Path,
+        names: Sequence[str] = ("ingest", "gateway", "deliver", "query"),
+        **shard: Any,
+    ) -> None:
+        self.config = write_config(tmp_path, **shard)
+        self.data, self.journal = tmp_path / "data", tmp_path / "journal.jsonl"
+        self.data.mkdir()
+        self.socket = directory / "port"
+        self.processes: dict[str, ServerProcess] = {}
+        for name in names:
+            self.start(name)
+
+    def start(self, name: str) -> None:
+        """Without a wait: a kill may come before it is up."""
+        data, socket = ("--data", str(self.data)), ("--socket", str(self.socket))
+        if name == "ingest":
+            self.processes[name] = IngestProcess(self.config, self.data, self.socket, wait=False)
+            return
+        arguments = {
+            "gateway": (*socket, "--port", "0"),
+            "deliver": (*data, *socket, "--journal", str(self.journal)),
+            "query": (*data, "--config", str(self.config), "--port", "0"),
+        }[name]
+        self.processes[name] = ServerProcess([*GREGOREO, name, *arguments])
+
+    def kill(self, name: str) -> None:
+        its = self.processes[name].proc
+        assert its.poll() is None, f"{name} ended by itself: {self.said(name)}"
+        its.kill()
+        its.wait(10)
+
+    def stop(self, name: str) -> None:
+        """SIGTERM; it ends with 0, and waits for what it does."""
+        assert self.processes[name].terminate() == 0, self.said(name)
+
+    def said(self, name: str) -> str:
+        return "".join(self.processes[name].lines)
+
+    def close(self) -> None:
+        for process in self.processes.values():
+            process.proc.kill()
+            process.proc.wait(10)
 
 
 def move(gateway: Gateway, hosts: Iterable[str], value: float = FIRES) -> int:

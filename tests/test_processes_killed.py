@@ -37,10 +37,10 @@ from gregoreo.facts.domain.delivery import NotificationName
 from tests.audit_entries import name_of
 from tests.background import in_background
 from tests.deliver_runs import deliver
-from tests.ingest_process import GREGOREO, IngestProcess, ServerProcess, series, status, write
+from tests.ingest_process import series, status, write
 from tests.port_client import socket_directory
 from tests.proc import until
-from tests.shard_processes import FIRES, write_config
+from tests.shard_processes import FIRES, ShardProcesses
 from tests.stores import audit_writes
 from tests.test_end_to_end import HEALTHY
 from tests.test_query_http import get
@@ -49,50 +49,10 @@ SEED = 20261225
 PER_REQUEST = 3  # hosts
 
 
-class Shard:
-    """The four processes of one shard, each of which can be started again alone."""
-
-    def __init__(self, tmp_path: Path, directory: Path) -> None:
-        self.config = write_config(tmp_path, segment_size=1024, retention="2s")
-        self.data, self.journal = tmp_path / "data", tmp_path / "journal.jsonl"
-        self.data.mkdir()
-        self.socket = directory / "port"
-        self.processes: dict[str, ServerProcess] = {}
-        for name in ("ingest", "gateway", "deliver", "query"):
-            self.start(name)
-
-    def start(self, name: str) -> None:
-        """Without a wait: the next kill may come before it is up."""
-        data, socket = ("--data", str(self.data)), ("--socket", str(self.socket))
-        if name == "ingest":
-            self.processes[name] = IngestProcess(self.config, self.data, self.socket, wait=False)
-            return
-        arguments = {
-            "gateway": (*socket, "--port", "0"),
-            "deliver": (*data, *socket, "--journal", str(self.journal)),
-            "query": (*data, "--config", str(self.config), "--port", "0"),
-        }[name]
-        self.processes[name] = ServerProcess([*GREGOREO, name, *arguments])
-
-    def kill(self, name: str) -> None:
-        its = self.processes[name].proc
-        assert its.poll() is None, f"{name} ended by itself: {self.said(name)}"
-        its.kill()
-        its.wait(10)
-
-    def said(self, name: str) -> str:
-        return "".join(self.processes[name].lines)
-
-    def close(self) -> None:
-        for process in self.processes.values():
-            process.proc.kill()
-            process.proc.wait(10)
-
-
 @pytest.fixture
-def shard(tmp_path: Path) -> Iterator[Shard]:
+def shard(tmp_path: Path) -> Iterator[ShardProcesses]:
     with socket_directory() as directory:
-        made = Shard(tmp_path, directory)
+        made = ShardProcesses(tmp_path, directory, segment_size=1024, retention="2s")
         try:
             yield made
         finally:
@@ -102,7 +62,7 @@ def shard(tmp_path: Path) -> Iterator[Shard]:
 class Sender:
     """Sends requests until told to stop; `taken` hosts are in requests that got a 204."""
 
-    def __init__(self, shard: Shard) -> None:
+    def __init__(self, shard: ShardProcesses) -> None:
         self._shard = shard
         self.taken: list[str] = []
         self.again = 0  # requests that had to be sent again
@@ -133,7 +93,7 @@ class Sender:
         return code == 204
 
 
-def _run(shard: Shard, kills: int) -> None:
+def _run(shard: ShardProcesses, kills: int) -> None:
     rng = random.Random(SEED)
     print(f"seed {SEED}")
     sender = Sender(shard)
@@ -228,10 +188,12 @@ def _journaled(journal: Path) -> Iterator[tuple[int, str]]:
 
 
 @pytest.mark.process
-def test_whoever_is_killed_every_alert_goes_out_and_is_delivered_once(shard: Shard) -> None:
+def test_whoever_is_killed_every_alert_goes_out_and_is_delivered_once(
+    shard: ShardProcesses,
+) -> None:
     _run(shard, kills=12)
 
 
 @pytest.mark.timelapse
-def test_two_hundred_kills_lose_and_repeat_no_delivery(shard: Shard) -> None:
+def test_two_hundred_kills_lose_and_repeat_no_delivery(shard: ShardProcesses) -> None:
     _run(shard, kills=200)
