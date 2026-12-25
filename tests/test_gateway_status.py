@@ -24,7 +24,7 @@ from tests.gateway_peers import Answer, Scripted, Served, ack, delivery, says
 from tests.gateway_serving import Front, scripted
 from tests.port_client import socket_directory
 from tests.stores import events_from, log_of
-from tests.test_status import POISON, BuggyCheck, Notifier
+from tests.test_status import POISON, BuggyCheck, Receiver
 
 NONE_OWED = Owed.Summary(0, 0)
 
@@ -271,14 +271,14 @@ def path() -> Iterator[Path]:
 
 
 def test_a_real_ingest_with_both_problems(path: Path) -> None:
-    check, notifier = BuggyCheck(), Notifier()
+    check, receiver = BuggyCheck(), Receiver()
     with (
-        Served(path, projections=[check], notifier=notifier) as ingest,
+        Served(path, projections=[check], receiver=receiver) as ingest,
         Front(ingest.gateway) as front,
     ):
         assert front.ask("GET", "/status").said == (200, '{"status": "ok", "problems": []}\n')
         assert front.text('latency{job="api",instance="a"} 1 10\n') == (204, "")
-        notifier.down = True
+        receiver.down = True
         assert front.text('latency{job="api",instance="b"} 1 20\n') == (204, "")
         assert front.text(f'latency{{job="api",instance="a"}} {POISON} 30\n') == (204, "")
         reply = front.ask("GET", "/status")
@@ -299,7 +299,7 @@ def test_a_real_ingest_with_both_problems(path: Path) -> None:
                 "subject": "notifier",
                 "since": {"lsn": failing, "at": "2026-12-11T14:02:11Z"},
                 "cause": None,
-                "error": "RuntimeError: notifier is down",
+                "error": "RuntimeError: receiver is down",
                 "impact": f"1 notification owed, oldest from LSN {samples[1]}",
                 "remedy": {"text": DELIVERY_REMEDY, "actions": []},
             },

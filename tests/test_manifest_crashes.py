@@ -67,8 +67,8 @@ CPU = {"__name__": "cpu"}
 
 
 def _checks() -> list[Any]:
-    # A check, and a notifier that is always down: `pending` then holds
-    # what the store owes, which a restart must owe alike.
+    # A check nobody reports the alerts of: `pending` then holds what the
+    # store owes, which a restart must owe alike.
     return [Check("hot", CPU, threshold=0.5, resolve_debounce=Duration(1))]
 
 
@@ -319,7 +319,7 @@ def _open(
     shard_log = (log or _local)(m)
     try:
         opened = (store or scenario.store)(
-            shard_log, _checks(), restart_tools.down(), clock=clock, retention=scenario.retention
+            shard_log, _checks(), clock=clock, retention=scenario.retention
         )
     except BaseException:
         shard_log.close()

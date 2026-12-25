@@ -38,6 +38,7 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests import restart_tools
+from tests.delivering import delivering
 from tests.stores import (
     definitions,
     disk_events,
@@ -110,9 +111,9 @@ def test_a_batch_with_decisions_is_one_record_and_one_sync(
         Check("held", {"__name__": "cpu"}, 0.5, debounce=Samples(2)),
     ][:checks]
     path = tmp_path / str(checks)
-    # The notifier is down from the first decision on: its one DeliveryFailed
+    # The receiver is down from the first decision on: its one DeliveryFailed
     # is written before the batch measured, and no round after it writes.
-    with open_disk_store(path, projections=hot, notifier=restart_tools.down()) as store:
+    with open_disk_store(path, projections=hot, receiver=restart_tools.down()) as store:
         store.append(CPU_A, 0, 0.9)
         syncs.clear()
         store.append_batch([(CPU_A, 1, 0.9), (CPU_B, 1, 0.9), (CPU_A, 2, 0.1), (CPU_B, 2, 0.9)])
@@ -252,13 +253,13 @@ def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path: Path) 
 def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path: Path) -> None:
     sent: list[Notification] = []
 
-    class Notifier:
+    class Receiver:
         def notify(self, notification: Notification) -> tuple[()]:
             sent.append(notification)
             return ()
 
     check = Check("cpu", {"__name__": "cpu"}, 0.9, independent_by=["host"])
-    with open_disk_store(path, [check], Notifier()) as s:
+    with open_disk_store(path, [check], Receiver()) as s:
         result = s.append_batch([(CPU_A, 1, 1.0), (CPU_B, 1, 0.1), (CPU_B, 2, 1.0)])
     alerts = [t for t in sent if isinstance(t, AlertTransition)]
     assert alerts == sent  # no check was removed
@@ -371,14 +372,14 @@ def test_a_single_append_of_a_duplicate_has_no_lsn() -> None:
 def test_same_timestamp_other_value_is_a_conflict() -> None:
     transitions: list[Notification] = []
 
-    class Notifier:
+    class Receiver:
         def notify(self, notification: Notification) -> tuple[()]:
             transitions.append(notification)
             return ()
 
     medium = MemoryMedium()
     check = Check("cpu", {"__name__": "cpu"}, 0.9)
-    store = open_memory_store(medium, [check], Notifier())
+    store = delivering(open_memory_store(medium, [check]), Receiver())
     store.append(CPU_A, timestamp=1, value=0.1)
     before = _written(medium)
 

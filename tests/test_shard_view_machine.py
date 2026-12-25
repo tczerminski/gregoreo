@@ -3,7 +3,7 @@ random history on a real disk store.
 
 The store (`ingest`'s, in this process) takes samples that fire and resolve
 alerts in groups, config changes that add, remove, re-add and re-version
-checks, drops, a check that raises on a NaN (a quarantine), a notifier that
+checks, drops, a check that raises on a NaN (a quarantine), a receiver that
 goes down and comes back (a delivery problem), scraping leader changes, and a
 check added with `subscribe` (a test tool, in no config). Beside it, `query`'s
 `LiveShard` follows audit.log read-only, a bounded chunk per tick, and its
@@ -138,7 +138,7 @@ class FailingReads(FileOps):
 class DeliveredNames:
     """A plain projection: the check of every delivery the store recorded. The
     store's own events, so the model needs no guess about which subscribed
-    alert went out (the notifier may be down). Kept across the store's
+    alert went out (the receiver may be down). Kept across the store's
     restarts (a set: the hot tail replayed again adds nothing)."""
 
     def __init__(self) -> None:
@@ -163,7 +163,7 @@ class ShardMachine(RuleBasedStateMachine):
         self.root = Path(tempfile.mkdtemp(prefix="shard-machine-"))
         self.data = self.root / "data"
         self.t = 0
-        self.notifier = Switch(up=True)
+        self.receiver = Switch(up=True)
         self.delivered = DeliveredNames()
         self.config = config
         self.ever: set[str] = set()
@@ -199,7 +199,7 @@ class ShardMachine(RuleBasedStateMachine):
         self.store: TimeSeriesStore = open_disk_store(
             self.data,
             [*self.checks, self.delivered],
-            self.notifier,
+            self.receiver,
             lambda: WALL + self.t,
             scrapers=ScrapersConfig(failover_timeout_ms=10),
         )
@@ -308,9 +308,9 @@ class ShardMachine(RuleBasedStateMachine):
         self._follow()
 
     @rule(up=st.booleans())
-    def notifier_up_or_down(self, *, up: bool) -> None:
-        self.notifier.up = up
-        self.store.deliver()
+    def receiver_up_or_down(self, *, up: bool) -> None:
+        self.receiver.up = up
+        self.store.roll_and_retain()
         self._follow()
 
     @rule(replica=st.sampled_from("xy"))

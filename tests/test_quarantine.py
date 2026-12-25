@@ -49,10 +49,11 @@ from gregoreo.facts.infrastructure.event_log import Encoded, RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.facts.infrastructure.wal import WALCorrupted
-from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import restart_tools
+from tests.delivering import Receiver, delivering
 from tests.drawn_types import rule
 from tests.faults import for_each_failure
 from tests.stores import (
@@ -101,7 +102,7 @@ class BuggyProjection:
             raise KeyError("bug in a plain projection")
 
 
-class RecordingNotifier:
+class RecordingReceiver:
     def __init__(self) -> None:
         self.sent: list[Notification] = []
 
@@ -127,8 +128,8 @@ def test_failing_check_is_quarantined_and_the_others_keep_working(
     path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     buggy, healthy = BuggyCheck(), Check("cpu_high", CPU, threshold=0.9)
-    notifier = RecordingNotifier()
-    with open_disk_store(path, projections=[buggy, healthy], notifier=notifier) as store:
+    receiver = RecordingReceiver()
+    with open_disk_store(path, projections=[buggy, healthy], receiver=receiver) as store:
         with caplog.at_level(logging.ERROR):
             poisoned = write(store)  # append() never raises
 
@@ -141,7 +142,7 @@ def test_failing_check_is_quarantined_and_the_others_keep_working(
         assert "quarantined" in caplog.text
 
     assert [
-        (t.check, t.to_state if isinstance(t, AlertTransition) else t) for t in notifier.sent
+        (t.check, t.to_state if isinstance(t, AlertTransition) else t) for t in receiver.sent
     ] == [
         ("cpu_high", FIRING),
         ("cpu_high", OK),
@@ -189,31 +190,31 @@ def test_check_failing_during_warm_up_is_quarantined(path: Path) -> None:
 
 
 def test_decisions_made_before_the_failure_are_still_owed_after_restart(path: Path) -> None:
-    class Down(Notifier):
+    class Down(Receiver):
         @override
         def notify(self, notification: Notification) -> tuple[()]:
-            raise RuntimeError("notifier is down")
+            raise RuntimeError("receiver is down")
 
-    with open_disk_store(path, projections=[BuggyCheck()], notifier=Down()) as store:
+    with open_disk_store(path, projections=[BuggyCheck()], receiver=Down()) as store:
         fired = written(store, CPU, timestamp=1, value=1.0)  # OK -> FIRING, not delivered
         poisoned = written(store, CPU, timestamp=2, value=POISON)  # buggy is quarantined
         assert [t.lsn for t in store.owed] == [fired]
 
-    notifier = RecordingNotifier()
-    with open_disk_store(path, projections=[BuggyCheck()], notifier=notifier) as store:
+    receiver = RecordingReceiver()
+    with open_disk_store(path, projections=[BuggyCheck()], receiver=receiver) as store:
         assert [q.lsn for q in store.quarantined] == [poisoned]
     # The decision at `fired` was made from a healthy state: it is still owed.
-    assert [(t.check, t.lsn) for t in notifier.sent] == [("buggy", fired)]
+    assert [(t.check, t.lsn) for t in receiver.sent] == [("buggy", fired)]
 
 
 def _memory_store(
     projections: Iterable[Projection],
-    notifier: Notifier | None = None,
+    receiver: Receiver | None = None,
     medium: MemoryMedium | None = None,
     clock: Callable[[], int] = lambda: 1_234,
 ) -> TimeSeriesStore:
     medium = MemoryMedium() if medium is None else medium
-    return open_test_store(medium, projections, notifier, clock)
+    return open_test_store(medium, projections, receiver, clock)
 
 
 def test_a_projection_failing_on_a_delivery_round_is_quarantined() -> None:
@@ -223,7 +224,7 @@ def test_a_projection_failing_on_a_delivery_round_is_quarantined() -> None:
                 raise RuntimeError("bug on Delivered")
 
     buggy = FailsOnDelivered()
-    store = _memory_store([buggy, Check("cpu_high", CPU, threshold=0.9)], RecordingNotifier())
+    store = _memory_store([buggy, Check("cpu_high", CPU, threshold=0.9)], RecordingReceiver())
     store.append(CPU, timestamp=1, value=1.0)  # fires, is delivered: a Delivered record
     [q] = store.quarantined
     assert (q.projection, q.error.type) == (buggy, "RuntimeError")
@@ -231,7 +232,7 @@ def test_a_projection_failing_on_a_delivery_round_is_quarantined() -> None:
 
 
 # What is not an error of a part's own (`Dies`, as SystemExit and
-# KeyboardInterrupt) passes every quarantine and every delivery round: the
+# KeyboardInterrupt) passes every quarantine: the
 # store's caller hears it, and nothing is quarantined for it.
 
 
@@ -248,18 +249,6 @@ def test_a_check_that_ends_the_process_is_not_quarantined() -> None:
     with pytest.raises(Dies):
         store.append(CPU, timestamp=2, value=POISON)
     assert store.quarantined == ()
-
-
-def test_a_notifier_that_ends_the_process_ends_the_round_unanswered() -> None:
-    class Ending(Notifier):
-        @override
-        def notify(self, notification: Notification) -> tuple[()]:
-            raise Dies("a notifier that ends the process")
-
-    store = _memory_store([Check("cpu_high", CPU, threshold=0.9)], Ending())
-    with pytest.raises(Dies):
-        store.append(CPU, timestamp=1, value=1.0)  # fires: a round to deliver
-    assert [p.subject for p in store.problems()] == []  # no DeliveryFailed for it
 
 
 def test_a_projection_that_ends_the_process_in_warm_up_is_not_quarantined() -> None:
@@ -283,7 +272,7 @@ class _EndsOn:
 
 @pytest.mark.parametrize("kind", [SeriesDefined, SampleAppended, Delivered])
 def test_a_projection_that_ends_the_process_is_not_quarantined(kind: type) -> None:
-    store = _memory_store([_EndsOn(kind), Check("cpu_high", CPU, 0.9)], RecordingNotifier())
+    store = _memory_store([_EndsOn(kind), Check("cpu_high", CPU, 0.9)], RecordingReceiver())
     with pytest.raises(Dies):
         store.append(CPU, timestamp=1, value=1.0)  # defined, appended, fired and delivered
     assert store.quarantined == ()
@@ -309,12 +298,12 @@ def test_a_quarantined_check_whose_drain_fails_too_is_logged_and_dropped(
             return super().drain()
 
     healthy = Check("cpu_high", CPU, threshold=0.9)
-    notifier = RecordingNotifier()
-    store = _memory_store([BrokenThrough(), healthy], notifier)
+    receiver = RecordingReceiver()
+    store = _memory_store([BrokenThrough(), healthy], receiver)
     with caplog.at_level(logging.ERROR):
         write(store)
     assert "could not drain quarantined check buggy" in caplog.text
-    assert [t.check for t in notifier.sent] == ["cpu_high", "cpu_high"]
+    assert [t.check for t in receiver.sent] == ["cpu_high", "cpu_high"]
 
 
 # --- problems as facts (docs/adr/0038) ---
@@ -419,20 +408,20 @@ def test_replay_appends_no_fact() -> None:
 
 def test_the_frozen_alerts_of_a_quarantined_check_stay_open() -> None:
     # No false resolve: the check is blind, not healthy.
-    notifier, buggy = RecordingNotifier(), BuggyCheck()
-    store = _memory_store([buggy], notifier)
+    receiver, buggy = RecordingReceiver(), BuggyCheck()
+    store = _memory_store([buggy], receiver)
     store.append(CPU, timestamp=1, value=1.0)  # FIRING, delivered
     store.append(CPU, timestamp=2, value=POISON)  # quarantined
     store.append(CPU, timestamp=3, value=0.1)  # would resolve it
     assert [
-        (t.check, t.to_state if isinstance(t, AlertTransition) else t) for t in notifier.sent
+        (t.check, t.to_state if isinstance(t, AlertTransition) else t) for t in receiver.sent
     ] == [("buggy", FIRING)]
     assert store.owed == ()
 
 
 def test_a_config_without_the_identity_closes_the_quarantine_problem() -> None:
-    medium, notifier = MemoryMedium(), RecordingNotifier()
-    store = _memory_store([BuggyCheck()], notifier, medium)
+    medium, receiver = MemoryMedium(), RecordingReceiver()
+    store = _memory_store([BuggyCheck()], receiver, medium)
     store.append(CPU, timestamp=1, value=1.0)  # FIRING, delivered
     store.append(CPU, timestamp=2, value=POISON)
     [problem] = store.problems()
@@ -441,11 +430,11 @@ def test_a_config_without_the_identity_closes_the_quarantine_problem() -> None:
     # The check is fixed, so it has a new identity; the old one goes.
     medium = medium.crash()
     healthy = Check("cpu_high", CPU, threshold=0.9)
-    store = _memory_store([healthy], notifier, medium)
+    store = _memory_store([healthy], receiver, medium)
     assert store.problems() == ()
     # Its frozen alert is closed by the same config, honestly now: the check is gone.
     [config] = [r for r in _events(medium) if isinstance(r.event, ConfigApplied)][-1:]
-    assert CheckRemoved("buggy", BuggyCheck().version, config.lsn) in notifier.sent
+    assert CheckRemoved("buggy", BuggyCheck().version, config.lsn) in receiver.sent
 
 
 def test_a_config_keeping_the_identity_keeps_the_problem() -> None:
@@ -631,10 +620,10 @@ def _bad_environment() -> Iterator[None]:
         Flaky.bad = False
 
 
-class Down(Notifier):
+class Down(Receiver):
     @override
     def notify(self, notification: Notification) -> tuple[()]:
-        raise RuntimeError("notifier is down")
+        raise RuntimeError("receiver is down")
 
 
 def copy_of(medium: MemoryMedium) -> MemoryMedium:
@@ -660,7 +649,7 @@ def _open(
     kind: str,
     medium: MemoryMedium,
     checks: Iterable[Projection],
-    notifier: Notifier | None = None,
+    receiver: Receiver | None = None,
     clock: Callable[[], int] = lambda: 1_234,
     **kw: Any,
 ) -> TimeSeriesStore:
@@ -673,7 +662,7 @@ def _open(
         medium, kw.pop("segment_size", default), new_reader=locked_reader(full_read=full_read)
     )
     try:
-        return with_log(TimeSeriesStore(log, checks, notifier, clock, **kw), log)
+        return with_log(delivering(TimeSeriesStore(log, checks, clock, **kw), receiver, clock), log)
     except BaseException:
         log.close()
         raise
@@ -844,14 +833,14 @@ def test_a_restart_while_delivery_fails_keeps_the_problem_open(kind: str) -> Non
     [failing] = _of(medium, DeliveryFailed)
     store.close()
     medium = medium.crash()
-    notifier = Toggle()
-    notifier.down = True
-    store = _open(kind, medium, [Check("cpu_high", CPU, 0.9)], notifier)
+    receiver = Toggle()
+    receiver.down = True
+    store = _open(kind, medium, [Check("cpu_high", CPU, 0.9)], receiver)
     [problem] = store.problems()
     assert (problem.id, problem.kind) == (failing.lsn, "delivery_failed")
     assert len(_of(medium, DeliveryFailed)) == 1  # still down: no second one
-    notifier.down = False
-    store.deliver()
+    receiver.down = False
+    store.roll_and_retain()
     assert store.problems() == ()
     assert len(_of(medium, DeliveryRestored)) == 1
 
@@ -1085,7 +1074,7 @@ def test_replay_opens_no_problem_for_an_unconfigured_identity(kind: str) -> None
         assert [type(p.event) for p in snapshot.problems] == [CheckQuarantined]
     _Watching.seen = []
     log = LogWriter(medium, _SEGMENT)
-    _Watching(log, [], None, lambda: 1_234)
+    _Watching(log, [], lambda: 1_234)
     assert _Watching.seen == [()]
 
 
@@ -1293,7 +1282,7 @@ def _shard_checks() -> list[Projection]:
 
 def _live_quarantine(medium: MemoryMedium) -> None:
     """A check quarantined live, through the segments and the audit."""
-    with _open("rolled", medium, _shard_checks(), RecordingNotifier()) as store:
+    with _open("rolled", medium, _shard_checks(), RecordingReceiver()) as store:
         write(store)
         store.append(CPU, 4, 1.0)
 
@@ -1301,15 +1290,15 @@ def _live_quarantine(medium: MemoryMedium) -> None:
 def _warm_up_quarantine(medium: MemoryMedium) -> None:
     """The poison written while no check ran; then a config with the buggy check,
     which raises warming up in the recovery replay: recovery's missing fact."""
-    with _open("rolled", medium, [], RecordingNotifier()) as store:
+    with _open("rolled", medium, [], RecordingReceiver()) as store:
         write(store)
-    with _open("rolled", medium, _shard_checks(), RecordingNotifier()):
+    with _open("rolled", medium, _shard_checks(), RecordingReceiver()):
         pass
 
 
 def _audit_of_a_restart(medium: MemoryMedium) -> tuple[list[Any], list[Any], TimeSeriesStore]:
     """(audit, log, store) after a restart with the buggy check configured."""
-    with _open("rolled", medium, _shard_checks(), RecordingNotifier()) as store:
+    with _open("rolled", medium, _shard_checks(), RecordingReceiver()) as store:
         return list(store.audit()), _logged(medium), store
 
 
@@ -1359,7 +1348,7 @@ def test_a_crash_around_a_quarantine_fact_recovers_to_one_fact_audited_once(
 
 
 class Toggle:
-    """A notifier that is down or up, as the machine says."""
+    """A receiver that is down or up, as the machine says."""
 
     def __init__(self) -> None:
         self.down = False
@@ -1367,7 +1356,7 @@ class Toggle:
 
     def notify(self, notification: Notification) -> tuple[()]:
         if self.down:
-            raise RuntimeError("notifier is down")
+            raise RuntimeError("receiver is down")
         self.sent.append(notification)
         return ()
 
@@ -1401,31 +1390,32 @@ _VALUES = st.lists(st.sampled_from([0.1, 0.5, 1.0, POISON]), min_size=1, max_siz
 class LiveAndRecovered(RuleBasedStateMachine):
     """A live store, and after every step a store recovered from a copy of what
     its log holds (the live one goes on). Checks raise in apply, in a bad
-    environment or on a value; the notifier fails and recovers; restarts
+    environment or on a value; the receiver fails and recovers; restarts
     change the config; a crash takes back part of a batch. The two agree on
     the problems, the quarantines, the decisions owed and the alerts open
     (problems as facts, "Testing").
 
-    The recovered store's notifier is down: its first round then writes
-    nothing the live store did not. A live store's delivery problem is open
-    exactly when something is owed after its last round (a round that
-    delivers everything closes it, one that fails opens it), so a recovered
-    store's failing round finds it open already, and one with nothing
-    owed finds it closed.
+    Nobody reports to the recovered store, so what it says is what its start
+    found: the live store's problem of delivery, open or closed, and all it owes.
     """
 
     def __init__(self) -> None:
         super().__init__()
         self.medium = MemoryMedium()
-        self.notifier = Toggle()
+        self.receiver = Toggle()
         self.config = 0
         self.t = 0
         self.seen = Seen()
         self.dropped_next: set[int] = set()  # samples their series' drop follows
-        self.store = self._open(self.medium, self.notifier, self.seen)
+        self.store = self._open(self.medium, self.receiver, self.seen)
 
     def _open(
-        self, medium: MemoryMedium, notifier: Notifier, seen: Projection, *, full_read: bool = True
+        self,
+        medium: MemoryMedium,
+        receiver: Receiver | None,
+        seen: Projection,
+        *,
+        full_read: bool = True,
     ) -> TimeSeriesStore:
         # A plain projection last, after every check: it must see the log in
         # LSN order, a quarantine's fact after the rest of its record. The
@@ -1433,7 +1423,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
         # start reads, and `Seen` is held to every entry live saw since its
         # own start, which a local start (the hot tail alone) doesn't replay.
         checks = [*_MACHINE_CONFIGS[self.config](), seen]
-        return _open("rolled", medium, checks, notifier, full_read=full_read)
+        return _open("rolled", medium, checks, receiver, full_read=full_read)
 
     def _batch(self, values: list[float]) -> list[Any]:
         self.t += 1
@@ -1449,16 +1439,16 @@ class LiveAndRecovered(RuleBasedStateMachine):
             self.store.append_batch(self._batch(values))
 
     @rule()
-    def notifier_fails(self) -> None:
-        self.notifier.down = True
+    def receiver_fails(self) -> None:
+        self.receiver.down = True
 
     @rule()
-    def notifier_recovers(self) -> None:
-        self.notifier.down = False
+    def receiver_recovers(self) -> None:
+        self.receiver.down = False
 
     @rule()
     def deliver(self) -> None:
-        self.store.deliver()
+        self.store.roll_and_retain()
 
     @rule(host=st.integers(0, 1))
     def drop(self, host: int) -> None:
@@ -1480,7 +1470,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
         self.config = config
         self.medium = self.medium.crash()
         self.seen = Seen()
-        self.store = self._open(self.medium, self.notifier, self.seen)
+        self.store = self._open(self.medium, self.receiver, self.seen)
         # Counted when Hypothesis runs the machine, not when a test steps it.
         for q in self.store.quarantined if currently_in_test_context() else ():
             if q.error.type == "DecisionMismatch":
@@ -1495,19 +1485,19 @@ class LiveAndRecovered(RuleBasedStateMachine):
             self.store.append_batch(self._batch(values))
         self.medium = self.medium.crash()
         self.seen = Seen()
-        self.store = self._open(self.medium, self.notifier, self.seen)
+        self.store = self._open(self.medium, self.receiver, self.seen)
 
     @invariant()
     def recovered_agrees(self) -> None:
         # A local start keeps the quarantines and problems as live does, the
         # ones older than the hot tail through the snapshot's problems.
-        local = self._open(copy_of(self.medium), Down(), Seen(), full_read=False)
+        local = self._open(copy_of(self.medium), None, Seen(), full_read=False)
         try:
             assert _state(local) == _state(self.store)
         finally:
             local.close()
         seen = Seen()
-        recovered = self._open(copy_of(self.medium), Down(), seen)
+        recovered = self._open(copy_of(self.medium), None, seen)
         try:
             assert _state(recovered) == _state(self.store)
             # The same entries, in the same order, live and replayed; the
@@ -1532,7 +1522,7 @@ def test_the_live_and_recovered_machine_reaches_quarantines_and_failing_delivery
     machine = LiveAndRecovered()
     machine.append([1.0, 0.1])
     machine.raise_in_apply([0.1])
-    machine.notifier_fails()
+    machine.receiver_fails()
     machine.append([POISON, 1.0])
     machine.recovered_agrees()
     kinds = sorted(p.kind for p in machine.store.problems())
@@ -1540,7 +1530,7 @@ def test_the_live_and_recovered_machine_reaches_quarantines_and_failing_delivery
     machine.restart(1)
     machine.recovered_agrees()
     assert [p.kind for p in machine.store.problems()] == ["delivery_failed"]
-    machine.notifier_recovers()
+    machine.receiver_recovers()
     machine.restart(0)
     machine.recovered_agrees()
     # Buggy warms up into the poison again: quarantined, with a new fact.

@@ -37,7 +37,6 @@ from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest import open_store
 from gregoreo.ingest.application.config import load_config
-from gregoreo.ingest.application.delivery import Refusing
 
 # The wire config tests/test_main.py uses: one check, no `independent_by`, so
 # every series is in the one group {}.
@@ -78,7 +77,7 @@ def appended(config: Path, data: Path, *samples: tuple[int, float]) -> list[int]
     """`samples` (timestamp, value) of SERIES written by a store on `data`; their LSNs."""
     with (
         DiskMedium(data, base_of) as medium,
-        open_store(medium, load_config(config), Refusing(), lambda: T + 60_000) as store,
+        open_store(medium, load_config(config), lambda: T + 60_000) as store,
     ):
         lsns = [store.append(SERIES, timestamp, value) for timestamp, value in samples]
     admitted = [lsn for lsn in lsns if lsn is not None]

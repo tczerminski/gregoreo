@@ -1,4 +1,4 @@
-"""Stores with something to explain: the checks, notifiers and clock that
+"""Stores with something to explain: the checks, receivers and clock that
 tests/test_evidence.py and tests/test_explain_cli.py drive a real store with.
 
 Checks are stateful (each keeps its series' states): every function here
@@ -14,7 +14,7 @@ from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.ingest.application.config import Config, Retention
-from gregoreo.ingest.application.delivery import Notifier, NotifierUnavailable
+from tests.delivering import Receiver, Unreachable
 
 WALL = 1_765_000_000_000  # the store's wall clock in these tests, ms
 TEMP = {"__name__": "temp"}
@@ -38,14 +38,14 @@ def shard_config(*checks: Check) -> Config:
 
 
 class Receipts:
-    """A notifier that tells alice on Slack, with a reference per decision."""
+    """A receiver that tells alice on Slack, with a reference per decision."""
 
     def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         return (Receipt("alice", "slack", "#ops", f"ref-{notification.lsn}"),)
 
 
-class Nobody(Notifier):
-    """A notifier that sends each decision to nobody: delivered, with no receipt."""
+class Nobody(Receiver):
+    """A receiver that sends each decision to nobody: delivered, with no receipt."""
 
     @override
     def notify(self, notification: Notification) -> tuple[Receipt, ...]:
@@ -53,7 +53,7 @@ class Nobody(Notifier):
 
 
 class Switch(Receipts):
-    """Receipts while `up`, and NotifierUnavailable while not."""
+    """Receipts while `up`, and Unreachable while not."""
 
     def __init__(self, *, up: bool = False) -> None:
         self.up = up
@@ -61,7 +61,7 @@ class Switch(Receipts):
     @override
     def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         if not self.up:
-            raise NotifierUnavailable("the pager is down")
+            raise Unreachable("the pager is down")
         return super().notify(notification)
 
 

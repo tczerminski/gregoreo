@@ -14,8 +14,10 @@ from gregoreo.facts.domain.checks.debounce import Samples
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.stream import Stream
+from tests.delivering import delivering
 from tests.medium_tools import files
 from tests.restart_tools import down
+from tests.stores import open_test_store
 from tests.test_reported_deliveries import ALICE, cpu, names, opened, owing, refusals, sent
 from tests.test_stream_deliveries import delivered, refused, up_to
 
@@ -73,7 +75,7 @@ def test_a_name_that_fills_a_record_is_refused_with_no_receipts_too(medium: Memo
     rest = 4 + 19 + 2 + (2 + 16) + (4 + 248 * 263 + 2 + 1 + 2 + 5) + 2
     fits = 65_536 - rest
     checks = [Check("c" * size, CPU, 0.9, independent_by=list(group)) for size in (fits, fits + 1)]
-    with opened(medium.crash(), checks) as store:
+    with open_test_store(medium.crash(), checks) as store:  # nobody reports a failure of `over`
         full, over = sorted(names(store), key=lambda name: len(name.check))
         # The smallest receipt is four empty strings, and `full` has no room for it.
         empty = Receipt("", "", "")
@@ -86,7 +88,7 @@ def test_a_name_that_fills_a_record_is_refused_with_no_receipts_too(medium: Memo
 def test_a_log_without_records_has_room_for_any() -> None:
     # The benchmarks' log. Did it refuse, a benchmark with deliveries would owe them all
     # and measure a queue that grows.
-    with TimeSeriesStore(MemoryEventLog(), [cpu()], down()) as store:
+    with delivering(TimeSeriesStore(MemoryEventLog(), [cpu()]), down()) as store:
         [name] = owing(store, "a")
         assert [problem.kind for problem in store.problems()] == ["delivery_failed"]
         assert store.report_delivered([sent(name, *[LARGE] * 16)]) == []

@@ -607,10 +607,10 @@ def test_a_fact_with_no_fields_of_its_own_is_its_header_alone(
 ) -> None:
     """A DeliveryRestored says when, and nothing else: its row is the header."""
     data = tmp_path / "data"
-    notifier = Switch(up=False)
-    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+    receiver = Switch(up=False)
+    with open_disk_store(data, [hot()], receiver, lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-        notifier.up = True
+        receiver.up = True
         store.append({"__name__": "temp", "host": "b"}, 1_000, 0.1)
     code, out, _ = run(capsys, "hot", "--group", KEY_A, "--data", str(data))
     assert code == 0

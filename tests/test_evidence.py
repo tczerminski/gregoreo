@@ -388,7 +388,7 @@ def test_a_held_entrys_index_is_its_place_in_its_write_read_back_from_the_file(
     and its deliveries follow in writes of their own. Every entry the view
     holds is, at its position, the entry the file holds there, read back
     write by write without the view's reader; a delivery held on its own is
-    one of its round's deliveries there. So an index counts the lifecycle
+    one of its report's deliveries there. So an index counts the lifecycle
     edges a page never shows."""
     with tempfile.TemporaryDirectory() as directory:
         data = Path(directory) / "data"
@@ -929,8 +929,8 @@ def test_the_earliest_failure_is_where_the_alert_froze() -> None:
 
 
 def test_an_undelivered_decision_behind_its_own_failure_is_blocked(data: Path) -> None:
-    notifier = Switch(up=False)
-    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+    receiver = Switch(up=False)
+    with open_disk_store(data, [hot()], receiver, lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
     with explored(data) as explorer:
         episode = only_episode(explorer)
@@ -945,7 +945,7 @@ def test_an_undelivered_decision_behind_its_own_failure_is_blocked(data: Path) -
         "role": "cause",
         "position": position(episode, 1),
         "notification": {"identity": f"hot@{hot().version}", "group": {"host": "a"}, "lsn": opened},
-        "error": "NotifierUnavailable: the pager is down",
+        "error": "Unreachable: the pager is down",
     }
     assert found["deliveries"] == []
     # The problem's id is its fact's LSN (Problem.id), so `fact` names both.
@@ -956,8 +956,8 @@ def test_an_undelivered_decision_behind_its_own_failure_is_blocked(data: Path) -
 def test_an_alert_is_blocked_behind_another_alerts_failure(data: Path) -> None:
     """Delivery is in LSN order: b's decision waits behind a's, whose failure is
     the fact. b's episode does not hold that fact; its claim names it."""
-    notifier = Switch(up=False)
-    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+    receiver = Switch(up=False)
+    with open_disk_store(data, [hot()], receiver, lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         b_opened = store.append(B, 1_000, 0.95)
     with explored(data) as explorer:
@@ -969,11 +969,11 @@ def test_an_alert_is_blocked_behind_another_alerts_failure(data: Path) -> None:
 
 
 def test_delivery_restored_unblocks_and_shows_what_ended_the_failure(data: Path) -> None:
-    notifier = Switch(up=False)
-    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+    receiver = Switch(up=False)
+    with open_disk_store(data, [hot()], receiver, lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
-        notifier.up = True
-        store.append(B, 1_000, 0.1)  # a batch, and with it a delivery round
+        receiver.up = True
+        store.append(B, 1_000, 0.1)  # a batch, and after it a turn
     with explored(data) as explorer:
         found = explain(explorer, only_episode(explorer))
     assert [f["kind"] for f in found["facts"]] == [
@@ -991,12 +991,12 @@ def test_delivery_restored_unblocks_and_shows_what_ended_the_failure(data: Path)
 def test_a_closed_episode_still_says_what_closed_it_after_later_facts(data: Path) -> None:
     """The closing decision's delivery fails, and is restored later: both facts
     come after the closing one, which `closed` must still find."""
-    notifier = Switch(up=True)
-    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+    receiver = Switch(up=True)
+    with open_disk_store(data, [hot()], receiver, lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-        notifier.up = False
+        receiver.up = False
         closed = store.append(A, 2_000, 0.1)
-        notifier.up = True
+        receiver.up = True
         store.append(B, 2_000, 0.1)
     with explored(data) as explorer:
         found = explain(explorer, only_episode(explorer))
@@ -1011,8 +1011,8 @@ def test_a_decision_delivered_before_the_failure_is_not_blocked(data: Path) -> N
     and the evidence says that it was told to no one."""
     with open_disk_store(data, [hot()], Nobody(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-    notifier = Switch(up=False)
-    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+    receiver = Switch(up=False)
+    with open_disk_store(data, [hot()], receiver, lambda: WALL) as store:
         store.append(B, 1_000, 0.95)
     with explored(data) as explorer:
         [a] = [e for e in explorer.view.episodes("hot") if e.group == GROUP_A]
@@ -1204,7 +1204,7 @@ def test_the_shard_says_what_burns_and_what_is_broken(data: Path) -> None:
             "subject": "notifier",
             "since": {"lsn": failing.since_lsn, "at": "2025-12-06T05:46:40Z"},
             "cause": None,
-            "error": "NotifierUnavailable: the pager is down",
+            "error": "Unreachable: the pager is down",
         }
     ]
     assert_one_cause_vocabulary(found)
@@ -1223,7 +1223,7 @@ def test_a_quarantine_that_failed_on_no_sample_has_a_null_failure() -> None:
 
 def test_the_shards_problems_are_the_problems_status_shows(data: Path) -> None:
     """One problem, one shape: a real store with a quarantine (its cause a NaN)
-    and a failing notifier, the gateway's `/status` of it, and
+    and a failing receiver, the gateway's `/status` of it, and
     the shard answer folded from its audit. Each problem row is `/status`'s,
     key for key, without `impact` and `remedy`, which `/status` computes
     from the store's state now and the audit does not hold."""
@@ -1374,7 +1374,7 @@ def test_every_shard_fact_kind_reads_on_its_own() -> None:
             "at": 90,
             "clock": "wall",
             "notification": {"identity": "cpu@v1", "group": {"instance": "web-1"}, "lsn": 8},
-            "error": "RuntimeError: notifier is down",
+            "error": "RuntimeError: receiver is down",
         },
         {"kind": "delivery_restored", "lsn": 10, "at": 100, "clock": "wall"},
     ]

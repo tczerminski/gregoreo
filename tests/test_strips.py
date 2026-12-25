@@ -171,16 +171,16 @@ def assert_every_titled_element_has_an_lsn_and_a_clock(svg: str) -> list[tuple[s
 
 
 def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data: Path) -> None:
-    notifier = Switch(up=True)
-    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+    receiver = Switch(up=True)
+    with open_disk_store(data, [hot()], receiver, lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-        notifier.up = False
+        receiver.up = False
         store.append(A, 2_000, 0.5)
-        notifier.up = True
+        receiver.up = True
         store.append(A, 3_000, 0.1)
-    with open_disk_store(data, [hot(0.8)], notifier, lambda: WALL) as store:
+    with open_disk_store(data, [hot(0.8)], receiver, lambda: WALL) as store:
         store.append(A, 4_000, 0.95)  # a version change, then a removal closing
-    with open_disk_store(data, [], notifier, lambda: WALL):
+    with open_disk_store(data, [], receiver, lambda: WALL):
         pass
     with explored(data, shard_config(hot(0.8))) as explorer:
         view = explorer.view
@@ -206,11 +206,11 @@ def test_a_wall_clock_fact_is_drawn_as_placed_and_says_where(data: Path) -> None
     """A config, a delivery, a failing delivery: no data time of their own. Each
     is drawn apart (class `wall`, a dashed tick) and its title says it was
     placed in audit order; a decision is timed, not placed."""
-    notifier = Switch(up=False)
-    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+    receiver = Switch(up=False)
+    with open_disk_store(data, [hot()], receiver, lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-    with open_disk_store(data, [hot(0.8)], notifier, lambda: WALL) as store:
-        notifier.up = True
+    with open_disk_store(data, [hot(0.8)], receiver, lambda: WALL) as store:
+        receiver.up = True
         store.append(A, 2_000, 0.5)
     found = explained(data, config=shard_config(hot(0.8)))
     drawn = episode_strip(found, 0, 10_000, 800)

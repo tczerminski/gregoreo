@@ -26,7 +26,7 @@ from gregoreo.facts.domain.problems import Problem, Problems
 from tests.audit_entries import delivery
 
 BOOM = ErrorValue("ZeroDivisionError", "float division by zero")
-DOWN = ErrorValue("RuntimeError", "notifier is down")
+DOWN = ErrorValue("RuntimeError", "receiver is down")
 CAUSE = QuarantineCause(Labels.of({"__name__": "cpu"}), 7, 0.42, 10)
 
 

@@ -2,13 +2,12 @@
 
 The one way in for a delivery. Whoever sends says which notifications went out, each by its
 name, and which one failed; the store holds each to what it owes, writes the facts and says
-which reports named nothing it owes. Its own round is a loop over the same two commands.
+which reports named nothing it owes. `ingest` sends nothing itself (tests/test_nobody_reports.py).
 
 Expected names come from the samples: a check fires for a host at the LSN of the sample that
 crossed its threshold, which the append returned.
 """
 
-import itertools
 from collections.abc import Iterable
 from typing import Any, override
 
@@ -34,8 +33,9 @@ from gregoreo.facts.domain.checks import Alert, Check, Notification
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.owed import AuditedNotification, Owed, audited
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.admission import refusal_code
+from tests.delivering import Receiver, hand_on
 from tests.medium_tools import files
 from tests.restart_tools import down
 from tests.stores import copied, holds, memory_events, open_test_store
@@ -44,7 +44,7 @@ OK, FIRING = Alert.State.OK, Alert.State.FIRING
 ALICE = Receipt("alice", "slack", "#oncall", "msg-1")
 BOB = Receipt("bob", "pager", "+48 600 000 000")
 GONE = ErrorValue("SMTPServerDisconnected", "please run connect() first")
-_DOWN = ErrorValue("RuntimeError", "notifier is down")  # what a notifier here raises
+_DOWN = ErrorValue("RuntimeError", "receiver is down")  # what a receiver here raises
 CLOCK = 7  # the store's clock; every report has a time of its own
 
 
@@ -65,11 +65,12 @@ def firing(name: str, lsn: int, version: str | None = None) -> NotificationName:
 
 
 def opened(
-    medium: MemoryMedium, checks: Iterable[Check] | None = None, notifier: Notifier | None = None
+    medium: MemoryMedium, checks: Iterable[Check] | None = None, receiver: Receiver | None = None
 ) -> TimeSeriesStore:
-    """A store whose notifier is down unless another is given: it owes all it decides."""
+    """A store beside a process that hands on to `receiver`, which is down unless another is
+    given: the first alert opens the problem, and all that is decided stays owed."""
     checks = [cpu()] if checks is None else checks
-    return open_test_store(medium, checks, notifier or down(), lambda: CLOCK)
+    return open_test_store(medium, checks, receiver or down(), lambda: CLOCK)
 
 
 def owing(store: TimeSeriesStore, *hosts: str, at: int = 1) -> list[NotificationName]:
@@ -187,7 +188,7 @@ def test_one_of_two_owed_is_delivered_and_the_other_stays_owed(medium: MemoryMed
         written = facts(medium)[before:]
         assert written == [
             Delivered((Delivery(b, FIRING, 501, (ALICE, BOB)),)),
-            DeliveryRestored(CLOCK),  # the notifier was down: the problem was open
+            DeliveryRestored(CLOCK),  # the receiver was down: the problem was open
         ]
         assert store.report_delivered([sent(a)]) == []
         assert store.owed == ()
@@ -281,7 +282,7 @@ def test_a_delivery_no_record_can_hold_is_refused_alone(medium: MemoryMedium) ->
         assert refusals(refused) == [(1, 12)]
         assert by_host(store) == {"w": name["w"]}
         [told, restored] = facts(medium)[before:]
-        assert restored == DeliveryRestored(CLOCK)  # the start's round found the notifier down
+        assert restored == DeliveryRestored(CLOCK)  # the first turn found the receiver down
         assert [one.name for one in told.deliveries] == [name["a"], name["b"]]
 
 
@@ -311,7 +312,7 @@ def test_a_receipt_takes_the_room_a_name_leaves_to_the_last_byte(medium: MemoryM
 # --- failed -------------------------------------------------------------------------------
 
 
-class Taking(Notifier):
+class Taking(Receiver):
     """Takes `first` notifications, then none: every later call raises."""
 
     def __init__(self, first: int = 0) -> None:
@@ -321,14 +322,14 @@ class Taking(Notifier):
     @override
     def notify(self, notification: Notification) -> list[Receipt]:
         if not self.left:
-            raise RuntimeError("notifier is down")
+            raise RuntimeError("receiver is down")
         self.left -= 1
         self.told.append(NotificationName.of(notification))
         return [ALICE]
 
 
 def recovered_from_outage(store: TimeSeriesStore, name: NotificationName) -> None:
-    """The problem the notifier opened, closed by delivering `name`."""
+    """The problem the receiver opened, closed by delivering `name`."""
     assert store.report_delivered([sent(name)]) == []
     assert store.problems() == ()
 
@@ -462,7 +463,7 @@ def test_a_start_that_owes_nothing_closes_the_problem_and_one_that_owes_does_not
     assert [type(fact) for fact in facts(medium)] == [DeliveryFailed]
 
 
-# --- the audit, and the round -----------------------------------------------------------------
+# --- the audit, and the order -----------------------------------------------------------------
 
 
 def test_what_the_commands_wrote_is_in_the_audit_whose_reader_owes_the_same(
@@ -482,7 +483,7 @@ def test_what_the_commands_wrote_is_in_the_audit_whose_reader_owes_the_same(
             if type(r.event) in expected
         ]
         assert [entry for entry in entries if isinstance(entry, kinds)] == of_the_log
-        # Failed (the notifier), Delivered, Restored, Failed (reported), Delivered, Restored.
+        # Failed (the receiver), Delivered, Restored, Failed (reported), Delivered, Restored.
         assert len(of_the_log) == 6
         reader = Owed[AuditedNotification]()
         for entry in entries:
@@ -490,63 +491,29 @@ def test_what_the_commands_wrote_is_in_the_audit_whose_reader_owes_the_same(
         assert [name for name, _ in reader] == names(store) == [a]
 
 
-def test_a_round_sends_in_order_up_to_the_first_failure(medium: MemoryMedium) -> None:
-    notifier = Taking(2)
-    # Checks given the other way round: the order is by LSN, then by name.
-    with opened(medium, [cpu(), Check("a", {"__name__": "cpu"}, 0.9)], notifier) as store:
-        lsns = store.append_batch([(host("x"), 1, 1.0), (host("y"), 1, 1.0)]).lsns
-        first = [(name.check, name.lsn) for name in notifier.told]
-        assert first == [("a", lsns[0]), ("cpu", lsns[0])]
-        assert [(n.check, n.lsn) for n in store.owed] == [("cpu", lsns[1])]
-    told, failure = facts(medium)
-    assert [one.name for one in told.deliveries] == notifier.told
-    assert {one.receipts for one in told.deliveries} == {(ALICE,)}
-    assert (failure.check, failure.lsn) == ("cpu", lsns[1])
+def test_what_is_owed_stands_in_the_order_of_lsn_and_then_of_name(medium: MemoryMedium) -> None:
+    # Checks given the other way round. This is the order a sender is given what to send in.
+    def checks() -> list[Check]:  # new ones for each start: a check holds its state
+        return [cpu(), Check("a", {"__name__": "cpu"}, 0.9)]
+
+    with open_test_store(medium, checks(), clock=lambda: CLOCK) as store:
+        x, y = store.append_batch([(host("x"), 1, 1.0), (host("y"), 1, 1.0)]).lsns
+        # "a" groups by nothing: the first host fired its one alert.
+        order = [("a", x), ("cpu", x), ("cpu", y)]
+        assert [(name.check, name.lsn) for name in names(store)] == order
+    with open_test_store(medium.crash(), checks(), clock=lambda: CLOCK) as store:
+        assert [(name.check, name.lsn) for name in names(store)] == order
 
 
-def test_a_round_ends_at_the_first_failure_although_the_next_would_go_out(
+def test_a_turn_that_sends_some_and_then_fails_in_an_outage_closes_it_and_opens_another(
     medium: MemoryMedium,
 ) -> None:
-    class RefusingOnce(Taking):
-        @override
-        def notify(self, notification: Notification) -> list[Receipt]:
-            if len(self.told) == 1 and not refused:
-                refused.append(NotificationName.of(notification))
-                raise RuntimeError("notifier is down")
-            return super().notify(notification)
-
-    refused: list[NotificationName] = []
-    notifier = RefusingOnce(10)
-    with opened(medium, notifier=notifier) as store:
-        a, b, c = owing(store, "a", "b", "c")
-        assert (notifier.told, refused, names(store)) == ([a], [b], [b, c])
-        store.deliver()
-        assert notifier.told == [a, b, c]
-        assert store.owed == ()
-
-
-def test_a_round_notes_when_each_went_out_and_says_how_many_did_not(
-    medium: MemoryMedium, caplog: pytest.LogCaptureFixture
-) -> None:
-    clock = itertools.count(1_000)
-    with open_test_store(medium, [cpu()], Taking(2), lambda: next(clock)) as store:
-        owing(store, "a", "b", "c", "d")
-    told, failure = facts(medium)
-    a, b = (one.at for one in told.deliveries)
-    assert a < b < failure.at
-    [said] = [r.getMessage() for r in caplog.records if "stay owed" in r.getMessage()]
-    assert said == "notifier failed; 2 notification(s) stay owed"
-
-
-def test_a_round_that_sends_some_and_then_fails_in_an_outage_closes_it_and_opens_another(
-    medium: MemoryMedium,
-) -> None:
-    notifier = Taking()
-    with opened(medium, notifier=notifier) as store:
+    receiver = Taking()
+    with opened(medium, receiver=receiver) as store:
         a, b = owing(store, "a", "b")
         [first] = store.problems()
-        notifier.left = 1
-        store.deliver()
+        receiver.left = 1
+        hand_on(store, receiver, lambda: CLOCK)
         [second] = store.problems()
         assert second.id > first.id
         assert names(store) == [b]
@@ -558,7 +525,7 @@ def test_a_round_that_sends_some_and_then_fails_in_an_outage_closes_it_and_opens
     ]
 
 
-def test_projections_see_what_was_reported_as_they_see_a_round(medium: MemoryMedium) -> None:
+def test_projections_see_what_was_reported(medium: MemoryMedium) -> None:
     class Watching:
         def __init__(self) -> None:
             self.seen: list[Recorded] = []

@@ -164,7 +164,7 @@ def test_a_sender_and_a_gateway_share_ingest(path: Path, medium: MemoryMedium) -
             assert gateway.owed is not None
             [name] = names(store)
             assert gateway.owed == Owed.Summary(1, name.lsn)
-            assert len(gateway.problems) == 1  # the notifier of `ingest` is down
+            assert len(gateway.problems) == 1  # somebody reported a failure
             assert sender.report(port.ReportedDelivered((sent(name),))).up_to == 2 * time - 1
             assert (sender.owed, sender.problems) == (Owed.Summary(0, 0), {})
             assert sender.report(port.ReportedDeliveryFailed((failure(name),))).refused

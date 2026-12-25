@@ -35,7 +35,6 @@ from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.events import DomainEvent, Recorded
-from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_explorer, open_live_shard
 from gregoreo.query.application import fragments
 from gregoreo.query.application.alert_page import episode_page
@@ -60,6 +59,7 @@ from gregoreo.query.domain.episodes import Position
 from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import DOWN, WEB, config, firing, fold, leader, quarantined, writes
 from tests.board_tools import one, segment_states, strips, tree
+from tests.delivering import Unreachable
 from tests.explain_store import (
     TEMP,
     WALL,
@@ -413,7 +413,7 @@ class Hostile(Check):
 
 
 class Down(Receipts):
-    """A notifier that fails with `text` while down."""
+    """A receiver that fails with `text` while down."""
 
     def __init__(self, text: str) -> None:
         self.text, self.up = text, True
@@ -421,7 +421,7 @@ class Down(Receipts):
     @override
     def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         if not self.up:
-            raise NotifierUnavailable(self.text)
+            raise Unreachable(self.text)
         return super().notify(notification)
 
 
@@ -429,11 +429,11 @@ def hostile_store(data: Path, text: str) -> None:
     """A store where `text` is a label value and name, a check's name, its
     quarantine's error, and a failing delivery's error."""
     labels = {"__name__": "temp", "host": text, text or "k": "v"}
-    notifier = Down(text)
-    with open_disk_store(data, [hot(), Hostile(text)], notifier, lambda: WALL) as store:
+    receiver = Down(text)
+    with open_disk_store(data, [hot(), Hostile(text)], receiver, lambda: WALL) as store:
         store.append(labels, 1_000, 0.95)
         store.append(labels, 2_000, math.nan)
-        notifier.up = False
+        receiver.up = False
         store.append(B, 3_000, 0.97)
 
 
@@ -765,7 +765,7 @@ def _drive(
 ) -> None:
     data = tmp_path_factory.mktemp("m") / "data"
     data.mkdir()
-    notifier = Switch(up=True)
+    receiver = Switch(up=True)
     threshold, with_nanny = 0.9, True
     t = 1_000
     with open_explorer(data, None) as explorer:
@@ -778,7 +778,7 @@ def _drive(
                 with_nanny = False
             # Fresh checks for each store: a check keeps its series' states.
             checks = [hot(threshold), *([NanBuggy()] if with_nanny else [])]
-            with open_disk_store(data, checks, notifier, lambda: WALL) as store:
+            with open_disk_store(data, checks, receiver, lambda: WALL) as store:
                 t += 1_000
                 if step.startswith(("a_", "b_")):
                     labels = A if step[0] == "a" else B
@@ -786,8 +786,8 @@ def _drive(
                 elif step == "nan":
                     store.append(A, t, math.nan)
                 elif step in ("pager_down", "pager_up"):
-                    notifier.up = step == "pager_up"
-                    store.append(B, t, 0.99 if notifier.up else 0.2)
+                    receiver.up = step == "pager_up"
+                    store.append(B, t, 0.99 if receiver.up else 0.2)
             if not per_write:
                 rows = explorer.refresh()
                 page = apply_swaps(page, delta_fragments(explorer.view, rows))
@@ -885,8 +885,8 @@ def test_a_page_from_any_position_resumed_reads_as_a_fresh_render(
     `changes_after` that position gives (a delta of the rows after it, or a
     reset when they are not all kept), equals a fresh render of the end."""
     data = tmp_path / "data"
-    notifier = Switch(up=True)
-    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+    receiver = Switch(up=True)
+    with open_disk_store(data, [hot()], receiver, lambda: WALL) as store:
         store.append(A, 1_000, 0.1)
     pages = {}
     options: LiveShard.Options = {
@@ -899,8 +899,8 @@ def test_a_page_from_any_position_resumed_reads_as_a_fresh_render(
             pass
         t = 1_000
         for host, value, up in RESUME_STEPS:
-            notifier.up = up
-            with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+            receiver.up = up
+            with open_disk_store(data, [hot()], receiver, lambda: WALL) as store:
                 t += 1_000
                 store.append(A if host == "a" else B, t, value)
             behind = True

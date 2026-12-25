@@ -283,14 +283,14 @@ def every_kind() -> ShardView:
 def real_store(data: Path) -> None:
     """A real store's audit: hot fires on a and b, a resolves, nanny is
     quarantined on a NaN with a's alert open, and delivery fails."""
-    notifier = Switch(up=True)
-    with open_disk_store(data, [hot(), NanBuggy()], notifier, lambda: WALL) as store:
+    receiver = Switch(up=True)
+    with open_disk_store(data, [hot(), NanBuggy()], receiver, lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         store.append(B, 1_000, 0.97)
         store.append(A, 2_000, 0.5)
         store.append(A, 3_000, 0.96)
         store.append(A, 4_000, math.nan)
-        notifier.up = False
+        receiver.up = False
         store.append(B, 5_000, 0.1)
 
 

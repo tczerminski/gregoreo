@@ -130,7 +130,7 @@ def _store(
     medium: Medium, clock: Callable[[], int], retention: Retention | None = None
 ) -> TimeSeriesStore:
     log = LogWriter(medium, SIZE, new_log_id=lambda: LOG)
-    store = ingest.open_store_over(log, (), None, clock, retention=retention, scrapers=None)
+    store = ingest.open_store_over(log, (), clock, retention=retention, scrapers=None)
     return with_log(store, log, medium)
 
 

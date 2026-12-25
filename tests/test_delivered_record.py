@@ -435,7 +435,7 @@ def test_every_part_of_a_cut_delivery_is_as_full_as_it_can_be() -> None:
 def test_a_cut_delivery_among_others_keeps_every_notification_whole_and_in_order(
     of: Callable[..., Delivery],
 ) -> None:
-    # A store's own notifier may return any number of receipts: here three records' worth.
+    # A store's own receiver may return any number of receipts: here three records' worth.
     receipts = [Receipt(f"{i:03}" + "x" * 1_000, "mail", "t") for i in range(200)]
     told = (alert(1, MSG), of(2, *receipts), alert(3), alert(4, MSG))
     medium = MemoryMedium()

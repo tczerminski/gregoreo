@@ -13,6 +13,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application.config import Config, Retention, load_config
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.delivering import delivering
 
 CPU = {"__name__": "cpu"}
 DAY_MS = 24 * 3600 * 1000
@@ -377,14 +378,14 @@ def test_checks_load_in_file_name_order_and_other_files_are_ignored(tmp_path: Pa
 def test_transitions_and_deliveries_carry_the_version() -> None:
     seen = []
 
-    class Notifier:
+    class Receiver:
         def notify(self, notification: Notification) -> list[Receipt]:
             seen.append(notification)
             return [Receipt("alice", "slack", "#oncall")]
 
     check = Check("hot", CPU, 0.9)
     medium = MemoryMedium()
-    with open_memory_store(medium, [check], Notifier()) as store:
+    with delivering(open_memory_store(medium, [check]), Receiver()) as store:
         store.append(CPU, timestamp=1, value=1.0)
     assert [t.version for t in seen] == [check.version]
     log = LogWriter(medium)

@@ -43,7 +43,7 @@ def _checks() -> list[Check]:
 
 
 class _Recorder:
-    """A notifier that records what it was given; refuses everything while `down`."""
+    """A receiver that records what it was given; refuses everything while `down`."""
 
     def __init__(self) -> None:
         self.sent: list[Notification] = []
@@ -51,7 +51,7 @@ class _Recorder:
 
     def notify(self, notification: Notification) -> Sequence[Receipt]:
         if self.down:
-            raise RuntimeError("notifier is down")
+            raise RuntimeError("receiver is down")
         self.sent.append(notification)
         return ()
 
@@ -129,7 +129,7 @@ class CutsChangeNothing(RuleBasedStateMachine):
     sample's outcome, and what was delivered by the end.
 
     Not compared, because the cuts legitimately change them: `Delivered`
-    records (one per delivery round, and B has more rounds), record
+    records (one per report, and B has more of them), record
     boundaries (each batch begins a record, and one is cut into 64 KiB
     records), LSNs (they follow from the boundaries), rolls and where
     snapshots fall (they happen between batches). None of these is something
@@ -155,7 +155,7 @@ class CutsChangeNothing(RuleBasedStateMachine):
         assert [outcome for part in parts for outcome in part] == whole
 
     @rule()
-    def notifier_goes_down_or_up(self) -> None:
+    def receiver_goes_down_or_up(self) -> None:
         for recorder in self.recorders:
             recorder.down = not recorder.down
 
@@ -168,7 +168,7 @@ class CutsChangeNothing(RuleBasedStateMachine):
     def teardown(self) -> None:
         for recorder, store in zip(self.recorders, (self.a, self.b), strict=True):
             recorder.down = False
-            store.deliver()
+            store.roll_and_retain()
         a, b = ([dataclasses.replace(n, lsn=0) for n in r.sent] for r in self.recorders)
         assert set(b) == set(a)
         self.a.close()

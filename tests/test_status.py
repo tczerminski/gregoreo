@@ -22,7 +22,8 @@ from gregoreo.facts.domain.problems import StatusView
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
-from gregoreo.ingest.application import TimeSeriesStore, delivery
+from gregoreo.ingest.application import TimeSeriesStore
+from tests.delivering import delivering
 
 POISON = 666.0
 # 2026-12-11T14:02:11Z, in wall ms.
@@ -43,22 +44,22 @@ class BuggyCheck(Check):
         return super().evaluate(current, sample)
 
 
-class Notifier:
+class Receiver:
     def __init__(self) -> None:
         self.down = False
         self.sent: list[Notification] = []
 
     def notify(self, notification: Notification) -> Sequence[Receipt]:
         if self.down:
-            raise RuntimeError("notifier is down")
+            raise RuntimeError("receiver is down")
         self.sent.append(notification)
         return ()
 
 
 def _store(
-    medium: MemoryMedium, checks: Iterable[Projection], notifier: delivery.Notifier
+    medium: MemoryMedium, checks: Iterable[Projection], receiver: Receiver
 ) -> TimeSeriesStore:
-    return open_memory_store(medium, checks, notifier, lambda: AT)
+    return delivering(open_memory_store(medium, checks, lambda: AT), receiver, lambda: AT)
 
 
 def _sample(instance: str, timestamp: int, value: float) -> tuple[dict[str, str], int, float]:
@@ -67,15 +68,15 @@ def _sample(instance: str, timestamp: int, value: float) -> tuple[dict[str, str]
 
 def test_an_empty_store_s_view() -> None:
     # What the port tells a client, and no more: where the log stands is not in it.
-    view = _store(MemoryMedium(), [], Notifier()).status_view()
+    view = _store(MemoryMedium(), [], Receiver()).status_view()
     assert view == StatusView((), MappingProxyType({}), Owed.Summary(0, 0))
 
 
 def test_the_view_counts_quarantined_alerts_and_what_is_owed() -> None:
-    notifier, check = Notifier(), BuggyCheck()
-    store = _store(MemoryMedium(), [check], notifier)
+    receiver, check = Receiver(), BuggyCheck()
+    store = _store(MemoryMedium(), [check], receiver)
     store.append_batch([_sample("a", 1, 1.0), _sample("b", 1, 1.0), _sample("c", 1, 0.1)])
-    notifier.down = True
+    receiver.down = True
     result = store.append_batch([_sample("c", 2, 1.0)])  # fires, not delivered
     [owed] = result.lsns
     assert owed is not None

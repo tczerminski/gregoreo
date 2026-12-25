@@ -551,7 +551,7 @@ def test_delete_of_a_seg_holds_none_of_its_samples() -> None:
         for t in range(samples // 10):
             s.append_batch([({"__name__": "m", "i": str(i)}, t, float(t)) for i in range(10)])
     m = m.crash()
-    with open_test_store(m, segment_size=1) as s:  # the next batch's round rolls
+    with open_test_store(m, segment_size=1) as s:  # the next batch rolls
         s.append_batch([({"__name__": "m", "i": "0"}, samples, 0.0)])
     log = _recovered(m.crash())
     log.audit([])

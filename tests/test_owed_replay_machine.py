@@ -1,7 +1,7 @@
 """A live store and a restart of it owe the same at every step, and what a model says.
 
 The history is a store's own: samples that move the alerts of a few hosts, reports of what
-was delivered and of what failed, rounds in which the notifier takes some and then fails,
+was delivered and of what failed, turns of a receiver that takes some and then fails,
 restarts that add, change and remove checks, all over a log that rolls every few batches. So
 a restart begins at a snapshot, at a Delivered, or between the two.
 
@@ -9,7 +9,7 @@ The model is the rules in words, and shares nothing with the store. A check fire
 whose newest value is above its threshold; a check that comes with a config knows the hosts
 that wrote from the newest closed segment on. A closing supersedes all its check decided before
 it. A delivery of what is owed is a fact; it closes the problem of delivery, if one is open.
-A failure of what is owed opens it, if none is. A round sends what is owed, in order, and
+A failure of what is owed opens it, if none is. A turn hands on what is owed, in order, and
 stops at the first failure. From these the model knows the names owed, the alerts open and
 every delivery fact of the log; after each step it is held to the live store, and to two
 restarts from a copy of its log, one that begins at the newest snapshot and one that reads
@@ -39,6 +39,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import restart_tools
+from tests.delivering import delivering
 from tests.drawn_types import rule
 from tests.hypothesis_profiles import examples
 from tests.stores import copied, locked_reader, log_of, memory_events, with_log
@@ -65,9 +66,9 @@ RARE = {
     "failed: opens the problem",
     "failed: in an outage",
     "failed: nothing that is owed",
-    "round: some, then a failure",
-    "round: some, then a failure, in an outage",
-    "round: all, in an outage",
+    "turn: some, then a failure",
+    "turn: some, then a failure, in an outage",
+    "turn: all, in an outage",
     "start: a closing supersedes what failed",
 }
 
@@ -90,7 +91,7 @@ class LiveAndRestarted(RuleBasedStateMachine):
     def __init__(self) -> None:
         super().__init__()
         self.time = 0
-        self.medium, self.notifier = MemoryMedium(), Taking()
+        self.medium, self.receiver = MemoryMedium(), Taking()
         # The model: the newest value of each host, the checks configured, the alerts
         # firing, what is owed, what was owed once, the problem, the log's delivery facts.
         self.values: dict[str, tuple[float, int]] = {}
@@ -100,18 +101,20 @@ class LiveAndRestarted(RuleBasedStateMachine):
         self.gone: list[NotificationName] = []
         self.failing: NotificationName | None = None
         self.facts: list[tuple[Any, ...]] = []
-        self.store = self._opened(self.medium, self.notifier)
+        self.store = self._opened(self.medium, self.receiver)
 
     def _reach(self, what: str) -> None:
         LiveAndRestarted.reached[what] += 1
         event(what)
 
     def _opened(
-        self, medium: MemoryMedium, notifier: Taking, *, full_read: bool = True
+        self, medium: MemoryMedium, receiver: Taking | None, *, full_read: bool = True
     ) -> TimeSeriesStore:
         log = LogWriter(medium, 512, new_reader=locked_reader(full_read=full_read))
         checks = [_check(key) for key in self.config]
-        return with_log(TimeSeriesStore(log, checks, notifier, lambda: 7), log, medium)
+        return with_log(
+            delivering(TimeSeriesStore(log, checks, lambda: 7), receiver, lambda: 7), log, medium
+        )
 
     # --- the model -----------------------------------------------------------------------
 
@@ -141,15 +144,15 @@ class LiveAndRestarted(RuleBasedStateMachine):
             self.failing = name
             self.facts.append(("failed", name))
 
-    def _round(self, takes: int) -> None:
-        """A round of a notifier that takes `takes` and then fails."""
+    def _turn(self, takes: int) -> None:
+        """A turn of a receiver that takes `takes` and then fails."""
         self.owed.sort(key=_order)
         outage = self.failing is not None
         told, left = self.owed[:takes], self.owed[takes:]
         if told and left:
-            self._reach(f"round: some, then a failure{', in an outage' if outage else ''}")
+            self._reach(f"turn: some, then a failure{', in an outage' if outage else ''}")
         elif told and outage:
-            self._reach("round: all, in an outage")
+            self._reach("turn: all, in an outage")
         self._deliver(told)
         if left:
             self._fail(left[0])
@@ -166,7 +169,7 @@ class LiveAndRestarted(RuleBasedStateMachine):
     )
     def append(self, moved: dict[str, float], takes: int) -> None:
         self.time += 1
-        self.notifier.left = takes
+        self.receiver.left = takes
         segments = len(log_of(self.store).segments())
         batch = [({**CPU, "host": host}, self.time, value) for host, value in moved.items()]
         lsns = self.store.append_batch(batch).lsns
@@ -175,15 +178,15 @@ class LiveAndRestarted(RuleBasedStateMachine):
             self.values[host] = value, lsn
             for key in self.config:
                 self._decide(key, host, lsn)
-        self._round(takes)
+        self._turn(takes)
         if len(log_of(self.store).segments()) > segments:
             self._reach("a roll")
 
     @rule(takes=st.sampled_from([0, 1, 2, 9]))
     def deliver(self, takes: int) -> None:
-        self.notifier.left = takes
-        self.store.deliver()
-        self._round(takes)
+        self.receiver.left = takes
+        self.store.roll_and_retain()
+        self._turn(takes)
 
     def _named(self, picks: list[int]) -> tuple[list[NotificationName], list[NotificationName]]:
         """The names `picks` stands for, most of them owed; and those that are, once each."""
@@ -224,7 +227,7 @@ class LiveAndRestarted(RuleBasedStateMachine):
 
     @rule(picks=_PICKS, recovers=st.booleans())
     def report_delivery_failed(self, picks: list[int], *, recovers: bool) -> None:
-        # Nearly always the notifier of a step before opened the problem. So half the time
+        # Nearly always the receiver of a step before opened the problem. So half the time
         # one delivery closes it first, when that leaves something owed.
         if recovers and self.failing is not None and len(self.owed) > 1:
             closes = ReportedDelivery(self.owed[0], self.time, ())
@@ -250,11 +253,11 @@ class LiveAndRestarted(RuleBasedStateMachine):
         self.medium = self.medium.crash()
         starts = sorted(int(n[4:24]) for n in self.medium.names() if n.startswith("wal/"))
         before, self.config = self.config, config
-        self.notifier = Taking(takes)
-        self.store = self._opened(self.medium, self.notifier)
+        self.receiver = Taking(takes)
+        self.store = self._opened(self.medium, self.receiver)
         if set(before) != set(config):
             self._apply_config(before, config, starts[-2:][0])
-        self._round(takes)
+        self._turn(takes)
 
     def _apply_config(self, before: tuple[str, ...], config: tuple[str, ...], hot: int) -> None:
         [*_, at] = [r.lsn for r in self._log() if isinstance(r.event, ConfigApplied)]
@@ -303,16 +306,15 @@ class LiveAndRestarted(RuleBasedStateMachine):
                     pass
         assert found == self.facts
         self._agrees(self.store)
+        problems = [p.kind for p in self.store.problems()]
+        assert problems == ["delivery_failed"] * (self.failing is not None)
         alerts = restart_tools.snapshot_now(self.store).open_alerts
         for full_read in (False, True):
-            with self._opened(copied(self.medium), Taking(), full_read=full_read) as restarted:
+            with self._opened(copied(self.medium), None, full_read=full_read) as restarted:
                 self._agrees(restarted)
                 assert restart_tools.snapshot_now(restarted).open_alerts == alerts
-                # Its round fails, so what it owes is a problem, the live one if one is open.
-                problems = [p.kind for p in restarted.problems()]
-                assert problems == ["delivery_failed"] * bool(self.owed)
-                if self.failing is not None and self.owed:
-                    assert restarted.problems() == self.store.problems()
+                # Nobody reports to it: the problem is the live one, open or closed.
+                assert restarted.problems() == self.store.problems()
 
     def _agrees(self, store: TimeSeriesStore) -> None:
         assert [NotificationName.of(notification) for notification in store.owed] == self.owed

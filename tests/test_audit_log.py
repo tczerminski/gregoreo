@@ -95,6 +95,7 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import audit_entries as ae
 from tests import restart_tools
 from tests.audit_entries import delivered, delivery
+from tests.delivering import report_all
 from tests.faults import for_each_failure
 from tests.stores import definitions, events_from, forget, log_of, whole_records
 from tests.test_drop_series import host, store_on
@@ -239,8 +240,8 @@ def test_a_ttl_drop_closing_names_its_series() -> None:
 
 
 def test_config_check_removed_retention_forced_and_delivered_are_audited() -> None:
-    m, clock, notifier = MemoryMedium(), Clock(1_000), restart_tools.Notifier()
-    with store_on(m, clock, [_hot()], notifier, segment_size=32) as s:
+    m, clock, receiver = MemoryMedium(), Clock(1_000), restart_tools.Receiver()
+    with store_on(m, clock, [_hot()], receiver, segment_size=32) as s:
         s.append(host("a"), 1_000, 99.0)
         [first_config] = _of(s, ConfigEntry)
         delivered = _of(s, DeliveredEntry)
@@ -249,7 +250,7 @@ def test_config_check_removed_retention_forced_and_delivered_are_audited() -> No
         FIRING
     ]
     limit = Retention(ttl_ms=10**9, max_disk_bytes=1)
-    with store_on(m.crash(), clock, [], notifier, segment_size=32, retention=limit) as s:
+    with store_on(m.crash(), clock, [], receiver, segment_size=32, retention=limit) as s:
         s.append(host("a"), 1_001, 1.0)  # rolls: over the limit, a segment is forced out
         removed = _of(s, CheckRemovedEntry)
         configs = _of(s, ConfigEntry)
@@ -350,9 +351,9 @@ def _scenario(m: MemoryMedium) -> None:
     TTL deletes and a TTL drop, over two starts."""
     clock = Clock(1_000)
     retention = Retention(ttl_ms=50)
-    notifier = restart_tools.Notifier(fail_on=(2,))
+    receiver = restart_tools.Receiver(fail_on=(2,))
     with store_on(
-        m, clock, _CONFIGS["both"](), notifier, segment_size=200, retention=retention
+        m, clock, _CONFIGS["both"](), receiver, segment_size=200, retention=retention
     ) as s:
         s.append_batch([(host("a"), 1_000, 99.0), (host("b"), 1_000, 99.0)])
         s.append_batch([(host("a"), 1_001, 99.0), (host("b"), 1_001, 10.0)])
@@ -360,7 +361,7 @@ def _scenario(m: MemoryMedium) -> None:
         # also tears an audit write mid-way (docs/adr/0031).
         s.drop_series({"host": "a"}, _LONG_NOTE)
     with store_on(
-        m, clock, _CONFIGS["hot"](), notifier, segment_size=200, retention=retention
+        m, clock, _CONFIGS["hot"](), receiver, segment_size=200, retention=retention
     ) as s:
         s.append_batch([(host("b"), 1_002, 99.0), (host("c"), 1_002, 10.0)])
         clock.now = 1_100  # b and c fall past the TTL: the next roll drops them
@@ -422,7 +423,7 @@ def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once() -> None:
         # What the restart itself writes comes after it, and is exactly the
         # facts it wrote to its WAL past the end: at most one, delivery's
         # transition. A DeliveryFailed if the crash took back the run's own
-        # (its notifier is down, something is owed); a DeliveryRestored if
+        # (its receiver is down, something is owed); a DeliveryRestored if
         # the crash took back the run's Restored and nothing is owed.
         config, end = _config_in_force(m), _wal_end(m)
         with store_on(m, Clock(1_000), config(), restart_tools.down()) as s:
@@ -446,15 +447,15 @@ def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once() -> None:
 
 
 def _owed_closing(m: MemoryMedium) -> None:
-    """A drop's closing still owed (the notifier is down) when retention
+    """A drop's closing still owed (the receiver is down) when retention
     deletes the drop's segment, and nothing audited after the drop.
 
-    Down from the start, so delivery's problem opens at the FIRING's round,
-    before the drop: had it opened at the drop's round, its DeliveryFailed
+    Down from the start, so delivery's problem opens at the FIRING's turn,
+    before the drop: had it opened at the drop's turn, its DeliveryFailed
     would be audited after the drop, and the audit would not end at it."""
-    clock, notifier = Clock(1), restart_tools.Notifier()
-    notifier.down = True
-    with store_on(m, clock, [_hot()], notifier, segment_size=64, retention=_SHORT) as s:
+    clock, receiver = Clock(1), restart_tools.Receiver()
+    receiver.down = True
+    with store_on(m, clock, [_hot()], receiver, segment_size=64, retention=_SHORT) as s:
         s.append(host("a"), 1, 99.0)  # FIRING, owed: DeliveryFailed
         s.append(host("b"), 1, 10.0)
         s.drop_series({"host": "a"}, "decommissioned")  # its closing owed too
@@ -490,7 +491,7 @@ def test_a_drop_closing_owed_past_its_segment_restarts() -> None:
     first = _restart_owed(m)
     drop = next(e for e in first if isinstance(e, OperatorDropEntry))
     # Nothing audited after it but the deletions' facts. The restart writes
-    # no DeliveryFailed of its own though its notifier is down: the old
+    # no DeliveryFailed of its own though its receiver is down: the old
     # one's segment is gone, but the snapshot's problems say delivery's
     # problem is open.
     after = [e for e in first if drop.lsn < e.lsn < end]
@@ -534,7 +535,7 @@ def _audited_as_found(m: MemoryMedium) -> list[Any]:
 
 def test_every_segment_retention_deleted_is_in_the_audit_at_every_crash() -> None:
     # Retention writes its fact, audits it, then deletes the file
-    # (the retention pass of TimeSeriesStore.deliver). At every crash point, before any start
+    # (the retention pass of TimeSeriesStore.roll_and_retain). At every crash point, before any start
     # could catch the audit up: every segment gone from the medium is
     # explained by a RetentionEntry already in audit.log, so the audit,
     # read alone, never holds less than the medium lost. A delete before
@@ -581,8 +582,8 @@ def test_a_write_too_big_for_a_record_spans_several_and_reads_whole() -> None:
     assert isinstance(closing, TransitionEntry)
     assert closing.drop is not None
     assert closing.drop.note == _LONG_NOTE
-    # The header, the config's write, the trigger's write, its round's
-    # (the notifier is down: DeliveryFailed), then the drop's write: the
+    # The header, the config's write, the trigger's write, its report's
+    # (the receiver is down: DeliveryFailed), then the drop's write: the
     # drop, its series' phase closing (out of FIRING, docs/adr/0049) and its
     # alert's closing, each with the note, in four records.
     assert len(_audit_records(m)) == 1 + 1 + 1 + 1 + 4
@@ -647,8 +648,8 @@ def test_records_of_one_write_are_cut_at_the_chunk_size() -> None:
 
 def test_a_write_deciding_many_alerts_adds_one_audit_record() -> None:
     # Group commit (docs/adr/0013): one store write, one audit record,
-    # one sync, however many decisions it made; the same for the delivery
-    # round, a drop and a retention pass.
+    # one sync, however many decisions it made; the same for a
+    # report, a drop and a retention pass.
     per_host = Check("hot", CPU, 50.0, independent_by=["host"])
     clock = Clock(1_000)
     m = MemoryMedium()
@@ -659,8 +660,8 @@ def test_a_write_deciding_many_alerts_adds_one_audit_record() -> None:
     ) as s:
         before = len(_audit_records(m))
         s.append_batch([(h, 1_000, 99.0) for h in hosts])
-        # The write's, then its round's: the round is a write of its own, and
-        # the notifier being down, it writes a DeliveryFailed.
+        # The write's, then the report's: a report is a write of its own, and
+        # the receiver being down, it writes a DeliveryFailed.
         assert len(_audit_records(m)) == before + 2
         assert len(_of(s, TransitionEntry)) == 50
         before = len(_audit_records(m))
@@ -668,17 +669,17 @@ def test_a_write_deciding_many_alerts_adds_one_audit_record() -> None:
         assert len(_audit_records(m)) == before + 1
     m = m.crash()
     before = len(_audit_records(m))
-    notifier = restart_tools.Notifier()
-    with store_on(m, clock, [per_host], notifier, segment_size=1 << 20):
-        pass  # the start delivers the 100 owed decisions in one round
-    assert len(notifier.sent) == 100
+    receiver = restart_tools.Receiver()
+    with store_on(m, clock, [per_host], receiver, segment_size=1 << 20):
+        pass  # the 100 owed decisions are reported at once
+    assert len(receiver.sent) == 100
     [(_, _, payload)] = _audit_records(m)[before:]
-    # The round and the fact it ends in, delivery working again: one write.
-    [round_, restored] = decode_write(payload[1:])
-    assert isinstance(round_, DeliveredEntry)
-    assert len(round_.delivered.deliveries) == 100
+    # The report and the fact it ends in, delivery working again: one write.
+    [told, restored] = decode_write(payload[1:])
+    assert isinstance(told, DeliveredEntry)
+    assert len(told.delivered.deliveries) == 100
     assert isinstance(restored, DeliveryRestoredEntry)
-    assert restored.lsn > round_.lsn
+    assert restored.lsn > told.lsn
 
 
 def test_a_retention_pass_is_one_audit_write() -> None:
@@ -1134,10 +1135,10 @@ def test_an_audited_closing_needs_its_drop_and_an_operator_drop_its_labels() -> 
         encode_entry(Audited(5, drop))
 
 
-def test_a_delivery_round_reads_as_it_was_written() -> None:
-    round_ = delivered(9, delivery(3), delivery(4, group=None, state=OK), delivery(5, to=()))
-    [record] = write_records([round_])
-    assert decode_write(record[1:]) == [round_]
+def test_a_delivery_report_reads_as_it_was_written() -> None:
+    told = delivered(9, delivery(3), delivery(4, group=None, state=OK), delivery(5, to=()))
+    [record] = write_records([told])
+    assert decode_write(record[1:]) == [told]
 
 
 def _closing_body() -> bytearray:
@@ -1326,7 +1327,7 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
 
     # Written by the store: the change at its own LSN, before the sample it
     # let in and what that sample decided; the scrapers' config applied at the
-    # start before it; the delivery round last. Nothing else is needed to
+    # start before it; what was then reported last. Nothing else is needed to
     # read "a leads eu from 1 ms". The sample's decisions are its series'
     # phase entry, then its alert's transition (docs/adr/0049).
     store = store_on(MemoryMedium(), Clock(1_000), [_hot()], scrapers=ScrapersConfig())
@@ -1334,6 +1335,7 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
         [lsn] = s.append_batch(
             [({**CPU, "gregoreo_cluster": "eu", "__replica__": "a"}, 1, 99.0)]
         ).lsns
+        report_all(s)
         entries = list(s.audit())
     assert [type(e) for e in entries] == [
         ScrapersConfigEntry,

@@ -382,7 +382,6 @@ class History:
             store = ingest.open_store_over(
                 log,
                 (),
-                None,
                 lambda: self.model.now,
                 retention=Retention(self.model.ttl, max_disk_bytes=self.model.limit),
                 scrapers=None,

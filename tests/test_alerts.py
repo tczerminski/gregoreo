@@ -42,6 +42,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import load_config
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
+from tests.delivering import delivering
 from tests.faults import for_each_failure
 from tests.stores import FullReplay, holds, log_of, open_test_store, with_log
 
@@ -64,7 +65,7 @@ class Recorder:
 
     def notify(self, notification: Notification) -> list[Receipt]:
         if self.down:
-            raise RuntimeError("notifier is down")
+            raise RuntimeError("receiver is down")
         self.sent.append(notification)
         return [Receipt("ops", "", "")]
 
@@ -91,11 +92,11 @@ def heard(notifications: Iterable[AlertTransition]) -> list[tuple[Any, ...]]:
 
 
 def run(rows: dict[str, str], check: Check | None = None) -> list[Any]:
-    notifier = Recorder()
-    with open_memory_store(MemoryMedium(), [check or cpu_high()], notifier) as store:
+    receiver = Recorder()
+    with delivering(open_memory_store(MemoryMedium(), [check or cpu_high()]), receiver) as store:
         for batch in scrape(rows):
             store.append_batch(batch)
-    return notifier.sent
+    return receiver.sent
 
 
 # --- the diagrams ----------------------------------------------------------------
@@ -221,14 +222,16 @@ def test_a_dropped_series_closes_the_alert_it_held_open() -> None:
 def run_dropping(rows: dict[str, str]) -> list[Any]:
     """`run`, where ✕ drops the row's series through the store before that
     column's scrape, at that column's wall time; the row ends there."""
-    notifier, now = Recorder(), [0]
+    receiver, now = Recorder(), [0]
     series = [
         ({"__name__": "cpu", **API, **dict(p.split("=") for p in name.split(","))}, marbles.split())
         for name, marbles in rows.items()
     ]
     columns = max(len(marbles) for _, marbles in series)
     clock = lambda: now[0]  # noqa: E731
-    with open_memory_store(MemoryMedium(), [cpu_high()], notifier, clock) as store:
+    with delivering(
+        open_memory_store(MemoryMedium(), [cpu_high()], clock), receiver, clock
+    ) as store:
         for t in range(columns):
             now[0] = t * 10_000
             live = [(labels, marbles[t]) for labels, marbles in series if t < len(marbles)]
@@ -242,7 +245,7 @@ def run_dropping(rows: dict[str, str]) -> list[Any]:
                     if mark != "✕"
                 ]
             )
-    return notifier.sent
+    return receiver.sent
 
 
 def test_pending_series_do_not_open_the_alert() -> None:
@@ -290,14 +293,14 @@ def test_changing_independent_by_is_a_new_identity() -> None:
         "cluster=y,host=c": "▲  ▲",
     }
     old = cpu_high()
-    with open_memory_store(m, [old], Recorder()) as store:
+    with delivering(open_memory_store(m, [old]), Recorder()) as store:
         for batch in scrape(rows):
             store.append_batch(batch)
-    notifier = Recorder()
+    receiver = Recorder()
     new = cpu_high(independent_by=["cluster"])
-    with open_memory_store(m.crash(), [new], notifier) as store:
+    with delivering(open_memory_store(m.crash(), [new]), receiver) as store:
         pass
-    removed, *announced = notifier.sent
+    removed, *announced = receiver.sent
     assert removed == CheckRemoved("cpu_high", old.version, removed.lsn)
     # One closing for the old alert, then one FIRING per group of the new
     # identity, at the ConfigApplied's LSN. No sample decided them: no value.
@@ -320,14 +323,14 @@ def _key(n: AlertTransition | NotificationName) -> tuple[Any, ...]:
 
 
 def test_duplicate_after_crash_has_the_same_key() -> None:
-    # The notifier was called, but the process died before Delivered was durable.
+    # The receiver was called, but the process died before Delivered was durable.
     m = MemoryMedium()
 
     class CrashAfterSending(Recorder):
         @override
         def notify(self, notification: Notification) -> list[Receipt]:
             receipts = super().notify(notification)
-            m.fail_after(1)  # the next write, the round's Delivered, never lands
+            m.fail_after(1)  # the next write, the report's Delivered, never lands
             return receipts
 
     first = CrashAfterSending()
@@ -373,18 +376,18 @@ def test_a_subscribed_check_left_open_is_closed_when_not_configured() -> None:
         store.append({"__name__": "cpu", **API, "host": "a"}, 1, BELOW)
         store.subscribe(hot)
         store.append({"__name__": "cpu", **API, "host": "a"}, 2, ABOVE)
-    notifier = Recorder()
+    receiver = Recorder()
     m = m.crash()
-    with open_test_store(m, [cpu_high()], notifier) as store:
+    with open_test_store(m, [cpu_high()], receiver) as store:
         config = [r for r in log_of(store).replay(0) if holds(r, ConfigApplied)]
     assert len(config) == 2
     assert config[0].event.identities == config[1].event.identities
-    assert notifier.sent == [CheckRemoved("hot", hot.version, config[1].lsn)]
+    assert receiver.sent == [CheckRemoved("hot", hot.version, config[1].lsn)]
     # Closed: the next start owes and writes nothing more.
-    notifier = Recorder()
-    with open_test_store(m.crash(), [cpu_high()], notifier) as store:
+    receiver = Recorder()
+    with open_test_store(m.crash(), [cpu_high()], receiver) as store:
         assert len([r for r in log_of(store).replay(0) if holds(r, ConfigApplied)]) == 2
-    assert notifier.sent == []
+    assert receiver.sent == []
 
 
 # --- restore -----------------------------------------------------------------------
@@ -472,21 +475,21 @@ def test_config_reads_independent_by(tmp_path: Path) -> None:
 
 
 def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed() -> None:
-    # Two hosts hand the alert over and it resolves; the notifier is down for
-    # a while (a round stops, the rest is owed). After a failure at any write,
+    # Two hosts hand the alert over and it resolves; the receiver is down for
+    # a while (a turn stops, the rest is owed). After a failure at any write,
     # both recovery paths agree, every decision of a durable sample is
     # delivered or owed, and nothing decided is invented.
     rows = {"host=a": "·  ▲  ▲  ▲  ·  ·  ·", "host=b": "·  ·  ▲  ▲  ▲  ▲  ·"}
     batches = scrape(rows)
 
     def scenario(m: MemoryMedium) -> None:
-        notifier = Recorder()
-        with open_test_store(m, [cpu_high()], notifier, segment_size=256) as store:
+        receiver = Recorder()
+        with open_test_store(m, [cpu_high()], receiver, segment_size=256) as store:
             for t, batch in enumerate(batches):
-                notifier.down = t in (2, 3)
+                receiver.down = t in (2, 3)
                 store.append_batch(batch)
-            notifier.down = False
-            store.deliver()
+            receiver.down = False
+            store.roll_and_retain()
 
     reference = MemoryMedium()
     scenario(reference)
@@ -506,8 +509,8 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed() -> 
         a, b = medium_tools.fork(m)
         log = LogWriter(a, 256)
         with (
-            with_log(TimeSeriesStore(log, [cpu_high()], down), log) as store,
-            TimeSeriesStore(FullReplay(b, 256), [cpu_high()], down) as replayed,
+            with_log(delivering(TimeSeriesStore(log, [cpu_high()]), down), log) as store,
+            delivering(TimeSeriesStore(FullReplay(b, 256), [cpu_high()]), down) as replayed,
         ):
             assert store.owed == replayed.owed
             delivered = {

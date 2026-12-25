@@ -2,7 +2,7 @@
 
 The history is a store's own: samples that move the alerts of a few hosts, a value a check
 raises on, a check whose record is found false as it is written, reports of what was
-delivered and of what failed, rounds in which the notifier takes some and then fails, dropped
+delivered and of what failed, turns of a receiver that takes some and then fails, dropped
 series, compaction, retention, restarts that add, change and remove checks or in which a check
 raises on what it had applied, and a power cut at a write of any of these. The log rolls
 every few batches.
@@ -120,7 +120,7 @@ class IngestAndAudit(RuleBasedStateMachine):
 
     def __init__(self) -> None:
         super().__init__()
-        self.clock, self.medium, self.notifier = Clock(1_000), MemoryMedium(), Taking()
+        self.clock, self.medium, self.receiver = Clock(1_000), MemoryMedium(), Taking()
         self.config: tuple[str, ...] = CONFIGS[0]
         self.store = self._opened()
 
@@ -132,7 +132,7 @@ class IngestAndAudit(RuleBasedStateMachine):
         return open_test_store(
             self.medium,
             [CHECKS[key]() for key in self.config],
-            self.notifier,
+            self.receiver,
             self.clock,
             segment_size=768,
             retention=Retention(TTL),
@@ -140,7 +140,7 @@ class IngestAndAudit(RuleBasedStateMachine):
 
     def _cut(self, what: str, cut: tuple[int, bool] | None, act: Callable[[], Any]) -> None:
         """`act`, with the power cut at a write of it, if `cut` says so and it writes that
-        many. A start of the same config follows, with the notifier down."""
+        many. A start of the same config follows, with the receiver down."""
         if cut is not None:
             self.medium.fail_after(cut[0], torn=cut[1])
         try:
@@ -151,7 +151,7 @@ class IngestAndAudit(RuleBasedStateMachine):
             if cut is None:
                 return
         self.medium = self.medium.crash()
-        self.notifier = Taking()
+        self.receiver = Taking()
         self.store = self._opened()
 
     # --- the steps -----------------------------------------------------------------------
@@ -159,7 +159,7 @@ class IngestAndAudit(RuleBasedStateMachine):
     @rule(moved=_MOVED, takes=_TAKES, cut=_CUT)
     def append(self, moved: dict[str, float], takes: int, cut: tuple[int, bool] | None) -> None:
         self.clock.now += 1
-        self.notifier.left = takes
+        self.receiver.left = takes
         segments, stopped = len(log_of(self.store).segments()), len(self.store.quarantined)
         batch = [({**CPU, "host": h}, self.clock.now, value) for h, value in moved.items()]
         self._cut("a batch", cut, lambda: self.store.append_batch(batch))
@@ -171,8 +171,8 @@ class IngestAndAudit(RuleBasedStateMachine):
 
     @rule(takes=_TAKES)
     def deliver(self, takes: int) -> None:
-        self.notifier.left = takes
-        self.store.deliver()
+        self.receiver.left = takes
+        self.store.roll_and_retain()
 
     @rule(
         picks=st.lists(st.integers(0, 7), min_size=1, max_size=3),
@@ -224,7 +224,7 @@ class IngestAndAudit(RuleBasedStateMachine):
         before = len(self._stops())
         self.store.close()
         self.medium, self.config = self.medium.crash(), config
-        self.notifier, Moody.bad = Taking(takes), bad
+        self.receiver, Moody.bad = Taking(takes), bad
         try:
             self._cut("a start", cut, start)
         finally:
@@ -245,7 +245,7 @@ class IngestAndAudit(RuleBasedStateMachine):
         assert in_audit(audit) == owed
         decided = decided_in_audit(audit)
         assert len(set(decided)) == len(decided)
-        assert not set(self.notifier.told) & set(owed)
+        assert not set(self.receiver.told) & set(owed)
         self._observe(owed)
 
     def _observe(self, owed: list[NotificationName]) -> None:

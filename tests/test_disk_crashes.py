@@ -32,6 +32,7 @@ from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.delivering import delivering
 from tests.disk_faults import ALLOCATING, CachingOps, Unsynced, for_each_syscall_failure
 from tests.explain_store import Receipts
 from tests.port_client import StreamOver
@@ -716,7 +717,7 @@ type _DecidingOp = (
 _DECIDING_OPS: list[_DecidingOp] = [
     ("batch", [(A, 1, 10.0), (B, 1, 10.0)]),
     ("batch", [(A, 2, 99.0), (B, 2, 99.0)]),  # hot PENDING twice; forgetful mismatches at a2
-    ("batch", [(A, 3, 99.0), (B, 3, 10.0)]),  # hot fires a, cancels b: the notifier is down
+    ("batch", [(A, 3, 99.0), (B, 3, 10.0)]),  # hot fires a, cancels b: the receiver is down
     ("drop", {"host": "a"}),  # a FIRING series: its closing is derived, never recorded
     ("batch", [(A, 4, 10.0), (B, 4, 99.0)]),  # b PENDING
     ("drop", {"host": "b"}),  # a PENDING series
@@ -745,7 +746,13 @@ def _deciding_store(m: DiskMedium, checks: list[Any] | None = None) -> TimeSerie
     # One log ID for every run, so the references' `.col` hashes are the crashed runs'.
     log = LogWriter(m, _DECIDING_SIZE, new_log_id=lambda: bytes(16))
     try:
-        return with_log(TimeSeriesStore(log, checks, restart_tools.down(), Clock(1_000)), log, m)
+        return with_log(
+            delivering(
+                TimeSeriesStore(log, checks, Clock(1_000)), restart_tools.down(), Clock(1_000)
+            ),
+            log,
+            m,
+        )
     except BaseException:
         log.close()
         raise
@@ -1001,7 +1008,7 @@ _SWEEP_SEGMENT_SIZE = 600
 
 def _sweep_history(root: Path, ops: FileOps) -> None:
     """Two runs of the store (a restart between), each appending _SWEEP_VALUES
-    one by one and dropping b once, the notifier up. Raises what the store
+    one by one and dropping b once, the receiver up. Raises what the store
     raises, and makes no call after it: fail-stop is the serve loop's,
     which ends the process at a log failure (port/serving.py). A close after a
     failure is allowed to fail too, and says nothing more."""
@@ -1010,13 +1017,16 @@ def _sweep_history(root: Path, ops: FileOps) -> None:
         os.makedirs(root, exist_ok=True)
         m = DiskMedium(root, base_of, ops=ops)
         try:
-            s = ingest.open_store_over(
-                LogWriter(m, _SWEEP_SEGMENT_SIZE),
-                _sweep_checks(),
+            s = delivering(
+                ingest.open_store_over(
+                    LogWriter(m, _SWEEP_SEGMENT_SIZE),
+                    _sweep_checks(),
+                    Clock(1_000),
+                    retention=None,
+                    scrapers=None,
+                ),
                 Receipts(),
                 Clock(1_000),
-                retention=None,
-                scrapers=None,
             )
             try:
                 for i, value in enumerate(_SWEEP_VALUES):

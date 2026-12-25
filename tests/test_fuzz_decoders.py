@@ -638,7 +638,7 @@ def test_delivered_shaped_payload_decodes_exactly_or_is_corruption(payload: byte
 def test_a_delivered_in_the_audit_decodes_exactly_or_is_corruption(
     lsn: int, payload: bytes
 ) -> None:
-    # The audit's entry of a round holds the same bytes, after SOURCE_LSN|KIND|LENGTH.
+    # The audit's entry of a report holds the same bytes, after SOURCE_LSN|KIND|LENGTH.
     stream = struct.pack("<QBI", lsn, AuditKind.DELIVERED, len(payload)) + payload
     try:
         entries = decode_write(stream)

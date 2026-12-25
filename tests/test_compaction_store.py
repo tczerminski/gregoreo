@@ -64,11 +64,11 @@ from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.application.config import Config, Retention
-from gregoreo.ingest.application.delivery import Notifier
 from gregoreo.ingest.application.ports import EventLog
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
 from tests import medium_tools, restart_tools
+from tests.delivering import Receiver, delivering
 from tests.faults import for_each_failure
 from tests.forked import Forked
 from tests.stores import (
@@ -862,9 +862,9 @@ class TimeLapse:
         self.media = [MemoryMedium(), MemoryMedium()]
         # The same seed: both fail on the same calls, as long as both are
         # called alike, which the equal pending lists below check.
-        self.notifiers = [
-            restart_tools.Notifier(seed, rate=0.02),
-            restart_tools.Notifier(seed, rate=0.02),
+        self.receivers = [
+            restart_tools.Receiver(seed, rate=0.02),
+            restart_tools.Receiver(seed, rate=0.02),
         ]
         self.checks: list[Callable[[], Check]] = [functools.partial(_hot, debounces)]
         self.model: dict[tuple[Any, ...], list[tuple[int, float]]] = {}
@@ -898,13 +898,13 @@ class TimeLapse:
         # checks every older segment by name, form and size), so each is held
         # to the full read, its oracle, on a copy of what it starts from:
         # copied before the start, which repairs its medium. The oracle's
-        # notifier is a copy of the subject's too, so a start that delivers
+        # receiver is a copy of the subject's too, so a start that delivers
         # meets the same failures on both.
         oracle = None
         if any(n.startswith("wal/") for n in self.media[0].names()):
-            oracle = (copied(self.media[0]), copy.deepcopy(self.notifiers[0]))
+            oracle = (copied(self.media[0]), copy.deepcopy(self.receivers[0]))
         subject = open_test_configured_store(
-            self.media[0], self._config(), self.notifiers[0], self.clock, projections=[self.forced]
+            self.media[0], self._config(), self.receivers[0], self.clock, projections=[self.forced]
         )
         if oracle is not None:
             compare = functools.partial(self._against_full_read, subject, *oracle)
@@ -921,7 +921,7 @@ class TimeLapse:
             # fails the run.
             self.full_reads += 1
         twin = open_keeping_store(
-            self.media[1], self._config(), self.notifiers[1], self.clock, subject.log_id
+            self.media[1], self._config(), self.receivers[1], self.clock, subject.log_id
         )
         self.stores = [subject, twin]
         # A start never rolls, even when the facts after the last roll filled
@@ -933,18 +933,18 @@ class TimeLapse:
         assert last is None or max(self.seen) == last
 
     def _against_full_read(
-        self, subject: TimeSeriesStore, medium: MemoryMedium, notifier: Notifier
+        self, subject: TimeSeriesStore, medium: MemoryMedium, receiver: Receiver
     ) -> None:
         """The local start `subject` answers as a full-read start of the same log."""
-        full = open_full_read_store(medium, self._config(), notifier, self.clock, subject.log_id)
+        full = open_full_read_store(medium, self._config(), receiver, self.clock, subject.log_id)
         try:
             # What _observed compares across a restart, and the last hourly
             # window (checkpoint), which falls anywhere within what
             # retention keeps, so in segments a local start never read.
-            # The oracle on a copy of the subject's notifier, not a quiet
+            # The oracle on a copy of the subject's receiver, not a quiet
             # one: a start owes nothing here (_settle), but were it to
-            # deliver, a quiet notifier would leave `pending` differing for
-            # no fault of the start's. Options were a quiet notifier (what
+            # deliver, a quiet receiver would leave `pending` differing for
+            # no fault of the start's. Options were a quiet receiver (what
             # the checkpoint's reopened copy uses: it compares reads only)
             # or this.
             assert self._observed(subject) == self._observed(full)
@@ -1039,20 +1039,20 @@ class TimeLapse:
     def _settle(self) -> None:
         """Deliver until nothing is owed and nothing rolls: a restart then writes
         nothing (it delivers, like any start, and never rolls)."""
-        rate = [n.rate for n in self.notifiers]
-        for n in self.notifiers:
+        rate = [n.rate for n in self.receivers]
+        for n in self.receivers:
             n.rate = 0.0
         try:
             for _ in range(3):
                 end = log_of(self.stores[0]).segments()[-1].end
-                self._do(lambda store: store.deliver())
+                self._do(lambda store: store.roll_and_retain())
                 self._compact()
                 if log_of(self.stores[0]).segments()[-1].end == end:
                     break
             else:  # pragma: no cover - a deliver that writes every time is a bug
                 raise AssertionError("deliver keeps writing")
         finally:
-            for n, r in zip(self.notifiers, rate, strict=True):
+            for n, r in zip(self.receivers, rate, strict=True):
                 n.rate = r
         assert not self.stores[0].owed
 
@@ -1174,7 +1174,7 @@ class TimeLapse:
         the live stores to the memory bound and a random window. What the run
         carries on is the same either way: draws, counts, calls on the live
         stores."""
-        sent = [notifier.sent[self.compared :] for notifier in self.notifiers]
+        sent = [receiver.sent[self.compared :] for receiver in self.receivers]
         self.compared += len(sent[0])
         resend = None
         if self.checkpoints % self.reopen_every == 0:
@@ -1245,7 +1245,7 @@ class TimeLapse:
         self, sent: list[list[Notification]], resend: list[tuple[Any, ...]] | None
     ) -> None:
         """The stores as they are now, against each other, the model and a restart.
-        `sent`: what each notifier sent since the last hour; `resend`: what is
+        `sent`: what each receiver sent since the last hour; `resend`: what is
         sent again this hour, when the stores are compared with a reopened copy."""
         subject, twin = self.stores
         now = self.clock()
@@ -1304,11 +1304,13 @@ class TimeLapse:
         # segment retention deleted, is in neither. With the same config, so
         # the copy's start writes no ConfigApplied of its own (it never
         # rolls either way: retention runs at the next batch's roll, as
-        # live). A notifier that is up, so the copy's start delivers what it
+        # live). A receiver that is up, so the copy's start delivers what it
         # owes quietly, to nobody.
         if resend is not None:
-            reopened = open_store(
-                _copy_medium(self.media[0]), self._config(), restart_tools.Notifier(), Clock(now)
+            reopened = delivering(
+                open_store(_copy_medium(self.media[0]), self._config(), Clock(now)),
+                restart_tools.Receiver(),
+                Clock(now),
             )
             try:
                 assert subject.latest({}) == reopened.latest({})
@@ -1543,7 +1545,7 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
     assert [e.count for e in audit if isinstance(e, TTLDropEntry)] == [series // 3]
     assert min(lapse.seen) < log_of(subject).segments()[0].start  # retention deleted
     assert lapse.reopens == days
-    assert {n.check for n in lapse.notifiers[0].sent} == {"hot", "flap"}
+    assert {n.check for n in lapse.receivers[0].sent} == {"hot", "flap"}
 
     # Bytes stay bounded once retention runs: no later day's largest log is
     # larger than a baseline day's, give or take two segments (sizes swing

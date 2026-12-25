@@ -44,7 +44,7 @@ from gregoreo.facts.domain.checks.debounce import Duration, Samples
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.problems import StatusView
 from gregoreo.ingest.application.config import Config
-from gregoreo.ingest.application.delivery import NotifierUnavailable
+from tests.delivering import Unreachable
 from tests.explain_store import TEMP, WALL, NanBuggy, Receipts, hot, nanny, shard_config, warm
 from tests.stores import open_disk_store
 
@@ -107,7 +107,7 @@ def board_config() -> Config:
 
 
 class Pager(Receipts):
-    """Receipts while up, NotifierUnavailable("pager down") while down."""
+    """Receipts while up, Unreachable("pager down") while down."""
 
     def __init__(self) -> None:
         self.up = True
@@ -115,7 +115,7 @@ class Pager(Receipts):
     @override
     def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         if not self.up:
-            raise NotifierUnavailable("pager down")
+            raise Unreachable("pager down")
         return super().notify(notification)
 
 

@@ -67,7 +67,7 @@ def _store(
     clock: Callable[[], int] = lambda: 10,
     retention: Retention | None = None,
 ) -> TimeSeriesStore:
-    """Checks, a scrapers' config, and a notifier that is down: something in every field."""
+    """Checks, a scrapers' config, and a receiver that is down: something in every field."""
     return open_test_store(
         m,
         _checks(),
@@ -110,11 +110,11 @@ def test_the_snapshot_is_the_one_the_next_roll_writes(
 ) -> None:
     store.close()
     # Restarted with a smaller size, the active segment is full, and rolls
-    # at the next round, which writes nothing: the notifier is still down.
+    # at the next `roll_and_retain`.
     with _store(m, segment_size=32) as store:
         end = log_of(store).segments()[-1].end
         taken = store.snapshot(end)
-        store.deliver()
+        store.roll_and_retain()
         assert log_of(store).segments()[-1].start == end
         snapshot = medium_tools.snapshot_of(m, medium_tools.segments(m)[-1])
     # The manifest is the log's own: it fills it in as it rolls.
@@ -150,10 +150,10 @@ def test_the_snapshot_holds_every_part_of_the_state(store: TimeSeriesStore) -> N
 
 
 def test_the_snapshot_owes_nothing_once_the_last_decision_went_out(m: MemoryMedium) -> None:
-    with open_test_store(m, _checks(), notifier := restart_tools.Notifier()) as store:
+    with open_test_store(m, _checks(), receiver := restart_tools.Receiver()) as store:
         fired = written(store, A, 1, 0.95)
         written(store, A, 2, 0.95)  # decides nothing, so nothing goes out
-        [sent] = notifier.sent
+        [sent] = receiver.sent
         assert sent.lsn == fired
         taken = store.snapshot(0)
     assert taken.owed == ()
@@ -185,10 +185,10 @@ def test_the_snapshot_s_config_is_the_last_one_applied(m: MemoryMedium) -> None:
 
 def test_the_snapshot_keeps_a_resolved_alert_as_ok_at_its_resolve(m: MemoryMedium) -> None:
     hot, _ = checks = _checks()
-    with open_test_store(m, checks, notifier := restart_tools.Notifier()) as store:
+    with open_test_store(m, checks, receiver := restart_tools.Receiver()) as store:
         written(store, A, 1, 0.95)
         resolved = written(store, A, 2, 0.5)
-        fire, resolve = notifier.sent
+        fire, resolve = receiver.sent
         assert (fire.to_state, resolve.to_state) == (Alert.State.FIRING, Alert.State.OK)
         assert resolve.lsn == resolved
         alerts = store.snapshot(0).open_alerts
@@ -198,18 +198,18 @@ def test_the_snapshot_keeps_a_resolved_alert_as_ok_at_its_resolve(m: MemoryMediu
 
 def test_the_snapshot_keeps_the_closing_of_each_removed_check(m: MemoryMedium) -> None:
     hot, held = checks = _checks()
-    with open_test_store(m, checks, restart_tools.Notifier()) as store:
+    with open_test_store(m, checks, restart_tools.Receiver()) as store:
         written(store, A, 1, 0.95)  # "hot" fires, and is open when it goes
-    notifier = restart_tools.Notifier()
-    # Full at once, so the next round rolls: the last start reads the closings
+    receiver = restart_tools.Receiver()
+    # Full at once, so the next `roll_and_retain` rolls: the last start reads the closings
     # from a snapshot.
-    with open_test_store(m, [], notifier, segment_size=32) as store:
+    with open_test_store(m, [], receiver, segment_size=32) as store:
         removed = store.snapshot(0).open_alerts
-        store.deliver()
-    with open_test_store(m, [], notifier) as store:
+        store.roll_and_retain()
+    with open_test_store(m, [], receiver) as store:
         restarted = store.snapshot(0).open_alerts
     [_, removal] = [r.lsn for r in memory_events(m) if holds(r, ConfigApplied)]
-    assert [(type(n), n.check, n.lsn) for n in notifier.sent] == [
+    assert [(type(n), n.check, n.lsn) for n in receiver.sent] == [
         (CheckRemoved, "held", removal),
         (CheckRemoved, "hot", removal),
     ]
@@ -221,7 +221,7 @@ def test_the_snapshot_keeps_the_closing_of_each_removed_check(m: MemoryMedium) -
 def test_a_delivery_older_than_the_snapshot_s_ok_does_not_reopen_the_alert(
     m: MemoryMedium,
 ) -> None:
-    # Fired and resolved while the notifier was down: the snapshot owes both.
+    # Fired and resolved while the receiver was down: the snapshot owes both.
     # Then only the FIRING goes out, so its Delivered comes after a snapshot
     # that knows the alert resolved. What is open shows in `/status`, as the
     # alerts a quarantined check leaves frozen.
@@ -231,14 +231,14 @@ def test_a_delivery_older_than_the_snapshot_s_ok_does_not_reopen_the_alert(
     with open_test_store(m, [check()], restart_tools.down()) as store:
         fired, resolved = written(store, A, 1, 0.95), written(store, A, 2, 0.5)
     with open_test_store(m, [check()], restart_tools.down(), segment_size=32) as store:
-        store.deliver()  # rolls: the segment is full
+        store.roll_and_retain()  # rolls: the segment is full
         assert [n.lsn for n in store.owed] == [fired, resolved]
         start = log_of(store).segments()[-1].start
     # The first notification goes out, no later one does.
-    notifier = restart_tools.Notifier(fail_on=(2, 3))
-    with open_test_store(m, [check()], notifier) as store:
+    receiver = restart_tools.Receiver(fail_on=(2, 3))
+    with open_test_store(m, [check()], receiver) as store:
         written(store, A, 3, 666.0)
-        assert [n.lsn for n in notifier.sent] == [fired]
+        assert [n.lsn for n in receiver.sent] == [fired]
         live = store.status_view().quarantined_alerts
     [delivered] = [r for r in memory_events(copied(m)) if holds(r, Delivered)]
     assert delivered.lsn > start > resolved

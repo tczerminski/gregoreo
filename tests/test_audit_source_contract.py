@@ -4,7 +4,7 @@ drift from it.
 
 A real store writes the audit: the check `hot` from its wire config, as
 `load_config` reads it, and the samples 0.95 then 0.5, so the alert fires
-and resolves. The reference is a plain `AuditFollower` on the same medium:
+and resolves; then both are reported as delivered. The reference is a plain `AuditFollower` on the same medium:
 each entry's position is the LSN of its write (`last_offsets`) and its
 index within that write. The fake is scripted with exactly what the
 reference read, polls and problem included; the real adapter must give the
@@ -28,6 +28,7 @@ from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application.config import load_config
 from tests.deliver_fakes import ScriptedAuditSource
+from tests.delivering import report_all
 from tests.stores import whole_records
 
 CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
@@ -36,13 +37,15 @@ POLLS = 4  # the reference reads this many polls, or until its problem
 
 
 def _written(tmp_path: Path) -> tuple[MemoryMedium, list[int]]:
-    """A medium a real store wrote: the check's config, then 0.95 and 0.5 for one series."""
+    """A medium a real store wrote: the check's config, then 0.95 and 0.5 for one series,
+    whose two notifications are delivered after that."""
     (tmp_path / "config" / "checks").mkdir(parents=True)
     (tmp_path / "config" / "checks" / "hot.json").write_text(json.dumps(CHECK))
     config = load_config(tmp_path / "config")
     medium = MemoryMedium()
     with open_memory_store(medium, config.checks) as store:
         lsns = [store.append(TEMP_A, 1_000, 0.95), store.append(TEMP_A, 2_000, 0.5)]
+        report_all(store)
     admitted = [lsn for lsn in lsns if lsn is not None]
     assert len(admitted) == len(lsns), lsns
     return medium, admitted

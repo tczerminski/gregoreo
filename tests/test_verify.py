@@ -138,7 +138,7 @@ def memory_store(m: MemoryMedium, clock: Clock, log_id: bytes = LOG) -> TimeSeri
     log = LogWriter(m, SIZE, new_log_id=lambda: log_id)
     try:
         return with_log(
-            TimeSeriesStore(log, [_hot()], None, clock=clock, retention=Retention(ttl_ms=TTL)),
+            TimeSeriesStore(log, [_hot()], clock=clock, retention=Retention(ttl_ms=TTL)),
             log,
             m,
         )
@@ -443,7 +443,7 @@ def test_verify_catches_a_same_size_replacement_outside_the_hot_tail() -> None:
     # The start checks the swapped segment's name, form and size only, so it
     # starts; verify reads it, and it doesn't follow the one before it.
     m, start = _damaged("swapped")
-    TimeSeriesStore(LogWriter(copied(m), SIZE), [_hot()], None, clock=Clock(10**6)).close()
+    TimeSeriesStore(LogWriter(copied(m), SIZE), [_hot()], clock=Clock(10**6)).close()
     _refuses(m, start, "does not follow the one before it")
 
 
@@ -529,7 +529,7 @@ def test_verify_refuses_an_older_col_of_another_log() -> None:
     name = compacted_name(b.older[1])
     m.replace(name, other.quiet.content(name))
     assert m.size(name) == b.quiet.size(name)
-    TimeSeriesStore(LogWriter(copied(m), SIZE), [_hot()], None, clock=Clock(10**6)).close()
+    TimeSeriesStore(LogWriter(copied(m), SIZE), [_hot()], clock=Clock(10**6)).close()
     _refuses(m, b.older[1], "belongs to another log")
 
 
@@ -541,7 +541,7 @@ def test_verify_refuses_an_older_col_of_another_history() -> None:
     name = compacted_name(b.older[1])
     m.replace(name, built_log(value=3.0).quiet.content(name))
     assert m.size(name) == b.quiet.size(name)
-    TimeSeriesStore(LogWriter(copied(m), SIZE), [_hot()], None, clock=Clock(10**6)).close()
+    TimeSeriesStore(LogWriter(copied(m), SIZE), [_hot()], clock=Clock(10**6)).close()
     _refuses(m, b.older[1], f"segment {b.older[1]} does not follow the one before it")
 
 
@@ -1252,7 +1252,7 @@ def test_verify_retries_when_a_seg_is_retired_after_its_fact_was_read() -> None:
 def test_read_only_store_refuses_writes() -> None:
     m = copied(built_log().quiet)
     before = medium_tools.files(m)
-    store = TimeSeriesStore(LogReader(m, full_read=True), [_hot()], None, clock=Clock(10**6))
+    store = TimeSeriesStore(LogReader(m, full_read=True), [_hot()], clock=Clock(10**6))
     try:
         writes: dict[str, Callable[[], object]] = {
             "append_batch": lambda: store.append_batch([(CPU, 10**6, 1.0)]),
@@ -1262,7 +1262,7 @@ def test_read_only_store_refuses_writes() -> None:
             "compaction_write": lambda: store.compaction_write(0, []),
             "compaction_commit": lambda: store.compaction_commit(0, bytes(32)),
             "compaction_abort": lambda: store.compaction_abort(0),
-            "deliver": store.deliver,
+            "roll_and_retain": store.roll_and_retain,
             "subscribe": lambda: store.subscribe(_hot()),
         }
         for name, write in writes.items():
@@ -1280,7 +1280,7 @@ def test_a_read_only_store_never_finishes_recovery() -> None:
     m = copied(built_log().busy)
     m.tear(segment_name(built_log().active))
     before = medium_tools.files(m)
-    TimeSeriesStore(LogReader(m, full_read=True), [_hot()], None, clock=Clock(10**6)).close()
+    TimeSeriesStore(LogReader(m, full_read=True), [_hot()], clock=Clock(10**6)).close()
     assert medium_tools.files(m) == before
 
 
@@ -1307,7 +1307,7 @@ def test_verify_reports_a_mismatch_and_writes_nothing() -> None:
     assert still.identity == _hot().identity
     before = medium_tools.files(m)
     log = LogReader(m, full_read=True)
-    with TimeSeriesStore(log, [still], None, clock=Clock(10**6)) as store:
+    with TimeSeriesStore(log, [still], clock=Clock(10**6)) as store:
         assert [(q.projection, q.lsn, q.error) for q in store.quarantined] == [(still, k, error)]
     assert medium_tools.files(m) == before
     config = Config(Retention(ttl_ms=TTL), SIZE, (_Still("hot", CPU, 50.0),))

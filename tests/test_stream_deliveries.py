@@ -4,8 +4,8 @@ Whoever sends notifications reports here which went out and which failed. A stre
 each fact to what the store owes, and answers with what changed in the store's state and
 one acknowledgement. The facts written are read back from the log.
 
-Every store here has a notifier that is down, so it owes all it decides, and its own first
-round leaves delivery's problem open: `owing_and_well` closes it again.
+Beside every store here stands a receiver that is down (tests/delivering.py), so it owes all
+it decides, and the first alert opens delivery's problem: `owing_and_well` closes it again.
 """
 
 from collections.abc import Sequence
@@ -463,7 +463,7 @@ def test_a_delivery_too_large_for_the_log_is_refused_alone(
     medium = to_announce(medium, wide=["W", "V"], narrow=["a", "b", "first"])
     with opened(medium, [grouped()]) as store:
         name = by_host(store)
-        # The start's own round found the notifier down: this ends that outage.
+        # The first turn found the receiver down: this ends that outage.
         assert store.report_delivered([sent(name.pop("first"))]) == []
         large = Receipt(*["x" * 1_024] * 4)
         reports = {
@@ -516,7 +516,7 @@ def test_a_delivery_too_large_is_refused_again_and_stays_owed_over_a_restart(
     with opened(medium := medium.crash(), [grouped()]) as store:
         before = files(medium)
         stream = Stream(store)
-        problem = outage(medium)  # the start's own round found the notifier down
+        problem = outage(medium)  # the turn after the start found the receiver down
         *news, ack = stream.take(frame)
         assert news == [problem, Owed.Summary(1, name["w"].lsn)]
         assert refused(ack) == [(1, 13), (2, 12)]

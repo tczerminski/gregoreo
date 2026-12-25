@@ -52,9 +52,7 @@ def store_on(
     """No checks: with nothing decided, the audit names few LSNs, so its own
     refusal (an audit leading the log) hides no other."""
     log = LogWriter(medium, SIZE, new_log_id=lambda: log_id)
-    store = ingest.open_store_over(
-        log, (), None, clock, retention=Retention(ttl_ms=ttl), scrapers=None
-    )
+    store = ingest.open_store_over(log, (), clock, retention=Retention(ttl_ms=ttl), scrapers=None)
     return with_log(store, log, medium)
 
 

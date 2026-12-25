@@ -36,10 +36,11 @@ from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType, decode_record
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.ports import EventLog
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools, restart_tools
+from tests.delivering import Receiver, delivering
 from tests.faults import for_each_failure
 from tests.stores import (
     definitions,
@@ -71,7 +72,7 @@ def _open(
     m: MemoryMedium,
     scrapers: ScrapersConfig | None = SCRAPERS,
     checks: Iterable[Projection] = (),
-    notifier: Notifier | None = None,
+    receiver: Receiver | None = None,
     *,
     segment_size: int = 1 << 20,
     log: Callable[..., EventLog[Encoded]] = LogWriter,
@@ -80,7 +81,11 @@ def _open(
     shard_log = log(m, segment_size, new_log_id=lambda: LOG_ID)
     try:
         return with_log(
-            TimeSeriesStore(shard_log, list(checks), notifier, clock=clock, scrapers=scrapers),
+            delivering(
+                TimeSeriesStore(shard_log, list(checks), clock=clock, scrapers=scrapers),
+                receiver,
+                clock,
+            ),
             shard_log,
         )
     except BaseException:
@@ -104,10 +109,10 @@ def test_scraping_cluster_gives_one_series_and_one_stream() -> None:
     # ADR 0034's example: replicas 3 s apart, a scrape every 15 s. Without a
     # scrapers' config a check counting 3 samples would fire on a@0, b@3, a@15, from two
     # sources; with it, it fires on the leader's third scrape, at 30 s.
-    notifier = restart_tools.Notifier()
+    receiver = restart_tools.Receiver()
     hot = Check("hot", CPU, 50.0, debounce=Samples(3))
     scrapes = sorted([(t, "a") for t in (0, 15, 30, 45)] + [(t + 3, "b") for t in (0, 15, 30)])
-    with _open(MemoryMedium(), checks=[hot], notifier=notifier) as s:
+    with _open(MemoryMedium(), checks=[hot], receiver=receiver) as s:
         results = [
             s.append_batch([(_sent("prod-eu", r, instance="web-1"), t * 1_000, 99.0)])
             for t, r in scrapes
@@ -117,7 +122,7 @@ def test_scraping_cluster_gives_one_series_and_one_stream() -> None:
         assert all(not r.rejected and not r.duplicates for r in results)
         assert [r.lsns[0] is None for r in results] == [r == "b" for _, r in scrapes]
         assert [d.labels for d in definitions(s)] == [_stored("prod-eu", instance="web-1")]
-        [fired] = notifier.sent
+        [fired] = receiver.sent
         assert (fired.to_state, fired.timestamp) == (Alert.State.FIRING, 30_000)
         assert _logged(s, ScrapingLeaderChanged) == [ScrapingLeaderChanged("prod-eu", None, "a", 0)]
 

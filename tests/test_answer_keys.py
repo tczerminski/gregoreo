@@ -301,23 +301,23 @@ def _story(data: Path) -> None:
     an operator drop closing an episode, a config change closing another
     (with its difference), a quarantine with its alert open, and a delivery
     failing at the end, an open problem that blocks an open alert."""
-    notifier = Switch(up=True)
+    receiver = Switch(up=True)
     with open_disk_store(
-        data, [hot(0.5)], notifier, lambda: WALL, scrapers=ScrapersConfig()
+        data, [hot(0.5)], receiver, lambda: WALL, scrapers=ScrapersConfig()
     ) as store:
         store.append({**A_EU, "__replica__": "x"}, 1_000, 0.6)
         store.append({**A_EU, "__replica__": "y"}, 40_000, math.nan)
-        notifier.up = False
+        receiver.up = False
         store.append(B, 1_000, 0.6)
-        notifier.up = True
+        receiver.up = True
         store.append(B, 2_000, 0.6)
         store.drop_series({"host": "b"}, "gone")
     with open_disk_store(
-        data, [hot(0.9), NanBuggy()], notifier, lambda: WALL, scrapers=ScrapersConfig()
+        data, [hot(0.9), NanBuggy()], receiver, lambda: WALL, scrapers=ScrapersConfig()
     ) as store:
         store.append(C, 1_000, 0.95)
         store.append(C, 2_000, math.nan)
-        notifier.up = False
+        receiver.up = False
         store.append(D, 1_000, 0.95)
 
 

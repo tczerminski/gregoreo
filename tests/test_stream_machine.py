@@ -59,10 +59,11 @@ from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.stream import Stream
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.delivering import Receiver, delivering
 from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 from tests.medium_tools import files
@@ -90,7 +91,7 @@ class Buggy(Check):
         return super().evaluate(current, sample)
 
 
-class Outbox(Notifier):
+class Outbox(Receiver):
     """Takes every notification, or none while `down`."""
 
     def __init__(self) -> None:
@@ -99,7 +100,7 @@ class Outbox(Notifier):
     @override
     def notify(self, notification: Notification) -> tuple[()]:
         if self.down:
-            raise RuntimeError("notifier is down")
+            raise RuntimeError("receiver is down")
         return ()
 
 
@@ -297,7 +298,7 @@ class Client:
 
 
 class StreamIsABatch(RuleBasedStateMachine):
-    """Two clients of the subject, one twin, the same clock, checks, notifier and config."""
+    """Two clients of the subject, one twin, the same clock, checks, receiver and config."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -320,13 +321,16 @@ class StreamIsABatch(RuleBasedStateMachine):
     def _open(self) -> None:
         for medium, outbox in zip(self.media, self.outboxes, strict=True):
             log = LogWriter(medium, 512, new_log_id=lambda: bytes(16))
-            store = ingest.open_store_over(
-                log,
-                [Buggy(), self._sound()],
+            store = delivering(
+                ingest.open_store_over(
+                    log,
+                    [Buggy(), self._sound()],
+                    lambda: self.now,
+                    retention=RETENTION,
+                    scrapers=self.scrapers,
+                ),
                 outbox,
                 lambda: self.now,
-                retention=RETENTION,
-                scrapers=self.scrapers,
             )
             self.stores.append(with_log(store, log, medium))
         self.clients = [Client(Stream(self.stores[0])) for _ in range(2)]
@@ -473,7 +477,7 @@ class StreamIsABatch(RuleBasedStateMachine):
         """Frames of a sender of notifications: what it says went out, or did not.
 
         When nothing is owed, something is first: every host fires and resolves with the
-        notifier down. Left to the other rules, 1 run in 13 had a delivery taken and none a
+        receiver down. Left to the other rules, 1 run in 13 had a delivery taken and none a
         failure (of 300)."""
         if not self.told.waiting:
             for outbox in self.outboxes:
@@ -561,7 +565,7 @@ class StreamIsABatch(RuleBasedStateMachine):
         self._fold()
 
     @rule()
-    def the_notifier_goes_down_or_up(self) -> None:
+    def the_receiver_goes_down_or_up(self) -> None:
         for outbox in self.outboxes:
             outbox.down = not outbox.down
 
