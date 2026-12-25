@@ -20,7 +20,8 @@ import pytest
 
 from gregoreo.deliver.adapters.audit.followed_audit import FollowedAudit
 from gregoreo.deliver.application.ports import AuditSource
-from gregoreo.facts.domain.audit import TransitionEntry
+from gregoreo.deliver.domain.audit_position import AuditPosition
+from gregoreo.facts.domain.audit import AuditEntry, TransitionEntry
 from gregoreo.facts.domain.checks.base import Alert
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -104,7 +105,7 @@ def test_polls_yield_the_same_entries_and_positions(
     expected, problem_after = _reference(medium)
     assert problem_after is None
     source = source_of(medium)
-    got = [source.poll() for _ in expected]
+    got = [list(source.poll()) for _ in expected]
     assert got == expected
     assert source.problem is None
     items = [item for poll in got for item in poll]
@@ -125,9 +126,9 @@ def test_a_second_poll_with_nothing_new_is_empty(
 ) -> None:
     medium, _ = _written(tmp_path)
     source = source_of(medium)
-    assert source.poll() != []
-    assert source.poll() == []
-    assert source.poll() == []
+    assert list(source.poll()) != []
+    assert list(source.poll()) == []
+    assert list(source.poll()) == []
     assert source.problem is None
 
 
@@ -137,7 +138,7 @@ def test_damage_is_a_problem_after_what_came_before_it(
     medium, lsns = _written(tmp_path)
     damaged = _damage_second_transition(medium)
     source = source_of(medium)
-    items = []
+    items: list[tuple[AuditPosition, AuditEntry]] = []
     for _ in range(POLLS):
         items += source.poll()
         if source.problem is not None:
@@ -150,5 +151,5 @@ def test_damage_is_a_problem_after_what_came_before_it(
     transitions = [entry for _, entry in items if isinstance(entry, TransitionEntry)]
     assert [t.lsn for t in transitions] == [lsns[0]]
     # Sticky: nothing after the damage is handed out.
-    assert source.poll() == []
+    assert list(source.poll()) == []
     assert source.problem is not None

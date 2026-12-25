@@ -16,7 +16,7 @@ At a quiet point, with `ingest` there and `deliver` polling until it has nothing
 """
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import ClassVar, override
 
 from hypothesis import event, settings
@@ -120,7 +120,7 @@ class Beside(RuleBasedStateMachine):
     def problem(self) -> str | None:
         return self.source.problem
 
-    def poll(self) -> list[tuple[AuditPosition, AuditEntry]]:
+    def poll(self) -> Iterable[tuple[AuditPosition, AuditEntry]]:
         if self.late:
             self.late -= 1
             self._reach("the audit read late")
