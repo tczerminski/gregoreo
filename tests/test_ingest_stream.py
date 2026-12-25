@@ -555,7 +555,7 @@ def test_what_was_told_with_a_request_is_known_and_ids_outlive_a_question() -> N
 
 def test_the_state_says_whether_what_is_owed_is_overdue() -> None:
     three = Owed.Summary(3, 9)
-    end = Scripted(says(three, ack(0)), *[says(ack(0))] * 2, says(Owed.Summary(2, 9), ack(0)))
+    end = Scripted(says(three, ack(0)), *[says(ack(0))] * 2, says(Owed.Summary(2, 12), ack(0)))
     clock = Clock()
     stream = IngestStream(Connects(end), clock=clock)
     assert stream.state() == Known((), three, waited=0.0, overdue=False)
@@ -564,7 +564,7 @@ def test_the_state_says_whether_what_is_owed_is_overdue() -> None:
     clock.now = 60.0
     assert stream.state() == Known((), three, waited=60.0, overdue=True)
     clock.now = 61.0
-    assert stream.state() == Known((), Owed.Summary(2, 9), waited=0.0, overdue=False)
+    assert stream.state() == Known((), Owed.Summary(2, 12), waited=0.0, overdue=False)
 
 
 @pytest.mark.parametrize(

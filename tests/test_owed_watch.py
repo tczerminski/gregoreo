@@ -1,10 +1,11 @@
-"""`OwedWatch`: for how long something has been owed with no sign of a delivery.
+"""`OwedWatch`: for how long the oldest notification owed has been the same one.
 
 The gateway is told how many notifications `ingest` owes and the oldest one's fact, and
 nothing of when any was decided. So it watches: the wait starts when something is owed, and
-again whenever the oldest changes or the count goes down, as either is a delivery. From
-60 seconds on it is overdue. Each edge is here; tests/test_owed_watch_machine.py compares
-it with a model over random histories.
+again whenever the oldest changes. A count that goes down says that something was
+delivered, and not that the oldest was, so it starts nothing: one that never goes out would
+else stay hidden for as long as others do. From 60 seconds on the wait is overdue. Each edge
+is here; tests/test_owed_watch_machine.py compares it with a model over random histories.
 
 Its time is what it is given: no clock is read.
 """
@@ -22,11 +23,11 @@ OVERDUE = OwedWatch.State.OVERDUE
 type Step = tuple[tuple[float, int, int], tuple[OwedWatch.State, float | None]]
 
 HISTORIES: dict[str, list[Step]] = {
-    "it-waits-until-it-is-overdue-and-a-delivery-starts-it-again": [
+    "it-waits-until-it-is-overdue-and-another-oldest-starts-it-again": [
         ((0.0, 3, 10), (WAITING, 0.0)),
         ((59.0, 3, 10), (WAITING, 59.0)),
         ((60.0, 3, 10), (OVERDUE, 60.0)),
-        ((61.0, 2, 10), (WAITING, 0.0)),
+        ((61.0, 2, 10), (OVERDUE, 61.0)),
         ((62.0, 2, 12), (WAITING, 0.0)),
         ((63.0, 0, 0), (NOTHING, None)),
     ],
@@ -46,12 +47,24 @@ HISTORIES: dict[str, list[Step]] = {
         ((60.0, 5, 10), (OVERDUE, 60.0)),
         ((61.0, 500, 10), (OVERDUE, 61.0)),
     ],
-    # The count before it is what counts, not the one the wait started with.
-    "a-count-that-rose-and-falls": [
-        ((0.0, 3, 10), (WAITING, 0.0)),
-        ((30.0, 5, 10), (WAITING, 30.0)),
-        ((40.0, 4, 10), (WAITING, 0.0)),
-        ((50.0, 5, 10), (WAITING, 10.0)),
+    "a-falling-count-does-not-start-it-again": [
+        ((0.0, 500, 10), (WAITING, 0.0)),
+        ((30.0, 400, 10), (WAITING, 30.0)),
+        ((59.0, 300, 10), (WAITING, 59.0)),
+        ((60.0, 200, 10), (OVERDUE, 60.0)),
+        ((61.0, 1, 10), (OVERDUE, 61.0)),
+    ],
+    # The oldest never goes out; every 20 seconds another is decided, and delivered.
+    "one-that-is-stuck-while-others-go-out": [
+        ((0.0, 1, 267), (WAITING, 0.0)),
+        ((10.0, 2, 267), (WAITING, 10.0)),
+        ((20.0, 1, 267), (WAITING, 20.0)),
+        ((30.0, 2, 267), (WAITING, 30.0)),
+        ((40.0, 1, 267), (WAITING, 40.0)),
+        ((50.0, 2, 267), (WAITING, 50.0)),
+        ((60.0, 1, 267), (OVERDUE, 60.0)),
+        ((70.0, 2, 267), (OVERDUE, 70.0)),
+        ((80.0, 1, 267), (OVERDUE, 80.0)),
     ],
     "a-new-oldest-with-the-same-count": [
         ((0.0, 3, 10), (WAITING, 0.0)),
@@ -59,6 +72,10 @@ HISTORIES: dict[str, list[Step]] = {
         ((118.0, 3, 11), (WAITING, 59.0)),
         ((119.0, 3, 11), (OVERDUE, 60.0)),
         ((120.0, 3, 12), (WAITING, 0.0)),
+    ],
+    "a-new-oldest-with-a-lower-count": [
+        ((0.0, 3, 10), (WAITING, 0.0)),
+        ((60.0, 2, 11), (WAITING, 0.0)),
     ],
     # More was decided than delivered: the count alone would say that nothing moves.
     "a-new-oldest-with-a-higher-count": [
@@ -97,9 +114,9 @@ HISTORIES: dict[str, list[Step]] = {
     ],
     "several-words-at-one-moment": [
         ((5.0, 3, 10), (WAITING, 0.0)),
-        ((5.0, 2, 10), (WAITING, 0.0)),
-        ((65.0, 2, 10), (OVERDUE, 60.0)),
-        ((65.0, 1, 10), (WAITING, 0.0)),
+        ((5.0, 3, 11), (WAITING, 0.0)),
+        ((65.0, 3, 11), (OVERDUE, 60.0)),
+        ((65.0, 2, 12), (WAITING, 0.0)),
         ((65.0, 0, 0), (NOTHING, None)),
     ],
 }

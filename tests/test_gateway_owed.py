@@ -1,8 +1,8 @@
-"""What `GET /status` says of the notifications owed, and for how long: 200 while they
-move, 503 once nothing has moved for 60 seconds.
+"""What `GET /status` says of the notifications owed, and for how long: 200 while the oldest
+moves, 503 once it has been the same one for 60 seconds.
 
 An `ingest` cannot know that nobody delivers: no fact says so. The gateway sees it, as what
-it is told stands still. So `owed` is no row of `problems`, which are facts:
+it is told has the same oldest. So `owed` is no row of `problems`, which are facts:
 
 ```json
 {
@@ -91,20 +91,23 @@ def test_the_body_of_an_answer_that_says_nobody_delivers() -> None:
     )
 
 
-def test_what_moves_is_ok_and_what_stands_still_is_not() -> None:
+def test_an_oldest_that_moves_is_ok_and_one_that_stands_still_is_not() -> None:
     steps = [
         # (at, told, the answer)
         (0.0, NONE_OWED, (200, NOTHING)),
         (100.0, Owed.Summary(500, 7), (200, _owed(500, 7, 0))),
-        (159.0, Owed.Summary(400, 7), (200, _owed(400, 7, 0))),  # a portion of one LSN's
-        (218.0, Owed.Summary(400, 9), (200, _owed(400, 9, 0))),
-        (277.0, Owed.Summary(401, 9), (200, _owed(401, 9, 59))),
-        (278.0, Owed.Summary(402, 9), (503, _owed(402, 9, 60))),
-        (300.0, None, (503, _owed(402, 9, 82))),  # `ingest` does not repeat what stands
-        (301.0, Owed.Summary(302, 9), (200, _owed(302, 9, 0))),
-        (302.0, NONE_OWED, (200, NOTHING)),
+        (159.0, Owed.Summary(400, 7), (200, _owed(400, 7, 59))),
+        # The cost of the rule: one LSN's notifications go out in portions, for a minute.
+        (160.0, Owed.Summary(300, 7), (503, _owed(300, 7, 60))),
+        (161.0, Owed.Summary(300, 9), (200, _owed(300, 9, 0))),
+        (220.0, Owed.Summary(301, 9), (200, _owed(301, 9, 59))),
+        (221.0, Owed.Summary(302, 9), (503, _owed(302, 9, 60))),
+        (243.0, None, (503, _owed(302, 9, 82))),  # `ingest` does not repeat what stands
+        (244.0, Owed.Summary(202, 9), (503, _owed(202, 9, 83))),
+        (245.0, Owed.Summary(202, 11), (200, _owed(202, 11, 0))),
+        (246.0, NONE_OWED, (200, NOTHING)),
         (400.0, None, (200, NOTHING)),
-        (401.0, Owed.Summary(302, 9), (200, _owed(302, 9, 0))),
+        (401.0, Owed.Summary(202, 11), (200, _owed(202, 11, 0))),
     ]
     ingest = Scripted(*(says(*([told] if told else []), ack(0)) for _, told, _ in steps))
     clock = Clock()
@@ -112,6 +115,18 @@ def test_what_moves_is_ok_and_what_stands_still_is_not() -> None:
         for now, _, said in steps:
             clock.now = now
             assert _status(front) == said, now
+
+
+def test_one_that_never_goes_out_is_not_hidden_by_others_that_do() -> None:
+    # Another is decided every 20 seconds and delivered 10 seconds later.
+    alone, beside = Owed.Summary(1, 267), Owed.Summary(2, 267)
+    told = [alone, beside] * 5
+    clock = Clock()
+    with scripted(Scripted(*(says(owed, ack(0)) for owed in told)), clock=clock) as front:
+        for at, owed in enumerate(told):
+            clock.now = at * 10.0
+            status = 503 if at >= 6 else 200
+            assert _status(front) == (status, _owed(owed.count, 267, at * 10)), clock.now
 
 
 def test_the_log_s_first_fact_is_an_oldest_too() -> None:
@@ -165,7 +180,7 @@ def test_every_acknowledgement_tells_what_is_owed(by: str) -> None:
     # question. A monitor may ask once an hour: the wait did not start with its question.
     clock = Clock()
     samples = by == "a-request"
-    words = [THREE, Owed.Summary(2, 1234), THREE]
+    words = [THREE, Owed.Summary(2, 1300), Owed.Summary(3, 1300)]
     series = [[(7, 0)], [], []] if samples else [[], [], []]
     ingest = Scripted(
         *(
@@ -180,11 +195,11 @@ def test_every_acknowledgement_tells_what_is_owed(by: str) -> None:
                 assert front.text(f'cpu{{host="a"}} 1 {int(clock.now)}\n') == (204, "")
             else:
                 assert front.ask("GET", "/health").said == (200, "OK")
-        # One was delivered at 10, another decided by 20.
+        # The oldest was delivered by 10, another one decided by 20.
         clock.now = 69.0
-        assert _status(front) == (200, _owed(3, 1234, 59))
+        assert _status(front) == (200, _owed(3, 1300, 59))
         clock.now = 70.0
-        assert _status(front) == (503, _owed(3, 1234, 60))
+        assert _status(front) == (503, _owed(3, 1300, 60))
 
 
 @pytest.mark.parametrize(
@@ -213,15 +228,18 @@ def test_the_wait_goes_on_when_ingest_restarts(away: OSError | Answer | None) ->
         assert _status(front) == (503, _owed(3, 1234, 60))
 
 
-@pytest.mark.parametrize("told", [Owed.Summary(2, 1234), Owed.Summary(3, 1235)])
-def test_a_new_stream_that_owes_otherwise_starts_the_wait_again(told: Owed.Summary) -> None:
+@pytest.mark.parametrize(
+    ("told", "waited"), [(Owed.Summary(2, 1234), 75), (Owed.Summary(3, 1235), 0)]
+)
+def test_the_oldest_a_new_stream_tells_decides_on_the_wait(told: Owed.Summary, waited: int) -> None:
     clock = Clock()
     first = Scripted(says(THREE, ack(0)))
     with scripted(first, Scripted(says(told, ack(0))), clock=clock) as front:
         _status(front)
         first.gone = True
         clock.now = 75.0
-        assert _status(front) == (200, _owed(told.count, told.oldest, 0))
+        said = _owed(told.count, told.oldest, waited)
+        assert _status(front) == (503 if waited else 200, said)
 
 
 def test_a_gateway_that_starts_anew_starts_at_0() -> None:
@@ -283,7 +301,7 @@ def test_nobody_delivers_what_a_real_ingest_owes_and_a_restart_changes_nothing(
         assert _status(front) == (200, _owed(1, alert.lsn, 59))
         clock.now = 560.0
         assert _status(front) == (503, _owed(1, alert.lsn, 60))
-        # One more is owed, from later: that is no delivery.
+        # One more is owed, from later: the oldest is the same.
         assert front.text('cpu{host="b"} 0.95 20\n') == (204, "")
         assert _status(front) == (503, _owed(2, alert.lsn, 60))
         with closing(IngestStream(ingest.connect, clock=clock)) as another, Front(another) as anew:

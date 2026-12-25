@@ -3,9 +3,9 @@ history.
 
 The model is the rule in words. It holds the whole history, each time and summary, and works
 out from it, each time it is asked, when the wait began: at the latest word that is the
-first, or follows one of nothing owed, or names another oldest, or a lower count than the
-word before it. `OwedWatch` keeps only the last word and changes step by step, so the two
-share no way of getting there.
+first, or follows one of nothing owed, or names another oldest than the word before it.
+`OwedWatch` keeps only the last word and changes step by step, so the two share no way of
+getting there.
 
 The times are whole eighths of a second, which a float holds exactly.
 """
@@ -43,9 +43,10 @@ REACHED = {
     "OVERDUE -> OVERDUE",
     "overdue at the limit itself",
     "waiting an eighth of a second below the limit",
-    "started again: fewer",
+    "started again: another oldest, fewer",
     "started again: another oldest, as many",
     "started again: another oldest, more",
+    "went on: fewer",
     "went on: as many",
     "went on: more",
     "owed from LSN 0",
@@ -76,7 +77,7 @@ class OwedWatchMachine(RuleBasedStateMachine):
         begins = [
             at
             for (at, summary), last in zip(self.history, before, strict=False)
-            if last.count == 0 or summary.oldest != last.oldest or summary.count < last.count
+            if last.count == 0 or summary.oldest != last.oldest
         ]
         return begins[-1]
 
@@ -104,8 +105,8 @@ class OwedWatchMachine(RuleBasedStateMachine):
         if last.count and summary.count:
             much = "more" if summary.count > last.count else "as many"
             if summary.count < last.count:
-                self._reach("started again: fewer")
-            elif summary.oldest != last.oldest:
+                much = "fewer"
+            if summary.oldest != last.oldest:
                 self._reach(f"started again: another oldest, {much}")
             else:
                 self._reach(f"went on: {much}")
