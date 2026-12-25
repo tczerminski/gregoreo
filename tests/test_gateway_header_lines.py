@@ -128,6 +128,34 @@ def test_a_line_that_is_no_header_line_is_400_wherever_it_stands(
     assert front.text(LINE) == (204, "")
 
 
+@pytest.mark.parametrize("mark", '"(),/;<=>?@[\\]{}')
+@pytest.mark.parametrize("name", ["{}X-A", "X{}A", "X-A{}"], ids=["before", "inside", "after"])
+def test_a_name_has_only_the_marks_http_allows(
+    served: Served, front: Front, name: str, mark: str
+) -> None:
+    # RFC 9110, section 5.6.2: these separate. A reader that takes one for the end of a name
+    # reads another header than one that does not.
+    line = f"{name.format(mark)}: 1".encode()
+    _refused(front, _request(f"POST {TEXT}", line, _length(TEXT), body=LINE))
+    assert served.connects == 0
+
+
+@pytest.mark.parametrize(
+    ("lines", "number"),
+    [
+        ([b"junk", b"X-A: 1"], 1),
+        ([b"X-A: 1", b": 1", b"X-B: 1"], 2),
+        ([b"X-A: 1", b"X-B: 1", b"X-C : 1"], 3),
+        ([b"X-A: 1", b"junk", b"X-B: 1", b": 1"], 2),  # the first of two
+        ([b"X-A: 1\r\n 2"], 2),  # a folded one: the line that starts with a blank
+    ],
+)
+def test_the_answer_says_which_line(front: Front, lines: list[bytes], number: int) -> None:
+    # Counted from 1, after the request line.
+    said = Reply.read(front.exchange(_request("GET /health", *lines))).body.decode()
+    assert f"header line {number} " in said
+
+
 @pytest.mark.parametrize("line", [b" X-A: 1", b"\tX-A: 1", b" Content-Length: 19"])
 def test_a_first_line_that_continues_nothing_is_400(
     served: Served, front: Front, line: bytes
@@ -309,11 +337,22 @@ def test_the_header_is_bounded_as_before(served: Served, front: Front) -> None:
     most = [b"X-A: 1"] * 98
     assert Reply.read(front.exchange(_write(TEXT, *most[1:], _length(TEXT)))).status == 204
     assert Reply.read(front.exchange(_write(TEXT, *most, _length(TEXT)))).status == 431
+    # One answer, also when a line that is none is among too many.
+    heard = front.exchange(_write(TEXT, b"junk", *most, _length(TEXT)))
+    assert Reply.read(heard).status == 431
+    assert heard.count(b"HTTP/1.") == 1
     # No end of a line within the limit: answered at once, though the client may send more.
     # Not a byte more is sent, as one left unread would be answered with a reset.
     endless = b"GET /health HTTP/1.1\r\nX-A: " + b"1" * (65_537 - 5)
     assert Reply.read(front.exchange(endless)).status == 431
     assert served.connects == 1
+
+
+def test_a_line_cut_short_is_none(served: Served, front: Front) -> None:
+    # The client's end came inside it: `0` may be the start of any length.
+    sent = f"POST {TEXT} HTTP/1.1\r\nContent-Length: 0".encode()
+    assert Reply.read(front.exchange(sent, finish=True)).status == 400
+    assert served.connects == 0
 
 
 # --- any mix of lines ----------------------------------------------------------------------

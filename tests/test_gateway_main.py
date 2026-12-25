@@ -17,6 +17,7 @@ import pytest
 
 from gregoreo.__main__ import main
 from gregoreo.gateway import compose
+from gregoreo.gateway.application.ingest_stream import IngestStream
 from tests.background import in_background
 from tests.gateway_serving import TEXT, WAIT, Reply, message
 from tests.ingest_process import line_said
@@ -193,6 +194,21 @@ def test_it_does_not_start_without_a_socket(
         main(["gateway"], on_signal=Signals())
     assert ended.value.code == 2
     assert "--socket" in capsys.readouterr().err
+
+
+def test_the_stream_keeps_its_own_clock(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    # The monotonic one, which is its default (tests/test_gateway_owed.py): nothing else is
+    # given. To see it by a wait would take a minute.
+    given: list[int] = []
+
+    def stream(*settings: object, **named: object) -> IngestStream:
+        given.append(len(settings) + len(named))
+        return IngestStream(*settings, **named)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(compose, "IngestStream", stream)
+    monkeypatch.setattr(compose, "serve", lambda *_: None)
+    assert main(_argv(path), on_signal=Signals()) == 0
+    assert given == [1]
 
 
 def test_ingest_has_ten_seconds_for_a_frame(

@@ -180,6 +180,9 @@ def test_a_clock_that_goes_back_is_refused_and_changes_nothing(
             watch.waited(earlier)
         assert watch.state is state
         assert [watch.waited(at), watch.waited(at + 100)] == waited
+    # Both times are in the reason: by how much it went back is the first thing to know.
+    with pytest.raises(ValueError, match=rf"{at}.*-1\.0"):
+        watch.told(summary, -1.0)
     # Nor has it kept the refused word: the last one, told again, is no change.
     watch.told(last, at)
     assert (watch.state, watch.waited(at)) == (state, waited[0])

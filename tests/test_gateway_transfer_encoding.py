@@ -55,6 +55,7 @@ def _refused(served: Served, front: Front, target: str, body: bytes, *fields: st
     reply = Reply.read(heard)
     assert reply.status == 400
     assert "Transfer-Encoding" in reply.body.decode()
+    assert "Content-Length" in reply.body.decode()  # what its sender can do instead
     assert reply.body.endswith(b"\n")
     assert heard.count(b"HTTP/1.") == 1
     assert served.connects == 0

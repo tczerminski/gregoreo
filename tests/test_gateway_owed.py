@@ -26,14 +26,16 @@ import time
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
+from typing import override
 
 import pytest
 
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.owed import Owed
-from gregoreo.facts.domain.port import ProblemOpen
+from gregoreo.facts.domain.port import Acknowledged, ProblemOpen
 from gregoreo.gateway.adapters.http.status import render_status
 from gregoreo.gateway.application.ingest_stream import IngestStream, Known
+from gregoreo.gateway.application.ports import FromIngest
 from tests.gateway_peers import Answer, Clock, Scripted, Served, ack, delivery, says
 from tests.gateway_serving import Front, scripted
 from tests.port_client import socket_directory
@@ -226,6 +228,54 @@ def test_the_wait_goes_on_when_ingest_restarts(away: OSError | Answer | None) ->
         assert _status(front) == (200, _owed(3, 1234, 59))
         clock.now = 60.0
         assert _status(front) == (503, _owed(3, 1234, 60))
+
+
+@pytest.mark.parametrize("ending", [None, ack(5)], ids=["the-end", "of-another-frame"])
+def test_a_word_that_is_not_acknowledged_does_not_count(ending: Acknowledged | None) -> None:
+    # The state is whole at an acknowledgement and not before (the port's page).
+    clock = Clock()
+    first = Scripted(says(THREE, ack(0)), says(Owed.Summary(3, 1300), ending))
+    again = Scripted(says(THREE, ack(0)))
+    with scripted(first, again, clock=clock) as front:
+        _status(front)
+        clock.now = 30.0
+        assert json.loads(_status(front)[1])["status"] == "unknown"
+        clock.now = 60.0
+        assert _status(front) == (503, _owed(3, 1234, 60))
+
+
+def test_the_wait_is_as_of_the_acknowledgement() -> None:
+    # `ingest` may take seconds to answer. The wait starts, and is told, as of its word and
+    # not of the question.
+    clock = Clock()
+
+    class Slow(Scripted):
+        """Each acknowledgement takes 8 seconds."""
+
+        @override
+        def receive(self) -> FromIngest | None:
+            heard = super().receive()
+            if isinstance(heard, Acknowledged):
+                clock.now += 8.0
+            return heard
+
+    ingest = Slow(says(THREE, ack(0)), *[says(ack(0))] * 2)
+    with scripted(ingest, clock=clock) as front:
+        assert _status(front) == (200, _owed(3, 1234, 0))  # from 8 on
+        clock.now = 59.0
+        assert _status(front) == (200, _owed(3, 1234, 59))  # at 67
+        clock.now = 60.0
+        assert _status(front) == (503, _owed(3, 1234, 60))  # at 68
+
+
+def test_the_seconds_and_the_status_are_of_one_moment() -> None:
+    # A clock that moves between two readings: read twice for one answer, it could say 60
+    # beside a 200.
+    now = iter([0.0, 59.999, 60.0, 61.0])
+    ingest = Scripted(says(THREE, ack(0)), says(ack(0)))
+    with scripted(ingest, clock=lambda: next(now)) as front:
+        assert _status(front) == (200, _owed(3, 1234, 0))
+        assert _status(front) == (200, _owed(3, 1234, 59))
 
 
 @pytest.mark.parametrize(
