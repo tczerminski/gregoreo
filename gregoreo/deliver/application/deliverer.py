@@ -170,7 +170,8 @@ class Deliverer:
                     # The first alone, with a name that no record of `ingest` holds either. There
                     # is no frame to send, and `ingest` would refuse it (12): done with, as one
                     # that it refused.
-                    self._owed.delivered(went_out[0].name)
+                    [alone] = went_out
+                    self._owed.delivered(alone.name)
                 elif went_out:
                     self._in_flight = ReportedDelivered(tuple(went_out))
                     self._state = step(Deliverer.TRANSITIONS, self._state, Deliverer.Event.TOLD)
@@ -182,6 +183,8 @@ class Deliverer:
             # owed after it would wait for ever), passing over it (nobody would be told) or this.
             for name, (position, notification) in islice(self._owed, PORTION):
                 if went_out and taken + size_of(name) + MOST_RECEIPTS_BYTES > _FRAME:
+                    # Not passed over for a smaller one behind it: the end of an alert could
+                    # then arrive before its start.
                     break
                 try:
                     receipts = tuple(self._sink.notify(notification, position))

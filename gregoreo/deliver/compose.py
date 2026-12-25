@@ -160,7 +160,7 @@ def run(data: Path, journal: Path, socket: Path, on_signal: Callable[[int, Any],
             return refused(f"journal {journal}: {reason(error)}", EXIT_SOFTWARE)
         except ValueError as error:
             # Receipts that no report can hold: a failed send, as a journal that fails is.
-            # Cost: an audit whose facts contradict each other, which `Owed` refuses with a
-            # ValueError too, is told in the same words.
+            # Facts of the audit that contradict each other do not come here, though `Owed`
+            # refuses them with a ValueError too: the follower does first, as damage (65).
             return refused(f"journal {journal}: {error}", EXIT_SOFTWARE)
         return 0
