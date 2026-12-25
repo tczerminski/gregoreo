@@ -1469,8 +1469,9 @@ the schedule. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalati
 processes judge it by the one rule, each with its own watch and its own clock: the *gateway*,
 whose `/status` is then 503, with `owed.waited_seconds`, and `query`, for its status page
 (the *board watch*). Not a *problem*, as no fact opened it. `OwedWatch` is the machine that
-knows (`NOTHING_OWED`, `WAITING`, `OVERDUE`); it starts anew with its process, so the two can
-differ for a minute after one of them starts.
+knows (`NOTHING_OWED`, `WAITING`, `OVERDUE`). Each wait starts when its
+own process first sees the oldest, and again when that process restarts, so the two can differ
+by as much as those moments do.
 → [gateway/README.md](../gregoreo/gateway/README.md#how-long-something-has-been-owed),
 [ADR 0038](adr/0038-problems-are-facts.md)
 

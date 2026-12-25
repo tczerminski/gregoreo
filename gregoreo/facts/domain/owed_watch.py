@@ -5,9 +5,11 @@ were a fact that `ingest` writes after a while (its clock would then decide a fa
 replay could not decide it again), or this: a process that learns what is owed anyway sees
 that the oldest does not go. The gateway is told it at each acknowledgement, `query` knows it
 each time it has read the audit to its end. The rule and its limit are among the facts, so
-that `/status` and the status page cannot call different waits overdue. Cost: each process
-keeps a watch of its own, in memory and gone with it, so for a minute after one of them starts
-the two can differ. docs/adr/0038 has the rule, gregoreo/gateway/README.md the diagram.
+that `/status` and the status page judge a wait alike. Cost: each process keeps a watch of its
+own, in memory and gone with it, and a wait starts when its own process first sees the oldest.
+So the two can differ by as much as those moments do: the gateway sees a notification decided
+without a frame of its own only at its next acknowledgement, and a restart of either process
+starts its wait again. docs/adr/0038 has the rule, gregoreo/gateway/README.md the diagram.
 
 Its time is what it is given: no clock is read.
 """
