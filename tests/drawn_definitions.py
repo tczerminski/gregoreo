@@ -406,6 +406,13 @@ class Drawn:
 _CHARACTERS = st.sampled_from('ab_"\\/[{\n\t\0\x1f\x7f\x80\u00e9\u07ff\u0800\uffff\U00010000') | (
     st.characters(codec="utf-8")
 )
+# The first text a process draws makes Hypothesis list every character of UTF-8: 0.65 s where no
+# `.hypothesis/` holds the list, as in each run of the gates. Drawn by a composite strategy, that
+# counts as the time of its first example, and a busy machine fails the health check of slow
+# input. So the list is made here, on import, once for every text of the process. Options were
+# characters without a codec (0.08 s, but any other text still pays) and suppressing the check
+# (it would hide a strategy that is slow by itself).
+_CHARACTERS.validate()
 
 
 def _named(least: int) -> st.SearchStrategy[str]:
