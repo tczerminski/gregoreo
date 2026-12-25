@@ -1058,6 +1058,11 @@ check. In `deliver`, its two machines (`Deliverer.TRANSITIONS`,
 `Journal.TRANSITIONS`): `step` raises it, and the object changes nothing.
 → [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py), [`deliver/domain/lifecycle.py`](../gregoreo/deliver/domain/lifecycle.py)
 
+**In flight (`Deliverer.State.REPORTING`).** Of a *portion*: *told*, and not yet acknowledged by
+`ingest`. `deliver` reports it again at each poll and tells nothing more. A crash now means that the
+next start tells it again.
+→ [gregoreo/deliver/docs/lifecycle.md](../gregoreo/deliver/docs/lifecycle.md)
+
 **Index (`COL_INDEX`).** The `.col`'s table of blocks: per block its series,
 record offset, place within the record, count, time and value ranges. A
 range read finds its blocks here, from `COL_END`, without reading the
@@ -2257,6 +2262,10 @@ after `RETRY_AFTER_S`. → [ADR 0040](adr/0040-compacted-segments.md)
 admission, since retention would delete it right away.
 → [ADR 0029](adr/0029-retention-ttl-per-tenant.md),
 [`facts/domain/series.py`](../gregoreo/facts/domain/series.py)
+
+**Told (`Deliverer.Event.TOLD`).** Of a *notification*: the *notification sink* took it. Not yet
+*delivered*, which is a fact that `ingest` writes once `deliver` has reported it.
+→ [`deliver/application/deliverer.py`](../gregoreo/deliver/application/deliverer.py)
 
 **Torn tail vs corruption.** A torn tail is a last record cut short by a
 crash mid-write: recovery cuts it off, since it was never acknowledged.

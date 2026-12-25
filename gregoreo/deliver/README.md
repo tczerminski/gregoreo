@@ -95,6 +95,11 @@ start: one portion, 100 notifications at most. While `ingest` is away nothing ne
 `deliver` sends one portion and then waits, repeating the report. Started again in that time, it
 tells the same portion again.
 
+**It does not say why it waits.** A socket that is not there and one it may not write to look the same as an
+`ingest` that is away: nothing on stderr, and `/status` is 503 once the oldest has been owed for 60
+seconds. Then check that `--socket` is the path that `ingest` listens on, and that `deliver` may
+write to it. The socket has mode 0600, so `deliver` has to run as the user of `ingest`.
+
 **What `ingest` refuses is done with until the next start.** Code 13 says that it is not owed any
 more. Code 12 says that no record can hold the delivery, so it stays owed, and each start tells it again
 ([gotcha](docs/gotchas.md#a-refused-notification-is-told-again-at-each-start)).
@@ -112,7 +117,8 @@ start goes on from the oldest owed:
 
 **A stop** (SIGTERM, SIGINT) lets the poll in progress finish and reports a portion in flight
 once more. With an `ingest` that takes the connection and does not answer, that is up to 10 s for each
-of the two, almost 20 s together: give a supervisor a longer grace period than that. With no
+of the two, almost 20 s together: give a supervisor a longer grace period than that
+(`compose.yaml` has 30 s). With no
 portion in flight a stop is immediate. A SIGTERM during a start, before the handlers are
 installed, ends the process with the signal (-15, or 143 from a shell) and not
 with 0. Nothing is lost: the first poll comes after the handlers.

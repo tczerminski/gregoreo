@@ -52,8 +52,10 @@ second as a rule, so an answer like this one says that it does not run, or that 
 
 #### When something is overdue
 
-1. **Is `deliver` running,** with the `--socket` that `ingest` listens on? If not, start it.
-   Nothing is lost: what is owed stays owed. If it ends again, its last line on stderr says why.
+1. **Is `deliver` running?** If not, start it. Nothing is lost: what is owed stays owed. If it ends
+   again, its last line on stderr says why. If it runs, check that its `--socket` is the path that
+   `ingest` listens on, and that it may write to it: the socket has mode 0600, so both have to run
+   as one user. `deliver` does not say that it cannot connect.
 2. **Were very many decided at one LSN,** for example by a drop of thousands of hosts? Then
    `count` falls, and the 503 passes when the last of them is out.
 3. **`deliver` runs, and `oldest_lsn` stays the same:** that one notification cannot go out, though
