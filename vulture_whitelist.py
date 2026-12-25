@@ -24,7 +24,7 @@ request_version  # BaseHTTPRequestHandler.send_response reads it to choose the s
 # see. Each is part of a versioned answer (ADR 0036).
 semantics  # Check.Definition's key: the evaluation-semantics number in a definition
 beyond_retention  # ChartAnswer's key: the chart reaches below the retention floor
-decision_lsn  # EpisodeDelivery's and RoundDelivery's key: the decision delivered
+decision_lsn  # EpisodeDelivery's and DeliveredReceipt's key: the decision delivered
 dead  # Sections' key: the dead checks of the shard answer
 audit_problem  # Reader's key: why following audit.log stopped
 series_problem  # Reader's key: why following the series stopped

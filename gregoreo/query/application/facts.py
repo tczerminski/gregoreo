@@ -111,7 +111,7 @@ class FailureObject(TypedDict):
     value: Number
 
 
-class RoundDelivery(TypedDict):
+class DeliveredReceipt(TypedDict):
     """What one receiver was told, inside a `delivered` row. A delivery to nobody is one
     row too, its recipient, channel, target and reference empty (`NOBODY`)."""
 
@@ -234,7 +234,7 @@ class SegmentCompactedRow(FactHead):
 @final
 class DeliveredRow(FactHead):
     kind: Literal["delivered"]
-    deliveries: list[RoundDelivery]
+    deliveries: list[DeliveredReceipt]
 
 
 @final
@@ -368,7 +368,7 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
             "position": position_object(position),
         }
 
-    def _delivered_rows(delivery: Delivery) -> list[RoundDelivery]:
+    def _delivered_rows(delivery: Delivery) -> list[DeliveredReceipt]:
         """One Delivery inside a `delivered` fact (a check's or the timeline's)."""
         name = delivery.name
         return [
@@ -444,12 +444,12 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
                 "physical_hash": done.physical_hash.hex(),
                 "size": done.size,
             }
-        case DeliveredEntry(delivered=round_):
+        case DeliveredEntry(delivered=delivered):
             return {
                 "kind": "delivered",
                 **_head(None, None),
                 "deliveries": [
-                    row for delivery in round_.deliveries for row in _delivered_rows(delivery)
+                    row for delivery in delivered.deliveries for row in _delivered_rows(delivery)
                 ],
             }
         case ScrapingLeaderEntry(change=change):
