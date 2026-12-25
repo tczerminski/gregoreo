@@ -240,7 +240,7 @@ uv run python -m gregoreo explain cpu_high --data data
 ```
 
 ```
-check cpu_high (live), audit read to LSN 267
+check cpu_high (live), audit read to LSN 390
 e3b0c44298fc1c14  {}  opened at LSN 267 by sample, open
 ```
 
@@ -255,7 +255,7 @@ uv run python -m gregoreo explain cpu_high --data data --config config --group e
 alert cpu_high{}, opened at LSN 267, open
 identity    cpu_high@8b615c7d2c33f3ed
 group key   e3b0c44298fc1c14
-audit       read to LSN 267
+audit       read to LSN 390
 opened      LSN 267, data time 2026-12-25T10:53:44.000Z, by sample cpu{host="a"} = 0.95
             under cpu_high@8b615c7d2c33f3ed: {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 closed      not yet
@@ -263,7 +263,8 @@ definitions
   cpu_high@8b615c7d2c33f3ed  {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 facts
   LSN 267  transition (cause)  data time 2026-12-25T10:53:44.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1798196024000}] drop=null
-deliveries  none
+deliveries
+  LSN 390  wall time 2026-12-25T10:53:51.204Z  journal via journal to journal.jsonl for the decision at LSN 267 (firing)
 pending     recorded from the next release
 ```
 
