@@ -3,9 +3,6 @@
 The body of `POST /api/v1/write` is a `WriteRequest` in protobuf, after
 snappy. This module reads the part of it that gregoreo uses and nothing else.
 
-`ingest` has the same decoder until HTTP leaves it: for that time both
-take remote write, and a process imports no other's modules (docs/adr/0065).
-
 Fields read (everything else is skipped by wire type, see below):
 
     WriteRequest  timeseries = 1 (repeated TimeSeries)

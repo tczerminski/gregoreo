@@ -3,9 +3,6 @@
 Prometheus remote write sends its protobuf body as one snappy block, not as
 the framed stream format. That block is the only thing this module reads.
 
-`ingest` has the same decoder until HTTP leaves it: for that time both
-take remote write, and a process imports no other's modules (docs/adr/0065).
-
 Why hand-written, and not a library:
 - A library is a runtime dependency, and gregoreo has none. Both candidates
   are compiled extensions with wheels to build or ship: `python-snappy` wraps
