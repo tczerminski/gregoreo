@@ -1092,9 +1092,9 @@ more, and nobody will be told of it.
   would stay on the screen after it stopped being true, so they say "not sent ✗" from
   the start, which is true in every case.
 
-The case is decided in one place (`board.board_model`), from the view and from what the
-process's own watch last judged (`BoardWatch`). That judgement counts only while it is
-about the view's own oldest (`still_overdue`): the view may have moved on since. Options
+The case is decided in one place (`board.board_model`), from the view and from the
+overdue word of the process's own watch (`BoardWatch.Overdue`). The word counts only while
+it is about the view's own oldest (`still_overdue`): the view may have moved on since. Options
 were each renderer deciding for itself (the line, the header and the rows could then
 disagree) or this. The oldest links to its alert's page; a removed check's closing, and
 a decision of an alert the audit never saw open, have none and link to their check's.

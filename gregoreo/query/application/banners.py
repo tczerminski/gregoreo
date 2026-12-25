@@ -48,14 +48,18 @@ def problems_section(model: BoardModel) -> str:
             "wall",
             "wall clock: when this query first saw it as the oldest owed",
         )
-        group = oldest["group"]
-        of = "" if group is None else f" · {screen_text(group_text(group))}"
+        said, titled = oldest["check"], ""
+        if oldest["group"] is not None:
+            group = group_text(oldest["group"])
+            # The screen cuts a long hash in the group, so the title has it whole.
+            titled = f' title="{esc(said)} · {esc(group)}"'
+            said += f" · {screen_text(group)}"
         return (
             '<div class="banner failed" data-overdue="" data-key="overdue"'
             f' data-owed="{owed}">'
             f'<div class="what">{icon("hourglass")}delivery overdue</div>{impact}'
             f'<div class="since">since {since}</div>'
-            f'<div class="err">oldest: {esc(oldest["check"])}{esc(of)}</div>'
+            f'<div class="err"{titled}>oldest: {esc(said)}</div>'
             f'<a class="act" href="{esc(oldest["href"])}">LSN {esc(oldest["lsn"])}</a></div>'
         )
 
