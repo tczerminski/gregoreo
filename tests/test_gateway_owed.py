@@ -248,24 +248,21 @@ def test_the_wait_is_as_of_the_acknowledgement() -> None:
     # `ingest` may take seconds to answer. The wait starts, and is told, as of its word and
     # not of the question.
     clock = Clock()
+    takes = iter([8.0, 0.0, 5.0])
 
     class Slow(Scripted):
-        """Each acknowledgement takes 8 seconds."""
-
         @override
         def receive(self) -> FromIngest | None:
             heard = super().receive()
             if isinstance(heard, Acknowledged):
-                clock.now += 8.0
+                clock.now += next(takes)
             return heard
 
-    ingest = Slow(says(THREE, ack(0)), *[says(ack(0))] * 2)
-    with scripted(ingest, clock=clock) as front:
+    with scripted(Slow(says(THREE, ack(0)), *[says(ack(0))] * 2), clock=clock) as front:
         assert _status(front) == (200, _owed(3, 1234, 0))  # from 8 on
-        clock.now = 59.0
-        assert _status(front) == (200, _owed(3, 1234, 59))  # at 67
-        clock.now = 60.0
-        assert _status(front) == (503, _owed(3, 1234, 60))  # at 68
+        clock.now = 67.0
+        assert _status(front) == (200, _owed(3, 1234, 59))
+        assert _status(front) == (503, _owed(3, 1234, 64))  # at 72, asked at 67
 
 
 def test_the_seconds_and_the_status_are_of_one_moment() -> None:
