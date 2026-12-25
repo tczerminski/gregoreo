@@ -69,7 +69,7 @@ Then each delivery:
 | ABOUT | `u8` | 0: an alert; 1: a removed check's closing |
 | LAST | `u8` | 1; 0 on a leading part of a delivery cut by its receipts |
 | STATE | `u8` | the state told: 0 OK, 2 FIRING. A closing's is OK |
-| LSN | `u64` | the fact that decided the notification |
+| LSN | `u64` | the fact that decided the notification; 2^63 or more is refused |
 | AT | `i64` | when it went out, ms since the epoch, wall clock |
 | CHECK | `str` | |
 | VERSION | `str` | |
@@ -88,4 +88,4 @@ LAST 1, and only that part delivers the notification.
 Version 7 of the snapshot begins with its LSN (`i64`) alone; up to 6 a delivery position
 followed it. Its section of what is owed is a `u32` count and as many notifications, whole, in
 the order they are sent in: by LSN, at one LSN closings first, then by identity and group. Each
-is there once, and each was decided before the snapshot's LSN. Any other section is refused.
+is there once, and each was decided at an LSN of 0 or more, before the snapshot's. Any other section is refused.

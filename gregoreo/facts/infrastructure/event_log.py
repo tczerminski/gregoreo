@@ -191,6 +191,9 @@ _DEFINITION = struct.Struct("<QB")
 # would be a second copy that could disagree. Not derived anywhere yet; if a
 # reader needs it, it reads the record at that LSN.
 _DELIVERY = struct.Struct("<BBBQq")
+# The first LSN refused in a delivery. A snapshot keeps an open alert's LSN as an
+# i64: a delivery naming a higher one would be taken, and then no segment would roll.
+_LSN_END = 2**63
 _ALERT, _CHECK_REMOVED = 0, 1
 _U16 = struct.Struct("<H")
 _U32 = struct.Struct("<I")
@@ -420,6 +423,8 @@ def _encode_receipt(receipt: Receipt) -> bytes:
 
 def _encode_delivery(delivery: Delivery) -> bytes:
     name = delivery.name
+    if name.lsn >= _LSN_END:
+        raise ValueError(f"delivery can't be encoded: LSN {name.lsn}")
     try:
         head = _DELIVERY.pack(
             _ALERT if name.group is not None else _CHECK_REMOVED,
@@ -514,6 +519,8 @@ def decode_delivered(payload: bytes) -> Delivered:
             raise WALCorrupted(f"unknown delivery ABOUT {about}")
         if last > 1:
             raise WALCorrupted(f"bad delivery flag LAST {last}")
+        if lsn >= _LSN_END:
+            raise WALCorrupted(f"a delivery of LSN {lsn}, which no log reaches")
         # An alert is OK or FIRING by its type: a stored 1 has no code here.
         if code not in _CODE_STATE:
             raise WALCorrupted(f"unknown check state {code}")

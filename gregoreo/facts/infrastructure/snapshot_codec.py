@@ -470,14 +470,16 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
 
 
 def _check_owed(owed: Sequence[Notification], lsn: int) -> None:
-    """ValueError unless `owed` is what a snapshot at `lsn` can owe: decided before it, each
-    notification once, in the order they are sent in.
+    """ValueError unless `owed` is what a snapshot at `lsn` can owe: decided before it, from
+    LSN 0 on, each notification once, in the order they are sent in.
 
     One order, so that one state has one encoding, and a start can feed it to `Owed` as it
     stands. The encoder and the decoder both ask, so that what encodes decodes."""
     orders = [NotificationName.of(n).order for n in owed]
     if any(a >= b for a, b in itertools.pairwise(orders)):
         raise ValueError("notifications owed in a snapshot not sorted or not unique")
+    if owed and owed[0].lsn < 0:
+        raise ValueError(f"a notification owed from LSN {owed[0].lsn}, below 0")
     if owed and owed[-1].lsn >= lsn:
         raise ValueError(f"a notification owed from LSN {owed[-1].lsn}, its snapshot at {lsn}")
 
