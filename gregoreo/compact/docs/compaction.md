@@ -13,14 +13,14 @@ two other packages (ADR 0040, "Who builds, who writes, who commits"):
   (`Compactor`): it starts the build for the segment the store names, and
   reads the child's output as it comes.
 - **The write and the commit**, on `ingest`'s one thread, between
-  requests (`Compaction`, in `gregoreo/ingest/infrastructure/compaction.py`,
+  frames (`Compaction`, in `gregoreo/ingest/infrastructure/compaction.py`,
   for the `.col` itself): the records appended in slices, then the `SegmentCompacted`
   fact (synced and audited), then the `.seg` deleted.
 
 ## The Compactor's states
 
-`ingest`'s loop calls `Compactor.step()` after every request, and at least
-twice a second without one. A step takes one row at most, so a request
+`ingest`'s loop calls `Compactor.step()` once a round, after at most one frame of
+each client, and at least twice a second. A step takes one row at most, so a frame
 waits behind one slice, never a whole `.col`. The table is
 `Compactor.TRANSITIONS`; an event a state has no row for is refused (ADR
 [0072](../../../docs/adr/0072-ingest-has-one-thread.md)).

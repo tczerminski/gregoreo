@@ -317,7 +317,7 @@ thread and its reasons stand. What changed:
 - **One request holds up everyone, `/health` is silent, and the memory of a request near
   the limits** are now the gateway's. A slow or silent client of the port holds up nobody.
 - **A log failure** still ends the process at once. The gateway sees its stream end and
-  answers its sender 503, so the reason that a sender could not see is told.
+  answers its sender 503, so the sender hears that instead of a dropped connection.
 - **An error while decoding** a frame ends that client's stream with a code.
 - **The stop** finishes the round in hand, then closes the port, the compactor and the
   store.

@@ -18,7 +18,7 @@ would leave in the hot tail), for each `COL_RECORD_TARGET` asked for
    `LogWriter.write_compaction` appends them in `ingest`: each
    append written, checked by `fstat` and synced (`fdatasync`; Linux only,
    ADR 0052). That time is what `ingest` spends per roll on
-   the `.col`, split into slices between requests.
+   the `.col`, split into slices between frames.
 
 The commit adds two more synced appends that don't depend on the target
 (the `SegmentCompacted` fact and its audit record), and the `.seg`'s

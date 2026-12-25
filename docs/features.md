@@ -86,7 +86,7 @@ Real node_exporter data went from about 25 bytes per sample in the WAL to
 [0040](adr/0040-compacted-segments.md), "Measurements").
 
 `ingest` builds each `.col` in a child process, so its one thread never
-does the CPU work; it appends the `.col` in slices between requests, then
+does the CPU work; it appends the `.col` in slices between frames, then
 commits it with a `SegmentCompacted` fact (synced and audited) and deletes
 the `.seg`. A crash at any point leaves one form recovery accepts. The
 newest closed segment and the active one, the hot tail, stay plain WAL:
