@@ -407,7 +407,8 @@ quarantines the check at the LSN the fact names, so even an environmental
 error (out of memory, say) that does not repeat leaves the same state. The
 check's open alerts stay open, quarantined, since nothing closes them; they close
 when a config drops the check. A delivery reported as failed is a fact too
-(`DeliveryFailed`, then `DeliveryRestored`), and what failed stays owed. Errors in the series registry stay fatal: they mean the log itself
+(`DeliveryFailed`, then `DeliveryRestored`), and what failed stays owed.
+Errors in the series registry stay fatal: they mean the log itself
 is inconsistent (ADR [0007](adr/0007-quarantine.md)).
 
 ### Audit log
@@ -729,8 +730,8 @@ journal, one compact JSON line each, synced line by line. One that was
 superseded or delivered by the time it is read is left out. It polls every
 200 ms and resumes after the journal's last complete line, so a restart
 neither repeats nor skips a notification (a torn last line is journaled
-again). It reports no `Delivered` to `ingest` yet, so `ingest`'s own
-delivery keeps refusing and `/status` keeps saying `delivery_failed`. The
+again). It reports nothing to `ingest` yet, so every alert stays owed there,
+and `/status` does not say so: it answers 200 unless something else is wrong. The
 journal's lines and the resume rule:
 [gregoreo/deliver/docs/journal.md](../gregoreo/deliver/docs/journal.md).
 

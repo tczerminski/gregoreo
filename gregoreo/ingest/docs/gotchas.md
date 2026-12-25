@@ -233,14 +233,23 @@ recorded. A gotcha that spans packages stays in the root
 - **What happens:** each stays owed, and every segment begins with a snapshot that holds all
   that is owed. That is 109 bytes a notification for a check grouped by one short label, in every
   snapshot: 1,000 owed take 109,000 bytes of each. Nothing bounds it. A resolved alert owes two
-  notifications, its opening and its closing.
+  notifications, its FIRING and its OK.
 - **What does not happen:** more rolls. A roll counts the segment's events and not its snapshot,
   so with 1,000 owed and segments of 8 KiB, 100 batches still roll 3 times, as with nothing owed.
-- **What does get worse:** the disk limit counts whole files. Once the snapshots alone are over
-  `max_disk_bytes`, every roll deletes every closed segment: in the same run with a limit of
-  100,000 bytes 1 segment was kept, against 7 with nothing owed.
-- **What to do:** leave room for it in the disk limit. About 600,000 owed take 64 MiB of each
-  snapshot. What a check owes is superseded when a config removes it: one closing is left of it.
+- **What gives first:** memory. What is owed is held in it, at some 20 times its bytes in a
+  snapshot. A start and a batch that rolls get slower too. One measurement in a container, with
+  200 series flipping and nobody reporting:
+
+  | Owed | Start | A batch that rolls | Newest segment | Memory added | Peak |
+  |---|---|---|---|---|---|
+  | 20,000 | 1.0 s | 0.07 s | 2.2 MB | 36 MiB | not noted |
+  | 100,000 | 4.6 s | 0.33 s | 10.9 MB | 223 MiB | 345 MiB |
+  | 600,000 | 27.1 s | 2.14 s | 65.4 MB | 1,385 MiB | 2,100 MiB |
+
+- **And with a disk limit:** it counts whole files. Once the snapshots alone are over
+  `max_disk_bytes`, every roll deletes every closed segment. With a limit of 100,000 bytes, after
+  those 100 batches, a restart and 100 more, 1 segment was kept with 1,000 owed and 7 with none.
+- **What to do:** leave room for it in memory and in the disk limit. What a check owes is superseded when a config removes it: one `CheckRemoved` is left of it.
 - **Why:** the snapshot is what lets retention delete old segments whatever is owed (ADR
   [0027](../../../docs/adr/0027-snapshot-at-the-start-of-each-segment.md)). Bounding it would
   mean dropping an alert that nobody was told of.

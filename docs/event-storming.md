@@ -456,7 +456,8 @@ segment and the active one), checks every older segment against the
 manifest without reading it, repairs the medium once nothing can refuse it
 any more, and only then writes: first what replay owes the audit and
 retention, then the missing facts, then this start's configs, then a
-`DeliveryRestored` if a delivery problem is open and nothing is owed, with no roll (`TimeSeriesStore.__init__`, in this order).
+`DeliveryRestored` if a delivery problem is open and nothing is owed, with no
+roll (`TimeSeriesStore.__init__`, in this order).
 `gregoreo verify` reads everything a start skips, read-only, beside `ingest`:
 
 ```mermaid

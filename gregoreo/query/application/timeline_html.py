@@ -29,7 +29,7 @@ from gregoreo.query.application.svg import esc
 RUN_KINDS = frozenset({"delivery_failed", "delivery_restored"})
 TIMELINE_RUN = 4
 """Rows of a failed/restored run collapsed into one: two pairs or more. One
-pair reads as two plain rows; past that, a flapping notifier fills the
+pair reads as two plain rows; past that, a flapping delivery fills the
 timeline with the same two lines."""
 
 

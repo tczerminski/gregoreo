@@ -798,7 +798,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 ### A failing delivery's banner can link off the status page
 
 - **What happens:** the status page lists the shard timeline's newest
-  `PAGE_ROWS` facts. While the notifier is down, an operator retiring
+  `PAGE_ROWS` facts. While delivery fails, an operator retiring
   more hosts than that writes as many newer timeline facts (drops), and
   the failing delivery's row leaves the page; its banner's `#f-…` then
   named nothing there.

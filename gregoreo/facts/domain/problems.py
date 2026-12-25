@@ -32,7 +32,7 @@ from gregoreo.facts.domain.owed import Owed
 # readers of a store's own problems never meet and need no case for.
 type ProblemKind = Literal["check_quarantined", "delivery_failed", "unknown"]
 
-# The subject of the delivery problem: there is one notifier per store.
+# The subject of the delivery problem: a store has one at most, whichever delivery failed.
 NOTIFIER = "notifier"
 
 
