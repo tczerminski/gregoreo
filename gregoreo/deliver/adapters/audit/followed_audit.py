@@ -14,10 +14,11 @@ from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 
 # The most writes of the audit held at once.
 #
-# The first poll reads all of it, and it is never deleted. Read whole, an audit of 200,000
-# deliveries (55 MiB) took 581 MiB, and in pieces of 100 writes 22.6 MiB (traced by Python in
-# a container). Options were that or pieces (this). Cost: the file is opened, and two records
-# of it are read again, for each piece.
+# The first poll reads all of it, and it is never deleted. One write can hold the deliveries
+# of a whole portion. For 200,000 of them (57 MiB) Python traced 518 MiB with the audit read
+# whole, 260 MiB in pieces of `query`'s 1,000 writes and 26 MiB in pieces of 100, in the same
+# time. Options were those (this: 100). Cost: for each piece the file is opened, and two records
+# of it are read again.
 PIECE = 100
 
 

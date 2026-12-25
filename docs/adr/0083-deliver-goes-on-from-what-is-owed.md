@@ -53,10 +53,11 @@ The lifecycle is in [lifecycle.md](../../gregoreo/deliver/docs/lifecycle.md).
   same reason: a `Delivered` would say of a notification that it went out when it did not.
 - **What the audit says is owed (this).**
 
-Cost: a start reads the whole audit, as `query` does. The time is linear in its size: 6.3 s for
-200,000 deliveries (55 MiB) in one internal run. The memory is not: the audit is read in pieces of
-100 writes, each folded before the next, so what is held is what is owed and one piece. Read at once,
-that audit took 581 MiB, and in pieces 22.6 MiB. Nothing is told before the last piece, and an audit that
+Cost: a start reads the whole audit, as `query` does. The time is linear in its size: 1.2 s for
+50,000 deliveries (14 MiB) and 4.7 s for 200,000 (57 MiB) in one internal run. The memory is not: the
+audit is read in pieces of 100 writes, each folded before the next, so what is held is what is owed
+and one piece. For both of those audits that was 26 MiB. Read at once, they took 127 and 518 MiB.
+Each piece reads two records again, the header and the last one before it. Nothing is told before the last piece, and an audit that
 cannot be read to its end tells nothing. A shard that ran for long without `deliver`
 tells its whole backlog at the first start. What would change it: a fact that says "delivered to
 nobody", written on an operator's word.
