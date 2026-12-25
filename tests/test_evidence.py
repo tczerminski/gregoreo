@@ -85,6 +85,7 @@ from tests.audit_entries import (
     DOWN,
     WEB,
     config,
+    defined,
     delivered,
     delivery,
     firing,
@@ -791,20 +792,31 @@ def test_a_lifecycle_edge_handed_to_fact_is_refused() -> None:
             fact(edge, Position(0, 0))
 
 
-def test_the_default_live_delta_has_one_row_for_every_entry_but_a_lifecycle_edge() -> None:
-    """`NOT_FACT_ROWS` is exactly {PhaseEntry}: a new exclusion is a decision
+def test_a_definition_handed_to_fact_is_refused() -> None:
+    with pytest.raises(ValueError, match="a check's definition is no fact row"):
+        fact(defined(5), Position(0, 0))
+
+
+def test_the_default_live_delta_has_one_row_for_every_entry_but_an_edge_or_a_definition() -> None:
+    """`NOT_FACT_ROWS` is exactly {PhaseEntry, CheckDefinedEntry}: a new exclusion is a decision
     (a kind that leaves the live delta is a kind a page never shows as a
     row), taken here on purpose, not by adding a type to the set. The check
     is on the rendered delta, not on the set alone: over EVERY_KIND (an entry
     of every other kind) `delta_text` writes one row per entry, so a kind
     that vanished from the delta, as a transition would if it were added to
     the set, leaves a line missing."""
-    assert {PhaseEntry} == facts.NOT_FACT_ROWS
+    from gregoreo.facts.domain.audit import CheckDefinedEntry
+
+    assert {PhaseEntry, CheckDefinedEntry} == facts.NOT_FACT_ROWS
     rows = [((i, 0), entry) for i, entry in enumerate(EVERY_KIND)]
     text = delta_text(ShardView(), rows)
     lines = text.split("\n")
     assert len(lines) == len(EVERY_KIND)
     assert [json.loads(line)["lsn"] for line in lines] == [e.lsn for e in EVERY_KIND]
+    # A definition among them changes no line, and alone it is no line at all.
+    among = [*rows[:2], ((2, 0), defined(2)), *(((i + 1, 0), entry) for (i, _), entry in rows[2:])]
+    told = [json.loads(line)["lsn"] for line in delta_text(ShardView(), among).split("\n")]
+    assert told == [e.lsn for e in EVERY_KIND]
 
 
 def test_number_is_a_number_unless_json_has_none() -> None:

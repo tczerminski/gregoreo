@@ -41,3 +41,19 @@ ESCAPED = (
     rb'"resolve_debounce":null,"semantics":1,"threshold":0.5,"type":"threshold"}'
 )
 ESCAPED_IDENTITY = "\u00e9\U0001f600@eb28c61f35e2f563"
+
+# 157 bytes. A definition of semantics 2, whose keys but for the name nobody here knows: a
+# stored one is read all the same, by its name and its bytes.
+OTHER_SEMANTICS = (
+    b'{"group":["az","cluster"],"name":"up",'
+    b'"operators":[{"op":"rate","window":{"ms":60000}},{"above":0.9,"op":"n_of_m"}],'
+    b'"semantics":2,"type":"tree","until":null}'
+)
+OTHER_SEMANTICS_IDENTITY = "up@f9d3c1cecf6ccd32"
+
+AT = 1_765_000_000_000
+
+# 156 bytes: the record of `UP` defined at `AT`. SIGNATURE u8 (0, reported), AT i64
+# (0x0000_019A_F232_B200, lowest byte first), then DEFINITION: its length as a u16
+# (145 is 0x0091) and its bytes.
+UP_DEFINED = bytes.fromhex("00 00b232f29a010000 9100") + UP

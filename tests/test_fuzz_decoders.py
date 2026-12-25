@@ -178,10 +178,12 @@ from gregoreo.query.adapters.cli.explain_cli import parse_group
 from gregoreo.query.adapters.http.query_http import Stream, respond
 from gregoreo.query.application.live_shard import LiveShard, event_id, parse_event_id
 from gregoreo.query.domain.episodes import group_key
+from tests import check_defined_bytes as check_bytes
 from tests import gateway_serving
 from tests import port_deliveries as reports
+from tests.definition_reference import Undecided
 from tests.delivered_bytes import delivery_bytes, payload_of, text
-from tests.drawn_definitions import hostile_definitions
+from tests.drawn_definitions import FAULTS, SOUND, hostile_definitions, written
 from tests.explain_store import WALL, A, Receipts, hot
 from tests.gateway_peers import Served
 from tests.hypothesis_profiles import examples
@@ -3970,6 +3972,9 @@ def test_only_the_opening_is_an_opening(data: bytes) -> None:
     assert refused.value.code == 1
 
 
+# --- a check's definition: its bytes, its record, its audit entry -------------------
+
+
 @settings(max_examples=examples(500))
 @given(hostile_definitions())
 def test_any_bytes_as_a_definition_are_a_check_or_refused(drawn: tuple[str, bytes]) -> None:
@@ -3983,3 +3988,136 @@ def test_any_bytes_as_a_definition_are_a_check_or_refused(drawn: tuple[str, byte
         return
     event(f"a definition with {fault}: a check")
     assert canonical(check) == data
+
+
+# A sound definition as its bytes: of the semantics implemented, or of others, with keys
+# nobody here knows.
+_OTHER_MEMBERS = st.dictionaries(
+    st.sampled_from(["a", "group", "operators", "zone"]),
+    st.sampled_from([b"null", b"0", b"-7", b"0.9", b'""', b"[]", b"{}", b'[{"op":"rate"},[1]]']),
+    max_size=3,
+)
+_STORED = st.one_of(
+    SOUND.map(lambda drawn: written(drawn.members())),
+    st.builds(
+        lambda drawn, more, number: written(
+            sorted({**dict(drawn.members()), **more, "semantics": b"%d" % number}.items())
+        ),
+        SOUND,
+        _OTHER_MEMBERS,
+        st.integers(2, 2**70),
+    ),
+)
+
+
+@given(_STORED, _I64, _U64)
+def test_a_check_defined_decodes_to_what_was_encoded(definition: bytes, at: int, lsn: int) -> None:
+    from gregoreo.facts.domain.audit import CheckDefinedEntry
+    from gregoreo.facts.domain.checks.definition import CheckDefined
+    from gregoreo.facts.infrastructure.check_fact_codec import encode_check_defined
+
+    fact = CheckDefined.of(definition, at)
+    payload = encode_check_defined(fact)
+    assert payload == check_bytes.payload_of(definition, at)
+    assert [r.event for r in decode_record(_LSN, RecordType.CHECK_DEFINED, payload)] == [fact]
+    entry = CheckDefinedEntry(lsn, fact)
+    assert encode_write([entry]) == check_bytes.entry_of(lsn, payload)
+    assert decode_write(check_bytes.entry_of(lsn, payload)) == [entry]
+
+
+@given(st.data())
+def test_a_valid_audit_write_with_definitions_round_trips(data: st.DataObject) -> None:
+    from gregoreo.facts.domain.audit import CheckDefinedEntry
+    from gregoreo.facts.domain.checks.definition import CheckDefined
+
+    entries: list[AuditEntry] = data.draw(st.lists(_AUDIT_ENTRIES | _phase_entries(), max_size=3))
+    for _ in range(data.draw(st.integers(1, 2))):
+        fact = CheckDefined.of(data.draw(_STORED), data.draw(_I64))
+        place = data.draw(st.integers(0, len(entries)))
+        entries.insert(place, CheckDefinedEntry(data.draw(_U64), fact))
+    chunks = [decode_audit_record(r) for r in write_records(entries)]
+    assert decode_write(b"".join(c for _, c in chunks)) == entries
+
+
+@st.composite
+def _check_defined_payloads(draw: st.DrawFn) -> tuple[str, bytes]:
+    """What was done, and a CHECK_DEFINED payload after it: a definition with a fault of
+    its own under a right LENGTH, or a sound one in a payload that is broken."""
+    how = draw(
+        st.sampled_from(
+            [
+                "the definition's own",
+                "other semantics",
+                "length",
+                "signature",
+                "cut",
+                "bytes after",
+                "flip",
+                "random",
+            ]
+        )
+    )
+    if how == "random":
+        return how, draw(st.binary(max_size=200))
+    if how == "other semantics":
+        members = {**dict(draw(SOUND).members()), **draw(_OTHER_MEMBERS)}
+        numbers = [b"2", b"3", b"10", b"18446744073709551616", b"0", b"-1", b"1.0", b"null"]
+        members["semantics"] = draw(st.sampled_from(numbers))
+        fault = draw(st.sampled_from([*FAULTS, "none"]))
+        ordered = sorted(members.items())
+        definition = written(ordered) if fault == "none" else FAULTS[fault](draw, ordered)
+        how = f"other semantics: {fault}"
+        return how, check_bytes.payload_of(definition[:65_535], draw(_I64))
+    fault, definition = draw(hostile_definitions())
+    if how == "the definition's own" and len(definition) < 65_536:
+        return f"the definition's own: {fault}", check_bytes.payload_of(definition, draw(_I64))
+    data = bytearray(check_bytes.payload_of(sound := written(draw(SOUND).members()), draw(_I64)))
+    match how:
+        case "length":
+            off = draw(st.sampled_from([-256, -1, 1, 256]) | st.integers(-(2**16), 2**16))
+            return how, check_bytes.payload_of(sound, length=(len(sound) + off) % 65_536)
+        case "signature":
+            data[0] = draw(st.integers(1, 255))
+        case "cut":
+            del data[draw(st.integers(0, len(data) - 1)) :]
+        case "flip":
+            data[draw(st.integers(0, len(data) - 1))] ^= 1 << draw(st.integers(0, 7))
+        case _:  # "bytes after", and a definition that no LENGTH can say
+            data += draw(st.binary(min_size=1, max_size=3))
+            how = "bytes after"
+    return how, bytes(data)
+
+
+@settings(max_examples=examples(500))
+@given(_check_defined_payloads())
+def test_any_bytes_as_a_check_defined_decode_exactly_or_are_corruption(
+    drawn: tuple[str, bytes],
+) -> None:
+    from gregoreo.facts.domain.audit import CheckDefinedEntry
+    from gregoreo.facts.infrastructure.check_fact_codec import (
+        decode_check_defined,
+        encode_check_defined,
+    )
+
+    how, payload = drawn
+    try:
+        told = check_bytes.told_by(payload)
+    except Undecided as value:
+        event(f"a CHECK_DEFINED payload that holds {value}: read exactly, or refused")
+        with contextlib.suppress(WALCorrupted):
+            assert encode_check_defined(decode_check_defined(payload)) == payload
+        return
+    event(f"a CHECK_DEFINED payload, {how}: {'refused' if told is None else 'read'}")
+    if told is None:
+        with pytest.raises(WALCorrupted):
+            decode_check_defined(payload)
+        with pytest.raises(WALCorrupted):
+            list(decode_record(_LSN, RecordType.CHECK_DEFINED, payload))
+        with pytest.raises(WALCorrupted):
+            decode_write(check_bytes.entry_of(_LSN, payload))
+        return
+    fact = decode_check_defined(payload)
+    assert (fact.at, fact.definition) == told
+    assert encode_check_defined(fact) == payload
+    assert [r.event for r in decode_record(_LSN, RecordType.CHECK_DEFINED, payload)] == [fact]
+    assert decode_write(check_bytes.entry_of(_LSN, payload)) == [CheckDefinedEntry(_LSN, fact)]

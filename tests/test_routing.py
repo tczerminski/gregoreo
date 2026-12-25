@@ -27,7 +27,12 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.base import AlertTransition
 from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.check_facts import AT, UP, UP_DEFINED
+from tests.log_tools import segment_file
 from tests.stores import disk_events, holds, log_of, open_disk_store
 
 FIRING = Alert.State.FIRING
@@ -424,3 +429,70 @@ def test_the_routed_series_decisions_do_not_depend_on_the_checks_configured(
         (4, SeriesPhaseChanged("cpu_a", version, a, ok, firing, Window(4, 1))),
         (4, AlertChanged("cpu_a", version, group, a, Alert.State.OK, FIRING)),
     ]
+
+
+class Told:
+    """A plain projection that keeps every entry it is given."""
+
+    def __init__(self) -> None:
+        self.entries: list[Recorded] = []
+
+    def apply(self, entry: Recorded) -> None:
+        self.entries.append(entry)
+
+
+class ToldObserver(Told):
+    """The same, of an observer of every series."""
+
+    def observes(self, labels: Labels) -> bool:  # noqa: ARG002 (an observer's shape)
+        return True
+
+
+class ToldCheck(Check):
+    """A check that keeps every entry it is given."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name, {"__name__": "cpu"}, 0.9)
+        self.entries: list[Recorded] = []
+
+    @override
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
+        self.entries.append(entry)
+        super().apply(entry)
+
+
+def test_a_definition_reaches_plain_projections_and_no_check() -> None:
+    # A definition says what a check is, not what a series did: a check that read one would
+    # decide by which others there are. The fact comes from a second writer, then a start
+    # replays it, and a projection added to the running store reads it from the log.
+    from gregoreo.facts.domain.audit import CheckDefinedEntry
+    from gregoreo.facts.domain.checks.definition import CheckDefined
+
+    m = MemoryMedium()
+    with open_memory_store(m) as store:
+        store.append(CPU_A, timestamp=0, value=1.0)
+    log = LogWriter(m)
+    list(log.recover()[1])
+    log.finish_recovery()
+    fact = CheckDefined.of(UP, AT)
+    [recorded] = log.append(fact)
+    log.close()
+    assert m.content(segment_file(0))[-1] == (recorded.lsn, 29, UP_DEFINED)
+
+    plain, observer, check = Told(), ToldObserver(), ToldCheck("cpu")
+    later, later_observer, later_check = Told(), ToldObserver(), ToldCheck("later")
+    with open_memory_store(m, [plain, observer, check]) as store:
+        for projection in (later, later_observer, later_check):
+            store.subscribe(projection)
+        store.append(CPU_A, timestamp=1, value=1.0)
+        # A start audits what the log holds and the audit lacks.
+        audited = [entry for entry in store.audit() if isinstance(entry, CheckDefinedEntry)]
+        assert audited == [CheckDefinedEntry(recorded.lsn, fact)]
+        assert store.quarantined == ()
+    for told in (plain, later):
+        assert [entry for entry in told.entries if isinstance(entry.event, CheckDefined)] == [
+            recorded
+        ]
+    for untold in (observer, check, later_observer, later_check):
+        assert sum(isinstance(entry.event, SampleAppended) for entry in untold.entries) == 2
+        assert not any(isinstance(entry.event, CheckDefined) for entry in untold.entries)

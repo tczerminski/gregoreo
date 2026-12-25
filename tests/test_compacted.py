@@ -73,6 +73,8 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import SegmentReader, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.check_facts import AT, UP, UP_DEFINED
+from tests.drawn_definitions import SOUND, Drawn, written
 from tests.hypothesis_profiles import examples
 from tests.stores import open_test_store, spy, writer_of
 
@@ -1500,6 +1502,45 @@ def _steps_with_decisions(draw: st.DrawFn) -> list[Any]:
 @given(_steps_with_decisions())
 def test_a_segment_with_decisions_expands_and_skims_as_its_records_say(steps: list[Any]) -> None:
     records = closed_segment(steps)
+    col = _compacted(records)
+    assert list(expand(col)) == records
+    assert compacted.skim(col).events == expanded_answer(records)
+
+
+def test_a_compacted_segment_keeps_a_definition_verbatim() -> None:
+    from gregoreo.facts.domain.checks.definition import CheckDefined
+
+    fact = CheckDefined.of(UP, AT)
+    records = closed_segment([[defined(0)], fact, [sample_events(0, 2, 2.5)]])
+    assert [(rtype, payload) for _, rtype, payload in records].count((29, UP_DEFINED)) == 1
+    col = _compacted(records)
+    assert list(expand(col)) == records
+    _, _, streams = sections(col)
+    # A whole record's payload, not an entry of an EVENTS record.
+    assert stream_items(streams).count((UP_DEFINED, False)) == 1
+    [recorded] = [r for r in compacted.skim(col).events if r.event == fact]
+    assert (recorded.lsn, 29, UP_DEFINED) in records
+
+
+@settings(deadline=None, max_examples=examples(60))
+@given(
+    st.lists(st.lists(_UNITS, min_size=1, max_size=3) | _FACTS, max_size=4),
+    st.lists(
+        st.tuples(SOUND, st.integers(-(2**63), 2**63 - 1), st.integers(0, 4)),
+        min_size=1,
+        max_size=3,
+    ),
+)
+def test_a_segment_with_definitions_expands_and_skims_as_its_records_say(
+    steps: list[Any], drawn: list[tuple[Drawn, int, int]]
+) -> None:
+    from gregoreo.facts.domain.checks.definition import CheckDefined
+
+    steps = _in_time_order(steps)
+    for definition, at, place in drawn:
+        steps.insert(place, CheckDefined.of(written(definition.members()), at))
+    records = closed_segment(steps)
+    event(f"definitions beside {'other records' if len(steps) > len(drawn) else 'nothing'}")
     col = _compacted(records)
     assert list(expand(col)) == records
     assert compacted.skim(col).events == expanded_answer(records)

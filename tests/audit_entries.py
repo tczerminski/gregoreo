@@ -8,7 +8,7 @@ scanner's ordering rule or the test that builds it fails at once.
 """
 
 from collections.abc import Sequence
-from typing import TypeGuard, override
+from typing import TYPE_CHECKING, TypeGuard, override
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
@@ -42,6 +42,10 @@ from gregoreo.facts.infrastructure.audit_codec import write_records
 from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.query.domain.shard_view import Episode, ShardView
+from tests.check_facts import AT, UP
+
+if TYPE_CHECKING:
+    from gregoreo.facts.domain.audit import CheckDefinedEntry
 
 WEB = Labels.of({"instance": "web-1"})
 DB = Labels.of({"instance": "db-1"})
@@ -54,6 +58,13 @@ DOWN = ErrorValue("RuntimeError", "receiver is down")
 
 def config(lsn: int, *identities: str) -> ConfigEntry:
     return ConfigEntry(lsn, ConfigApplied("", tuple(sorted(identities)), 1_000 + lsn))
+
+
+def defined(lsn: int, definition: bytes = UP, at: int = AT) -> CheckDefinedEntry:
+    from gregoreo.facts.domain.audit import CheckDefinedEntry
+    from gregoreo.facts.domain.checks.definition import CheckDefined
+
+    return CheckDefinedEntry(lsn, CheckDefined.of(definition, at))
 
 
 def firing(

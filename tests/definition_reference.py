@@ -195,3 +195,99 @@ def _nearest(value: Fraction) -> tuple[Fraction, Fraction, Fraction, bool] | Non
     # Below a power of two the floats are twice as close.
     down = unit / 4 if m == 2**52 and q > -1074 else unit / 2
     return m * unit, m * unit - down, m * unit + unit / 2, m % 2 == 0
+
+
+# --- a stored definition ----------------------------------------------------------------
+
+MAX_NESTING = 32
+_NUMBER = re.compile(rb"-?[0-9]++(?:\.[0-9]++)?(?:[eE][+-]?[0-9]++)?")
+
+
+class Undecided(Exception):
+    """No rule says whether canonical bytes of other semantics may hold this value."""
+
+
+def is_stored(data: bytes) -> bool:
+    """Whether a definition with these bytes, once stored, is read back (docs/adr/0085, "A
+    stored definition outlives its semantics"). Of semantics 1, the number implemented:
+    exactly what `is_definition` accepts. Of any other whole number from 1: a canonical
+    object within the size and the nesting, with that `semantics` and a name.
+
+    Undecided if it hangs on a boolean, a negative zero or an integer past the floats: the
+    canonical rules have none of them, and the ADR does not say it of other semantics."""
+    members: dict[bytes, bytes] = {}
+    undecided: list[str] = []
+
+    def _end(at: int, depth: int) -> int | None:
+        """Where the canonical value at `at` ends; None if there is none."""
+        here = data[at : at + 1]
+        if here in (b"{", b"["):
+            return None if depth == MAX_NESTING else _end_of_all(at, depth + 1)
+        if here == b'"':
+            found = _ONE_STRING.match(data, at)
+            return None if found is None or _code_points(found[0]) is None else found.end()
+        if data.startswith(b"null", at):
+            return at + 4
+        if data.startswith((b"true", b"false"), at):
+            undecided.append("a boolean")
+            return at + (4 if data.startswith(b"true", at) else 5)
+        number = _NUMBER.match(data, at)
+        if number is None:
+            return None
+        if number[0] == b"-0.0":
+            undecided.append("a negative zero")
+        elif not _is_number(number[0].decode()):
+            return None
+        elif number[0].removeprefix(b"-").isdigit() and len(number[0]) > 308:
+            undecided.append("an integer that may be past the floats")
+        return number.end()
+
+    def _end_of_all(at: int, depth: int) -> int | None:
+        """The same for an object or a list, `depth` deep."""
+        is_object, close = data[at : at + 1] == b"{", {b"{": b"}", b"[": b"]"}[data[at : at + 1]]
+        last: list[int] | None = None
+        at += 1
+        if data[at : at + 1] == close:
+            return at + 1
+        while True:
+            key = None
+            if is_object:
+                key = _ONE_STRING.match(data, at)
+                points = None if key is None else _code_points(key[0])
+                if key is None or points is None or data[key.end() : key.end() + 1] != b":":
+                    return None
+                if last is not None and not last < points:
+                    return None
+                last, at = points, key.end() + 1
+            end = _end(at, depth)
+            if end is None:
+                return None
+            if key is not None and depth == 1:
+                members[key[0]] = data[at:end]
+            after = data[end : end + 1]
+            if after == close:
+                return end + 1
+            if after != b",":
+                return None
+            at = end + 1
+
+    if len(data) > MAX_BYTES or data[:1] != b"{" or _end(0, 0) != len(data):
+        return False
+    semantics, name = members.get(b'"semantics"', b""), members.get(b'"name"', b"")
+    if semantics == b"1":
+        return is_definition(data)
+    if re.fullmatch(_WHOLE, semantics) is None or name[:1] != b'"':
+        return False
+    points = _code_points(name)
+    if points is None or not _is_name(points):
+        return False
+    if undecided:
+        raise Undecided(undecided[0])
+    return True
+
+
+def _is_number(text: str) -> bool:
+    """Whether canonical bytes write a number like this."""
+    if "." in text or "e" in text or "E" in text:
+        return _is_float(text)
+    return re.fullmatch("0|-?[1-9][0-9]*", text) is not None

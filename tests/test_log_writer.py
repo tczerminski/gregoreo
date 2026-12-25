@@ -6,7 +6,7 @@ import inspect
 import itertools
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
-from typing import override
+from typing import TYPE_CHECKING, override
 
 import pytest
 
@@ -51,6 +51,7 @@ from gregoreo.ingest.application.config import DEFAULT_SEGMENT_SIZE
 from gregoreo.ingest.infrastructure.compaction import Compaction
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import medium_tools
+from tests.check_facts import AT, CPU_90, UP, UP_DEFINED
 from tests.delivering import Receiver, delivering, report_all
 from tests.faults import for_each_failure
 from tests.log_tools import CATALOG, CPU, compact, rolled_log, segment_records
@@ -65,6 +66,9 @@ from tests.log_tools import segment_file as _segment
 from tests.log_tools import verify_refuses as _verify_refuses
 from tests.stores import events_from, forget, open_test_store, whole_records, writer_of
 from tests.test_quarantine import copy_of
+
+if TYPE_CHECKING:
+    from gregoreo.facts.domain.checks.definition import CheckDefined
 
 # --- segments -------------------------------------------------------------
 
@@ -162,6 +166,7 @@ def test_the_store_rolls_once_per_batch_after_its_facts_and_never_at_a_report() 
                 DeliveryFailed,
                 DeliveryRestored,
                 SegmentCompacted,
+                CheckDefined,
             )
         ](self, event: E) -> list[Recorded[E]]:
             calls.append("fact")
@@ -691,3 +696,42 @@ def test_every_job_is_made_by_the_seam_for_its_segment_on_the_log_s_medium() -> 
     assert [start for _, start in asked] == [rolled.first, rolled.first, rolled.second]
     assert all(medium is m for medium, _ in asked)
     log.close()
+
+
+def test_a_definition_is_appended_and_read_back() -> None:
+    from gregoreo.facts.domain.checks.definition import CheckDefined
+
+    m = MemoryMedium()
+    log = _recovered(m, DEFAULT_SEGMENT_SIZE)
+    active = log.segments()[-1].name
+    before = m.size(active)
+    fact = CheckDefined.of(UP, AT)
+    [recorded] = log.append(fact)
+    assert recorded == Recorded(before, fact)
+    assert m.size(active) == before + 173  # a header of 17 and a payload of 156
+    assert m.content(active)[-1] == (before, 29, UP_DEFINED)
+    log.close()
+    reader = LogReader(m, locked=False)
+    assert list(reader.recover()[1]) == [recorded]
+    reader.close()
+
+
+def test_definitions_are_read_back_across_a_roll() -> None:
+    # One in a segment closed since, one in the active one, and the first again: the log
+    # keeps what it is given, and which one is in force is not its question.
+    from gregoreo.facts.domain.checks.definition import CheckDefined
+
+    m = MemoryMedium()
+    log = _recovered(m, 64)
+    facts = [CheckDefined.of(UP, AT), CheckDefined.of(CPU_90, AT + 1), CheckDefined.of(UP, AT + 2)]
+    written = [*log.append(facts[0])]
+    assert log.roll(empty_snapshot)
+    for fact in facts[1:]:
+        written += log.append(fact)
+    assert len(log.segments()) == 2
+    log.close()
+    again = LogWriter(m)
+    assert list(again.recover()[1]) == written
+    again.finish_recovery()
+    again.close()
+    assert [recorded.event for recorded in written] == facts

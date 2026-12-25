@@ -16,20 +16,8 @@ from hypothesis import strategies as st
 from gregoreo.facts.domain import DeliveryFailed, DeliveryRestored, SampleAppended
 from gregoreo.facts.domain.audit import (
     AuditEntry,
-    CheckQuarantinedEntry,
-    CheckRemovedEntry,
-    ConfigEntry,
-    DeliveredEntry,
     DeliveryFailedEntry,
     DeliveryRestoredEntry,
-    OperatorDropEntry,
-    PhaseEntry,
-    RetentionEntry,
-    ScrapersConfigEntry,
-    ScrapingLeaderEntry,
-    SegmentCompactedEntry,
-    TransitionEntry,
-    TTLDropEntry,
 )
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import Notification
@@ -634,20 +622,7 @@ def _placed(
     entries: Sequence[AuditEntry],
 ) -> list[
     tuple[
-        TransitionEntry
-        | PhaseEntry
-        | CheckRemovedEntry
-        | ConfigEntry
-        | OperatorDropEntry
-        | TTLDropEntry
-        | RetentionEntry
-        | SegmentCompactedEntry
-        | DeliveredEntry
-        | ScrapingLeaderEntry
-        | ScrapersConfigEntry
-        | CheckQuarantinedEntry
-        | DeliveryFailedEntry
-        | DeliveryRestoredEntry,
+        AuditEntry,
         tuple[int, int],
     ]
 ]:
