@@ -30,6 +30,7 @@ from gregoreo.query import open_live_shard
 from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.marbles import diagrams
 from gregoreo.query.application.page_parts import alert_href, check_href
+from gregoreo.query.application.pages import check_page
 from tests.board_tools import Node, one, tree
 from tests.explain_store import Receipts, Switch, hot, shard_config
 from tests.page_tools import answered
@@ -429,8 +430,8 @@ def test_the_card_of_who_knows_rests_on_the_failure_what_is_owed_waits_behind(
     assert re.findall(r"LSN (\d+)", knows.text()) == [str(failure)]
 
 
-@pytest.mark.parametrize("render", [episode_page, diagrams])
-def test_a_page_is_not_made_without_what_was_not_sent(render: Callable[..., str]) -> None:
+@pytest.mark.parametrize("render", [check_page, episode_page, diagrams])
+def test_a_page_is_not_made_without_what_was_not_sent(render: Callable[..., str | None]) -> None:
     """Left out, it would read as all sent: a page that says "sent" of what was not."""
     assert signature(render).parameters["unsent"].default is Parameter.empty
 

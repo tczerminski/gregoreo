@@ -2527,7 +2527,7 @@ def test_a_series_age_runs_to_the_newest_sample_the_log_holds(board: Board) -> N
         if e["closed"] and e["closed"]["at"] is not None
     ]
     newest = max(edges) + 7_200_000
-    html = check_page(answer, newest=newest)
+    html = check_page(answer, unsent=(), newest=newest)
     assert html is not None
     page = tree(html)
     rows = page.having("data-group")
@@ -2561,7 +2561,7 @@ def test_three_openings_in_eleven_minutes_are_not_flapping(board: Board) -> None
             {**e, "opened": {**e["opened"], "at": last - k * minutes * 30_000}}
             for k, e in enumerate(three)
         ]
-        html = check_page(answer | {"episodes": spread})
+        html = check_page(answer | {"episodes": spread}, unsent=())
         assert html is not None
         row = one(tree(html).having("data-group", key), "rows of host d")
         assert said in row.text(), (minutes, row.text())

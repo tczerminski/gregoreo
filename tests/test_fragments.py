@@ -240,12 +240,12 @@ def test_every_page_renders_from_a_real_store(tmp_path: Path) -> None:
             episode = view.episode(*address)
             assert found is not None
             assert episode is not None
-            pages.append(episode_page(found, CHART, unsent=view.owed_decisions(episode)))
+            pages.append(episode_page(found, CHART, unsent=view.unsent(episode)))
         checks: list[str] = []
         for name in ("hot", "nanny"):
             answer = check(view, name, explorer.definition)
             assert answer is not None
-            html = check_page(answer)
+            html = check_page(answer, unsent=not_sent(view, name))
             assert html is not None
             checks.append(html)
     banners = tree(page).by_id("problems").having("data-problem")
@@ -344,7 +344,7 @@ def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_nam
     """Without a legend, a PENDING segment says what it is itself: its title
     names its state."""
     found = fixture_evidence(("ok", "pending", 100), ("pending", "firing", 200))
-    page = tree(episode_page(found, CHART, unsent=()))
+    page = tree(episode_page(found, CHART, unsent=[found["opened"]["lsn"]]))
     assert page.having("data-legend") == []
     pending = 0
     for strip in strips(page.by_id("strip")):
@@ -437,6 +437,11 @@ def hostile_store(data: Path, text: str) -> None:
         store.append(B, 3_000, 0.97)
 
 
+def not_sent(view: ShardView, check: str) -> set[tuple[str, int]]:
+    """`check`'s episodes not sent, as its page is given them."""
+    return {(e.group_key, e.opening_lsn) for e in view.episodes(check) if view.unsent(e)}
+
+
 def all_pages(data: Path) -> list[str]:
     with explored(data, shard_config(hot())) as explorer:
         view = explorer.view
@@ -444,14 +449,14 @@ def all_pages(data: Path) -> list[str]:
         for name in view.checks():
             answer = check(view, name, explorer.definition)
             assert answer is not None
-            html = check_page(answer)
+            html = check_page(answer, unsent=not_sent(view, name))
             assert html is not None
             out.append(html)
             for e in view.episodes(name):
                 found = evidence(view, name, e.group_key, e.opening_lsn, explorer.definition)
                 assert found is not None
                 chart: ChartAnswer = {**CHART, "series": found["group"], "note": HOSTILE}
-                out.append(episode_page(found, chart, unsent=view.owed_decisions(e)))
+                out.append(episode_page(found, chart, unsent=view.unsent(e)))
     return out
 
 
