@@ -25,7 +25,7 @@ from typing import NamedTuple
 import pytest
 
 from gregoreo.__main__ import main
-from gregoreo.facts.domain.audit import DeliveryFailedEntry
+from gregoreo.facts.domain.audit import DeliveredEntry, DeliveryFailedEntry
 from gregoreo.query import open_live_shard
 from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.marbles import diagrams
@@ -428,6 +428,34 @@ def test_the_card_of_who_knows_rests_on_the_failure_what_is_owed_waits_behind(
         page = tree(answered(live, "GET", opening_href(data)).body.decode())
     knows = one(page.having("data-card", "who-knows"), "who knows")
     assert re.findall(r"LSN (\d+)", knows.text()) == [str(failure)]
+
+
+def test_the_card_of_who_knows_rests_on_the_delivery_there_was(tmp_path: Path) -> None:
+    # And not on the resolving, which is on its way: the card says who was told.
+    data = resolving_on_its_way(tmp_path)
+    [told] = [
+        entry.lsn
+        for write in audit_writes(data).values()
+        for entry in write
+        if isinstance(entry, DeliveredEntry)
+    ]
+    with open_live_shard(data, shard_config(hot())) as live:
+        live.tick()
+        page = tree(answered(live, "GET", opening_href(data)).body.decode())
+    knows = one(page.having("data-card", "who-knows"), "who knows")
+    assert re.findall(r"LSN (\d+)", knows.text()) == [str(told)]
+
+
+def test_a_diagram_marks_the_decisions_of_the_episode_after_it(tmp_path: Path) -> None:
+    # The diagram of the first episode's resolving goes on to the next opening, which waits.
+    data = failed_twice(tmp_path)
+    with open_live_shard(data, shard_config(hot())) as live:
+        live.tick()
+        page = tree(answered(live, "GET", opening_href(data)).body.decode())
+    [resolving] = [n for n in page.having("data-edge", "resolve") if "data-phone" not in n.attrs]
+    marks = {n.attrs["data-lsn"]: n.attrs["data-notify"] for n in resolving.having("data-lsn")}
+    assert marks == {str(decision.lsn): "✗" for decision in decisions(data)}
+    assert len(marks) == 3
 
 
 @pytest.mark.parametrize("render", [check_page, episode_page, diagrams])

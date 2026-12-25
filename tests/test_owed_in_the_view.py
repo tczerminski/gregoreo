@@ -203,6 +203,27 @@ def test_a_quarantine_leaves_a_closing_owed() -> None:
     assert owed_episodes(view, "cpu") == {(group_key(WEB), 7)}
 
 
+# --- not sent -------------------------------------------------------------------------------
+
+
+def test_what_was_not_sent_is_in_the_order_of_lsns_each_once() -> None:
+    view = fold(CONFIG, firing(7), resolved(9))
+    [episode] = view.episodes("cpu")
+    assert view.unsent(episode) == [7, 9]
+
+
+def test_a_delivered_closing_does_not_send_the_announcement_of_its_lsn() -> None:
+    # The new version's check raised on the config that announced its alert, so nobody will
+    # be told of it. Both notifications are of LSN 12: the name tells which one was sent.
+    changed = (config(12, "cpu@v2"), removed(12), firing(12, version="v2", cause=Cause.CONFIG))
+    failed_there = quarantined(13, "cpu@v2", failed_lsn=12, sampled=False)
+    closing = delivery(12, group=None, state=OK)
+    view = fold(config(3, "cpu@v1"), firing(7), *changed, failed_there, delivered(14, closing))
+    [episode] = view.episodes("cpu")
+    assert view.owed() == 0
+    assert view.unsent(episode) == [12]
+
+
 # --- while delivery fails -------------------------------------------------------------------
 
 
