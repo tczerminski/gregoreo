@@ -34,9 +34,9 @@ stateDiagram-v2
 One poll may take several edges. With `ingest` there, a poll that hands something on goes
 `POLLED`, `TOLD`, `ACKNOWLEDGED`, and ends in `FOLLOWING`.
 
-A poll that could not read the audit to its end (the source has a `doubt`) hands on nothing new.
-In `RESUMING` it takes no edge: the start is over only once the whole audit was read. In
-`FOLLOWING` and `REPORTING` it goes `POLLED`, and in `REPORTING` it still reports what is in flight.
+A poll that could not read the audit to its end (the source has a `doubt`) hands on nothing new
+and takes no edge. So `RESUMING` is over only once the whole audit was read. In `REPORTING` the poll
+still reports what is in flight, and goes `ACKNOWLEDGED` if `ingest` settles it.
 
 A notification whose report fits no frame is told and never in flight, so that poll stays in
 `FOLLOWING`.

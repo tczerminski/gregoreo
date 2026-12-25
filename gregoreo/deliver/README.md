@@ -160,7 +160,6 @@ Its tests run in the gates (AGENTS.md, "Gates"):
 are tested over in-memory fakes of the three ports, and each port's contract
 suite runs on the fake and on the real adapter, so a fake cannot drift
 ([docs/development.md](../../docs/development.md)). The process itself, in
-this process: `tests/test_deliver_main.py`; as a real process beside
-`ingest`: `tests/test_processes_together.py` and, with both killed at random,
-`tests/test_processes_killed.py`; with `query` and the gateway too: `tests/test_end_to_end.py`
-(all `-m process`).
+this process: `tests/test_deliver_main.py`; as real processes, all four together:
+`tests/test_processes_together.py`, `tests/test_end_to_end.py` and, each killed in turn,
+`tests/test_processes_killed.py` (all `-m process`).
