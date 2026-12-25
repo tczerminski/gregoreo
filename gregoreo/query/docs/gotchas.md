@@ -527,6 +527,21 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   old version's URL.
 - **Where:** `gregoreo/query/adapters/http/query_http.py` (`_static`).
 
+### A symbol copied from Lucide's sprite can draw nothing
+
+- **What happens:** a symbol added to `static/icons.svg` as the release has
+  it can leave a gap on the page: its id is there, no request fails, and
+  nothing is drawn.
+- **Why:** Lucide keeps a renamed icon's old name as a symbol that only
+  points at the new one (`trash-2` is `<use href="#trash" />`), and the
+  subset does not hold the new one. Copy the shapes of the symbol it points
+  at. The licence follows the icon, not its name: `icons.LICENSE` lists
+  `triangle-alert` as `alert-triangle`.
+- **Where:** `gregoreo/query/adapters/http/static_files.py` (`VENDORED`);
+  `tests/test_sprite.py`; ADR
+  [0045](../../../docs/adr/0045-query-process-and-explain.md) ("The vendored
+  files").
+
 ### A dead check keeps its history
 
 - **You might expect:** a check removed from the config to disappear from

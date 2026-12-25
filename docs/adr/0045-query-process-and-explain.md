@@ -24,7 +24,9 @@
   2026-12-25 by [0038](0038-problems-are-facts.md): `DeliveryFailing` is now `DeliveryFailed`.
   Amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md): what is
   owed is folded with `ingest`'s own machine, with an outage or without
-  ("Notifications owed").
+  ("Notifications owed"). Amended 2026-12-25: the icon sprite's three
+  renamed symbols hold their shapes, its version carries its bytes' hash,
+  and its Feather icons are all named ("The vendored files").
 - Date: 2026-12-14
 - Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
   query process exists: its first cut explains alerts; PromQL is still
@@ -660,25 +662,45 @@ held to these hashes by a test:
 |---|---|---|---|---|
 | `htmx.min.js` | `htmx.org` | 2.0.11 | `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717` | 0BSD |
 | `sse.js` | `htmx-ext-sse` | 2.2.4 | `3b5992a541619babefc4c169505af474df5c3039da51e59b96ccf9241ecd61d2` | 0BSD |
-| `icons.svg` | `lucide-static` | 1.91.0 | `eb84ca6825cc14b5df3416405aa981c76bac3c8cbe807ffc32eeee8272e57053` | ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) for `check`, `clock`, `server`, `trash-2`, `x` |
+| `icons.svg` | `lucide-static` | 1.91.0-4e46777d | `4e46777d7c69e3a49d1f988a22b12612dd38a80fcfd2e4b366cb95de400b10db` | ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) for `check`, `circle-pause`, `circle-x`, `clock`, `server`, `trash-2`, `triangle-alert`, `x` |
 | `icons.LICENSE` | `lucide-static` | 1.91.0 | `b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57` | ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) |
 
 `icons.svg` is a subset of the release's `package/sprite.svg`: the 23
-symbols the pages use, each copied unchanged, under a licence comment
-naming both licences (the release's own said ISC alone) and a line naming
-them. The hash is the subset's. Lucide is ISC;
-five of the symbols used (`check`, `clock`, `server`, `trash-2`, `x`) are
-derived from Feather and stay under its MIT licence. The release's
+symbols the pages use, their shapes unchanged, under a licence comment
+naming both licences (the release's own said ISC alone) and a comment
+saying what the subset is. The hash is the subset's. Lucide is ISC;
+eight of the symbols used (`check`, `circle-pause`, `circle-x`, `clock`,
+`server`, `trash-2`, `triangle-alert`, `x`) are derived from Feather and
+stay under its MIT licence; the release's LICENSE lists three of them by
+their old names (`pause-circle`, `x-circle`, `alert-triangle`). The release's
 LICENSE (`package/LICENSE`), holding both texts, ships unchanged beside
 the sprite as `static/icons.LICENSE`, pinned like the others (not
 served: the server serves only the types a page loads). An icon is
-`<svg class="i" aria-hidden="true"><use href="/static/icons.svg?v=1.91.0#name"/></svg>`,
+`<svg class="i" aria-hidden="true"><use href="/static/icons.svg?v=1.91.0-4e46777d#name"/></svg>`,
 always beside the words it stands for. Its URL is one constant
 (`page_parts.ICONS`), not the page's versioned assets: an icon sits inside
 fragments the stream sends, and a delta must equal a fresh render byte for
 byte, while the stream's renderers are built without the page's assets.
 `query` serves the sprite under its vendored version, the one in the
 constant.
+
+Amended 2026-12-25: three of the symbols, `file-warning`, `trash-2` and
+`triangle-alert`, are in the release only as old names, each a `<use>` of
+another symbol (`file-exclamation-point`, `trash`,
+`triangle-exclamation-point`). Copied as they stood, without those targets,
+they drew nothing: a gap on the page, with no request failing. Decided: each
+holds the shapes of the symbol it points at. The other option, adding the
+three targets to the subset, leaves a browser one more reference to resolve
+inside a sprite it already reaches through a `<use>`, for symbols nothing
+else uses.
+
+Decided with it: the sprite's version is the release's followed by the first
+8 digits of the file's sha256. The file is a subset, so its bytes can change
+while the release stays the same, as they did here; under `1.91.0` alone a
+browser holding the empty icons would have kept them for the year they were
+cached. The cost is that a change to the sprite changes the hash and the
+version in `static_files.py`, the constant and the table above; tests hold
+them together.
 
 Vendored, not fetched from a CDN: the page must work on a host with no way
 out, and must run exactly the bytes that were reviewed. The page's

@@ -36,7 +36,7 @@ from gregoreo.query.application.fact_text import CLOCKS, Row, glyph, parts, titl
 from gregoreo.query.application.facts import LabelsObject
 from gregoreo.query.application.svg import esc
 
-ICONS = "/static/icons.svg?v=1.91.0"
+ICONS = "/static/icons.svg?v=1.91.0-4e46777d"
 """The icon sprite's URL (static/icons.svg, Lucide 1.91.0).
 
 One constant, not the page's `Assets`: an icon sits inside fragments the
@@ -46,8 +46,9 @@ stream's renderers are made without the page's assets (`page_renderers`),
 so an icon whose URL came from the assets would differ between the two.
 Options were passing the assets to every renderer (the renderers are built
 where the application layer can't import infrastructure's versions) or
-this constant. The version is the vendored release's, which is what
-`query` serves the sprite under (query/adapters/http/static_files.py pins it);
+this constant. The version is the vendored release's with the start of the
+file's sha256, which is what `query` serves the sprite under
+(query/adapters/http/static_files.py pins it and says why);
 were the two ever to differ, the sprite is served `no-store` at this URL:
 the right bytes, only not cached.
 """
