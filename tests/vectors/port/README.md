@@ -32,3 +32,43 @@ characters an underscore.
   significant first, where JSON has no number for it (NaN, the infinities) or a
   reader of JSON may lose it (-0.0).
 - Integers go up to 2^64 - 1: a reader that takes them for `f64` loses digits.
+
+## Exchanges
+
+A file of `exchanges/` is a whole stream: what the client sends and what `ingest`
+answers, frame by frame and in this order. In short:
+
+```json
+{
+  "name": "a failure opens the delivery problem and a delivery closes it",
+  "given": {
+    "problem": "33 33 00 00 00 00 00 00"
+  },
+  "steps": [
+    {
+      "says": "what this step shows, for people",
+      "client": [
+        {
+          "kind": "DELIVERED",
+          "bytes": "..."
+        }
+      ],
+      "ingest": [
+        {
+          "kind": "PROBLEM_CLOSED",
+          "bytes": "08 00 00 00 83 00 00 00 33 33 00 00 00 00 00 00"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `steps`: the client sends all of `client`, then reads all of `ingest`, and nothing
+  else comes before it sends again.
+- `given`: the values that are the log's own, as they stand in the bytes. A test of a
+  client plays the file as it is. A test of an `ingest` puts the values of its own log
+  in their place: they have the same size.
+
+At the start `ingest` owes two notifications and no problem is open: the check `cpu`
+fires for `host="a"` (`alert_of_a`) and then for `host="b"` (`alert_of_b`).
