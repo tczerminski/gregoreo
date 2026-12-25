@@ -13,7 +13,7 @@ both (tests/test_audit_source_contract.py,
 tests/test_notification_sink_contract.py, tests/test_reports_contract.py).
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Protocol
 
 from gregoreo.deliver.domain.audit_position import AuditPosition
@@ -36,8 +36,12 @@ class AuditSource(Protocol):
         Sticky: from then on a poll returns nothing."""
         ...
 
-    def poll(self) -> list[tuple[AuditPosition, AuditEntry]]:
-        """The entries of the whole writes appended since the last poll, in order."""
+    def poll(self) -> Iterable[tuple[AuditPosition, AuditEntry]]:
+        """The entries of the whole writes appended since the last poll, in order.
+
+        They are read as they are taken, so take them all: `problem` and the next poll are
+        about what comes after the last.
+        """
         ...
 
 

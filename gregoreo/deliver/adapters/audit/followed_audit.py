@@ -6,9 +6,19 @@ This adapter adds each entry's audit position: the offset of its write
 (`last_offsets`) and its index within that write.
 """
 
+from collections.abc import Iterator
+
 from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
+
+# The most writes of the audit held at once.
+#
+# The first poll reads all of it, and it is never deleted. Read whole, an audit of 200,000
+# deliveries (55 MiB) took 581 MiB, and in pieces of 100 writes 22.6 MiB (traced by Python in
+# a container). Options were that or pieces (this). Cost: the file is opened, and two records
+# of it are read again, for each piece.
+PIECE = 100
 
 
 class FollowedAudit:
@@ -21,16 +31,18 @@ class FollowedAudit:
     def problem(self) -> str | None:
         return self._follower.problem
 
-    def poll(self) -> list[tuple[AuditPosition, AuditEntry]]:
-        entries = self._follower.poll()
+    def poll(self) -> Iterator[tuple[AuditPosition, AuditEntry]]:
         # The index within a write is counted here as `ShardView.apply` counts
         # it (gregoreo/query/domain/shard_view.py): both read `last_offsets`,
         # and the entries of one write share its offset. Three lines in each,
         # so no shared helper: a helper would be a module both processes
         # import, for a count the facts' language does not name.
-        paired, previous, index = [], None, 0
-        for offset, entry in zip(self._follower.last_offsets, entries, strict=True):
-            index = index + 1 if offset == previous else 0
-            paired.append(((offset, index), entry))
-            previous = offset
-        return paired
+        while True:
+            entries = self._follower.poll(PIECE)
+            previous, index = None, 0  # a piece never ends inside a write
+            for offset, entry in zip(self._follower.last_offsets, entries, strict=True):
+                index = index + 1 if offset == previous else 0
+                yield (offset, index), entry
+                previous = offset
+            if not self._follower.behind:
+                return
