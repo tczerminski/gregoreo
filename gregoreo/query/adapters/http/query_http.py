@@ -565,14 +565,14 @@ def handler(
 
 class _Server(ThreadingHTTPServer):
     # Daemon threads: a stream ends when `live` stops (serve_query's exit), a
-    # JSON answer when it is written; nothing is left to drain, unlike
-    # `ingest`'s answers to writes (http_ingest.py), so no join.
+    # JSON answer when it is written; nothing is left to drain, unlike the
+    # gateway's answers to writes, so no join.
     daemon_threads = True
     request_queue_size = 64
 
     @override
     def server_bind(self) -> None:
-        # No reverse DNS for server_name (http_ingest.py's _Server says why).
+        # No reverse DNS for server_name (the gateway's GatewayServer says why).
         socketserver.TCPServer.server_bind(self)
 
     @override

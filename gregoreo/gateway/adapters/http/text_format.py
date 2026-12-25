@@ -1,10 +1,10 @@
 """Prometheus' text format: `name{label="value",...} value [timestamp in ms]`, a sample per line.
 
 Read as Prometheus reads it (`model/textparse/promlex.l`, `promparse.go`), but for a few
-differences, some stricter and some laxer: docs/adr/0080 lists them all, and what `ingest`'s
-own parser takes that is refused here. What Python takes for a blank, a digit or a number is
-wider: `str.split` cuts at U+00A0, `float` takes `1_0` and Arabic digits. With those a line
-that Prometheus refuses would become a sample nobody meant.
+differences, some stricter and some laxer: docs/adr/0080 lists them all. What
+Python takes for a blank, a digit or a number is wider: `str.split` cuts at U+00A0, `float`
+takes `1_0` and Arabic digits. With those a line that Prometheus refuses would become a
+sample nobody meant.
 
 Not read: HELP and TYPE (a comment is skipped), OpenMetrics' exemplars and `# EOF`, and
 names in quotes.

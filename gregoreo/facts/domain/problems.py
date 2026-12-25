@@ -58,19 +58,13 @@ class Problem:
 
 @dataclass(frozen=True, slots=True)
 class StatusView:
-    """What `GET /status` shows and a client of the ingest port is told, as the
-    store had it at one moment: the open problems and the numbers their impact
-    is computed from.
+    """What a client of the ingest port is told, and the gateway's `GET /status`
+    shows, as the store had it at one moment: the open problems and the numbers
+    their impact is computed from.
 
-    Built by the store (TimeSeriesStore.status_view) for each request or frame,
-    between two writes, so it is never stale and needs no word on how old it is.
-    Immutable: `quarantined_alerts` is a read-only mapping. Here, in the
-    domain, and not in ingest/adapters/remote_write/status.py next to its
-    rendering: the store builds it, and the application layer imports nothing
-    from adapters.
-
-    `durable_lsn`: the LSN of the newest durable record the store has applied
-    (an event, or a restored snapshot's segment start), -1 for an empty log.
+    Built by the store (TimeSeriesStore.status_view) for each frame, between
+    two writes, so it is never stale and needs no word on how old it is.
+    Immutable: `quarantined_alerts` is a read-only mapping.
 
     `quarantined_alerts`: per quarantined identity, its alerts still open
     (fired, and never closed: the check is blind). `pending`: notifications not yet
@@ -78,7 +72,6 @@ class StatusView:
     when none are pending).
     """
 
-    durable_lsn: int
     problems: tuple[Problem, ...]
     quarantined_alerts: Mapping[str, int]
     pending: int

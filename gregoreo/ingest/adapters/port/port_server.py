@@ -3,7 +3,7 @@
 gregoreo/facts/docs/port.md, "Connection", says whose turn it is, when a client is not
 read and how a connection ends. Two parts: `listen` makes the socket before the log is
 opened, and `PortServer` serves it from `ingest`'s one loop, which hands it the sockets
-that are ready (`serve` in http_ingest.py).
+that are ready (`serve` in serving.py).
 
 A call on a connection never waits, as one thread serves everyone. What a client does
 wrong (bad bytes, silence, a reset, not reading) costs its own connection only. What the
@@ -199,8 +199,8 @@ class PortServer:
             """Receive what is still missing of the frame in hand; once it is whole, settle
             it and answer. At most one frame, and one receive for each of its parts.
 
-            One frame, so that a client with many waiting takes turns with the others,
-            with HTTP and with the compaction. Options were all that has arrived (one busy
+            One frame, so that a client with many waiting takes turns with the others
+            and with the compaction. Options were all that has arrived (one busy
             client then holds up everyone) or one frame (this). Cost: a round of the
             loop per frame. Frames that share a sync would change it.
             """

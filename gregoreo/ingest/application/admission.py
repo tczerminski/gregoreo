@@ -39,7 +39,7 @@ from gregoreo.ingest.domain.registry import RecordScratchpad
 # type of the error.
 #
 # Why a table and not a code on each error: the errors belong to the domain, which
-# raises them for every path, HTTP and replay included, and the codes are one
+# raises them for every path, replay included, and the codes are one
 # protocol's. A code on each would spread the page's table over three modules; here it
 # is read against the page row by row. The cost: a new refusal without a row is found
 # when it is first raised, so `refusal_code` refuses it loudly.
@@ -231,9 +231,9 @@ def admit[Encoded](
         # cause: the WAL event holds neither its labels nor its value.
         accepted.append((index, events, DecidingSample(series, value)))
     # The ids after the last sample, not as each one passes: a refused first sample
-    # names the series a later one defines. Made for every batch, also for HTTP, which
-    # does not read them: options were a flag (two ways through admission, one of them
-    # tested less) or this. The cost: one lookup by labels per sample, and the labels of
-    # a non-leader's sample, sorted, which were not made before.
+    # names the series a later one defines. Made for every batch, also when the
+    # caller does not read them: options were a flag (two ways through admission, one of
+    # them tested less) or this. The cost: one lookup by labels per sample, and the labels
+    # of a non-leader's sample, sorted.
     series_ids = tuple(None if labels is None else registry.series_id(labels) for labels in named)
     return Admitted(accepted, encoded, rejected, duplicates, not_leader, count, series_ids)

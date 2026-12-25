@@ -1,10 +1,10 @@
 """`GET /status`: how `ingest` is, as JSON. 200 with no open problem, 503 with one, and 503
 with "unknown" when `ingest` did not say.
 
-docs/adr/0038, "`GET /status`", with what the port tells (docs/adr/0080): no `durable_lsn`,
-as it is not told. What a problem breaks (`impact`) and how to fix it (`remedy`) are made
-here and are in no fact, as they are about now: how many alerts a blind check holds open,
-how many notifications wait.
+docs/adr/0038, "`GET /status`", with what the port tells (docs/adr/0080): not the LSN of
+the newest record, as it is not told. What a problem breaks (`impact`) and how to fix it
+(`remedy`) are made here and are in no fact, as they are about now: how many alerts a blind
+check holds open, how many notifications wait.
 """
 
 import json

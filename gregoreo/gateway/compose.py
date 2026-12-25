@@ -11,8 +11,8 @@ were to refuse a start without one (then the two have an order to start in, and 
 of both can fail) or this. Cost: a wrong PATH is not seen at the start, but as a 503 with
 the reason at the first request.
 
-One line on stderr once bound, `gregoreo listening on HOST:PORT`, as `ingest` and `query`
-print. Exit codes:
+One line on stderr once bound, `gregoreo listening on HOST:PORT`, as `query` prints.
+Exit codes:
 - 0 after SIGTERM or SIGINT: the request in hand is answered first.
 - 2 for an address it cannot have, with one line on stderr.
 - 1, with Python's traceback, for anything else: a bug.

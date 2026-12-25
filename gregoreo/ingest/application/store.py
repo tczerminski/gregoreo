@@ -273,13 +273,6 @@ class TimeSeriesStore:
         # never quarantined: an error in it is fatal, like the registry's, and
         # its apply raises on nothing.
         self._problems = Problems()
-        # The LSN of the newest durable record applied (StatusView.durable_lsn):
-        # set in _dispatch, which sees every event once it is durable, live
-        # and on replay, and in _restore. -1 until the log holds anything.
-        # Options were asking the log (a method every EventLog would need,
-        # and the end it knows counts records the store never applies, a
-        # snapshot's) or this: what the store itself has seen, for free.
-        self._durable_lsn = -1
         # The segment whose compaction is open (compaction_begin to its commit
         # or abort), None if none: the store's own note of the job, so a
         # call for a job retention cancelled answers False. Options were
@@ -541,9 +534,6 @@ class TimeSeriesStore:
                     "which the log defines and does not drop"
                 )
             self._open.restore(snapshot.open_alerts)
-            # The snapshot is a durable record at its segment's start: with no event
-            # after it (retention may have deleted all before), it is the newest.
-            self._durable_lsn = max(self._durable_lsn, snapshot.lsn)
             # The open problems: delivery's, so a restart while it fails writes no
             # second DeliveryFailing, and the quarantines, of configured
             # identities only, as on replay (_dispatch).
@@ -1314,20 +1304,12 @@ class TimeSeriesStore:
         # has none of, and a pass while a batch is half applied) or this.
         rolled = log.roll(self.snapshot)
         if rolled:
-            # Live equals restart (ADR 0029, amendment): the new segment's
-            # snapshot record is synced at its start, so it is the newest
-            # durable thing, live as after a restart, which counts it
-            # (_restore). Options were leaving the live store behind a
-            # restart (what /status showed differed by whether the process
-            # had restarted since the roll) or this.
-            start = log.segments()[-1].start
-            self._durable_lsn = max(self._durable_lsn, start)
             # Eviction by position (docs/adr/0042, "Memory is the hot tail"):
             # memory is the hot tail, which this roll moved. Before
             # retention, as replay does it before the facts this segment
             # will hold: retention's deletion facts then trim a registry
             # whose marks already name the new hot tail, live and on replay.
-            self._registry.roll(start)
+            self._registry.roll(log.segments()[-1].start)
         if rolled and self._retention is not None and _retain(self._retention):
             # A TTL drop's closings are queued; a shard that stopped writing
             # would keep a dead alert FIRING until its next write, and that
@@ -1515,9 +1497,9 @@ class TimeSeriesStore:
     #
     # docs/adr/0040, "Who builds, who writes, who commits". A builder (the
     # Compactor's child process, compactor.py; tests build in-process) turns a
-    # closed `.seg` into `.col` records; the Compactor, between two requests,
+    # closed `.seg` into `.col` records; the Compactor, between two frames,
     # calls these to begin the job, write the records in slices, and commit.
-    # Each is a step of its own, not one call: so no request waits behind a
+    # Each is a step of its own, not one call: so no frame waits behind a
     # whole segment's writes (bounded slices), and so the medium tests and the
     # sweeps drive every step deterministically.
     #
@@ -1875,7 +1857,6 @@ class TimeSeriesStore:
             if p.kind == "check_quarantined"
         }
         return StatusView(
-            self._durable_lsn,
             problems,
             MappingProxyType(quarantined),
             len(self._pending),
@@ -2054,9 +2035,6 @@ class TimeSeriesStore:
         gone = {series_id: self._registry.labels_of(series_id) for series_id in dropped}
         # fatal on error: see the class docstring
         self._registry.apply(entry.event, entry.lsn)
-        # max, not the LSN as is: a monotone value a monitor can watch, whatever
-        # order a caller dispatches in (every caller goes by LSN today).
-        self._durable_lsn = max(self._durable_lsn, entry.lsn)
         match entry.event:
             case SampleAppended(series_id, sample):
                 # docs/adr/0034. Its cluster's `last_seen`, if its series

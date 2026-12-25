@@ -1,14 +1,13 @@
 """How `/status` writes a problem and its values, in one place: `GET /status`
-(ingest/adapters/remote_write/status.py) and the shard answer (evidence.py,
+(gateway/adapters/http/status.py) and the shard answer (evidence.py,
 `shard`) both build their problem rows here, so one problem has one shape
 wherever it is shown.
 
-In the application layer, not next to `/status`'s rendering: the shard
-answer is application code, which imports nothing from infrastructure.
+In the shared language, not next to `/status`'s rendering: the two are in two
+processes, `gateway` and `query`, which import nothing of each other.
 Options were a copy in each place (two shapes the day one of them changes;
-a test could only hold them together after the fact), the shard answer
-importing infrastructure (a layering break), or this module, which both
-import.
+a test could only hold them together after the fact), one process importing
+the other's adapter (a layering break), or this module, which both import.
 """
 
 import math

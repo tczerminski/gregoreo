@@ -1,10 +1,10 @@
-"""Segment compaction beside `ingest`'s requests: built in a child, written between requests.
+"""Segment compaction beside `ingest`'s port: built in a child, written between frames.
 
 docs/adr/0040, "Who builds, who writes, who commits".
 
 One job at a time, for the segment `store.compactable()` names. The
 `Compactor` is a finite state machine that `ingest`'s loop moves by calling
-`step()` between two requests; a step takes one row at most:
+`step()` between two frames; a step takes one row at most:
 
 | From | On | To |
 |---|---|---|
@@ -18,7 +18,7 @@ One job at a time, for the segment `store.compactable()` names. The
 | WRITING | the store cancelled the job | IDLE, a WARNING |
 | WRITING | closed: the `.col` stays half written | IDLE |
 
-The build is a child process (build_child.py), so `ingest` serves requests
+The build is a child process (build_child.py), so `ingest` serves frames
 while it runs. The store's calls are made here, on `ingest`'s one thread.
 
 Why the loop calls `step()` at every round, traffic or not: a backlog the
@@ -29,7 +29,7 @@ waiting for traffic. The cost is a question to the store, twice a second.
 What goes wrong with a build is never a log failure: the `.seg` is still the
 segment, whole. It is a WARNING, and another try later. What the store
 raises while it writes the `.col` or commits is one: `step()` lets it out,
-and the loop ends the process (http_ingest.py, `serve`).
+and the loop ends the process (adapters/port/serving.py, `serve`).
 """
 
 import logging
@@ -75,10 +75,10 @@ TIMEOUT_S = 600.0
 # that backlog.
 RETRY_AFTER_S = 60.0
 
-# How much of a `.col` one step appends: what a request may wait behind. Each
+# How much of a `.col` one step appends: what a frame may wait behind. Each
 # record is synced on its own (ADR 0039: every append is), so 256 KiB is four
-# 64 KiB records, four fsyncs between two requests (a few ms each on Linux).
-# Smaller: a request waits less, and a `.col` takes more steps to write;
+# 64 KiB records, four fsyncs between two frames (a few ms each on Linux).
+# Smaller: a frame waits less, and a `.col` takes more steps to write;
 # larger: fewer steps, a longer wait for whoever comes next. A slice holds at
 # least one record, so any value makes progress.
 SLICE_BYTES = 256 << 10
@@ -162,8 +162,8 @@ def child_build(path: str, log_id: bytes, start: int) -> Build:
             # The output ended, and the answer waits for the child's exit, which
             # follows at once. A child that closed its output and stayed would
             # have the loop ask again without a pause until the timeout:
-            # requests are still served, and no child of ours does it. The other
-            # option, waiting for the exit here, would hold every request
+            # frames are still served, and no child of ours does it. The other
+            # option, waiting for the exit here, would hold every frame
             # behind such a child.
             if process.poll() is None:
                 return None
@@ -270,7 +270,7 @@ class Compactor:
 
     def step(self) -> None:
         """One row of the table at most: a start, a read of the build's output, a slice
-        or the commit. So a request waits behind one of them, never a whole `.col`."""
+        or the commit. So a frame waits behind one of them, never a whole `.col`."""
 
         def _start() -> None:
             start = self._store.compactable()
@@ -295,8 +295,8 @@ class Compactor:
                 _given_up(f"failed in its build ({error})")
                 return
             if built is None:
-                # Asked first, timed after: a step may come late (a long
-                # request) to a build long complete, and its answer counts.
+                # Asked first, timed after: a step may come late (a slow
+                # frame) to a build long complete, and its answer counts.
                 if self._clock() >= job.deadline:
                     job.build.kill()
                     _given_up(f"ran past its timeout of {self._timeout_s}s; its child killed")
