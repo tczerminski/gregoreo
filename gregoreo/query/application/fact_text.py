@@ -77,9 +77,9 @@ def series_text(labels: LabelsObject) -> str:
 
 
 def told_nobody(row: RoundDelivery | EpisodeDelivery) -> bool:
-    """Whether the row is of a delivery to nobody (facts.py, `NOBODY`). By three
-    fields: a webhook's receipt may have a target and no recipient."""
-    return not (row["recipient"] or row["channel"] or row["target"])
+    """Whether the row is of a delivery to nobody (facts.py, `NOBODY`). By all
+    four fields: a receipt may have a target alone, or nothing but a reference."""
+    return not (row["recipient"] or row["channel"] or row["target"] or row["reference"])
 
 
 def parts(row: Row) -> list[str]:
