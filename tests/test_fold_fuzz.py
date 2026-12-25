@@ -2,7 +2,7 @@
 
 Random audits, built write by write as ingest writes them (a sample's phase
 entry and transition, a config with its removals and a version change's
-announcements, a drop with its closings, quarantines, delivery rounds, an
+announcements, a drop with its closings, quarantines, deliveries, an
 outage and its end, leader changes) with hostile shapes mixed in: a removal
 at a config's LSN that closes nothing, the same config written again with a
 removal of an identity no config lists, a version change of a firing alert,

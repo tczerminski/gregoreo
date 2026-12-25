@@ -40,7 +40,6 @@ from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.port.port_server import PortServer, listen
 from gregoreo.ingest.adapters.port.serving import serve
 from gregoreo.ingest.application.config import load_config
-from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
 from tests.rw_reference import Series, encode_write_request
 
@@ -247,7 +246,7 @@ def ingest_over(ops: FileOps, argv: Sequence[str]) -> None:
         parser.add_argument(name, required=True)
     args = parser.parse_args(argv)
     with DiskMedium(args.data, base_of, ops=ops) as medium, listen(Path(args.socket)) as listener:
-        store = open_store(medium, load_config(args.config), Refusing())
+        store = open_store(medium, load_config(args.config))
         serve(
             store,
             PortServer(store, listener),

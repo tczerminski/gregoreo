@@ -1,0 +1,37 @@
+{
+  "name": "delivered texts of two three and four byte characters",
+  "from": "client",
+  "bytes": "5a 00 00 00 02 00 00 00 01 00 00 00 00 00 10 00 00 00 00 00 00 09 00 c3 a9 e2 82 ac f0 9f 98 80 03 00 e2 82 ac 02 00 00 00 02 00 c3 a9 04 00 f0 9f 98 80 03 00 e2 82 ac 02 00 c3 a9 00 68 e5 cf 8b 01 00 00 01 00 00 00 02 00 c3 a9 03 00 e2 82 ac 04 00 f0 9f 98 80 09 00 c3 a9 e2 82 ac f0 9f 98 80 00 00 00 00 00 00",
+  "means": {
+    "kind": "DELIVERED",
+    "facts": [
+      {
+        "notification": {
+          "about": 0,
+          "fact": 4096,
+          "check": "\u00e9\u20ac\ud83d\ude00",
+          "check_version": "\u20ac",
+          "group": [
+            [
+              "\u00e9",
+              "\ud83d\ude00"
+            ],
+            [
+              "\u20ac",
+              "\u00e9"
+            ]
+          ]
+        },
+        "at": 1700000000000,
+        "receipts": [
+          {
+            "recipient": "\u00e9",
+            "channel": "\u20ac",
+            "target": "\ud83d\ude00",
+            "reference": "\u00e9\u20ac\ud83d\ude00"
+          }
+        ]
+      }
+    ]
+  }
+}

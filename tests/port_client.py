@@ -25,8 +25,10 @@ import socket
 import tempfile
 from collections.abc import Buffer, Callable, Iterable, Iterator, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Self
+from typing import Self
 
+from gregoreo.facts.domain import port
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
     BadFrame,
@@ -43,11 +45,10 @@ from gregoreo.facts.domain.port import (
 )
 from gregoreo.facts.infrastructure.port_codec import OPENING, decode, encode, head
 
-if TYPE_CHECKING:
-    from gregoreo.facts.domain.owed import Owed  # it only names the type of an attribute
-
 # The kinds of `ingest`'s frames the page describes; a client skips any other.
 _KNOWN = range(128, 133)
+
+type Reported = Samples | LabelledSamples | port.ReportedDelivered | port.ReportedDeliveryFailed
 
 
 class StreamOver(Exception):
@@ -119,12 +120,17 @@ class PortClient:
 
     # Sending ----------------------------------------------------------------------
 
-    def send(self, frame: Samples | LabelledSamples) -> None:
+    def send(self, frame: Reported) -> None:
         """Send `frame` without waiting for its acknowledgement."""
+        series = 0
         if isinstance(frame, Samples):
-            facts, series = sum(len(block.values) for block in frame.blocks), 0
-        else:
+            facts = sum(len(block.values) for block in frame.blocks)
+        elif isinstance(frame, LabelledSamples):
             facts, series = sum(len(one.samples) for one in frame.series), len(frame.series)
+        elif isinstance(frame, port.ReportedDelivered):
+            facts = len(frame.deliveries)
+        else:
+            facts = len(frame.failures)
         self._reported += facts
         self._waiting.append((facts, self._reported, series))
         self.send_bytes(encode(frame))
@@ -190,12 +196,12 @@ class PortClient:
                     raise StreamOver(ended)
                 case None:
                     raise StreamOver(None)
-                case Samples() | LabelledSamples() as other:
-                    raise AssertionError(f"a client's own frame from ingest: {other}")
-                case owed:  # OWED, the one kind left
+                case Owed.Summary() as owed:
                     self.owed = owed
+                case other:
+                    raise AssertionError(f"a client's own frame from ingest: {other}")
 
-    def report(self, frame: Samples | LabelledSamples) -> Acknowledged:
+    def report(self, frame: Reported) -> Acknowledged:
         """Send `frame` and wait until every fact of it is settled."""
         assert not self._waiting, "an earlier frame still waits for its acknowledgement"
         self.send(frame)

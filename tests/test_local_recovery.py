@@ -53,6 +53,7 @@ from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
 from tests import medium_tools, restart_tools
+from tests.delivering import delivering
 from tests.drawn_types import rule
 from tests.stores import (
     compact_inline,
@@ -100,9 +101,7 @@ def _store(
     )
     try:
         return with_log(
-            TimeSeriesStore(
-                log, list(projections), None, clock=clock or Clock(), retention=retention
-            ),
+            TimeSeriesStore(log, list(projections), clock=clock or Clock(), retention=retention),
             log,
             m,
         )
@@ -113,7 +112,7 @@ def _store(
 
 def _resend(store: TimeSeriesStore, labels: Mapping[str, Any], t: int, value: float) -> str:
     """What the store answers a resend: "duplicate", why it is refused, or "new" if
-    it was written. A batch like any other: it ends in a delivery round and
+    it was written. A batch like any other: it may be reported and
     may roll, so a store is asked last, after all that is read of it."""
     result = store.append_batch([(labels, t, value)])
     if result.rejected:
@@ -262,14 +261,14 @@ def test_start_reads_constant_in_the_ttl() -> None:
 def _refused(m: MemoryMedium, match: str) -> None:
     before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match=match):
-        open_store(m, _config(), restart_tools.down(), Clock())
+        delivering(open_store(m, _config(), Clock()), restart_tools.down(), Clock())
     assert medium_tools.files(m) == before
 
 
 def test_the_base_log_starts() -> None:
     # Every refusal below is of one change to this log, which starts as it is.
     m = copied(_base().m)
-    open_store(m, _config(), restart_tools.down(), Clock()).close()
+    delivering(open_store(m, _config(), Clock()), restart_tools.down(), Clock()).close()
 
 
 def test_refuses_a_segment_missing_from_the_middle() -> None:
@@ -539,7 +538,7 @@ def test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone(
     name = segment_name(base.older[2])
     assert other.m.size(name) == m.size(name)
     m.replace(name, other.m.content(name), base_of(name))
-    open_store(copied(m), _config(), restart_tools.down(), Clock()).close()
+    delivering(open_store(copied(m), _config(), Clock()), restart_tools.down(), Clock()).close()
     before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match=f"segment {base.older[2]} does not follow"):
         verify_log(m, None)

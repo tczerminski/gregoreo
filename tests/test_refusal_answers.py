@@ -47,7 +47,7 @@ class Case:
     reason: str  # after "sample 0: "
     held: tuple[int, float] | None = None  # a sample of the series, written before
     retention: Retention | None = None
-    check_names: int = 0  # bytes in the name of each of three checks the sample fires
+    checks: int = 0  # how many the sample fires, each with a name of 255 bytes
 
 
 BOUNDS = Retention(ttl_ms=10_000, future_margin_ms=100)
@@ -106,17 +106,17 @@ CASES = [
         M,
         500,
         "WAL - one sample's events exceed a record",
-        check_names=13_000,
+        checks=111,
         held=(400, 0.0),
     ),
     Case(
-        # The sample's 25 bytes, two checks' two entries (45 + n and 37 + n bytes) and
-        # the third's first: decision_codec.py's layouts, with n = 13,200.
+        # The sample's 25 bytes, then 111 checks' two entries (45 + n and 37 + n bytes):
+        # decision_codec.py's layouts, with n = 255. There the last check's first starts.
         "decisions-too-far-back",
         M,
         500,
-        f"BACK {25 + 2 * (45 + 37 + 2 * 13_200) + 45 + 13_200} is outside 1..65535",
-        check_names=13_200,
+        f"BACK {25 + 111 * (45 + 37 + 2 * 255)} is outside 1..65535",
+        checks=112,
         held=(400, 0.0),
     ),
     Case(
@@ -166,7 +166,7 @@ def _sent(path: Path, case: Case, way: str) -> tuple[int, str]:
     """The answer to one request with the case's sample, value 2.0; the medium holds
     what it held before."""
 
-    checks = [Check(c * case.check_names, {}, 0.0) for c in "abc"] if case.check_names else []
+    checks = [Check(f"{i:03}".ljust(255, "n"), {}, 0.0) for i in range(case.checks)]
     with (
         Served(
             path, projections=checks, retention=case.retention, scrapers=ScrapersConfig()

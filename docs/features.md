@@ -166,8 +166,11 @@ Limits and refusals:
 - One request holds up every other, `/health` included, for as long as it
   takes to arrive and be written. What a probe must allow for:
   [gotchas](../gregoreo/gateway/docs/gotchas.md#health-does-not-answer-while-a-request-is-served).
-- Both endpoints need a `Content-Length`, refuse two that differ (400) and a body
-  over 32 MiB (413).
+- Both endpoints need a `Content-Length`, refuse two that differ or a
+  `Transfer-Encoding` (400) and a body over 32 MiB (413).
+- A request with a header line that is none (a blank before the colon, no colon, a folded
+  line, a bare CR, a NUL) is refused whole (400):
+  [gotchas](../gregoreo/gateway/docs/gotchas.md#one-bad-header-line-refuses-the-whole-request).
 - Remote write 2.0 gets 415. Prometheus 3.17 does not fall back on it but
   drops the batches, so a Prometheus set to 2.0 must be set back to 1.0
   (ADR 0033, "What the real senders do").
@@ -185,13 +188,13 @@ How to run it, and what to expect when `ingest` is slow or down:
 
 ### The ingest port
 
-`ingest` takes samples on a Unix domain socket, made at `--socket PATH`, and in no other
-way. The gateway is a client of it, and any process of the same user can be. A client
-opens a connection and sends frames of samples, the first time with a series' labels, then by the id it was told. It does not wait
-for one frame to be acknowledged before it sends the next. An acknowledgement says
-up to which sample everything is settled: synced to the log with the checks'
-decisions, or refused, with a code per refused sample. Before it, the client is told
-what changed in `ingest`'s open problems and in what it still owes.
+`ingest` takes samples, and reports of deliveries, on a Unix domain socket, made at
+`--socket PATH`, and in no other way. The gateway is a client of it, and any process of the same user can
+be. A client opens a connection and sends frames of samples, the first time with a series' labels,
+then by the id it was told. It does not wait for one frame to be acknowledged before it sends the
+next. An acknowledgement says up to which sample everything is settled: synced to the log with the
+checks' decisions, or refused, with a code per refused sample. Before it, the client is told what
+changed in `ingest`'s open problems and in what it still owes.
 
 - The protocol, enough to write a client in any language:
   [port.md](../gregoreo/facts/docs/port.md). Why it is so: ADR
@@ -204,8 +207,9 @@ what changed in `ingest`'s open problems and in what it still owes.
   not written twice.
 - The socket is mode 0600, for the user `ingest` runs as. Its directory should be one
   that only this user can write.
-
-Reports of deliveries through the port are planned.
+- A delivery or a failed one is reported by the notification's name. One that is not owed is
+  refused, and so is one too large for the log, which stays owed. `deliver` reports
+  what it sent this way.
 
 ### Pointing Prometheus and vmagent at gregoreo
 
@@ -365,12 +369,12 @@ delivery is: replay derives them again, and the audit log keeps each one
 with the sample that caused it. Recording decisions as WAL events is
 planned ([ADR 0031's amendment](adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)).
 Alert decisions wait in `store.owed`, in LSN order, until
-the notifier accepts them. The notifier returns a `Receipt` for each
-notification it sent: to whom, how (channel), where (target) and the
-receiving system's reference. After each round the store appends a
+somebody reports that they went out. `ingest` sends nothing itself: whoever sends
+reports through the ingest port, with a `Receipt` for each message: to whom, how
+(channel), where (target) and the receiving system's reference. The store then appends a
 `Delivered` domain event: each notification that went out, by its name (check,
-version, group, LSN), with the time and a receipt for each receiver, none if it
-went to nobody. A restart owes every decision that no `Delivered` names, except
+version, group, LSN), with the time and its receipts, none if it
+went to nobody. `deliver` does so for each notification it journals. A restart owes every decision that no `Delivered` names, except
 those superseded: by a later closing of the check, or by its quarantine, which
 takes its alerts from the LSN it failed at on. Projections that are not
 Observers see `Delivered` like any event, so escalations and alert history
@@ -380,9 +384,9 @@ can be built as projections (ADR
 [0082](adr/0082-delivered-names-its-notifications.md)).
 
 If the process dies after a sample is durable but before its decision was
-delivered, the restart rebuilds the decision from the log and delivers it.
-A failing notifier is logged and never fails `append()`; the backlog goes
-out on the next append or on `store.deliver()`. A notification leaves
+reported delivered, the restart rebuilds the decision from the log and still owes it.
+A reported failure leaves the notification owed and is a fact
+(`DeliveryFailed`) when no delivery problem is open. A notification leaves
 `store.owed` only once the record that names it is synced, so it can arrive
 twice but is never lost: consumers deduplicate by
 `(check, version, group, lsn)`. A log without any `Delivered` record has
@@ -404,9 +408,9 @@ A quarantine is a fact in the log (`CheckQuarantined`, ADR
 quarantines the check at the LSN the fact names, so even an environmental
 error (out of memory, say) that does not repeat leaves the same state. The
 check's open alerts stay open, quarantined, since nothing closes them; they close
-when a config drops the check. A notifier that keeps failing is a fact too
-(`DeliveryFailed`, then `DeliveryRestored`), and delivery still never
-skips. Errors in the series registry stay fatal: they mean the log itself
+when a config drops the check. A delivery reported as failed is a fact too
+(`DeliveryFailed`, then `DeliveryRestored`), and what failed stays owed.
+Errors in the series registry stay fatal: they mean the log itself
 is inconsistent (ADR [0007](adr/0007-quarantine.md)).
 
 ### Audit log
@@ -467,7 +471,7 @@ A directory that holds `tenant.json`, the file's former name, is refused
 | Key | Required | Meaning |
 |---|---|---|
 | `type` | yes | `"threshold"` |
-| `name` | yes | the check's name, unique in the config |
+| `name` | yes | the check's name, unique in the config, at most 255 bytes of UTF-8: the ingest port has no room for more |
 | `matcher` | yes | an object of label names to values |
 | `threshold` | yes | a finite number, at most the largest float (1.7976931348623157e+308) in size; a sample above it is "above" |
 | `debounce` | no | the wait before firing: an integer >= 1, a count of samples per series (at most 2^32 - 1), or a duration string matching `^[1-9][0-9]*(ms\|s\|m\|h)$` (no leading zero) such as `"30s"`; absent means fire on the first sample above |
@@ -523,17 +527,16 @@ uv run python -m gregoreo ingest --config config --data data --socket run/port
   [gateway](../gregoreo/gateway/README.md#running-it)'s, which connects there.
 - **Output.** One line on stderr once it serves, `gregoreo listening on
   PATH`, plus a WARNING
-  with its traceback when delivery starts failing (with no notifier, at
-  the first decision), and one when a compaction fails (it names
+  with its traceback when a compaction fails (it names
   the segment and the backlog behind it). From its first compaction on,
   `ingest` has a child process that builds compacted segments; it exits
   with `ingest`.
-- **No notifier yet, on purpose.** `ingest` runs with a notifier that
-  refuses every delivery. Alerts are decided and written to the audit with
-  their deciding samples, and stay owed; the gateway's `/status`
-  answers 503 with `delivery_failed`.
-  Nothing is marked delivered to nobody, so once a real notifier exists,
-  everything still owed goes out (ADR 0039).
+- **It sends nothing.** Alerts are decided and written to the audit with
+  their deciding samples, and stay owed until `deliver` reports them
+  delivered (ADR
+  [0032](adr/0032-serve-and-query-are-separate-processes.md)). Every
+  snapshot carries all that is owed, which grows while `deliver` does not run
+  ([gotcha](../gregoreo/ingest/docs/gotchas.md#what-is-owed-grows-while-nobody-reports)).
 
 Exit codes:
 
@@ -549,12 +552,14 @@ Exit codes:
 
 The gateway answers it. Next to `/health` (can `ingest` be written to), it says whether
 gregoreo is doing its job: 200 with no open problem, 503 with at least one (a quarantined
-check, a delivery that keeps failing; ADR [0038](adr/0038-problems-are-facts.md)), and 503
-with `"unknown"` when `ingest` does not answer. `ingest` is asked at each request, so the
-answer is never old. Delivery rounds run
-only within a write (a batch) and at start, so after the notifier recovers,
-an idle store keeps answering 503 until the next write: a known behaviour
-(ADR 0038).
+check, a delivery that keeps failing; ADR [0038](adr/0038-problems-are-facts.md)) or when
+the oldest notification owed does not go out, and 503 with `"unknown"` when `ingest` does not
+answer. `ingest` is asked at each request, so the answer is never old. An alert that is owed is
+no problem by itself. `owed` says how many
+there are, the fact of the oldest, and for how many seconds that has been the oldest; at 60
+`/status` is 503, with `problems` empty if nothing else is wrong
+([the gateway's README](../gregoreo/gateway/README.md#what-a-503-of-status-means)). A
+delivery problem closes at the next accepted delivery, also in an idle store (ADR 0038).
 
 ```json
 {
@@ -587,7 +592,12 @@ an idle store keeps answering 503 until the next write: a known behaviour
         ]
       }
     }
-  ]
+  ],
+  "owed": {
+    "count": 2,
+    "oldest_lsn": 917001,
+    "waited_seconds": 12
+  }
 }
 ```
 
@@ -720,7 +730,7 @@ debounce) is not shown until a fact records it. What surprises:
 ### Handing notifications on: `deliver`
 
 ```sh
-uv run python -m gregoreo deliver --data data --journal journal.jsonl
+uv run python -m gregoreo deliver --data data --journal journal.jsonl --socket run/port
 ```
 
 `deliver` follows `audit.log` in `--data` read-only, without a lock, as
@@ -728,49 +738,47 @@ uv run python -m gregoreo deliver --data data --journal journal.jsonl
 removed check's closing) to the
 journal, one compact JSON line each, synced line by line. One that was
 superseded or delivered by the time it is read is left out. It polls every
-200 ms and resumes after the journal's last complete line, so a restart
-neither repeats nor skips a notification (a torn last line is journaled
-again). It reports no `Delivered` to `ingest` yet, so `ingest`'s own
-delivery keeps refusing and `/status` keeps saying `delivery_failed`. The
-journal's lines and the resume rule:
+200 ms, hands on at most 100 notifications at a time, and reports them to `ingest` through
+the socket at `--socket`. Until `ingest` has acknowledged them it hands on nothing more, nor
+while `audit.log` cannot be read to its end (EIO): it reads on at the next poll. A restart
+goes on from the oldest one owed: what was acknowledged is not repeated, nothing is
+skipped, and what went out unacknowledged is told again (ADR
+[0083](adr/0083-deliver-goes-on-from-what-is-owed.md)). When the journal fails, `deliver` reports
+that too, and `/status` shows it as `delivery_failed`. A stop can take almost 20 s with an
+`ingest` that does not answer. The journal's lines:
 [gregoreo/deliver/docs/journal.md](../gregoreo/deliver/docs/journal.md).
 
 Exit codes, with one line on stderr for each but 0:
 
 | Code | Meaning |
 |---|---|
-| 0 | after SIGTERM or SIGINT, once the poll in progress is done |
-| 2 | unusable arguments: a `--data` that is missing, not a directory or not ours to read, a journal that can't be opened (its directory missing, a directory, no permission), a missing `--journal`; the data directory is checked first, so a refused start creates no journal |
-| 65 | `audit.log` can't be followed (damage): what came before it was journaled, and a restart can't repair it; or the journal's last JSON line is no notification line (a file this writer did not write), refused before the first poll with nothing changed |
-| 70 | the journal failed while running (a write or a sync): fail-stop, and the restart resumes from the journal; also any other error opening `--data` (EIO), as for `query` |
+| 0 | after SIGTERM or SIGINT, once the poll in progress is done and what is unacknowledged was reported once more |
+| 2 | unusable arguments: a `--data` that is missing, not a directory or not ours to read, a journal that can't be opened (its directory missing, a directory, no permission), a `--socket` that is over 107 bytes or no socket, a missing argument; the journal is opened last, so a refused start creates no journal |
+| 65 | `audit.log` can't be followed (damage): what came before it was journaled and reported, and a restart can't repair it |
+| 70 | the journal failed while running (a write, a sync, receipts no report can hold): fail-stop, and the next start goes on from the oldest owed; or `ingest` ended the stream because of a frame, which is a bug; also any other error opening `--data` (EIO), as for `query` |
 
 ### As a library
 
-The same composition as `ingest`, with a notifier that prints:
+The same composition as `ingest`, printing what is owed:
 
 ```python
 import time
 
 from gregoreo.ingest import open_store
 from gregoreo.ingest.application.config import load_config
-from gregoreo.facts.domain import Receipt
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
-
-
-class Print:
-    def notify(self, transition):
-        print(transition)
-        return [Receipt(recipient="me", channel="stdout", target="terminal")]
 
 
 # A fresh Config per store: its checks keep their alert state (ADR 0039).
 with (
     DiskMedium("data", base_of) as medium,
-    open_store(medium, load_config("config"), Print()) as store,
+    open_store(medium, load_config("config")) as store,
 ):
     # Timestamps are ms; one older than the TTL, or 10 min ahead, is refused.
     store.append({"__name__": "cpu", "host": "a"}, timestamp=int(time.time() * 1000), value=0.95)
+    for notification in store.owed:
+        print(notification)
 ```
 
 ## Not there yet
@@ -781,7 +789,7 @@ check language and its watermark, ADR
 watermark decides that a series is absent while the shard's data time
 moves on; a wholly silent shard moves no data time, so noticing it needs
 the wall-clock ticks of the same ADR. Also not there: a
-notifier to another host (`deliver` journals on its own host only), archive plugins, cold storage
+notification adapter to another host (`deliver` journals on its own host only), archive plugins, cold storage
 for compacted segments and the audit log, decisions recorded as WAL
 events (ADR [0031](adr/0031-audit-log.md)), PromQL and the Prometheus
 query API in `query`, the MCP server that explains alerts to agents, the
@@ -799,7 +807,7 @@ gregoreo/
 ├── ingest/            # the write path: TimeSeriesStore, SeriesRegistry, the log's writer, the serve loop, the ingest port
 ├── query/             # the shard explorer: ShardView, Explorer, SeriesCache, LiveShard, the page, explain
 ├── compact/           # the planned compaction process (compaction runs inside ingest today)
-├── deliver/           # follows the audit, journals each notification; compose.py wires it
+├── deliver/           # follows the audit, journals each notification owed and reports it; compose.py wires it
 ├── gateway/           # takes HTTP (remote write, text), reports to ingest through its port: IngestStream; compose.py wires it
 ├── verify/            # the read-only full check of a log, a tool, not a process
 ├── __init__.py        # a docstring; imports nothing from gregoreo

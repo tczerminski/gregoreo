@@ -396,9 +396,9 @@ class DeliveryFailed:
     NotificationName.group. Not the empty Labels: that is a real group, the one of
     a check without independent_by, so it can't also mean "no group".
 
-    Only this transition is a fact, not every failure: those go to the
-    log line, or a notifier down for an hour would fill the WAL with the same
-    fact. `at` is wall clock, ms, evidence only.
+    Only this transition is a fact, not every failure reported after it: a
+    receiver down for an hour would fill the WAL with the same fact.
+    `at` is wall clock, ms, evidence only.
     """
 
     check: str

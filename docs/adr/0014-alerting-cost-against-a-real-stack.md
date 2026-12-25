@@ -3,7 +3,8 @@
 - Status: Accepted; amended 2026-12-24: what the profile's samples cost
   through the ingest port, in counts, and the stack's gregoreo is `ingest` and `gateway`;
   amended 2026-12-20: the in-process poll's rows publish outcomes and data-time delay only; amended 2026-12-13: the mixed workload's 3-of-5 rules
-  became `threshold` with `Samples(3)` ([0043](0043-one-check-type.md))
+  became `threshold` with `Samples(3)` ([0043](0043-one-check-type.md));
+  amended 2026-12-25: gregoreo's latency ends at the decision
 - Date: 2026-12-09
 - Supersedes: the push-vs-poll cost comparison of ADR 0012
 
@@ -411,3 +412,12 @@ calls "gregoreo's one process" is then two.
   are of the way before the gateway, and of label rules applied to every sample; now most
   samples come by id. Like all shares of time they are internal (ADR
   [0046](0046-measure-what-transfers.md)), so no new table is published.
+
+## Amended 2026-12-25: gregoreo's latency ends at the decision
+
+`ingest` sends nothing (ADR [0032](0032-serve-and-query-are-separate-processes.md)), so there is no
+notifier whose call ends the wait. `bench stack` now ends it when a projection beside the checks sees the
+decision's record, synced in the WAL. That is before the audit's sync, which came before the
+notifier's call, so the wait is shorter by one synced append. Options were a reporting client in
+the benchmark (the end of the wait would then hold the client's own time) or this. Cost: latencies
+from before and after do not compare.

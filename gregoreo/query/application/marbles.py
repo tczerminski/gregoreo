@@ -210,7 +210,7 @@ def fold(check: Check, points: Sequence[Point], first: int, phase: SeriesPhase) 
     def _column(
         before: SeriesState.Variant, state: SeriesState.Variant, t: int, raw: Number
     ) -> Column:
-        """One sample's column: the state after it and what it notified."""
+        """One sample's column: the state after it and the decision it made, sent or not."""
         value = _value(raw)
         was, now = before.firing, state.firing
         return {
@@ -487,7 +487,7 @@ def diagrams(
         said = "opening" if name == "open" else "resolving"
         # The phase alone: the edge's own sample is in the points (the chart's
         # window holds the decision's input), and a fold that reaches the
-        # edge's phase there notified as the audit did. A fold started inside
+        # edge's phase there decided what the audit has, sent or not. A fold started inside
         # the wait reaches it later, or not at all.
         if columns[edge]["phase"] != EXPECTED[name]:
             out.append(

@@ -339,9 +339,7 @@ def _store(
 ) -> TimeSeriesStore:
     log = LogWriter(m, segment_size, new_log_id=lambda: LOG)
     try:
-        return with_log(
-            TimeSeriesStore(log, (), None, clock=clock or Clock(), retention=retention), log
-        )
+        return with_log(TimeSeriesStore(log, (), clock=clock or Clock(), retention=retention), log)
     except BaseException:
         log.close()
         raise
@@ -453,7 +451,7 @@ def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted: int
 
     twin_medium = MemoryMedium()
     twin_log = LogWriter(twin_medium, 128, new_log_id=lambda: LOG)
-    twin = with_log(TimeSeriesStore(twin_log, (), None, clock=Clock(10)), twin_log)
+    twin = with_log(TimeSeriesStore(twin_log, (), clock=Clock(10)), twin_log)
     roll(twin, twin_log, run(twin, twin_log))
     segments = twin_log.segments()
     # A fact's bytes: fixed-width fields, so any range's are the same.
@@ -466,7 +464,7 @@ def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted: int
     m, clock = MemoryMedium(), Clock(10)
     retention = Retention(ttl_ms=10**12, max_disk_bytes=limit)
     log = LogWriter(m, 128, new_log_id=lambda: LOG)
-    store = with_log(TimeSeriesStore(log, (), None, clock=clock, retention=retention), log)
+    store = with_log(TimeSeriesStore(log, (), clock=clock, retention=retention), log)
     t = run(store, log)
     assert [s.timestamp for _, _, s in store.held(CPU)] == [1, t]
     roll(store, log, t)

@@ -27,7 +27,7 @@ from its `.seg` only until that fact: after it, the `.col` replaces the
 ## Ports and adapters
 
 Planned: one way out, the ingest port over Unix domain sockets, to report
-a compacted segment. The port takes only samples yet.
+a compacted segment. The port has no kind of frame for it yet.
 
 ## SLA and failure behaviour
 

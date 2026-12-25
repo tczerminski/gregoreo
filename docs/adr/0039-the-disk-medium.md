@@ -4,7 +4,8 @@
   amended 2026-12-17: `cut_tail` refuses a poisoned handle too; amended
   2026-12-22 by [0072](0072-ingest-has-one-thread.md): no writer to drain;
   amended 2026-12-25 by [0038](0038-problems-are-facts.md):
-  `DeliveryFailing` is now `DeliveryFailed`
+  `DeliveryFailing` is now `DeliveryFailed`;
+  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): `Refusing` is gone
 - Date: 2026-12-12
 - Refines: [0023](0023-core-first-over-a-storage-medium.md) (the disk
   medium it promised, and the crash model it is tested against),
@@ -419,3 +420,17 @@ stay, and how two of them are reached changes:
 - **70** at runtime: `os._exit(70)` at once, with nothing drained and no
   answer sent. So there is no drain a second `ingest` could start in, and the
   untested case above is gone.
+
+## Amended 2026-12-25: `Refusing` is gone
+
+`ingest` sends nothing (ADR [0032](0032-serve-and-query-are-separate-processes.md)), so the
+`Notifier` port, `Refusing`, `Silent` and `NotifierUnavailable` are deleted, with the WARNING
+for a failed round. The composition root is `open_store(medium, config, clock, *, projections)`:
+no notifier to require, and none to refuse as None.
+
+`Refusing` was chosen so that no alert was marked delivered to nobody. That holds without it:
+only a report writes a `Delivered`, and with nobody reporting every alert stays owed. What
+`Refusing` added was a `DeliveryFailed` at the first alert, about a sending nobody had tried.
+So `/status` no longer answers 503 as soon as an alert is owed: it answers 200 until a sender
+reports a failure, a check is quarantined, or the oldest alert owed did not go out for 60 seconds (ADR
+[0038](0038-problems-are-facts.md)).

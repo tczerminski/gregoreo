@@ -40,7 +40,7 @@ SPELLINGS = ["70", "70.0", "7e1", "70", "70.0"]
 
 
 class Sent:
-    """A notifier that keeps what it was sent."""
+    """A receiver that keeps what it was sent."""
 
     def __init__(self) -> None:
         self.sent: list[Notification] = []
@@ -92,7 +92,7 @@ def test_a_threshold_respelled_at_every_restart_is_one_check_over_days(tmp_path:
                 compact_inline(store, start)
             t += MINUTE
         # A restart in the middle of the firing hour, with nothing owed.
-        store.deliver()
+        store.roll_and_retain()
         assert store.owed == ()
         end = log_of(store).segments()[-1].end
         store.close()

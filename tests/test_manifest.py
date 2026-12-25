@@ -86,7 +86,7 @@ def _store(
     log = LogWriter(m, segment_size, new_log_id=lambda: LOG)
     try:
         return with_log(
-            TimeSeriesStore(log, (), None, clock=clock or (lambda: 0), retention=retention), log, m
+            TimeSeriesStore(log, (), clock=clock or (lambda: 0), retention=retention), log, m
         )
     except BaseException:
         log.close()
@@ -527,7 +527,7 @@ def test_a_roll_whose_snapshot_encode_raises_writes_nothing() -> None:
     # A store whose snapshot the codec refuses: a newest sample of no series.
     bad = {SeriesId(999): (Sample(0, 0.0), 0)}
     forge_snapshots(log, lambda taken: dataclasses.replace(taken, newest_samples=bad))
-    s = with_log(TimeSeriesStore(log, (), None, clock=lambda: 0), log)
+    s = with_log(TimeSeriesStore(log, (), clock=lambda: 0), log)
     before = medium_tools.files(m)
     manifest = log.manifest()
     with pytest.raises(ValueError, match="newest sample of series 999, not in last_timestamps"):

@@ -7,7 +7,8 @@
   a fact; live equals restart covers resends at the hot tail's boundary;
   a start never rolls); amended 2026-12-23 by [0074](0074-shard-not-tenant.md)
   (the words: a TTL per shard, `shard.json`); amended 2026-12-25 by
-  [0072](0072-ingest-has-one-thread.md) (`durable_lsn` is gone)
+  [0072](0072-ingest-has-one-thread.md) (`durable_lsn` is gone);
+  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): no delivery round
 - Date: 2026-12-10
 - Refines: [0019](0019-retention-wal-truth-within-retention-history-to-plugins.md)
   (the window it speaks of, made concrete; plugins are still to come)
@@ -267,3 +268,9 @@ Where it says "tenant", read "shard": one TTL per shard, and two TTLs mean two
 shards. `tenant.json` is `shard.json`, and `open_tenant_store` is `open_store`,
 not the removed function of that name mentioned above. The decision is the
 same.
+
+## Amended 2026-12-25: no delivery round
+
+`ingest` sends nothing (ADR [0032](0032-serve-and-query-are-separate-processes.md)). A start ends
+without a round, and still never rolls. The roll and the retention pass are
+`TimeSeriesStore.roll_and_retain`.

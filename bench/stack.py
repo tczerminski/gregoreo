@@ -40,7 +40,8 @@ WARMUP_S to the end, RSS sampled every second over the same window.
 
 Detection latency: from the moment an anomaly's first sample was due to the
 moment the alert reached the receiver (vmalert -> HTTP -> a minimal
-Alertmanager stand-in here) or the notifier was called (gregoreo). Measured
+Alertmanager stand-in here) or the decision was in `ingest`'s log (gregoreo, which
+sends nothing from `ingest`: the way through `deliver` is not in it). Measured
 on the reference rule c000 (global, threshold 0.9, no `for`).
 
 vmalert runs with VictoriaMetrics' defaults unless `tuned`: then

@@ -27,15 +27,16 @@ from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.log_reader import LogReader
-from gregoreo.facts.infrastructure.medium import TORN, Medium, MemoryMedium
+from gregoreo.facts.infrastructure.medium import TORN, Medium, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.delivering import delivering, report_all
 from tests.medium_tools import PortSpy, files
-from tests.restart_tools import Notifier, down
+from tests.restart_tools import Receiver, down
 from tests.stores import (
     compact_inline,
     copied,
@@ -91,12 +92,16 @@ def _starts(medium: Medium) -> list[int]:
 
 
 def _store(
-    medium: Medium, notifier: Notifier | None = None, checks: tuple[Check, ...] | None = None
+    medium: Medium, receiver: Receiver | None = None, checks: tuple[Check, ...] | None = None
 ) -> TimeSeriesStore:
     """A store over the writing log, as `ingest` has it."""
     log = LogWriter(medium, SIZE, new_log_id=lambda: LOG)
     checks = (_hot(),) if checks is None else checks
-    return with_log(TimeSeriesStore(log, checks, notifier, lambda: 1_000), log, medium)
+    return with_log(
+        delivering(TimeSeriesStore(log, checks, lambda: 1_000), receiver, lambda: 1_000),
+        log,
+        medium,
+    )
 
 
 def _value(t: int, host: int) -> float:
@@ -304,7 +309,7 @@ OF_A_WRITER = FOR_THE_COMPACTOR | OF_WHAT_IS_OWED
 WRITES: dict[str, Callable[[TimeSeriesStore], object]] = {
     "append": lambda store: store.append(HOSTS[0], 50, 1.0),
     "append_batch": lambda store: store.append_batch([(HOSTS[0], 50, 1.0)]),
-    "deliver": lambda store: store.deliver(),
+    "roll_and_retain": lambda store: store.roll_and_retain(),
     "report_delivered": lambda store: store.report_delivered([]),
     "report_delivery_failed": lambda store: store.report_delivery_failed([]),
     "drop_series": lambda store: store.drop_series(HOSTS[0], "why"),
@@ -346,15 +351,13 @@ def test_a_store_over_a_reader_answers_as_over_the_writing_log(
         starts = _starts(medium)
         before = _held(medium, tmp_path)
         log = LogWriter(medium, SIZE, new_reader=locked_reader(full_read=full_read))
-        with TimeSeriesStore(log, (_hot(),), None, lambda: 1_000) as store:
+        with TimeSeriesStore(log, (_hot(),), lambda: 1_000) as store:
             expected = {name: ask(store) for name, ask in ANSWERS.items()}
         assert _held(medium, tmp_path) == before  # nothing was due: the same log for both
 
         spy = PortSpy(medium)
-        notifier = Notifier()
-        with TimeSeriesStore(
-            LogReader(spy, full_read=full_read), (_hot(),), notifier, lambda: 1_000
-        ) as store:
+        reader = LogReader(spy, full_read=full_read)
+        with TimeSeriesStore(reader, (_hot(),), lambda: 1_000) as store:
             assert {name: ask(store) for name, ask in ANSWERS.items()} == expected
             # And what the scenario says, whatever the writing log's store answers.
             newest = written[-2:]
@@ -368,7 +371,6 @@ def test_a_store_over_a_reader_answers_as_over_the_writing_log(
                 for lsn, i, t, v in written
                 if start <= lsn < end and i == sid
             ]
-        assert notifier.calls == 0
         assert spy.changes == []
         assert spy.left_open == []
         assert _held(medium, tmp_path) == before
@@ -380,7 +382,7 @@ def test_a_store_over_a_reader_refuses_every_write(tmp_path: Path, name: str) ->
     _write(medium, "mixed", tmp_path)
     before = files(medium)
     spy = PortSpy(medium)
-    with TimeSeriesStore(LogReader(spy), (_hot(),), None, lambda: 1_000) as store:
+    with TimeSeriesStore(LogReader(spy), (_hot(),), lambda: 1_000) as store:
         answers = {ask: ANSWERS[ask](store) for ask in ANSWERS}
         with pytest.raises(RuntimeError, match=REFUSED):
             (OF_A_WRITER | WRITES | ANY_ARGUMENT)[name](store)
@@ -405,7 +407,7 @@ def test_a_refused_batch_is_not_read(tmp_path: Path) -> None:
         yield HOSTS[0], 50, 1.0
 
     with TimeSeriesStore(
-        LogReader(medium), (_hot(),), None, clock, retention=Retention(ttl_ms=1_000)
+        LogReader(medium), (_hot(),), clock, retention=Retention(ttl_ms=1_000)
     ) as store:
         asked.clear()  # the read's own
         with pytest.raises(RuntimeError, match=REFUSED):
@@ -470,11 +472,14 @@ def _scrapers(medium: MemoryMedium) -> Due:
     return Due(medium, (_hot(),), ScrapersConfig("cluster", "replica", 30_000))
 
 
-def _owed(medium: MemoryMedium) -> Due:
+def _outage_over(medium: MemoryMedium) -> Due:
     with _store(medium, down()) as store:
         _append(store, 21)  # over the threshold: 121
-        assert store.owed
-    return Due(medium, (_hot(),))
+        assert store.problems()
+        medium.fail_after(2)
+        with pytest.raises(SimulatedCrash):
+            report_all(store)  # the Delivered is durable, and the DeliveryRestored is not
+    return Due(medium.crash(), (_hot(),))
 
 
 @MODES
@@ -488,7 +493,7 @@ def _owed(medium: MemoryMedium) -> Due:
         _other_check,
         _broken_check,
         _scrapers,
-        _owed,
+        _outage_over,
     ],
 )
 def test_what_a_start_would_write_a_store_over_a_reader_does_not(
@@ -501,20 +506,17 @@ def test_what_a_start_would_write_a_store_over_a_reader_does_not(
     # The case is real: a start of the same log writes.
     twin = copied(medium)
     log = LogWriter(twin, SIZE)
-    TimeSeriesStore(log, checks, Notifier(), lambda: 1_000, scrapers=scrapers).close()
+    TimeSeriesStore(log, checks, lambda: 1_000, scrapers=scrapers).close()
     assert files(twin) != before
 
     spy = PortSpy(medium)
-    notifier = Notifier()
     checks = tuple(type(c)(c.name, CPU, c.threshold) for c in checks)  # fresh: a check is stateful
-    with TimeSeriesStore(
-        LogReader(spy, full_read=full_read), checks, notifier, lambda: 1_000, scrapers=scrapers
-    ) as store:
+    reader = LogReader(spy, full_read=full_read)
+    with TimeSeriesStore(reader, checks, lambda: 1_000, scrapers=scrapers) as store:
         read = {(s.timestamp, s.value) for _, _, s in store.read_series(CPU, 0, 20)}
         assert read == {(t, v) for lsn, _, t, v in written if lsn >= _starts(medium)[0]}
         with pytest.raises(RuntimeError, match=REFUSED):
-            store.deliver()
-    assert notifier.calls == 0
+            store.roll_and_retain()
     assert spy.changes == []
     assert spy.left_open == []
     assert files(medium) == before

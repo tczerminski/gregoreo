@@ -46,7 +46,7 @@ from gregoreo.query.domain.shard_view import Episode, ShardView
 WEB = Labels.of({"instance": "web-1"})
 DB = Labels.of({"instance": "db-1"})
 BOOM = ErrorValue("ZeroDivisionError", "float division by zero")
-DOWN = ErrorValue("RuntimeError", "notifier is down")
+DOWN = ErrorValue("RuntimeError", "receiver is down")
 
 
 # Builders: one per entry kind, with the values a test doesn't care about fixed.

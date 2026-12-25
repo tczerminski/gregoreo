@@ -40,6 +40,7 @@ from gregoreo.ingest.adapters.port.port_server import PortServer, listen
 from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.infrastructure import compactor
 from tests.background import in_background
+from tests.delivering import delivering
 from tests.ingest_process import ROOT
 from tests.port_client import NO_FACTS, PortClient, labelled, socket_directory
 from tests.serving import WAIT, Exited, Gate, Samples, closes_of, exited, raising
@@ -51,7 +52,7 @@ _LOGGER = "gregoreo.ingest.adapters.port.serving"
 
 
 class _Recorder:
-    """A notifier that records the host of each notification: every one a transition."""
+    """A receiver that records the host of each notification: every one a transition."""
 
     def __init__(self) -> None:
         self.hosts: list[str] = []
@@ -115,9 +116,11 @@ def test_serve_without_a_ready_callback_just_serves() -> None:
 
 def test_a_frame_is_written_checked_and_acknowledged_before_the_next() -> None:
     recorder = _Recorder()
-    store = open_memory_store(
-        MemoryMedium(),
-        [Check("hot", {"__name__": "cpu"}, 70.0, independent_by=["host"])],
+    store = delivering(
+        open_memory_store(
+            MemoryMedium(),
+            [Check("hot", {"__name__": "cpu"}, 70.0, independent_by=["host"])],
+        ),
         recorder,
     )
     append_batch = store.append_batch

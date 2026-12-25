@@ -529,8 +529,8 @@ check announcing where its alert stands) or `series_dropped`.
 ## At least once: duplicates are normal
 
 A notification is marked sent by a `Delivered` record in the log. If the
-process dies after the notifier was called but before `Delivered` is
-durable, the same notification goes out again after restart:
+sender dies after it sent but before `Delivered` is
+durable, the same notification goes out again after a restart:
 
 ```
 store      ──S@L20──notify FIRING──✗ crash──restart──notify FIRING──Delivered──

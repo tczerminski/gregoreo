@@ -26,7 +26,7 @@ from gregoreo.facts.domain.problems import Problem, Problems
 from tests.audit_entries import delivery
 
 BOOM = ErrorValue("ZeroDivisionError", "float division by zero")
-DOWN = ErrorValue("RuntimeError", "notifier is down")
+DOWN = ErrorValue("RuntimeError", "receiver is down")
 CAUSE = QuarantineCause(Labels.of({"__name__": "cpu"}), 7, 0.42, 10)
 
 
@@ -54,9 +54,9 @@ def test_a_quarantine_opens_a_problem_named_by_its_fact() -> None:
     assert problems.open() == (Problem(11, "check_quarantined", "hot@abc", 11, 1_000, BOOM, CAUSE),)
 
 
-def test_delivery_failed_opens_a_problem_about_the_notifier() -> None:
+def test_delivery_failed_opens_a_problem_about_deliver() -> None:
     problems = _feed(Problems(), (12, _failed()))
-    assert problems.open() == (Problem(12, "delivery_failed", "notifier", 12, 2_000, DOWN, None),)
+    assert problems.open() == (Problem(12, "delivery_failed", "deliver", 12, 2_000, DOWN, None),)
     assert problems.delivery_failed()
 
 
@@ -75,7 +75,7 @@ def test_open_problems_are_sorted_by_since() -> None:
     )
     assert [(p.since_lsn, p.subject) for p in problems.open()] == [
         (11, "b@1"),
-        (12, "notifier"),
+        (12, "deliver"),
         (14, "a@1"),
     ]
 
@@ -89,7 +89,7 @@ def test_a_config_without_the_identity_closes_its_quarantine() -> None:
         (14, ConfigApplied("", ("kept@1", "new@1"), 5)),
     )
     # The delivery problem is not about a check: a config leaves it open.
-    assert [p.subject for p in problems.open()] == ["kept@1", "notifier"]
+    assert [p.subject for p in problems.open()] == ["kept@1", "deliver"]
 
 
 def test_a_second_fact_for_an_open_problem_keeps_the_first() -> None:
@@ -143,7 +143,7 @@ def test_state_and_restore_round_trip() -> None:
 def test_failed_lsn_is_the_open_quarantine_s() -> None:
     problems = _feed(Problems(), (11, _quarantined("a@1")), (12, _failed()))
     assert problems.failed_lsn("a@1") == 10
-    assert problems.failed_lsn("notifier") is None  # the delivery problem is not a quarantine
+    assert problems.failed_lsn("deliver") is None  # the delivery problem is not a quarantine
     _feed(problems, (13, ConfigApplied("", (), 5)))
     assert problems.failed_lsn("a@1") is None
 

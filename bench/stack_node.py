@@ -7,7 +7,7 @@ takes the HTTP and decodes it. Decoding snappy and protobuf in Python is part of
 what gregoreo costs, so it is measured, not skipped.
 
 Why not `python -m gregoreo ingest` itself: the checks come from the workload and
-not from a config directory, and the notifier records when each alert fired. The
+not from a config directory, and a projection records when each alert fired. The
 `gateway` has neither, so it is the real one.
 
 `--scraping-cluster` keeps one replica's samples per scraping cluster, with the
@@ -27,10 +27,10 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from bench.alerts import Alerts
 from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.workload import Workload
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, Debounce, Duration
-from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
@@ -44,21 +44,6 @@ from gregoreo.ingest.application.config import (
     Retention,
 )
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
-
-
-class _Fired:
-    def __init__(self) -> None:
-        self.fired: list[tuple[int, int, float]] = []  # (series, timestamp ms, wall time)
-
-    def notify(self, notification: Notification) -> tuple[()]:
-        if (
-            isinstance(notification, AlertTransition)
-            and notification.check == REFERENCE_CHECK
-            and notification.to_state is Alert.State.FIRING
-        ):
-            series = int(dict(notification.labels.pairs)["series"])
-            self.fired.append((series, notification.timestamp, time.time()))
-        return ()
 
 
 def _in_ms(debounce: Debounce | None, ms_per_scrape: int) -> Debounce | None:
@@ -107,7 +92,12 @@ def main() -> None:
 
     workload = Workload.generate("mixed", args.n, args.duration, args.seed)
     rules = make_rules(workload, args.k) if args.k else []
-    notifier = _Fired()
+    fired: list[tuple[int, int, float]] = []  # (series, timestamp ms, wall time)
+
+    def note(decision: AlertTransition) -> None:
+        if decision.check == REFERENCE_CHECK and decision.to_state is Alert.State.FIRING:
+            series = int(dict(decision.labels.pairs)["series"])
+            fired.append((series, decision.timestamp, time.time()))
 
     def stops_on_sigterm(stop: Callable[[], None]) -> None:
         signal.signal(signal.SIGTERM, lambda _number, _frame: stop())
@@ -116,7 +106,7 @@ def main() -> None:
         # The one write path, as `ingest` runs it: LogWriter on a DiskMedium in
         # --wal, with the default segment size and TTL unless --segment-size
         # or --ttl-ms say otherwise (timestamps are wall time here, as sent).
-        # The bench's own notifier, not Refusing: it records FIRING times,
+        # The bench's own projection beside the checks: it records FIRING times,
         # which is what the stack run measures. With the compactor, as
         # `python -m gregoreo ingest` passes it (ADR 0040): the stack compares
         # the whole process with VictoriaMetrics + vmalert, so its
@@ -131,7 +121,7 @@ def main() -> None:
             ScrapersConfig() if args.scraping_cluster else None,
         )
         with DiskMedium(args.wal, base_of) as medium:
-            store = open_store(medium, config, notifier)
+            store = open_store(medium, config, projections=[Alerts(note)])
             # serve closes the store when it returns, the port and the compactor's child.
             serve(
                 store,
@@ -141,7 +131,7 @@ def main() -> None:
             )
     finally:
         with open(args.out, "w") as f:
-            json.dump(notifier.fired, f)
+            json.dump(fired, f)
 
 
 if __name__ == "__main__":

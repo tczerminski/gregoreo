@@ -13,7 +13,7 @@ import select
 import socket
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Self
+from typing import Any, Self
 
 from gregoreo.gateway.adapters.http import http_gateway
 from gregoreo.gateway.application.ingest_stream import IngestStream
@@ -115,6 +115,7 @@ class Front:
         return self.ask("POST", WRITE, body, headers).said
 
 
-def scripted(*ends: Scripted | OSError) -> Front:
-    """A gateway whose connections to `ingest` are those given, in turn."""
-    return Front(IngestStream(Connects(*ends)))
+def scripted(*ends: Scripted | OSError, **settings: Any) -> Front:
+    """A gateway whose connections to `ingest` are those given, in turn; `settings` are its
+    `IngestStream`'s."""
+    return Front(IngestStream(Connects(*ends), **settings))

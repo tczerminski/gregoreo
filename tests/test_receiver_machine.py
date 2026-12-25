@@ -43,8 +43,8 @@ from gregoreo.facts.domain.delivery import NotificationName, Receipt
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
-from gregoreo.ingest.application.delivery import Notifier, NotifierUnavailable
 from tests.audit_entries import name_of
+from tests.delivering import Receiver, Unreachable
 from tests.drawn_types import rule
 from tests.hypothesis_profiles import examples
 from tests.owed_tools import entries_of, in_store
@@ -71,10 +71,10 @@ RARE = {
 
 class Crash(BaseException):
     """The process dies here. Not an `Exception`: the store would take it for a failure of
-    the notifier."""
+    the receiver."""
 
 
-class Pager(Notifier):
+class Pager(Receiver):
     """Takes `left` notifications, then fails; dies with the store once it took `dies_at` of
     them. `took` is all it ever took, with whether the alert fires."""
 
@@ -86,7 +86,7 @@ class Pager(Notifier):
     @override
     def notify(self, notification: Notification) -> Sequence[Receipt]:
         if not self.left:
-            raise NotifierUnavailable("down")
+            raise Unreachable("down")
         self.left -= 1
         self.dies_at -= 1
         fires = (
@@ -192,7 +192,7 @@ class StoreAndReceiver(RuleBasedStateMachine):
             self.store = self._opened()
         taken = [name for name, _ in self.pager.took[before:]]
         if died:
-            # A round before the one that died may have been recorded: the log says so.
+            # A report before the one that died may have been recorded: the log says so.
             recorded = {
                 one.name
                 for entry in entries_of(copied(self.medium))
@@ -216,7 +216,7 @@ class StoreAndReceiver(RuleBasedStateMachine):
         self, takes: int = ALL, dies_at: int = 0, receipts: tuple[Receipt, ...] = (ALICE,)
     ) -> None:
         self.pager.receipts = receipts
-        self._do(self.store.deliver, takes, dies_at, start=False)
+        self._do(self.store.roll_and_retain, takes, dies_at, start=False)
 
     @rule(age=st.sampled_from([4_000, TTL + 1_000]), takes=_TAKES)
     def grow_old(self, age: int = TTL + 1_000, takes: int = ALL) -> None:

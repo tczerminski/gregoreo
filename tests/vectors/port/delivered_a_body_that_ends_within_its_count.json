@@ -1,0 +1,6 @@
+{
+  "name": "delivered a body that ends within its count",
+  "from": "client",
+  "bytes": "03 00 00 00 02 00 00 00 00 00 00 00 00 00 00 00",
+  "ends_with": 4
+}

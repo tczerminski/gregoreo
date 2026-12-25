@@ -154,7 +154,7 @@ class CheckRemoved:
     were (a) AlertTransition with `group=None` (and no series, no
     from-state, no timestamp, no value), which every consumer that reads an
     alert's group would have to remember can be None, and would get wrong
-    silently; (b) this, which a notifier has to handle on purpose, and
+    silently; (b) this, which a receiver has to handle on purpose, and
     whose meaning, "all of them", can't be mistaken for one alert's resolve.
     Why per check, not per group: the check is gone with its matcher, so
     the store can't know every alert it had open (a FIRING notified just
@@ -168,7 +168,7 @@ class CheckRemoved:
     lsn: int
 
 
-# What the store hands its notifier: a check's decision about one alert,
+# What a receiver is to be told: a check's decision about one alert,
 # or the closing of a removed check.
 type Notification = AlertTransition | CheckRemoved
 

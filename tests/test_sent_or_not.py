@@ -464,11 +464,11 @@ def test_a_page_is_not_made_without_what_was_not_sent(render: Callable[..., str 
     assert signature(render).parameters["unsent"].default is Parameter.empty
 
 
-@pytest.mark.parametrize(("notifier", "marks"), [(Switch(), ["no", "no"]), (Receipts(), [])])
+@pytest.mark.parametrize(("receiver", "marks"), [(Switch(), ["no", "no"]), (Receipts(), [])])
 def test_one_closing_is_of_every_episode_it_closed(
-    notifier: Receipts, marks: list[str], tmp_path: Path
+    receiver: Receipts, marks: list[str], tmp_path: Path
 ) -> None:
-    data = two_of_one_closing(tmp_path, notifier)
+    data = two_of_one_closing(tmp_path, receiver)
     with open_live_shard(data, shard_config(hot())) as live:
         live.tick()
         page = tree(answered(live, "GET", check_href("hot")).body.decode())

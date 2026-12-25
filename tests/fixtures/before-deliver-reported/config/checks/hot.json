@@ -1,0 +1,11 @@
+{
+  "type": "threshold",
+  "name": "hot",
+  "matcher": {
+    "__name__": "temp"
+  },
+  "threshold": 0.9,
+  "independent_by": [
+    "host"
+  ]
+}

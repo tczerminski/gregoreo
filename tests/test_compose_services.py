@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from gregoreo.deliver.compose import ACKNOWLEDGEMENT_TIMEOUT
 from tests.test_ci_partition import parse
 
 COMPOSE = Path(__file__).resolve().parent.parent / "compose.yaml"
@@ -39,6 +40,38 @@ def test_a_volume_has_one_writer(services: dict[str, Any]) -> None:
             if mode != ["ro"]:
                 writers.setdefault(source, set()).add(name)
     assert writers == {"data": {"ingest"}, "port": {"ingest"}, "journal": {"deliver"}}
+
+
+def test_who_mounts_the_socket_s_volume_is_told_where_the_socket_is(
+    services: dict[str, Any],
+) -> None:
+    # The gateway and `deliver` connect to the socket that `ingest` made. A path that is not
+    # there is no error of theirs, but an `ingest` that is away, for ever.
+    sockets, mounts = {}, {}
+    for name in PROCESSES:
+        command = services[name]["command"]
+        if "--socket" in command:
+            sockets[name] = command[command.index("--socket") + 1]
+        for mount in services[name]["volumes"]:
+            source, target, *_ = mount.split(":")
+            if source == "port":
+                mounts[name] = f"{target}/port"
+    assert sockets == dict.fromkeys(["ingest", "gateway", "deliver"], "/run/gregoreo/port")
+    assert mounts == sockets
+
+
+def test_deliver_has_the_time_that_a_stop_may_take(services: dict[str, Any]) -> None:
+    # With an `ingest` that is silent, two frames of 10 s each. Compose kills after 10 s
+    # unless told otherwise, and `deliver` then exits with 137 and not 0.
+    grace = re.fullmatch(r"(\d+)s", services["deliver"].get("stop_grace_period", "10s"))
+    assert grace is not None
+    assert int(grace[1]) > 2 * ACKNOWLEDGEMENT_TIMEOUT
+
+
+def test_no_process_is_started_again_by_itself(services: dict[str, Any]) -> None:
+    # Compose cannot start again after a 70 and leave a 2 and a 65 alone.
+    for name in PROCESSES:
+        assert not {"restart", "deploy"} & services[name].keys(), name
 
 
 def test_the_processes_run_from_one_image(services: dict[str, Any]) -> None:

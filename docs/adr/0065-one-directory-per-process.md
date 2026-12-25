@@ -12,7 +12,10 @@
   amended 2026-12-25 by [0038](0038-problems-are-facts.md):
   `DeliveryFailing` is now `DeliveryFailed`; amended 2026-12-25 by
   [0082](0082-delivered-names-its-notifications.md): `deliver` hands on what is
-  owed, not every entry
+  owed, not every entry;
+  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): `ingest` has no notifier;
+  amended 2026-12-25 by [0083](0083-deliver-goes-on-from-what-is-owed.md): `deliver`
+  goes on from what is owed, not from its journal, and reports
 - Date: 2026-12-18
 - Amends: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (`deliver`'s journal is an adapter's output it resumes from, not a
@@ -435,3 +438,22 @@ end of a poll and lies after that position. What a closing or a quarantine super
 in the meantime, or a `Delivered` names, is not journaled. So a deleted journal means
 that all the audit still owes is journaled again, not the whole audit. The resume is
 unchanged.
+
+## Amended 2026-12-25: `ingest` has no notifier
+
+"The gap, said plainly" has changed its form. `ingest` sends nothing (ADR
+[0032](0032-serve-and-query-are-separate-processes.md)): there is no `Refusing`, and `/status` no
+longer says `delivery_failed` for an alert that nobody tried to send. `deliver` still journals and
+reports no `Delivered`, so the journal holds a notification that stays owed in `ingest`.
+
+## Amended 2026-12-25: `deliver` goes on from what is owed, and reports
+
+"`deliver` resumes from its own journal" no longer holds, nor does what is left of "The gap, said
+plainly" (ADR [0083](0083-deliver-goes-on-from-what-is-owed.md)). `deliver` reports each
+notification that it handed on through the ingest port, and a start hands on what the audit says
+is owed. A deleted journal means nothing is told again. `Delivered` reported by `deliver` is off
+the list of what stays open.
+
+The layout is unchanged but for two files. The client's socket of the port,
+`port_connection.py`, is in `facts/infrastructure/`, as two processes use it. `deliver` has a second
+driven adapter, `deliver/adapters/port/`, behind its port `Reports`.

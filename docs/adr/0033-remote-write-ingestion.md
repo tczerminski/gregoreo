@@ -4,7 +4,9 @@
   amended 2026-12-22: the writer is crash-only; "Writer thread" and that
   amendment superseded 2026-12-22 by [0072](0072-ingest-has-one-thread.md);
   amended 2026-12-24 by [0080](0080-the-gateway.md): the gateway's answers;
-  amended 2026-12-25: they are the only ones, as `ingest` has no HTTP
+  amended 2026-12-25: they are the only ones, as `ingest` has no HTTP;
+  amended 2026-12-25 by [0080](0080-the-gateway.md): a `Transfer-Encoding` and a
+  header line that is none are refused
 - Date: 2026-12-11
 - Refines: [0015](0015-http-ingestion-prometheus-text.md) (which rejected
   remote write over its two libraries; this keeps zero runtime dependencies
@@ -98,8 +100,10 @@ and `gregoreo/infrastructure/remote_write.py`. The endpoint is in
 - **Content-Encoding:** `snappy`, or `zstd` (vmagent's own protocol,
   below).
 - **Content-Length:** required, on both endpoints. Without it the end of
-  the body is unknown (a chunked body, or one that runs to the close), and
-  reading none would answer 204 for samples never read. Two headers with
+  the body is unknown (one that runs to the close), and
+  reading none would answer 204 for samples never read. A
+  `Transfer-Encoding` is a 400 whatever the length says (ADR
+  [0080](0080-the-gateway.md), amended 2026-12-25). Two headers with
   different values are refused (the options were taking the first, or
   this): a proxy on the way may have read the other one, and a body cut
   short may still parse, as a sample nobody sent. The same value twice is
@@ -118,7 +122,7 @@ checks have run, as for the text endpoint (ADR 0015).
 | Every sample written, or a duplicate of one already written (with or without a Content-Type: none is 1.0) | 204 | — |
 | A body that is only a zstd skippable frame: it holds no content, so it is an empty `WriteRequest`, as an empty snappy block is | 204 | —; nothing written |
 | Some series or samples refused: out of order, a conflicting value at the same time, a native histogram, a label name sent twice, no `__name__`, a label the log can't encode. Every valid sample is written first. | 400 | one line per reason, as on the text endpoint (indices below) |
-| The body can't be decoded (bad snappy, bad protobuf, a damaged or cut-short zstd frame, one that needs a dictionary or a window over `MAX_DECOMPRESSED`, or bytes or a second frame after it), no `Content-Encoding`, or a `Content-Length` that is missing, not a size, or given with two different values | 400 | the reason |
+| The body can't be decoded (bad snappy, bad protobuf, a damaged or cut-short zstd frame, one that needs a dictionary or a window over `MAX_DECOMPRESSED`, or bytes or a second frame after it), no `Content-Encoding`, or a `Content-Length` that is missing, not a size, or given with two different values, a `Transfer-Encoding`, or a header line that is none (ADR [0080](0080-the-gateway.md)) | 400 | the reason |
 | Remote write 2.0 (another `proto=`), a `Content-Type` other than `application/x-protobuf` (an absent or empty one is not refused: both are read as 1.0), a `Content-Encoding` other than snappy and zstd | 415 | the reason, naming the header as sent |
 | `Content-Length` over `MAX_BODY` (32 MiB) | 413 | the reason; the body is not read |
 | The snappy preamble or the zstd frame header declares more than `MAX_DECOMPRESSED` (64 MiB) | 413 | the reason; nothing is allocated |
@@ -128,7 +132,8 @@ checks have run, as for the text endpoint (ADR 0015).
 
 The text endpoint (`/api/v1/import/prometheus`, ADR 0015) reads its body
 the same way: `Content-Length` missing, not a size or given with two
-different values is a 400, over `MAX_BODY` a 413 with the body unread.
+different values, or a `Transfer-Encoding`, is a 400, over `MAX_BODY` a 413 with
+the body unread.
 Without that bound the writer's queue (`MAX_QUEUE` requests) would bound nothing.
 
 **What the indices in a 400 count.**

@@ -16,11 +16,14 @@ from pathlib import Path
 from typing import Any
 
 from gregoreo.facts.domain.events import ErrorValue
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
     Block,
+    FromIngest,
     LabelledSamples,
     LabelledSeries,
+    ProblemClosed,
     ProblemOpen,
     Refusal,
     Samples,
@@ -35,7 +38,6 @@ from gregoreo.gateway.application.ingest_stream import (
     SomeRefused,
     Unsettled,
 )
-from gregoreo.gateway.application.ports import FromIngest
 from gregoreo.ingest.application.store import TimeSeriesStore
 from tests.port_client import PortClient
 from tests.port_serving import Loop, port_store
@@ -125,6 +127,16 @@ class Connects:
         return end
 
 
+class Clock:
+    """The gateway's clock, which stands where the test puts it."""
+
+    def __init__(self, now: float = 0.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
 class Served:
     """A real store behind a real `PortServer` at `path`, which a test stops and starts.
 
@@ -144,7 +156,8 @@ class Served:
 
         def receive(self) -> FromIngest | None:
             frame = self._client.read()
-            assert not isinstance(frame, Samples | LabelledSamples), "a client's frame"
+            told = Acknowledged | StreamEnded | ProblemOpen | ProblemClosed | Owed.Summary
+            assert frame is None or isinstance(frame, told), "a client's frame"
             return frame
 
         def over(self) -> bool:
@@ -158,10 +171,11 @@ class Served:
         self.medium = MemoryMedium()
         self.connects = 0
         self.frames: list[Samples | LabelledSamples] = []  # every one the gateway sent
-        self.gateway = IngestStream(self._connect)
+        self.gateway = IngestStream(self.connect)
         self.start(**settings)
 
-    def _connect(self) -> Served.Reached:
+    def connect(self) -> Served.Reached:
+        """The `Connect` of `gateway`, and of any other a test makes."""
         self.connects += 1
         return self.Reached(self)
 
@@ -266,5 +280,5 @@ def refusals(outcome: object) -> list[tuple[int, str]]:
 def delivery(
     fact: int, message: str = "down", kind: ProblemKind = "delivery_failed", alerts: int = 0
 ) -> ProblemOpen:
-    problem = Problem(fact, kind, "notifier", fact, 1_000, ErrorValue("E", message), None)
+    problem = Problem(fact, kind, "deliver", fact, 1_000, ErrorValue("E", message), None)
     return ProblemOpen(problem, alerts)

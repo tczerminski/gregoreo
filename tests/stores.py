@@ -39,12 +39,13 @@ from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.open_log import OpenLog
 from gregoreo.facts.infrastructure.segments import RetainedSegments, base_of, segment_name
-from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.ports import Log, Segment
 from gregoreo.ingest.application.store import Quarantine
 from gregoreo.ingest.infrastructure.compaction import Compaction
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.delivering import Receiver, delivering
 
 # The log each store a test opened was built over. The store keeps its log
 # private: it is the port the composition root injected, and a public way
@@ -93,7 +94,7 @@ def medium_of(store: TimeSeriesStore) -> Medium:
 def open_test_store(
     medium: Medium,
     projections: Iterable[Projection] = (),
-    notifier: Notifier | None = None,
+    receiver: Receiver | None = None,
     clock: Callable[[], int] | None = None,
     *,
     segment_size: int = 64 << 20,
@@ -108,8 +109,10 @@ def open_test_store(
     append to, roll or delete from its log) or this.
     """
     log = LogWriter(medium, segment_size)
-    store = ingest.open_store_over(
-        log, projections, notifier, clock, retention=retention, scrapers=scrapers
+    store = delivering(
+        ingest.open_store_over(log, projections, clock, retention=retention, scrapers=scrapers),
+        receiver,
+        clock,
     )
     return with_log(store, log, medium)
 
@@ -117,7 +120,7 @@ def open_test_store(
 def open_test_configured_store(
     medium: Medium,
     config: Config,
-    notifier: Notifier,
+    receiver: Receiver,
     clock: Callable[[], int] | None = None,
     *,
     projections: Iterable[Projection] = (),
@@ -127,7 +130,7 @@ def open_test_configured_store(
     return open_test_store(
         medium,
         [*config.checks, *projections],
-        notifier,
+        receiver,
         clock,
         segment_size=config.segment_size,
         retention=config.retention,
@@ -138,7 +141,7 @@ def open_test_configured_store(
 def open_disk_store(
     directory: str | os.PathLike[str],
     projections: Iterable[Projection] = (),
-    notifier: Notifier | None = None,
+    receiver: Receiver | None = None,
     clock: Callable[[], int] | None = None,
     *,
     segment_size: int = 64 << 20,
@@ -163,7 +166,7 @@ def open_disk_store(
         store = open_test_store(
             medium,
             projections,
-            notifier,
+            receiver,
             clock,
             segment_size=segment_size,
             retention=retention,
@@ -426,6 +429,9 @@ class FullReplay:
     def append_encoded(self, batch: Sequence[Encoded]) -> Iterator[tuple[int, list[int]]]:
         return self.log.append_encoded(batch)
 
+    def check_fits(self, event: Delivered | DeliveryFailed) -> None:
+        self.log.check_fits(event)
+
     def append[
         E: (
             Delivered,
@@ -516,7 +522,7 @@ class FullReplay:
 
 def forget(log: LogWriter, start: int, reason: str = "ttl") -> RetentionForced:
     """The fact retention writes before it deletes the oldest closed segment `start`
-    (the retention pass of TimeSeriesStore.deliver): the log refuses the delete
+    (the retention pass of TimeSeriesStore.roll_and_retain): the log refuses the delete
     without it."""
     end = next(s.end for s in log.segments() if s.start == start)
     fact = RetentionForced(start, end, reason, 0)
@@ -569,7 +575,7 @@ def compact_inline(store: TimeSeriesStore, start: int | None = None, slices: int
 def open_keeping_store(
     medium: MemoryMedium,
     config: Config,
-    notifier: Notifier,
+    receiver: Receiver,
     clock: Callable[[], int],
     log_id: bytes,
 ) -> TimeSeriesStore:
@@ -584,13 +590,16 @@ def open_keeping_store(
     """
     log = KeepingLog(medium, config.segment_size, new_log_id=lambda: log_id)
     try:
-        store = TimeSeriesStore(
-            log,
-            config.checks,
-            notifier,
+        store = delivering(
+            TimeSeriesStore(
+                log,
+                config.checks,
+                clock,
+                retention=config.retention,
+                scrapers=config.scrapers,
+            ),
+            receiver,
             clock,
-            retention=config.retention,
-            scrapers=config.scrapers,
         )
     except BaseException:
         log.close()
@@ -617,7 +626,7 @@ def copied(m: MemoryMedium) -> MemoryMedium:
 def open_full_read_store(
     medium: Medium,
     config: Config,
-    notifier: Notifier,
+    receiver: Receiver,
     clock: Callable[[], int],
     log_id: bytes,
 ) -> TimeSeriesStore:
@@ -636,8 +645,12 @@ def open_full_read_store(
         new_log_id=lambda: log_id,
         new_reader=locked_reader(full_read=True),
     )
-    store = ingest.open_store_over(
-        log, config.checks, notifier, clock, retention=config.retention, scrapers=config.scrapers
+    store = delivering(
+        ingest.open_store_over(
+            log, config.checks, clock, retention=config.retention, scrapers=config.scrapers
+        ),
+        receiver,
+        clock,
     )
     return with_log(store, log, medium)
 

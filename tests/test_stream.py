@@ -55,10 +55,11 @@ from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.port_codec import encode
-from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.stream import Stream
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.delivering import Receiver
 from tests.faults import for_each_failure
 from tests.medium_tools import PortSpy, files
 from tests.stores import events_from, log_of, open_test_store, whole_records
@@ -99,7 +100,7 @@ class NanBuggy(Check):
         super().apply(entry)
 
 
-class Outbox(Notifier):
+class Outbox(Receiver):
     """Takes every notification, or none while `down`."""
 
     def __init__(self, *, down: bool = False) -> None:
@@ -108,19 +109,19 @@ class Outbox(Notifier):
     @override
     def notify(self, notification: Notification) -> list[Receipt]:
         if self.down:
-            raise RuntimeError("notifier is down")
+            raise RuntimeError("receiver is down")
         return [Receipt("ops", "", "")]
 
 
 def _open(
     medium: MemoryMedium | PortSpy | None = None,
     projections: Iterable[Projection] = (),
-    notifier: Notifier | None = None,
+    receiver: Receiver | None = None,
     clock: Callable[[], int] = lambda: AT,
     **settings: Any,
 ) -> TimeSeriesStore:
     medium = MemoryMedium() if medium is None else medium
-    return open_test_store(medium, projections, notifier, clock, **settings)
+    return open_test_store(medium, projections, receiver, clock, **settings)
 
 
 def _sent(replica: str, labels: Mapping[str, str] = CPU, cluster: str = "eu") -> dict[str, str]:
@@ -299,7 +300,6 @@ def _handed_out_up_to(next_id: int) -> MemoryMedium:
     with ingest.open_store_over(
         _KeepsDrops(medium, 32),
         (),
-        None,
         lambda: now[0],
         retention=Retention(ttl_ms=2),
         scrapers=None,
@@ -914,7 +914,7 @@ def _outage(store: TimeSeriesStore) -> ProblemOpen:
     """PROBLEM_OPEN of the log's newest DeliveryFailed."""
     lsn, fact = _events(store, DeliveryFailed)[-1]
     return ProblemOpen(
-        Problem(lsn, "delivery_failed", "notifier", lsn, fact.at, fact.error, None), 0
+        Problem(lsn, "delivery_failed", "deliver", lsn, fact.at, fact.error, None), 0
     )
 
 
@@ -967,7 +967,8 @@ def test_a_quarantine_that_opens_in_a_frame_is_told_before_its_acknowledgement()
 def test_a_quarantine_in_the_first_frame_is_told_before_its_acknowledgement() -> None:
     with _open(projections=[Buggy()]) as store:
         news = _news(Stream(store), _labelled((_host("a"), (1, 99.0), (2, POISON))))
-        _same(news, _quarantine(store, 1), NOTHING_OWED)
+        # What it decided before it failed stays owed.
+        _same(news, _quarantine(store, 1), Owed.Summary(1, _lsn(store, _host("a"), 1)))
 
 
 def test_a_new_stream_is_told_every_open_problem_also_after_a_restart() -> None:
@@ -994,7 +995,7 @@ def test_a_new_stream_is_told_every_open_problem_also_after_a_restart() -> None:
 
 def test_a_delivery_problem_opens_grows_and_closes() -> None:
     outbox = Outbox()
-    with _open(projections=[Buggy()], notifier=outbox) as store:
+    with _open(projections=[Buggy()], receiver=outbox) as store:
         stream = Stream(store)
         a, b = _host("a"), _host("b")
         assert _news(stream, _labelled((a, (1, 99.0)), (b, (1, 1.0)))) == [NOTHING_OWED]
@@ -1014,10 +1015,10 @@ def test_a_delivery_problem_opens_grows_and_closes() -> None:
 
 
 def test_a_problem_that_opens_is_told_before_the_one_that_closes_in_the_same_frame() -> None:
-    # The notifier is back and a check raises, both in one frame. A client that acts on
+    # The receiver is back and a check raises, both in one frame. A client that acts on
     # each frame as it comes never sees a moment without a problem.
     outbox = Outbox(down=True)
-    with _open(projections=[Buggy()], notifier=outbox) as store:
+    with _open(projections=[Buggy()], receiver=outbox) as store:
         stream = Stream(store)
         stream.take(_labelled((_host("a"), (1, 99.0))))
         outage = _outage(store).problem.id
@@ -1028,7 +1029,7 @@ def test_a_problem_that_opens_is_told_before_the_one_that_closes_in_the_same_fra
 
 def test_what_changed_between_two_frames_is_told_with_the_next_one_also_an_empty_one() -> None:
     outbox = Outbox(down=True)
-    with _open(projections=[Buggy()], notifier=outbox) as store:
+    with _open(projections=[Buggy()], receiver=outbox) as store:
         idle, busy = Stream(store), Stream(store)
         assert _news(idle) == [NOTHING_OWED]
         first = _news(busy, _labelled((_host("a"), (1, 99.0))))
@@ -1042,13 +1043,13 @@ def test_what_changed_between_two_frames_is_told_with_the_next_one_also_an_empty
 
 def test_a_problem_that_opened_and_closed_in_between_is_not_mentioned() -> None:
     outbox = Outbox()
-    with _open(projections=[Buggy()], notifier=outbox) as store:
+    with _open(projections=[Buggy()], receiver=outbox) as store:
         idle, busy = Stream(store), Stream(store)
         _news(idle)
         outbox.down = True
         busy.take(_labelled((_host("a"), (1, 99.0))))
         outbox.down = False
-        store.deliver()
+        store.roll_and_retain()
         assert len(_events(store, DeliveryRestored)) == 1
         assert _news(idle) == []
         [(opened, _)] = _events(store, DeliveryFailed)
@@ -1057,13 +1058,13 @@ def test_a_problem_that_opened_and_closed_in_between_is_not_mentioned() -> None:
 
 def test_a_problem_that_closed_and_opened_again_is_another_problem() -> None:
     outbox = Outbox(down=True)
-    with _open(projections=[Buggy()], notifier=outbox) as store:
+    with _open(projections=[Buggy()], receiver=outbox) as store:
         idle, busy = Stream(store), Stream(store)
         busy.take(_labelled((_host("a"), (1, 99.0))))
         first, owed = _outage(store), Owed.Summary(1, _lsn(store, _host("a"), 1))
         _same(_news(idle), first, owed)
         outbox.down = False
-        store.deliver()
+        store.roll_and_retain()
         outbox.down = True
         busy.take(_labelled((_host("a"), (2, 1.0))))
         # As many owed as before, and another one the oldest.
@@ -1074,9 +1075,9 @@ def test_a_problem_that_closed_and_opened_again_is_another_problem() -> None:
 
 def test_the_alerts_a_quarantine_holds_open_are_told_again_when_their_count_changes() -> None:
     # A check added while the store runs has an alert open once its receivers were
-    # told of it. The notifier is down as it fires and as it is quarantined.
+    # told of it. The receiver is down as it fires and as it is quarantined.
     outbox = Outbox(down=True)
-    with _open(notifier=outbox) as store:
+    with _open(receiver=outbox) as store:
         store.subscribe(Buggy())
         stream = Stream(store)
         news = _news(stream, _labelled((_host("a"), (1, 99.0), (2, POISON))))
@@ -1084,7 +1085,7 @@ def test_the_alerts_a_quarantine_holds_open_are_told_again_when_their_count_chan
         _same(news, _quarantine(store, 0), _outage(store), owed)
         outage = _outage(store).problem.id
         outbox.down = False
-        store.deliver()
+        store.roll_and_retain()
         # The same FACT with another count: it replaces what was told before.
         _same(_news(stream), _quarantine(store, 1), ProblemClosed(outage), NOTHING_OWED)
         assert _news(stream) == []
@@ -1122,10 +1123,10 @@ def test_a_cause_that_is_not_a_number_is_told_once() -> None:
 
 
 def test_an_idle_frame_costs_the_same_however_much_is_owed() -> None:
-    # `ingest` looks at what is owed for every frame, and has no notifier yet, so what is
+    # `ingest` looks at what is owed for every frame, and nobody delivers yet, so what is
     # owed only grows. It needs the count and the oldest, never the notifications.
     def held(owed: int) -> int:
-        with _open(projections=[Buggy()], notifier=Outbox(down=True)) as store:
+        with _open(projections=[Buggy()], receiver=Outbox(down=True)) as store:
             stream = Stream(store)
             fired = _labelled(*((_host(f"h{i}"), (1, 99.0)) for i in range(owed)))
             news = _news(stream, fired)
@@ -1143,7 +1144,7 @@ def test_an_idle_frame_costs_the_same_however_many_alerts_a_quarantined_check_cl
     # The alerts still open are counted. Going through the others is accepted, as a
     # quarantine is rare; a sorted copy of them is not.
     def held(closed: int) -> int:
-        with _open(projections=[Buggy()], notifier=Outbox()) as store:
+        with _open(projections=[Buggy()], receiver=Outbox()) as store:
             stream = Stream(store)
             hosts = [_host(f"h{i}") for i in range(closed)]
             stream.take(_labelled(*((host, (1, 99.0), (2, 1.0)) for host in hosts)))
@@ -1162,9 +1163,13 @@ def test_an_idle_frame_costs_the_same_however_many_alerts_a_quarantined_check_cl
 
 
 def test_the_status_of_a_healthy_store() -> None:
-    with _open(projections=[Buggy()]) as store:
+    with _open(projections=[Buggy()], receiver=Outbox()) as store:
         store.append(_host("a"), 1, 99.0)
         assert _status(store) == ([], {}, Owed.Summary(0, 0))
+    with _open(projections=[Buggy()]) as store:  # nobody delivers: owed, and no problem
+        lsn = store.append(_host("a"), 1, 99.0)
+        assert lsn is not None
+        assert _status(store) == ([], {}, Owed.Summary(1, lsn))
 
 
 def _status(store: TimeSeriesStore) -> tuple[list[Problem], dict[str, int], Owed.Summary]:

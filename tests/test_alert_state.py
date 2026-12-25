@@ -61,7 +61,7 @@ from gregoreo.facts.infrastructure.wal import (
     parse_records,
 )
 from gregoreo.facts.infrastructure.wire import encode_labels
-from gregoreo.ingest.application.delivery import Notifier
+from tests.delivering import Receiver
 from tests.hypothesis_profiles import examples
 from tests.stores import holds, open_disk_store
 
@@ -140,8 +140,8 @@ def test_whether_a_series_fires_is_its_phase_alone(state: SeriesState.Variant) -
 # --- a stored code 1 is refused, and the refusal changes nothing -------------
 
 
-class Receiving(Notifier):
-    """A notifier that sends everything to one person, so a delivery is recorded."""
+class Receiving(Receiver):
+    """A receiver that sends everything to one person, so a delivery is recorded."""
 
     @override
     def notify(self, notification: Notification) -> tuple[Receipt]:

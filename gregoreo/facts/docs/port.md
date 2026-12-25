@@ -3,8 +3,7 @@
 > Version 1. The Python side reads and writes its frames with
 > `facts/infrastructure/port_codec.py`; any other implementation is written from
 > this page and its vectors. `ingest` listens when it is started with
-> `--socket`. DELIVERED and DELIVERY_FAILED are planned: they are described
-> here, but until `ingest` takes them either one is an unknown kind (code 2).
+> `--socket`.
 
 The port is the one way into `ingest`. A client (the gateway, `deliver`) opens
 a connection and reports facts, one after another. `ingest` decides which of
@@ -34,7 +33,7 @@ are written from this page, never from the output of a program.
   settled.
 - **Settled**: durable in the WAL, or needing no write, or refused. A settled
   fact never has to be sent again.
-- **Refusal**: a fact `ingest` will never accept as sent. It has a place in
+- **Refusal**: a fact `ingest` does not accept as sent. It has a place in
   its frame, a code and a text.
 - **Series id**: the number `ingest` gave a series, the same as in the WAL. The
   client sends it in place of the labels.
@@ -123,8 +122,8 @@ again on a new stream (see "When the stream ends") or left to their source.
 | Kind | Name | From |
 |---|---|---|
 | 1 | SAMPLES | client |
-| 2 | DELIVERED (planned) | client |
-| 3 | DELIVERY_FAILED (planned) | client |
+| 2 | DELIVERED | client |
+| 3 | DELIVERY_FAILED | client |
 | 4 | LABELLED_SAMPLES | client |
 | 128 | ACKNOWLEDGED | `ingest` |
 | 129 | STREAM_ENDED | `ingest` |
@@ -215,7 +214,7 @@ sample, so labels alone define nothing.
 Each sample is one fact, numbered series by series. The same labels may stand in
 a frame more than once.
 
-### DELIVERED (2), planned
+### DELIVERED (2)
 
 COUNT `u32`, then COUNT facts. Each says that one notification went out:
 
@@ -240,16 +239,35 @@ Any other ABOUT is code 4. FACT is copied from the audit and never interpreted
 by the client. It is an LSN today, and `ingest` relies on its order. Several
 notifications can share it, so only all the fields together name one.
 
+GROUP is copied from the audit too: in the order of its names' bytes, no name twice, and
+empty for a check that groups by nothing. Unlike the labels of a sample, which `ingest`
+judges as their sender gave them, one out of order or with a repeated name is code 4: only a
+bug makes it.
+
 The state the alert reached is not sent. `ingest` knows it from what it owes
 and writes it into the fact.
 
 RECIPIENT, CHANNEL, TARGET and REFERENCE are at most 1,024 bytes each, CHECK and
-CHECK_VERSION at most 255, and RECEIPT_COUNT at most 16; more is code 4. So every
-`Delivered` fits a frame. It is never refused for its size: `ingest` writes a
-large one across several records. Otherwise a notification that went out could
-never be recorded, and would be sent again at every start.
+CHECK_VERSION at most 255, and RECEIPT_COUNT at most 16; more is code 4. `ingest`
+does not start with a check of a longer name.
 
-### DELIVERY_FAILED (3), planned
+GROUP has no bound of its own, so a delivery may fit no frame. A check has one label in
+GROUP for each that it groups by, empty where the series has none, and an alert that a new config
+finds firing is in the audit alone, where no record of the log bounds it. Such a delivery cannot be
+reported, and `ingest` would refuse it with code 12 if it could. The client sends no frame for it
+and goes on with the next; the notification stays owed. The same goes for a DELIVERY_FAILED.
+
+A sink shortens the fields of its receipt to that limit itself, before it returns the
+receipt. A receipt is evidence of who was told. A field that is cut still says so, while a report
+that is refused for its length means that the notification is told again.
+
+`ingest` writes a large delivery across several records, cut between receipts. One is too
+large all the same when its name leaves no room in a record for its largest receipt, which
+takes a GROUP of about 60 KiB. It is refused with code 12, the facts beside it are taken, and
+the notification stays owed. Reported with smaller receipts it is accepted, unless the name
+alone fills a record: then every DELIVERED of it gets code 12, one with no receipts included.
+
+### DELIVERY_FAILED (3)
 
 COUNT `u32`, then COUNT facts. Each says that sending one notification failed:
 
@@ -262,8 +280,17 @@ COUNT `u32`, then COUNT facts. Each says that sending one notification failed:
 
 The client cuts the two texts. A longer one is code 4.
 
-`ingest` writes only the first failure of an outage. The others are settled
-without a write.
+**The delivery problem.** A DELIVERY_FAILED that is written opens it (PROBLEM_OPEN with ABOUT 1 and
+SUBJECT `deliver`), and any accepted DELIVERED closes it, whichever notification that names. So a client
+reports what went out first and the failure last, and sends no DELIVERED of a later
+notification until its sink works again. A client that reports the failure of the fifth of ten first, and then
+the four that went out, closes the problem it has just opened: `/status` is 200 while its receiver is
+down, until something has been owed for 60 seconds. An exchange in
+`tests/vectors/port/exchanges/` shows a failure that opens the problem and a delivery that closes it.
+
+`ingest` writes only the first failure while the problem is open. The others are settled
+without a write. So only one that would be written can be too large for the log (code 12);
+the next one that is owed then takes its place.
 
 ### ACKNOWLEDGED (128)
 
@@ -325,12 +352,17 @@ fits a frame: a refusal without a text takes 8 bytes and no fact takes fewer tha
 | 9 | too old | both kinds of samples |
 | 10 | too far in the future | both kinds of samples |
 | 11 | a time the log cannot hold | both kinds of samples |
-| 12 | too large for the log | both kinds of samples |
+| 12 | too large for the log | both kinds of samples, DELIVERED, DELIVERY_FAILED |
 | 13 | the notification is not owed | DELIVERED, DELIVERY_FAILED |
 | 14 | the series was dropped, its id is no longer in use | SAMPLES |
 
-A refusal is permanent, also with a code the client does not know, except code
-14. Code 13 is
+A refusal is permanent, also with a code the client does not know, with two exceptions:
+code 14, and code 12 of a DELIVERY_FAILED. The latter is about the state of `ingest` as well
+as the bytes: with a delivery problem open the same failure is accepted, as nothing is
+written of it. The client does nothing about it. It does not repeat the failure for its own
+sake, and reports the next one as any other.
+
+Whether a notification is owed (13) is judged before the size (12). Code 13 is
 what a repeated `Delivered` gets: `ingest` cannot tell "already delivered" from
 "never owed", as it does not keep every delivery for ever. `deliver` treats the
 notification as done.
@@ -413,7 +445,7 @@ moment without a problem while one replaces another.
 | FACT | `u64` | the fact that opened the problem; names it |
 | ABOUT | `u8` | 0: a quarantined check, 1: delivery |
 | AT | `i64` | when, wall clock |
-| SUBJECT | `str` | the check's identity (`name@version`), or `notifier` |
+| SUBJECT | `str` | the check's identity (`name@version`), or `deliver` |
 | ERROR_TYPE | `str`, at most 128 characters | |
 | ERROR_MESSAGE | `str`, at most 512 characters | |
 | OPEN_ALERTS | `u32` | alerts held open by the quarantine; 0 for delivery |
@@ -490,7 +522,8 @@ mention of HTTP.
   gateway.
 - `/health`: a frame with no facts was acknowledged in time.
 - `/status`: 200 when no problem is open, 503 when one is, and 503 when there is
-  no stream or its state is not complete yet.
+  no stream or its state is not complete yet. 503 also when COUNT has been above 0 and
+  OLDEST the same for 60 seconds: that notification does not go out. The gateway measures that itself, over all its streams.
 - What the gateway looks labels up by is its own choice. The sender's bytes are the
   fastest: a series known to the stream is then neither decoded nor compared label by
   label. The reference uses the decoded pairs, in the sender's order.

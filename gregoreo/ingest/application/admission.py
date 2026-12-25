@@ -26,6 +26,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.audit import DecidingSample
 from gregoreo.facts.domain.checks.decisions import Decision
+from gregoreo.facts.domain.owed import NotOwed
 from gregoreo.facts.domain.port import RefusalCode
 from gregoreo.facts.domain.scraping import (
     MissingClusterLabel,
@@ -56,15 +57,16 @@ _CODES: dict[type[Exception], RefusalCode] = {
     TooFarInFuture: RefusalCode.TOO_FAR_IN_FUTURE,
     TimeOutOfRange: RefusalCode.TIME_OUT_OF_RANGE,
     TooLargeForTheLog: RefusalCode.TOO_LARGE,
+    NotOwed: RefusalCode.NOT_OWED,
 }
 
 
 def refusal_code(error: Exception) -> RefusalCode:
-    """The port's code for a refused sample's error; TypeError for one that is no
+    """The port's code for a refused fact's error; TypeError for one that is no
     refusal of the table.
 
-    No code stands for "something else": a client never sends a refused sample
-    again, so a bug reported to it as a refusal would lose the sample in silence.
+    No code stands for "something else": a client never sends a refused fact
+    again, so a bug reported to it as a refusal would lose the fact in silence.
     """
     code = _CODES.get(type(error))
     if code is None:

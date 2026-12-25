@@ -1,5 +1,6 @@
 """`docker compose up`, as README.md tells a reader to run it: four containers, and a
-sample that goes in at the gateway comes out of `query` (docs/adr/0081).
+sample that goes in at the gateway comes out of `query`, and its alert out of `deliver`
+(docs/adr/0081, docs/adr/0083).
 
 compose.yaml as it is, but for the two things a second gregoreo on the host needs apart:
 the config directory, and the host's ports, any free ones. The project has a name of its
@@ -18,8 +19,8 @@ from typing import Any
 import pytest
 
 from tests.containers.test_compose_guard_real import ROOT, needs_compose
-from tests.ingest_process import series, write
-from tests.test_end_to_end import CHECK, SERIES
+from tests.ingest_process import series, status, write
+from tests.test_end_to_end import CHECK, HEALTHY, SERIES
 from tests.test_query_http import get
 
 pytestmark = pytest.mark.containers
@@ -110,8 +111,18 @@ def test_a_sample_goes_through_the_stack_before_and_after_ingest_is_made_anew(
 
         return _until(episode, f"an episode that is {which}")
 
+    def journaled() -> list[str]:
+        """The states that the check's one alert went to, by `deliver`'s journal."""
+        lines = compose("exec", "-T", "deliver", "cat", "/journal/journal.jsonl").splitlines()
+        return [json.loads(line)["to"] for line in lines]
+
+    def nothing_owed() -> bool | None:
+        return status(gateway) == (200, HEALTHY) or None
+
     sent(start, 0.95)
     opened = shown("opened")["opened"]
+    _until(nothing_owed, "the alert to be delivered")
+    assert journaled() == ["firing"]
     first = compose("ps", "--quiet", "ingest")
 
     compose("up", "--detach", "--force-recreate", "--no-deps", "ingest")
@@ -119,5 +130,8 @@ def test_a_sample_goes_through_the_stack_before_and_after_ingest_is_made_anew(
     sent(start + 15_000, 0.5)
     # Only a log that outlived the first container has an alert for this sample to close.
     assert shown("closed")["opened"] == opened
+    # And `deliver`, which was not started again, reports to the new `ingest`.
+    _until(nothing_owed, "its end to be delivered")
+    assert journaled() == ["firing", "ok"]
     running = compose("ps", "--services", "--status", "running")
     assert set(running.split()) == {"ingest", "gateway", "query", "deliver"}

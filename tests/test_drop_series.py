@@ -43,13 +43,14 @@ from gregoreo.facts.infrastructure.event_log import Encoded, RecordType
 from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
-from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.ports import EventLog
 from gregoreo.ingest.domain.registry import DuplicateSeries, SeriesRegistry
 from gregoreo.ingest.infrastructure.catalog_writer import CatalogWriter
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import medium_tools, restart_tools
+from tests.delivering import Receiver, delivering
 from tests.faults import for_each_failure
 from tests.stores import (
     FullReplay,
@@ -87,7 +88,7 @@ def store_on(
     m: MemoryMedium,
     clock: Clock,
     checks: Iterable[Projection] = (),
-    notifier: Notifier | None = None,
+    receiver: Receiver | None = None,
     *,
     segment_size: int = 1 << 20,
     retention: Retention | None = None,
@@ -97,13 +98,16 @@ def store_on(
     shard_log = log(m, segment_size, new_log_id=lambda: LOG)
     try:
         return with_log(
-            TimeSeriesStore(
-                shard_log,
-                list(checks),
-                notifier,
-                clock=clock,
-                retention=retention,
-                scrapers=scrapers,
+            delivering(
+                TimeSeriesStore(
+                    shard_log,
+                    list(checks),
+                    clock=clock,
+                    retention=retention,
+                    scrapers=scrapers,
+                ),
+                receiver,
+                clock,
             ),
             shard_log,
             m,
@@ -134,8 +138,8 @@ def _log_only(m: Medium, *, full_read: bool = False) -> LogWriter:
 
 
 def test_drop_series_closes_the_alert_and_says_so() -> None:
-    clock, notifier = Clock(1_000), restart_tools.Notifier()
-    with store_on(MemoryMedium(), clock, [Check("hot", CPU, 50.0)], notifier) as s:
+    clock, receiver = Clock(1_000), restart_tools.Receiver()
+    with store_on(MemoryMedium(), clock, [Check("hot", CPU, 50.0)], receiver) as s:
         s.append(host("a"), 1, 99.0)
         s.append(host("b"), 1, 10.0)
         clock.now = 2_000
@@ -143,11 +147,11 @@ def test_drop_series_closes_the_alert_and_says_so() -> None:
         [drop] = _drops(s)
     assert dropped == [(SeriesId(1), Labels.of(host("a")))]
     assert drop.event == SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "decommissioned", 2_000)
-    assert [(n.to_state, n.cause) for n in notifier.sent] == [
+    assert [(n.to_state, n.cause) for n in receiver.sent] == [
         (FIRING, Cause.SAMPLE),
         (OK, Cause.SERIES_DROPPED),
     ]
-    closed = notifier.sent[1]
+    closed = receiver.sent[1]
     assert (closed.value, closed.lsn, closed.timestamp) == (None, drop.lsn, 2_000)
     assert (closed.series_id, closed.labels) == (SeriesId(1), Labels.of(host("a")))
 
@@ -166,7 +170,7 @@ def test_an_empty_matcher_is_refused_and_nothing_is_written() -> None:
 @pytest.mark.parametrize("matcher", [{"host": "z"}, {"host": "a", "dc": "x"}, {"__name__": "mem"}])
 def test_no_match_writes_nothing(matcher: dict[str, str]) -> None:
     m = MemoryMedium()
-    with store_on(m, Clock(), [Check("hot", CPU, 50.0)], restart_tools.Notifier()) as s:
+    with store_on(m, Clock(), [Check("hot", CPU, 50.0)], restart_tools.Receiver()) as s:
         s.append(host("a"), 1, 99.0)
         before = medium_tools.files(m)
         assert s.drop_series(matcher, "nothing there") == []
@@ -205,8 +209,8 @@ def test_the_same_labels_after_a_drop_are_a_new_series() -> None:
     # starts it from initial(), and its alert opens again after
     # debounce, as for any new series.
     hot = Check("hot", CPU, 50.0, debounce=Duration(2))
-    notifier = restart_tools.Notifier()
-    with store_on(MemoryMedium(), Clock(), [hot], notifier) as s:
+    receiver = restart_tools.Receiver()
+    with store_on(MemoryMedium(), Clock(), [hot], receiver) as s:
         s.append(host("a"), 1, 99.0)
         s.append(host("a"), 3, 99.0)  # FIRING
         s.drop_series({"host": "a"}, "")
@@ -218,7 +222,7 @@ def test_the_same_labels_after_a_drop_are_a_new_series() -> None:
         assert state is not None
         assert state.phase is SeriesPhase.PENDING
         s.append(host("a"), 4, 99.0)
-    assert [(n.to_state, n.cause, n.series_id) for n in notifier.sent] == [
+    assert [(n.to_state, n.cause, n.series_id) for n in receiver.sent] == [
         (FIRING, Cause.SAMPLE, SeriesId(1)),
         (OK, Cause.SERIES_DROPPED, SeriesId(1)),
         (FIRING, Cause.SAMPLE, SeriesId(2)),
@@ -239,24 +243,24 @@ def test_an_undelivered_firing_then_a_drop_delivers_both_in_order() -> None:
         owed = [(n.to_state, n.cause) for n in s.owed if isinstance(n, AlertTransition)]
         assert owed == [(FIRING, Cause.SAMPLE), (OK, Cause.SERIES_DROPPED)]
     for log in (LogWriter, FullReplay):
-        notifier = restart_tools.Notifier()
-        with store_on(m.crash(), Clock(), hot(), notifier, log=log):
+        receiver = restart_tools.Receiver()
+        with store_on(m.crash(), Clock(), hot(), receiver, log=log):
             pass
-        assert [(n.to_state, n.cause) for n in notifier.sent] == owed
+        assert [(n.to_state, n.cause) for n in receiver.sent] == owed
 
 
 def test_one_drop_closing_two_groups_goes_out_by_group_not_by_id() -> None:
     # The check emits a drop's closings in series-ID order (b, defined
     # first, then a); the store delivers by (LSN, closings first, identity,
     # group), so a's group goes first, as it would on every recovery path.
-    notifier = restart_tools.Notifier()
+    receiver = restart_tools.Receiver()
     hot = Check("hot", CPU, 50.0, independent_by=["host"])
-    with store_on(MemoryMedium(), Clock(), [hot], notifier) as s:
+    with store_on(MemoryMedium(), Clock(), [hot], receiver) as s:
         s.append(host("b"), 1, 99.0)
         s.append(host("a"), 1, 99.0)
         assert _hosts(s) == {"b": SeriesId(1), "a": SeriesId(2)}
         s.drop_series(CPU, "")
-    closings = [n for n in notifier.sent if n.cause is Cause.SERIES_DROPPED]
+    closings = [n for n in receiver.sent if n.cause is Cause.SERIES_DROPPED]
     assert [dict(n.group.pairs) for n in closings] == [{"host": "a"}, {"host": "b"}]
     assert closings[0].lsn == closings[1].lsn
 
@@ -266,8 +270,8 @@ def test_a_drop_for_a_warming_up_check_sends_nothing() -> None:
     # decisions about the past, whether the check is subscribed or new in
     # the config at a restart.
     m = MemoryMedium()
-    notifier = restart_tools.Notifier()
-    with store_on(m, Clock(), [], notifier) as s:
+    receiver = restart_tools.Receiver()
+    with store_on(m, Clock(), [], receiver) as s:
         s.append(host("a"), 1, 99.0)
         s.append(host("b"), 1, 10.0)
         s.drop_series({"host": "a"}, "")
@@ -276,17 +280,17 @@ def test_a_drop_for_a_warming_up_check_sends_nothing() -> None:
         assert list(hot.states()) == [SeriesId(2)]
         assert s.owed == ()
         s.append(host("b"), 2, 10.0)  # its route is there, a's is gone
-    assert notifier.sent == []
-    with store_on(m.crash(), Clock(), [Check("hot", CPU, 50.0)], notifier):
+    assert receiver.sent == []
+    with store_on(m.crash(), Clock(), [Check("hot", CPU, 50.0)], receiver):
         pass
-    assert notifier.sent == []
+    assert receiver.sent == []
 
 
 def test_a_drop_split_into_records_survives_a_crash_between_them() -> None:
     # Whatever records of a split drop are durable, the recovered store
     # has dropped exactly their series; a second command drops the rest.
     def scenario(m: MemoryMedium) -> None:
-        with store_on(m, Clock(), [], restart_tools.Notifier()) as s:
+        with store_on(m, Clock(), [], restart_tools.Receiver()) as s:
             for name in ("a", "b", "c"):
                 s.append(host(name), 1, 1.0)
             s.drop_series(CPU, _ONE_PER_RECORD)
@@ -432,16 +436,16 @@ def test_a_note_too_big_for_any_record_is_refused_before_anything_is_written() -
 
 def test_every_failure_around_a_drop_recovers_without_losing_or_inventing() -> None:
     # append, a FIRING, the drop (its record, then its catalog entry), the
-    # delivery round, a roll. After any crash the drop is either not there
+    # report of its closing, a roll. After any crash the drop is either not there
     # at all (no record: a is alive, its FIRING owed or delivered) or whole
     # (a gone, the closing owed or delivered); never the catalog alone,
     # which recovery would refuse.
-    notifier = restart_tools.Notifier()
+    receiver = restart_tools.Receiver()
 
     def scenario(m: MemoryMedium) -> None:
-        nonlocal notifier
-        notifier = restart_tools.Notifier(fail_on=(2,))  # the closing waits a round
-        with store_on(m, Clock(5), [Check("hot", CPU, 50.0)], notifier, segment_size=64) as s:
+        nonlocal receiver
+        receiver = restart_tools.Receiver(fail_on=(2,))  # the closing waits a turn
+        with store_on(m, Clock(5), [Check("hot", CPU, 50.0)], receiver, segment_size=64) as s:
             s.append(host("a"), 1, 99.0)
             s.append(host("b"), 1, 10.0)
             s.drop_series({"host": "a"}, "")
@@ -452,7 +456,7 @@ def test_every_failure_around_a_drop_recovers_without_losing_or_inventing() -> N
             records = list(log_of(s).replay(0))
             assert all(isinstance(n, AlertTransition) for n in s.owed)  # no check removed
             owed = {(n.to_state, n.cause, n.lsn) for n in s.owed if isinstance(n, AlertTransition)}
-            sent = {(n.to_state, n.cause, n.lsn) for n in notifier.sent}
+            sent = {(n.to_state, n.cause, n.lsn) for n in receiver.sent}
             hosts = _hosts(s)
         fired = [
             r.lsn
@@ -693,7 +697,7 @@ def _stale_snapshot(stale: str) -> MemoryMedium:
     """A log whose snapshot after a's drop still holds a, in a check or in the newest times."""
     m = MemoryMedium()
     hot = Check("hot", CPU, 50.0)
-    with store_on(m, Clock(), [hot], restart_tools.Notifier()) as s:
+    with store_on(m, Clock(), [hot], restart_tools.Receiver()) as s:
         newest = {
             SeriesId(1): (Sample(1, 99.0), written(s, host("a"), 1, 99.0)),
             SeriesId(2): (Sample(1, 10.0), written(s, host("b"), 1, 10.0)),
@@ -701,8 +705,8 @@ def _stale_snapshot(stale: str) -> MemoryMedium:
         held = hot.snapshot()
         s.drop_series({"host": "a"}, "")
     m, hot = m.crash(), Check("hot", CPU, 50.0)
-    # Restarted with a limit the next round passes, so it rolls.
-    with store_on(m, Clock(), [hot], restart_tools.Notifier(), segment_size=1) as s:
+    # Restarted with a limit the next batch passes, so it rolls.
+    with store_on(m, Clock(), [hot], restart_tools.Receiver(), segment_size=1) as s:
         if stale == "check":
             vars(hot)["snapshot"] = lambda: held
         else:

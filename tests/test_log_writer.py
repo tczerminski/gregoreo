@@ -48,10 +48,10 @@ from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import DEFAULT_SEGMENT_SIZE
-from gregoreo.ingest.application.delivery import Notifier
 from gregoreo.ingest.infrastructure.compaction import Compaction
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import medium_tools
+from tests.delivering import Receiver, delivering, report_all
 from tests.faults import for_each_failure
 from tests.log_tools import CATALOG, CPU, compact, rolled_log, segment_records
 from tests.log_tools import cataloged as _catalog
@@ -141,7 +141,7 @@ def test_segment_size_must_be_positive() -> None:
         LogWriter(MemoryMedium(), segment_size=0)
 
 
-def test_the_store_rolls_once_per_batch_after_its_delivery_round() -> None:
+def test_the_store_rolls_once_per_batch_after_its_facts_and_never_at_a_report() -> None:
     calls: list[str] = []
 
     class Spy(LogWriter):
@@ -164,7 +164,7 @@ def test_the_store_rolls_once_per_batch_after_its_delivery_round() -> None:
                 SegmentCompacted,
             )
         ](self, event: E) -> list[Recorded[E]]:
-            calls.append("delivered")
+            calls.append("fact")
             return super().append(event)
 
         @override
@@ -172,22 +172,23 @@ def test_the_store_rolls_once_per_batch_after_its_delivery_round() -> None:
             calls.append("roll")
             return super().roll(snapshot)
 
-    class Nobody(Notifier):
-        @override
-        def notify(self, notification: Notification) -> list[Receipt]:
-            return []
-
     check = Check("hot", CPU, threshold=10)
-    store = TimeSeriesStore(Spy(MemoryMedium()), [check], Nobody())
+    store = TimeSeriesStore(Spy(MemoryMedium()), [check])
     calls.clear()
     store.append(CPU, 1, 1.0)
-    assert calls == ["events", "roll"]  # no transition, no delivery round
+    assert calls == ["events", "roll"]  # no transition
     calls.clear()
     store.append(CPU, 2, 99.0)
-    # Never inside a batch or a round, and after the round: the snapshot
-    # taken at the roll holds the state after the whole batch and its
-    # delivery (docs/adr/0027).
-    assert calls == ["events", "delivered", "roll"]
+    # Never inside a batch: the snapshot taken at the roll holds the state after the
+    # whole batch, what it owes included (docs/adr/0027). Nothing is sent, so no fact
+    # of a delivery stands between the two.
+    assert calls == ["events", "roll"]
+    calls.clear()
+    # A report is a fact, and rolls nothing: the next batch does.
+    assert len(report_all(store)) == 1
+    assert calls == ["fact"]
+    store.append(CPU, 3, 99.0)
+    assert calls == ["fact", "events", "roll"]
 
 
 def test_delivered_records_go_to_the_active_segment() -> None:
@@ -302,12 +303,12 @@ def test_open_memory_store_passes_the_clock_and_closes_on_failure() -> None:
     m = MemoryMedium()
     check = Check("hot", CPU, threshold=10)
 
-    class Operator(Notifier):
+    class Operator(Receiver):
         @override
         def notify(self, notification: Notification) -> list[Receipt]:
             return [Receipt("ops", "", "")]
 
-    with open_memory_store(m, [check], Operator(), clock=lambda: 42) as s:
+    with delivering(open_memory_store(m, [check], clock=lambda: 42), Operator(), lambda: 42) as s:
         s.append(CPU, 1, 99.0)
     log = _recovered(m)
     (delivered,) = [r.event for r in log.replay(0) if isinstance(r.event, Delivered)]

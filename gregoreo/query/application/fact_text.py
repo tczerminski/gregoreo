@@ -20,11 +20,11 @@ from gregoreo.query.application.evidence import (
 from gregoreo.query.application.facts import (
     CheckQuarantinedRow,
     ConfigAppliedRow,
+    DeliveredReceipt,
     DeliveredRow,
     DeliveryFailedRow,
     FactRow,
     LabelsObject,
-    RoundDelivery,
     ScrapersConfigAppliedRow,
     TransitionRow,
 )
@@ -76,7 +76,7 @@ def series_text(labels: LabelsObject) -> str:
     return f"{name}{{{rest}}}"
 
 
-def receiver_words(row: RoundDelivery | EpisodeDelivery) -> list[str]:
+def receiver_words(row: DeliveredReceipt | EpisodeDelivery) -> list[str]:
     """Whom the delivery told, by the fields its receipt has: a sender may name nobody
     but a webhook, and a word for a field left empty would read as a hole ("to  via").
     "to" leads to whom, or with nobody and no channel named, to where. The reference is
@@ -138,7 +138,7 @@ def parts(row: Row) -> list[str]:
                 parts = _then(parts, ";", [change["note"]])
         return parts
 
-    def _told(row: RoundDelivery | DeliveryRow) -> str:
+    def _told(row: DeliveredReceipt | DeliveryRow) -> str:
         """Who was told of which decision, or that nobody was."""
         said = " ".join([row["state"], row["identity"], *receiver_words(row)])
         reference = f", ref {row['reference']}" if row["reference"] else ""

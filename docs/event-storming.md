@@ -16,8 +16,8 @@ commands from `TimeSeriesStore`.
 | 🧍 pale yellow | actor | Prometheus / vmagent, operator, receiver |
 
 A dashed border means planned, not built yet: escalations, cold storage,
-the `compact`, `downsample`, `audit` and `deliver` processes reporting
-events to `ingest` (`deliver` exists and only journals), hash-linked
+the `compact`, `downsample` and `audit` processes, `deliver` reporting more than
+deliveries to `ingest`, hash-linked
 audit chunks, the query side's PromQL (ADR 0032, ADR 0019 and ADR 0031,
 amendments of 2026-12-13), the check language
 with its watermark and config compiler (ADR 0044), notification adapters,
@@ -29,7 +29,7 @@ names the earlier facts that caused it. A derived fact (decided while
 another fact was applied) cites a trigger in the same record (today
 `BACK`, a decision's sample) and, for kinds that need them, context roles
 further back (an escalation's `awaited_since`); a reported fact
-(reported by a client of the ingest port, such as a planned `Delivered`) has no
+(reported by a client of the ingest port, such as a `Delivered`) has no
 trigger, only context roles (the notification it delivered). A sample is
 a root. Evidence (a debounce window), the definition in force and actors
 are not edges. Today only a decision's edge to its sample is recorded;
@@ -79,8 +79,8 @@ older sample is refused as late (`OutOfOrderSample`), live and after a
 restart alike.
 
 The ingest port, on a Unix domain socket (`--socket`), is the only way in: a client
-reports samples in frames. `PortServer` reads them, and a `Stream`, one per connection,
-makes each frame one `append_batch`
+reports samples in frames, or deliveries (section 2). `PortServer` reads them, and a
+`Stream`, one per connection, makes each frame of samples one `append_batch`
 ([port.md](../gregoreo/facts/docs/port.md), ADR 0079). Before it acknowledges a
 frame, the `Stream` tells its client what changed in the open problems and in what
 is owed (section 8).
@@ -124,7 +124,7 @@ flowchart LR
   reporter([client of the ingest port]):::actor --> portserver{{"serve, PortServer: one whole frame per client in turn; a client with an unsent acknowledgement is not read; the log fails → exit 70 at once, no acknowledgement"}}:::policy
   gatewayhttp --> gateway{{"IngestStream (gateway): a request → frames, one in flight; all settled → accepted or some refused; an end, silence or a dropped series → unsettled, the sender repeats; a blamed frame → never sent again"}}:::policy
   gateway --> portserver
-  portserver --> stream{{"Stream: each frame one append_batch; samples by id get their labels back; a frame that does not follow the page → the stream ends, nothing written"}}:::policy
+  portserver --> stream{{"Stream: each frame of samples one append_batch; samples by id get their labels back; a frame that does not follow the page → the stream ends, nothing written"}}:::policy
   stream --> append[append_batch]:::command
   append --> scraping{{"scraping cluster: the leader's sample → accept, replica label removed; no leader, or the leader silent past failover_timeout → elect the sender; another replica's → drop, acknowledged as settled"}}:::policy
   scraping --> leaders[ScrapingLeaders]:::aggregate
@@ -167,16 +167,17 @@ Which notifications still have to go out is one machine, `Owed`, by the
 notification's name ([owed.md](../gregoreo/facts/docs/owed.md), ADR 0082). `ingest`
 feeds it with the WAL's facts, `query` and `deliver` with the audit's. A delivery
 enters by two commands of the store only, `report_delivered` and
-`report_delivery_failed`; the round is a loop that calls them.
+`report_delivery_failed`. A `Stream` of the ingest port calls them for a client's frame.
+`ingest` sends nothing itself.
 
-`deliver` exists, minimal (ADR 0065): its `Deliverer` follows `audit.log`
-read-only, through its `AuditSource` port, folds each poll into `Owed`, and
-hands what is still owed to its
-`NotificationSink` port, today the `Journal` (one synced line each),
-resuming after the journal's last line. It reports nothing back yet.
-Planned: delivery moves to `deliver` alone, which reports `Delivered`
-back to `ingest`, the single writer, through the ingest port over UDS.
-That keeps every wall-clock timer (retries) out of `ingest`,
+`deliver` (ADR 0065, ADR 0083): its `Deliverer` follows `audit.log`
+read-only, through its `AuditSource` port, folds it into `Owed`, and
+hands a portion of what is owed to its
+`NotificationSink` port, today the `Journal` (one synced line each). It reports the portion
+through its `Reports` port, today `PortReports`, to `ingest`, the single writer, which
+records `Delivered` or `DeliveryFailed`. The audit brings the `Delivered` back to `deliver`, so
+a start goes on from what is owed.
+Sending outside `ingest` keeps every wall-clock timer (retries) out of `ingest`,
 whose checks run on data time (ADR 0032's amendment of 2026-12-13);
 later escalations are checks timed by the wall-clock ticks `deliver`
 reports (ADR 0044).
@@ -190,25 +191,24 @@ paged, and who was on call at any past LSN, is a fold over the log.
 
 ```mermaid
 flowchart LR
-  owed[Owed: decided, neither delivered nor superseded]:::aggregate --> deliver[deliver: a round]:::command
-  decided[AlertTransition · CheckRemoved]:::event --> owed
+  decided[AlertTransition · CheckRemoved]:::event --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
   decided --> supersede{{"a check's closing → supersedes all that is owed of that check in that version"}}:::policy
   supersede --> owed
   quarantined[CheckQuarantined]:::event --> supersedealerts{{"a check's quarantine → supersedes the alerts owed of it from its failed LSN on; a closing stays"}}:::policy
   supersedealerts --> owed
   delivered --> owed
-  deliver --> notifier[notifier]:::aggregate
-  notifier --> receiver([receiver: pager, chat, webhook]):::actor
-  notifier -- sent --> reportdelivered[report_delivered]:::command
-  reportdelivered --> delivered[Delivered, by name]:::event
+  reportdelivered[report_delivered]:::command --> delivered[Delivered, by name]:::event
   delivered --> open[OpenAlerts]:::aggregate
-  notifier -. failed .-> reportfailed[report_delivery_failed]:::command
-  reportfailed --> retry{{"not delivered → stays owed, sent again next round; while no delivery problem is open, also writes DeliveryFailed (section 8)"}}:::policy
-  retry --> deliver
+  reportfailed[report_delivery_failed]:::command --> stays{{"not delivered → stays owed; while no delivery problem is open, also writes DeliveryFailed (section 8)"}}:::policy
+  stays --> owed
+  client([client of the ingest port]):::actor --> stream{{"Stream: a frame of DELIVERED or DELIVERY_FAILED → one report; not owed → refused, 13; too large for the log → refused, 12, and stays owed"}}:::policy
+  stream --> reportdelivered
+  stream --> reportfailed
   delivered --> escalate{{"escalation check over delivery facts: no ack within N wall-clock ticks → escalate"}}:::planned
   ticks[WallClockTicked, reported by deliver]:::planned --> escalate
   escalate --> escalated[Escalated]:::planned
-  notifier -.-> adapters[notification adapters: SMTP, webhook, Slack, PagerDuty, Opsgenie, gregoreo]:::planned
+  auditowed -.-> adapters[notification adapters: SMTP, webhook, Slack, PagerDuty, Opsgenie, gregoreo]:::planned
+  adapters -.-> receiver([receiver: pager, chat, webhook]):::actor
   oncall([on-call lead]):::actor -.-> override[override: this person instead, from then until then]:::planned
   override -.-> schedule[on-call schedule: layers, final timeline, who is on call now]:::planned
   schedule -.-> policy[escalation policy: levels, timeouts; acknowledge, resolve]:::planned
@@ -216,10 +216,14 @@ flowchart LR
   policy -.-> adapters
   audited[TransitionEntry · CheckRemovedEntry · DeliveredEntry · CheckQuarantinedEntry in audit.log]:::event --> follow[Deliverer.poll, through AuditSource]:::command
   follow --> auditowed[Owed, folded from the audit]:::aggregate
-  auditowed --> journalit{{"whenever a poll is folded → journal what is still owed after the journal's last audit position"}}:::policy
+  auditowed --> journalit{{"nothing in flight, the audit read to its end → hand on the oldest owed, at most 100 and one frame, the first whatever its size"}}:::policy
   journalit --> journal[Journal: one synced line per notification]:::read
   journal --> reader([reader of the journal: the end-to-end test, an operator]):::actor
-  journal -.-> reported[Delivered, reported through the ingest port over UDS]:::planned
+  journalit --> settle[Reports.settle: what went out, or what failed, through the ingest port]:::command
+  settle --> stream
+  settle --> again{{"not acknowledged → report the same portion at the next poll, hand on nothing more"}}:::policy
+  again --> settle
+  settle -- acknowledged or refused --> auditowed
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
@@ -415,7 +419,9 @@ Only transitions are facts. `Problems` is a projection of them (live and on
 replay, and part of the snapshot), `StatusView` is its read model, and
 the audit keeps them past retention. A client of the ingest port is told that
 view in its stream, before each acknowledgement that follows a change (ADR 0079). The
-gateway makes `/status` of it, "unknown" when `ingest` does not answer.
+gateway makes `/status` of it, "unknown" when `ingest` does not answer. That a notification
+does not go out is no fact: the gateway's `OwedWatch` sees it, when the oldest one owed has been
+the same for 60 seconds.
 
 ```mermaid
 flowchart LR
@@ -434,6 +440,8 @@ flowchart LR
   problems --> view[StatusView, built by the store for each frame]:::read
   view --> told[ProblemOpen · ProblemClosed · Owed.Summary: what changed since this client was last told]:::read
   told --> reporter([client of the ingest port]):::actor
+  told --> owedwatch{{"OwedWatch (gateway): the same oldest owed for 60 s → degraded, and no fact"}}:::policy
+  owedwatch --> gatewaystatus
   told --> gatewaystatus[GET /status of the gateway: 200 ok, 503 degraded or unknown]:::read
   monitor([monitor outside gregoreo]):::actor --> gatewaystatus
   quarantined --> audit[audit kinds 9, 10, 11]:::read
@@ -454,8 +462,9 @@ Recovery (ADR 0038, 0042) reads the hot tail twice (the newest closed
 segment and the active one), checks every older segment against the
 manifest without reading it, repairs the medium once nothing can refuse it
 any more, and only then writes: first what replay owes the audit and
-retention, then the missing facts, then this start's configs, then the first
-delivery round, with no roll (`TimeSeriesStore.__init__`, in this order).
+retention, then the missing facts, then this start's configs, then a
+`DeliveryRestored` if a delivery problem is open and nothing is owed, with no
+roll (`TimeSeriesStore.__init__`, in this order).
 `gregoreo verify` reads everything a start skips, read-only, beside `ingest`:
 
 ```mermaid
@@ -470,7 +479,7 @@ flowchart LR
   settle --> missing{{"a quarantined check with no fact in force at its L, also one that raised in warm-up or did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
   missing --> scrapersconfig[ScrapersConfigApplied, if the scrapers' config changed]:::event
   scrapersconfig --> config[ConfigApplied, if the identities changed or something must close]:::event
-  config --> deliver[first delivery round and its fact; no roll, as live]:::command
+  config --> restored{{"nothing owed and a delivery problem open → append DeliveryRestored; no roll"}}:::policy
   operator([operator]):::actor --> verify[gregoreo verify: the full read, read-only, every segment, chain, .col hash, catalog, snapshots]:::command
   verify --> verdict{{"0 checks out; 65 a mismatch naming the segment; the log moved under it → read again"}}:::policy
   unconfigured{{"a fact for an identity not configured → no-op; this start's ConfigApplied closes it"}}:::policy --> replay

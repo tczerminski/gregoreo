@@ -1,7 +1,7 @@
 """Stores whose alerts were sent or not, each on disk as `query` reads it.
 
 A builder writes the files of one case under a directory and says where they are. An alert on
-its way, decided and neither delivered nor failed, is what the files hold while the notifier
+its way, decided and neither delivered nor failed, is what the files hold while the receiver
 has it: they are copied there. A check quarantined is one that raises when a start replays its
 samples.
 """
@@ -33,10 +33,10 @@ from gregoreo.facts.infrastructure.audit_codec import write_records
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
-from gregoreo.ingest.application.delivery import Notifier
 from gregoreo.query.application.page_parts import alert_href
 from gregoreo.query.domain.episodes import group_key
 from tests.audit_entries import name_of, quarantined
+from tests.delivering import Receiver
 from tests.explain_store import TEMP, WALL, A, B, Nobody, Receipts, Switch, hot
 from tests.stores import audit_writes, open_disk_store
 
@@ -56,15 +56,15 @@ class Copying(Receipts):
         return super().notify(notification)
 
 
-def fire(data: Path, notifier: Notifier | Receipts, *hosts: dict[str, str]) -> None:
-    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+def fire(data: Path, receiver: Receiver | Receipts, *hosts: dict[str, str]) -> None:
+    with open_disk_store(data, [hot()], receiver, lambda: WALL) as store:
         for at, host in enumerate(hosts or (A,), 1):
             store.append(host, at * 1_000, 0.95)
 
 
-def remove(data: Path, notifier: Notifier | Receipts) -> None:
+def remove(data: Path, receiver: Receiver | Receipts) -> None:
     """A start whose config has no `hot`: it closes the alert at the receiver."""
-    open_disk_store(data, [], notifier, lambda: WALL).close()
+    open_disk_store(data, [], receiver, lambda: WALL).close()
 
 
 TOLD = Receipt("alice", "slack", "#ops", "ref-1")
@@ -188,9 +188,9 @@ def superseded_by_a_quarantine_then_closed(at: Path) -> Path:
     return data
 
 
-def change_version(data: Path, notifier: Notifier | Receipts) -> Path:
+def change_version(data: Path, receiver: Receiver | Receipts) -> Path:
     """A start with another version of `hot`, in which the alert goes on."""
-    open_disk_store(data, [hot(0.8)], notifier, lambda: WALL).close()
+    open_disk_store(data, [hot(0.8)], receiver, lambda: WALL).close()
     return data
 
 
@@ -225,14 +225,14 @@ def resolving_delivered_alone(at: Path) -> Path:
     return at / "data"
 
 
-def two_of_one_closing(at: Path, notifier: Notifier | Receipts) -> Path:
-    """a's alert and b's, neither delivered, and the one closing of both, for `notifier`."""
+def two_of_one_closing(at: Path, receiver: Receiver | Receipts) -> Path:
+    """a's alert and b's, neither delivered, and the one closing of both, for `receiver`."""
     data = at / "data"
     with open_disk_store(at / "live", [hot()], Switch(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         store.append(B, 2_000, 0.95)
         shutil.copytree(at / "live", data)
-    remove(data, notifier)
+    remove(data, receiver)
     return data
 
 

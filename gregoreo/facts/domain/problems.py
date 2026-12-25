@@ -32,8 +32,9 @@ from gregoreo.facts.domain.owed import Owed
 # readers of a store's own problems never meet and need no case for.
 type ProblemKind = Literal["check_quarantined", "delivery_failed", "unknown"]
 
-# The subject of the delivery problem: there is one notifier per store.
-NOTIFIER = "notifier"
+# The subject of the delivery problem: the process that reports it. A store has one such
+# problem at most, whichever delivery failed.
+DELIVER = "deliver"
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,7 +43,7 @@ class Problem:
 
     `id` is the LSN of that fact, stable across restarts; `since_lsn` is the
     same LSN, `since_at` the fact's wall time (evidence only). `subject` is
-    the check's identity (name@version) or "notifier". `cause` is a
+    the check's identity (name@version) or "deliver". `cause` is a
     quarantine's sample, None otherwise. What the problem breaks and how to
     fix it (impact, remedy) are not here: a view computes them from the
     store's state now, so nothing stored can go stale.
@@ -125,9 +126,9 @@ class Problems:
             if earliest is None or entry.event.failed_lsn < earliest.event.failed_lsn:
                 self._earliest[identity] = entry
         elif holds(entry, DeliveryFailed):
-            self._open.setdefault(("delivery_failed", NOTIFIER), entry)
+            self._open.setdefault(("delivery_failed", DELIVER), entry)
         elif isinstance(entry.event, DeliveryRestored):
-            self._open.pop(("delivery_failed", NOTIFIER), None)
+            self._open.pop(("delivery_failed", DELIVER), None)
         elif isinstance(entry.event, ConfigApplied):
             # The quarantine of an identity the config no longer runs is
             # over: the check is gone. Its quarantined alerts are closed by
@@ -165,7 +166,7 @@ class Problems:
                     stop.cause,
                 )
             return Problem(
-                entry.lsn, "delivery_failed", NOTIFIER, entry.lsn, event.at, event.error, None
+                entry.lsn, "delivery_failed", DELIVER, entry.lsn, event.at, event.error, None
             )
 
         openings = sorted(self._open.values(), key=lambda entry: entry.lsn)
@@ -173,7 +174,7 @@ class Problems:
 
     def delivery_failed(self) -> bool:
         """Whether the delivery problem is open: what decides if a delivery fact is written."""
-        return ("delivery_failed", NOTIFIER) in self._open
+        return ("delivery_failed", DELIVER) in self._open
 
     def failed_lsn(self, identity: str) -> int | None:
         """The failed LSN in force for the identity's open quarantine, the earliest of

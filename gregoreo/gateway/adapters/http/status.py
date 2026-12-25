@@ -1,5 +1,6 @@
-"""`GET /status`: how `ingest` is, as JSON. 200 with no open problem, 503 with one, and 503
-with "unknown" when `ingest` did not say.
+"""`GET /status`: how `ingest` is, as JSON. 200 when all is well; 503 "degraded" with an
+open problem, or once the oldest notification owed has been the same for 60 seconds; 503
+"unknown" when `ingest` did not say.
 
 docs/adr/0038, "`GET /status`", with what the port tells (docs/adr/0080): not the LSN of
 the newest record, as it is not told. What a problem breaks (`impact`) and how to fix it
@@ -36,10 +37,11 @@ def render_status(state: StateOfIngest) -> tuple[int, bytes]:
             impact = f"{count(owed.count, 'notification')} owed"
             if owed.count:
                 impact += f", oldest from LSN {owed.oldest}"
-            # No action: delivery tries again by itself (docs/adr/0006).
+            # No action: nothing here can start a process. `deliver` ends when a send fails
+            # (docs/adr/0083).
             remedy = (
-                "fix the notifier or what it sends to;"
-                " delivery resumes on its own, from the oldest owed"
+                "fix what deliver sends to, then start deliver again;"
+                " it goes on from the oldest owed"
             )
         else:
             # A newer `ingest` told it. Options were leaving it out (a 200 with a problem
@@ -58,9 +60,18 @@ def render_status(state: StateOfIngest) -> tuple[int, bytes]:
         status, body = 503, {"status": "unknown", "reason": state.reason, "problems": []}
     else:
         owed = state.owed
-        status = 503 if state.problems else 200
-        word = "degraded" if state.problems else "ok"
-        body = {"status": word, "problems": [row(told) for told in state.problems]}
+        waiting: dict[str, object] = {"count": owed.count}
+        if state.waited is not None:
+            # Whole seconds, rounded down: 60 is there from the moment it is a 503.
+            waiting |= {"oldest_lsn": owed.oldest, "waited_seconds": int(state.waited)}
+        status, word = (503, "degraded") if state.problems or state.overdue else (200, "ok")
+        # `owed` is no row of `problems`, though it makes a 503 alone: a problem has the
+        # fact that opened it, and no fact says that one does not go out (docs/adr/0038).
+        body = {
+            "status": word,
+            "problems": [row(told) for told in state.problems],
+            "owed": waiting,
+        }
     # allow_nan=False: json.dumps writes NaN by default, which is no JSON. The rows have
     # such numbers as strings; one that slipped through is an error here.
     return status, (json.dumps(body, allow_nan=False) + "\n").encode()

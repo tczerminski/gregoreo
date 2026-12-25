@@ -65,9 +65,10 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import medium_tools, restart_tools
+from tests.delivering import hand_on, undelivering
 from tests.drawn_types import rule
 from tests.faults import for_each_failure
-from tests.restart_tools import CPU, LOG_A, LOG_B, Notifier
+from tests.restart_tools import CPU, LOG_A, LOG_B, Receiver
 from tests.stores import (
     FullReplay,
     KeepingLog,
@@ -137,13 +138,13 @@ def test_restoring_from_snapshots_equals_replaying_everything(seed: int) -> None
     a, b = MemoryMedium(), MemoryMedium()
     sent = []
     for m, size in ((a, 1 << 30), (b, 512)):
-        notifier = Notifier(seed, rate=0.1)
+        receiver = Receiver(seed, rate=0.1)
         with restart_tools.open_restarted_store(
-            m, restart_tools.per_host(), notifier, segment_size=size
+            m, restart_tools.per_host(), receiver, segment_size=size
         ) as s:
             for batch in restart_tools.workload(seed):
                 s.append_batch(batch)
-        sent.append([restart_tools.without_lsn(n) for n in notifier.sent])
+        sent.append([restart_tools.without_lsn(n) for n in receiver.sent])
     assert sent[0] == sent[1]
     assert len(sent[0]) > 100
 
@@ -185,7 +186,7 @@ def test_restart_mid_count_window_equals_live() -> None:
             s.append(MEM, t, 1.0)
 
     live_m, restarted_m = MemoryMedium(), MemoryMedium()
-    live, restarted = Notifier(), Notifier()
+    live, restarted = Receiver(), Receiver()
     with restart_tools.open_restarted_store(live_m, checks(), live) as s:
         history(s)
         s.append(CPU, 7, 60.0)
@@ -226,7 +227,7 @@ def test_new_segment_begins_with_a_complete_snapshot() -> None:
         Check("hot", CPU, 50.0),
         Check("flappy", CPU, 50.0, debounce=Samples(1)),
     ]
-    with restart_tools.open_restarted_store(m, checks, notifier=restart_tools.down()) as s:
+    with restart_tools.open_restarted_store(m, checks) as s:
         first = s.append(CPU, 1, 99.0)  # rolls: the record is past 64 bytes
         identities = sorted(c.identity for c in checks)
     # The config's record and the sample's batch filled the first segment
@@ -259,7 +260,7 @@ def test_new_segment_begins_with_a_complete_snapshot() -> None:
     assert snapshot.last_timestamps == {SeriesId(1): 1}
     assert snapshot.config is not None
     assert snapshot.config.identities == tuple(identities)
-    # The notifier is down: what the sample decided is owed, and in the snapshot.
+    # Nobody reported a delivery: what the sample decided is owed, and in the snapshot.
     assert [(n.check, n.lsn) for n in snapshot.owed] == [("flappy", first), ("hot", first)]
 
 
@@ -270,13 +271,13 @@ def test_a_snapshot_spans_several_records_in_order() -> None:
     m = m.crash()
     with restart_tools.open_restarted_store(m, [], segment_size=1 << 20) as s:
         before = len(log_of(s).segments())
-        s.deliver()  # the store's roll, after its delivery round
+        s.roll_and_retain()  # the store's roll
         assert len(log_of(s).segments()) == before
     m = m.crash()
     with restart_tools.open_restarted_store(m, [], segment_size=1) as s:  # past the limit now: roll
         log = writer_of(s)
         assert len(log.segments()) == before
-        s.deliver()
+        s.roll_and_retain()
         assert len(log.segments()) == before + 1
         newest = log.segments()[-1].name
         snapshot = medium_tools.snapshot_of(m, newest)
@@ -315,7 +316,7 @@ def test_crash_inside_a_snapshot_drops_the_new_segment() -> None:
                 # full, it rolls at the next delivery (a start rolls
                 # nothing), into a segment of the same name, now whole.
                 assert newest not in m.names()
-                s.deliver()
+                s.roll_and_retain()
             assert len(medium_tools.snapshot_of(m, newest).last_timestamps) == 5_000
 
 
@@ -335,7 +336,7 @@ def test_empty_newest_segment_is_dropped() -> None:
         with restart_tools.open_restarted_store(m, [], segment_size=1 << 16) as s:
             assert len(s.latest(CPU)) == 5_000
             assert newest not in m.names()
-            s.deliver()  # a start rolls nothing: the next delivery does
+            s.roll_and_retain()  # a start rolls nothing: the next delivery does
         assert len(medium_tools.snapshot_of(m, newest).last_timestamps) == 5_000
 
 
@@ -486,7 +487,7 @@ def test_out_of_order_guard_survives_deleted_samples() -> None:
 def test_a_config_announcement_owed_in_a_snapshot_survives() -> None:
     # An announcement has no value (no sample decided it); owed, it is in the snapshot.
     m = MemoryMedium()
-    with restart_tools.open_restarted_store(m, [], notifier=restart_tools.down()) as s:
+    with restart_tools.open_restarted_store(m, [], receiver=restart_tools.down()) as s:
         s.append(CPU, 1, 99.0)
     m = m.crash()
     with restart_tools.open_restarted_store(
@@ -511,9 +512,9 @@ def test_a_snapshot_owes_only_the_one_that_failed_of_two_of_one_lsn() -> None:
     # Two checks decide at one sample; the first goes out, the second fails.
     # The first is delivered by its name, so neither the snapshot nor a restart owes it.
     m = MemoryMedium()
-    notifier = Notifier(fail_on=(2,))
+    receiver = Receiver(fail_on=(2,))
     checks = [Check("a", CPU, 50.0), Check("b", CPU, 50.0)]
-    with restart_tools.open_restarted_store(m, checks, notifier) as s:
+    with restart_tools.open_restarted_store(m, checks, receiver) as s:
         # The store's snapshot, as it hands it to the log at each roll check.
         taken: list[Callable[[int], Snapshot]] = []
         roll = log_of(s).roll
@@ -524,7 +525,7 @@ def test_a_snapshot_owes_only_the_one_that_failed_of_two_of_one_lsn() -> None:
 
         vars(log_of(s))["roll"] = rolled
         lsn = s.append(CPU, 1, 99.0)
-        assert [n.check for n in notifier.sent] == ["a"]
+        assert [n.check for n in receiver.sent] == ["a"]
         assert [n.check for n in s.owed] == ["b"]
         snapshot = taken[-1](0)
     assert [(n.check, n.lsn) for n in snapshot.owed] == [("b", lsn)]
@@ -568,7 +569,7 @@ def test_a_log_with_segments_but_no_snapshot_is_refused() -> None:
 
     log = StartsWithoutSnapshot()
     with pytest.raises(MalformedState, match="segment 0: no snapshot to replay from"):
-        TimeSeriesStore(log, restart_tools.default_checks(), None, clock=lambda: 0)
+        TimeSeriesStore(log, restart_tools.default_checks(), clock=lambda: 0)
 
 
 def _forge_times_of_an_undefined_series(s: TimeSeriesStore) -> None:
@@ -1002,9 +1003,9 @@ def _scenario_values() -> list[float]:
     return [99.0, 99.0, 99.0, 10.0, 10.0, 10.0, 99.0, 99.0, 99.0]
 
 
-def _run(m: MemoryMedium, returned: list[int], notifier: Notifier) -> TimeSeriesStore:
+def _run(m: MemoryMedium, returned: list[int], receiver: Receiver) -> TimeSeriesStore:
     returned.clear()
-    store = restart_tools.open_restarted_store(m, notifier=notifier)
+    store = restart_tools.open_restarted_store(m, receiver=receiver)
     for t, value in enumerate(_scenario_values(), 1):
         store.append(CPU, t, value)
         returned.append(t)
@@ -1012,16 +1013,16 @@ def _run(m: MemoryMedium, returned: list[int], notifier: Notifier) -> TimeSeries
 
 
 def test_every_write_failure_during_rolls_and_snapshots_recovers() -> None:
-    # The notifier fails its 2nd call: a delivery round stops halfway, the
-    # rest is owed, and goes out a round later.
-    reference = Notifier(fail_on=(2,))
+    # The receiver fails its 2nd call: a turn stops halfway, the
+    # rest is owed, and goes out a turn later.
+    reference = Receiver(fail_on=(2,))
     store = _run(MemoryMedium(), [], reference)
     decided = {restart_tools.key(n) for n in (*reference.sent, *store.owed)}
     assert len(decided) > 4
     returned: list[int] = []
 
     def scenario(m: MemoryMedium) -> None:
-        _run(m, returned, Notifier(fail_on=(2,))).close()
+        _run(m, returned, Receiver(fail_on=(2,))).close()
 
     def check(m: MemoryMedium) -> None:
         a, b = medium_tools.fork(m)
@@ -1295,7 +1296,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     def __init__(self) -> None:
         super().__init__()
         self.media = [MemoryMedium(), MemoryMedium()]
-        self.notifiers = [Notifier(), Notifier()]
+        self.receivers = [Receiver(), Receiver()]
         self.config = 1
         self.scrapers = 0
         self.t = 0
@@ -1400,7 +1401,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
                 scrapers=SCRAPERS_CONFIGS[self.scrapers],
             )
             for m, n, log, configured in zip(
-                self.media, self.notifiers, (LogWriter, Reference), checks, strict=True
+                self.media, self.receivers, (LogWriter, Reference), checks, strict=True
             )
         ]
 
@@ -1444,8 +1445,8 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         return labels, self.t - late, value
 
     @rule()
-    def notifier_goes_down_or_up(self) -> None:
-        for n in self.notifiers:
+    def receiver_goes_down_or_up(self) -> None:
+        for n in self.receivers:
             n.down = not n.down
 
     # A batch in a bad environment: the fragile check, when configured,
@@ -1561,7 +1562,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     @rule()
     def deliver(self) -> None:
         for store in self.stores:
-            store.deliver()
+            store.roll_and_retain()
 
     @rule(
         config=st.integers(0, len(CONFIGS) - 1), scrapers=st.integers(0, len(SCRAPERS_CONFIGS) - 1)
@@ -1586,11 +1587,25 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         torn=st.booleans(),
     )
     def crash_during_a_batch(self, values: list[float], n: int, *, torn: bool) -> None:
+        """The process dies at the n-th write of a batch or, if the batch has fewer, at the
+        n-th of the report after it. Nobody reports unless both stores took the whole batch:
+        a subject with retention may write more in it than its reference (a new generation of
+        the catalog), and die where the reference lived. A report then taken by one alone
+        would tell of an alert that the other forgot, that of a check added while running."""
         batch = self._batch(values)
+        died = False
         for m, store in zip(self.media, self.stores, strict=True):
+            undelivering(store)
             m.fail_after(n, torn=torn)
-            with contextlib.suppress(SimulatedCrash):
+            try:
                 store.append_batch(batch)
+            except SimulatedCrash:
+                died = True
+        if not died:
+            for m, store, receiver in zip(self.media, self.stores, self.receivers, strict=True):
+                m.fail_after(n, torn=torn)
+                with contextlib.suppress(SimulatedCrash):
+                    hand_on(store, receiver, lambda: self.t)
         self.media = [m.crash() for m in self.media]
         self.job = None  # lost with the process; the restart resolves its `.col`
         self.start()
@@ -1598,7 +1613,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     @invariant()
     def the_same(self) -> None:
         subject, reference = self.stores
-        sent = [[restart_tools.plain(n) for n in notifier.sent] for notifier in self.notifiers]
+        sent = [[restart_tools.plain(n) for n in receiver.sent] for receiver in self.receivers]
         assert sent[0] == sent[1]
         assert [restart_tools.plain(n) for n in subject.owed] == [
             restart_tools.plain(n) for n in reference.owed
@@ -1694,9 +1709,9 @@ def test_the_state_machine_closes_a_subscribed_check_on_both_paths() -> None:
     machine.the_same()
     machine.restart(0)
     machine.the_same()
-    for notifier in machine.notifiers:
+    for receiver in machine.receivers:
         # flap leaves with config 0 too; sub was in no config at all.
-        assert [n.check for n in notifier.sent if isinstance(n, CheckRemoved)] == ["flap", "sub"]
+        assert [n.check for n in receiver.sent if isinstance(n, CheckRemoved)] == ["flap", "sub"]
     machine.teardown()
 
 
@@ -1713,8 +1728,8 @@ def test_the_state_machine_drops_series_on_both_paths() -> None:
     machine.the_same()
     machine.restart(5)
     machine.the_same()
-    for notifier in machine.notifiers:
-        closed = [n for n in notifier.sent if getattr(n, "cause", None) is Cause.SERIES_DROPPED]
+    for receiver in machine.receivers:
+        closed = [n for n in receiver.sent if getattr(n, "cause", None) is Cause.SERIES_DROPPED]
         assert {(n.check, dict(n.group.pairs)["host"]) for n in closed} == {
             ("hot", "h0"),
             ("sub", "h0"),
@@ -1732,8 +1747,8 @@ def test_the_state_machine_splits_alerts_by_host_on_both_paths() -> None:
         machine.the_same()
     machine.restart(5)
     machine.the_same()
-    for notifier in machine.notifiers:
-        hot = [n for n in notifier.sent if not isinstance(n, CheckRemoved) and n.check == "hot"]
+    for receiver in machine.receivers:
+        hot = [n for n in receiver.sent if not isinstance(n, CheckRemoved) and n.check == "hot"]
         assert [(dict(n.group.pairs), n.to_state) for n in hot] == [
             ({"host": "h0"}, Alert.State.FIRING),
             ({"host": "h0"}, Alert.State.OK),
@@ -1782,7 +1797,7 @@ def test_the_state_machine_quarantines_alike_from_a_snapshot_and_from_the_whole_
     machine.restart(6)
     machine.append([99.0, 10.0])
     machine.raise_in_apply([10.0, 10.0])
-    machine.notifier_goes_down_or_up()
+    machine.receiver_goes_down_or_up()
     for _ in range(4):
         machine.append([99.0, 10.0])
     machine.the_same()

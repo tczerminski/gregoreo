@@ -212,7 +212,7 @@ KNOWN: dict[str, tuple[Callable[[LogWriter], object], Callable[[], object]]] = {
     "replay_starts": (lambda log: log.replay_starts(), lambda: starts()[-2:]),
 }
 LIFECYCLE = {"recover", "finish_recovery", "close"}
-FREE = {"encode"}  # static: no log, so no state
+FREE = {"encode", "check_fits"}  # static: no log, so no state
 
 
 # --- how a state is reached ---------------------------------------------------------

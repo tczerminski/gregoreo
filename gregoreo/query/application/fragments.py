@@ -479,7 +479,7 @@ def delta_fragments(
         fresh render's (compared by LSN, no HTML rendered), the whole list is
         sent instead. Options were a run's rows kept flat in the live list
         (the run collapsed only on a reload: the live page and the reloaded one
-        tell a flapping notifier differently) or this: the common delta stays a
+        tell a flapping delivery differently) or this: the common delta stays a
         prepend, and the rare one is a list of PAGE_ROWS rows.
         """
         entries = view.timeline(None, PAGE_ROWS + len(new))
@@ -512,8 +512,8 @@ def delta_fragments(
 
     def _fact_episodes(entry: AuditEntry) -> list[tuple[str, Labels | None]]:
         """The episodes a fact is of, each as its check and its group: a
-        decision's, a failing delivery's, each (check, group) a round delivered
-        to, once, in the round's order. A fact of every episode of a check has
+        decision's, a failing delivery's, each (check, group) a `Delivered`
+        names, once, in its order. A fact of every episode of a check has
         no group (None): a removal, which closes them all, a quarantine, which
         freezes them all, and a delivery of a removed check's closing. None for
         a config (it changes the checks it names by way of their decisions and

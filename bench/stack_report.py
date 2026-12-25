@@ -234,9 +234,9 @@ def chart_latency(totals: list[Row], meta: Row, fmt: Format) -> tuple[Figure, st
     )
     subtitle = (
         f"Detection latency of the reference rule (global threshold, no `for`), N={n:,}, "
-        f"K={k}: from the sample's due time, through HTTP ingestion, to the notifier call "
-        "(gregoreo) or the alert reaching an Alertmanager stand-in (vmalert). Dot: median; "
-        "line: to p99."
+        f"K={k}: from the sample's due time, through HTTP ingestion, to the decision "
+        "in the log (gregoreo) or the alert reaching an Alertmanager stand-in (vmalert). "
+        "Dot: median; line: to p99."
     )
     fig, ax = frame(fmt, title, subtitle, meta, left=0.27, right=0.95)
     for y, t in enumerate(sel):

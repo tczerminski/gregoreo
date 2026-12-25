@@ -1,30 +1,34 @@
-"""In-memory fakes of `deliver`'s two ports: `ScriptedAuditSource` (AuditSource)
-and `MemorySink` (NotificationSink).
+"""In-memory fakes of `deliver`'s ports: `ScriptedAuditSource` (AuditSource),
+`MemorySink` (NotificationSink) and `MemoryReports` (Reports).
 
 Each fails exactly as its real adapter does, which the contract suites
-(tests/test_audit_source_contract.py, tests/test_notification_sink_contract.py)
-pin by running the same tests on the fake and on the adapter:
+(tests/test_audit_source_contract.py, tests/test_notification_sink_contract.py,
+tests/test_reports_contract.py) pin by running the same tests on the fake and on the adapter:
 
 - `FollowedAudit` returns only whole writes, and once the follower believes
   damage, `problem` stays set and every later poll returns nothing. The
-  fake's `problem_after` sets `problem` once that many polls have returned.
+  fake's `problem_after` sets `problem` once that many polls have returned. A poll that
+  could not read to the end returns what it had, and says so in `doubt`: the fake's `doubts`.
 - `Journal` writes a line, then syncs it. A sync that fails leaves the line
   whole in the file, raises the `OSError`, and refuses every later
-  `notify` (its tail stays unsynced) until it is reopened; a reopened
-  journal reports the failed line as its last position. A write that fails
+  `notify` (its tail stays unsynced) until it is reopened. A write that fails
   partway leaves half a line (no notification), raises, and refuses the
-  same way; reopened, the half line is sealed and the position is the
-  previous one. The fake's `fail_after` does either at the notify it names,
+  same way; reopened, the half line is sealed. The fake's `fail_after` does either at the notify it names,
   `fails` saying which (`WriteFailure` is the hook that makes a journal's
   write fail).
 - A source whose `poll` raises (an `OSError` reading audit.log) propagates
   it; the fake's `raises` does that at its next poll.
+- `PortReports` encodes each frame, so one the page has no room for is a ValueError; it
+  gives False for whatever is no acknowledgement, and raises `Blamed`.
 """
 
 import builtins
 import errno
+from collections import deque
+from collections.abc import Callable, Sequence
 from typing import IO, Any
 
+from gregoreo.deliver.application.ports import Blamed
 from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
 from gregoreo.facts.domain import DeliveryRestored, Labels
@@ -36,8 +40,12 @@ from gregoreo.facts.domain.audit import (
     TransitionEntry,
 )
 from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.delivery import NotificationName, Receipt
 from gregoreo.facts.domain.owed import AuditedNotification
+from gregoreo.facts.domain.port import Refusal, ReportedDelivered, ReportedDeliveryFailed
+from gregoreo.facts.infrastructure.port_codec import encode
 
+RECEIPT = Receipt("alice", "pager", "+48 600", "m-1")
 SCRIPTED_PROBLEM = "audit.log damaged (scripted)"
 
 
@@ -50,18 +58,22 @@ class ScriptedAuditSource:
     then on a poll returns nothing, as a follower that believed damage.
     `raises`, when set, is raised by the next poll (once), which returns
     nothing and consumes no scripted poll. `polled` counts the calls of
-    `poll`, a raising one included.
+    `poll`, a raising one included. `doubts` is what the next polls leave as `doubt`, in
+    turn, and None once it is used up.
     """
 
     def __init__(
         self,
         polls: list[list[tuple[AuditPosition, AuditEntry]]],
         problem_after: int | None = None,
+        doubts: Sequence[str | None] = (),
     ) -> None:
         self.polls = polls
         self.problem_after = problem_after
         self.raises: Exception | None = None
         self.polled = 0
+        self.doubts = deque(doubts)
+        self._doubt: str | None = None
         self._next = 0
 
     @property
@@ -70,12 +82,17 @@ class ScriptedAuditSource:
             return SCRIPTED_PROBLEM
         return None
 
+    @property
+    def doubt(self) -> str | None:
+        return self._doubt
+
     def poll(self) -> list[tuple[AuditPosition, AuditEntry]]:
         stopped = self.problem is not None
         self.polled += 1
         if self.raises is not None:
             raised, self.raises = self.raises, None
             raise raised
+        self._doubt = self.doubts.popleft() if self.doubts else None
         if stopped or self._next >= len(self.polls):
             return []
         self._next += 1
@@ -92,6 +109,8 @@ class MemorySink:
     `OSError(ENOSPC)`, as a journal whose write stopped partway (half a line
     is no notification). From then on every notify raises
     `IllegalTransition` and keeps nothing.
+
+    `receipts` is what each notify gives, `sending` what happens while it sends.
     """
 
     def __init__(
@@ -100,12 +119,14 @@ class MemorySink:
         self.lines = list(lines or [])
         self.fail_after: int | None = None
         self.fails = "sync"
+        self.receipts: Sequence[Receipt] = (RECEIPT,)
+        self.sending: Callable[[], object] = lambda: None
         self._unsynced = False
 
-    def last_position(self) -> AuditPosition | None:
-        return self.lines[-1][0] if self.lines else None
-
-    def notify(self, notification: AuditedNotification, position: AuditPosition) -> None:
+    def notify(
+        self, notification: AuditedNotification, position: AuditPosition
+    ) -> Sequence[Receipt]:
+        self.sending()
         if self._unsynced:
             raise IllegalTransition("the last line was never synced")
         if self.fail_after == 0:
@@ -118,6 +139,55 @@ class MemorySink:
         self.lines.append((position, notification))
         if self.fail_after is not None:
             self.fail_after -= 1
+        return self.receipts
+
+
+type Report = ReportedDelivered | ReportedDeliveryFailed
+type Answer = Sequence[Refusal] | Blamed | None
+
+
+def reported(frame: Report) -> list[NotificationName]:
+    """The names `frame` tells of, in its order."""
+    facts = frame.deliveries if isinstance(frame, ReportedDelivered) else frame.failures
+    return [fact.name for fact in facts]
+
+
+class MemoryReports:
+    """Reports to an `ingest` that gives `answers` in turn, then takes everything.
+
+    An answer is the refusals of an acknowledgement, None for none, or a `Blamed` to raise.
+    While `away`, nothing is acknowledged and no answer is used up. `frames` are those it was
+    given, each try of one counted."""
+
+    def __init__(self, *answers: Answer) -> None:
+        self.answers = deque(answers)
+        self.away = False
+        self.frames: list[Report] = []
+
+    @property
+    def told(self) -> list[list[NotificationName]]:
+        return [reported(frame) for frame in self.frames]
+
+    def settle(self, frame: Report) -> bool:
+        assert reported(frame), "a frame that reports nothing"
+        encode(frame)  # ValueError for what no frame can hold
+        self.frames.append(frame)
+        if self.away:
+            return False
+        answer = self.answers.popleft() if self.answers else ()
+        if isinstance(answer, Blamed):
+            raise answer
+        return answer is not None
+
+
+class WallClock:
+    """`deliver`'s clock, ms, which stands where a test puts it."""
+
+    def __init__(self, now: int = 5_000) -> None:
+        self.now = now
+
+    def __call__(self) -> int:
+        return self.now
 
 
 JOURNAL_OPEN = "gregoreo.deliver.adapters.journal.journal.open"

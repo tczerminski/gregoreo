@@ -228,7 +228,7 @@ def test_an_ingest_that_hangs_is_left_and_found_again(served: Served) -> None:
     assert isinstance(served.gateway.state(), Unknown)
     served.meanwhile = served.loop.settle
     # It takes up the frame of the stream that was left, and the sender's repeat of it.
-    assert served.gateway.state() == Known((), Owed.Summary(0, 0))
+    assert served.gateway.state() == Known((), Owed.Summary(0, 0), waited=None, overdue=False)
     assert served.gateway.settle([(A, 20, 2.0)]) == Accepted()
     assert written(served.store) == [("a", 10, 1.0), ("a", 20, 2.0)]
     served.loop.settle()

@@ -261,14 +261,14 @@ def test_a_quarantine_of_an_identity_no_config_named_makes_a_check() -> None:
 # Delivery problems.
 
 
-def test_delivery_failed_and_restored_open_and_close_the_notifier_problem() -> None:
+def test_delivery_failed_and_restored_open_and_close_the_problem_of_deliver() -> None:
     failing = DeliveryFailedEntry(12, DeliveryFailed("cpu", "v1", WEB, 9, DOWN, 3_000))
     restored = DeliveryRestoredEntry(14, DeliveryRestored(4_000))
     view = fold(failing)
-    assert view.problems() == (Problem(12, "delivery_failed", "notifier", 12, 3_000, DOWN, None),)
+    assert view.problems() == (Problem(12, "delivery_failed", "deliver", 12, 3_000, DOWN, None),)
     view.apply(restored, 200)
     assert view.problems() == ()
-    # About the notifier, the shard's one: no check's, no alert's.
+    # About the receiver, the shard's one: no check's, no alert's.
     assert view.timeline(None, 10) == [restored, failing]
     assert view.checks() == {}
 
@@ -485,9 +485,9 @@ def test_a_delivery_lands_on_the_episode_of_its_decision() -> None:
     assert view.check_facts("cpu") == (config(3, "cpu@v1"),)
 
 
-def test_each_delivery_of_one_round_is_kept_on_its_own() -> None:
-    # A round's Delivered holds the deliveries of many decisions, each with who was
-    # told: each episode gets its own, in entries of that round (its LSN and position).
+def test_each_delivery_of_one_report_is_kept_on_its_own() -> None:
+    # A report's Delivered holds the deliveries of many decisions, each with who was
+    # told: each episode gets its own, in entries of that report (its LSN and position).
     both, db = delivery(7, to=("alice", "bob")), delivery(8, group=DB)
     view = fold(config(3, "cpu@v1"), firing(7), firing(8, group=DB), delivered(9, both, db))
     web_episode, db_episode = view.episodes("cpu")
@@ -533,7 +533,7 @@ def test_a_duplicate_of_a_delivery_held_on_its_check_is_kept_there_too() -> None
 
 def test_a_repeat_inside_a_write_of_many_is_found_by_its_index() -> None:
     # The repeat is the second entry of its write: (offset, 1), not (offset, 0).
-    # A round too big for one record is several Delivered records, one write.
+    # A report too big for one record is several Delivered records, one write.
     view = CheckedView()
     view.apply(config(3, "cpu@v1"), 100)
     view.apply(firing(7), 101)
@@ -832,7 +832,7 @@ def test_every_check_fact_and_delivery_carries_its_place_in_the_audit() -> None:
     # The removing config, then its removal: one write, indexes 0 and 1.
     assert db.positions == (Position(41, 0), Position(46, 0), Position(46, 1))
     assert web.positions == (Position(41, 1), Position(46, 0), Position(46, 1))
-    # Each delivery is one of its round's entry: the round's place.
+    # Each delivery is one of its report's entry: the report's place.
     assert web.delivery_positions == db.delivery_positions == (Position(45, 0),)
 
 

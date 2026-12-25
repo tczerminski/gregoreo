@@ -214,7 +214,7 @@ def test_a_delta_names_the_episode_of_each_fact_of_one_episode() -> None:
     fact of host b put "newer facts" on host a's page, and on a check with
     many series it lit within seconds. A fact of one episode names its
     group key beside its check: a decision, a failing delivery, each
-    delivery of a round (once per episode, in the round's order). A fact of
+    delivery of a report (once per episode, in the report's order). A fact of
     the whole check names none, so every episode of the check sees it: a
     removal closes them all and a quarantine freezes them all, as does a
     delivery of a removed check's closing (its group is None). A fact of no
@@ -237,7 +237,7 @@ def test_a_delta_names_the_episode_of_each_fact_of_one_episode() -> None:
             [("cpu", WEB_KEY)],
         ),
         (
-            # An alert fired and resolved while delivery failed: one round tells of both.
+            # An alert fired and resolved while delivery failed: one report tells of both.
             (
                 CPU,
                 firing(2),

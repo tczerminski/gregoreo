@@ -4,8 +4,8 @@
 of the audit sees those decisions, and then the quarantine. If it did not drop the same
 ones, `deliver` would tell somebody of an alert that `ingest` no longer owes, at every start.
 
-Real stores over a real log, with a notifier that is down, so that nothing leaves by being
-delivered. The audit is the store's own, folded by `audited`.
+Real stores over a real log, with nobody to report a delivery, so that nothing leaves by
+being delivered. The audit is the store's own, folded by `audited`.
 """
 
 from collections.abc import Callable
@@ -29,7 +29,7 @@ from tests.test_decision_mismatch import (
     logged_events,
     open_checked,
 )
-from tests.test_quarantine import Down, Flaky
+from tests.test_quarantine import Flaky
 
 
 def _owes(store: TimeSeriesStore) -> list[NotificationName]:
@@ -47,7 +47,7 @@ def test_a_check_quarantined_live_for_a_mismatch_owes_nothing_from_there_on() ->
     # what ran; the store owes none of them. So the failed LSN itself is included.
     m = MemoryMedium()
     liar = Liar("liar", CPU, 50.0)
-    with open_checked(m, [liar, hot()], Down()) as store:
+    with open_checked(m, [liar, hot()]) as store:
         [a1] = store.append_batch([(host("a"), 1, 99.0)]).lsns
         assert [(q.lsn, q.error.type) for q in store.quarantined] == [(a1, "DecisionMismatch")]
         told = [e for e in store.audit() if isinstance(e, AuditedNotification.__value__)]
@@ -56,13 +56,13 @@ def test_a_check_quarantined_live_for_a_mismatch_owes_nothing_from_there_on() ->
         assert [(name.check, name.lsn) for name in live] == [("hot", a1)]
     for _ in range(2):
         m = m.crash()
-        with open_checked(m, [Liar("liar", CPU, 50.0), hot()], Down()) as store:
+        with open_checked(m, [Liar("liar", CPU, 50.0), hot()]) as store:
             assert _owes(store) == live
 
 
 def test_a_check_quarantined_on_replay_for_a_mismatch_owes_what_came_before_it() -> None:
     m = MemoryMedium()
-    with open_checked(m, [hot()], Down()) as store:
+    with open_checked(m, [hot()]) as store:
         lsns = [
             store.append_batch([(host("a"), t, value)]).lsns[0]
             for t, value in enumerate([99.0, 10.0, 77.0, 10.0], start=1)
@@ -70,7 +70,7 @@ def test_a_check_quarantined_on_replay_for_a_mismatch_owes_what_came_before_it()
         assert [name.lsn for name in _owes(store)] == lsns
     for _ in range(2):
         m = m.crash()
-        with open_checked(m, [double(Numb77)], Down()) as store:
+        with open_checked(m, [double(Numb77)]) as store:
             assert [q.lsn for q in store.quarantined] == [lsns[2]]
             assert [name.lsn for name in _owes(store)] == lsns[:2]
 
@@ -93,7 +93,7 @@ def _run(
     `failing`: Flaky's environment is bad at the start."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(Flaky, "bad", failing)
-        with open_checked(m, checks, Down(), segment_size=segment_size) as store:
+        with open_checked(m, checks, segment_size=segment_size) as store:
             then(store)
             segments = 1 if segment_size == _NEVER_FILLS else 2
             assert len(log_of(store).segments()) == segments
@@ -119,7 +119,7 @@ def test_a_check_failing_earlier_on_replay_owes_less_from_then_on(
         assert _run(m, [Flaky()], segment_size=segment_size, failing=failing) == ([fired], [])
 
 
-@pytest.mark.parametrize("segment_size", [_NEVER_FILLS, 300], ids=["unrolled", "rolled"])
+@pytest.mark.parametrize("segment_size", [_NEVER_FILLS, 64], ids=["unrolled", "rolled"])
 def test_a_closing_stays_owed_when_the_check_comes_back_and_fails_before_it(
     segment_size: int,
 ) -> None:

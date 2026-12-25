@@ -70,11 +70,10 @@ from typing import Any, override
 
 from bench.ingest_syncs import SegmentOps
 from bench.remote_write_client import encode_write_request, received_headers
-from gregoreo.facts.domain.checks.base import Notification
-from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.port import (
     Acknowledged,
     Block,
+    FromIngest,
     LabelledSamples,
     LabelledSeries,
     Samples,
@@ -92,7 +91,7 @@ from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.gateway.adapters.http.http_gateway import decode_write_request
 from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.gateway.application.ingest_stream import Accepted, IngestStream
-from gregoreo.gateway.application.ports import Connection, FromIngest
+from gregoreo.gateway.application.ports import Connection
 from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.port.port_server import PortServer
 from gregoreo.ingest.application.config import (
@@ -101,7 +100,6 @@ from gregoreo.ingest.application.config import (
     Config,
     Retention,
 )
-from gregoreo.ingest.application.delivery import Notifier
 from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.application.stream import Stream
 
@@ -153,14 +151,6 @@ def bodies(series: int, scrapes: int, per_request: int) -> list[bytes]:
     return out
 
 
-class _Nobody(Notifier):
-    """The notifier: no checks run, so nothing is ever delivered."""
-
-    @override
-    def notify(self, notification: Notification) -> Sequence[Receipt]:
-        raise RuntimeError("the ingest profile runs no checks")
-
-
 @contextmanager
 def _opened(
     scratch: Path | None, requests: int, ops: FileOps | None = None
@@ -175,7 +165,7 @@ def _opened(
         DiskMedium(Path(d), base_of, ops=ops) as medium,
     ):
         config = Config(Retention(DEFAULT_TTL_MS), DEFAULT_SEGMENT_SIZE, ())
-        store = open_store(medium, config, _Nobody(), lambda: now)
+        store = open_store(medium, config, lambda: now)
         try:
             yield store
         finally:

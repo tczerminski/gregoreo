@@ -5,7 +5,8 @@ and the outcome becomes a status (docs/adr/0080; the table of answers: docs/adr/
   snappy block, or in one zstd frame, which is vmagent's own protocol. Both are read with
   the standard library alone (`remote_write`, `snappy`, `compression.zstd`).
 - `POST /api/v1/import/prometheus`: the text format (`text_format`).
-- `GET /health`: `ingest` can be written to. `GET /status`: `ingest` has no open problem.
+- `GET /health`: `ingest` can be written to. `GET /status`: `ingest` has no open problem,
+  and the oldest notification it owes is not overdue.
 
 The gateway has one thread, and `serve` is its loop: a request is read, settled and
 answered before the next connection is accepted. Options were a thread per connection (a
@@ -18,6 +19,7 @@ holds up every other one, `/health` included.
 What it isn't: no auth, no TLS, no gzip, no remote write 2.0, no native histograms.
 """
 
+import io
 import logging
 import re
 import socket
@@ -110,6 +112,11 @@ VM_PROTO_VERSION = b"1"
 # never set it) or name it; any other name is remote write 2.0
 # (io.prometheus.write.v2.Request), which gregoreo does not read.
 _V1_MESSAGE = "prometheus.WriteRequest"
+
+# A header line: a name of the characters HTTP allows in one, the colon at once, a value
+# without a CR or a NUL (RFC 9110, section 5.5), and the end of the line, for which LF alone
+# will do (RFC 9112, section 2.2).
+_HEADER_LINE = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[^\r\n\0]*\r?\n")
 
 
 class Refused(Exception):
@@ -326,6 +333,48 @@ def handler(stream: IngestStream, request_timeout: float) -> type[BaseHTTPReques
     class Handler(BaseHTTPRequestHandler):
         timeout: ClassVar[float | None] = request_timeout
 
+        class HeaderLines(io.BufferedIOBase):
+            """`source` for as long as http.server reads the header: keeps each line."""
+
+            def __init__(self, source: io.BufferedIOBase) -> None:
+                self._source = source
+                self.lines: list[bytes] = []
+
+            @override
+            def readline(self, size: int | None = -1, /) -> bytes:
+                line = self._source.readline(size)
+                self.lines.append(line)
+                return line
+
+        @override
+        def parse_request(self) -> bool:
+            """As http.server's, and a 400 for a header with a line that is none.
+
+            Its parser is one for mail and drops what it cannot read: a line, or that line
+            and all that follow. A Content-Length or a Transfer-Encoding can be in what it
+            drops (`Transfer-Encoding : chunked`), and the body would then be read by a
+            length that a proxy on the way did not go by. A bare CR ends a line to it, and to
+            nobody else. So every line is judged, whatever it says and whatever the method.
+
+            Options were the parser's own `defects` (it has none for a bare CR, a folded line
+            or a mailbox's `From `), reading the header here (http.server's limits and their
+            431 would be here again) or its lines on their way to http.server (this).
+            """
+            source = self.rfile
+            self.rfile = header = self.HeaderLines(source)
+            try:
+                if not super().parse_request():
+                    return False
+            finally:
+                self.rfile = source
+            # The last one is the empty line that ends the header, or nothing at the end of
+            # the connection.
+            for number, line in enumerate(header.lines[:-1], 1):
+                if _HEADER_LINE.fullmatch(line) is None:
+                    self._reply(400, b"header line %d is not a name, a colon, a value\n" % number)
+                    return False
+            return True
+
         def do_GET(self) -> None:  # http.server's name
             # The query is ignored, not part of the path: `/status?x=1` is /status
             # (a monitor may add one to defeat a cache on its way).
@@ -356,6 +405,14 @@ def handler(stream: IngestStream, request_timeout: float) -> type[BaseHTTPReques
                 """The whole body, read before any answer, unless it is over MAX_BODY.
 
                 Every POST, one to an unknown path too, so all have the same limits."""
+                if "Transfer-Encoding" in self.headers:
+                    # The body is then not what a Content-Length says, and http.server
+                    # decodes none: the frames of a chunked body would be read as text, and
+                    # may parse. Options were decoding chunked (code for a form no remote
+                    # write sender uses: they all send the length), going by the length
+                    # (a proxy on the way may have gone by the other) or this, as RFC 9112
+                    # allows. Any value, `identity` and an empty one too: no sender needs one.
+                    raise Refused(400, "Transfer-Encoding is not supported, only Content-Length")
                 if len(set(self.headers.get_all("Content-Length", []))) > 1:
                     # Two readings of where the request ends: a proxy on the way may have
                     # taken the other one, and a body cut short may still parse, as a
@@ -365,13 +422,11 @@ def handler(stream: IngestStream, request_timeout: float) -> type[BaseHTTPReques
                     raise Refused(400, "Content-Length is given with two different values")
                 raw = self.headers.get("Content-Length")
                 if raw is None:
-                    # Without it the body's end is unknown: a chunked body (which
-                    # http.server doesn't decode), or an HTTP/1.0 body that runs
+                    # Without it the body's end is unknown: an HTTP/1.0 body may run
                     # to the close. Reading none and going on would answer 204
-                    # for samples never read. Options were this, reading to the
+                    # for samples never read. Options were this, or reading to the
                     # close (a sender keeping the connection open would hang it
-                    # until the timeout), or decoding chunked (code for a form
-                    # no remote write sender uses: they all send the length).
+                    # until the timeout).
                     raise Refused(400, "Content-Length is required")
                 # ASCII digits, as HTTP has it. Python's `int` alone also takes `1_0` and `+8`,
                 # and refuses over 4,300 digits; 19 are far more than any body has. HTTP allows

@@ -55,6 +55,10 @@ class MemoryEventLog(EventLog[int]):
         return [Recorded(self._next(), event)]
 
     @override
+    def check_fits(self, event: Delivered | DeliveryFailed) -> None:
+        pass  # no records, so nothing is too large for one
+
+    @override
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
         return False  # nothing is kept, so nothing to cut and no snapshot to take
 

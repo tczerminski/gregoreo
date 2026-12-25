@@ -379,7 +379,7 @@ FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
 
 def a_delta(tmp: Path) -> tuple[str, list[dict[str, Any]], set[str]]:
     """The page of an alert that was sent, the delta after its check changed its
-    version and the notifier went down, and the keys of the rows whose words that
+    version and the receiver went down, and the keys of the rows whose words that
     delta changes (or that are new). A failure alone changes only the banner: an
     alert nobody was told of is not sent before delivery fails too."""
     data = delivered(tmp)

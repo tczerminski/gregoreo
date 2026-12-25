@@ -46,13 +46,14 @@ from gregoreo.facts.infrastructure.event_log import (
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import SegmentInfo
 from gregoreo.facts.infrastructure.wal import WALCorrupted
-from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.ports import EventLog
 from gregoreo.ingest.domain.registry import SeriesRegistry
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools, restart_tools
 from tests import test_snapshots as snap
+from tests.delivering import Receiver, delivering
 from tests.drawn_types import rule
 from tests.faults import for_each_failure
 from tests.stores import (
@@ -134,14 +135,18 @@ def _store(
     clock: Clock,
     retention: Retention | None,
     projections: Iterable[Projection] = (),
-    notifier: Notifier | None = None,
+    receiver: Receiver | None = None,
     *,
     segment_size: int = 32,
     log: Callable[..., EventLog[Encoded]] = LogWriter,
 ) -> TimeSeriesStore:
     shard_log = log(m, segment_size, new_log_id=lambda: LOG)
     return with_log(
-        TimeSeriesStore(shard_log, projections, notifier, clock=clock, retention=retention),
+        delivering(
+            TimeSeriesStore(shard_log, projections, clock=clock, retention=retention),
+            receiver,
+            clock,
+        ),
         shard_log,
     )
 
@@ -164,21 +169,21 @@ def _size(m: MemoryMedium) -> int:
 @pytest.mark.parametrize("seed", range(50))
 def test_retention_does_not_change_any_decision(seed: int) -> None:
     # The workload: 100 batches of 20 series around both checks'
-    # threshold, a notifier failing one call in ten. The clock follows the
+    # threshold, a receiver failing one call in ten. The clock follows the
     # data, and a TTL of 10 ms keeps about ten batches: most segments are
     # deleted during the run. A has no retention, B has.
     a, b = MemoryMedium(), MemoryMedium()
     sent, clocks, streams, lsns = [], [], [], []
     for m, retention in ((a, None), (b, Retention(ttl_ms=10))):
         clock = Clock()
-        notifier = restart_tools.Notifier(seed, rate=0.1)
+        receiver = restart_tools.Receiver(seed, rate=0.1)
         recorder = _LSNRecorder()
         projections = [*restart_tools.per_host(), recorder]
-        with _store(m, clock, retention, projections, notifier, segment_size=512) as s:
+        with _store(m, clock, retention, projections, receiver, segment_size=512) as s:
             for batch in restart_tools.workload(seed):
                 clock.now = batch[0][1]
                 s.append_batch(batch)
-        sent.append([restart_tools.without_lsn(n) for n in notifier.sent])
+        sent.append([restart_tools.without_lsn(n) for n in receiver.sent])
         clocks.append(clock)
         # The log as the projections saw it, without the deletions' facts;
         # and each notification's LSN as its record's place in that log.
@@ -189,7 +194,7 @@ def test_retention_does_not_change_any_decision(seed: int) -> None:
         # Facts name LSNs too (each delivery's name, a quarantine's failed LSN):
         # as places, so they compare across the two logs.
         streams.append([_placed(e, place) for _, e in kept])
-        lsns.append([place[n.lsn] for n in notifier.sent])
+        lsns.append([place[n.lsn] for n in receiver.sent])
         if retention is not None:
             facts = [e for _, e in recorder.entries if isinstance(e, RetentionForced)]
             assert facts
@@ -212,7 +217,7 @@ def test_retention_does_not_change_any_decision(seed: int) -> None:
 def _reopened(
     m: MemoryMedium, clock: Clock, retention: Retention | None, *, lsns: bool = True
 ) -> tuple[Any, ...]:
-    """The state a restart of the workload's store rebuilds (with a notifier that is down)."""
+    """The state a restart of the workload's store rebuilds (with a receiver that is down)."""
     checks = restart_tools.per_host()
     with _store(m, clock, retention, checks, restart_tools.down(), segment_size=512) as s:
         return restart_tools.state(s, checks, lsns=lsns)
@@ -229,15 +234,15 @@ def test_a_disk_limit_does_not_change_any_decision(seed: int) -> None:
     for m, r in ((a, None), (b, retention)):
         clock = Clock()
         clocks.append(clock)
-        notifier = restart_tools.Notifier(seed, rate=0.1)
+        receiver = restart_tools.Receiver(seed, rate=0.1)
         recorder = Recorder()
         with _store(
-            m, clock, r, [*restart_tools.per_host(), recorder], notifier, segment_size=512
+            m, clock, r, [*restart_tools.per_host(), recorder], receiver, segment_size=512
         ) as s:
             for batch in restart_tools.workload(seed):
                 clock.now = batch[0][1]
                 s.append_batch(batch)
-        sent.append([restart_tools.without_lsn(n) for n in notifier.sent])
+        sent.append([restart_tools.without_lsn(n) for n in receiver.sent])
         forced.append([e for e in recorder.events if isinstance(e, RetentionForced)])
     assert sent[0] == sent[1]
     assert len(sent[0]) > 100
@@ -342,6 +347,34 @@ def test_below_the_disk_limit_nothing_is_forced() -> None:
             s.append(CPU, t, 1.0)
         assert len(log_of(s).segments()) == 6
         assert _forced(s) == []
+
+
+def test_a_drop_that_ends_a_pass_over_the_limit_waits_for_the_next_roll() -> None:
+    # One pass for a roll: the drop of a series past the TTL comes last in it, and its bytes
+    # are over a limit that the log was within. Nothing goes until the next pass.
+    def dropped(limit: int | None) -> tuple[TimeSeriesStore, Clock]:
+        clock = Clock(1_000)
+        retention = Retention(ttl_ms=100, max_disk_bytes=limit)
+        store = _store(MemoryMedium(), clock, retention, segment_size=1)
+        store.append({**CPU, "host": "a"}, 1_000, 1.0)
+        clock.now = 1_200
+        store.append({**CPU, "host": "b"}, 1_200, 1.0)
+        return store, clock
+
+    def reasons(store: TimeSeriesStore) -> list[str]:
+        return [forced.reason for forced in _forced(store)]
+
+    store, _ = dropped(None)
+    with store:
+        size = log_of(store).size()
+        assert reasons(store) == ["ttl"]
+    store, clock = dropped(size - 1)
+    with store:
+        assert log_of(store).size() == size
+        assert reasons(store) == ["ttl"]
+        clock.now = 1_201
+        store.append({**CPU, "host": "b"}, 1_201, 1.0)
+        assert "max_disk_bytes" in reasons(store)
 
 
 def test_the_ttl_deletes_first_and_the_disk_limit_only_what_is_still_over() -> None:
@@ -616,14 +649,14 @@ def test_a_series_past_the_ttl_is_dropped_at_the_next_roll() -> None:
 
 
 def test_a_quiet_shard_s_closing_is_delivered_before_the_rolling_call_returns() -> None:
-    clock, notifier = Clock(1000), restart_tools.Notifier()
+    clock, receiver = Clock(1000), restart_tools.Receiver()
     hot = [Check("hot", CPU, 50.0)]
-    with _store(MemoryMedium(), clock, Retention(ttl_ms=100), hot, notifier) as s:
+    with _store(MemoryMedium(), clock, Retention(ttl_ms=100), hot, receiver) as s:
         s.append(_host("a"), 1000, 99.0)
         s.append(_host("b"), 1000, 1.0)
         clock.now = 1200
         s.append(_host("b"), 1200, 1.0)  # the last write: its roll drops a
-        assert [(n.to_state, n.cause) for n in notifier.sent] == [
+        assert [(n.to_state, n.cause) for n in receiver.sent] == [
             (Alert.State.FIRING, Cause.SAMPLE),
             (Alert.State.OK, Cause.SERIES_DROPPED),
         ]
@@ -631,20 +664,20 @@ def test_a_quiet_shard_s_closing_is_delivered_before_the_rolling_call_returns() 
 
 
 def test_a_firing_series_past_the_ttl_closes_its_alert_with_the_drop_as_cause() -> None:
-    clock, notifier, recorder = Clock(1000), restart_tools.Notifier(), Recorder()
+    clock, receiver, recorder = Clock(1000), restart_tools.Receiver(), Recorder()
     hot: list[Projection] = [Check("hot", CPU, 50.0), recorder]
-    with _store(MemoryMedium(), clock, Retention(ttl_ms=100), hot, notifier) as s:
+    with _store(MemoryMedium(), clock, Retention(ttl_ms=100), hot, receiver) as s:
         s.append(_host("a"), 1000, 99.0)
         s.append(_host("b"), 1000, 1.0)
         clock.now = 1200
         s.append(_host("b"), 1200, 1.0)
-        s.deliver()
+        s.roll_and_retain()
         [drop] = _drops_seen(recorder)
-    assert [(n.to_state, n.cause) for n in notifier.sent] == [
+    assert [(n.to_state, n.cause) for n in receiver.sent] == [
         (Alert.State.FIRING, Cause.SAMPLE),
         (Alert.State.OK, Cause.SERIES_DROPPED),
     ]
-    closed = notifier.sent[1]
+    closed = receiver.sent[1]
     assert (closed.value, closed.timestamp, closed.series_id) == (None, drop.at, SeriesId(1))
 
 
@@ -733,13 +766,13 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing() 
 
     clock = Clock()
 
-    notifier = restart_tools.Notifier()
+    receiver = restart_tools.Receiver()
 
     def scenario(m: MemoryMedium) -> None:
-        nonlocal notifier
+        nonlocal receiver
         clock.now = 1000
-        notifier = restart_tools.Notifier(fail_on=(2,))  # the closing waits a round
-        with _store(m, clock, Retention(ttl_ms=100), hot(), notifier, segment_size=64) as s:
+        receiver = restart_tools.Receiver(fail_on=(2,))  # the closing waits a turn
+        with _store(m, clock, Retention(ttl_ms=100), hot(), receiver, segment_size=64) as s:
             s.append(_host("a"), 1000, 99.0)
             s.append(_host("b"), 1000, 1.0)
             clock.now = 1200
@@ -752,7 +785,7 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing() 
             # No check is removed here: every notification owed is a transition.
             assert all(isinstance(n, AlertTransition) for n in s.owed)
             owed = {(n.to_state, n.cause, n.lsn) for n in s.owed if isinstance(n, AlertTransition)}
-            sent = {(n.to_state, n.cause, n.lsn) for n in notifier.sent}
+            sent = {(n.to_state, n.cause, n.lsn) for n in receiver.sent}
             alive = {labels for _, labels, _ in s.latest(CPU)}
         fired = [
             r.lsn
@@ -794,8 +827,8 @@ def test_an_alert_resolves_after_its_series_history_is_gone() -> None:
     def hot() -> list[Check]:
         return [Check("hot", CPU, 50.0)]
 
-    notifier = restart_tools.Notifier()
-    with _store(m, clock, Retention(ttl_ms=100), hot(), notifier) as s:
+    receiver = restart_tools.Receiver()
+    with _store(m, clock, Retention(ttl_ms=100), hot(), receiver) as s:
         s.append(CPU, 1000, 99.0)  # FIRING, delivered
         s.append({**CPU, "host": "x"}, 1000, 1.0)
         clock.now = 2000
@@ -804,10 +837,10 @@ def test_an_alert_resolves_after_its_series_history_is_gone() -> None:
         s.append(CPU, 2001, 99.0)
         # The segment defining the firing series is gone; the catalog keeps it.
         assert _starts(s)[0] > 0
-    notifier = restart_tools.Notifier()
-    with _store(m.crash(), clock, Retention(ttl_ms=100), hot(), notifier) as s:
+    receiver = restart_tools.Receiver()
+    with _store(m.crash(), clock, Retention(ttl_ms=100), hot(), receiver) as s:
         s.append(CPU, 2002, 1.0)
-    assert [(n.check, n.to_state) for n in notifier.sent] == [("hot", Alert.State.OK)]
+    assert [(n.check, n.to_state) for n in receiver.sent] == [("hot", Alert.State.OK)]
 
 
 def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone() -> None:
@@ -826,7 +859,7 @@ def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone() -> Non
     ):
         m = MemoryMedium()
         clock = Clock(1000)
-        with _store(m, clock, Retention(ttl_ms=100), [], restart_tools.Notifier()) as s:
+        with _store(m, clock, Retention(ttl_ms=100), [], restart_tools.Receiver()) as s:
             s.append(CPU, 999, 1.0)
             s.subscribe(sub())
             s.append(CPU, 1000, 99.0)  # the subscribed check's FIRING goes out
@@ -834,10 +867,10 @@ def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone() -> Non
             for t in (1950, 1951, 1952):
                 s.append(CPU, t, 99.0)
             assert _starts(s)[0] > 0
-        notifier = restart_tools.Notifier()
-        with _store(m.crash(), clock, Retention(ttl_ms=100), configured, notifier) as s:
+        receiver = restart_tools.Receiver()
+        with _store(m.crash(), clock, Retention(ttl_ms=100), configured, receiver) as s:
             s.append(CPU, 2000, 1.0)
-        states = [(type(n).__name__, getattr(n, "to_state", Alert.State.OK)) for n in notifier.sent]
+        states = [(type(n).__name__, getattr(n, "to_state", Alert.State.OK)) for n in receiver.sent]
         assert states == expected
 
 
@@ -901,13 +934,13 @@ def _forced_run(
     returned: list[tuple[int, int]],
     clock: Clock,
     limit: int,
-    notifier: restart_tools.Notifier,
+    receiver: restart_tools.Receiver,
     recorder: Recorder | None = None,
 ) -> TimeSeriesStore:
     returned.clear()
     clock.now = 1
     checks = [*restart_tools.default_checks(), *([recorder] if recorder else [])]
-    store = _store(m, clock, Retention(_TTL, max_disk_bytes=limit), checks, notifier)
+    store = _store(m, clock, Retention(_TTL, max_disk_bytes=limit), checks, receiver)
     for t, value in enumerate(_values(), 1):
         clock.now = t
         lsn = store.append(CPU, t, value)
@@ -918,7 +951,7 @@ def _forced_run(
 
 def test_every_failure_around_retention_recovers_without_losing_or_inventing() -> None:
     limit = _limit()
-    reference = restart_tools.Notifier(fail_on=(2,))
+    reference = restart_tools.Receiver(fail_on=(2,))
     appended: list[tuple[int, int]] = []
     store = _forced_run(MemoryMedium(), appended, Clock(), limit, reference)
     decided = {restart_tools.key(n) for n in (*reference.sent, *store.owed)}
@@ -930,17 +963,17 @@ def test_every_failure_around_retention_recovers_without_losing_or_inventing() -
     assert any(not any(f.start <= lsn < f.end for f in forced) for lsn in gone)
     returned: list[tuple[int, int]] = []
     clock = Clock()
-    notifier = restart_tools.Notifier()
+    receiver = restart_tools.Receiver()
     # What the scenario's store dispatched: a RetentionForced is dispatched
     # once durable, before its delete. The log alone can't say: a record
     # goes when its own segment is deleted later.
     recorder = Recorder()
 
     def scenario(m: MemoryMedium) -> None:
-        nonlocal notifier
+        nonlocal receiver
         recorder.events.clear()
-        notifier = restart_tools.Notifier(fail_on=(2,))
-        _forced_run(m, returned, clock, limit, notifier, recorder).close()
+        receiver = restart_tools.Receiver(fail_on=(2,))
+        _forced_run(m, returned, clock, limit, receiver, recorder).close()
 
     def check(m: MemoryMedium) -> None:
         now = Clock(clock.now)
@@ -973,9 +1006,9 @@ def test_every_failure_around_retention_recovers_without_losing_or_inventing() -
         assert set(samples.values()) <= set(range(1, len(_values()) + 1))
         assert owed <= decided
         # (4) every decision of a durable sample (returned, or still in the
-        # log) went out or is owed. What went out is asked of the notifier: its
+        # log) went out or is owed. What went out is asked of the receiver: its
         # Delivered may be gone with its segment.
-        sent = {restart_tools.key(n) for n in notifier.sent}
+        sent = {restart_tools.key(n) for n in receiver.sent}
         durable = set(samples) | {lsn for _, lsn in returned}
         for k in decided:
             if k[3] in durable:
@@ -998,7 +1031,7 @@ class KeepAll(snap.Reference):
     store's retention: those past every segment the store told it to delete.
     That store runs the same Retention on the same clock and log, so it
     tells the deletes the subject makes, each with its RetentionForced
-    first (the retention pass of TimeSeriesStore.deliver); `gone`, which the machine keeps across
+    first (the retention pass of TimeSeriesStore.roll_and_retain); `gone`, which the machine keeps across
     restarts as it keeps the media, is the start of the first segment after
     the last one told. Listed from there only, so each delete is told once
     and its fact written once, at the subject's LSN: a reference that still
@@ -1115,18 +1148,21 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         )
         self.stores = [
             with_log(
-                TimeSeriesStore(
-                    log,
-                    configured,
+                delivering(
+                    TimeSeriesStore(
+                        log,
+                        configured,
+                        clock=lambda: self.t,
+                        retention=Retention(_MACHINE_TTL),
+                        scrapers=snap.SCRAPERS_CONFIGS[self.scrapers],
+                    ),
                     n,
-                    clock=lambda: self.t,
-                    retention=Retention(_MACHINE_TTL),
-                    scrapers=snap.SCRAPERS_CONFIGS[self.scrapers],
+                    lambda: self.t,
                 ),
                 log,
                 m,
             )
-            for log, m, n, configured in zip(logs, self.media, self.notifiers, checks, strict=True)
+            for log, m, n, configured in zip(logs, self.media, self.receivers, checks, strict=True)
         ]
 
     @override
@@ -1212,7 +1248,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     @invariant()
     def the_same(self) -> None:
         subject, reference = self.stores
-        sent = [[restart_tools.plain(n) for n in notifier.sent] for notifier in self.notifiers]
+        sent = [[restart_tools.plain(n) for n in receiver.sent] for receiver in self.receivers]
         assert sent[0] == sent[1]
         assert [restart_tools.plain(n) for n in subject.owed] == [
             restart_tools.plain(n) for n in reference.owed
@@ -1283,6 +1319,22 @@ TestRetentionEquivalence.settings = settings(
 )
 
 
+def test_the_retention_machine_lets_nobody_report_what_only_one_store_lived_to_decide() -> None:
+    # Found by the machine: the subject dies as its retention writes a new catalog, which the
+    # reference never does. The alert is of a check added while running, so no start owes it.
+    machine = RetentionEquivalence()
+    try:
+        machine.append([10.0, 10.0, 10.0])
+        machine.subscribe()
+        machine.drop(note="", number=0)
+        machine.quiet(10.0)
+        machine.idle(3)
+        machine.crash_during_a_batch([10.0, 10.0, 99.0], 9, torn=False)
+        machine.the_same()
+    finally:
+        machine.teardown()
+
+
 def test_the_retention_machine_deletes_segments() -> None:
     machine = RetentionEquivalence()
     for _ in range(12):
@@ -1332,7 +1384,7 @@ def test_the_retention_machine_keeps_a_drop_closing_owed_past_its_segment() -> N
     for _ in range(3):
         machine.append([10.0, 99.0, 10.0])
     machine.deliver()
-    machine.notifier_goes_down_or_up()
+    machine.receiver_goes_down_or_up()
     machine.drop(1, "decommissioned")
     for _ in range(30):
         machine.append([10.0, 10.0, 10.0])

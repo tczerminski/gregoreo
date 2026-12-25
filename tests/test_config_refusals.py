@@ -49,6 +49,10 @@ def _without(*keys: str) -> str:
     return json.dumps({k: v for k, v in GOOD.items() if k not in keys})
 
 
+# What the port has for a check's name (gregoreo/facts/docs/port.md, CHECK). A longer one
+# could never be reported as delivered.
+LONG_NAME = "a check's name has at most 255 bytes of UTF-8, this one has 256"
+
 ONE_FAULT = [
     ("[]", "expected a JSON object"),
     (
@@ -103,6 +107,8 @@ ONE_FAULT = [
     # The check's own rules, behind the file's name.
     (_with(independent_by=["host", "host"]), "independent_by lists a label twice: host"),
     (_with(independent_by=[""]), "independent_by must list non-empty label names"),
+    (_with(name="n" * 256), LONG_NAME),
+    (_with(name="n" + "é" * 127 + "n"), LONG_NAME),
 ]
 
 
@@ -314,6 +320,15 @@ def test_an_integer_threshold_a_float_holds_exactly_loads_as_that_float(
     assert check.threshold == threshold
 
 
+@pytest.mark.parametrize("name", ["n" * 255, "é" * 127 + "n", "😀" * 63 + "abc"])
+def test_a_name_of_255_bytes_loads(tmp_path: Path, name: str) -> None:
+    path = tmp_path / "checks" / "c.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(_with(name=name))
+    [check] = load_config(tmp_path).checks
+    assert check.name == name
+
+
 def test_a_check_name_used_twice_names_both_files(tmp_path: Path) -> None:
     # Two files, one name: the second in file-name order is refused, naming
     # the first, with the whole message.
@@ -360,6 +375,10 @@ TWO_FAULTS = [
         _with(resolve_debounce=0, max_gap=60),
         "'resolve_debounce' is zero or null, omit it for no debounce",
     ),
+    # A name's length is the check's own rule: after every type, before the rules of the
+    # keys behind it.
+    (_with(name="n" * 256, matcher=[]), "'matcher' must be an object of strings"),
+    (_with(name="n" * 256, independent_by=["a", "a"]), LONG_NAME),
     (_with(max_gap=60, independent_by="host"), f"'max_gap' must be {DURATION}, not 60"),
     (_with(max_gap=60, independent_by=["a", "a"]), f"'max_gap' must be {DURATION}, not 60"),
     # The size of the threshold is refused with its type, before the keys

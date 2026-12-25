@@ -1,0 +1,127 @@
+{
+  "name": "delivered sixteen receipts",
+  "from": "client",
+  "bytes": "84 01 00 00 02 00 00 00 01 00 00 00 00 00 10 00 00 00 00 00 00 03 00 63 70 75 08 00 30 31 32 33 61 62 63 64 02 00 00 00 08 00 5f 5f 6e 61 6d 65 5f 5f 02 00 75 70 03 00 6a 6f 62 03 00 61 70 69 00 68 e5 cf 8b 01 00 00 10 00 00 00 03 00 72 30 30 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 03 00 72 30 31 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 03 00 72 30 32 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 03 00 72 30 33 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 03 00 72 30 34 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 03 00 72 30 35 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 03 00 72 30 36 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 03 00 72 30 37 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 03 00 72 30 38 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 03 00 72 30 39 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 03 00 72 31 30 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 03 00 72 31 31 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 03 00 72 31 32 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 03 00 72 31 33 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 03 00 72 31 34 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 03 00 72 31 35 05 00 73 6c 61 63 6b 04 00 23 6f 70 73 00 00 00 00 00 00",
+  "means": {
+    "kind": "DELIVERED",
+    "facts": [
+      {
+        "notification": {
+          "about": 0,
+          "fact": 4096,
+          "check": "cpu",
+          "check_version": "0123abcd",
+          "group": [
+            [
+              "__name__",
+              "up"
+            ],
+            [
+              "job",
+              "api"
+            ]
+          ]
+        },
+        "at": 1700000000000,
+        "receipts": [
+          {
+            "recipient": "r00",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          },
+          {
+            "recipient": "r01",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          },
+          {
+            "recipient": "r02",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          },
+          {
+            "recipient": "r03",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          },
+          {
+            "recipient": "r04",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          },
+          {
+            "recipient": "r05",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          },
+          {
+            "recipient": "r06",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          },
+          {
+            "recipient": "r07",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          },
+          {
+            "recipient": "r08",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          },
+          {
+            "recipient": "r09",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          },
+          {
+            "recipient": "r10",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          },
+          {
+            "recipient": "r11",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          },
+          {
+            "recipient": "r12",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          },
+          {
+            "recipient": "r13",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          },
+          {
+            "recipient": "r14",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          },
+          {
+            "recipient": "r15",
+            "channel": "slack",
+            "target": "#ops",
+            "reference": ""
+          }
+        ]
+      }
+    ]
+  }
+}

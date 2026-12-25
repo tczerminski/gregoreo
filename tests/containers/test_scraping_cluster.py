@@ -183,7 +183,7 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
     _replica(prometheus, metrics_target, gregoreo, "p1")
 
     def states() -> list[Alert.State]:
-        return [n.to_state for n in gregoreo.notifier.sent if n.check == "hot"]
+        return [n.to_state for n in gregoreo.receiver.sent if n.check == "hot"]
 
     metrics_target.gauge = 5.0
     eventually(lambda: states() == [Alert.State.FIRING], what="FIRING delivered")

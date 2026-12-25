@@ -140,7 +140,7 @@ def test_evaluate_refuses_a_move_its_step_makes_that_the_table_lacks() -> None:
 
 def test_a_check_making_a_move_the_table_lacks_is_quarantined_as_a_fact() -> None:
     medium, check = MemoryMedium(), SkipsToResolving()
-    store = open_memory_store(medium, [check], None, lambda: 1_234)
+    store = open_memory_store(medium, [check], lambda: 1_234)
     store.append({"__name__": "cpu"}, timestamp=1, value=0.1)
     failed = store.append({"__name__": "cpu"}, timestamp=2, value=1.0)
     [fact] = [r.event for r in memory_events(medium) if isinstance(r.event, CheckQuarantined)]
@@ -168,7 +168,7 @@ class JumpsToResolving(Check):
 
 def test_a_check_whose_evaluate_makes_a_move_the_table_lacks_is_quarantined() -> None:
     medium, check = MemoryMedium(), JumpsToResolving()
-    store = open_memory_store(medium, [check], None, lambda: 1_234)
+    store = open_memory_store(medium, [check], lambda: 1_234)
     store.append({"__name__": "cpu"}, timestamp=1, value=0.1)
     failed = store.append({"__name__": "cpu"}, timestamp=2, value=1.0)
     events = [r.event for r in memory_events(medium)]

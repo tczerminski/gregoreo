@@ -12,7 +12,9 @@
   on memory corrected 2026-12-20: the held samples have one user, the
   duplicate check, and the memory budget rules them out at GiB segments;
   amended 2026-12-25 by [0038](0038-problems-are-facts.md):
-  `DeliveryFailing` is now `DeliveryFailed`
+  `DeliveryFailing` is now `DeliveryFailed`;
+  amended 2026-12-25: `ingest` sends nothing;
+  amended 2026-12-25 by [0083](0083-deliver-goes-on-from-what-is-owed.md): `deliver` reports what went out
 - Date: 2026-12-11
 - Refines: [0020](0020-sharding-kubernetes-native-operator.md) (a shard
   runs two roles), [0022](0022-python-prototype-correctness-first-rust-later.md)
@@ -436,3 +438,32 @@ writes its own WAL; the nodes agree on what to write before it is written,
 and none writes another's log. ("Node", not "replica": in the glossary a
 replica is a member of a sender's HA cluster.) A tool that repairs damage
 reports it as a fact through the port, as the scrubber's findings will be.
+
+## Amended 2026-12-25: `ingest` sends nothing
+
+"Delivery leaves `ingest`" was the direction of 2026-12-13. Decided: it has left.
+`ingest` has no notifier and no delivery round. It decides, records and owes; a
+notification stops being owed when a client of the ingest port reports it delivered
+(ADR [0082](0082-delivered-names-its-notifications.md)), or when a closing or a
+quarantine supersedes it.
+
+Options:
+
+- **Keep the round until `deliver` reports.** Rejected: the round had only a notifier that
+  refused (ADR [0039](0039-the-disk-medium.md)). It would send nothing meanwhile, and two
+  senders of what is owed would have to agree on who sends.
+- **Keep the port, with nothing behind it.** Rejected: a real notifier there would hold up
+  a batch for as long as a receiver takes, on `ingest`'s one thread (ADR
+  [0072](0072-ingest-has-one-thread.md)).
+- **Remove both (this).** Every delivery enters the log by one way, a report.
+
+The cost, until a process reports: every alert stays owed, and every snapshot carries it,
+some 109 bytes each. `deliver` journals and does not report yet. `/status` answers 200
+for the first 60 seconds, as an owed alert is no problem by itself, and 503 from then on, as
+the oldest one does not go out (ADR [0038](0038-problems-are-facts.md)).
+
+## Amended 2026-12-25: `deliver` reports what went out
+
+The cost named above has ended: `deliver` reports each notification it sent through the ingest
+port (ADR [0083](0083-deliver-goes-on-from-what-is-owed.md)). An alert is owed until then, so
+snapshots carry only what did not go out yet, and `/status` stays 200 while `deliver` works.

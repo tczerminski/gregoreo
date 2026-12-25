@@ -61,7 +61,7 @@ operates the system later.
 **One log, open to extension.** Everything gregoreo knows is a fact in
 that log, so a new part of the monitoring chain is a plugin that reads it,
 not another system to integrate. This is mostly planned: output adapters
-(notifiers, cold storage) as optional parts named in config
+(notification adapters, cold storage) as optional parts named in config
 ([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md)),
 process plugins over the log and the audit
 ([ADR 0019](docs/adr/0019-retention-wal-truth-within-retention-history-to-plugins.md)),
@@ -153,7 +153,8 @@ docker compose up
 It runs `ingest`, `gateway`, `query` and `deliver`, a container each
 ([ADR 0081](docs/adr/0081-compose-runs-a-container-per-process.md)). They read `config`,
 so make it first, as below: where it is missing, compose makes an empty one, and `ingest`
-runs with no checks and does not say so. They keep their data in volumes, which outlive the containers. A command that the sections
+runs with no checks and does not say so. They keep their data in volumes, which outlive the containers. `deliver`'s journal is there too:
+`docker compose exec deliver cat /journal/journal.jsonl`. A command that the sections
 below run on `--data data` runs there as
 `docker compose run --rm --no-deps query explain cpu_high --data /data`.
 How to run the tests in a container, and which suites need CI:
@@ -191,13 +192,31 @@ curl --data-binary "cpu{host=\"a\"} 0.95 $(date +%s)000" http://127.0.0.1:8428/a
 curl http://127.0.0.1:8428/status
 ```
 
-The check fired. `ingest` has no notifier yet, on purpose: the sample is
-in the log, the decision in `data/audit.log` with that sample, and the
-notification stays owed. `/status` answers 503 with `delivery_failed` and
-an `impact` of `1 notification owed, oldest from LSN …`. Nothing is
-marked delivered to nobody. The terminal of `ingest` shows a WARNING, "notifier
-failed; 1 notification(s) stay owed", with a traceback: that is the
-refused delivery, as expected.
+The check fired. The sample is in the log, and the decision in `data/audit.log` with that
+sample. `ingest` sends nothing itself: the notification is *owed* until `deliver` reports
+through the port that it went out. Under `docker compose up` it runs already, so `count` is 0
+and there is nothing more to start. Here it does not run yet. `/status` says so, with 200 at
+first, and with 503 and `"degraded"` once the oldest one has waited for 60 seconds:
+
+```json
+{
+  "status": "ok",
+  "problems": [],
+  "owed": {
+    "count": 1,
+    "oldest_lsn": 267,
+    "waited_seconds": 4
+  }
+}
+```
+
+In a fourth terminal, start `deliver`. It writes the notification to a journal on the host
+([its README](gregoreo/deliver/README.md)) and reports it, and `/status` is 200 with a `count` of
+0:
+
+```sh
+uv run python -m gregoreo deliver --data data --journal journal.jsonl --socket run/port
+```
 
 To feed it real metrics, point Prometheus at it with remote write:
 
@@ -215,7 +234,7 @@ Configuration, exit codes, `verify` and the library API:
 
 ## Explain an alert
 
-The quick start's check fired, and nothing was delivered. Ask why, from
+The quick start's check fired. Ask why, from
 the audit, read-only, with `ingest` still running or not:
 
 ```sh
@@ -239,24 +258,24 @@ alert cpu_high{}, opened at LSN 267, open
 identity    cpu_high@8b615c7d2c33f3ed
 group key   e3b0c44298fc1c14
 audit       read to LSN 390
-opened      LSN 267, data time 2026-12-25T03:30:08.000Z, by sample cpu{host="a"} = 0.95
+opened      LSN 267, data time 2026-12-25T10:53:44.000Z, by sample cpu{host="a"} = 0.95
             under cpu_high@8b615c7d2c33f3ed: {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 closed      not yet
-blocked     decisions at LSN 267 wait behind the failing delivery (derived from the fact at LSN 390)
 definitions
   cpu_high@8b615c7d2c33f3ed  {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 facts
-  LSN 267  transition (cause)  data time 2026-12-25T03:30:08.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1798169408000}] drop=null
-  LSN 390  delivery_failed (cause)  wall time 2026-12-25T03:30:08.724Z  notification={"identity": "cpu_high@8b615c7d2c33f3ed", "group": {}, "lsn": 267} error="NotifierUnavailable: no notifier is configured"
-deliveries  none
+  LSN 267  transition (cause)  data time 2026-12-25T10:53:44.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1798196024000}] drop=null
+deliveries
+  LSN 390  wall time 2026-12-25T10:53:51.204Z  journal via journal to journal.jsonl for the decision at LSN 267 (firing)
 pending     recorded from the next release
 ```
 
 Every line is a fact from the audit, with its LSN, or a claim derived
-from one that names it ("blocked … derived from the fact at LSN 390").
+from one that names it: while a delivery problem is open, a `blocked` line says
+which decisions wait and names the fact that opened the problem.
 `--json` prints the same answer as JSON. The same answers, live in a
-browser, as a status board: the shard's problems first with how many
-notifications are owed, each check's state and history, and per alert
+browser, as a status board: the shard's open problems first, with how
+many notifications are owed while delivery fails, each check's state and history, and per alert
 whether it was sent or not sent, why it fired, who knows, a chart of the
 series that decided, and the series phase machine sample by sample:
 
@@ -275,19 +294,16 @@ will give agents ([ADR 0045](docs/adr/0045-query-process-and-explain.md);
 
 `gateway` takes samples and reports them to `ingest`, which writes; `query`
 answers and `deliver` hands notifications on, over the same data directory. The
-two readers open it read-only, without a lock, beside `ingest`. In another terminal:
+two readers open it read-only, without a lock, beside `ingest`.
 
-```sh
-uv run python -m gregoreo deliver --data data --journal journal.jsonl
-```
-
-It appends one JSON line per alert transition and check removal in the
-audit to `journal.jsonl`, and resumes after its last complete line when restarted
+`deliver` appends one JSON line per notification owed (an alert's transition or a check's
+removal) to `journal.jsonl` and reports it to `ingest` through the port. Started again, it goes on
+from the oldest that nobody was told of
 ([gregoreo/deliver/README.md](gregoreo/deliver/README.md)). The end-to-end
 path, held by the `-m process` tests: a sample enters the `gateway` by remote
 write, its check decides in the write path, `query` shows the alert with
-the LSN it opened at, and `deliver`'s journal holds the notification with
-that same LSN.
+the LSN it opened at, `deliver`'s journal holds the notification with
+that same LSN, and `ingest` owes it no more.
 
 ## Architecture
 
@@ -298,14 +314,14 @@ rebuilt.
 
 | Role | Does | Today |
 |---|---|---|
-| `ingest` | writes, runs the checks; the only WAL writer, recording the events other processes report | a command (it also delivers today) |
+| `ingest` | writes, runs the checks; the only WAL writer, recording the events other processes report | a command (it sends no notification) |
 | `gateway` | takes HTTP from the senders and reports their samples to `ingest` through its port | a command, the only HTTP way in ([ADR 0080](docs/adr/0080-the-gateway.md)) |
 | `verify` | reads every retained segment and checks it, read-only, beside `ingest` | a command |
 | `compact` | rewrites closed segments as `.col` | runs in a child of `ingest`; its own process is planned |
 | `query` | the shard explorer: explains alerts from the audit, with charts, as a page, an API and a live stream; later dashboards and the Prometheus query API, from its own read-optimized indexes | a command, read-only beside `ingest` ([ADR 0045](docs/adr/0045-query-process-and-explain.md)); PromQL planned |
 | `downsample` | reads closed `.col`, writes derived tiers (5 min, 1 h) that `query` reads | planned ([ADR 0019](docs/adr/0019-retention-wal-truth-within-retention-history-to-plugins.md#amendment-2026-12-13-downsampling-is-derived-data-on-the-read-side)) |
 | `audit` | copies the WAL's events (no samples) into hash-linked audit chunks | `ingest` writes `audit.log` today; its own process is planned ([ADR 0031](docs/adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)) |
-| `deliver` | notifiers, routing, later schedules, escalations, acknowledgements; reports wall-clock ticks as facts; the wall clock decides only which facts are written, never inside a check | a command, read-only beside `ingest`: follows the audit and journals each notification on the host ([ADR 0065](docs/adr/0065-one-directory-per-process.md)); it reports no `Delivered` yet, so `ingest`'s own delivery still refuses; notifiers to other hosts planned ([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-ingest-is-the-single-writer-and-the-other-processes-report-events-to-it-planned)) |
+| `deliver` | sends notifications, routing, later schedules, escalations, acknowledgements; reports wall-clock ticks as facts; the wall clock decides only which facts are written, never inside a check | a command, read-only beside `ingest`: follows the audit and journals each notification on the host ([ADR 0065](docs/adr/0065-one-directory-per-process.md)), and reports it to `ingest` ([ADR 0083](docs/adr/0083-deliver-goes-on-from-what-is-owed.md)); notification adapters to other hosts planned ([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-ingest-is-the-single-writer-and-the-other-processes-report-events-to-it-planned)) |
 
 The split goes down to the data structures: the planned writer holds only
 what deciding a sample needs (series and check state; the hot tail of the
@@ -331,12 +347,15 @@ flowchart LR
     append --> wal[WAL: segments + catalog]:::aggregate
     wal --> checks{{"checks judge every sample in the write path"}}:::policy
     checks --> decisions[AlertTransition]:::event
-    decisions --> deliver[deliver]:::command
+    decisions --> owed[Owed: decided, not reported delivered]:::aggregate
     decisions --> auditlog["audit.log: written by ingest today, its own audit process planned"]:::aggregate
     wal --> retention{{"retention: TTL, disk limit, series drops"}}:::policy
     wal --> compaction{{"compact closed segments to .col: a child process today, its own compact process planned"}}:::policy
   end
-  deliver --> receiver([pager, chat, webhook]):::actor
+  auditlog -->|read-only, no lock| deliver[deliver: hands on what is owed]:::command
+  deliver --> journal[journal on the host]:::aggregate
+  deliver -.->|Delivered, through the port| append
+  deliver -.-> receiver([pager, chat, webhook]):::actor
   verify[verify: reads every segment, read-only]:::command -.-> wal
   subgraph downsample [downsample: planned process]
     ds{{"aggregate closed .col into tiers"}}:::planned --> tiers[derived tiers]:::planned
@@ -406,7 +425,8 @@ Each line in detail in [docs/features.md](docs/features.md).
 - **`verify`**: the full read a start skips, read-only, beside `ingest`
   ([ADR 0042](docs/adr/0042-local-recovery.md)).
 - **Problems as facts**: a quarantined check or a failing delivery shows
-  in `GET /status` ([ADR 0038](docs/adr/0038-problems-are-facts.md)).
+  in `GET /status`, and so does an alert that nobody delivers
+  ([ADR 0038](docs/adr/0038-problems-are-facts.md)).
 - **Explain an alert**: `gregoreo explain` in a terminal, and `gregoreo
   query`'s page, API and live stream, read-only beside `ingest`: every
   alert with the facts that decided it and a chart of its series

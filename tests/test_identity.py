@@ -40,6 +40,7 @@ from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.delivering import delivering
 from tests.faults import for_each_failure
 from tests.stores import holds
 
@@ -50,7 +51,7 @@ ONCALL = Receipt("alice", "slack", "#oncall")
 REMOVED = "removed"
 
 
-class RecordingNotifier:
+class RecordingReceiver:
     """Records what it sends, to on-call; fails while `down` is set.
 
     With a receipt: a removed check is closed for whoever was told, and
@@ -63,7 +64,7 @@ class RecordingNotifier:
 
     def notify(self, notification: Notification) -> list[Receipt]:
         if self.down:
-            raise RuntimeError("notifier is down")
+            raise RuntimeError("receiver is down")
         self.sent.append(notification)
         return [ONCALL]
 
@@ -102,12 +103,12 @@ def what(n: Notification) -> tuple[Any, ...]:
 
 def test_removing_a_check_closes_all_its_alerts_once() -> None:
     m = MemoryMedium()
-    with open_memory_store(m, [cpu_high()], RecordingNotifier()) as s:
+    with delivering(open_memory_store(m, [cpu_high()]), RecordingReceiver()) as s:
         s.append(CPU, 1, 1.0)
         s.append({"__name__": "cpu", "host": "b"}, 1, 1.0)  # two series firing
     m = m.crash()
-    n = RecordingNotifier()
-    with open_memory_store(m, [], n):
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, []), n):
         pass
     # One closing for the check, naming no series: "close all of cpu_high@v".
     [applied] = configs(m)[1:]
@@ -116,10 +117,10 @@ def test_removing_a_check_closes_all_its_alerts_once() -> None:
 
 def test_changing_a_check_closes_the_old_identity_and_announces_the_new() -> None:
     m = MemoryMedium()
-    with open_memory_store(m, [cpu_high(0.9)], RecordingNotifier()) as s:
+    with delivering(open_memory_store(m, [cpu_high(0.9)]), RecordingReceiver()) as s:
         s.append(CPU, 1, 1.0)
-    n = RecordingNotifier()
-    with open_memory_store(m, [cpu_high(0.8)], n):
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, [cpu_high(0.8)]), n):
         pass
     old, new = n.sent
     assert old == CheckRemoved("cpu_high", cpu_high(0.9).version, configs(m)[1].lsn)
@@ -133,10 +134,10 @@ def test_changing_a_check_closes_the_old_identity_and_announces_the_new() -> Non
 
 def test_changed_check_that_is_ok_now_only_closes() -> None:
     m = MemoryMedium()
-    with open_memory_store(m, [cpu_high(0.9)], RecordingNotifier()) as s:
+    with delivering(open_memory_store(m, [cpu_high(0.9)]), RecordingReceiver()) as s:
         s.append(CPU, 1, 1.0)
-    n = RecordingNotifier()
-    with open_memory_store(m, [cpu_high(1.5)], n):
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, [cpu_high(1.5)]), n):
         pass
     [t] = n.sent
     assert (what(t), t.version) == (("cpu_high", REMOVED), cpu_high(0.9).version)
@@ -144,25 +145,25 @@ def test_changed_check_that_is_ok_now_only_closes() -> None:
 
 def test_unchanged_checks_write_no_config_applied_and_send_nothing() -> None:
     m = MemoryMedium()
-    with open_memory_store(m, [cpu_high(), mem_high()], RecordingNotifier()) as s:
+    with delivering(open_memory_store(m, [cpu_high(), mem_high()]), RecordingReceiver()) as s:
         s.append(CPU, 1, 1.0)
-    n = RecordingNotifier()
+    n = RecordingReceiver()
     # Another order, other objects: the same identities.
-    with open_memory_store(m, [mem_high(), cpu_high()], n):
+    with delivering(open_memory_store(m, [mem_high(), cpu_high()]), n):
         pass
     assert n.sent == []
     assert len(configs(m)) == 1
 
 
 def _removed_while_down() -> tuple[MemoryMedium, int, tuple[Notification, ...]]:
-    """cpu_high fires while the notifier is down, then is removed: all owed.
+    """cpu_high fires while the receiver is down, then is removed: all owed.
 
     Returns the medium, the LSN of the sample and what the removing start owed.
     """
     m = MemoryMedium()
-    with open_memory_store(m, [cpu_high()], RecordingNotifier(down=True)) as s:
+    with delivering(open_memory_store(m, [cpu_high()]), RecordingReceiver(down=True)) as s:
         fired = s.append(CPU, 1, 1.0)
-    with open_memory_store(m, [], RecordingNotifier(down=True)) as s:
+    with delivering(open_memory_store(m, []), RecordingReceiver(down=True)) as s:
         owed = s.owed
     assert fired is not None
     return m, fired, owed
@@ -170,13 +171,13 @@ def _removed_while_down() -> tuple[MemoryMedium, int, tuple[Notification, ...]]:
 
 def test_a_closing_supersedes_what_the_removed_check_owed() -> None:
     m, fired, _ = _removed_while_down()
-    n = RecordingNotifier()
+    n = RecordingReceiver()
     # Back again: replay rebuilds what the check owed when it was removed,
     # but its closing supersedes every earlier decision of the identity (one
     # closing for the whole check; receivers tolerate a resolve without a
     # trigger), the same whether the restart replays or starts from a
     # snapshot (docs/adr/0027). The re-added check announces afresh.
-    with open_memory_store(m, [cpu_high()], n):
+    with delivering(open_memory_store(m, [cpu_high()]), n):
         pass
     removed, added = [r.lsn for r in configs(m)][1:]
     assert fired < removed
@@ -192,20 +193,20 @@ def test_a_historical_closing_is_the_same_whatever_is_configured_now() -> None:
     for now in ([cpu_high()], [], [mem_high()], [cpu_high(0.8)]):
         m, _, live = _removed_while_down()
         [closing] = [t for t in live if isinstance(t, CheckRemoved)]
-        with open_memory_store(m, now, RecordingNotifier(down=True)) as s:
+        with delivering(open_memory_store(m, now), RecordingReceiver(down=True)) as s:
             replayed = [t for t in s.owed if isinstance(t, CheckRemoved)]
         assert replayed[0] == closing, now
 
 
 def test_a_removed_check_is_closed_even_with_its_resolve_owed() -> None:
     m = MemoryMedium()
-    n = RecordingNotifier()
-    with open_memory_store(m, [cpu_high()], n) as s:
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, [cpu_high()]), n) as s:
         s.append(CPU, 1, 1.0)
         n.down = True
         s.append(CPU, 2, 0.1)  # resolved, but owed; lost with the check
-    n = RecordingNotifier()
-    with open_memory_store(m, [], n):
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, []), n):
         pass
     [t] = n.sent
     assert what(t) == ("cpu_high", REMOVED)
@@ -216,24 +217,24 @@ def test_a_removed_check_is_closed_even_if_nothing_is_known_to_be_open() -> None
     # Receivers tolerate a resolve without a trigger: the store can't know
     # what a gone check had open, so it always says "close all of it".
     m = MemoryMedium()
-    with open_memory_store(m, [cpu_high()], RecordingNotifier()) as s:
+    with delivering(open_memory_store(m, [cpu_high()]), RecordingReceiver()) as s:
         s.append(CPU, 1, 0.1)  # never fired
-    n = RecordingNotifier()
-    with open_memory_store(m, [], n):
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, []), n):
         pass
     assert [what(t) for t in n.sent] == [("cpu_high", REMOVED)]
 
 
 def test_a_check_that_came_and_went_is_closed_once_per_identity() -> None:
     m = MemoryMedium()
-    with open_memory_store(m, [cpu_high()], RecordingNotifier()) as s:
+    with delivering(open_memory_store(m, [cpu_high()]), RecordingReceiver()) as s:
         s.append(CPU, 1, 1.0)
-    with open_memory_store(m, [mem_high()], RecordingNotifier()):
+    with delivering(open_memory_store(m, [mem_high()]), RecordingReceiver()):
         pass  # cpu_high closed
-    with open_memory_store(m, [mem_high(), cpu_high(0.8)], RecordingNotifier()):
+    with delivering(open_memory_store(m, [mem_high(), cpu_high(0.8)]), RecordingReceiver()):
         pass  # announced
-    n = RecordingNotifier()
-    with open_memory_store(m, [], n):
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, []), n):
         pass
     last = configs(m)[-1].lsn
     assert n.sent == [
@@ -244,9 +245,9 @@ def test_a_check_that_came_and_went_is_closed_once_per_identity() -> None:
 
 def test_a_closing_is_recorded_as_a_delivery_with_no_group() -> None:
     m = MemoryMedium()
-    with open_memory_store(m, [cpu_high()], RecordingNotifier()) as s:
+    with delivering(open_memory_store(m, [cpu_high()]), RecordingReceiver()) as s:
         s.append(CPU, 1, 1.0)
-    with open_memory_store(m, [], RecordingNotifier(), clock=lambda: 7):
+    with delivering(open_memory_store(m, [], clock=lambda: 7), RecordingReceiver(), lambda: 7):
         pass
     removed = configs(m)[-1].lsn
     *_, last = [r.event for r in events(m) if isinstance(r.event, Delivered)]
@@ -299,8 +300,8 @@ def test_a_new_check_on_old_data_announces_where_its_warm_up_ended() -> None:
         s.append(CPU, 2, 0.1)  # warm-up: fired and resolved, about the past
         s.append(CPU, 3, 1.0)
         s.append(MEM, 3, 0.1)
-    n = RecordingNotifier()
-    with open_memory_store(m, [cpu_high(), mem_high()], n):
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, [cpu_high(), mem_high()]), n):
         pass
     [t] = n.sent
     assert isinstance(t, AlertTransition)
@@ -310,31 +311,31 @@ def test_a_new_check_on_old_data_announces_where_its_warm_up_ended() -> None:
 
 def test_a_crash_before_the_closing_went_out_sends_it_again_at_the_same_lsn() -> None:
     m = MemoryMedium()
-    with open_memory_store(m, [cpu_high(0.9)], RecordingNotifier()) as s:
+    with delivering(open_memory_store(m, [cpu_high(0.9)]), RecordingReceiver()) as s:
         s.append(CPU, 1, 1.0)
-    with open_memory_store(m, [cpu_high(0.8)], RecordingNotifier(down=True)):
+    with delivering(open_memory_store(m, [cpu_high(0.8)]), RecordingReceiver(down=True)):
         pass
     m = m.crash()
-    n = RecordingNotifier()
-    with open_memory_store(m, [cpu_high(0.8)], n):
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, [cpu_high(0.8)]), n):
         pass
     [applied] = configs(m)[1:]  # none written again
     assert [(what(t), t.lsn) for t in n.sent] == [
         (("cpu_high", REMOVED), applied.lsn),
         (("cpu_high", OK, FIRING), applied.lsn),
     ]
-    n = RecordingNotifier()
-    with open_memory_store(m, [cpu_high(0.8)], n):
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, [cpu_high(0.8)]), n):
         pass
     assert n.sent == []
 
 
 def test_a_change_before_a_check_decided_anything_only_closes_the_old_identity() -> None:
     m = MemoryMedium()
-    with open_memory_store(m, [cpu_high(0.9)], RecordingNotifier()) as s:
+    with delivering(open_memory_store(m, [cpu_high(0.9)]), RecordingReceiver()) as s:
         s.append(CPU, 1, 0.1)
-    n = RecordingNotifier()
-    with open_memory_store(m, [cpu_high(1.5)], n):
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, [cpu_high(1.5)]), n):
         pass
     assert [(what(t), t.version) for t in n.sent] == [
         (("cpu_high", REMOVED), cpu_high(0.9).version)
@@ -343,13 +344,13 @@ def test_a_change_before_a_check_decided_anything_only_closes_the_old_identity()
 
 def test_decisions_of_a_check_while_it_was_not_applied_are_discarded() -> None:
     m = MemoryMedium()
-    with open_memory_store(m, [cpu_high()], RecordingNotifier()) as s:
+    with delivering(open_memory_store(m, [cpu_high()]), RecordingReceiver()) as s:
         s.append(CPU, 1, 1.0)
-    with open_memory_store(m, [], RecordingNotifier()) as s:
+    with delivering(open_memory_store(m, []), RecordingReceiver()) as s:
         s.append(CPU, 2, 0.1)  # cpu_high isn't applied: this resolve is about nothing
         s.append(CPU, 3, 1.0)
-    n = RecordingNotifier()
-    with open_memory_store(m, [cpu_high()], n):
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, [cpu_high()]), n):
         pass
     [t] = n.sent
     assert (what(t), t.lsn) == (("cpu_high", OK, FIRING), configs(m)[-1].lsn)
@@ -357,14 +358,14 @@ def test_decisions_of_a_check_while_it_was_not_applied_are_discarded() -> None:
 
 def test_a_subscribed_check_counts_as_new_on_the_next_start() -> None:
     m = MemoryMedium()
-    n = RecordingNotifier()
-    with open_memory_store(m, [], n) as s:
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, []), n) as s:
         s.subscribe(cpu_high())
         s.append(CPU, 1, 1.0)
     assert [what(t) for t in n.sent] == [("cpu_high", OK, FIRING)]
     assert configs(m) == []  # subscribe writes none
-    n = RecordingNotifier()
-    with open_memory_store(m, [cpu_high()], n):
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, [cpu_high()]), n):
         pass
     # New to the config, so warmed up and its decisions discarded; but the
     # announcement starts from what receivers were told, FIRING, and the
@@ -379,14 +380,14 @@ def test_a_subscribed_check_whose_resolve_was_owed_is_resolved_on_the_next_start
     # Warm-up discards it, so the announcement brings receivers to where
     # the check is now: from what they were told to OK.
     m = MemoryMedium()
-    n = RecordingNotifier()
-    with open_memory_store(m, [], n) as s:
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, []), n) as s:
         s.subscribe(cpu_high())
         s.append(CPU, 1, 1.0)
         n.down = True
         s.append(CPU, 2, 0.1)
-    n = RecordingNotifier()
-    with open_memory_store(m, [cpu_high()], n):
+    n = RecordingReceiver()
+    with delivering(open_memory_store(m, [cpu_high()]), n):
         pass
     [t] = n.sent
     assert (what(t), t.lsn) == (("cpu_high", FIRING, OK), configs(m)[0].lsn)
@@ -414,11 +415,10 @@ def test_config_applied_reaches_every_projection() -> None:
 
 def test_a_config_too_large_for_a_record_is_refused_before_anything_is_written() -> None:
     m = MemoryMedium()
-    name = "x" * 1000
-    checks = [Check(f"{name}{i}", CPU, threshold=0.9) for i in range(100)]
+    checks = [Check(f"{i:03}".ljust(255, "x"), CPU, threshold=0.9) for i in range(260)]
     with pytest.raises(ValueError, match="record"):
         open_memory_store(m, checks)
-    assert MAX_PAYLOAD_SIZE < 100 * 1000
+    assert MAX_PAYLOAD_SIZE < 260 * 255
     assert configs(m) == []
 
 
@@ -500,16 +500,16 @@ def test_every_write_failure_during_a_config_change_loses_and_invents_nothing() 
 
     def scenario(m: MemoryMedium) -> None:
         sent.clear()
-        n = RecordingNotifier()
+        n = RecordingReceiver()
         n.sent = sent
-        with open_memory_store(m, [cpu_high(0.9)], n) as s:
+        with delivering(open_memory_store(m, [cpu_high(0.9)]), n) as s:
             s.append(CPU, 1, 1.0)
-        with open_memory_store(m, [cpu_high(0.8)], n):
+        with delivering(open_memory_store(m, [cpu_high(0.8)]), n):
             pass
 
     def check(m: MemoryMedium) -> None:
-        n = RecordingNotifier()
-        with open_memory_store(m, [cpu_high(0.8)], n):
+        n = RecordingReceiver()
+        with delivering(open_memory_store(m, [cpu_high(0.8)]), n):
             pass
         heard = sent + n.sent
         log = events(m)
@@ -541,8 +541,8 @@ def test_every_write_failure_during_a_config_change_loses_and_invents_nothing() 
 
         # One config listing the new identity, and a restart sends nothing more.
         assert sum(new.identity in r.event.identities for r in applied) == 1
-        again = RecordingNotifier()
-        with open_memory_store(m, [cpu_high(0.8)], again):
+        again = RecordingReceiver()
+        with delivering(open_memory_store(m, [cpu_high(0.8)]), again):
             pass
         assert again.sent == []
 
@@ -572,8 +572,8 @@ def test_an_integer_threshold_and_its_nearest_float_are_one_check() -> None:
     # so nothing), and after one above it (fired).
     heard: list[tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]] = []
     for check in (integer, nearest):
-        n = RecordingNotifier()
-        with open_memory_store(MemoryMedium(), [check], n) as s:
+        n = RecordingReceiver()
+        with delivering(open_memory_store(MemoryMedium(), [check]), n) as s:
             s.append(CPU, 1, NEAREST)
             at_threshold = [what(t) for t in n.sent]
             s.append(CPU, 2, NEXT)
@@ -593,8 +593,8 @@ def test_an_integer_threshold_that_rounds_down_is_held_as_the_float_below() -> N
     assert integer.threshold == nearest.threshold == below
     assert integer.identity == nearest.identity
     for check in (integer, nearest):
-        n = RecordingNotifier()
-        with open_memory_store(MemoryMedium(), [check], n) as s:
+        n = RecordingReceiver()
+        with delivering(open_memory_store(MemoryMedium(), [check]), n) as s:
             s.append(CPU, 1, 9007199254740994.0)  # 2**53 + 2, the next float above
         assert [what(t) for t in n.sent] == [("big", OK, FIRING)]
 

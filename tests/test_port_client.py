@@ -10,6 +10,8 @@ from collections.abc import Iterator
 
 import pytest
 
+from gregoreo.facts.domain import ErrorValue, port
+from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
@@ -60,6 +62,20 @@ def test_it_counts_its_facts_and_takes_what_it_is_told(
     _answers(its, ProblemClosed(3), Acknowledged(2, (), ()))
     client.acknowledged()
     assert client.problems == {}
+
+
+def test_it_counts_the_facts_of_a_sender_of_notifications(
+    ends: tuple[PortClient, socket.socket],
+) -> None:
+    client, its = ends
+    name = NotificationName("cpu", "v1", None, 3)
+    one, lost = ReportedDelivery(name, 1, ()), ReportedFailure(name, 1, ErrorValue("E", ""))
+    client.send(port.ReportedDelivered((one, one, one)))
+    client.send(port.ReportedDeliveryFailed((lost, lost)))
+    refused = (Refusal(3, 13, "not owed"),)
+    _answers(its, Owed.Summary(0, 0), Acknowledged(3, (), refused), Acknowledged(5, (), ()))
+    assert client.acknowledged().refused == refused
+    assert client.acknowledged().up_to == client.settled == 5
 
 
 @pytest.mark.parametrize(

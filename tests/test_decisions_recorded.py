@@ -75,9 +75,10 @@ from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
-from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import restart_tools
+from tests.delivering import Receiver
 from tests.hypothesis_profiles import examples
 from tests.stores import (
     compact_inline,
@@ -110,11 +111,11 @@ def host(name: str) -> dict[str, str]:
 def _open(
     m: MemoryMedium,
     checks: Iterable[Projection] = (),
-    notifier: Notifier | None = None,
+    receiver: Receiver | None = None,
     **kwargs: Any,
 ) -> TimeSeriesStore:
     # A fixed clock and log id: two runs of the same inputs write the same bytes.
-    return store_on(m, Clock(1_000), list(checks), notifier, **kwargs)
+    return store_on(m, Clock(1_000), list(checks), receiver, **kwargs)
 
 
 def _log(m: MemoryMedium) -> list[Recorded]:
@@ -787,15 +788,15 @@ def test_a_live_mismatch_at_a_batch_s_last_sample_quarantines_at_that_write() ->
     # of its decisions, or when the write ends: a mismatch at the batch's last sample quarantines
     # the check in this write, at that sample, not at the next write or the
     # next start. The write itself stands: its sample is durable. And the
-    # quarantine comes before the write's delivery round: what the check
+    # quarantine comes before anything is owed: what the check
     # decided at that sample is not sent, and no Delivered precedes the fact.
-    m, notifier = MemoryMedium(), restart_tools.Notifier()
-    with _open(m, [Forgetful("forgetful", CPU, 50.0)], notifier) as s:
+    m, receiver = MemoryMedium(), restart_tools.Receiver()
+    with _open(m, [Forgetful("forgetful", CPU, 50.0)], receiver) as s:
         [a] = s.append_batch([(host("a"), 1, 99.0)]).lsns
         assert a is not None
         assert [(q.lsn, q.error) for q in s.quarantined] == [(a, _forgotten(1))]
         [fact] = [e for e in _log(m) if holds(e, CheckQuarantined)]
-        assert notifier.sent == []
+        assert receiver.sent == []
         assert s.owed == ()
     assert not [e for e in _log(m) if holds(e, Delivered) and e.lsn < fact.lsn]
     assert fact.event.failed_lsn == a
@@ -1115,7 +1116,7 @@ def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides()
     live = check()
     m = MemoryMedium()
     with _open(m, [live], restart_tools.down()) as s:
-        s.append(host("b"), 1, 10.0)  # DeliveryFailed from here on: the notifier is down
+        s.append(host("b"), 1, 10.0)  # DeliveryFailed from here on: the receiver is down
         s.append_batch([(host("a"), 2, 99.0), (host("a"), 3, 10.0), (host("a"), 4, 10.0)])
         audited = len(_records(m, AUDIT))
         s.drop_series({"host": "a"}, "decommissioned")
@@ -1171,8 +1172,8 @@ def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides()
 
 
 def test_recovery_catches_up_by_the_cause_lsn() -> None:
-    # The batch's audit write is the audit's last (the notifier was down
-    # already, so its round writes nothing), and it ends at its last
+    # The batch's audit write is the audit's last (the receiver was down
+    # already, so the turn after it writes nothing), and it ends at its last
     # sample's SOURCE_LSN; that sample's decisions are entries past it. A
     # start that compared the entries' own LSNs with it would audit them
     # twice.
@@ -1502,7 +1503,7 @@ def test_a_forged_window_quarantines_the_check_at_replay() -> None:
     honest = replace(forged, window=Window(7, 1))
     error = ErrorValue("DecisionMismatch", f"recorded {forged} / recomputed {honest}")
     full = LogReader(copy_of(m), full_read=True)
-    with TimeSeriesStore(full, checks(), None, Clock(1_000)) as s:
+    with TimeSeriesStore(full, checks(), Clock(1_000)) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
     end = _log(m)[-1].lsn
     with _open(m, checks()) as s:
@@ -1864,7 +1865,7 @@ def test_a_record_with_decisions_cut_at_any_byte_is_kept_whole_or_not_at_all(
 ) -> None:
     base, full = tmp_path / "base", tmp_path / "full"
     with _disk_open(base) as s:
-        s.append_batch([(host(n), 1, 99.0) for n in "abc"])  # the notifier is down from here
+        s.append_batch([(host(n), 1, 99.0) for n in "abc"])  # the receiver is down from here
     shutil.copytree(base, full)
     segment = segment_name(0)
     start = os.path.getsize(base / segment)

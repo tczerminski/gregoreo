@@ -31,8 +31,6 @@ from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.events import DomainEvent, Recorded
-from gregoreo.ingest.application import Notifier
-from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_live_shard
 from gregoreo.query.application import fragments
 from gregoreo.query.application.fragments import delta_fragments, page_renderers
@@ -40,6 +38,7 @@ from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.page_parts import PAGE_ROWS
 from tests.audit_entries import config, fold, leader
 from tests.board_tools import tree
+from tests.delivering import Receiver, Unreachable
 from tests.explain_store import TEMP, WALL, A, B, Receipts, Switch, hot, warm
 from tests.page_tools import answered, apply_swaps, shown
 from tests.stores import audit_writes, log_of, open_disk_store
@@ -259,7 +258,7 @@ def _lands(live: LiveShard, href: str) -> bool:
 
 
 class Once(Receipts):
-    """Tells alice once, then the pager is down: a round that delivers its
+    """Tells alice once, then the pager is down: a turn that delivers its
     first notification and fails at its second."""
 
     def __init__(self) -> None:
@@ -269,14 +268,14 @@ class Once(Receipts):
     def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         self.calls += 1
         if self.calls > 1:
-            raise NotifierUnavailable("the pager went down")
+            raise Unreachable("the pager went down")
         return super().notify(notification)
 
 
-def test_a_delivery_banner_links_to_the_failure_of_a_round_that_sent_some_first(
+def test_a_delivery_banner_links_to_the_failure_of_a_turn_that_sent_some_first(
     tmp_path: Path,
 ) -> None:
-    """hot and warm fire on one sample: two notifications in one round. The
+    """hot and warm fire on one sample: two notifications in one turn. The
     first is delivered, the second fails. The delivery is reported and then the
     failure, each a write of its own in the audit, so the failure is the first
     entry of its write, at its own LSN (read here from the WAL). The banner
@@ -294,7 +293,7 @@ def test_a_delivery_banner_links_to_the_failure_of_a_round_that_sent_some_first(
 
 
 def test_a_delivery_banner_still_lands_after_a_page_of_newer_timeline_facts(tmp_path: Path) -> None:
-    """The notifier is down from hot's first firing on, and the operator then
+    """The receiver is down from hot's first firing on, and the operator then
     drops more than PAGE_ROWS series: each drop a timeline fact newer than
     the failing delivery. The status page lists the timeline's newest
     PAGE_ROWS; the banner's link still lands on its fact, wherever the page
@@ -319,9 +318,9 @@ def test_a_delivery_banner_still_lands_after_a_page_of_newer_timeline_facts(tmp_
         assert not dangling, f"no element at {dangling} on the page each names"
 
 
-def _drop_many(data: Path, notifier: Notifier, count: int, start: int = 0) -> None:
+def _drop_many(data: Path, receiver: Receiver, count: int, start: int = 0) -> None:
     """`count` series written and dropped: each drop a timeline fact."""
-    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+    with open_disk_store(data, [hot()], receiver, lambda: WALL) as store:
         for i in range(start, start + count):
             host = f"gone{i:03}"
             store.append({"__name__": "temp", "host": host}, 2_000 + i, 0.1)
@@ -337,7 +336,7 @@ def _dead_fragments(html: str) -> list[str]:
 
 
 def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path: Path) -> None:
-    """A status page open during an outage (the notifier down since hot
+    """A status page open during an outage (the receiver down since hot
     fired), patched by the stream while more than PAGE_ROWS drops come, each
     read after it lands (a live delta, not a catch-up's reset): after every
     delta its links to its own rows name rows it holds (the trim never
@@ -386,7 +385,7 @@ def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path
 
 
 def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_path: Path) -> None:
-    """hot fires on a with the notifier down: the delivery fails. More than
+    """hot fires on a with the receiver down: the delivery fails. More than
     PAGE_ROWS drops follow, then hot fires on b, its decision waiting
     behind that failing delivery, a fact older than its episode, which its
     "who knows" card names. Every link of every open alert's cards, followed
@@ -425,7 +424,7 @@ def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_pa
 def test_a_delivery_banner_links_to_its_row_on_the_status_page_while_it_is_listed(
     tmp_path: Path,
 ) -> None:
-    """The notifier is down from hot's first firing on, then a few drops
+    """The receiver is down from hot's first firing on, then a few drops
     come: the failing delivery is no longer the timeline's newest fact,
     but still among the status page's PAGE_ROWS. Its banner links to its
     row on that page (`#f-<lsn>-0`, the LSN read from the WAL), not to the
@@ -459,7 +458,7 @@ def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(
 ) -> None:
     """An alert page is evidence as of one LSN, and is kept open: a closed
     episode's page opens no stream, an open one only offers a reload. hot
-    fires on a with the notifier down (the delivery fails); 5 drops follow,
+    fires on a with the receiver down (the delivery fails); 5 drops follow,
     then hot fires on b, its decision waiting behind that failing delivery,
     which b's "who knows" card names. The alert pages are rendered then,
     while the failing delivery is still on the status page. Then more

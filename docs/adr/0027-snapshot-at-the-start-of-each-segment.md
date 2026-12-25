@@ -5,7 +5,8 @@
   compaction); amended 2026-12-12 by [0042](0042-local-recovery.md) (a
   start reads the hot tail; the oldest replayed `PREV_HASH` is checked);
   amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md) (what is owed,
-  and no delivery position)
+  and no delivery position);
+  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): no round before the roll
 - Date: 2026-12-10
 - Refines: [0025](0025-segments-and-series-catalog.md) (what a segment
   holds, when it rolls, how recovery reads it)
@@ -250,3 +251,9 @@ gone with the position.
 
 The list is in the order of sending, each notification once, and each decided before the
 snapshot. The codec refuses any other, on writing and on reading. The version is 7.
+
+## Amended 2026-12-25: no round before the roll
+
+`ingest` has no delivery round (ADR [0032](0032-serve-and-query-are-separate-processes.md)). The
+roll comes at the end of a batch and of a drop, once the checks have decided, so the snapshot
+holds what they owe.

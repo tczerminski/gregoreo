@@ -1,6 +1,6 @@
 """The composition root: `open_store` over a medium, from a shard's config.
 
-docs/adr/0039, "One composition root" and "`ingest`'s notifier is `Refusing`".
+docs/adr/0039, "One composition root".
 One write path: the same root over a `DiskMedium` (what `ingest` runs) and a
 `MemoryMedium` (the model), so a test can hold them side by side.
 """
@@ -16,6 +16,7 @@ from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
     DeliveryFailed,
+    DeliveryRestored,
     Labels,
     Projection,
     Recorded,
@@ -31,10 +32,8 @@ from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.segments import base_of, segment_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted
-from gregoreo.ingest import Notifier, TimeSeriesStore, open_memory_store, open_store
+from gregoreo.ingest import TimeSeriesStore, open_memory_store, open_store
 from gregoreo.ingest.application.config import Config, Retention
-from gregoreo.ingest.application.delivery import NotifierUnavailable, Refusing
-from tests import restart_tools
 from tests.port_serving import gateway_status
 from tests.stores import disk_events, memory_events
 
@@ -66,7 +65,7 @@ def test_open_store_runs_retention_and_rolls_from_the_config(tmp_path: Path) -> 
     clock = Clock()
     config = _config(Check("cpu_high", CPU, 0.9), ttl_ms=20, segment_size=512)
     with DiskMedium(tmp_path, base_of) as medium:
-        with open_store(medium, config, Refusing(), clock) as store:
+        with open_store(medium, config, clock) as store:
             for t in range(1, 101):
                 clock.now = t
                 store.append(CPU, t, 0.95 if t == 100 else 0.5)
@@ -96,22 +95,17 @@ def test_the_store_does_not_close_the_medium(tmp_path: Path) -> None:
     # Whoever opened the medium closes it (gregoreo/ingest/__init__.py): after the
     # store is closed, the directory is still locked and still usable.
     with DiskMedium(tmp_path, base_of) as medium:
-        open_store(medium, _config(), Refusing(), lambda: 1_000).close()
+        open_store(medium, _config(), lambda: 1_000).close()
         assert medium.names()
-        with open_store(medium, _config(), Refusing(), lambda: 1_000) as store:
+        with open_store(medium, _config(), lambda: 1_000) as store:
             assert store.append(CPU, 1, 0.5) is not None
 
 
-def test_refusing_raises_notifier_unavailable() -> None:
-    with pytest.raises(NotifierUnavailable, match="no notifier is configured"):
-        # Not a notification: Refusing refuses whatever it is given.
-        Refusing().notify(Delivered(()))  # type: ignore[arg-type]
-
-
-def test_refusing_keeps_alerts_owed_and_status_shows_delivery_failed(tmp_path: Path) -> None:
-    # Why Refusing (docs/adr/0039): Silent would write every transition as
-    # Delivered to nobody, permanently. Refused, the alert stays owed, the
-    # problem is a fact (DeliveryFailed), and /status says so (docs/adr/0038).
+def test_what_is_decided_stays_owed_and_is_no_problem_until_somebody_says_so(
+    tmp_path: Path,
+) -> None:
+    # The root takes nobody to tell. An alert is a durable decision that is owed: not marked
+    # as delivered, which would be permanent, and not as failed, since nobody tried.
     # A config per process, as `ingest` loads it: a check holds its alerts'
     # state, so a store must never share one with another store.
     def config() -> Config:
@@ -119,33 +113,30 @@ def test_refusing_keeps_alerts_owed_and_status_shows_delivery_failed(tmp_path: P
 
     with (
         DiskMedium(tmp_path, base_of) as medium,
-        open_store(medium, config(), Refusing(), lambda: 1_000) as store,
+        open_store(medium, config(), lambda: 1_000) as store,
     ):
         store.append(CPU, 1, 0.95)  # fires
         [owed] = store.owed
         assert isinstance(owed, AlertTransition)
         assert owed.to_state is Alert.State.FIRING
         view = store.status_view()
-        assert [(p.kind, p.cause) for p in view.problems] == [("delivery_failed", None)]
-        assert view.problems[0].error.type == "NotifierUnavailable"
-        assert view.problems[0].error.message == "no notifier is configured"
+        assert view.problems == ()
         assert view.owed == Owed.Summary(1, owed.lsn)
-        assert gateway_status(store)[0] == 503
+        assert gateway_status(store)[0] == 200
     events = [r.event for r in disk_events(tmp_path)]
-    assert not any(isinstance(e, Delivered) and e.deliveries for e in events)
-    assert sum(isinstance(e, DeliveryFailed) for e in events) == 1
+    assert not any(isinstance(e, Delivered | DeliveryFailed | DeliveryRestored) for e in events)
     # A restart still owes it: nothing was lost.
     with (
         DiskMedium(tmp_path, base_of) as medium,
-        open_store(medium, config(), Refusing(), lambda: 2_000) as store,
+        open_store(medium, config(), lambda: 2_000) as store,
     ):
         assert store.owed == (owed,)
-        assert [p.kind for p in store.status_view().problems] == ["delivery_failed"]
+        assert store.problems() == ()
 
 
 def _run(medium: Medium, config: Config, batches: range) -> None:
     clock = Clock(1_000)
-    with open_store(medium, config, Refusing(), clock) as store:
+    with open_store(medium, config, clock) as store:
         for t in batches:
             store.append(CPU, t, 0.95 if t % 7 == 0 else 0.5)
 
@@ -187,16 +178,6 @@ def test_a_changed_config_on_an_existing_directory_recovers_like_memory(tmp_path
     assert [len(a.identities) for a in applied] == [1, 2]
 
 
-def test_a_notifier_of_none_is_refused_and_the_directory_is_left_as_found(tmp_path: Path) -> None:
-    # None would reach the store's default, Silent: every decision written
-    # as delivered to nobody, permanently. The root refuses it before
-    # building anything.
-    with DiskMedium(tmp_path, base_of) as medium:
-        with pytest.raises(TypeError, match="needs a notifier"):
-            open_store(medium, _config(), None)  # type: ignore[arg-type]
-        assert medium.names() == []
-
-
 # --- every setting reaches the store, through both roots, with and without a clock ---
 #
 # Driven through the public roots only: most store tests open their stores
@@ -220,7 +201,6 @@ class Seen:
 def _memory_root(
     medium: MemoryMedium,
     config: Config,
-    notifier: Notifier,
     clock: Callable[[], int] | None = None,
     *,
     projections: Iterable[Projection] = (),
@@ -229,7 +209,6 @@ def _memory_root(
     return open_memory_store(
         medium,
         [*config.checks, *projections],
-        notifier,
         clock,
         segment_size=config.segment_size,
         retention=config.retention,
@@ -254,9 +233,7 @@ def clock(request: pytest.FixtureRequest) -> Clock | None:
 
 def test_a_root_forwards_the_projections(root: Root, clock: Clock | None) -> None:
     seen = Seen()
-    with root(
-        MemoryMedium(), _config(ttl_ms=KEEP_ALL), Refusing(), clock, projections=[seen]
-    ) as store:
+    with root(MemoryMedium(), _config(ttl_ms=KEEP_ALL), clock, projections=[seen]) as store:
         store.append(CPU, 1, 0.5)
     assert any(isinstance(e, SampleAppended) for e in seen.events)
 
@@ -283,23 +260,21 @@ def test_a_root_runs_the_checks_first_then_the_projections_in_the_order_given(
 
     config = _config(Noted("check a", CPU, 0.9), Noted("check b", CPU, 0.9), ttl_ms=KEEP_ALL)
     projections = [Named("first"), Named("second")]
-    with root(MemoryMedium(), config, Refusing(), clock, projections=projections) as store:
+    with root(MemoryMedium(), config, clock, projections=projections) as store:
         store.append(CPU, 1, 0.5)
     assert order == ["check a", "check b", "first", "second"]
 
 
-def test_a_root_forwards_the_checks_and_the_notifier(root: Root, clock: Clock | None) -> None:
-    notifier = restart_tools.Notifier()
+def test_a_root_forwards_the_checks(root: Root, clock: Clock | None) -> None:
     config = _config(Check("cpu_high", CPU, 0.9), ttl_ms=KEEP_ALL)
-    with root(MemoryMedium(), config, notifier, clock) as store:
-        store.append(CPU, 1, 0.95)
-        assert store.owed == ()
-    assert len(notifier.sent) == 1
+    with root(MemoryMedium(), config, clock) as store:
+        fired = store.append(CPU, 1, 0.95)
+        assert [(n.check, n.lsn) for n in store.owed] == [("cpu_high", fired)]
 
 
 def test_a_root_forwards_the_segment_size(root: Root, clock: Clock | None) -> None:
     medium = MemoryMedium()
-    with root(medium, _config(ttl_ms=KEEP_ALL, segment_size=512), Refusing(), clock) as store:
+    with root(medium, _config(ttl_ms=KEEP_ALL, segment_size=512), clock) as store:
         for t in range(1, 101):
             store.append(CPU, t, 0.5)
     assert len(_segments(medium)) > 1
@@ -321,7 +296,7 @@ def test_a_root_forwards_the_retention(
     # after 1970 as under `Clock(NOW)`: 1 is past a TTL of 20 ms and within
     # KEEP_ALL, 2**61 is past the default future margin and within 2**62.
     config = Config(retention, 64 << 20, ())
-    with root(MemoryMedium(), config, Refusing(), clock) as store:
+    with root(MemoryMedium(), config, clock) as store:
         result = store.append_batch([(CPU, 1, 0.5), (CPU, 2**61, 0.5)])
     assert [type(error) for _, error in result.rejected] == refused
 
@@ -330,14 +305,14 @@ def test_a_root_forwards_the_scrapers_config(root: Root, clock: Clock | None) ->
     # The replica label is removed. With no scrapers' config it would be stored.
     config = Config(Retention(KEEP_ALL), 64 << 20, (), ScrapersConfig())
     stored = {**CPU, "gregoreo_cluster": "eu"}
-    with root(MemoryMedium(), config, Refusing(), clock) as store:
+    with root(MemoryMedium(), config, clock) as store:
         store.append({**stored, "__replica__": "a"}, 1, 0.5)
         assert [labels for _, labels, _ in store.latest({})] == [Labels.of(stored)]
 
 
 def test_a_root_forwards_the_clock(root: Root) -> None:
     seen, config = Seen(), _config(Check("cpu_high", CPU, 0.9))
-    with root(MemoryMedium(), config, Refusing(), Clock(NOW), projections=[seen]):
+    with root(MemoryMedium(), config, Clock(NOW), projections=[seen]):
         pass
     assert [e.at for e in seen.events if isinstance(e, ConfigApplied)] == [NOW]
 
@@ -355,14 +330,14 @@ def _refused_start_leaks_nothing(
     with DiskMedium(directory, base_of) as medium:
         before = len(os.listdir("/dev/fd"))
         with pytest.raises(error, match=match):
-            open_store(medium, config, Refusing(), Clock(NOW), projections=projections)
+            open_store(medium, config, Clock(NOW), projections=projections)
         assert len(os.listdir("/dev/fd")) == before
 
 
 def test_a_start_refused_by_the_log_closes_its_files(tmp_path: Path) -> None:
     with (
         DiskMedium(tmp_path, base_of) as medium,
-        open_store(medium, _config(), Refusing(), Clock(NOW)) as store,
+        open_store(medium, _config(), Clock(NOW)) as store,
     ):
         for t in range(1, 4):
             store.append(CPU, t, 0.5)
@@ -382,7 +357,7 @@ def test_a_start_interrupted_in_its_replay_closes_the_log_s_files(tmp_path: Path
 
     with (
         DiskMedium(tmp_path, base_of) as medium,
-        open_store(medium, _config(), Refusing(), Clock(NOW)) as store,
+        open_store(medium, _config(), Clock(NOW)) as store,
     ):
         store.append(CPU, 1, 0.5)
     _refused_start_leaks_nothing(tmp_path, "while replaying", KeyboardInterrupt, [Interrupted()])
@@ -397,7 +372,7 @@ def test_a_start_refused_by_a_check_s_snapshot_closes_the_log_s_files(tmp_path: 
     config = _config(Truncated("cpu_high", CPU, 0.9), segment_size=512)
     with (
         DiskMedium(tmp_path, base_of) as medium,
-        open_store(medium, config, Refusing(), Clock(NOW)) as store,
+        open_store(medium, config, Clock(NOW)) as store,
     ):
         for t in range(1, 101):
             store.append(CPU, t, 0.5)

@@ -63,7 +63,7 @@ from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.deciding import (
     Deciding,
     DecisionLedger,
@@ -75,6 +75,7 @@ from gregoreo.ingest.application.deciding import (
 )
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import restart_tools
+from tests.delivering import Receiver, delivering
 from tests.stores import (
     compact_inline,
     copied,
@@ -101,9 +102,9 @@ def host(name: str) -> dict[str, str]:
 
 
 def open_checked(
-    m: MemoryMedium, checks: Iterable[Projection], notifier: Notifier | None = None, **kwargs: Any
+    m: MemoryMedium, checks: Iterable[Projection], receiver: Receiver | None = None, **kwargs: Any
 ) -> TimeSeriesStore:
-    return store_on(m, Clock(AT), list(checks), notifier, **kwargs)
+    return store_on(m, Clock(AT), list(checks), receiver, **kwargs)
 
 
 def logged_events(m: MemoryMedium) -> list[Any]:
@@ -415,13 +416,15 @@ def _audit_records(m: MemoryMedium) -> list[Any]:
 def _full(
     m: MemoryMedium,
     checks: Iterable[Projection],
-    notifier: Notifier | None = None,
+    receiver: Receiver | None = None,
     segment_size: int = 1 << 20,
 ) -> TimeSeriesStore:
     """The full read's start: every retained segment replayed, older ones included."""
     log = LogWriter(m, segment_size, new_reader=locked_reader(full_read=True))
     try:
-        return with_log(TimeSeriesStore(log, list(checks), notifier, Clock(AT)), log, m)
+        return with_log(
+            delivering(TimeSeriesStore(log, list(checks), Clock(AT)), receiver, Clock(AT)), log, m
+        )
     except BaseException:
         log.close()
         raise
@@ -526,7 +529,7 @@ def _a_quarantined_check_s_later_entries() -> _Case:
         s.append_batch([(A, 1, 0.1), (B, 1, 0.95)])
         a2, _ = s.append_batch([(A, 2, float("nan")), (B, 2, 0.1)]).lsns
     assert any(e.cause is not None and e.cause > a2 for e in logged_events(m))
-    return m, lambda: [NanBuggy()], [(NanBuggy().identity, a2)], {"notifier": restart_tools.down()}
+    return m, lambda: [NanBuggy()], [(NanBuggy().identity, a2)], {"receiver": restart_tools.down()}
 
 
 def _a_removed_identity() -> _Case:
@@ -740,7 +743,7 @@ def test_a_clean_log_quarantines_nothing_random_batches(seed: int) -> None:
             s.append_batch(batch)
         while compact_inline(s) is not None:
             pass
-    _restarts_change_nothing(m, fresh_checks, notifier=restart_tools.down(), segment_size=2_000)
+    _restarts_change_nothing(m, fresh_checks, receiver=restart_tools.down(), segment_size=2_000)
 
 
 def test_a_clean_log_quarantines_nothing(tmp_path: Path) -> None:
@@ -766,12 +769,12 @@ def test_a_clean_log_quarantines_nothing(tmp_path: Path) -> None:
     def no_new_quarantine(
         directory: Path,
         checks: Callable[[], Sequence[Projection]],
-        notifier: Notifier | None = None,
+        receiver: Receiver | None = None,
         quarantined: Sequence[tuple[str, str]] = (),
     ) -> None:
         before = facts(directory)
         for _ in range(2):
-            with open_disk_store(directory, checks(), notifier, lambda: WALL) as s:
+            with open_disk_store(directory, checks(), receiver, lambda: WALL) as s:
                 held = []
                 for q in s.quarantined:
                     assert isinstance(q.projection, Check), q.projection

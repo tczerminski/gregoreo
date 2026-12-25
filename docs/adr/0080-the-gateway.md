@@ -1,7 +1,8 @@
 # 80. The gateway: a request settled on one stream to `ingest`
 
 - Status: Accepted; amended 2026-12-25: HTTP is gone from `ingest`, and the gateway is the
-  only way in for the senders
+  only way in for the senders; amended 2026-12-25: `/status` says what is owed, and a
+  `Transfer-Encoding` and a header line that is none are refused
 - Date: 2026-12-24
 - Amends: [0065](0065-one-directory-per-process.md) (a fifth process, `gateway`),
   [0079](0079-the-ingest-port-is-a-stream-of-facts.md) (its page: the order a gateway
@@ -378,3 +379,65 @@ said or its parser took: they say what changed for a sender that moved.
   way in for small setups. It would keep two sets of answers, two parsers and a slow sender
   that holds up the log. Cost: two processes to run, also for a first try (ADR
   [0081](0081-compose-runs-a-container-per-process.md)).
+
+## Amended 2026-12-25: `/status` says what is owed
+
+`/status` is also 503 once the oldest notification owed has been the same for 60 seconds,
+and each known answer has `owed`. The rule, its options and why it is no problem are in ADR
+[0038](0038-problems-are-facts.md). What it means for the gateway:
+
+- **It keeps something about `ingest` between two streams,** for the first time: the
+  `OwedWatch`, held by `IngestStream` outside its `Stream`. The ids cannot outlive a stream, as
+  another `ingest` may give them to other series. The LSN of the oldest means the same on the next one.
+- **Every acknowledgement counts,** those of samples and of `/health` too. Options were the
+  questions of `/status` alone: a monitor that asks once an hour would then start the wait with
+  its question, and hear of a dead `deliver` an hour late.
+- **`IngestStream` is given a clock,** `time.monotonic` by default. A wall clock can be set, and
+  then nothing would have waited an hour.
+
+## Amended 2026-12-25: a `Transfer-Encoding` is refused
+
+A `POST` with a `Transfer-Encoding` is a 400, whatever its value and its `Content-Length`, before
+its path is looked at, and the connection ends. Before, one with a length beside it was read by
+that length. For example, a chunked body `13`, `cpu{host="a"} 1 10`, `0` was read as three lines
+of text, and the sample was written beside two refused lines. A plain body with the header was
+a 204.
+
+- **Decode chunked:** code for a form no remote write sender uses.
+- **Go by the length:** HTTP has `Transfer-Encoding` win (RFC 9112, section 6.3), so a proxy in
+  front may have ended the request elsewhere, and what follows would be read as another one.
+- **Refuse (chosen),** as that RFC allows. Cost: a client that sends `identity`, which
+  changes nothing, is refused too.
+
+A `GET` is answered as before: its body is never read, and the connection ends with the answer.
+
+## Amended 2026-12-25: a header line that is none is refused
+
+`http.server` reads a header with Python's parser for mail, which drops what it cannot read and
+goes on. What it drops can be the very line that says where the body ends:
+
+| Sent after `Content-Length: 19` | The parser | Before |
+|---|---|---|
+| `Transfer-Encoding : chunked` | drops it and every line after it, for the blank before the colon | 204 |
+| `junk`, then `Transfer-Encoding: chunked` | drops both | 204 |
+| `X-A: 1`, a bare CR, `X-B: 2` | reads two lines, where HTTP has one | 204 |
+
+Decided: every line of the header has to be a name, a colon at once, and a value without a CR or a
+NUL. Any other makes the request a 400 that names the line by its number, whatever the method and the
+path, with nothing sent to `ingest`, and the connection ends. A line may end with LF alone. The
+limits stay `http.server`'s: 431 for over 100 lines or one over 65,536 bytes.
+
+- **Only the lines about the length and the coding.** Which ones they are is what cannot be known
+  of a line that is not read.
+- **The parser's own list of defects.** One line of code, but it has none for a bare CR, a folded
+  line or the `From ` of a mailbox.
+- **Read the header in the gateway,** and give `http.server` the bytes. It would need the limits,
+  and their 431, a second time.
+- **Keep the lines as `http.server` reads them, and judge them after it (chosen).**
+  `parse_request` is wrapped, and `rfile` stands in for the header's time only. Cost: a method that
+  the library calls internal, though its name is public; a new Python that reads the header
+  in another way would fail the tests, not pass in silence.
+
+A folded line, one that continues the value of the line before, is allowed by old HTTP. It is
+refused too (RFC 9112, section 5.2, allows a 400): no sender folds, and whoever cuts the blanks off
+reads a header there.

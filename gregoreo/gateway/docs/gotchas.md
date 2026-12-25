@@ -157,6 +157,34 @@ in the root [gotchas](../../../docs/gotchas.md).
   `gregoreo/gateway/adapters/http/http_gateway.py`, ADR
   [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("Known limit").
 
+### One bad header line refuses the whole request
+
+- **You might expect:** a header line that the gateway has no use for, or cannot read, is passed
+  over.
+- **What happens:** a 400 that gives the line's number, for a `GET /health` too, and nothing is
+  written. Refused are a blank or a tab before the colon (`X-A : 1`), a line with no colon or no
+  name, a name with a blank or a byte that HTTP has no place for there, a folded line (one
+  that begins with a blank and continues the one before), a NUL, and a CR anywhere but in the
+  line's CR LF. LF alone at the end of a line is taken, and so are the other control characters
+  and the bytes over 7F in a value.
+- **Why:** Python's parser drops such a line, and mostly all that follow it. A `Content-Length` or a
+  `Transfer-Encoding` among them would be gone without a word: `Transfer-Encoding : chunked`
+  used to be a 204 for a body read by the wrong length.
+- **Where:** `parse_request` in `gregoreo/gateway/adapters/http/http_gateway.py`, ADR
+  [0080](../../../docs/adr/0080-the-gateway.md) ("a header line that is none is refused").
+
+### A client still sending a large refused request gets a broken pipe
+
+- **You might expect:** a refusal reaches its client like any other answer.
+- **What happens:** the body of a request refused by its header is not read (a bad header line, a
+  `Transfer-Encoding`, a length that is none, and the 413 of one over `MAX_BODY`). A client that
+  is still sending it gets a broken pipe or a reset, with the answer there to be read; one that does
+  not look for it sees only the broken connection, and may send again.
+- **Why:** where the body ends is not known, and for the 413 reading it would spend what the limit
+  saves.
+- **Where:** `parse_request` and `read_body` in
+  `gregoreo/gateway/adapters/http/http_gateway.py`.
+
 ## Time
 
 ### One sender holds up every other
@@ -211,7 +239,7 @@ in the root [gotchas](../../../docs/gotchas.md).
   leaves the log untouched. A connect does not wait for `ingest` to accept it, and the
   kernel takes the frame, so nothing tells the gateway that nobody reads yet.
 - **Where:** `PortConnection` in
-  `gregoreo/gateway/adapters/port/port_connection.py`, ADR
+  `gregoreo/facts/infrastructure/port_connection.py`, ADR
   [0080](../../../docs/adr/0080-the-gateway.md), ADR
   [0079](../../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md) ("The socket's
   file").
@@ -225,3 +253,63 @@ in the root [gotchas](../../../docs/gotchas.md).
 - **Why:** a frame without an acknowledgement has an unknown fate
   ([port.md](../../facts/docs/port.md), "When the stream ends").
 - **Where:** `IngestStream` in `gregoreo/gateway/application/ingest_stream.py`.
+
+### The 60 seconds of `/status` start again with the gateway
+
+- **You might expect:** an alert that nobody has delivered for an hour is a 503 of `/status`,
+  whatever was restarted meanwhile.
+- **What happens:** after a restart of the gateway `waited_seconds` starts at 0, and
+  `/status` is 200 for another 60 seconds. A restart of `ingest` changes nothing: the wait goes
+  on if the oldest is the same.
+- **Why:** no fact says that a notification does not go out. The gateway sees it, by watching what `ingest` tells
+  it, and keeps no file. The port tells which fact is the oldest owed, not when it was written.
+- **Watch out:** a gateway that is restarted more often than once a minute never says it. Its
+  restarts are what to look at then.
+- **Where:** `IngestStream` in `gregoreo/gateway/application/ingest_stream.py`, ADR
+  [0038](../../../docs/adr/0038-problems-are-facts.md) ("what is owed, and for how long").
+
+### `waited_seconds` is not the age of the oldest notification
+
+- **You might expect:** with 500 notifications owed and the oldest an hour old,
+  `waited_seconds` is 3600.
+- **What happens:** it is the time for which the oldest has been the same one. While `deliver`
+  works through a long backlog, oldest first, each new oldest starts it again, and `/status` is
+  200 with alerts an hour old.
+- **Why:** the question is whether the oldest gets out, not how far behind `deliver` is. A
+  backlog that moves needs nobody to be woken.
+- **Where:** `OwedWatch.told` in `gregoreo/gateway/domain/owed_watch.py`.
+
+### `/status` is 503 for what is owed although notifications go out
+
+- **You might expect:** a `count` that goes down says that `deliver` works, so `/status` is 200.
+- **What happens:** only another `oldest_lsn` starts the 60 seconds again. There are two cases:
+  - **One notification cannot go out, and others do.** The 503 stays. An example is
+    [a delivery too large for a record](../../ingest/docs/gotchas.md#a-delivery-that-is-owed-can-be-refused-and-stays-owed).
+  - **One LSN has more notifications than go out in 60 seconds,** as when a TTL drops
+    thousands of hosts with an alert each. The 503 ends by itself, with the last of them.
+- **What to do:** see whether `deliver` runs. If it does and `oldest_lsn` stays the same, remove or
+  change the check of that fact in the config and restart `ingest`: the closing of the old
+  version supersedes what is owed of it. Three things can stand in the way:
+  - one sample can make several checks decide, all at that one LSN, and any of them may be the
+    one that is stuck;
+  - an entry lost from the audit names no check;
+  - with a name too large for a record, a changed check that keeps its grouping gets stuck
+    again. Group it by fewer labels.
+- **Watch out:** if the one that is stuck is itself the closing of a removed check, only a later
+  closing supersedes it: put the check back as it was, restart, then
+  remove it again and restart.
+- **Why:** a lower count says that something was delivered, not that the oldest was. If it
+  started the wait again, the first case would stay hidden for as long as anything else is
+  delivered once a minute.
+- **Where:** `OwedWatch.told` in `gregoreo/gateway/domain/owed_watch.py`, ADR
+  [0038](../../../docs/adr/0038-problems-are-facts.md) ("what is owed, and for how long").
+
+### The wait is measured between acknowledgements
+
+- **You might expect:** `waited_seconds` counts from the moment an alert is decided.
+- **What happens:** it counts from the first acknowledgement that tells of it. That is usually
+  the one of the request that brought the sample. An alert decided by another client of the port
+  is seen at the gateway's next frame, so the wait may start late, never early.
+- **Why:** the gateway has no timer. It asks `ingest` when somebody asks it.
+- **Where:** `IngestStream.Stream.report` in
+  `gregoreo/gateway/application/ingest_stream.py`.

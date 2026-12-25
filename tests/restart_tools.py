@@ -40,6 +40,7 @@ from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.ports import EventLog
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.delivering import delivering
 from tests.medium_tools import files
 from tests.stores import log_of, with_log
 
@@ -55,7 +56,7 @@ def default_checks() -> list[Any]:
     ]
 
 
-class Notifier:
+class Receiver:
     """Records what it sent; fails while `down`, on the given calls, or at random."""
 
     def __init__(self, seed: int = 0, rate: float = 0.0, fail_on: tuple[int, ...] = ()) -> None:
@@ -69,13 +70,13 @@ class Notifier:
     def notify(self, notification: Notification) -> list[Receipt]:
         self.calls += 1
         if self.down or self.calls in self.fail_on or self.rng.random() < self.rate:
-            raise RuntimeError("notifier is down")
+            raise RuntimeError("receiver is down")
         self.sent.append(notification)
         return [Receipt("ops", "", "")]
 
 
-def down() -> Notifier:
-    n = Notifier()
+def down() -> Receiver:
+    n = Receiver()
     n.down = True
     return n
 
@@ -83,7 +84,7 @@ def down() -> Notifier:
 def open_restarted_store(
     m: MemoryMedium,
     checks: Iterable[Projection] | None = None,
-    notifier: Notifier | None = None,
+    receiver: Receiver | None = None,
     *,
     segment_size: int = 32,
     log_id: bytes = LOG_A,
@@ -92,12 +93,15 @@ def open_restarted_store(
 ) -> TimeSeriesStore:
     shard_log = log(m, segment_size, new_log_id=lambda: log_id)
     try:
-        store = TimeSeriesStore(
-            shard_log,
-            default_checks() if checks is None else checks,
-            notifier,
-            clock=lambda: 0,
-            scrapers=scrapers,
+        store = delivering(
+            TimeSeriesStore(
+                shard_log,
+                default_checks() if checks is None else checks,
+                clock=lambda: 0,
+                scrapers=scrapers,
+            ),
+            receiver,
+            lambda: 0,
         )
     except BaseException:
         shard_log.close()

@@ -39,6 +39,14 @@ from gregoreo.facts.domain.series import Sample, SeriesId
 # a change that decides the same (a refactor, a comment) keeps it.
 EVALUATION_SEMANTICS = 1
 
+# The most bytes of UTF-8 in a check's name. The ingest port has no room for more
+# (gregoreo/facts/docs/port.md, CHECK), so a delivery of such a check's alert could never
+# be reported. Options were a wider field on the port (a name then takes a larger part of
+# each fact, for names nobody writes) or a bound where a check is defined (this): whoever
+# writes the name hears of it, at the start. Cost: a config with a longer one is refused.
+# The port's codec reads the number from here, for CHECK_VERSION too.
+MAX_NAME_BYTES = 255
+
 # A series' state inside a check snapshot: SERIES_ID|LENGTH, then LENGTH
 # bytes of SeriesState.encode. Preceded by a u32 count.
 _COUNT = struct.Struct("<I")
@@ -80,7 +88,7 @@ class Check:
 
     Why alerts here, in the write path, and not grouped at send time as
     Alertmanager does: options were (a) per-series decisions as the logged
-    facts and a grouping step before the notifier, which would leave the
+    facts and a grouping step before the sending, which would leave the
     alert, the thing receivers act on, a derived view with no LSN, decided
     again differently by whoever groups with other timing; (b) this: the
     check decides the alert, so every alert decision has the LSN of the
@@ -129,6 +137,10 @@ class Check:
         max_gap: int | None = None,
         independent_by: Sequence[str] = (),
     ) -> None:
+        if (size := len(name.encode())) > MAX_NAME_BYTES:
+            raise ValueError(
+                f"a check's name has at most {MAX_NAME_BYTES} bytes of UTF-8, this one has {size}"
+            )
         if max_gap is not None and max_gap <= 0:
             raise ValueError("max_gap must be positive")
         if isinstance(independent_by, str):
@@ -159,8 +171,8 @@ class Check:
         self._firing: dict[Labels, int] = {}
         self._outbox: list[AlertTransition] = []
         # The decisions as the log records them, drained by `decided()`. A
-        # second outbox, not the first one widened: `drain()` feeds the
-        # notifier and its callers expect transitions only; the two are
+        # second outbox, not the first one widened: `drain()` feeds what
+        # is owed and its callers expect transitions only; the two are
         # taken by different consumers at different times.
         self._decided: list[Decision] = []
         # NaN or an infinity is refused: every comparison with NaN is false,
@@ -331,7 +343,7 @@ class Check:
                 self._states[series_id], self._firing[group] = after, firing
                 self._decided.extend(decisions)
                 if decisions and isinstance(alert := decisions[-1], AlertChanged):
-                    # What the notifier gets is built from the decision, so
+                    # What a receiver is told is built from the decision, so
                     # the two can't disagree on the check, group or states.
                     self._outbox.append(
                         AlertTransition(

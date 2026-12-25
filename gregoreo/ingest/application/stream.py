@@ -1,4 +1,4 @@
-"""A client's stream of reported facts: each frame becomes a batch for the store.
+"""A client's stream of reported facts: each frame becomes one call of the store.
 
 gregoreo/facts/docs/port.md is the authority on what is refused, what ends a stream
 and what a client is told, and when.
@@ -19,6 +19,8 @@ from gregoreo.facts.domain.port import (
     ProblemOpen,
     Refusal,
     RefusalCode,
+    ReportedDelivered,
+    ReportedDeliveryFailed,
     Samples,
 )
 from gregoreo.ingest.application.admission import refusal_code
@@ -58,7 +60,9 @@ class Stream:
         self._problems: dict[int, ProblemOpen] = {}
         self._owed: Owed.Summary | None = None
 
-    def take(self, frame: Samples | LabelledSamples) -> list[Frame]:
+    def take(
+        self, frame: Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed
+    ) -> list[Frame]:
         """Settle the facts of `frame`; returns what changed in the store's state since
         this client was last told, then the frame's one `Acknowledged`.
 
@@ -66,8 +70,8 @@ class Stream:
         send. Nothing of the frame is written then, and the stream is over.
         """
 
-        # The phases: the closures (a frame's facts, by id or by labels; then the two
-        # parts of the answer), then judge the frame, write it, answer.
+        # The phases: the closures (the samples of a frame, by id or by labels; then
+        # the two parts of the answer), then settle the frame, and answer.
         def by_id(blocks: Sequence[Block]) -> Iterator[_Fact]:
             config = self._store.scrapers
             # By REPLICA; 0 is none.
@@ -165,42 +169,56 @@ class Stream:
             self._problems, self._owed = problems, view.owed
             return frames
 
-        # The whole frame is judged before any of it is written: a BadFrame in the last
-        # block must leave the log as it was. A list, not the iterator, for that reason.
-        facts = list(by_id(frame.blocks) if isinstance(frame, Samples) else by_labels(frame.series))
-        batch: dict[int, tuple[dict[str, str], int, float]] = {}  # by place, as `refused`
+        batch: dict[int, tuple[dict[str, str], int, float]] = {}  # samples, by place as `refused`
         refused: dict[int, _Refused] = {}
-        for place, (labels, time, value) in enumerate(facts, 1):
-            if isinstance(labels, dict):
-                batch[place] = labels, time, value
-            else:
-                refused[place] = labels
+        told: tuple[tuple[int, int], ...] = ()
+        places: Sequence[int]  # of the facts the store was given, in its order
+        rejected: Sequence[tuple[int, Exception]]
+        if isinstance(frame, ReportedDelivered):
+            places = range(1, len(frame.deliveries) + 1)
+            count, rejected = len(places), self._store.report_delivered(frame.deliveries)
+        elif isinstance(frame, ReportedDeliveryFailed):
+            places = range(1, len(frame.failures) + 1)
+            count, rejected = len(places), self._store.report_delivery_failed(frame.failures)
+        else:
+            # The whole frame is judged before any of it is written: a BadFrame in the last
+            # block must leave the log as it was. A list, not the iterator, for that reason.
+            facts = list(
+                by_id(frame.blocks) if isinstance(frame, Samples) else by_labels(frame.series)
+            )
+            for place, (labels, time, value) in enumerate(facts, 1):
+                if isinstance(labels, dict):
+                    batch[place] = labels, time, value
+                else:
+                    refused[place] = labels
 
-        # One frame is one batch, with a sync of its own. The page lets `ingest` write
-        # several waiting frames under one sync, which is what makes small frames cheap
-        # under load. Options were that (the batch then outlives a frame: what each
-        # client is told has to be cut out of a shared result) or this. Decided: this
-        # reference is the oracle, and a frame alone is the simplest thing to compare
-        # with. Cost: a sync per small frame. An implementation made for speed shares.
-        #
-        # A sample by id takes the same way as one with labels, though its series is
-        # known: options were a second way in by id (no lookup by labels, but the rules
-        # on order, leaders and checks written twice) or this, one admission for both.
-        result = self._store.append_batch(batch.values())
-        places = list(batch)
+            # One frame is one batch, with a sync of its own. The page lets `ingest` write
+            # several waiting frames under one sync, which is what makes small frames cheap
+            # under load. Options were that (the batch then outlives a frame: what each
+            # client is told has to be cut out of a shared result) or this. Decided: this
+            # reference is the oracle, and a frame alone is the simplest thing to compare
+            # with. Cost: a sync per small frame. An implementation made for speed shares.
+            #
+            # A sample by id takes the same way as one with labels, though its series is
+            # known: options were a second way in by id (no lookup by labels, but the rules
+            # on order, leaders and checks written twice) or this, one admission for both.
+            result = self._store.append_batch(batch.values())
+            places, count, rejected = list(batch), len(facts), result.rejected
+            if isinstance(frame, LabelledSamples):
+                told = tuple(told_series(frame.series))
         # `refusal_code` raises TypeError for an error the page has no code for. The
         # rest of the batch is durable by then and stays so. The error is not caught:
         # `ingest` ends without an acknowledgement, and the client reports the frame
         # again on a new stream, which writes nothing twice. That is right for a bug:
-        # any code sent here would make the client drop a sample nobody judged. The
+        # any code sent here would make the client drop a fact nobody judged. The
         # cost: a client that repeats such a frame ends `ingest` each time, loudly.
-        for index, error in result.rejected:
+        for index, error in rejected:
             refused[places[index]] = refusal_code(error), str(error)
 
-        self._up_to += len(facts)
+        self._up_to += count
         acknowledged = Acknowledged(
             self._up_to,
-            () if isinstance(frame, Samples) else tuple(told_series(frame.series)),
+            told,
             # The texts are whole here: the codec cuts them to what a frame can carry.
             tuple(Refusal(place, *refused[place]) for place in sorted(refused)),
         )

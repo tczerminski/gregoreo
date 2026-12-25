@@ -17,7 +17,7 @@ can check it.
 
 An episode's evidence, as a real store's audit gives it (built by
 tests/evidence_examples.py on the store of tests/explain_store.py: `hot`
-over `temp` at 0.9, a notifier that tells alice on Slack): 0.95 fired it,
+over `temp` at 0.9, a receiver that tells alice on Slack): 0.95 fired it,
 0.5 resolved it two minutes of data time later, each decision delivered
 once; read with the config that defines that very version. The head of the
 answer and its first fact:
@@ -345,7 +345,7 @@ def evidence(
         return None
 
     def _delivery(entry: DeliveredEntry, position: Position) -> EpisodeDelivery:
-        # The fold holds each receipt in an entry of its own round
+        # The fold holds each receipt in an entry of its own
         # (`ShardView.apply`'s `_deliver`).
         [delivery] = entry.delivered.deliveries
         [receipt] = delivery.receipts or (NOBODY,)
@@ -354,7 +354,7 @@ def evidence(
             "at": delivery.at,
             "clock": "wall",
             "position": position_object(position),
-            # At least once: where each round that sent it again is ("paged
+            # At least once: where each `Delivered` that names it again is ("paged
             # twice"), read back from the file like any position.
             "also_at": [{"offset": offset, "index": index} for offset, index in position.also_at],
             "decision_lsn": delivery.name.lsn,

@@ -36,10 +36,12 @@ from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType, decode_record
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.ports import EventLog
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools, restart_tools
+from tests.delivering import Receiver, delivering
 from tests.faults import for_each_failure
 from tests.stores import (
     definitions,
@@ -71,7 +73,7 @@ def _open(
     m: MemoryMedium,
     scrapers: ScrapersConfig | None = SCRAPERS,
     checks: Iterable[Projection] = (),
-    notifier: Notifier | None = None,
+    receiver: Receiver | None = None,
     *,
     segment_size: int = 1 << 20,
     log: Callable[..., EventLog[Encoded]] = LogWriter,
@@ -80,7 +82,11 @@ def _open(
     shard_log = log(m, segment_size, new_log_id=lambda: LOG_ID)
     try:
         return with_log(
-            TimeSeriesStore(shard_log, list(checks), notifier, clock=clock, scrapers=scrapers),
+            delivering(
+                TimeSeriesStore(shard_log, list(checks), clock=clock, scrapers=scrapers),
+                receiver,
+                clock,
+            ),
             shard_log,
         )
     except BaseException:
@@ -104,10 +110,10 @@ def test_scraping_cluster_gives_one_series_and_one_stream() -> None:
     # ADR 0034's example: replicas 3 s apart, a scrape every 15 s. Without a
     # scrapers' config a check counting 3 samples would fire on a@0, b@3, a@15, from two
     # sources; with it, it fires on the leader's third scrape, at 30 s.
-    notifier = restart_tools.Notifier()
+    receiver = restart_tools.Receiver()
     hot = Check("hot", CPU, 50.0, debounce=Samples(3))
     scrapes = sorted([(t, "a") for t in (0, 15, 30, 45)] + [(t + 3, "b") for t in (0, 15, 30)])
-    with _open(MemoryMedium(), checks=[hot], notifier=notifier) as s:
+    with _open(MemoryMedium(), checks=[hot], receiver=receiver) as s:
         results = [
             s.append_batch([(_sent("prod-eu", r, instance="web-1"), t * 1_000, 99.0)])
             for t, r in scrapes
@@ -117,7 +123,7 @@ def test_scraping_cluster_gives_one_series_and_one_stream() -> None:
         assert all(not r.rejected and not r.duplicates for r in results)
         assert [r.lsns[0] is None for r in results] == [r == "b" for _, r in scrapes]
         assert [d.labels for d in definitions(s)] == [_stored("prod-eu", instance="web-1")]
-        [fired] = notifier.sent
+        [fired] = receiver.sent
         assert (fired.to_state, fired.timestamp) == (Alert.State.FIRING, 30_000)
         assert _logged(s, ScrapingLeaderChanged) == [ScrapingLeaderChanged("prod-eu", None, "a", 0)]
 
@@ -456,6 +462,38 @@ def test_an_election_and_a_takeover_are_audited_with_their_sample() -> None:
         (ScrapingLeaderChanged("eu", "a", "b", 100), _stored("eu"), _bits(3.5)),
         (ScrapingLeaderChanged("us", "x", "y", 100), _stored("us"), _bits(4.5)),
     ]
+
+
+def test_a_batch_is_audited_before_the_roll_that_may_delete() -> None:
+    # Retention audits each deletion before it makes it, and an entry below the audit's last
+    # LSN is never written: a leader change audited after the roll of its own batch would be
+    # missing for good. Every batch here is from the other replica, so each changes the
+    # leader, and rolls; from the third on, a segment is past the TTL.
+    now = 0
+    m = MemoryMedium()
+    changes = [
+        ScrapingLeaderChanged("eu", previous, leader, at)
+        for previous, leader, at in [
+            (None, "a", 60),
+            ("a", "b", 120),
+            ("b", "a", 180),
+            ("a", "b", 240),
+            ("b", "a", 300),
+            ("a", "b", 360),
+        ]
+    ]
+    with open_test_store(
+        m,
+        clock=lambda: now,
+        segment_size=1,
+        retention=Retention(ttl_ms=100),
+        scrapers=ScrapersConfig(failover_timeout_ms=10),
+    ) as s:
+        for change in changes:
+            now = change.at
+            s.append(_sent("eu", change.leader), now, 1.0)
+        assert _logged(s, ScrapingLeaderChanged) != changes  # the log forgot the first ones
+        assert [change for _, change, _, _ in _scraping_entries(s)] == changes
 
 
 def test_a_nan_sample_that_elects_is_audited_with_its_bits() -> None:

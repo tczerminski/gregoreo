@@ -1,8 +1,8 @@
-"""The gateway's connection to the port, against a peer whose bytes the test writes.
+"""The connection of a client of the port, the gateway or `deliver`, against a test's peer.
 
-The peer is the other end of a real Unix socket. What it says is there before the gateway
-asks, so nothing waits; only a frame larger than a socket's buffer needs a peer that acts
-at the same time, on a thread of tests/background.py.
+The peer is the other end of a real Unix socket, and the test writes its bytes. What it says
+is there before the client asks, so nothing waits; only a frame larger than a socket's buffer
+needs a peer that acts at the same time, on a thread of tests/background.py.
 
 Time is the test's: `connect(path, timeout, clock=...)` takes the clock its deadlines are
 read from, `time.monotonic` by default. The one hook these tests need: without it a passed
@@ -31,7 +31,7 @@ from gregoreo.facts.domain.port import (
 )
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.infrastructure.port_codec import encode
-from gregoreo.gateway.adapters.port.port_connection import PortConnection, connect
+from gregoreo.facts.infrastructure.port_connection import PortConnection, connect
 from tests.background import in_background
 from tests.port_client import NO_FACTS, by_id, labelled, socket_directory
 from tests.port_serving import LIMIT
@@ -57,7 +57,7 @@ class Port:
     def connected(
         self, timeout: float = WAIT, clock: Callable[[], float] | None = None
     ) -> tuple[PortConnection, socket.socket]:
-        """The gateway's side and `ingest`'s, the opening read."""
+        """The client's side and `ingest`'s, the opening read."""
         ours = connect(self.path, timeout, clock=clock or (lambda: self.now))
         its, _ = self.listener.accept()
         self._ends += [ours, its]
@@ -140,7 +140,7 @@ def test_frames_larger_than_a_socket_holds_go_both_ways(port: Port) -> None:
 
 def test_every_kind_ingest_sends_is_given(port: Port) -> None:
     ours, its = port.connected()
-    problem = Problem(3, "delivery_failed", "notifier", 3, 1_000, ErrorValue("E", "down"), None)
+    problem = Problem(3, "delivery_failed", "deliver", 3, 1_000, ErrorValue("E", "down"), None)
     ended = StreamEnded(1, "bye")
     frames: list[Frame] = [
         ProblemOpen(problem, 1),

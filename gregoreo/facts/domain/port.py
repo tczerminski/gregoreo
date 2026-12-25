@@ -2,7 +2,9 @@
 
 What each one means, and every rule about it, is in gregoreo/facts/docs/port.md;
 their bytes are `gregoreo/facts/infrastructure/port_codec.py`'s. The names are the
-page's. DELIVERED and DELIVERY_FAILED are planned and have no type yet.
+page's, but for the reports of deliveries: `Delivered` and `DeliveryFailed` are the facts
+that `ingest` writes, so what a client sends is `ReportedDelivered` and
+`ReportedDeliveryFailed`.
 
 The values hold what was sent and judge nothing: whether a series has a metric
 name or a sample is too old is `ingest`'s to say, fact by fact, with a refusal.
@@ -12,6 +14,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
+from gregoreo.facts.domain.delivery import ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.problems import Problem
 
@@ -28,6 +31,10 @@ class EndCode(IntEnum):
     UNKNOWN_KIND = 2
     TOO_LONG = 3
     BAD_BODY = 4
+
+
+# The ends that are about the frame in hand. Any other code, known or not, is about none.
+BLAMING_CODES = (EndCode.UNKNOWN_KIND, EndCode.TOO_LONG, EndCode.BAD_BODY)
 
 
 class RefusalCode(IntEnum):
@@ -104,6 +111,20 @@ class LabelledSamples:
 
 
 @dataclass(frozen=True, slots=True)
+class ReportedDelivered:
+    """DELIVERED: notifications that went out."""
+
+    deliveries: tuple[ReportedDelivery, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ReportedDeliveryFailed:
+    """DELIVERY_FAILED: notifications that could not be sent."""
+
+    failures: tuple[ReportedFailure, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Refusal:
     """A fact `ingest` will not accept as sent; `place` is its place in the frame, from 1.
 
@@ -160,9 +181,14 @@ class ProblemClosed:
 type Frame = (
     Samples
     | LabelledSamples
+    | ReportedDelivered
+    | ReportedDeliveryFailed
     | Acknowledged
     | StreamEnded
     | ProblemOpen
     | ProblemClosed
     | Owed.Summary
 )
+
+# What `ingest` may say. A client's own frames are none of it.
+type FromIngest = Acknowledged | StreamEnded | ProblemOpen | ProblemClosed | Owed.Summary

@@ -450,6 +450,36 @@ def test_long_nan_stretch_counts_as_silence_for_the_gap_rule() -> None:
 
 
 @pytest.mark.parametrize(
+    ("longest", "over", "size"),
+    [
+        ("n" * 255, "n" * 256, 256),
+        ("n" * 255, "n" * 1_000, 1_000),
+        # In bytes, not in characters: the last one lies across the bound.
+        ("é" * 127 + "n", "é" * 128, 256),
+        ("n" * 252 + "€", "n" * 253 + "€", 256),
+        ("n" * 251 + "😀", "n" * 254 + "😀", 258),
+    ],
+)
+def test_a_name_over_255_bytes_is_refused(longest: str, over: str, size: int) -> None:
+    # The port has no room for more (CHECK), so its alerts could never be reported as sent.
+    assert Check(longest, CPU, threshold=0.9).name == longest
+    with pytest.raises(ValueError, match=f"^a check's name has .* 255 .* this one has {size}$"):
+        Check(over, CPU, threshold=0.9)
+
+
+def test_a_name_is_judged_before_the_check_s_other_rules() -> None:
+    with pytest.raises(ValueError, match=r"^a check's name has at most 255 bytes .* has 256$"):
+        Check("n" * 256, CPU, threshold=math.nan, max_gap=0, independent_by="host")
+
+
+@pytest.mark.parametrize("name", ["\ud800", "a\udfff", "\udc00" * 300])
+def test_a_name_that_is_not_unicode_text_is_refused(name: str) -> None:
+    # Half of a surrogate pair has no UTF-8, so no record and no frame could name the check.
+    with pytest.raises(ValueError, match="surrogate"):
+        Check(name, CPU, threshold=0.9)
+
+
+@pytest.mark.parametrize(
     ("make", "reason"),
     [
         (

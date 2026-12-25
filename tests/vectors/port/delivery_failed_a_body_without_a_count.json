@@ -1,0 +1,6 @@
+{
+  "name": "delivery failed a body without a count",
+  "from": "client",
+  "bytes": "00 00 00 00 03 00 00 00",
+  "ends_with": 4
+}

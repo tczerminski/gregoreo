@@ -4,7 +4,7 @@ a check decide, complete before its place in the log is known.
 Two kinds. `SeriesPhaseChanged` is one edge of a series' lifecycle (the
 diagram and the table are in phases.py). `AlertChanged` is the alert-level
 decision, OK <-> FIRING for one group, as the log records it;
-`AlertTransition` (base.py) is the same decision as the notifier gets it.
+`AlertTransition` (base.py) is the same decision as a receiver is told it.
 
 Why one class for every edge, not one per edge: options were the four
 window facts only (then a FIRED of a series that is not its group's first
@@ -84,7 +84,7 @@ class AlertChanged:
     """The alert of one group of `check@version` went OK -> FIRING or back,
     as the log records it: the decision, with no LSN and no sample.
 
-    The same decision as `AlertTransition`, which is what the notifier gets
+    The same decision as `AlertTransition`, which is what a receiver is told
     and is built from this one plus the entry and its sample. Two types,
     not one: the recorded decision must compare equal when a replay decides
     it again, so it holds only what the check decided; the delivered one is

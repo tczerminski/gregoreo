@@ -14,10 +14,8 @@ shard per process, one `ingest` per data directory.
 - `application/`: the store (`store.py`, `TimeSeriesStore`), its port to the
   log (`ports.py`), a batch's
   admission (`admission.py`), the checks' decisions on it (`deciding.py`),
-  the ingest port's side of one connection, each frame a batch (`stream.py`,
-  `Stream`),
-  delivery inside `ingest` with its `Notifier` port (`delivery.py`), and
-  the shard's config (`config.py`, `load_config`).
+  the ingest port's side of one connection, each frame one call of the store (`stream.py`,
+  `Stream`), and the shard's config (`config.py`, `load_config`).
 - `infrastructure/`: the log's writer (`log_writer.py`, `LogWriter`),
   with the `.col` it has open (`compaction.py`, `Compaction`) and the series
   catalog as it changes it (`catalog_writer.py`, `CatalogWriter`); segment
@@ -31,8 +29,8 @@ shard per process, one `ingest` per data directory.
   stop on a log failure.
 - `__init__.py`: the composition roots, `open_store` and
   `open_memory_store`, and the builder both go through, `open_store_over`.
-- `docs/`: the gotchas about admission, configuration, delivery inside
-  `ingest` and compaction ([gotchas.md](docs/gotchas.md)).
+- `docs/`: the gotchas about admission, configuration, what is owed
+  and compaction ([gotchas.md](docs/gotchas.md)).
 
 Terms are defined in the [glossary](../../docs/glossary.md), decisions in
 the [ADRs](../../docs/adr/README.md), the shared language and the log's
@@ -62,14 +60,16 @@ so it needs the codec as long as `ingest` does either. Two more are in
 - In: the ingest port on a Unix domain socket, the only way in. Its protocol is
   [port.md](../facts/docs/port.md) (why it is so: ADR
   [0079](../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md)). It takes samples,
-  which the [gateway](../gateway/README.md) reports for the senders that speak HTTP.
+  which the [gateway](../gateway/README.md) reports for the senders that speak HTTP, and
+  deliveries, which [`deliver`](../deliver/README.md) reports.
   Planned: the other processes report their facts through it.
 - Inside, for delivery: `report_delivered` and `report_delivery_failed` of the store, the
   only way a delivery enters the log (ADR
-  [0082](../../docs/adr/0082-delivered-names-its-notifications.md)). The delivery round
-  calls them.
-- Out: the `Notifier` port. `ingest` runs with `Refusing`, so every alert
-  stays owed and the gateway's `/status` shows `delivery_failed` (ADR 0039).
+  [0082](../../docs/adr/0082-delivered-names-its-notifications.md)). The ingest port
+  calls them for a client's frame. Each refuses by itself a report that names nothing
+  owed or that no record can hold.
+- Out: nothing. `ingest` sends no notification: an alert stays owed until a client
+  reports it delivered (ADR 0032).
 - Inside: the store's log port, `EventLog[Encoded]`
   (`application/ports.py`), which `LogWriter` implements; the encoding is
   the log's own, bound once when the store is made. Given a log that can

@@ -49,7 +49,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from email.message import Message
 from pathlib import Path
-from typing import Any, NoReturn, Self, override
+from typing import Any, NoReturn, Self
 
 import docker
 import pytest
@@ -87,12 +87,12 @@ from gregoreo.ingest.adapters.port.port_server import PortServer, listen
 from gregoreo.ingest.adapters.port.serving import serve
 from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.application.config import Config, load_config
-from gregoreo.ingest.application.delivery import Notifier
 from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.containers.relay import LoggedRequest, relay
 from tests.containers.targets import MetricsTarget
+from tests.delivering import Receiver, delivering
 from tests.ingest_process import Gateway
 from tests.stores import locked_reader
 
@@ -287,7 +287,7 @@ def _contents(entries: Iterator[Recorded], audit: list[Any]) -> WALContents:
 
 
 class Recorder:
-    """The notifier: records what it is given, with one receipt each, so every
+    """The receiver: records what it is given, with one receipt each, so every
     decision delivered is a `Delivery` in the WAL."""
 
     def __init__(self) -> None:
@@ -296,17 +296,6 @@ class Recorder:
     def notify(self, notification: Notification) -> tuple[Receipt]:
         self.sent.append(notification)
         return (Receipt("it", "test", "recorder"),)
-
-
-class Down(Notifier):
-    """A notifier that is down, for a fresh store opened to read the log back. It
-    is never called: nothing is owed, so the start's delivery round sends
-    nothing and the store writes nothing. With something owed, that round
-    would fail and write a DeliveryFailed (docs/adr/0038)."""
-
-    @override
-    def notify(self, notification: Notification) -> tuple[Receipt]:
-        raise RuntimeError("down: a store opened to read back delivers nothing")
 
 
 # A check in every scenario, so the write path always runs one and every log
@@ -327,7 +316,7 @@ class Gregoreo:
     audit log, all on real files, fsynced. Segments are kept small, so real traffic rolls them.
     A restart is a new `DiskMedium` and store on the same directory, what a new process finds.
     Still in this process, not `python -m gregoreo ingest`, for what the tests see of it (each
-    batch's result, the `Recorder` notifier, `fail_stop`); the real process has its own
+    batch's result, the `Recorder` receiver, `fail_stop`); the real process has its own
     end-to-end test. Options were the single file and the memory medium side by side (two logs,
     the reason the single file went), or this one.
 
@@ -370,7 +359,7 @@ class Gregoreo:
         self.data = directory / "data"
         self.data.mkdir()
         self.medium: DiskMedium | None = None  # while serving
-        self.notifier = Recorder()
+        self.receiver = Recorder()
         self.requests: list[LoggedRequest] = []
         self.answer = answer
         self.unavailable_until = 0.0
@@ -404,10 +393,10 @@ class Gregoreo:
     def write_url(self) -> str:
         return f"http://{self.host_alias}:{self.port}{WRITE_PATH}"
 
-    def _open(self, medium: DiskMedium, notifier: Notifier) -> TimeSeriesStore:
+    def _open(self, medium: DiskMedium, receiver: Receiver | None) -> TimeSeriesStore:
         # The config loaded again for each store, as each process would: a
         # check holds its alerts' state, so two stores must never share one.
-        return open_store(medium, load_config(self.directory), notifier)
+        return delivering(open_store(medium, load_config(self.directory)), receiver)
 
     def unavailable_for(self, seconds: float) -> None:
         """Answer every write 503 for `seconds`, before it reaches the store."""
@@ -425,7 +414,7 @@ class Gregoreo:
         # Held until stop(): serve closes the store, the opener the medium.
         self.medium = DiskMedium(self.data, base_of)
         try:
-            store = self._open(self.medium, self.notifier)
+            store = self._open(self.medium, self.receiver)
         except BaseException:
             self.medium.close()
             self.medium = None
@@ -507,13 +496,13 @@ class Gregoreo:
 
         The events are read straight from the log (`recover`: every CRC, the
         hash chain, the catalog checked); then a fresh store is opened on it,
-        with the same config and a notifier that is down, so recovery as a
+        with the same config and nobody who delivers, so recovery as a
         whole must succeed and it writes nothing; its `audit()` is taken.
         The log is read once more after, to prove that open wrote nothing.
         """
         self.stop()
         first = self._events()
-        with DiskMedium(self.data, base_of) as medium, self._open(medium, Down()) as store:
+        with DiskMedium(self.data, base_of) as medium, self._open(medium, None) as store:
             audit = list(store.audit())
             segments = len([n for n in medium.names() if n.startswith("wal/")])
         again = self._events()

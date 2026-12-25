@@ -18,7 +18,11 @@ from gregoreo.facts.domain.checks.base import Alert, CheckRemoved, Notification
 from gregoreo.facts.domain.events import ErrorValue
 from gregoreo.facts.domain.labels import Labels
 
-_FIELD_LIMIT = 1_024  # a receipt's field, in bytes of UTF-8 (`Receipt`)
+# The most receipts of one delivery, and the most bytes of UTF-8 in one field of a receipt
+# (gregoreo/facts/docs/port.md, DELIVERED). Here, not in the codec: a client's domain counts
+# by them what a frame can report.
+MAX_RECEIPTS = 16
+MAX_RECEIPT_FIELD_BYTES = 1_024
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,9 +71,9 @@ class NotificationName:
 
 @dataclass(frozen=True, slots=True)
 class Receipt:
-    """What a notifier reports for one message it sent.
+    """What a sender reports for one message it sent.
 
-    The notifier knows how and where it sent it. Until routing and on-call
+    The sender knows how and where it sent it. Until routing and on-call
     schedules are part of gregoreo, it also decides whom; it reports all of
     it here.
 
@@ -85,8 +89,10 @@ class Receipt:
 
     def __post_init__(self) -> None:
         for field in (self.recipient, self.channel, self.target, self.reference):
-            if (size := len(field.encode())) > _FIELD_LIMIT:
-                raise ValueError(f"a receipt's field of {size} bytes, over {_FIELD_LIMIT}")
+            if (size := len(field.encode())) > MAX_RECEIPT_FIELD_BYTES:
+                raise ValueError(
+                    f"a receipt's field of {size} bytes, over {MAX_RECEIPT_FIELD_BYTES}"
+                )
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,7 +114,7 @@ class Delivery:
     # Not the causing series: a delivery is about the alert, and the decision it
     # delivered is in the log (rebuilt by replay) with its cause.
     state: Alert.State
-    # Wall clock, ms since the epoch: when the notifier accepted it. That is fine: this
+    # Wall clock, ms since the epoch: when the message went out. That is fine: this
     # records a fact, it isn't a decision a replay makes again (checks keep deciding in
     # data time, docs/adr/0005).
     at: int
@@ -130,7 +136,7 @@ class Delivery:
 class Delivered:
     """Notifications that went out, each by its name (docs/adr/0082).
 
-    At least once still holds (docs/adr/0006). A crash between notifying
+    At least once still holds (docs/adr/0006). A crash between sending
     and this record being durable means notifying again. So a receiver may be told
     twice; it deduplicates by the notification's name. The log has the name once,
     unless a crash cut its delivery into parts: then the leading parts, and later the

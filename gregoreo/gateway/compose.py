@@ -1,10 +1,10 @@
 """The gateway's composition root: `python -m gregoreo gateway --socket PATH
 [--host 127.0.0.1] [--port 8428]` (docs/adr/0080).
 
-It wires `IngestStream` to its two adapters: the port of the `ingest` that listens at
-`PATH`, and HTTP on HOST:PORT. Not in `gregoreo/__main__.py`, for the reasons
-gregoreo/deliver/compose.py gives for its own: the launcher is over 600 lines already, and
-this wiring is the gateway's.
+It wires `IngestStream` to its two sides: the port of the `ingest` that listens at `PATH`,
+through the socket client in facts, and HTTP on HOST:PORT. Not in
+`gregoreo/__main__.py`, for the reasons gregoreo/deliver/compose.py gives for its own: the
+launcher is over 600 lines already, and this wiring is the gateway's.
 
 It starts whether `ingest` runs or not, and finds it again whenever it comes back. Options
 were to refuse a start without one (then the two have an order to start in, and a restart
@@ -25,8 +25,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from gregoreo.facts.infrastructure.port_connection import connect
 from gregoreo.gateway.adapters.http.http_gateway import GatewayServer, serve
-from gregoreo.gateway.adapters.port.port_connection import connect
 from gregoreo.gateway.application.ingest_stream import IngestStream
 
 EXIT_USAGE = 2

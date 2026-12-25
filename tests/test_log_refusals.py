@@ -365,7 +365,7 @@ def test_a_drop_of_an_older_segment_that_the_catalog_lacks_is_refused(
     before_start = files(m)
     match = rf"segment ({hot}|{active})\b.*\bseries {lowest}\b"
     with pytest.raises(MalformedState, match=match):
-        TimeSeriesStore(LogWriter(m, SIZE), (), None, lambda: 0)
+        TimeSeriesStore(LogWriter(m, SIZE), (), lambda: 0)
     with pytest.raises(WALCorrupted, match=match):
         store_on(m, clock)
     assert files(m) == before_start

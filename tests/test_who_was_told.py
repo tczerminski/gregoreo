@@ -55,9 +55,9 @@ def data(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
-def _fired(data: Path, notifier: Receipts | Nobody) -> tuple[int, EvidenceAnswer, str]:
-    """One alert told by `notifier`: its LSN, its evidence and its page."""
-    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+def _fired(data: Path, receiver: Receipts | Nobody) -> tuple[int, EvidenceAnswer, str]:
+    """One alert told by `receiver`: its LSN, its evidence and its page."""
+    with open_disk_store(data, [hot()], receiver, lambda: WALL) as store:
         lsn = store.append(A, 1_000, 0.95)
         assert lsn is not None
     with explored(data) as explorer:
@@ -98,8 +98,8 @@ def test_a_delivery_to_nobody_is_one_row_that_says_so(data: Path) -> None:
         assert "ref" not in said, said
 
 
-def test_a_delta_of_the_stream_lists_each_receiver_of_a_round() -> None:
-    # The stream sends a round as the log has it, before any fold by receiver.
+def test_a_delta_of_the_stream_lists_each_receiver_of_a_fact() -> None:
+    # The stream sends the fact as the log has it, before any fold by receiver.
     closing = delivery(8, group=None, to=(), state=Alert.State.OK)
     entry = delivered(9, delivery(7, to=("alice", "bob")), closing)
     [line] = delta_text(ShardView(), [((100, 0), entry)]).splitlines()
@@ -264,8 +264,8 @@ def test_a_hostile_receiver_is_text_on_the_page(data: Path) -> None:
 
 
 def test_the_page_names_everybody_who_knows_or_says_nobody(tmp_path: Path) -> None:
-    for notifier, named in ((Both(), ["alice", "bob"]), (Nobody(), ["nobody"])):
-        _, _, html = _fired(tmp_path / named[0], notifier)
+    for receiver, named in ((Both(), ["alice", "bob"]), (Nobody(), ["nobody"])):
+        _, _, html = _fired(tmp_path / named[0], receiver)
         page = tree(html)
         card = one(page.having("data-card", "who-knows"), "who-knows cards")
         for name in named:
@@ -281,14 +281,14 @@ def test_the_page_names_everybody_who_knows_or_says_nobody(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize(
-    ("notifier", "told"), [(Both(), TOLD), (Nobody(), [("",) * 4])], ids=["both", "nobody"]
+    ("receiver", "told"), [(Both(), TOLD), (Nobody(), [("",) * 4])], ids=["both", "nobody"]
 )
-def test_the_fact_of_a_round_lists_each_receiver(
-    data: Path, notifier: Receipts | Nobody, told: list[tuple[str, ...]]
+def test_the_fact_of_a_report_lists_each_receiver(
+    data: Path, receiver: Receipts | Nobody, told: list[tuple[str, ...]]
 ) -> None:
     # A check added while running has no decision in the audit, so its delivery shows as a
     # fact of the check, whole.
-    with open_disk_store(data, [], notifier, lambda: WALL) as store:
+    with open_disk_store(data, [], receiver, lambda: WALL) as store:
         store.subscribe(hot())
         lsn = store.append(A, 1_000, 0.95)
     with explored(data) as explorer:

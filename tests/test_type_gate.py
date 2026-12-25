@@ -99,8 +99,6 @@ IGNORES = [
     # A value of the wrong type, passed on purpose: the run-time refusal of
     # what the annotations already rule out is what the test checks.
     "tests/test_audit_log.py: encode_entry(Audited(0, Escalated()))  # type: ignore[arg-type]",
-    "tests/test_composition.py: Refusing().notify(Delivered(()))  # type: ignore[arg-type]",
-    "tests/test_composition.py: open_store(medium, _config(), None)  # type: ignore[arg-type]",
     'tests/test_corpus.py: CorpusSeries((("a", 1),), (1,), (0,)),  # type: ignore[arg-type]  # not a string',
     'tests/test_corpus.py: CorpusSeries((("a", "b"),), (1,), (1.0,)),  # type: ignore[arg-type]  # a float is not bits',
     'tests/test_corpus.py: write_corpus(tmp_path / "c", Corpus(meta, ()))  # type: ignore[arg-type]',
@@ -379,7 +377,7 @@ ANYS = [
     # frame argument is passed through, never read.
     "gregoreo/__main__.py: def ready(where: str, on_signal: Callable[[int, Any], object], stop: Callable[[], None]) -> None:",
     "gregoreo/__main__.py: on_signal: Callable[[int, Any], object] = signal.signal,",
-    "gregoreo/deliver/compose.py: def run(data: Path, journal: Path, on_signal: Callable[[int, Any], object]) -> int:",
+    "gregoreo/deliver/compose.py: def run(data: Path, journal: Path, socket: Path, on_signal: Callable[[int, Any], object]) -> int:",
     "gregoreo/gateway/compose.py: def run(socket: Path, host: str, port: int, on_signal: Callable[[int, Any], object]) -> int:",
     # struct.unpack's own return type: the layout, not the checker, says
     # what each field is.
@@ -446,7 +444,6 @@ NOQAS = [
     "gregoreo/facts/infrastructure/medium.py: except BaseException as failure:  # noqa: BLE001 (raised once the others are closed)",
     "gregoreo/ingest/adapters/port/serving.py: except Exception as error:  # noqa: BLE001 (a failed log: exits)",
     "gregoreo/ingest/application/deciding.py: except Exception as error:  # noqa: BLE001 (the store quarantines the check)",
-    "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (ends the round, tried again)",
     "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
     "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
     "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",

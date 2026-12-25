@@ -121,13 +121,22 @@ class Log(ReadableLog, Protocol):
             SegmentCompacted,
         )
     ](self, event: E) -> list[Recorded[E]]: ...
+    def check_fits(self, event: Delivered | DeliveryFailed) -> None:
+        """TooLargeForTheLog if `append` could not write `event`, whatever else is written.
+
+        Asked for each reported delivery that is owed, and for a failure that is owed while no
+        delivery problem is open, so that one no record can hold is refused by itself. Options
+        were to let `append` refuse: it refuses the whole `Delivered`, and does not say which
+        delivery is to blame. Or the bound in the domain: it is the log's layout. Cost: a fact
+        is encoded twice, with no I/O."""
+        ...
+
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
         """Start a new segment if the log has them and the active one is full.
 
         The new segment, starting at LSN L, begins with `snapshot(L)`; only
         once that is durable does it take events (docs/adr/0027). Called
-        between batches, after the batch's delivery round, never inside one
-        (docs/adr/0025); True if it rolled."""
+        between batches, never inside one (docs/adr/0025); True if it rolled."""
         ...
 
     def finish_recovery(self) -> None:

@@ -123,10 +123,10 @@ def _named(faults: Iterable[Fault]) -> str:
     return "+".join(fault.name.lower() for fault in faults)
 
 
-def _big_checks(name_bytes: int = 13_000) -> list[Check]:
+def _big_checks(count: int = 111) -> list[Check]:
     """Checks that fire at the first sample above 0, with decisions too large for one
-    record: two entries each, and each entry holds the check's name."""
-    return [Check(letter * name_bytes, {}, threshold=0.0) for letter in "abc"]
+    record: two entries each, and each entry holds the check's name, of the most bytes."""
+    return [Check(f"{i:03}".ljust(255, "n"), {}, threshold=0.0) for i in range(count)]
 
 
 def _refused(result: BatchResult) -> RefusalCode:
@@ -335,13 +335,13 @@ def test_the_last_sample_allowed_and_the_first_refused(
         store.close()
 
 
-@pytest.mark.parametrize("name_bytes", [13_000, 13_200], ids=["ends-past", "starts-past"])
-def test_decisions_that_do_not_fit_beside_their_sample(name_bytes: int) -> None:
+@pytest.mark.parametrize("checks", [111, 112], ids=["ends-past", "starts-past"])
+def test_decisions_that_do_not_fit_beside_their_sample(checks: int) -> None:
     # Two ways to be too large. A decision's entry also says how many bytes back its
-    # sample is, in 16 bits: with the longer names the last entry starts past what
-    # they can say, with the shorter ones it only ends past the record.
+    # sample is, in 16 bits: with one check more an entry starts past what
+    # they can say, with one less the last only ends past the record.
     medium = MemoryMedium()
-    store = open_test_store(medium, _big_checks(name_bytes))
+    store = open_test_store(medium, _big_checks(checks))
     try:
         store.append(dict(NAME), 1, 0.0)
         before = files(medium)
@@ -356,16 +356,19 @@ def test_decisions_that_do_not_fit_beside_their_sample(name_bytes: int) -> None:
 @pytest.mark.parametrize(
     ("last_name_bytes", "message"),
     [
-        (13_301, "WAL - one sample's events exceed a record"),
-        (13_302, "BACK 65536 is outside 1..65535"),
+        (253, "WAL - one sample's events exceed a record"),
+        (254, "BACK 65536 is outside 1..65535"),
     ],
     ids=["at-65535", "at-65536"],
 )
 def test_the_farthest_a_decision_can_be_from_its_sample(last_name_bytes: int, message: str) -> None:
     # A known series' unit: the sample's 25 bytes, then each check's two entries, 45 and
-    # 37 bytes and its name twice (decision_codec.py's layouts). So the last entry is
-    # 25 + 2 * (82 + 26,000) + 45 + `last_name_bytes` from the sample.
-    names = ["a" * 13_000, "b" * 13_000, "c" * last_name_bytes]
+    # 37 bytes and its name twice (decision_codec.py's layouts). 111 checks before the last
+    # have names of 28,055 bytes together, so the last entry is
+    # 25 + 111 * 82 + 2 * 28,055 + 45 + `last_name_bytes` from the sample.
+    names = [f"{i:03}".ljust(253 if i < 83 else 252, "n") for i in range(111)]
+    assert sum(map(len, names)) == 28_055
+    names.append("z" * last_name_bytes)
     store = open_test_store(MemoryMedium(), [Check(name, {}, threshold=0.0) for name in names])
     try:
         store.append(dict(NAME), 1, 0.0)

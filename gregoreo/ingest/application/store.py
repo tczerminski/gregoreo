@@ -29,6 +29,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesDropped,
     SeriesId,
+    TooLargeForTheLog,
 )
 from gregoreo.facts.domain.audit import DATA_EVENTS, Audited, AuditEntry, DecidingSample
 from gregoreo.facts.domain.checks import (
@@ -62,7 +63,6 @@ from gregoreo.ingest.application.deciding import (
     mismatched,
     wants,
 )
-from gregoreo.ingest.application.delivery import Notifier, Silent
 from gregoreo.ingest.application.ports import EventLog, Log, ReadableLog, Segment
 from gregoreo.ingest.domain.registry import RecordScratchpad, SeriesRegistry, UnknownSeries
 
@@ -160,17 +160,16 @@ class TimeSeriesStore:
         self,
         log: EventLog[Encoded] | ReadableLog,
         projections: Iterable[Projection] = (),
-        notifier: Notifier | None = None,
         clock: Callable[[], int] = _wall_ms,
         config_sha: str = "",
         retention: Retention | None = None,
         scrapers: ScrapersConfig | None = None,
     ) -> None:
         """Rebuilds the registry and all projections from the log, records the
-        config and the scrapers' config if they changed, then delivers whatever is owed.
+        config and the scrapers' config if they changed, then owes what nobody was told.
 
-        `clock` gives wall time in ms. It stamps when a notification went
-        out and when a config was applied, and with `retention` it says
+        `clock` gives wall time in ms. It stamps when a config was applied
+        and when delivery's problem closed, and with `retention` it says
         what is too old to keep (docs/adr/0029); checks decide in data time
         only. `config_sha` is the commit the checks came from, "" when none
         is known (checks built in code). `retention`: the shard's TTL and
@@ -180,8 +179,8 @@ class TimeSeriesStore:
         Over a log that takes no writes (`ReadableLog`): `gregoreo verify`'s store.
         It recovers and replays as any start does (a snapshot section a check
         refuses is refused), quarantines what the facts say, then stops before any
-        write (repairs, a ConfigApplied, the audit's catch-up, retention's deletions)
-        or delivery. RuntimeError from every write method, and from what only a start
+        write (repairs, a ConfigApplied, the audit's catch-up, retention's deletions).
+        RuntimeError from every write method, and from what only a start
         that may write works out (`owed`: an empty one would say nothing is owed)."""
 
         # The phases: the fields; the closures after them (after: the type checker
@@ -217,9 +216,6 @@ class TimeSeriesStore:
             self._writer, self._admit = log, _admit
         self._clock = clock
         self._retention = retention
-        # Whether this process has logged a delivery failure at WARNING yet
-        # (_deliver_round): an outage already open in the log still gets one.
-        self._warned_delivery = False
         self._registry = SeriesRegistry()
         self._projections = list(projections)
         # The checks, by id, in configured order (a dict keeps insertion
@@ -249,7 +245,6 @@ class TimeSeriesStore:
         names = [c.name for c in self._checks]
         if duplicates := sorted({n for n in names if names.count(n) > 1}):
             raise ValueError(f"duplicate check names: {', '.join(duplicates)}")
-        self._notifier = notifier if notifier is not None else Silent()
         self._quarantined: list[Quarantine] = []
         # Replaying the log, or running live: only live may append (the
         # replay loop never does). An explicit mode, set where the replay
@@ -737,7 +732,7 @@ class TimeSeriesStore:
         # Eviction by position on replay (docs/adr/0042, "Memory is the hot
         # tail"): the registry is seeded at the first segment's start and rolled
         # at every later one, before the first entry at or past it, as live
-        # rolled it there before that segment took events (deliver). So the
+        # rolled it there before that segment took events (roll_and_retain). So the
         # replay holds the hot tail and each series' newest, as live does.
         # And the replay starts at the first: in a local start the hot
         # tail's, so the store reads what `recover` read, and plain
@@ -921,7 +916,7 @@ class TimeSeriesStore:
         # L. The problem stays the one already open: its id and `since` don't
         # move (see Problems). Without it a deterministic bug and a crash in
         # that window would be silent again. Written here,
-        # after replay and the audit's catch-up, before delivery and before
+        # after replay and the audit's catch-up, and before
         # this start's ConfigApplied, as a live quarantine is written right
         # away: at the first moment the store may write. A crash before it
         # is durable leaves the same log, so the next start writes it then.
@@ -962,8 +957,8 @@ class TimeSeriesStore:
 
         # Written whenever the set differs, so also on the first start with
         # checks and when the last check goes; two empty sets are equal, so a
-        # store that never had checks writes none. Before delivering, so the
-        # closings and announcements go out in the same LSN order as the rest.
+        # store that never had checks writes none. Before what is owed is worked
+        # out, so the closings and announcements are owed in the same LSN order as the rest.
         #
         # Options for when to write it: (a) only when the config's commit
         # changes, which misses checks built in code and gives transitions no
@@ -1017,19 +1012,20 @@ class TimeSeriesStore:
                 self._owed.delivered(name)
         # What failed may be owed no more without having been sent: a closing superseded it,
         # or its check was added with subscribe. With nothing left to send, no delivery
-        # would ever close the problem.
+        # would ever close the problem. Asked here and not at the end of every write: live,
+        # what is owed leaves only by a report, or by a closing that is itself owed.
         if not self._owed and self._problems.delivery_failed():
             self._record(DeliveryRestored(self._clock()))
             self._audit([])
-        # A start delivers, but never rolls (docs/adr/0029, "live equals
+        # A start never rolls (docs/adr/0029, "live equals
         # restart"). Live, a roll's retention and a compaction's commit
         # write facts into the segment that roll just began, and may fill
-        # it; live rolls it only at the next batch's deliver(). A start
+        # it; live rolls it only at the next batch's roll_and_retain(). A start
         # that rolled here would roll it at once: its durable LSN, its
         # manifest, its hot tail (so what a resend is refused as) and a
         # deletion it forced would all differ from the live store's until
         # that next batch. Options were:
-        #   (a) looping rolls in deliver() until the active segment is under
+        #   (a) looping rolls in roll_and_retain() until the active segment is under
         #       its size: changes the live cadence, needs an argument that
         #       it ends (a snapshot alone may exceed a tiny segment size),
         #       and runs retention on a segment the last pass just began;
@@ -1044,7 +1040,6 @@ class TimeSeriesStore:
         # What it gives up: an idle shard's TTL pass waits for its next
         # batch after a restart, as it does live; reads are bounded by the
         # clock (evict_before above) either way.
-        self._deliver_round()
 
     @property
     def _checks(self) -> list[DecidingProjection]:
@@ -1076,8 +1071,7 @@ class TimeSeriesStore:
         and the rest are written. A sample written before, same time and
         value, is accepted as a duplicate and written again nowhere: a
         retried batch is idempotent. Checks see the samples once they are
-        durable, in batch order, and transitions are delivered once for the
-        whole batch.
+        durable, in batch order, and what they decide is owed when this returns.
         """
 
         def _bounds() -> tuple[int | None, int | None]:
@@ -1142,7 +1136,7 @@ class TimeSeriesStore:
                     self._dispatch(Recorded(lsn, event, event_lsns[at] if i > at else None))
             mismatched(self._ledger.close(), self._checks_by_id.values(), self._quarantine)
             self._audit(facts, self._decided())
-            self.deliver()
+            self.roll_and_retain()
         return BatchResult(
             tuple(lsns),
             tuple(admitted.rejected),
@@ -1151,23 +1145,12 @@ class TimeSeriesStore:
             admitted.series_ids,
         )
 
-    def deliver(self) -> None:
-        """Send what is owed, in LSN order, stopping at the first failure.
+    def roll_and_retain(self) -> None:
+        """Roll the log if its active segment is full, starting the next with a snapshot,
+        then delete what is past the shard's TTL. The end of a batch and of a drop."""
 
-        A failure is logged, not raised: the sample is already durable, and
-        whatever wasn't delivered stays owed for the next try. What went out
-        and what failed are then reported to the store itself
-        (`report_delivered`, `report_delivery_failed`), which write the facts; a
-        failed append raises. A crash before the Delivered is durable means
-        re-delivery, which at-least-once allows.
-
-        Then the log may roll, starting a segment with a snapshot: here,
-        after the round, so the snapshot holds what the round changed. After
-        a roll, retention deletes what is past the shard's TTL.
-        """
-
-        # The phases: the closures (the round's retention, a sibling for each
-        # deletion it makes), then the round, the roll and the retention pass.
+        # The phases: the closures (the retention pass, a sibling for each
+        # deletion it makes), then the roll and the pass.
         #
         # `now` is passed: it is _retain's, not this scope's.
         def _forget(segment: Segment, reason: str, now: int) -> None:
@@ -1202,8 +1185,8 @@ class TimeSeriesStore:
             self._delete_segment(segment.start)
 
         # `retention` is passed, self._retention as the caller found it not None.
-        def _retain(retention: Retention) -> bool:
-            """One retention pass, after a roll (docs/adr/0029); True if it dropped series.
+        def _retain(retention: Retention) -> None:
+            """One retention pass, after a roll (docs/adr/0029).
 
             Retention compares data time (a segment's newest sample) with the
             wall clock. Checks decide in data time only (docs/adr/0005); this is
@@ -1259,8 +1242,7 @@ class TimeSeriesStore:
             # could disagree) or this: the decision is a fact in the log, the
             # SeriesDropped record, and replay applies what it recorded, so the
             # roll at the first batch after a start does what the replay did not
-            # (never the start itself: it ends with a delivery round and never
-            # rolls, ADR 0042).
+            # (never the start itself: it never rolls, ADR 0042).
             #
             # After the segment deletes, before eviction: a series' newest time
             # is kept by the registry past its samples' eviction, so the order
@@ -1278,17 +1260,12 @@ class TimeSeriesStore:
             # handed out that survives their series leaving.
             log.compact_catalog(self._registry.next_id)
             self._registry.evict_before(cutoff)
-            return bool(stale)
 
         log = self._writable()
-        self._deliver_round()
-        # docs/adr/0027. Options for when to snapshot were before the round
-        # (the round's Delivered then lands after the snapshot and is
-        # replayed, which works but keeps owed notifications in a snapshot
-        # that are delivered a moment later) or after (this): a store that
-        # restarts from it owes the least. Every batch ends here and a start
-        # does not (it delivers only, ADR 0042), so a segment that filled up
-        # rolls once, between batches, live and after a restart alike.
+        # docs/adr/0027. Every batch ends here and a start does not (ADR 0042),
+        # so a segment that filled up rolls once, between batches, live and after
+        # a restart alike. A report of deliveries does not roll: what it
+        # fills, the next batch rolls.
         #
         # docs/adr/0029. Retention right after a roll: the new segment's
         # snapshot is durable, so nothing before it is needed to start, and
@@ -1303,25 +1280,18 @@ class TimeSeriesStore:
             # will hold: retention's deletion facts then trim a registry
             # whose marks already name the new hot tail, live and on replay.
             self._registry.roll(log.segments()[-1].start)
-        if rolled and self._retention is not None and _retain(self._retention):
-            # A TTL drop's closings are queued; a shard that stopped writing
-            # would keep a dead alert FIRING until its next write, and that
-            # is exactly when TTL drops happen. So one more round, here.
-            # Options were leaving them to the next call (the wait above),
-            # looping deliver() (which could roll again, and run retention
-            # on a segment the drop's own records just started), or one
-            # bare round (this): it appends a Delivered but never rolls, so
-            # it cannot recurse; the next call rolls if that filled the segment.
-            self._deliver_round()
+        if rolled and self._retention is not None:
+            _retain(self._retention)
 
     def snapshot(self, lsn: int) -> Snapshot:
         """The state now, for a segment starting at `lsn` (see EventLog.roll).
         A read: it changes nothing."""
         self._writable()
-        # Public, not deliver's closure: the tests holding a restart to live read it too.
-        # What is owed is in it, so a notifier that is down never
-        # keeps old segments alive (docs/adr/0027). OpenAlerts goes in as it
-        # is: OK markers included, since a marker is what keeps an older
+        # Public, not a closure: the tests holding a restart to live read it too.
+        # What is owed is in it, so a delivery that never comes doesn't keep old
+        # segments alive (docs/adr/0027). The cost: some 109 bytes a notification
+        # owed, in every snapshot (gregoreo/ingest/docs/gotchas.md). OpenAlerts goes
+        # in as it is: OK markers included, since a marker is what keeps an older
         # Delivered replayed after the snapshot from reopening an alert;
         # entries a closing covers it no longer holds (see OpenAlerts).
         return Snapshot(
@@ -1341,23 +1311,34 @@ class TimeSeriesStore:
             newest_samples=self._registry.newest_samples(),
         )
 
-    def report_delivered(self, reports: Sequence[ReportedDelivery]) -> list[int]:
+    def report_delivered(self, reports: Sequence[ReportedDelivery]) -> list[tuple[int, Exception]]:
         """Take notifications as delivered: writes one `Delivered` that names them, then a
-        DeliveryRestored if delivery's problem was open. Returns the places in `reports` of
-        those not owed, of which nothing is written; one named twice is owed once.
+        DeliveryRestored if delivery's problem was open. Returns (place in `reports`, error)
+        of each refused, of which nothing is written: NotOwed (one named twice is owed
+        once), or TooLargeForTheLog for one no record can hold, which stays owed.
 
         With `report_delivery_failed`, the only way in for a delivery (docs/adr/0082).
-        ValueError, and nothing changed, for a delivery no record can hold.
         """
         log = self._writable()
+        # docs/adr/0006. At least once, not exactly once: that would need the message and
+        # our record of it to commit together, which a webhook or a pager can't do. So a
+        # crash before this fact is durable means the notification is sent again, never
+        # skipped, and a receiver tells a repeat by (check, version, group, lsn).
         accepted: dict[NotificationName, Delivery] = {}
-        not_owed = []
+        refused: list[tuple[int, Exception]] = []
         for place, report in enumerate(reports):
             notification = self._owed.get(report.name)
+            # Owed first, then the size: what is not owed is done with, whatever its size.
             if notification is None or report.name in accepted:
-                not_owed.append(place)
+                refused.append((place, NotOwed(f"not owed: {report.name}")))
+                continue
+            delivery = Delivery.of(notification, report.at, report.receipts)
+            try:
+                log.check_fits(Delivered((delivery,)))
+            except TooLargeForTheLog as error:
+                refused.append((place, error))
             else:
-                accepted[report.name] = Delivery.of(notification, report.at, report.receipts)
+                accepted[report.name] = delivery
         if accepted:
             # One fact for all, not one each: a storm of 500 alerts costs one synced record
             # (or a few, if it doesn't fit one), not 500.
@@ -1371,80 +1352,36 @@ class TimeSeriesStore:
             if self._problems.delivery_failed():
                 self._record(DeliveryRestored(self._clock()))
             self._audit([Audited(entry.lsn, entry.event) for entry in recorded])
-        return not_owed
+        return refused
 
-    def report_delivery_failed(self, reports: Sequence[ReportedFailure]) -> list[int]:
+    def report_delivery_failed(
+        self, reports: Sequence[ReportedFailure]
+    ) -> list[tuple[int, Exception]]:
         """Take notifications as failed: they stay owed. Writes a DeliveryFailed for the
-        first one owed, unless delivery's problem is open already. Returns the places in
-        `reports` of those not owed."""
-        # Only the transition is a fact, or a notifier down for an hour would fill the WAL
+        first one owed that a record can hold, unless delivery's problem is open already.
+        Returns (place in `reports`, error) of each refused: NotOwed, or TooLargeForTheLog
+        for one that was to be written and that no record can hold."""
+        # Only the transition is a fact, or a receiver down for an hour would fill the WAL
         # with the same one. Whether the problem is open is the Problems projection's to
         # say, the one source, which replay rebuilds from the facts.
-        self._writable()
-        not_owed = []
-        first = None
+        log = self._writable()
+        refused: list[tuple[int, Exception]] = []
         for place, report in enumerate(reports):
-            if self._owed.get(report.name) is None:
-                not_owed.append(place)
-            elif first is None:
-                first = report
-        if first is not None and not self._problems.delivery_failed():
-            name = first.name
-            self._record(
-                DeliveryFailed(
-                    name.check, name.version, name.group, name.lsn, first.error, first.at
+            name = report.name
+            if self._owed.get(name) is None:
+                refused.append((place, NotOwed(f"not owed: {name}")))
+            elif not self._problems.delivery_failed():
+                fact = DeliveryFailed(
+                    name.check, name.version, name.group, name.lsn, report.error, report.at
                 )
-            )
-            self._audit([])
-        return not_owed
-
-    def _deliver_round(self) -> None:
-        # docs/adr/0006. Why at least once and not exactly once: exactly once would need the
-        # notifier's side effect and our record of it to commit together,
-        # which a webhook or a pager can't do. So delivery may repeat, never
-        # skip, and consumers deduplicate by (check, version, group, lsn).
-        #
-        # Why stop at the first failure instead of skipping ahead: a notifier that is
-        # down fails for every notification, and each try would hold up the batch that
-        # waits for this round. The log could name what a round skipped to.
-        sent: list[ReportedDelivery] = []
-        failed: tuple[NotificationName, Exception] | None = None
-        for name, notification in self._owed:
-            try:
-                receipts = tuple(self._notifier.notify(notification))
-            except Exception as error:  # noqa: BLE001 (ends the round, tried again)
-                failed = (name, error)
-                break
-            sent.append(ReportedDelivery(name, self._clock(), receipts))
-        # What went out first: a round that sent some and then failed reads in the log as
-        # it happened. In an outage that is a DeliveryRestored and then a DeliveryFailed.
-        self.report_delivered(sent)
-        if failed is not None:
-            name, cause = failed
-            # One WARNING, with the traceback, when delivery starts failing
-            # (the round that writes DeliveryFailed); DEBUG for every round
-            # that fails after it, until DeliveryRestored. A notifier down
-            # for an hour (or `ingest`'s Refusing, which is always down) would
-            # otherwise log a traceback per batch. Options were a traceback
-            # every round (what this was: stderr drowned, the one line that
-            # says delivery broke lost among thousands), rate-limiting by
-            # time (a clock and a window to tune), or the problem's own
-            # transitions (this): the same edges /status reports, so the log
-            # and the open problem agree on when it started. Plus the first
-            # failed round of each process: after a restart the outage is
-            # already open in the log (no new DeliveryFailed), and without
-            # it the new process's logs would say nothing at all.
-            warn = not (self._warned_delivery and self._problems.delivery_failed())
-            self._warned_delivery = True
-            logger.log(
-                logging.WARNING if warn else logging.DEBUG,
-                "notifier failed; %d notification(s) stay owed",
-                len(self._owed),
-                exc_info=cause,
-            )
-            self.report_delivery_failed(
-                [ReportedFailure(name, self._clock(), ErrorValue.of(cause))]
-            )
+                try:
+                    log.check_fits(fact)
+                except TooLargeForTheLog as error:
+                    refused.append((place, error))
+                else:
+                    self._record(fact)  # the problem is open from here on
+                    self._audit([])
+        return refused
 
     def _delete_segment(self, start: int) -> None:
         """Delete the oldest closed segment; a compaction of it is cancelled with it."""
@@ -1608,7 +1545,7 @@ class TimeSeriesStore:
         Options were treating it as "everything", like `latest` does (a
         read can be repeated, a drop can't be undone), or an explicit flag
         for "all" (nobody has needed it yet). Matching nothing writes
-        nothing and returns []. Like a batch, it delivers before returning.
+        nothing and returns []. Like a batch, it may roll the log at its end.
         Only tests call it until the ingest port over Unix domain sockets does.
         """
         self._writable()
@@ -1617,7 +1554,7 @@ class TimeSeriesStore:
         selected = self._registry.select(matcher)
         if selected:
             self._drop([series_id for series_id, _ in selected], DropReason.OPERATOR, note)
-            self.deliver()
+            self.roll_and_retain()
         return selected
 
     def _drop(
@@ -1626,11 +1563,11 @@ class TimeSeriesStore:
         """Write a drop, dispatch it record by record, and queue what it decided.
 
         The one write path for dropping (docs/adr/0030), whoever drops: an
-        operator (drop_series) or retention by TTL. Delivery is the
-        caller's: drop_series delivers at once, retention runs inside a
-        round already. Options were each caller writing and dispatching on
-        its own (two copies of the order record, dispatch, decide, which
-        must agree on every path) or this.
+        operator (drop_series) or retention by TTL. The roll is the
+        caller's: drop_series ends with one, retention runs after one.
+        Options were each caller writing and dispatching on its own (two
+        copies of the order record, dispatch, decide, which must agree on
+        every path) or this.
         """
         event = SeriesDropped(tuple(sorted(series_ids)), reason, note, self._clock())
         # The log splits a drop too big for one record; each part is
@@ -1757,9 +1694,9 @@ class TimeSeriesStore:
         # The bound at read time, by the predicate a start's eviction uses
         # (SeriesRegistry.evict_before keeps a sample at the cutoff, and so
         # does `latest`'s `oldest`). Options were a tick that evicts while a
-        # shard is idle (the store has no thread; an idle delivery tick is
-        # a later project of its own) or this: eviction stays what it was,
-        # a way to free memory at a roll, and no read depends on when it ran.
+        # shard is idle (the store has no thread and no timer) or this:
+        # eviction stays what it was, a way to free memory at a roll, and no
+        # read depends on when it ran.
         oldest = None if self._retention is None else self._clock() - self._retention.ttl_ms
         return self._registry.latest(matcher, oldest)
 
@@ -1876,7 +1813,7 @@ class TimeSeriesStore:
 
         self._writable()
         # A check added here is not a config change: no ConfigApplied, its
-        # warm-up decisions discarded, its live ones delivered from now on.
+        # warm-up decisions discarded, its live ones owed from now on.
         # Options were writing a ConfigApplied here too (then a runtime add
         # would announce, and the log would list a set nobody configured) or
         # this, today's semantics. The cost: on the next restart the check is
@@ -2082,7 +2019,7 @@ class TimeSeriesStore:
                 # declares which series it wants, and a delivery is about
                 # alerts, not series (docs/adr/0028). Sending it to all would
                 # undo routing: every check touched, so drained, after every
-                # round (docs/adr/0011).
+                # report (docs/adr/0011).
                 _apply_to([p for p in self._projections if not is_observer(p)])
             case SeriesDropped(series_ids):
                 # The registry forgot them (it ran first), so no sample of

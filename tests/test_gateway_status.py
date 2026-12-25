@@ -2,13 +2,15 @@
 question (docs/adr/0038, docs/adr/0080).
 
 Every expected answer is written out here from the ADR and the port's page, "The state of
-`ingest`". The problems come from an `ingest` that says what the test wrote, as the page
+`ingest`". How long something has been owed is tests/test_gateway_owed.py's: here the
+gateway's clock stands still. The problems come from an `ingest` that says what the test wrote, as the page
 allows more than today's `ingest` does, and at the end from a real one.
 """
 
 import json
 import math
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -20,18 +22,19 @@ from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import ProblemClosed, ProblemOpen, Samples, StreamEnded
 from gregoreo.facts.domain.problems import Problem
-from tests.gateway_peers import Answer, Scripted, Served, ack, delivery, says
+from gregoreo.gateway.application.ingest_stream import IngestStream
+from tests.gateway_peers import Answer, Clock, Scripted, Served, ack, delivery, says
 from tests.gateway_serving import Front, scripted
 from tests.port_client import socket_directory
 from tests.stores import events_from, log_of
-from tests.test_status import POISON, BuggyCheck, Notifier
+from tests.test_status import POISON, BuggyCheck, Receiver
 
 NONE_OWED = Owed.Summary(0, 0)
 
 AT = 1_796_997_731_000  # 2026-12-11T14:02:11Z
 QUARANTINE_REMEDY = "fix the check and deploy a new definition, or re-arm it"
 DELIVERY_REMEDY = (
-    "fix the notifier or what it sends to; delivery resumes on its own, from the oldest owed"
+    "fix what deliver sends to, then start deliver again; it goes on from the oldest owed"
 )
 JSON = {"Content-Type": "application/json", "Cache-Control": "no-store"}
 
@@ -54,7 +57,7 @@ def _status(*told: ProblemOpen | ProblemClosed | Owed.Summary) -> tuple[int, dic
     def refuse(name: str) -> NoReturn:
         raise ValueError(f"not JSON: {name}")
 
-    with scripted(Scripted(says(*told, ack(0)))) as front:
+    with scripted(Scripted(says(*told, ack(0))), clock=Clock()) as front:
         reply = front.ask("GET", "/status")
     assert JSON.items() <= reply.headers.items()
     assert reply.body.endswith(b"\n")
@@ -77,11 +80,18 @@ def _row(told: ProblemOpen, owed: Owed.Summary = NONE_OWED) -> dict[str, Any]:
 def test_no_problem_is_200_and_ok() -> None:
     with scripted(Scripted(says(NONE_OWED, ack(0)))) as front:
         reply = front.ask("GET", "/status")
-    assert reply.said == (200, '{"status": "ok", "problems": []}\n')
+    assert reply.said == (200, '{"status": "ok", "problems": [], "owed": {"count": 0}}\n')
 
 
 def test_notifications_owed_are_no_problem_by_themselves() -> None:
-    assert _status(Owed.Summary(3, 9)) == (200, {"status": "ok", "problems": []})
+    assert _status(Owed.Summary(3, 9)) == (
+        200,
+        {
+            "status": "ok",
+            "problems": [],
+            "owed": {"count": 3, "oldest_lsn": 9, "waited_seconds": 0},
+        },
+    )
 
 
 def test_a_quarantine_with_its_cause() -> None:
@@ -115,9 +125,10 @@ def test_a_quarantine_with_its_cause() -> None:
                 },
             }
         ],
+        "owed": {"count": 0},
     }
     # The ADR's order, for a person who reads it.
-    assert list(body) == ["status", "problems"]
+    assert list(body) == ["status", "problems", "owed"]
     assert list(body["problems"][0]) == [
         *("id", "kind", "subject", "since", "cause", "error", "impact", "remedy")
     ]
@@ -148,7 +159,7 @@ def test_a_failing_delivery_with_what_is_owed(owed: Owed.Summary, impact: str) -
     assert _row(delivery(917_100, "down"), owed) == {
         "id": 917100,
         "kind": "delivery_failed",
-        "subject": "notifier",
+        "subject": "deliver",
         "since": {"lsn": 917100, "at": "1970-01-01T00:00:01Z"},
         "cause": None,
         "error": "E: down",
@@ -165,7 +176,7 @@ def test_a_problem_of_a_kind_the_gateway_does_not_know() -> None:
     assert row == {
         "id": 9,
         "kind": "unknown",
-        "subject": "notifier",
+        "subject": "deliver",
         "since": {"lsn": 9, "at": "1970-01-01T00:00:01Z"},
         "cause": None,
         "error": "E: ?",
@@ -271,14 +282,18 @@ def path() -> Iterator[Path]:
 
 
 def test_a_real_ingest_with_both_problems(path: Path) -> None:
-    check, notifier = BuggyCheck(), Notifier()
+    check, receiver = BuggyCheck(), Receiver()
     with (
-        Served(path, projections=[check], notifier=notifier) as ingest,
-        Front(ingest.gateway) as front,
+        Served(path, projections=[check], receiver=receiver) as ingest,
+        closing(IngestStream(ingest.connect, clock=Clock())) as stream,
+        Front(stream) as front,
     ):
-        assert front.ask("GET", "/status").said == (200, '{"status": "ok", "problems": []}\n')
+        assert front.ask("GET", "/status").said == (
+            200,
+            '{"status": "ok", "problems": [], "owed": {"count": 0}}\n',
+        )
         assert front.text('latency{job="api",instance="a"} 1 10\n') == (204, "")
-        notifier.down = True
+        receiver.down = True
         assert front.text('latency{job="api",instance="b"} 1 20\n') == (204, "")
         assert front.text(f'latency{{job="api",instance="a"}} {POISON} 30\n') == (204, "")
         reply = front.ask("GET", "/status")
@@ -296,10 +311,10 @@ def test_a_real_ingest_with_both_problems(path: Path) -> None:
             {
                 "id": failing,
                 "kind": "delivery_failed",
-                "subject": "notifier",
+                "subject": "deliver",
                 "since": {"lsn": failing, "at": "2026-12-11T14:02:11Z"},
                 "cause": None,
-                "error": "RuntimeError: notifier is down",
+                "error": "RuntimeError: receiver is down",
                 "impact": f"1 notification owed, oldest from LSN {samples[1]}",
                 "remedy": {"text": DELIVERY_REMEDY, "actions": []},
             },
@@ -324,8 +339,10 @@ def test_a_real_ingest_with_both_problems(path: Path) -> None:
                 },
             },
         ],
+        "owed": {"count": 1, "oldest_lsn": samples[1], "waited_seconds": 0},
     }
     # What was known of an `ingest` that is gone is not told as if it were so now.
     assert (gone.status, health.status) == (503, 503)
     said = json.loads(gone.body)
-    assert (said["status"], said["problems"]) == ("unknown", [])
+    assert said.pop("reason")
+    assert said == {"status": "unknown", "problems": []}

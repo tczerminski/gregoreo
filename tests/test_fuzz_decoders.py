@@ -86,7 +86,7 @@ from gregoreo.facts.domain.checks import (
     SeriesPhaseChanged,
     SeriesState,
 )
-from gregoreo.facts.domain.delivery import NotificationName
+from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.owed import Owed
@@ -179,6 +179,7 @@ from gregoreo.query.adapters.http.query_http import Stream, respond
 from gregoreo.query.application.live_shard import LiveShard, event_id, parse_event_id
 from gregoreo.query.domain.episodes import group_key
 from tests import gateway_serving
+from tests import port_deliveries as reports
 from tests.delivered_bytes import delivery_bytes, payload_of, text
 from tests.explain_store import WALL, A, Receipts, hot
 from tests.gateway_peers import Served
@@ -637,7 +638,7 @@ def test_delivered_shaped_payload_decodes_exactly_or_is_corruption(payload: byte
 def test_a_delivered_in_the_audit_decodes_exactly_or_is_corruption(
     lsn: int, payload: bytes
 ) -> None:
-    # The audit's entry of a round holds the same bytes, after SOURCE_LSN|KIND|LENGTH.
+    # The audit's entry of a report holds the same bytes, after SOURCE_LSN|KIND|LENGTH.
     stream = struct.pack("<QBI", lsn, AuditKind.DELIVERED, len(payload)) + payload
     try:
         entries = decode_write(stream)
@@ -3467,6 +3468,8 @@ def query_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
 @example("0", "/static/.svg")  # not GET: a 405, JSON
 @example("GET", "/static/missing.svg")  # no such file: a 404, JSON
 @example("0", "//[")  # a target urllib.parse can't split: a 405, JSON
+@example("HEAD", "0")  # a 405 as for any method but GET, and no body
+@example("HEAD", "\xa0")  # a line refused before its method is read: a 400, JSON
 def test_any_method_and_target_through_a_socket_is_answered_json(
     query_url: str, method: str, target: str
 ) -> None:
@@ -3493,6 +3496,12 @@ def test_any_method_and_target_through_a_socket_is_answered_json(
         _a_page_answer(status, target, body)
         return
     assert headers["Content-Type"] == "application/json; charset=utf-8"
+    assert headers.get("Allow") == ("GET" if status == 405 else None)
+    if method == "HEAD" and status == 405:
+        # The headers another method gets, Content-Length included, without what they are of.
+        assert int(headers["Content-Length"]) > 0
+        assert body == b""
+        return
     assert ("error" in json.loads(body)) == (status != 200)
 
 
@@ -3555,60 +3564,27 @@ def test_every_refused_request_line_gets_a_status_line(
     assert_status_line_and_json(raw_answer(query_url, request))
 
 
-# The journal's reader (gregoreo/deliver/adapters/journal/journal.py) over
-# bytes it did not write: arbitrary bytes mixed with the hostile lines of
-# tests/test_journal.py, valid lines and their torn prefixes.
-
-
-def _journal_lines() -> st.SearchStrategy[bytes]:
-    from tests.test_journal import HOSTILE
-
-    valid = st.builds(
-        lambda offset, index: (
-            json.dumps({"audit_offset": offset, "audit_index": index}, separators=(",", ":")) + "\n"
-        ).encode(),
-        st.integers(0, 2**64 - 1),
-        st.integers(0, 2**10),
-    )
-    return st.one_of(
-        valid,
-        valid.flatmap(lambda line: st.integers(0, len(line) - 1).map(lambda cut: line[:cut])),
-        st.sampled_from(HOSTILE),
-        st.binary(max_size=48),
-    )
+# The journal (gregoreo/deliver/adapters/journal/journal.py) over bytes it did not write:
+# arbitrary ones mixed with the hostile ones of tests/test_journal.py. It reads them only to
+# end the last line, and changes nothing else.
 
 
 @settings(deadline=None)
-@given(st.lists(_journal_lines(), max_size=6).map(b"".join))
-@example(b"{}\n")
-@example(b'{"audit_offset":10,"audit_index":0}\n[1]\n{"audit_off')
-def test_a_journal_opens_at_a_valid_line_or_is_refused_unchanged(
-    tmp_path_factory: pytest.TempPathFactory, raw: bytes
+@given(st.data())
+def test_a_journal_ends_the_last_line_it_finds_and_changes_nothing_else(
+    tmp_path_factory: pytest.TempPathFactory, data: st.DataObject
 ) -> None:
     from gregoreo.deliver.adapters.journal.journal import Journal
-    from tests.test_journal import reference_last_position
+    from tests.test_journal import HOSTILE
 
+    pieces = st.one_of(st.sampled_from(HOSTILE), st.binary(max_size=48))
+    raw = b"".join(data.draw(st.lists(pieces, max_size=4)))
     path = tmp_path_factory.mktemp("journal") / "journal"
     path.write_bytes(raw)
-    try:
-        expected, refusal = reference_last_position(raw), None
-    except Journal.Refused as error:
-        expected, refusal = None, str(error)
-    if refusal is not None:
-        event("refused")
-        with pytest.raises(Journal.Refused) as refused:
-            Journal(path)
-        assert str(refused.value) == refusal
-        assert path.read_bytes() == raw
-        return
-    event("no position" if expected is None else "a position")
-    journal = Journal(path)
-    try:
-        assert journal.last_position() == expected
-    finally:
-        journal.close()
-    sealed = raw if raw == b"" or raw.endswith(b"\n") else raw + b"\n"
-    assert path.read_bytes() == sealed
+    Journal(path).close()
+    ended = raw == b"" or raw.endswith(b"\n")
+    event("ended" if ended else "torn")
+    assert path.read_bytes() == (raw if ended else raw + b"\n")
 
 
 # The build child's frame (gregoreo/ingest/infrastructure/build_child.py). The
@@ -3757,7 +3733,47 @@ def _port_problems(draw: st.DrawFn) -> port.ProblemOpen:
     return port.ProblemOpen(problem, draw(_PORT_U32))
 
 
+# Up to each bound of the page: 1,024 bytes of a receipt's field, 255 of a
+# check's name and version, 128 and 512 characters of an error.
+def _port_long(bound: int) -> st.SearchStrategy[str]:
+    return st.builds(
+        lambda size, fill: fill * (size // len(fill.encode())) + "x" * (size % len(fill.encode())),
+        st.integers(bound - 3, bound),
+        st.sampled_from("xé€😀"),
+    )
+
+
+@st.composite
+def _port_names(draw: st.DrawFn) -> NotificationName:
+    name = _PORT_TEXT | _port_long(255)
+    groups = st.dictionaries(_PORT_TEXT, _PORT_TEXT, max_size=3).map(Labels.of)
+    return NotificationName(draw(name), draw(name), draw(st.none() | groups), draw(_PORT_U64))
+
+
+@st.composite
+def _port_delivered(draw: st.DrawFn) -> port.Frame:
+    fields = _PORT_TEXT | _port_long(1_024)
+    receipts = st.lists(st.builds(Receipt, fields, fields, fields, fields), max_size=2)
+    # 16 are the most, too many for a list to be drawn that long often enough.
+    full = st.builds(lambda one: [one] * 16, st.builds(Receipt, fields, fields, fields, fields))
+    one = st.builds(ReportedDelivery, _port_names(), _PORT_TIME, (receipts | full).map(tuple))
+    return port.ReportedDelivered(tuple(draw(st.lists(one, max_size=3))))
+
+
+@st.composite
+def _port_delivery_failed(draw: st.DrawFn) -> port.Frame:
+    error = st.builds(
+        ErrorValue,
+        _PORT_TEXT | st.sampled_from("x😀").map(lambda char: char * 128),
+        _PORT_TEXT | st.sampled_from("x😀").map(lambda char: char * 512),
+    )
+    one = st.builds(ReportedFailure, _port_names(), _PORT_TIME, error)
+    return port.ReportedDeliveryFailed(tuple(draw(st.lists(one, max_size=3))))
+
+
 _PORT_FRAMES: st.SearchStrategy[port.Frame] = st.one_of(
+    _port_delivered(),
+    _port_delivery_failed(),
     st.builds(port.Samples, st.lists(_port_blocks(), max_size=3).map(tuple)),
     st.builds(
         port.LabelledSamples,
@@ -3835,13 +3851,13 @@ def _damaged_port_frames(draw: st.DrawFn) -> bytes:
     elif how == "longer":
         body += draw(st.binary(min_size=1, max_size=24) | st.just(bytes(8)))
     elif how == "another kind":
-        kind = draw(st.sampled_from([1, 4, 128, 129, 130, 131, 132]))
+        kind = draw(st.sampled_from([1, 2, 3, 4, 128, 129, 130, 131, 132]))
     return framed(kind, bytes(body))
 
 
 @st.composite
 def _any_port_frames(draw: st.DrawFn) -> bytes:
-    kind = draw(st.sampled_from([1, 4, 128, 129, 130, 131, 132]) | st.integers(0, 255))
+    kind = draw(st.sampled_from([1, 2, 3, 4, 128, 129, 130, 131, 132]) | st.integers(0, 255))
     return framed(kind, draw(st.binary(max_size=96)))
 
 
@@ -3860,6 +3876,67 @@ def test_any_bytes_as_a_port_frame_decode_exactly_or_are_a_bad_frame(data: bytes
         event("a problem about something unknown")
         return
     assert port_codec.encode(frame) == data
+
+
+@st.composite
+def _hostile_reports(draw: st.DrawFn) -> tuple[bytes, bool]:
+    """A frame of DELIVERED or DELIVERY_FAILED put together from the page, and whether it
+    keeps to it. Each fact may have one of the page's own faults, or none: random damage
+    seldom meets one, as it breaks the bytes around it first."""
+    kind = draw(st.sampled_from([2, 3]))
+    names: dict[str, Callable[[], bytes]] = {
+        "about": lambda: reports.notification(about=draw(st.integers(2, 255))),
+        "a group on a removed check": lambda: reports.notification(
+            about=1, group=reports.labels(draw(st.sampled_from([(), (("a", "b"),)])))
+        ),
+        "a group not in order": lambda: reports.notification(
+            group=reports.labels(draw(st.sampled_from([(("b", ""), ("a", "")), (("a", ""),) * 2])))
+        ),
+        "check": lambda: reports.notification(check="x" * draw(st.integers(256, 300))),
+        "version": lambda: reports.notification(version="é" * draw(st.integers(128, 150))),
+        "not text": lambda: reports.notification(
+            check=draw(st.sampled_from([b"\xff", b"\xc3", b"\xed\xa0\x80"]))
+        ),
+    }
+    after = {
+        2: ["17 receipts", "a long field"],
+        3: ["a long type", "a long message"],
+    }[kind]
+    facts, sound = [], True
+    for _ in range(draw(st.integers(1, 3))):
+        fault = draw(st.sampled_from(["none", "none", "none", *names, *after]))
+        if fault != "none":
+            event(f"a report with a fault: {fault}")
+            sound = False
+        name = names[fault]() if fault in names else reports.notification()
+        if kind == 2:
+            receipts = [["r", "c", "t", ""]] * (17 if fault == "17 receipts" else 2)
+            if fault == "a long field":
+                fields = [""] * 4
+                fields[draw(st.integers(0, 3))] = draw(st.sampled_from(["x" * 1_025, "é" * 513]))
+                receipts = [*receipts, fields]
+            facts.append(reports.delivered(name, receipts))
+        else:
+            facts.append(
+                reports.failed(
+                    name,
+                    "x" * (129 if fault == "a long type" else 128),
+                    "é" * (513 if fault == "a long message" else 512),
+                )
+            )
+    return framed(kind, reports.body(*facts)), sound
+
+
+@settings(max_examples=examples(300))
+@given(_hostile_reports())
+def test_a_report_with_a_fault_of_the_page_s_is_a_bad_body(drawn: tuple[bytes, bool]) -> None:
+    data, sound = drawn
+    if sound:
+        assert port_codec.encode(read(data)) == data
+        return
+    with pytest.raises(port.BadFrame) as refused:
+        read(data)
+    assert refused.value.code == 4
 
 
 @given(st.binary(min_size=8, max_size=8), st.booleans())

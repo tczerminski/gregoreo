@@ -58,33 +58,27 @@ A check removal:
 }
 ```
 
-## The resume rule
+The audit position is evidence: it says which write of the audit the line came from. No start
+goes on from it.
 
-At open, the journal's last position is the audit position of its last
-line that is JSON in UTF-8, and `deliver` hands on only the audit's
-notifications owed strictly after it, compared as pairs (offset, then
-index). It reads the audit from the beginning all the same, because its follower
-starts there; it folds only the entries after the position, as what was decided
-before it is not handed on, owed or not. That
-line must be a notification line: an object whose `audit_offset` and
-`audit_index` are integers (booleans not counted) in [0, 2**64), unsigned
-64-bit as a Rust reader holds them. Any other JSON there is a file this
-writer did not write: the open is refused (`Journal.Refused`, "line N is
-not a notification", N counted from 1), no byte changes, and `deliver`
-exits 65. What is no JSON (a torn line, invalid UTF-8, a number past
-Python's digit limit, nesting past its recursion limit) is skipped.
-`\n` terminates a line; it does not commit one. A new or empty journal has
-no position, and all that the audit still owes is journaled.
+## What a start does with the file
+
+It opens the file to append, creates it if it is not there, and looks at the last byte only.
+Where to go on is what the audit says is owed (docs/adr/0083).
 
 - A last line without `\n` is torn (a `deliver` killed mid-write, or a
-  write that failed partway). It is sealed with `\n` at open, so the next
-  line starts on a line of its own.
-- A torn line is journaled again unless its JSON object was already
-  whole; then it counts, and the seal only ends it. Cut before its closing
-  brace (or inside a character), it is no JSON object and is skipped, on
-  the first open and on every later one alike.
-- A line whose sync failed is in the file whole, so it is the last
-  position on the next open, not journaled again (see the limit in the
-  [README](../README.md#sla-and-failure-behaviour)).
-- A journal that is deleted loses nothing: the next start journals all that
-  the audit still owes (docs/adr/0065).
+  write that failed partway). It is sealed with `\n`, so the next line starts on a line of its
+  own. Its notification was never reported, so it is owed and written again, even when the torn
+  line was whole but for its `\n`.
+- A line whose sync failed is in the file whole. It was reported as failed, and is written again.
+- A file that `deliver` did not write is kept as it is, and appended to.
+- A journal that is deleted is made anew, with what is still owed. What it held is not written
+  again.
+
+So one notification can have several lines. A reader that wants each once drops the later ones of the
+same `check`, `version`, `group` and `lsn`.
+
+## The receipt
+
+`Journal.notify` returns one receipt for each line: recipient and channel are `journal`, the
+target is the file's name, and the reference is empty. `query` shows it as who was told.

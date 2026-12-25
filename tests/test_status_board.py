@@ -39,7 +39,6 @@ from gregoreo.facts.domain.audit import AuditEntry, DeliveryFailedEntry, Deliver
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.problems import StatusView
-from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import ASSETS
 from gregoreo.query.adapters.http.static_files import COPIED, DIRECTORY, VENDORED
@@ -94,6 +93,7 @@ from tests.board_tools import (
     use_targets,
     view_box,
 )
+from tests.delivering import Unreachable
 from tests.explain_store import A, B, Receipts, hot, shard_config, warm
 from tests.marble import Marble, check_spec, run
 from tests.page_tools import answered, apply_swaps, shown
@@ -592,7 +592,7 @@ class _Calls(Receipts):
     def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         self.calls += 1
         if self.calls not in self.ok:
-            raise NotifierUnavailable("pager down")
+            raise Unreachable("pager down")
         self.told.append(notification.check)
         return super().notify(notification)
 
@@ -648,9 +648,9 @@ def test_a_check_removed_during_an_outage_owes_what_ingest_owes(tmp_path: Path, 
 
 
 def test_two_decisions_at_one_lsn_owe_only_the_one_not_told(tmp_path: Path) -> None:
-    """hot and warm fire on one sample: two decisions at one LSN. The round
-    tells the first and fails on the second, and writes its Delivered before
-    its DeliveryFailed; the owing that starts at that LSN must leave out the
+    """hot and warm fire on one sample: two decisions at one LSN. The first
+    is told and the second fails, and the Delivered is written before the
+    DeliveryFailed; the owing that starts at that LSN must leave out the
     decision already told. Ingest owes one."""
     data = tmp_path / "data"
     with open_disk_store(data, [hot(), warm()], _Calls({1}), _wall()) as store:
@@ -680,17 +680,17 @@ def test_a_version_back_and_forth_in_one_outage_owes_what_ingest_owes(tmp_path: 
 def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_sent(
     tmp_path: Path,
 ) -> None:
-    """hot and warm fire on one sample; the round tells the first and fails
-    on the second. Which check was told is the notifier's record (ingest's
+    """hot and warm fire on one sample; the first is told and the second
+    fails. Which check was told is the receiver's record (ingest's
     side), not the view's: on that check's page its episode carries no ✗,
     on the other's it does. A check page that marks the owed episodes of
     every check would mark both."""
     data = tmp_path / "data"
-    notifier = _Calls({1})
-    with open_disk_store(data, [hot(), warm()], notifier, _wall()) as store:
+    receiver = _Calls({1})
+    with open_disk_store(data, [hot(), warm()], receiver, _wall()) as store:
         store.append(A, 1_000, 0.95)
         assert store.status_view().owed.count == 1
-    [told] = notifier.told
+    [told] = receiver.told
     with open_live_shard(data, shard_config(hot(), warm())) as live:
         for _ in range(100):
             live.tick()
