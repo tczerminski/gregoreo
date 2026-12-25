@@ -17,19 +17,21 @@ import signal
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Any, Unpack, override
+from typing import Any, NamedTuple, Unpack, override
 
 import pytest
 from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 
 from gregoreo.__main__ import main
+from gregoreo.facts.domain.audit import OperatorDropEntry
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery
 from gregoreo.facts.infrastructure.disk_medium import FileOps
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.query import open_live_shard
-from gregoreo.query.application.fragments import page_renderers, reader_event
+from gregoreo.query.application.board_watch import BoardWatch
+from gregoreo.query.application.fragments import overdue_fragments, page_renderers, reader_event
 from gregoreo.query.application.live_shard import Event, LiveShard, event_id
 from gregoreo.query.application.page_parts import alert_href
 from gregoreo.query.domain.episodes import group_key
@@ -54,7 +56,7 @@ from tests.hypothesis_profiles import examples
 from tests.ingest_process import line_said
 from tests.page_tools import answered, apply_swaps, shown
 from tests.serving import WAIT
-from tests.stores import open_disk_store
+from tests.stores import audit_writes, open_disk_store
 from tests.test_board_owed import (
     NOT_SENT,
     OWED,
@@ -124,6 +126,12 @@ def owing_board(
         yield store, live, clocks
 
 
+def drop_a_series(store: TimeSeriesStore) -> None:
+    """An entry of the timeline alone: the series dropped is one that no check looks at."""
+    store.append({"__name__": "spare"}, 1_000, 1.0)
+    assert len(store.drop_series({"__name__": "spare"}, "not needed")) == 1
+
+
 def loaded(live: LiveShard) -> str:
     """The status page as a browser that loads it gets it."""
     return answered(live, "GET", "/").body.decode()
@@ -184,6 +192,54 @@ class OpenPage:
         return events
 
 
+class Kept(NamedTuple):
+    """The overdue word that a page has: whose it is, and where the page was as it got it."""
+
+    word: BoardWatch.Overdue
+    of: LiveShard
+    at: tuple[int, int]
+
+    @classmethod
+    def by(cls, page: str, live: LiveShard) -> Kept | None:
+        """The word of `page`, which says what `live` says."""
+        if case(page) != "overdue":
+            return None
+        assert live.overdue is not None
+        return cls(live.overdue, live, live.position)
+
+
+def expected(
+    data: Path, live: LiveShard, fresh: str, kept: Kept | None, sent: Iterable[Event]
+) -> str:
+    """What a page with the word `kept`, given `sent`, says beside `fresh`, a page loaded from
+    `live`.
+
+    The same, but for one case: the word is of a `query` that ended, `live` waits for its own
+    minute, and nothing drew the board since. Then the board says it still, as nobody took it
+    back: the notification is owed since then. Not one word more may differ, and none less.
+
+    What draws the board: a reset, and every entry but a series dropped, which is of the
+    timeline alone; with a problem open, that one too."""
+    if kept is None or kept.of is live or case(fresh) != "waiting":
+        return fresh
+    entries = [
+        entry
+        for offset, write in audit_writes(data).items()
+        for index, entry in enumerate(write)
+        if kept.at < (offset, index) <= live.position
+    ]
+    if (
+        any(change.kind == "reset" for change in sent)
+        or not all(isinstance(entry, OperatorDropEntry) for entry in entries)
+        or (entries and live.shard()["problems"])
+    ):
+        return fresh
+    board, _, _ = live.snapshot(
+        lambda view: overdue_fragments(view, kept.word, live.definition, live.newest())
+    )
+    return apply_swaps(fresh, board)
+
+
 # The machine: whatever happens, whenever the page was loaded.
 
 # Seconds. The first two make 60 to the last bit wherever the clock stands, as 59.999 and 0.001
@@ -192,10 +248,12 @@ WAITS = {"wait_most": 60 - 2**-10, "wait_the_rest": 2**-10, "wait_61": 61.0}
 STEPS = [
     *("a_hot", "a_cold", "b_hot", "b_cold", "nan"),
     *("pager_down", "pager_up", "report_oldest", "report_all"),
-    *("config_moves", "config_drops", "restart"),
+    *("config_moves", "config_drops", "restart", "series_dropped"),
     *("audit_in_doubt", "audit_damaged", "audit_sound", "query_restarts"),
     *WAITS,
 ]
+# Three writes read at once: a tick that takes one of them stops before the audit's end.
+DELIVERED_UNSEEN = ["audit_in_doubt", "report_oldest", "a_cold", "b_cold", "audit_sound"]
 # Half of the draws are what makes a wait, and what ends one and starts another. Of single
 # steps, few runs have two that wait one after the other.
 STORIES = st.lists(
@@ -206,12 +264,15 @@ STORIES = st.lists(
                 ["a_hot", "wait_61"],
                 ["b_hot", "a_hot"],
                 ["report_oldest", "wait_61"],
-                ["wait_61", "pager_down"],
+                ["a_hot", "wait_61", "report_oldest"],
+                ["a_hot", "wait_61", "pager_down"],
                 ["a_hot", "b_hot", "wait_61", "report_oldest", "wait_61"],
                 ["a_hot", "audit_in_doubt", "wait_61", "audit_sound"],
-                ["audit_in_doubt", "report_oldest", "a_cold", "audit_sound"],
+                ["b_hot", "a_hot", "wait_61", *DELIVERED_UNSEEN],
                 ["query_restarts", "wait_61"],
+                ["a_hot", "wait_61", "query_restarts", "series_dropped"],
                 ["audit_damaged", "wait_61"],
+                ["a_hot", "wait_61", "audit_damaged", "b_hot"],
                 ["audit_damaged", "wait_61", "audit_sound"],
                 ["audit_in_doubt", "query_restarts"],
             ]
@@ -233,6 +294,8 @@ REACHED = {
     "another oldest of the same LSN, overdue",
     "a word about an oldest that is gone",
     "a minute that starts again with query",
+    "a word kept from a query that ended",
+    "a word kept past an entry of the timeline alone",
     "overdue at once after a doubt",
     "an audit damaged while overdue",
     "a damaged audit, read again by another query",
@@ -255,8 +318,9 @@ class AuditReads(FileOps):
 
 def driven(data: Path, steps: Iterable[str], **options: Unpack[LiveShard.Options]) -> set[str]:
     """Drives a store by `steps`. After every tick each page ever loaded, given what its stream
-    sends, is held to a page loaded at that moment, and that one to what is owed since when,
-    as of the last tick that could read the audit. Returns what the steps reached."""
+    sends, is held to a page loaded at that moment (but see `expected`), and that one to what is
+    owed since when, as of the last tick that could read the audit. Returns what the steps
+    reached."""
     reached: set[str] = set()
     clocks, now, sampled = Clocks(), 0.0, 1_000
     reads = AuditReads()
@@ -265,6 +329,7 @@ def driven(data: Path, steps: Iterable[str], **options: Unpack[LiveShard.Options
     says = "nothing"  # the case as of the last tick that could read the audit
     threshold, with_nanny = 0.9, True
     was: tuple[str, tuple[NotificationName, int | None] | None] = ("nothing", None)
+    open_kept: Kept | None = None  # what the page that stays open has
     waits_for: tuple[int, float] | None = None  # the oldest's LSN, and when a tick first saw it
 
     def opened() -> TimeSeriesStore:
@@ -280,6 +345,8 @@ def driven(data: Path, steps: Iterable[str], **options: Unpack[LiveShard.Options
                 store.append(A if step[0] == "a" else B, sampled, 0.95 if "hot" in step else 0.1)
             case "nan":
                 store.append(A, sampled, math.nan)
+            case "series_dropped":
+                drop_a_series(store)
             case "pager_down" | "pager_up":
                 hand_on(store, Switch(up=step == "pager_up"), lambda: WALL)
             case "report_oldest" if store.owed:
@@ -312,12 +379,16 @@ def driven(data: Path, steps: Iterable[str], **options: Unpack[LiveShard.Options
     def look(*, whole: bool) -> None:
         """Every page against a fresh one, after a tick that came to the audit's end (`whole`)
         or stopped before it."""
-        nonlocal was, known, stopped, says, restarted, doubted
+        nonlocal was, known, stopped, says, restarted, doubted, open_kept
         position = open_page.position
-        sent = [change.kind for change in open_page.follow()]
+        changes = open_page.follow()
+        sent = kinds(changes)
         fresh = loaded(live)
         is_case, oldest = case(fresh), live.snapshot(ShardView.oldest_owed)[0]
-        assert shown(open_page.html) == shown(fresh)
+        should = expected(data, live, fresh, open_kept, changes)
+        assert shown(open_page.html) == shown(should)
+        if should is fresh:
+            open_kept = Kept.by(fresh, live)
         if reads.found == "damaged" and known:
             stopped = True
         if whole:
@@ -326,16 +397,22 @@ def driven(data: Path, steps: Iterable[str], **options: Unpack[LiveShard.Options
                 says = due()
             # Whoever cannot read the audit says what it said: nothing is judged.
             assert is_case == says
-        for page, loaded_at in pages.items():
+        for page, (loaded_at, kept) in pages.items():
             sent_since = heard(live, loaded_at)
-            assert shown(patched(page, sent_since)) == shown(fresh)
+            should = expected(data, live, fresh, kept, sent_since)
+            assert shown(patched(page, sent_since)) == shown(should)
+            if should is not fresh:
+                reached.add("a word kept from a query that ended")
+                if sent_since[0].kind == "delta":
+                    reached.add("a word kept past an entry of the timeline alone")
+                continue
             if (case(page), is_case) == ("waiting", "overdue"):
                 reached.add("a page loaded while waiting, patched to overdue")
             if case(page) == "overdue" and is_case in ("waiting", "nothing"):
                 reached.add("a page loaded overdue, patched back")
             if is_case == "overdue" and sent_since[0].kind != "reader":
                 reached.add(f"a {sent_since[0].kind} while overdue")
-        pages[fresh] = live.position
+        pages[fresh] = (live.position, Kept.by(fresh, live))
 
         if sent == ["overdue"] and live.position == position:
             reached.add("a crossing with no entry")
@@ -370,7 +447,9 @@ def driven(data: Path, steps: Iterable[str], **options: Unpack[LiveShard.Options
                 pass
             known = True
             open_page = OpenPage(live)
-            pages = {open_page.html: open_page.position}
+            pages: dict[str, tuple[tuple[int, int], Kept | None]] = {
+                open_page.html: (open_page.position, None)
+            }
             for drawn in steps:
                 step = drawn
                 if step == "audit_sound":
@@ -430,6 +509,8 @@ ONE_WRITE_A_TICK: LiveShard.Options = {"kept_deltas": 100, "writes_per_poll": 1}
 @example(steps=["a_hot", "wait_61", "audit_damaged", "b_hot", "wait_61"])
 @example(steps=["a_hot", "pager_down", "report_oldest", "pager_down", "report_oldest"])
 @example(steps=["a_hot", "wait_61", "query_restarts", "wait_61"])
+@example(steps=["a_hot", "wait_61", "query_restarts", "series_dropped", "b_hot"])
+@example(steps=["a_hot", "nan", "wait_61", "query_restarts", "series_dropped"])
 @example(steps=["a_hot", "wait_61", "audit_damaged", "b_hot", "audit_sound"])
 @example(steps=["a_hot", "audit_in_doubt", "wait_61", "query_restarts", "audit_sound"])
 def test_a_page_patched_through_time_reads_as_a_fresh_render(
@@ -446,7 +527,7 @@ def test_the_steps_reach_every_way_into_overdue_and_out_of_it(
     reached: set[str] = set()
 
     @given(steps=STORIES, options=st.sampled_from([RESUMES, RESETS, ONE_WRITE_A_TICK]))
-    @settings(max_examples=120, deadline=None, derandomize=True, database=None)
+    @settings(max_examples=200, deadline=None, derandomize=True, database=None)
     def drive(steps: list[str], options: LiveShard.Options) -> None:
         reached.update(driven(tmp_path_factory.mktemp("m") / "data", steps, **options))
 
@@ -600,24 +681,120 @@ def test_the_oldest_of_one_lsn_goes_on_to_the_next_with_the_same_wait(tmp_path: 
         assert told(tree(page.html)) == [SENT] * 3
 
 
-def test_a_page_left_overdue_by_a_query_that_ended_says_what_the_next_one_says(
+@contextmanager
+def left_overdue(data: Path) -> Iterator[tuple[TimeSeriesStore, LiveShard, Clocks, OpenPage]]:
+    """A page that said "overdue" as its `query` ended, connected to the next one, whose minute
+    began at 61 s with nothing written since."""
+    with owing_board(data) as (store, live, clocks):
+        alert(store, A)
+        tick_at(live, clocks, 0)
+        tick_at(live, clocks, 60)
+        page = OpenPage(live)
+        page.follow()
+        assert case(page.html) == "overdue"
+        with watched(data, others := Clocks()) as after:
+            tick_at(after, others, 61)
+            assert after.position == page.position
+            page.reconnected(after)
+            yield store, after, others, page
+
+
+def test_a_page_keeps_the_word_of_a_query_that_ended_until_the_next_crossing(
     tmp_path: Path,
 ) -> None:
-    """The minute starts again with `query`, and nothing is written: a browser that reconnects
-    is where its page was, and lacks no entry, but its page says "overdue"."""
+    """The minute starts again with `query`, but the notification is owed since then all the
+    same: nothing is sent that would take a true word back."""
+    with left_overdue(tmp_path / "data") as (_, live, clocks, page):
+        before = page.html
+        for seconds in (61, 120.999):
+            tick_at(live, clocks, seconds)
+            assert page.follow() == []
+            assert shown(page.html) == shown(before)
+            assert overdue_banner(tree(page.html))[:2] == ("1", "oldest: hot · host=a")
+            assert case(loaded(live)) == "waiting"
+        tick_at(live, clocks, 121)
+        assert kinds(page.follow()) == ["overdue"]
+        assert case(page.html) == "overdue"
+        assert shown(page.html) == shown(loaded(live))
+        # The word is the next one's: since when it saw the notification first.
+        assert shown(page.html) != shown(before)
+
+
+def test_a_series_dropped_does_not_end_the_word_of_a_query_that_ended(tmp_path: Path) -> None:
+    """Its delta has a row for the timeline and no board, as with every page there is."""
+    with left_overdue(tmp_path / "data") as (store, live, clocks, page):
+        page.follow()
+        banner = overdue_banner(tree(page.html))
+        drop_a_series(store)
+        tick_at(live, clocks, 62)
+        [delta] = page.follow()
+        assert delta.kind == "delta"
+        assert sections_in(delta.data).isdisjoint({"problems", "problem-count", "open-alerts"})
+        assert "not needed" in page.html
+        assert overdue_banner(tree(page.html)) == banner
+        assert header(tree(page.html))[0] == "1 problem"
+        assert told(tree(page.html)) == [NOT_SENT]
+        assert case(loaded(live)) == "waiting"
+        alert(store, B)
+        tick_at(live, clocks, 63)
+        assert kinds(page.follow()) == ["delta"]
+        assert case(page.html) == "waiting"
+        assert shown(page.html) == shown(loaded(live))
+
+
+def test_a_page_that_connects_before_the_audit_is_folded_loses_the_word_at_once(
+    tmp_path: Path,
+) -> None:
+    """Its position is past all that this `query` has read, so it is sent the board whole: first
+    of an audit not read yet, then of one that is."""
     data = tmp_path / "data"
     with owing_board(data) as (store, live, clocks):
         alert(store, A)
         tick_at(live, clocks, 0)
         tick_at(live, clocks, 60)
-        page, at = loaded(live), live.position
-        assert case(page) == "overdue"
+        page = OpenPage(live)
+        page.follow()
+        assert case(page.html) == "overdue"
         with watched(data, others := Clocks()) as after:
+            page.reconnected(after)
+            assert kinds(page.follow()) == ["reset"]
+            assert case(page.html) == "nothing"
+            assert shown(page.html) == shown(loaded(after))
             tick_at(after, others, 61)
-            assert after.position == at
-            fresh = loaded(after)
-            assert case(fresh) == "waiting"
-            assert shown(patched(page, heard(after, at))) == shown(fresh)
+            assert kinds(page.follow()) == ["reset"]
+            assert quiet_line(tree(page.html))[:2] == ("1", "1 notification owed")
+            assert header(tree(page.html)) == ("no problems", {"none"})
+            assert told(tree(page.html)) == [OWED]
+            assert shown(page.html) == shown(loaded(after))
+
+
+def test_an_entry_ends_the_word_of_a_query_that_ended_though_its_oldest_is_still_owed(
+    tmp_path: Path,
+) -> None:
+    """A delta draws the board by the watch there is, and that one still waits."""
+    with left_overdue(tmp_path / "data") as (store, live, clocks, page):
+        page.follow()
+        assert case(page.html) == "overdue"
+        alert(store, B)
+        tick_at(live, clocks, 62)
+        assert kinds(page.follow()) == ["delta"]
+        assert quiet_line(tree(page.html))[:2] == ("2", "2 notifications owed")
+        assert header(tree(page.html)) == ("no problems", {"none"})
+        assert told(tree(page.html)) == [OWED, OWED]
+        assert shown(page.html) == shown(loaded(live))
+
+
+def test_a_delivery_ends_the_word_of_a_query_that_ended_at_once(tmp_path: Path) -> None:
+    with left_overdue(tmp_path / "data") as (store, live, clocks, page):
+        page.follow()
+        assert case(page.html) == "overdue"
+        deliver(store, store.owed[0].lsn)
+        tick_at(live, clocks, 62)
+        assert kinds(page.follow()) == ["delta"]
+        assert says_nothing_of_owed(tree(page.html))
+        assert header(tree(page.html)) == ("no problems", {"none"})
+        assert told(tree(page.html)) == [SENT]
+        assert shown(page.html) == shown(loaded(live))
 
 
 # How many outages a page has seen, and how many come in one delta.
