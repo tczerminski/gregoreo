@@ -1,7 +1,7 @@
 # 80. The gateway: a request settled on one stream to `ingest`
 
 - Status: Accepted; amended 2026-12-25: HTTP is gone from `ingest`, and the gateway is the
-  only way in for the senders
+  only way in for the senders; amended 2026-12-25: `/status` says what is owed
 - Date: 2026-12-24
 - Amends: [0065](0065-one-directory-per-process.md) (a fifth process, `gateway`),
   [0079](0079-the-ingest-port-is-a-stream-of-facts.md) (its page: the order a gateway
@@ -378,3 +378,18 @@ said or its parser took: they say what changed for a sender that moved.
   way in for small setups. It would keep two sets of answers, two parsers and a slow sender
   that holds up the log. Cost: two processes to run, also for a first try (ADR
   [0081](0081-compose-runs-a-container-per-process.md)).
+
+## Amended 2026-12-25: `/status` says what is owed
+
+`/status` is also 503 once something has been owed for 60 seconds with no sign of a delivery,
+and each known answer has `owed`. The rule, its options and why it is no problem are in ADR
+[0038](0038-problems-are-facts.md). What it means for the gateway:
+
+- **It keeps something about `ingest` between two streams,** for the first time: the
+  `OwedWatch`, held by `IngestStream` outside its `Stream`. The ids cannot outlive a stream, as
+  another `ingest` may give them to other series. A count and an LSN mean the same on the next one.
+- **Every acknowledgement counts,** those of samples and of `/health` too. Options were the
+  questions of `/status` alone: a monitor that asks once an hour would then start the wait with
+  its question, and hear of a dead `deliver` an hour late.
+- **`IngestStream` is given a clock,** `time.monotonic` by default. A wall clock can be set, and
+  then nothing would have waited an hour.

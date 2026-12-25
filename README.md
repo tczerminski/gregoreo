@@ -195,12 +195,18 @@ The check fired. The sample is in the log, and the decision in `data/audit.log` 
 sample. `ingest` sends nothing itself: the notification is *owed* until another process
 reports through the port that it went out, and none does yet. `deliver` hands it on to a
 journal on the host ([its README](gregoreo/deliver/README.md)) and does not report. So
-nothing is marked delivered, and `/status` answers 200:
+nothing is marked delivered. `/status` says so, with 200 at first, and with 503 and
+`"degraded"` once nothing was delivered for 60 seconds:
 
 ```json
 {
   "status": "ok",
-  "problems": []
+  "problems": [],
+  "owed": {
+    "count": 1,
+    "oldest_lsn": 267,
+    "waited_seconds": 4
+  }
 }
 ```
 
@@ -413,7 +419,8 @@ Each line in detail in [docs/features.md](docs/features.md).
 - **`verify`**: the full read a start skips, read-only, beside `ingest`
   ([ADR 0042](docs/adr/0042-local-recovery.md)).
 - **Problems as facts**: a quarantined check or a failing delivery shows
-  in `GET /status` ([ADR 0038](docs/adr/0038-problems-are-facts.md)).
+  in `GET /status`, and so does an alert that nobody delivers
+  ([ADR 0038](docs/adr/0038-problems-are-facts.md)).
 - **Explain an alert**: `gregoreo explain` in a terminal, and `gregoreo
   query`'s page, API and live stream, read-only beside `ingest`: every
   alert with the facts that decided it and a chart of its series

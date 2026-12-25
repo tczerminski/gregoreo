@@ -1,5 +1,6 @@
-"""`GET /status`: how `ingest` is, as JSON. 200 with no open problem, 503 with one, and 503
-with "unknown" when `ingest` did not say.
+"""`GET /status`: how `ingest` is, as JSON. 200 when all is well; 503 "degraded" with an
+open problem, or once something has been owed for 60 seconds with no sign of a delivery; 503
+"unknown" when `ingest` did not say.
 
 docs/adr/0038, "`GET /status`", with what the port tells (docs/adr/0080): not the LSN of
 the newest record, as it is not told. What a problem breaks (`impact`) and how to fix it
@@ -12,6 +13,7 @@ import json
 from gregoreo.facts.domain.port import ProblemOpen
 from gregoreo.facts.domain.status_json import problem_object
 from gregoreo.gateway.application.ingest_stream import StateOfIngest, Unknown
+from gregoreo.gateway.domain.owed_watch import LIMIT_SECONDS
 
 CONTENT_TYPE = "application/json"
 
@@ -58,9 +60,20 @@ def render_status(state: StateOfIngest) -> tuple[int, bytes]:
         status, body = 503, {"status": "unknown", "reason": state.reason, "problems": []}
     else:
         owed = state.owed
-        status = 503 if state.problems else 200
-        word = "degraded" if state.problems else "ok"
-        body = {"status": word, "problems": [row(told) for told in state.problems]}
+        overdue = False
+        waiting: dict[str, object] = {"count": owed.count}
+        if state.waited is not None:
+            overdue = state.waited >= LIMIT_SECONDS
+            # Whole seconds, rounded down: 60 is there from the moment it is a 503.
+            waiting |= {"oldest_lsn": owed.oldest, "waited_seconds": int(state.waited)}
+        status, word = (503, "degraded") if state.problems or overdue else (200, "ok")
+        # `owed` is no row of `problems`, though it makes a 503 alone: a problem has the
+        # fact that opened it, and no fact says that nobody delivers (docs/adr/0038).
+        body = {
+            "status": word,
+            "problems": [row(told) for told in state.problems],
+            "owed": waiting,
+        }
     # allow_nan=False: json.dumps writes NaN by default, which is no JSON. The rows have
     # such numbers as strings; one that slipped through is an error here.
     return status, (json.dumps(body, allow_nan=False) + "\n").encode()

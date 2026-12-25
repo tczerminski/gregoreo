@@ -1457,6 +1457,14 @@ settled, these refused, each named by its index in the request), *unsettled* or 
 laid on top of an *on-call schedule*. A fact in the WAL, never an edit of
 the schedule. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 
+**Overdue (`OwedWatch.State.OVERDUE`, `LIMIT_SECONDS`).** Something has been *owed* for 60
+seconds or more with no sign of a delivery, as the *gateway* sees it: the oldest one is the
+same and the count has not gone down. `/status` is then 503, with `owed.waited_seconds`. Not a
+*problem*, as no fact opened it. `OwedWatch` is the machine that knows (`NOTHING_OWED`,
+`WAITING`, `OVERDUE`); it starts anew with the gateway.
+→ [gateway/README.md](../gregoreo/gateway/README.md#how-long-something-has-been-owed),
+[ADR 0038](adr/0038-problems-are-facts.md)
+
 **Pager (`page_parts.pager`, `nav.pager`).** Under each of a check
 page's lists that grow with history, its series, its episodes and its
 facts (not its definitions): a link to the previous
@@ -1565,7 +1573,8 @@ recorded as a fact: a quarantined check (`check_quarantined`) or a
 delivery that keeps failing (`delivery_failed`). `/status` answers 503
 while one is open. A client of the *ingest port* reads one of a kind it does not
 know as `unknown`: still a problem. The *gateway*'s `/status` says `"unknown"` in place of
-`"ok"` or `"degraded"` when `ingest` does not answer. Not a log line. → [ADR 0038](adr/0038-problems-are-facts.md)
+`"ok"` or `"degraded"` when `ingest` does not answer, and `"degraded"` with no problem when
+what is owed is *overdue*. Not a log line. → [ADR 0038](adr/0038-problems-are-facts.md)
 
 **Projection (`Projection`).** A view derived from the log, such as a check's
 state: feeding it the log from the start always rebuilds the same state,
@@ -2106,7 +2115,8 @@ drop is processed as shard time advances, so it replays the same, and the
 evidence names it. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
 **State of `ingest` (`StateOfIngest`; `Known`, `Unknown`).** What the *gateway* can say of
-`ingest` when asked: its open *problems* and what is *owed*, as told up to the
+`ingest` when asked: its open *problems*, what is *owed* and for how long that has stood
+still (`Known.waited`), as told up to the
 *acknowledgement* of a frame sent for the question, or the reason why it is not known. Not
 kept from an earlier frame. → [ADR 0080](adr/0080-the-gateway.md)
 

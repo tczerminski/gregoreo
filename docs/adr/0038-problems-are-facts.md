@@ -9,7 +9,8 @@
   amended 2026-12-25: `DeliveryFailing` is now `DeliveryFailed`;
   amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md): when the
   delivery problem closes;
-  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): no rounds, so an owed alert is no problem
+  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): no rounds, so an owed alert is no problem;
+  amended 2026-12-25: `/status` says what is owed, and is 503 once it has waited 60 seconds
 - Date: 2026-12-11
 - Refines: [0007](0007-quarantine.md) (a quarantine is now written in the
   log, and replay obeys it), [0006](0006-at-least-once-delivery.md)
@@ -435,6 +436,62 @@ So a round that sends some and then fails, in an outage, writes both: restored, 
 said above of its delivery rounds change:
 
 - A delivery problem opens only by a reported failure. An alert that is owed and that nobody
-  tried to send is no problem, and `/status` answers 200.
+  tried to send is no problem, and `/status` answers 200 (for 60 seconds, by the next section).
 - "An idle store stays degraded until its next write" no longer holds: an accepted report closes
   the problem, with samples coming in or not.
+
+## Amended 2026-12-25: `/status` says what is owed, and for how long
+
+A delivery problem opens only by a report. A `deliver` that is down, or was never started,
+reports nothing, so `/status` was 200 while alerts went to nobody, for ever. That is the one
+failure an alerting system must not keep to itself.
+
+Decided: every known answer has `owed`, and the gateway answers 503 `"degraded"` once something
+has been owed for 60 seconds with no sign of a delivery. `problems` may then be empty.
+
+```json
+{
+  "status": "degraded",
+  "problems": [],
+  "owed": {
+    "count": 3,
+    "oldest_lsn": 1234,
+    "waited_seconds": 75
+  }
+}
+```
+
+With nothing owed it is `"owed": {"count": 0}`. An `"unknown"` answer has no `owed`.
+
+**This is the avowed exception to "problems are facts".** No fact opened it, so it is no row of
+`problems`, has no id and is not in the audit. Options:
+
+- **A fact `ingest` writes after 60 seconds.** It would be in the log and in the audit. But it
+  is about the passing of time and not about anything that happened: `ingest` would need a
+  timer, and its clock would decide a fact, which no replay could decide again (ADR
+  [0005](0005-data-time-in-checks.md) keeps clocks out of decisions).
+- **A row of `problems` made up by the gateway.** One list for a client to read, but a row
+  whose `id` and `since` name no fact, among rows whose do.
+- **`owed` beside `problems` (chosen).** Cost: a monitor that reads only `problems` sees a 503
+  with an empty list. The status code and `status` still say it.
+
+**When the wait starts again:** when the oldest is another one, or the count went down.
+
+- *Only when the oldest changes:* many notifications can have one LSN, and it stands still
+  while they go out in portions.
+- *Whenever the count changes:* it also rises, with each alert decided while nobody delivers,
+  and a busy shard would never be overdue.
+- *Either (chosen).* Cost: when as many are decided as are delivered between two
+  acknowledgements, at one oldest LSN, the wait runs on wrongly. And something superseded
+  looks like a delivery.
+
+**Whose the wait is:** the gateway's (`OwedWatch`), told at every acknowledgement and measured on
+a monotonic clock. It outlives a stream, as a restart of `ingest` delivers nothing, and starts at 0
+with the gateway. A file for it would be state to keep for one minute's gain.
+
+**Why 60 seconds:** `deliver` looks for something to send every 200 ms, so a minute without
+progress is no busy moment. Shorter would call a restart of `deliver` a failure. A receiver
+that needs a minute for one portion would change it.
+
+`/health` does not look at it: samples can be written, and a restart of the gateway
+delivers nothing.

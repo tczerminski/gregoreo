@@ -5,7 +5,8 @@ and the outcome becomes a status (docs/adr/0080; the table of answers: docs/adr/
   snappy block, or in one zstd frame, which is vmagent's own protocol. Both are read with
   the standard library alone (`remote_write`, `snappy`, `compression.zstd`).
 - `POST /api/v1/import/prometheus`: the text format (`text_format`).
-- `GET /health`: `ingest` can be written to. `GET /status`: `ingest` has no open problem.
+- `GET /health`: `ingest` can be written to. `GET /status`: `ingest` has no open problem,
+  and what it owes does not stand still.
 
 The gateway has one thread, and `serve` is its loop: a request is read, settled and
 answered before the next connection is accepted. Options were a thread per connection (a

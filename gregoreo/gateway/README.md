@@ -22,7 +22,33 @@ HOST:PORT`.
 | `POST /api/v1/write` | Prometheus remote write 1.0, in snappy or in zstd (vmagent) |
 | `POST /api/v1/import/prometheus` | the text format as Prometheus reads it, but for the differences [ADR 0080](../../docs/adr/0080-the-gateway.md) lists |
 | `GET /health` | 200 when `ingest` can be written to, else 503 with the reason |
-| `GET /status` | 200 `"ok"`; 503 `"degraded"` with the open problems of `ingest`, each with its `kind` (`check_quarantined`, `delivery_failed` or `unknown`); 503 `"unknown"` with the reason when it does not answer |
+| `GET /status` | 200 `"ok"`; 503 `"degraded"` with the open problems of `ingest`, each with its `kind` (`check_quarantined`, `delivery_failed` or `unknown`), or when [nobody seems to deliver](#what-a-503-of-status-means); 503 `"unknown"` with the reason when it does not answer |
+
+### What a 503 of `/status` means
+
+| `status` | `problems` | `owed` | What it means |
+|---|---|---|---|
+| `degraded` | rows | any | each row says what is broken and how to fix it |
+| `degraded` | empty | `waited_seconds` of 60 or more | notifications are owed, and none was seen to be delivered for that long: is `deliver` running? |
+| `unknown` | empty | absent | `ingest` did not answer; `reason` says why |
+
+`owed` is in every other answer too: `count`, and with a count above 0 `oldest_lsn`, the fact
+of the oldest one, and `waited_seconds`. An answer with nobody delivering:
+
+```json
+{
+  "status": "degraded",
+  "problems": [],
+  "owed": {
+    "count": 3,
+    "oldest_lsn": 1234,
+    "waited_seconds": 75
+  }
+}
+```
+
+`deliver` reports nothing yet (its [README](../deliver/README.md)), so today that is the answer
+from 60 seconds after the first alert on, though its journal has the notification.
 
 Exit codes: 0 after SIGTERM or SIGINT, once the request in hand is answered; 2 for unusable
 arguments or an address it cannot have, with one line on stderr; 1 with a traceback for
@@ -37,7 +63,7 @@ gateway holds nothing, and what is not settled is still with its sender.
 ```mermaid
 flowchart LR
   subgraph core["gregoreo/gateway"]
-    D["domain: pack()"]
+    D["domain: pack(), OwedWatch"]
     A["application: IngestStream<br/>(IngestStream.Stream)"]
     P(["port Connection, Connect"])
     A --> D
@@ -51,9 +77,12 @@ flowchart LR
 
 - `domain/packing.py`: `pack` turns the samples of a request into frames, and refuses
   what no frame can carry.
+- `domain/owed_watch.py`: `OwedWatch` knows for how long something has been owed with no
+  sign of a delivery ([below](#how-long-something-has-been-owed)).
 - `application/ingest_stream.py`: `IngestStream`, the use case. `settle` reports a
   request, `state` asks how `ingest` is. What holds only as long as one connection does
-  (the ids, the count of facts, the state told) is in the inner `Stream`.
+  (the ids, the count of facts, the state told) is in the inner `Stream`. The `OwedWatch` is
+  outside it, as a restart of `ingest` delivers nothing.
 - `application/ports.py`: `Connection` and `Connect`, the port the application owns.
 - `adapters/port/port_connection.py`: `PortConnection`, the socket.
 - `adapters/http/`: `http_gateway.py`, the server, its loop, the limits and the answer to
@@ -65,10 +94,33 @@ flowchart LR
 Terms are defined in the [glossary](../../docs/glossary.md), decisions in the
 [ADRs](../../docs/adr/README.md).
 
+### How long something has been owed
+
+`OwedWatch` is told what `ingest` owes at each acknowledgement, those of samples and of
+`/health` included. Its states and every transition:
+
+```mermaid
+stateDiagram-v2
+  [*] --> NOTHING_OWED
+  NOTHING_OWED --> NOTHING_OWED : count 0
+  NOTHING_OWED --> WAITING : count above 0, the wait starts
+  WAITING --> WAITING : no sign of a delivery, below 60 s
+  WAITING --> WAITING : a sign of a delivery, the wait starts again
+  WAITING --> OVERDUE : no sign of a delivery, 60 s or more
+  WAITING --> NOTHING_OWED : count 0
+  OVERDUE --> OVERDUE : no sign of a delivery
+  OVERDUE --> WAITING : a sign of a delivery, the wait starts again
+  OVERDUE --> NOTHING_OWED : count 0
+```
+
+A sign of a delivery is another oldest, or a lower count than the last one told. A time before
+the last one is refused.
+
 ## Reads and writes
 
 It opens no file and reads no log. It holds nothing that must survive a restart: a
-request that is not settled is still with its sender.
+request that is not settled is still with its sender, and how long something has been owed is
+its own observation, which [starts again with it](docs/gotchas.md#the-60-seconds-of-status-start-again-with-the-gateway).
 
 ## Ports and adapters
 
@@ -121,6 +173,9 @@ that differ: where its body ends is then anyone's guess), 413 (a body over 32 Mi
     seconds for its 503. It is not refused at once, as it is with no `ingest`.
   - A frame given up may still be written, once `ingest` goes on. The sender's repeat is
     then a duplicate.
+- **Nobody delivering is seen after 60 seconds** (`LIMIT_SECONDS` in `domain/owed_watch.py`),
+  as a 503 of `/status`. `/health` stays 200: samples can be written, and restarting the
+  gateway would deliver nothing.
 - **`ingest` may restart between two requests** and nobody notices: a stream that is over
   is found before the next request, and a new one opened.
 - **Memory.** The table of ids takes some 1.5 KB for a series of 8 labels, so 1.5 GB at
@@ -142,6 +197,8 @@ that differ: where its body ends is then anyone's guess), 413 (a body over 32 Mi
 The tests run in the gates (AGENTS.md, "Gates"):
 
 - `tests/test_packing.py`: samples to frames;
+- `tests/test_owed_watch.py`, `tests/test_owed_watch_machine.py`: how long something has been
+  owed, edge by edge and against a model;
 - `tests/test_ingest_stream.py`: the stream against an `ingest` that says what the test
   wrote;
 - `tests/test_ingest_stream_served.py`, `tests/test_ingest_stream_machine.py`: against a
@@ -151,8 +208,8 @@ The tests run in the gates (AGENTS.md, "Gates"):
   killed;
 - `tests/test_gateway_http.py`, `tests/test_gateway_server.py`: requests over HTTP, against
   a real store and port, and against an `ingest` that says what the test wrote;
-- `tests/test_text_format.py`, `tests/test_gateway_status.py`: the text format, `/status` and
-  `/health`;
+- `tests/test_text_format.py`, `tests/test_gateway_status.py`, `tests/test_gateway_owed.py`: the
+  text format, `/status` and `/health`, and what `/status` says of what is owed;
 - `tests/test_gateway_main.py`: the command;
 - `tests/test_gateway_process.py` (`-m process`): the gateway and an `ingest` as real
   processes.

@@ -5,7 +5,8 @@ The rules are gregoreo/facts/docs/port.md's: "ACKNOWLEDGED", "The state of `inge
 "When the stream ends", "The gateway". Why the gateway is as it is: docs/adr/0080.
 """
 
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from gregoreo.facts.domain.owed import Owed
@@ -21,6 +22,7 @@ from gregoreo.facts.domain.port import (
     StreamEnded,
 )
 from gregoreo.gateway.application.ports import Connect, Connection
+from gregoreo.gateway.domain.owed_watch import OwedWatch
 from gregoreo.gateway.domain.packing import LabelPairs, ReportedSample, pack
 
 # The most entries the table of ids holds. One more clears it, and every series then goes
@@ -70,10 +72,12 @@ type Outcome = Accepted | SomeRefused | Unsettled | Blamed
 
 @dataclass(frozen=True, slots=True)
 class Known:
-    """The state of `ingest` as of now: its open problems, and the notifications it owes."""
+    """The state of `ingest` as of now: its open problems, the notifications it owes, and
+    for how many seconds that has stood still (`OwedWatch`; None with nothing owed)."""
 
     problems: tuple[ProblemOpen, ...]
     owed: Owed.Summary
+    waited: float | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +114,13 @@ class IngestStream:
         returns between a frame and its acknowledgement with the stream left open.
         """
 
-        def __init__(self, connection: Connection, max_known: int) -> None:
+        def __init__(
+            self,
+            connection: Connection,
+            max_known: int,
+            watch: OwedWatch,
+            clock: Callable[[], float],
+        ) -> None:
             self.connection = connection
             # Labels as sent -> (id, replica). The key is the pairs in the sender's order,
             # so two spellings of a series are two entries. Options were normalized labels
@@ -123,6 +133,8 @@ class IngestStream:
             self._problems: dict[int, ProblemOpen] = {}  # by the fact that opened each
             self._owed: Owed.Summary | None = None  # None until it is told
             self._max_known = max_known
+            self._watch = watch  # the `IngestStream`'s, which outlives this stream
+            self._clock = clock
             self._reported = 0  # the number of the last fact settled
 
         def report(self, frame: Samples | LabelledSamples) -> Acknowledged | Unsettled | Blamed:
@@ -161,7 +173,12 @@ class IngestStream:
             ):
                 return Unsettled("ingest acknowledged a frame it was not sent, or told no state")
             self._reported = heard.up_to
-            self.state = Known(tuple(self._problems.values()), self._owed)
+            # Every acknowledgement is a word on what is owed, one of samples as much as one
+            # of a question, as each is current. Options were questions alone, but a
+            # monitor that asks once an hour would then start the wait with its question.
+            now = self._clock()
+            self._watch.told(self._owed, now)
+            self.state = Known(tuple(self._problems.values()), self._owed, self._watch.waited(now))
             if isinstance(frame, LabelledSamples):
                 for one, (series_id, replica) in zip(frame.series, heard.series, strict=True):
                     # The latest id told holds, and 0 is none: an older one goes.
@@ -179,9 +196,20 @@ class IngestStream:
             gone = {self.ids[labels][0] for labels in dropped if labels in self.ids}
             self.ids = {labels: told for labels, told in self.ids.items() if told[0] not in gone}
 
-    def __init__(self, connect: Connect, *, max_known: int = MAX_KNOWN) -> None:
+    def __init__(
+        self,
+        connect: Connect,
+        # Monotonic: a wall clock can be set, and nothing would then have waited an hour.
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        max_known: int = MAX_KNOWN,
+    ) -> None:
         self._connect = connect
+        self._clock = clock
         self._max_known = max_known
+        # Here and not in `Stream`: a restart of `ingest` delivers nothing, so the wait goes
+        # on over it. Unlike an id, what is owed means the same on the next stream.
+        self._watch = OwedWatch()
         self._stream: IngestStream.Stream | None = None
 
     def settle(self, samples: Sequence[ReportedSample]) -> Outcome:
@@ -258,7 +286,9 @@ class IngestStream:
         acknowledged = False
         try:
             if self._stream is None:
-                self._stream = self.Stream(self._connect(), self._max_known)
+                self._stream = self.Stream(
+                    self._connect(), self._max_known, self._watch, self._clock
+                )
             answer = self._stream.report(frame)
             if isinstance(answer, Unsettled | Blamed):
                 return answer

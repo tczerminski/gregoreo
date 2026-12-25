@@ -225,3 +225,44 @@ in the root [gotchas](../../../docs/gotchas.md).
 - **Why:** a frame without an acknowledgement has an unknown fate
   ([port.md](../../facts/docs/port.md), "When the stream ends").
 - **Where:** `IngestStream` in `gregoreo/gateway/application/ingest_stream.py`.
+
+### The 60 seconds of `/status` start again with the gateway
+
+- **You might expect:** an alert that nobody has delivered for an hour is a 503 of `/status`,
+  whatever was restarted meanwhile.
+- **What happens:** after a restart of the gateway `waited_seconds` starts at 0, and
+  `/status` is 200 for another 60 seconds. A restart of `ingest` changes nothing: the wait goes
+  on if it owes the same as before.
+- **Why:** no fact says that nobody delivers. The gateway sees it, by watching what `ingest` tells
+  it, and keeps no file. The port tells which fact is the oldest owed, not when it was written.
+- **Watch out:** a gateway that is restarted more often than once a minute never says it. Its
+  restarts are what to look at then.
+- **Where:** `IngestStream` in `gregoreo/gateway/application/ingest_stream.py`, ADR
+  [0038](../../../docs/adr/0038-problems-are-facts.md) ("what is owed, and for how long").
+
+### `waited_seconds` is not the age of the oldest notification
+
+- **You might expect:** with 500 notifications owed and the oldest an hour old,
+  `waited_seconds` is 3600.
+- **What happens:** it is the time since the last sign of a delivery: another oldest, or a lower
+  count. While `deliver` works through a long backlog, each portion starts it again, and
+  `/status` is 200 with alerts an hour old. A count that rises starts nothing again, as new
+  alerts are no delivery.
+- **Why:** the question is whether somebody delivers, not how far behind they are. A backlog that
+  shrinks needs nobody to be woken.
+- **Watch out:** something superseded also looks like a delivery: a config that removes a
+  check, or a quarantine, lowers the count.
+- **Where:** `OwedWatch.told` in `gregoreo/gateway/domain/owed_watch.py`.
+
+### The wait is measured between acknowledgements
+
+- **You might expect:** `waited_seconds` counts from the moment an alert is decided.
+- **What happens:** it counts from the first acknowledgement that tells of it. That is usually
+  the one of the request that brought the sample. An alert decided by another client of the port
+  is seen at the gateway's next frame, so the wait may start late, never early.
+- **What it misses:** what happened between two acknowledgements. If as many were
+  decided as were delivered, and the oldest is the same, it looks as if nothing moved, and the wait
+  runs on. A gateway that hears from `ingest` every few seconds sees the count move.
+- **Why:** the gateway has no timer. It asks `ingest` when somebody asks it.
+- **Where:** `IngestStream.Stream.report` in
+  `gregoreo/gateway/application/ingest_stream.py`.

@@ -306,8 +306,8 @@ entry that spans packages stays here.
 - **You might expect:** once `deliver` has journaled a notification, `ingest` to
   count it as delivered.
 - **What happens:** it stays owed in `ingest`, and `query`'s pages say "not sent ✗",
-  while `deliver`'s journal holds its line. `/status` answers 200 with alerts owed: an
-  owed alert is no problem by itself, only a reported failure opens one.
+  while `deliver`'s journal holds its line. `/status` answers 200 for 60 seconds
+  and then 503, with no problem open: as far as `ingest` knows, nobody delivers.
 - **Why:** `deliver` reads the audit and reports nothing back yet, though the
   ingest port takes such reports. So no `Delivered` is written, and `ingest` sends
   nothing itself. The two processes each tell the truth about their own side.

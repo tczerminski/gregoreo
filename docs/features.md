@@ -550,11 +550,13 @@ Exit codes:
 
 The gateway answers it. Next to `/health` (can `ingest` be written to), it says whether
 gregoreo is doing its job: 200 with no open problem, 503 with at least one (a quarantined
-check, a delivery that keeps failing; ADR [0038](adr/0038-problems-are-facts.md)), and 503
-with `"unknown"` when `ingest` does not answer. `ingest` is asked at each request, so the
-answer is never old. An alert that is owed is no problem by itself: until a sender reports
-a failure, `/status` answers 200 with alerts owed. A delivery problem closes at the next
-accepted delivery, also in an idle store (ADR 0038).
+check, a delivery that keeps failing; ADR [0038](adr/0038-problems-are-facts.md)) or when
+nobody seems to deliver, and 503 with `"unknown"` when `ingest` does not answer. `ingest` is asked at each request, so the
+answer is never old. An alert that is owed is no problem by itself. `owed` says how many
+there are, the fact of the oldest, and for how many seconds no delivery was seen; at 60
+`/status` is 503, with `problems` empty if nothing else is wrong
+([the gateway's README](../gregoreo/gateway/README.md#what-a-503-of-status-means)). A
+delivery problem closes at the next accepted delivery, also in an idle store (ADR 0038).
 
 ```json
 {
@@ -587,7 +589,12 @@ accepted delivery, also in an idle store (ADR 0038).
         ]
       }
     }
-  ]
+  ],
+  "owed": {
+    "count": 2,
+    "oldest_lsn": 917001,
+    "waited_seconds": 12
+  }
 }
 ```
 
@@ -731,7 +738,7 @@ superseded or delivered by the time it is read is left out. It polls every
 200 ms and resumes after the journal's last complete line, so a restart
 neither repeats nor skips a notification (a torn last line is journaled
 again). It reports nothing to `ingest` yet, so every alert stays owed there,
-and `/status` does not say so: it answers 200 unless something else is wrong. The
+and `/status` is 503 from 60 seconds after the first one on, though the journal has it. The
 journal's lines and the resume rule:
 [gregoreo/deliver/docs/journal.md](../gregoreo/deliver/docs/journal.md).
 

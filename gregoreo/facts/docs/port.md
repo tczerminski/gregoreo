@@ -504,7 +504,9 @@ mention of HTTP.
   gateway.
 - `/health`: a frame with no facts was acknowledged in time.
 - `/status`: 200 when no problem is open, 503 when one is, and 503 when there is
-  no stream or its state is not complete yet.
+  no stream or its state is not complete yet. 503 also when COUNT has been above 0 for 60
+  seconds in which OLDEST stayed the same and COUNT did not go down: nobody seems to
+  deliver. The gateway measures that itself, over all its streams.
 - What the gateway looks labels up by is its own choice. The sender's bytes are the
   fastest: a series known to the stream is then neither decoded nor compared label by
   label. The reference uses the decoded pairs, in the sender's order.

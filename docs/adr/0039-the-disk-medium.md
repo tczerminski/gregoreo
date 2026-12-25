@@ -432,4 +432,5 @@ no notifier to require, and none to refuse as None.
 only a report writes a `Delivered`, and with nobody reporting every alert stays owed. What
 `Refusing` added was a `DeliveryFailed` at the first alert, about a sending nobody had tried.
 So `/status` no longer answers 503 as soon as an alert is owed: it answers 200 until a sender
-reports a failure or a check is quarantined.
+reports a failure, a check is quarantined, or nothing owed was delivered for 60 seconds (ADR
+[0038](0038-problems-are-facts.md)).

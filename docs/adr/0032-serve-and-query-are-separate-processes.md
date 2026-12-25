@@ -458,6 +458,5 @@ Options:
 
 The cost, until a process reports: every alert stays owed, and every snapshot carries it,
 some 109 bytes each. `deliver` journals and does not report yet. `/status` answers 200
-meanwhile, as an owed alert is no problem by itself (ADR
-[0038](0038-problems-are-facts.md)). So nothing at `/status` says that nobody delivers; a rule
-for how long an alert may stay owed is still to come.
+for the first 60 seconds, as an owed alert is no problem by itself, and 503 from then on, as
+nobody seems to deliver (ADR [0038](0038-problems-are-facts.md)).

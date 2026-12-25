@@ -416,7 +416,8 @@ Only transitions are facts. `Problems` is a projection of them (live and on
 replay, and part of the snapshot), `StatusView` is its read model, and
 the audit keeps them past retention. A client of the ingest port is told that
 view in its stream, before each acknowledgement that follows a change (ADR 0079). The
-gateway makes `/status` of it, "unknown" when `ingest` does not answer.
+gateway makes `/status` of it, "unknown" when `ingest` does not answer. That nobody delivers is
+no fact: the gateway's `OwedWatch` sees it, when what is owed stands still for 60 seconds.
 
 ```mermaid
 flowchart LR
@@ -435,6 +436,8 @@ flowchart LR
   problems --> view[StatusView, built by the store for each frame]:::read
   view --> told[ProblemOpen · ProblemClosed · Owed.Summary: what changed since this client was last told]:::read
   told --> reporter([client of the ingest port]):::actor
+  told --> owedwatch{{"OwedWatch (gateway): owed for 60 s with no sign of a delivery → degraded, and no fact"}}:::policy
+  owedwatch --> gatewaystatus
   told --> gatewaystatus[GET /status of the gateway: 200 ok, 503 degraded or unknown]:::read
   monitor([monitor outside gregoreo]):::actor --> gatewaystatus
   quarantined --> audit[audit kinds 9, 10, 11]:::read
