@@ -670,7 +670,7 @@ def test_every_state_value_has_its_glossary_entry(value: str | Any) -> None:
     """A word shown is a term: some entry's bold term names it with its
     exact code spelling, as a code span (`` `quarantined` ``). A term that
     merely contains the word does not count: `all_firing` is an operator,
-    `store.pending` the notifications owed, a closed segment a file."""
+    `store.owed` the notifications owed, a closed segment a file."""
     assert any(value in spans for spans in glossary_terms()), value
 
 

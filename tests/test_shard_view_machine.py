@@ -140,7 +140,7 @@ class DeliveredNames:
 
     def apply(self, entry: Recorded) -> None:
         if isinstance(entry.event, Delivered):
-            self.names.update(d.check for d in entry.event.deliveries)
+            self.names.update(d.name.check for d in entry.event.deliveries)
 
 
 def _name(identity: str) -> str:

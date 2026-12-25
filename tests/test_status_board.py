@@ -457,7 +457,7 @@ def test_each_open_alert_row_says_sent_or_not_sent_as_its_evidence_does(board: B
 
 OWED = re.compile(r"\b(\d+) notifications? owed\b")
 """The delivery banner's impact: the notifications owed (decisions no one was
-told of), as ingest's `/status` counts them pending."""
+told of), as ingest's `/status` counts them."""
 
 
 TARGET = 24
@@ -510,23 +510,23 @@ def _version_change_page(tmp_path: Path) -> str:
 def test_the_delivery_banner_counts_the_notifications_owed_as_ingest_does(board: Board) -> None:
     """The banner counted the open alerts not notified: an alert that fired and
     resolved with nobody told dropped out of the count, and the board said
-    "0 not notified" while ingest said "2 notifications pending". It counts
+    "0 not notified" while ingest owed two. It counts
     what is owed (`data-owed`, "N notifications owed"), equal to ingest's
-    pending count, and to the decisions that wait in every episode's
+    own count, and to the decisions that wait in every episode's
     evidence, open or closed."""
     assert board.status is not None
-    pending = board.status.pending
+    owed = board.status.owed.count
     waiting = sum(
         len(a["evidence"]["blocked_by"]["decisions"])
         for a in board.alerts
         if a["evidence"]["blocked_by"] is not None
     )
-    assert waiting == pending > 12, (waiting, pending)
+    assert waiting == owed > 12, (waiting, owed)
     banner = one(tree(board.status_html).having("data-problem", "delivery_failed"), "banners")
-    assert int(attr(banner, "data-owed")) == pending
+    assert int(attr(banner, "data-owed")) == owed
     said = OWED.search(banner.text())
     assert said, banner.text()
-    assert int(said[1]) == pending, banner.text()
+    assert int(said[1]) == owed, banner.text()
 
 
 KNOWN_TOTALS = {
@@ -542,9 +542,9 @@ stores whose owed count ingest knows."""
 
 
 @pytest.mark.parametrize("name", list(KNOWN_TOTALS))
-def test_the_owed_count_is_ingests_pending_count(tmp_path: Path, name: str) -> None:
+def test_the_owed_count_is_ingests_owed_count(tmp_path: Path, name: str) -> None:
     """Known totals: the board's owed count, from the audit alone, equals what
-    ingest's own status view holds pending for the same writes."""
+    ingest's own status view holds owed for the same writes."""
     from tests.board_store import Pager
     from tests.explain_store import A, hot, shard_config
     from tests.stores import open_disk_store
@@ -557,17 +557,17 @@ def test_the_owed_count_is_ingests_pending_count(tmp_path: Path, name: str) -> N
         for i, value in enumerate(values):
             pager.up = i < up
             store.append(A, 1_000 * (i + 1), value)
-        pending = store.status_view().pending
-    assert pending >= 1
+        owed = store.status_view().owed.count
+    assert owed >= 1
     with open_live_shard(data, shard_config(hot())) as live:
         for _ in range(100):
             live.tick()
         html = _get(live, "/")
     banner = one(tree(html).having("data-problem", "delivery_failed"), "delivery banners")
-    assert int(attr(banner, "data-owed")) == pending, (name, banner.text())
+    assert int(attr(banner, "data-owed")) == owed, (name, banner.text())
     said = OWED.search(banner.text())
     assert said, banner.text()
-    assert int(said[1]) == pending, banner.text()
+    assert int(said[1]) == owed, banner.text()
 
 
 class _Calls(Receipts):
@@ -615,13 +615,13 @@ REMOVALS = {
     "two-open-removed": ([("a", 0.95), ("b", 0.95)], "warm"),
 }
 """A check's identity removed by a restart while the pager is down: ingest
-drops the identity's earlier pending decisions and owes one closing notice
+drops the identity's earlier owed decisions and owes one closing notice
 for it, whatever was open."""
 
 
 @pytest.mark.parametrize("name", list(REMOVALS))
 def test_a_check_removed_during_an_outage_owes_what_ingest_owes(tmp_path: Path, name: str) -> None:
-    """The owed count after a removal is ingest's pending count: the closing
+    """The owed count after a removal is ingest's own count: the closing
     notice supersedes every earlier decision of its identity, owed or not.
     The expected number is ingest's own status view, never the board's."""
     samples, then = REMOVALS[name]
@@ -633,22 +633,22 @@ def test_a_check_removed_during_an_outage_owes_what_ingest_owes(tmp_path: Path, 
     checks = [hot(0.99)] if then == "hot@0.99" else [warm()]
     with open_disk_store(data, checks, _Calls(()), _wall()) as store:
         store.append(A, 10_000, 0.1)
-        pending = store.status_view().pending
-    assert pending >= 1
-    assert _banner_owed(data, shard_config(hot(), *checks)) == pending, name
+        owed = store.status_view().owed.count
+    assert owed >= 1
+    assert _banner_owed(data, shard_config(hot(), *checks)) == owed, name
 
 
 def test_two_decisions_at_one_lsn_owe_only_the_one_not_told(tmp_path: Path) -> None:
     """hot and warm fire on one sample: two decisions at one LSN. The round
     tells the first and fails on the second, and writes its Delivered before
     its DeliveryFailed; the owing that starts at that LSN must leave out the
-    decision already told. Ingest holds one pending."""
+    decision already told. Ingest owes one."""
     data = tmp_path / "data"
     with open_disk_store(data, [hot(), warm()], _Calls({1}), _wall()) as store:
         store.append(A, 1_000, 0.95)
-        pending = store.status_view().pending
-    assert pending == 1
-    assert _banner_owed(data, shard_config(hot(), warm())) == pending
+        owed = store.status_view().owed.count
+    assert owed == 1
+    assert _banner_owed(data, shard_config(hot(), warm())) == owed
 
 
 def test_a_version_back_and_forth_in_one_outage_owes_what_ingest_owes(tmp_path: Path) -> None:
@@ -663,9 +663,9 @@ def test_a_version_back_and_forth_in_one_outage_owes_what_ingest_owes(tmp_path: 
         store.append(A, 2_000, 0.5)
     with open_disk_store(data, [hot()], _Calls(()), _wall()) as store:
         store.append(A, 3_000, 0.95)
-        pending = store.status_view().pending
-    assert pending >= 2
-    assert _banner_owed(data, shard_config(hot(), hot(0.8))) == pending
+        owed = store.status_view().owed.count
+    assert owed >= 2
+    assert _banner_owed(data, shard_config(hot(), hot(0.8))) == owed
 
 
 def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_sent(
@@ -680,7 +680,7 @@ def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_s
     notifier = _Calls({1})
     with open_disk_store(data, [hot(), warm()], notifier, _wall()) as store:
         store.append(A, 1_000, 0.95)
-        assert store.status_view().pending == 1
+        assert store.status_view().owed.count == 1
     [told] = notifier.told
     with open_live_shard(data, shard_config(hot(), warm())) as live:
         for _ in range(100):
@@ -708,7 +708,7 @@ def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(
         store.append(A, 1_000, 0.7)
         store.append(B, 1_000, 0.7)
     with open_disk_store(data, [hot(0.99), warm()], _Calls({1}), _wall()) as store:
-        assert store.status_view().pending == 1
+        assert store.status_view().owed.count == 1
     config = shard_config(hot(0.99), warm())
     with open_live_shard(data, config) as live:
         for _ in range(100):
@@ -2032,7 +2032,7 @@ def test_a_failing_delivery_with_no_alert_open_still_counts_what_it_owes() -> No
     """A resolving decision whose delivery failed: the problem is open, its
     alert is closed, and no open alert waits behind it. What is owed is that
     decision: "1 notification owed" (the banner said 0, while ingest held
-    it pending)."""
+    it owed)."""
     view, _ = folded(
         config(1, "cpu@v1"),
         firing(2),

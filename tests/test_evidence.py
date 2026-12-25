@@ -25,7 +25,6 @@ from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
 from gregoreo.facts.domain import (
-    Delivered,
     DeliveryFailed,
     DeliveryRestored,
     DropReason,
@@ -1008,8 +1007,8 @@ def test_a_closed_episode_still_says_what_closed_it_after_later_facts(data: Path
 
 
 def test_a_decision_delivered_before_the_failure_is_not_blocked(data: Path) -> None:
-    """Delivered to nobody (no Delivery recorded) before delivery started failing:
-    below the failing notification's LSN, so it went out."""
+    """Delivered to nobody before delivery started failing: the notification went out,
+    and the evidence says that it was told to no one."""
     with open_disk_store(data, [hot()], Nobody(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     notifier = Switch(up=False)
@@ -1019,7 +1018,9 @@ def test_a_decision_delivered_before_the_failure_is_not_blocked(data: Path) -> N
         [a] = [e for e in explorer.view.episodes("hot") if e.group == GROUP_A]
         found = explain(explorer, a)
         assert explorer.view.problems()
-    assert found["deliveries"] == []
+    [told] = found["deliveries"]
+    assert told["decision_lsn"] == a.opening_lsn
+    assert [told[k] for k in ("recipient", "channel", "target", "reference")] == [""] * 4
     assert found["blocked_by"] is None
 
 
@@ -1156,7 +1157,7 @@ def test_a_subscribed_checks_delivery_is_a_fact_of_the_check(data: Path) -> None
     assert found is not None
     [row] = found["facts"]
     assert row["kind"] == "delivered"
-    assert row["up_to"] == decided
+    assert "up_to" not in row
     assert row["deliveries"] == [
         {
             "decision_lsn": decided,
@@ -1271,28 +1272,31 @@ def test_a_quarantined_check_and_its_problem_with_a_nan_cause(data: Path) -> Non
 
 def test_the_timeline_pages_newest_first_with_a_cursor(data: Path) -> None:
     with open_disk_store(data, [hot()], Nobody(), lambda: WALL) as store:
-        store.append(A, 1_000, 0.95)  # a Delivered of nobody: a timeline fact
+        store.append(A, 1_000, 0.95)  # delivered to nobody: its episode's, not the timeline's
         store.drop_series({"host": "a"}, "gone")
+        for again in (2_000, 3_000):
+            store.append(A, again, 0.1)
+            store.drop_series({"host": "a"}, f"gone at {again}")
     with explored(data) as explorer:
         whole = timeline(explorer.view, None, 100)
         first = timeline(explorer.view, None, 1)
         rest = timeline(explorer.view, first["next"], 100)
         assert json.loads(json.dumps(whole, allow_nan=False)) == whole
     kinds = [f["kind"] for f in whole["facts"]]
-    assert kinds == ["delivered", "operator_drop", "delivered"]
+    assert kinds == ["operator_drop"] * 3
     assert first["facts"] == whole["facts"][:1]
     assert rest["facts"] == whole["facts"][1:]
     assert rest["next"] is None  # nothing older
-    drop, delivered = whole["facts"][1], whole["facts"][0]
+    notes = [f["note"] for f in whole["facts"] if f["kind"] == "operator_drop"]
+    assert notes == ["gone at 3000", "gone at 2000", "gone"]
+    drop = whole["facts"][2]
     assert drop["kind"] == "operator_drop"
-    assert delivered["kind"] == "delivered"
     assert {k: drop[k] for k in ("at", "clock", "note", "series")} == {
         "at": WALL,
         "clock": "wall",
         "note": "gone",
         "series": [A],
     }
-    assert delivered["deliveries"] == []
     assert whole["lsn"] == explorer.view.lsn
 
 
@@ -1309,7 +1313,7 @@ def test_every_shard_fact_kind_reads_on_its_own() -> None:
         TTLDropEntry(3, 30, 2, SeriesId(4), SeriesId(9)),
         RetentionEntry(4, RetentionForced(0, 100, "ttl", 40)),
         SegmentCompactedEntry(5, SegmentCompacted(0, 100, bytes(range(32)), 4096)),
-        DeliveredEntry(6, Delivered(5)),
+        delivered(6),
         # As the store writes a restore: after the failure it ends.
         config(7, "cpu@v1"),
         firing(8),
@@ -1363,7 +1367,7 @@ def test_every_shard_fact_kind_reads_on_its_own() -> None:
             "physical_hash": bytes(range(32)).hex(),
             "size": 4096,
         },
-        {"kind": "delivered", "lsn": 6, "at": None, "clock": None, "up_to": 5, "deliveries": []},
+        {"kind": "delivered", "lsn": 6, "at": None, "clock": None, "deliveries": []},
         {
             "kind": "delivery_failed",
             "lsn": 9,

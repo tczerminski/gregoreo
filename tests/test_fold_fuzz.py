@@ -6,7 +6,7 @@ announcements, a drop with its closings, quarantines, delivery rounds, an
 outage and its end, leader changes) with hostile shapes mixed in: a removal
 at a config's LSN that closes nothing, the same config written again with a
 removal of an identity no config lists, a version change of a firing alert,
-a second DeliveryFailed inside an outage, a Delivered of no deliveries.
+a second DeliveryFailed inside an outage, a notification delivered twice.
 Each write first passes AuditScanner (one definition of a valid audit: a
 generator that writes an invalid one fails here, not silently), then is
 folded by a plain ShardView. After every write, every answer builder runs
@@ -19,6 +19,7 @@ refusal in an answer builder of a shape no accepted audit gives is dead
 code. `event()` counts the rare arms, so a run says it reached them.
 """
 
+import dataclasses
 from dataclasses import dataclass, field
 
 from hypothesis import event, given, settings
@@ -225,19 +226,23 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
             audit.outage = False
             return [DeliveryRestoredEntry(lsn, DeliveryRestored(90 + lsn))]
         case "delivered":
-            told = (
-                data.draw(st.lists(st.sampled_from(audit.decisions), max_size=3))
-                if audit.decisions
-                else []
-            )
-            if not told:
-                event("a Delivered of no deliveries")
-            return [
-                delivered(
-                    lsn,
-                    *(delivery(at, n, v, group=g, state=state) for n, v, g, at, state in told),
-                )
-            ]
+            if not audit.decisions:
+                return []
+            # With no regard to what is owed: a name may come twice, also in one fact.
+            told = data.draw(st.lists(st.sampled_from(audit.decisions), min_size=1, max_size=3))
+            if len(set(told)) < len(told):
+                event("a notification twice in one Delivered")
+            deliveries = []
+            for name, version, named, at, state in told:
+                to = data.draw(st.sampled_from([(), ("alice",), ("alice", "bob")]))
+                if not to:
+                    event("a delivery to nobody")
+                one = delivery(at, name, version, group=named, to=to, state=state)
+                part = data.draw(st.booleans())
+                if part:
+                    event("a leading part of a delivery")
+                deliveries.append(dataclasses.replace(one, last=not part))
+            return [delivered(lsn, *deliveries)]
         case _:
             return [leader(lsn)]
 

@@ -31,7 +31,7 @@ NONE_OWED = Owed.Summary(0, 0)
 AT = 1_796_997_731_000  # 2026-12-11T14:02:11Z
 QUARANTINE_REMEDY = "fix the check and deploy a new definition, or re-arm it"
 DELIVERY_REMEDY = (
-    "fix the notifier or what it sends to; delivery resumes on its own, from the oldest pending"
+    "fix the notifier or what it sends to; delivery resumes on its own, from the oldest owed"
 )
 JSON = {"Content-Type": "application/json", "Cache-Control": "no-store"}
 
@@ -139,9 +139,9 @@ def test_a_cause_that_is_no_json_number_is_a_string(value: float, shown: float |
 @pytest.mark.parametrize(
     ("owed", "impact"),
     [
-        (Owed.Summary(3, 916_000), "3 notifications pending, oldest from LSN 916000"),
-        (Owed.Summary(1, 7), "1 notification pending, oldest from LSN 7"),
-        (NONE_OWED, "0 notifications pending"),
+        (Owed.Summary(3, 916_000), "3 notifications owed, oldest from LSN 916000"),
+        (Owed.Summary(1, 7), "1 notification owed, oldest from LSN 7"),
+        (NONE_OWED, "0 notifications owed"),
     ],
 )
 def test_a_failing_delivery_with_what_is_owed(owed: Owed.Summary, impact: str) -> None:
@@ -300,7 +300,7 @@ def test_a_real_ingest_with_both_problems(path: Path) -> None:
                 "since": {"lsn": failing, "at": "2026-12-11T14:02:11Z"},
                 "cause": None,
                 "error": "RuntimeError: notifier is down",
-                "impact": f"1 notification pending, oldest from LSN {samples[1]}",
+                "impact": f"1 notification owed, oldest from LSN {samples[1]}",
                 "remedy": {"text": DELIVERY_REMEDY, "actions": []},
             },
             {

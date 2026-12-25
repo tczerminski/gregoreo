@@ -273,14 +273,14 @@ class Once(Receipts):
         return super().notify(notification)
 
 
-def test_a_delivery_banner_links_to_its_fact_when_the_fact_is_not_its_writes_first(
+def test_a_delivery_banner_links_to_the_failure_of_a_round_that_sent_some_first(
     tmp_path: Path,
 ) -> None:
     """hot and warm fire on one sample: two notifications in one round. The
-    first is delivered, the second fails. The round's audit write holds the
-    delivery first and the failing delivery second, at index 1, on the
-    timeline at its own LSN (read here from the WAL). The banner links
-    there, and the status page holds it."""
+    first is delivered, the second fails. The delivery is reported and then the
+    failure, each a write of its own in the audit, so the failure is the first
+    entry of its write, at its own LSN (read here from the WAL). The banner
+    links there, not to the delivery, and the status page holds it."""
     data = tmp_path / "data"
     with open_disk_store(data, [hot(), warm()], Once(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
@@ -289,7 +289,7 @@ def test_a_delivery_banner_links_to_its_fact_when_the_fact_is_not_its_writes_fir
         )
     with _walked(data) as live:
         [href] = _banner_links(live)
-        assert href == f"#f-{failing}-1", href
+        assert href == f"#f-{failing}-0", href
         assert _lands(live, href), href
 
 

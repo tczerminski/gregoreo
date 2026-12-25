@@ -233,7 +233,7 @@ def test_a_delta_names_the_episode_of_each_fact_of_one_episode() -> None:
             [("cpu", DB_KEY), ("cpu", WEB_KEY)],
         ),
         (
-            (CPU, firing(2), delivered(3, delivery(2), delivery(2, recipient="bob"))),
+            (CPU, firing(2), delivered(3, delivery(2, to=("alice", "bob")))),
             [("cpu", WEB_KEY)],
         ),
         ((CPU, firing(2), config(3), removed(3), delivered(4, removed_closing)), [("cpu", None)]),

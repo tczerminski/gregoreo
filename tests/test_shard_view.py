@@ -9,17 +9,17 @@ then its announcements) and read back what it says.
 
 import ast
 import copy
+import dataclasses
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from gregoreo.facts.domain import (
-    Delivered,
-    Delivery,
     DeliveryFailed,
     DeliveryRestored,
     Labels,
+    Receipt,
     RetentionForced,
     ScrapersConfigApplied,
     SegmentCompacted,
@@ -27,7 +27,6 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.audit import (
     AuditEntry,
-    DeliveredEntry,
     DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
@@ -37,6 +36,7 @@ from gregoreo.facts.domain.audit import (
     TTLDropEntry,
 )
 from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.query.domain.shard_view import CheckSummary, Episode, Position, ShardView, group_key
@@ -57,6 +57,17 @@ from tests.audit_entries import (
     resolved,
     writes,
 )
+
+
+def told(episode: Episode) -> list[tuple[int, NotificationName, str]]:
+    """Whom an episode's deliveries told of what, in order: the LSN of each fact, the
+    notification's name and the recipient."""
+    return [
+        (entry.lsn, one.name, receipt.recipient)
+        for entry in episode.deliveries
+        for one in entry.delivered.deliveries
+        for receipt in one.receipts
+    ]
 
 
 def everything(view: ShardView) -> tuple[Any, ...]:
@@ -381,7 +392,7 @@ def test_a_refire_of_an_alert_held_open_continues_its_episode() -> None:
     (episode,) = view.episodes("cpu")
     assert (episode.opening_lsn, episode.closing_lsn) == (7, None)
     assert episode.facts == (firing(7), refire)
-    assert episode.deliveries == (delivered(21, delivery(20), up_to=20),)
+    assert episode.deliveries == (delivered(21, delivery(20)),)
     # Still held under its identity: its removal closes it.
     view.apply(config(30), 300)
     view.apply(removed(30), 300)
@@ -466,21 +477,35 @@ def test_a_delivery_lands_on_the_episode_of_its_decision() -> None:
     sent = delivery(7)
     view = fold(config(3, "cpu@v1"), firing(7), delivered(8, sent))
     (episode,) = view.episodes("cpu")
-    assert episode.deliveries == (delivered(8, sent, up_to=7),)
+    assert episode.deliveries == (delivered(8, sent),)
     assert view.check_facts("cpu") == (config(3, "cpu@v1"),)
 
 
 def test_each_delivery_of_one_round_is_kept_on_its_own() -> None:
-    # A round's Delivered holds the deliveries of many decisions: each
-    # episode gets its own, in an entry of that round (its LSN and position).
-    alice, bob, db = delivery(7), delivery(7, recipient="bob"), delivery(8, group=DB)
-    view = fold(config(3, "cpu@v1"), firing(7), firing(8, group=DB), delivered(9, alice, bob, db))
+    # A round's Delivered holds the deliveries of many decisions, each with who was
+    # told: each episode gets its own, in entries of that round (its LSN and position).
+    both, db = delivery(7, to=("alice", "bob")), delivery(8, group=DB)
+    view = fold(config(3, "cpu@v1"), firing(7), firing(8, group=DB), delivered(9, both, db))
     web_episode, db_episode = view.episodes("cpu")
-    assert web_episode.deliveries == (
-        DeliveredEntry(9, Delivered(8, (alice,))),
-        DeliveredEntry(9, Delivered(8, (bob,))),
-    )
-    assert db_episode.deliveries == (DeliveredEntry(9, Delivered(8, (db,))),)
+    assert told(web_episode) == [(9, both.name, "alice"), (9, both.name, "bob")]
+    assert told(db_episode) == [(9, db.name, "alice")]
+
+
+def test_a_receipt_told_before_is_folded_and_a_new_one_of_the_same_delivery_is_kept() -> None:
+    # Sent again after a crash, this time to one person more.
+    again = delivery(7, to=("alice", "bob"))
+    view = fold(config(3, "cpu@v1"), firing(7), delivered(8, delivery(7)), delivered(9, again))
+    (episode,) = view.episodes("cpu")
+    assert told(episode) == [(8, again.name, "alice"), (9, again.name, "bob")]
+
+
+def test_a_delivery_to_nobody_is_on_its_episode_with_no_receipt() -> None:
+    nobody = delivery(7, to=())
+    view = fold(config(3, "cpu@v1"), firing(7), delivered(8, nobody), delivered(9, nobody))
+    (episode,) = view.episodes("cpu")
+    [entry] = episode.deliveries
+    assert (entry.lsn, entry.delivered.deliveries) == (8, (nobody,))
+    assert episode.delivery_positions == (Position(102, 0, also_at=((103, 0),)),)
 
 
 def test_duplicate_deliveries_are_folded_by_their_identity() -> None:
@@ -489,7 +514,7 @@ def test_duplicate_deliveries_are_folded_by_their_identity() -> None:
     again = delivery(7, reference="b")  # the same (check, version, group, lsn, who, how, where)
     view = fold(config(3, "cpu@v1"), firing(7), delivered(8, first), delivered(9, again))
     (episode,) = view.episodes("cpu")
-    assert episode.deliveries == (delivered(8, first, up_to=7),)
+    assert episode.deliveries == (delivered(8, first),)
     # Folded, not dropped: where the repeat is in the file stays, so "paged
     # twice" shows, and the repeat can be read back (its write, its index).
     assert episode.delivery_positions == (Position(102, 0, also_at=((103, 0),)),)
@@ -498,7 +523,7 @@ def test_duplicate_deliveries_are_folded_by_their_identity() -> None:
 def test_a_duplicate_of_a_delivery_held_on_its_check_is_kept_there_too() -> None:
     orphan = delivery(7, check="probe")
     view = fold(delivered(8, orphan), delivered(12, orphan), delivered(15, orphan))
-    assert view.check_facts("probe") == (delivered(8, orphan, up_to=7),)
+    assert view.check_facts("probe") == (delivered(8, orphan),)
     assert view.check_positions("probe") == (Position(100, 0, also_at=((101, 0), (102, 0))),)
 
 
@@ -518,18 +543,19 @@ def test_a_repeat_inside_a_write_of_many_is_found_by_its_index() -> None:
 def test_deliveries_differing_in_any_part_of_their_identity_are_kept() -> None:
     base = delivery(7)
     others = (
-        delivery(7, recipient="bob"),
-        Delivery("cpu", "v1", WEB, 7, Alert.State.FIRING, "alice", "pager", "#ops", "", 1),
-        Delivery("cpu", "v1", WEB, 7, Alert.State.FIRING, "alice", "slack", "#sre", "", 1),
+        Receipt("bob", "slack", "#ops"),
+        Receipt("alice", "pager", "#ops"),
+        Receipt("alice", "slack", "#sre"),
     )
-    view = fold(config(3, "cpu@v1"), firing(7), delivered(8, base, *others))
-    assert len(view.episodes("cpu")[0].deliveries) == 4
+    all_told = dataclasses.replace(base, receipts=(*base.receipts, *others))
+    view = fold(config(3, "cpu@v1"), firing(7), delivered(8, all_told))
+    assert len(told(view.episodes("cpu")[0])) == 4
 
 
 def test_a_delivery_of_the_closing_transition_lands_on_its_episode() -> None:
     closing = delivery(12, state=Alert.State.OK)
     view = fold(config(3, "cpu@v1"), firing(7), resolved(12), delivered(13, closing))
-    assert view.episodes("cpu")[0].deliveries == (delivered(13, closing, up_to=12),)
+    assert view.episodes("cpu")[0].deliveries == (delivered(13, closing),)
 
 
 def test_a_removal_delivery_lands_on_every_episode_it_closed() -> None:
@@ -543,8 +569,8 @@ def test_a_removal_delivery_lands_on_every_episode_it_closed() -> None:
         delivered(13, closing),
     )
     assert [e.deliveries for e in view.episodes("cpu")] == [
-        (delivered(13, closing, up_to=12),),
-        (delivered(13, closing, up_to=12),),
+        (delivered(13, closing),),
+        (delivered(13, closing),),
     ]
 
 
@@ -558,7 +584,7 @@ def test_a_removal_delivery_lands_on_the_episode_a_version_change_continued() ->
         firing(12, version="v2", cause=Cause.CONFIG),
         delivered(13, closing),
     )
-    assert view.episodes("cpu")[0].deliveries == (delivered(13, closing, up_to=12),)
+    assert view.episodes("cpu")[0].deliveries == (delivered(13, closing),)
 
 
 def test_a_delivery_with_no_transition_shows_on_the_check() -> None:
@@ -566,14 +592,14 @@ def test_a_delivery_with_no_transition_shows_on_the_check() -> None:
     orphan = delivery(7, check="probe")
     removal = delivery(9, group=None, state=Alert.State.OK)  # nothing was open
     view = fold(config(3, "cpu@v1"), config(9), removed(9), delivered(10, orphan, removal))
-    assert view.check_facts("probe") == (delivered(10, orphan, up_to=9),)
-    assert view.check_facts("cpu")[-1] == delivered(10, removal, up_to=9)
+    assert view.check_facts("probe") == (delivered(10, orphan),)
+    assert view.check_facts("cpu")[-1] == delivered(10, removal)
     assert view.checks()["probe"] == CheckSummary("probe", "dead", ("probe@v1",), None, ())
     assert view.episodes("probe") == []
 
 
 def test_a_delivered_with_no_deliveries_is_on_the_timeline() -> None:
-    # A round whose notifications nobody was to be told of: only a position.
+    # No store writes one; the format can hold it.
     nobody = delivered(8)
     view = fold(config(3, "cpu@v1"), firing(7), nobody)
     assert view.timeline(None, 10) == [nobody]

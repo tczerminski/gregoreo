@@ -83,7 +83,7 @@ ROWS = {
     "segment_compacted": _part(
         FACTS, "SegmentCompactedRow", f"{HEAD} start end physical_hash size", HEAD_OPTIONAL
     ),
-    "delivered": _part(FACTS, "DeliveredRow", f"{HEAD} up_to deliveries", HEAD_OPTIONAL),
+    "delivered": _part(FACTS, "DeliveredRow", f"{HEAD} deliveries", HEAD_OPTIONAL),
     "scraping_leader_changed": _part(
         FACTS, "ScrapingLeaderChangedRow", f"{HEAD} cluster previous leader sample", HEAD_OPTIONAL
     ),

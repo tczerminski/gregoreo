@@ -485,14 +485,9 @@ def test_the_audit_folded_entry_by_entry() -> None:
         (phase(20, "cpu", "a1", A), [disk, mem]),
         (firing(20, "cpu", "a1", A), [disk, mem, cpu(20)]),
         (
-            # Two people were told: one notification, delivered. `up_to` says "no
-            # position", as only the names say what is delivered; disk stays owed.
-            delivered(
-                21,
-                delivery(10, "mem", "b1", EMPTY, "alice"),
-                delivery(10, "mem", "b1", EMPTY, "bob"),
-                up_to=-1,
-            ),
+            # Two people were told: one notification, delivered. Only its name says so,
+            # and disk, decided before it at the same LSN, stays owed.
+            delivered(21, delivery(10, "mem", "b1", EMPTY, ("alice", "bob"))),
             [disk, cpu(20)],
         ),
         (config(30, "disk@c1", "mem@b1"), [disk, cpu(20)]),
@@ -504,7 +499,6 @@ def test_the_audit_folded_entry_by_entry() -> None:
                 31,
                 delivery(20, "cpu", "a1", A),
                 delivery(30, "cpu", "a1", None, state=Alert.State.OK),
-                up_to=-1,
             ),
             [disk],
         ),
@@ -574,8 +568,20 @@ def test_a_decision_of_the_audit_out_of_its_place_is_refused(entry: AuditEntry, 
 
 def test_a_delivered_that_names_no_notification_leaves_all_owed() -> None:
     owed = owing(cpu(10))
-    audited(owed, delivered(11, up_to=10), str)
+    audited(owed, delivered(11), str)
     assert names(owed) == [cpu(10)]
+
+
+def test_a_leading_part_in_the_audit_delivers_nothing_and_the_last_one_does() -> None:
+    # A delivery with more receipts than a record holds is cut into parts.
+    leading = dataclasses.replace(delivery(10, "cpu", "a1", A, ("alice",)), last=False)
+    _fold_equals(
+        [
+            (firing(10, "cpu", "a1", A), [cpu(10)]),
+            (delivered(11, leading), [cpu(10)]),
+            (delivered(12, delivery(10, "cpu", "a1", A, ("bob",))), []),
+        ]
+    )
 
 
 # Every kind of entry but the four that move what is owed. PhaseEntry is no row of
