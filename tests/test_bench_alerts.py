@@ -14,7 +14,7 @@ from typing import Any, override
 
 import pytest
 
-from bench import runner, stack_node
+from bench import runner, stack_node, validate
 from bench.alerts import Alerts
 from bench.rules import REFERENCE_CHECK, make_rules
 from bench.workload import THRESHOLD, Workload
@@ -128,3 +128,34 @@ def test_the_stack_s_ingest_notes_when_the_reference_check_fires_and_nothing_els
     fired = json.loads((tmp_path / "fired.json").read_text())
     assert [(series, at) for series, at, _ in fired] == [(7, now), (7, now + 2)]
     assert all(now / 1000 <= wall <= time.time() for _, _, wall in fired)
+
+
+def test_validate_times_each_decision_at_the_append_that_made_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A clock that takes 10 us for each look at it, and sleeps at once.
+    class Ticking:
+        now = 0
+
+        def perf_counter_ns(self) -> int:
+            self.now += 10_000
+            return self.now
+
+        def process_time_ns(self) -> int:
+            return self.now
+
+        def sleep(self, seconds: float) -> None:
+            self.now += round(seconds * 1e9)
+
+    clock = Ticking()
+    monkeypatch.setattr(runner, "time", clock)
+    monkeypatch.setattr(validate, "time", clock)
+    assert validate.validate(tmp_path)
+    push = json.loads((tmp_path / "validate.json").read_text())["push"]
+    workload = Workload.generate("steady", validate.N, validate.DURATION, validate.SEED)
+    assert push["same_detected"]
+    assert push["detected_real"] == push["anomalies"] == len(workload.anomalies) > 0
+    # On the virtual clock a decision takes the one append, a look. In real time the wait for
+    # the appends before it counts too: a look each, after two for the wake-up and the start.
+    last = max(anomaly.series for anomaly in workload.anomalies)
+    assert push["worst_diff_ms"] == pytest.approx((last + 2) * 0.01)
