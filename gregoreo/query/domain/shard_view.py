@@ -558,7 +558,7 @@ class ShardView:
         """The LSNs of `episode`'s decisions whose notification is owed, ascending.
         O(the episode's facts)."""
         names = episode.notifications
-        return sorted({name.lsn for name in names if self._owed.get(name) is not None})
+        return sorted({name.lsn for name in names if self._owed.get(name)})
 
     def unsent(self, episode: Episode) -> list[int]:
         """The LSNs of `episode`'s decisions that were not sent, ascending: those owed,

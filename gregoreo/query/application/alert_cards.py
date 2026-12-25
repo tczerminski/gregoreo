@@ -172,8 +172,7 @@ def who_knows(evidence: EvidenceAnswer, page: str, unsent: Collection[int]) -> s
     decisions were not sent, since the first that was not (`unsent`: the LSNs of
     its alert's decisions that were not), whether delivery fails or not. Its
     evidence: the failing delivery's fact it waits behind, else the newest
-    delivery, else that first decision; none for an evidence with none of the
-    three, which no view gives."""
+    delivery, else that first decision."""
 
     def _told(d: DeliveryRow) -> str:
         # The first two fields the receipt has: a card is narrow, and the title says
@@ -187,15 +186,17 @@ def who_knows(evidence: EvidenceAnswer, page: str, unsent: Collection[int]) -> s
         )
 
     told = [_told({**d, "kind": "delivery"}) for d in evidence["deliveries"]]
+    rests_on = [d["lsn"] for d in evidence["deliveries"]]
     blocked = evidence["blocked_by"]
     first = next((row for row in evidence["facts"] if row["lsn"] in unsent), None)
     if first is not None:
         told.append(f'<div class="v no">not sent ✗ {time_html(first["at"], first["clock"])}</div>')
-    said = None if first is None else first["lsn"]
-    newest = max((d["lsn"] for d in evidence["deliveries"]), default=said)
-    fact = newest if blocked is None else blocked["fact"]
-    line = "" if fact is None else _evidence(evidence, page, fact)
-    return f'<div class="card" data-card="who-knows"><h2>who knows</h2>{"".join(told)}{line}</div>'
+        rests_on = rests_on or [first["lsn"]]
+    fact = max(rests_on) if blocked is None else blocked["fact"]
+    return (
+        f'<div class="card" data-card="who-knows"><h2>who knows</h2>{"".join(told)}'
+        f"{_evidence(evidence, page, fact)}</div>"
+    )
 
 
 def episode_timeline(evidence: EvidenceAnswer) -> str:

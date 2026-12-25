@@ -106,8 +106,8 @@ def check_page(
     check: CheckAnswer,
     assets: Assets = BARE,
     *,
+    unsent: Collection[tuple[str, int]],
     newest: int | None = None,
-    unsent: Collection[tuple[str, int]] = frozenset(),
     pages: Mapping[str, int] = {},
 ) -> str | None:
     """A check: its state, its series, its episodes, its definitions and its own

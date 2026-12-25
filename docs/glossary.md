@@ -890,8 +890,7 @@ with exactly the answer's keys; its facts are *fact rows*.
 [ADR 0068](adr/0068-types-are-checked-at-the-strictest-level.md)
 
 **Evidence line (`alert_cards._evidence`).** The last line of an alert page's
-card that states a fact (why, status once closed, who knows when
-someone was told or a failing delivery holds the decisions): `LSN n`, the
+card that states a fact (why, status once closed, who knows): `LSN n`, the
 fact's LSN, linked to its row in the episode timeline; a delivery, which
 has no row there, to the time strip; a fact older than the episode to the
 status page's shard timeline. The same in every card.
