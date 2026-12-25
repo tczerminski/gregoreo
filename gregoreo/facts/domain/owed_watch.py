@@ -2,10 +2,12 @@
 
 No fact says that nobody delivers: a `deliver` that is not there reports nothing. Options
 were a fact that `ingest` writes after a while (its clock would then decide a fact, and a
-replay could not decide it again), a second reader of the audit, or this: the gateway is
-told what is owed at each acknowledgement anyway, and sees that the oldest does not go.
-Cost: it is the gateway's own observation, kept in memory and gone with it. docs/adr/0038
-has the rule, gregoreo/gateway/README.md the diagram.
+replay could not decide it again), or this: a process that learns what is owed anyway sees
+that the oldest does not go. The gateway is told it at each acknowledgement, `query` knows it
+each time it has read the audit to its end. The rule and its limit are among the facts, so
+that `/status` and the status page cannot call different waits overdue. Cost: each process
+keeps a watch of its own, in memory and gone with it, so for a minute after one of them starts
+the two can differ. docs/adr/0038 has the rule, gregoreo/gateway/README.md the diagram.
 
 Its time is what it is given: no clock is read.
 """

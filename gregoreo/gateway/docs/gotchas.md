@@ -277,7 +277,7 @@ in the root [gotchas](../../../docs/gotchas.md).
   200 with alerts an hour old.
 - **Why:** the question is whether the oldest gets out, not how far behind `deliver` is. A
   backlog that moves needs nobody to be woken.
-- **Where:** `OwedWatch.told` in `gregoreo/gateway/domain/owed_watch.py`.
+- **Where:** `OwedWatch.told` in `gregoreo/facts/domain/owed_watch.py`.
 
 ### `/status` is 503 for what is owed although notifications go out
 
@@ -301,7 +301,7 @@ in the root [gotchas](../../../docs/gotchas.md).
 - **Why:** a lower count says that something was delivered, not that the oldest was. If it
   started the wait again, the first case would stay hidden for as long as anything else is
   delivered once a minute.
-- **Where:** `OwedWatch.told` in `gregoreo/gateway/domain/owed_watch.py`, ADR
+- **Where:** `OwedWatch.told` in `gregoreo/facts/domain/owed_watch.py`, ADR
   [0038](../../../docs/adr/0038-problems-are-facts.md) ("what is owed, and for how long").
 
 ### The wait is measured between acknowledgements
