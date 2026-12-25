@@ -1490,7 +1490,8 @@ by as much as those moments do.
 oldest notification owed is *overdue*: how many are owed, which is the oldest, and since when.
 A stream gets one each time a wait turns overdue, unless the oldest has changed by the time the
 stream looks, and one on connect while it is overdue, after its catch-up and its *reader event*.
-It is named by the position the client is at, and moves nothing. There is none for the end, which a delta or a reset carries.
+It is named by the position the client is at, and moves nothing. There is none for the end, which a
+delta or a reset carries, but for a restart of `query`, which an open page does not hear of.
 → `query/application/live_shard.py`,
 [ADR 0084](adr/0084-query-judges-what-is-owed-by-its-own-watch.md)
 

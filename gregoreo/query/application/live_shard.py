@@ -84,7 +84,8 @@ differs (a reconnect made by the browser carries no token, so a stale
 
 The watch (`BoardWatch`, docs/adr/0084). A tick that read the audit soundly to its end tells
 it what is owed. No entry says that the oldest turned overdue, so that is an event of its own,
-`overdue`, which moves nothing. Its end needs none: it takes an entry.
+`overdue`, which moves nothing. Its end has none: an entry carries it, but for
+a restart of `query`, which an open page does not hear of (the ADR says why that is accepted).
 """
 
 import json
@@ -678,9 +679,9 @@ class LiveShard:
                     send(Event("reader", position, self._render_reader(state)))
                     told = changes
                     continue
-                crossed, late = self.overdue_at(position, crossed)
-                if late is not None:
-                    send(late)
+                crossed, overdue = self.overdue_at(position, crossed)
+                if overdue is not None:
+                    send(overdue)
                     continue
 
                 # Defaults bind what this pass saw: the loop rebinds the names.

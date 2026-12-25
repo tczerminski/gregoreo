@@ -512,6 +512,21 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   [0084](../../../docs/adr/0084-query-judges-what-is-owed-by-its-own-watch.md) ("When the watch is
   told").
 
+### An open page goes on saying "delivery overdue" after a restart of `query`
+
+- **You might expect:** an open status page to say what one loaded at the same moment says.
+- **What happens:** `query` restarts while a delivery is overdue. The page that was open goes on saying
+  "delivery overdue" and "1 problem". One loaded after the restart says "1 notification owed" and "no
+  problems". They agree again at the next decision, delivery or other entry that can move the board, or once the
+  wait is overdue for this `query` too, at most a minute after it first saw the oldest.
+- **Why:** the wait starts again with `query`, and no entry says so. A browser that reconnects lacks
+  nothing, so nothing is sent. The older page is right: the notification is still owed. The new
+  watch does not know yet for how long.
+- **What to do:** nothing. `/status` is 503 all along, unless the gateway was restarted too.
+- **Where:** `LiveShard.overdue_at` in `gregoreo/query/application/live_shard.py`, ADR
+  [0084](../../../docs/adr/0084-query-judges-what-is-owed-by-its-own-watch.md) ("Whether the overdue
+  word still holds").
+
 ### A firing duration moves only when a sample arrives
 
 - **You might expect:** "firing 12 min so far" on an open alert to count up
