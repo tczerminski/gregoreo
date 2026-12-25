@@ -47,6 +47,7 @@ from types import MappingProxyType
 from gregoreo.deliver.domain.lifecycle import step
 from gregoreo.deliver.domain.owed import AuditPosition
 from gregoreo.facts.domain.audit import TransitionEntry
+from gregoreo.facts.domain.owed import AuditedNotification
 from gregoreo.facts.domain.status_json import number
 
 

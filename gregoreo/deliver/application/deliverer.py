@@ -16,8 +16,9 @@ what was handed on, so it can say where to go on. Options were a cursor
 file (a stateful file of its own, ADR 0018), `Delivered` facts read back
 from the log (needs the ingest port to take them, which it does not yet), or
 journaling all that the audit owes at every start (a duplicate of every
-notification at every start, as nothing reports one delivered). A sink that cannot read its own output back
-(a chat, mail) needs the ingest port and `Delivered`.
+notification at every start, as nothing reports one delivered). A sink that
+cannot read its own output back (a chat, mail) needs the ingest port and
+`Delivered`.
 
 Why fail-stop: a sink that failed may or may not hold the notification
 (a journal line written, its sync failed), and handing on the next one
@@ -35,6 +36,7 @@ from types import MappingProxyType
 from gregoreo.deliver.application.ports import AuditSource, NotificationSink
 from gregoreo.deliver.domain.lifecycle import step
 from gregoreo.deliver.domain.owed import AuditPosition
+from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.domain.owed import AuditedNotification, Owed, audited
 
 
@@ -97,6 +99,10 @@ class Deliverer:
         before it was notified), the sink's error as it is, and
         `IllegalTransition`, calling nothing, once stopped or failed.
         """
+
+        def _fold(position: AuditPosition, entry: AuditEntry) -> None:
+            audited(self._owed, entry, lambda told: (position, told))
+
         # Stepped first, kept until the poll is done: a final state refuses
         # before the source or the sink is called.
         polled = step(Deliverer.TRANSITIONS, self._state, Deliverer.Event.POLLED)
@@ -116,7 +122,7 @@ class Deliverer:
             # alert of a check removed since) or this. What an earlier poll handed on
             # is not taken back.
             for position, entry in self._source.poll():
-                audited(self._owed, entry, lambda told, at=position: (at, told))
+                _fold(position, entry)
             # What the sink holds is owed no more here. The audit owes it until a
             # `Delivered` names it, and nothing reports one yet. Options were keeping
             # it owed as the audit does (every notification there ever was, walked
