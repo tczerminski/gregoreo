@@ -64,6 +64,10 @@ so it needs the codec as long as `ingest` does either. Two more are in
   [0079](../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md)). It takes samples,
   which the [gateway](../gateway/README.md) reports for the senders that speak HTTP.
   Planned: the other processes report their facts through it.
+- Inside, for delivery: `report_delivered` and `report_delivery_failed` of the store, the
+  only way a delivery enters the log (ADR
+  [0082](../../docs/adr/0082-delivered-names-its-notifications.md)). The delivery round
+  calls them.
 - Out: the `Notifier` port. `ingest` runs with `Refusing`, so every alert
   stays owed and the gateway's `/status` shows `delivery_failed` (ADR 0039).
 - Inside: the store's log port, `EventLog[Encoded]`

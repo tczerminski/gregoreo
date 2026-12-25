@@ -194,9 +194,9 @@ curl http://127.0.0.1:8428/status
 The check fired. `ingest` has no notifier yet, on purpose: the sample is
 in the log, the decision in `data/audit.log` with that sample, and the
 notification stays owed. `/status` answers 503 with `delivery_failed` and
-an `impact` of `1 notification pending, oldest from LSN …`. Nothing is
+an `impact` of `1 notification owed, oldest from LSN …`. Nothing is
 marked delivered to nobody. The terminal of `ingest` shows a WARNING, "notifier
-failed; 1 transition(s) stay pending", with a traceback: that is the
+failed; 1 notification(s) stay owed", with a traceback: that is the
 refused delivery, as expected.
 
 To feed it real metrics, point Prometheus at it with remote write:

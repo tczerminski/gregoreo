@@ -12,7 +12,7 @@ commands from `TimeSeriesStore`.
 | 🟦 blue | command: someone asks for something | `append_batch`, `drop_series`, … |
 | 🟪 lilac | policy: "whenever …, then …" | "last firing series gone → resolve" |
 | 🟨 yellow | aggregate: decides, holds the rules | `SeriesRegistry`, a check, `LogWriter` |
-| 🟩 green | read model: what you can ask | `latest`, `pending`, `audit` |
+| 🟩 green | read model: what you can ask | `latest`, `owed`, `audit` |
 | 🧍 pale yellow | actor | Prometheus / vmagent, operator, receiver |
 
 A dashed border means planned, not built yet: escalations, cold storage,
@@ -147,7 +147,7 @@ flowchart LR
   recorded --> inert{{"its check quarantined before the sample, or at it but not by a DecisionMismatch (apply raised at it or earlier in the batch) → inert: kept in the WAL, not compared, not audited, to no projection"}}:::policy
   check --> ledger
   check -. raised .-> quarantine{{"a projection that raises is quarantined, the store goes on; a check also gets a CheckQuarantined fact (section 7)"}}:::policy
-  transition --> pending[pending notifications]:::read
+  transition --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
   appended --> latest[latest]:::read
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
@@ -163,10 +163,11 @@ flowchart LR
 At least once (ADR 0006). Who was told, how, where and when is a domain
 fact (ADR 0017), so delivery progress lives in the log, not in a file.
 
-Which notifications still have to go out is to be one rule for `ingest`, `query`
-and `deliver`: `Owed`, by the notification's name
-([owed.md](../gregoreo/facts/docs/owed.md)). The machine exists and no process
-uses it yet, so it is dashed below; `pending` is `ingest`'s own list until then.
+Which notifications still have to go out is one machine, `Owed`, by the
+notification's name ([owed.md](../gregoreo/facts/docs/owed.md), ADR 0082). `ingest`
+uses it; `query` and `deliver` still count by rules of their own. A delivery
+enters by two commands of the store only, `report_delivered` and
+`report_delivery_failed`; the round is a loop that calls them.
 
 `deliver` exists, minimal (ADR 0065): its `Deliverer` follows `audit.log`
 read-only, through its `AuditSource` port, and whenever an alert
@@ -189,19 +190,20 @@ paged, and who was on call at any past LSN, is a fold over the log.
 
 ```mermaid
 flowchart LR
-  pending[pending notifications]:::read --> deliver[deliver]:::command
-  decided[AlertTransition · CheckRemoved]:::event -.-> owed[Owed: decided, neither delivered nor superseded]:::planned
-  decided -.-> supersede{{"a check's closing → supersedes all that is owed of that check in that version"}}:::planned
-  supersede -.-> owed
+  owed[Owed: decided, neither delivered nor superseded]:::aggregate --> deliver[deliver: a round]:::command
+  decided[AlertTransition · CheckRemoved]:::event --> owed
+  decided --> supersede{{"a check's closing → supersedes all that is owed of that check in that version"}}:::policy
+  supersede --> owed
   quarantined[CheckQuarantined]:::event -.-> supersedealerts{{"a check's quarantine → supersedes the alerts owed of it from its failed LSN on; a closing stays"}}:::planned
   supersedealerts -.-> owed
-  delivered -.-> owed
-  owed -.-> deliver
+  delivered --> owed
   deliver --> notifier[notifier]:::aggregate
   notifier --> receiver([receiver: pager, chat, webhook]):::actor
-  notifier --> delivered[Delivered]:::event
+  notifier -- sent --> reportdelivered[report_delivered]:::command
+  reportdelivered --> delivered[Delivered, by name]:::event
   delivered --> open[OpenAlerts]:::aggregate
-  notifier -. failed .-> retry{{"not delivered → stays pending, sent again next round; the first failed round also writes DeliveryFailed (section 7)"}}:::policy
+  notifier -. failed .-> reportfailed[report_delivery_failed]:::command
+  reportfailed --> retry{{"not delivered → stays owed, sent again next round; while no delivery problem is open, also writes DeliveryFailed (section 8)"}}:::policy
   retry --> deliver
   delivered --> escalate{{"escalation check over delivery facts: no ack within N wall-clock ticks → escalate"}}:::planned
   ticks[WallClockTicked, reported by deliver]:::planned --> escalate
@@ -240,8 +242,8 @@ flowchart LR
   gone --> removed[CheckRemoved]:::event
   applied --> came{{"new identity → warm up on the retained log, announce what fires"}}:::policy
   came --> announce[AlertTransition, cause = config]:::event
-  removed --> pending[pending notifications]:::read
-  announce --> pending
+  removed --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
+  announce --> owed
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
@@ -266,7 +268,7 @@ flowchart LR
   last --> transition[AlertTransition, cause = series_dropped]:::event
   dropped --> ends{{"each dropped series not in OK ends its lifecycle: derived at the drop, audited, never recorded"}}:::policy
   ends --> closing[SeriesPhaseChanged, cause = series_dropped]:::event
-  transition --> pending[pending notifications]:::read
+  transition --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
@@ -409,7 +411,7 @@ flowchart LR
 
 When gregoreo cannot do its job, that is a fact in the log, not a log line.
 Only transitions are facts. `Problems` is a projection of them (live and on
-replay, and part of the snapshot, version 3), `StatusView` is its read model, and
+replay, and part of the snapshot), `StatusView` is its read model, and
 the audit keeps them past retention. A client of the ingest port is told that
 view in its stream, before each acknowledgement that follows a change (ADR 0079). The
 gateway makes `/status` of it, "unknown" when `ingest` does not answer.
@@ -419,15 +421,15 @@ flowchart LR
   check[check] -. apply raised, store live .-> quarantined[CheckQuarantined]:::event
   check -. decided other than its record, DecisionMismatch .-> quarantined
   quarantined --> held{{"its open alerts stay open and firing, quarantined: nothing closes them"}}:::policy
-  notifier[notifier] -. round ends failed, none open .-> failing[DeliveryFailed]:::event
-  notifier --> restored[DeliveryRestored]:::event
-  restored --> okround{{"round ends without a failure, a problem open → restored, even with nothing pending"}}:::policy
+  reportfailed[report_delivery_failed] -. of something owed, none open .-> failing[DeliveryFailed]:::event
+  reportdelivered[report_delivered] --> restored[DeliveryRestored]:::event
+  restored --> okround{{"any delivery accepted, or a start that owes nothing, a problem open → restored"}}:::policy
   quarantined --> problems[Problems]:::aggregate
   failing --> problems
   restored --> problems
   config[ConfigApplied] --> closeq{{"identity no longer listed → its quarantine closes"}}:::policy
   closeq --> problems
-  problems --> snapshot[snapshot v3]:::read
+  problems --> snapshot[snapshot]:::read
   problems --> view[StatusView, built by the store for each frame]:::read
   view --> told[ProblemOpen · ProblemClosed · Owed.Summary: what changed since this client was last told]:::read
   told --> reporter([client of the ingest port]):::actor

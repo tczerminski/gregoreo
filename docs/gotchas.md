@@ -271,20 +271,19 @@ entry that spans packages stays here.
   however many of its decisions waited (and one even when nothing was
   open). An alert page's `blocked_by` still names the closed episode's
   untold decisions.
-- **Why:** the count is `ingest`'s own pending count: a closing supersedes
+- **Why:** the count is `ingest`'s own: a closing supersedes
   every earlier decision of its identity, owed or not, so `ingest` will
   send only the closing. Counting the superseded ones would promise
   notifications that never go out.
 - **Where:** `ShardView.apply`'s `_owe` in `gregoreo/query/domain/shard_view.py`; the rule
-  it mirrors, where `TimeSeriesStore.__init__` rebuilds `_pending` in
-  `gregoreo/ingest/application/store.py`.
+  it mirrors, `Owed.decided` in `gregoreo/facts/domain/owed.py`.
 
 ### `/status` says `delivery_failed` while the journal holds the notification
 
 - **You might expect:** once `deliver` has journaled a notification,
   `ingest` to count it as delivered.
 - **What happens:** `/status` goes on saying `delivery_failed`, and the
-  notification stays pending in `ingest`, while `deliver`'s journal holds
+  notification stays owed in `ingest`, while `deliver`'s journal holds
   its line.
 - **Why:** `deliver` reads the audit and reports nothing back: the ingest
   port takes only samples yet, and no CLI is a way in, so no `Delivered` is

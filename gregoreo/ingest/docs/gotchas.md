@@ -221,11 +221,38 @@ recorded. A gotcha that spans packages stays in the root
 ### A notification can arrive twice
 
 - **What happens:** delivery is at least once. After a crash, transitions whose
-  delivery wasn't recorded yet are sent again. A failing notifier stops the
+  delivery wasn't recorded yet are sent again. What the log names as delivered
+  is not, even if it shares its LSN with one that failed. A failing notifier stops the
   round at the first failure and is retried later; it never fails ingestion.
-- **What to do:** deduplicate on `(check, series_id, lsn)`.
+- **What to do:** deduplicate on `(check, version, group, lsn)`.
 - **Where:** ADR [0006](../../../docs/adr/0006-at-least-once-delivery.md),
-  [0009](../../../docs/adr/0009-delivered-records-in-the-wal.md).
+  [0082](../../../docs/adr/0082-delivered-names-its-notifications.md).
+
+### One round can write a restored and a failed fact together
+
+- **You might expect:** a round that ends in a failure, in an outage, to change nothing about
+  the delivery problem.
+- **What happens:** if it sent something first, the log gains a `Delivered`, a
+  `DeliveryRestored` and a `DeliveryFailed`, and the problem has a new LSN and a new `since`.
+- **Why:** any accepted delivery closes the problem, and the next failure opens another. Waiting
+  for the notification that failed would keep a problem open for ever if a closing superseded
+  it.
+- **Where:** `report_delivered` and `_deliver_round` in `gregoreo/ingest/application/store.py`,
+  ADR [0038](../../../docs/adr/0038-problems-are-facts.md).
+
+### What `ingest` owes is not always what its audit says, in two cases
+
+- **You might expect:** the audit's decisions, less its deliveries and what was superseded, to be
+  exactly `store.owed`.
+- **What happens:** two kinds of check break that.
+  - One added with `subscribe` (tests, embedding): its notifications are owed until a restart,
+    and the audit never holds them, as no config names the check.
+  - One that decides otherwise on replay and does not raise: after a restart the store owes what
+    the replay decided, and the audit holds what was decided live, or the reverse. That is a
+    defect of the check, or a release that changed its decisions without a new
+    `EVALUATION_SEMANTICS`.
+- **Where:** `_decided` in `gregoreo/ingest/application/store.py`,
+  [owed.md](../../facts/docs/owed.md).
 
 ### Decisions made during warm-up are not sent one by one
 

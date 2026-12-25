@@ -359,6 +359,19 @@ root [gotchas](../../../docs/gotchas.md).
   `gregoreo/facts/infrastructure/audit_codec.py`, ADR
   [0031](../../../docs/adr/0031-audit-log.md), "Amendment: a format number".
 
+### A leading part of a delivery delivers nothing
+
+- **You might expect:** a notification that a `Delivered` in the log names to be delivered.
+- **What happens:** with `last` false it is not. A delivery with more receipts than fit one
+  record is cut into parts, each naming the notification, and only the final one has `last`.
+  After a crash between two parts the notification is still owed and is sent again, also to
+  those the first part names.
+- **Why:** a part alone does not say that everybody was told. It stays in the log as evidence of
+  who was.
+- **Where:** `Delivery.last` in `gregoreo/facts/domain/delivery.py`, `pack_delivered` in
+  `gregoreo/facts/infrastructure/event_log.py`, ADR
+  [0082](../../../docs/adr/0082-delivered-names-its-notifications.md).
+
 ### A start reads only the hot tail and trusts what it doesn't read
 
 - **You might expect:** a start checks the whole log, as it did.
@@ -522,6 +535,9 @@ root [gotchas](../../../docs/gotchas.md).
   version 6, and a version-5 log is refused ("unknown snapshot version 5"),
   though no section of the snapshot changed: read without the number, such
   a log would replay with every decision decided but not recorded.
+  Since a `Delivered` names its notifications (ADR
+  [0082](../../../docs/adr/0082-delivered-names-its-notifications.md)) the snapshot is
+  version 7 and the audit format 2.
 - **What to do:** start such a shard from an empty data directory.
 - **Where:** `snapshot_codec._VERSION`, ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("Older logs are refused").

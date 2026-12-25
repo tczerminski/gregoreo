@@ -140,9 +140,8 @@ place, then `problem`, sticky. → `facts/infrastructure/audit_follower.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Audit format version (`AUDIT_FORMAT_VERSION`).** The number the
-audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 1 today: the
-format with phase entries (kind 13) and an alert transition after its
-sample's phase change. An unknown number, or a header of the log id
+audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 2 today: the
+format whose `Delivered` names its notifications. An unknown number, or a header of the log id
 alone, is refused by number, never as damage: by a start, `gregoreo
 verify` and the *audit follower*. → [ADR 0031](adr/0031-audit-log.md),
 [`audit_codec.py`](../gregoreo/facts/infrastructure/audit_codec.py)
@@ -757,22 +756,29 @@ the last two are final. Its events are `Deliverer.Event` (`POLLED`,
 `STOP_ASKED`, `FAILED`) and its table `Deliverer.TRANSITIONS`.
 → [gregoreo/deliver/docs/lifecycle.md](../gregoreo/deliver/docs/lifecycle.md)
 
-**`Delivered`.** The domain fact a delivery round writes: each notification
-sent, to whom, how, where and when, and the LSN up to which everything
-went out. A restart resumes delivery after it.
-→ [ADR 0017](adr/0017-delivered-is-a-domain-event.md)
+**`Delivered`.** The domain fact that notifications went out: a `Delivery` for
+each. A restart owes what was decided and no `Delivered` names.
+→ [ADR 0017](adr/0017-delivered-is-a-domain-event.md), [ADR 0082](adr/0082-delivered-names-its-notifications.md)
 
-**Delivery.** Handing pending notifications to the notifier, in LSN order,
-in rounds (after each batch, and at start). A failing notifier stops the
+**Delivery (`Delivery`).** One notification told, as a `Delivered` holds it: the
+*notification name*, the state it told of, when, and 0..n *receipts* (none: told
+to nobody). A delivery too big for a record is cut by its receipts into parts, and
+only the final one (`last`) delivers the notification.
+→ [`delivery.py`](../gregoreo/facts/domain/delivery.py)
+
+**Delivery round.** Handing what is *owed* to the notifier, in LSN order,
+after each batch and at start, then reporting to the store what went out and
+what failed (*reported delivery*). A failing notifier stops the
 round and never fails ingestion. Planned: delivery in the `deliver`
 process alone, so that wall-clock timers stay out of `ingest`; today
 `deliver` only journals (see *deliver*) and reports no `Delivered`.
 → [ADR 0006](adr/0006-at-least-once-delivery.md)
 
 **Delivery problem (`DeliveryFailed`, `DeliveryRestored`).** Facts written
-when delivery starts failing (the first failed round after a good one) and
-when it works again; only the transitions, not every failed round. Shown
-at `/status`. → [ADR 0038](adr/0038-problems-are-facts.md)
+when a delivery of something *owed* fails and no such problem is open, and
+when any delivery is accepted while one is (or a start owes nothing); only the
+transitions, not every failure. Shown at `/status`.
+→ [ADR 0038](adr/0038-problems-are-facts.md)
 
 **Derived claim.** A claim in an evidence answer computed from facts
 rather than read from one: an object with `"derived": true` and `"fact"`,
@@ -1174,7 +1180,7 @@ corruption. → [ADR 0030](adr/0030-dropping-series.md)
 
 **Live equals restart.** The rule that whatever the running store answers
 is what a store restarted at that moment would answer, because the WAL is
-the only truth: `latest`, `read_series`, check states, problems, pending
+the only truth: `latest`, `read_series`, check states, problems, `owed`
 and whether a resend is a duplicate or late. Why a start
 never rolls. Tested at every checkpoint of the time-lapse tests and at
 every step of `LocalEqualsFullRead`.
@@ -1367,7 +1373,7 @@ notifications end. Implemented by the *journal*. Not the *notifier*.
 
 **Notifier (`Notifier`).** `ingest`'s outbound port for *delivery*: the
 store hands it a *notification* and gets receipts back. Today `Refusing`,
-so every decision stays *pending*. Not `deliver`'s *notification sink*,
+so every decision stays *owed*. Not `deliver`'s *notification sink*,
 which is fed from the audit and returns nothing.
 → [`ingest/application/delivery.py`](../gregoreo/ingest/application/delivery.py)
 
@@ -1406,9 +1412,9 @@ no closing. `Owed` is the machine that holds what is owed, by *notification
 name* in the order of arrival; it forgets what is delivered or superseded, and
 refuses a delivery of what it does not hold (`NotOwed`). `Owed.Summary` is the count and
 the LSN of the oldest one's fact: what OWED tells a client of the *ingest port*.
-`audited` applies the audit's entries to it. One rule for `ingest`, `query` and
-`deliver`, and none of them uses it yet: `ingest` has *pending*, the other two
-the entry below.
+`audited` applies the audit's entries to it. `ingest` keeps what it owes in it
+(`store.owed`, in the order of sending, and `Snapshot.owed`, so a restart still
+owes them). `query` and `deliver` do not use it yet: see the entry below.
 → [`facts/domain/owed.py`](../gregoreo/facts/domain/owed.py), [gregoreo/facts/docs/owed.md](../gregoreo/facts/docs/owed.md)
 
 **Owed, as `query` and `deliver` count it today (`ShardView.owed`, `owed_episodes`; `deliver`'s `owed`).**
@@ -1419,7 +1425,7 @@ identity's single closing notice supersedes its earlier decisions. The
 view keeps them as it folds (cleared by `DeliveryRestored`); the failing
 delivery's banner counts them (`N notifications owed`, `data-owed`), a
 check page's episode one tells of says "not sent ✗". It equals `ingest`'s
-own pending count, not the sum of the episodes' `blocked_by`.
+own count, not the sum of the episodes' `blocked_by`.
 `deliver`'s `owed` is its own case of the word: the *audited
 notifications* of a poll after the *journal*'s last *audit position*.
 → `query/domain/shard_view.py`, [`deliver/domain/owed.py`](../gregoreo/deliver/domain/owed.py), [ADR 0045](adr/0045-query-process-and-explain.md)
@@ -1501,11 +1507,8 @@ itself (`aria-current="page"`) and its one h1. "status" is lowercase, as
 the rest of the path is. Its markup is ARIA's breadcrumb navigation
 (`nav aria-label="breadcrumb"`). → `query/application/page_parts.py`
 
-**Pending (`store.pending`).** Notifications decided but not yet accepted by
-the notifier, in LSN order. Kept in every snapshot, so a restart still owes
-them. Not the pending series state of a check (a series waiting out its
-`debounce`). It is `ingest`'s own list of what is *owed*, and leaves once
-`ingest` uses `Owed`. → [ADR 0006](adr/0006-at-least-once-delivery.md)
+**Pending.** A *series phase* only: a series waiting out its `debounce`. A
+notification still to go out is *owed*.
 
 **Phase edge (`PhaseEdge`).** The name of one allowed move of a series in
 the series phase machine: `PENDING_ENTERED`, `PENDING_CANCELLED`, `FIRED`,
@@ -1651,6 +1654,11 @@ seeded with the LSN and type) and a payload of at most 64 KiB. Every file of a s
 `.col`, catalog, audit) is a sequence of records.
 → [ADR 0002](adr/0002-wal-record-format.md)
 
+**Receipt (`Receipt`).** What a *notifier* returns for one message it sent: the
+recipient, the channel, the target and the receiving system's reference. Each is at
+most 1,024 bytes. A *delivery* holds 0..n of them.
+→ [`delivery.py`](../gregoreo/facts/domain/delivery.py)
+
 **Recorded cause (`Recorded.cause`).** For a recorded *decision*: the LSN
 of the sample that decided it; None for every other entry. The decision
 itself holds no LSN, so the place and the cause's place live on the
@@ -1733,6 +1741,13 @@ the hour, the same for both databases and recorded in the report; a window
 that would cross a UTC month's start moves back before it. Not the
 anonymization's shift, which moved the committed corpora to a fixed epoch
 once. → [ADR 0041](adr/0041-codec-corpus.md)
+
+**Reported delivery (`ReportedDelivery`, `ReportedFailure`).** What a sender tells the
+store of one *notification*: that it went out, with the *receipts*, or that sending it
+failed. `report_delivered` and `report_delivery_failed` take them, write the facts and
+return the places of those that name nothing *owed*. It names no state: `ingest` has
+it. Today only `ingest`'s own *delivery round* reports.
+→ [`delivery.py`](../gregoreo/facts/domain/delivery.py), [ADR 0082](adr/0082-delivered-names-its-notifications.md)
 
 **Reported fact.** A *fact* a client reports through the *ingest port*, as against
 one `ingest` derives while it applies another. `ingest` writes it or refuses it (a
@@ -2070,9 +2085,9 @@ without decoding a block"
 segment's writes. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **Snapshot.** The store's derived state, written at the start of every
-segment: check states, pending notifications, the delivery position, each
+segment: check states, the notifications *owed*, each
 series' newest time and newest sample, the last config, the scraping leaders, open
-problems, and the manifest of closed segments (codec version 4).
+problems, and the manifest of closed segments (codec version 7).
 `TimeSeriesStore.snapshot(lsn)` takes one, for a roll to write. A restart
 restores checks from the newest one and replays the hot tail; no other
 sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),

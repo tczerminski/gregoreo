@@ -364,23 +364,25 @@ Decisions are derived data and are not written to the log, but their
 delivery is: replay derives them again, and the audit log keeps each one
 with the sample that caused it. Recording decisions as WAL events is
 planned ([ADR 0031's amendment](adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)).
-Alert decisions wait in `store.pending`, in LSN order, until
+Alert decisions wait in `store.owed`, in LSN order, until
 the notifier accepts them. The notifier returns a `Receipt` for each
 notification it sent: to whom, how (channel), where (target) and the
 receiving system's reference. After each round the store appends a
-`Delivered` domain event: every delivery (which alert decision, to whom,
-how, where, when) and the LSN up to which everything went out. On restart
-the highest position says where delivery resumes. Projections that are not
+`Delivered` domain event: each notification that went out, by its name (check,
+version, group, LSN), with the time and a receipt for each receiver, none if it
+went to nobody. A restart owes every decision that no `Delivered` names, except
+those a later closing of the check superseded. Projections that are not
 Observers see `Delivered` like any event, so escalations and alert history
 can be built as projections (ADR
 [0006](adr/0006-at-least-once-delivery.md),
-[0017](adr/0017-delivered-is-a-domain-event.md)).
+[0017](adr/0017-delivered-is-a-domain-event.md),
+[0082](adr/0082-delivered-names-its-notifications.md)).
 
 If the process dies after a sample is durable but before its decision was
 delivered, the restart rebuilds the decision from the log and delivers it.
 A failing notifier is logged and never fails `append()`; the backlog goes
-out on the next append or on `store.deliver()`. Delivery only passes an LSN
-once every decision at that LSN was delivered, so a notification can arrive
+out on the next append or on `store.deliver()`. A notification leaves
+`store.owed` only once the record that names it is synced, so it can arrive
 twice but is never lost: consumers deduplicate by
 `(check, version, group, lsn)`. A log without any `Delivered` record has
 delivered nothing yet, so everything in it is owed. A check warming up from
@@ -527,7 +529,7 @@ uv run python -m gregoreo ingest --config config --data data --socket run/port
   with `ingest`.
 - **No notifier yet, on purpose.** `ingest` runs with a notifier that
   refuses every delivery. Alerts are decided and written to the audit with
-  their deciding samples, and stay pending; the gateway's `/status`
+  their deciding samples, and stay owed; the gateway's `/status`
   answers 503 with `delivery_failed`.
   Nothing is marked delivered to nobody, so once a real notifier exists,
   everything still owed goes out (ADR 0039).
