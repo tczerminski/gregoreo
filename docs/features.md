@@ -467,7 +467,7 @@ A directory that holds `tenant.json`, the file's former name, is refused
 | Key | Required | Meaning |
 |---|---|---|
 | `type` | yes | `"threshold"` |
-| `name` | yes | the check's name, unique in the config |
+| `name` | yes | the check's name, unique in the config, at most 255 bytes of UTF-8: the ingest port has no room for more |
 | `matcher` | yes | an object of label names to values |
 | `threshold` | yes | a finite number, at most the largest float (1.7976931348623157e+308) in size; a sample above it is "above" |
 | `debounce` | no | the wait before firing: an integer >= 1, a count of samples per series (at most 2^32 - 1), or a duration string matching `^[1-9][0-9]*(ms\|s\|m\|h)$` (no leading zero) such as `"30s"`; absent means fire on the first sample above |

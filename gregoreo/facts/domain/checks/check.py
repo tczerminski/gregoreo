@@ -39,6 +39,14 @@ from gregoreo.facts.domain.series import Sample, SeriesId
 # a change that decides the same (a refactor, a comment) keeps it.
 EVALUATION_SEMANTICS = 1
 
+# The most bytes of UTF-8 in a check's name. The ingest port has no room for more
+# (gregoreo/facts/docs/port.md, CHECK), so a delivery of such a check's alert could never
+# be reported. Options were a wider field on the port (a name then takes a larger part of
+# each fact, for names nobody writes) or a bound where a check is defined (this): whoever
+# writes the name hears of it, at the start. Cost: a config with a longer one is refused.
+# The port's codec reads the number from here, for CHECK_VERSION too.
+MAX_NAME_BYTES = 255
+
 # A series' state inside a check snapshot: SERIES_ID|LENGTH, then LENGTH
 # bytes of SeriesState.encode. Preceded by a u32 count.
 _COUNT = struct.Struct("<I")
@@ -129,6 +137,10 @@ class Check:
         max_gap: int | None = None,
         independent_by: Sequence[str] = (),
     ) -> None:
+        if (size := len(name.encode())) > MAX_NAME_BYTES:
+            raise ValueError(
+                f"a check's name has at most {MAX_NAME_BYTES} bytes of UTF-8, this one has {size}"
+            )
         if max_gap is not None and max_gap <= 0:
             raise ValueError("max_gap must be positive")
         if isinstance(independent_by, str):
