@@ -143,7 +143,7 @@ class Deliverer:
 
         def report() -> bool:
             """One try to have `ingest` settle what is in flight; whether it did."""
-            if self._reports.settle(self._in_flight) is None:
+            if not self._reports.settle(self._in_flight):
                 return False
             # Accepted or refused, it is done with in this run. `ingest` refuses what is not
             # owed (13) and what no record can hold (12). Options were telling a refused one

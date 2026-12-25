@@ -6,14 +6,13 @@ too. The exchange over it is alike in both and written in each: this one is abou
 gateway's about ids (docs/adr/0083).
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 
 from gregoreo.deliver.application.ports import Blamed
 from gregoreo.facts.domain.port import (
     Acknowledged,
     BadFrame,
     EndCode,
-    Refusal,
     ReportedDelivered,
     ReportedDeliveryFailed,
     StreamEnded,
@@ -37,7 +36,7 @@ class PortReports:
         self._connection: PortConnection | None = None
         self._reported = 0  # the number of the stream's last fact settled
 
-    def settle(self, frame: ReportedDelivered | ReportedDeliveryFailed) -> Sequence[Refusal] | None:
+    def settle(self, frame: ReportedDelivered | ReportedDeliveryFailed) -> bool:
         facts = len(frame.deliveries if isinstance(frame, ReportedDelivered) else frame.failures)
         acknowledged = False
         try:
@@ -48,28 +47,27 @@ class PortReports:
                 self._connection, self._reported = self._connect(), 0
             # After a send that failed, what `ingest` said before it closed is still there,
             # and may be that this frame is to blame. So it is read all the same.
-            whole = self._connection.send(frame)
+            self._connection.send(frame)
             while not isinstance(heard := self._connection.receive(), Acknowledged):
                 if heard is None:
-                    return None
+                    return False
                 if isinstance(heard, StreamEnded):
                     if heard.code in _BLAMES:
                         raise Blamed(f"ingest ended the stream (code {heard.code}): {heard.text}")
-                    return None
+                    return False
             # Each of these is a bug on one side, and no word on the frame.
             if (
-                not whole
-                or heard.up_to != self._reported + facts
+                heard.up_to != self._reported + facts
                 or heard.series
                 or not all(1 <= refusal.place <= facts for refusal in heard.refused)
             ):
-                return None
+                return False
             self._reported = heard.up_to
             acknowledged = True
-            return heard.refused
+            return True
         except OSError, BadFrame:
             # No connection, no answer in time, or bytes that do not follow the page.
-            return None
+            return False
         finally:
             # Whatever the reason: a late acknowledgement would be read as the next frame's.
             if not acknowledged:

@@ -20,7 +20,7 @@ from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.owed import AuditedNotification
-from gregoreo.facts.domain.port import Refusal, ReportedDelivered, ReportedDeliveryFailed
+from gregoreo.facts.domain.port import ReportedDelivered, ReportedDeliveryFailed
 
 
 class AuditSource(Protocol):
@@ -64,9 +64,9 @@ class Blamed(Exception):
 class Reports(Protocol):
     """Outbound: what became of the notifications, told to `ingest`."""
 
-    def settle(self, frame: ReportedDelivered | ReportedDeliveryFailed) -> Sequence[Refusal] | None:
-        """Report `frame`, in one try. Its refusals once `ingest` has settled it, none of
-        them if it took every fact. None when that is not known: the same frame may be
-        reported again, as `ingest` refuses what it has already. `Blamed` when it must not be.
+    def settle(self, frame: ReportedDelivered | ReportedDeliveryFailed) -> bool:
+        """Report `frame`, in one try. True once `ingest` has settled it, whatever it refused
+        of it. False when that is not known: the same frame may be reported again, as `ingest`
+        refuses what it has already. `Blamed` when it must not be.
         """
         ...
