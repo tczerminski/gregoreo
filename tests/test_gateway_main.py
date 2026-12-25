@@ -12,12 +12,14 @@ import socket
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from gregoreo.__main__ import main
 from gregoreo.gateway import compose
 from gregoreo.gateway.application.ingest_stream import IngestStream
+from gregoreo.gateway.application.ports import Connect
 from tests.background import in_background
 from tests.gateway_serving import TEXT, WAIT, Reply, message
 from tests.ingest_process import line_said
@@ -201,14 +203,14 @@ def test_the_stream_keeps_its_own_clock(monkeypatch: pytest.MonkeyPatch, path: P
     # given. To see it by a wait would take a minute.
     given: list[int] = []
 
-    def stream(*settings: object, **named: object) -> IngestStream:
-        given.append(len(settings) + len(named))
-        return IngestStream(*settings, **named)  # type: ignore[arg-type]
+    def stream(connect: Connect, *others: Any, **named: Any) -> IngestStream:
+        given.append(len(others) + len(named))
+        return IngestStream(connect, *others, **named)
 
     monkeypatch.setattr(compose, "IngestStream", stream)
     monkeypatch.setattr(compose, "serve", lambda *_: None)
     assert main(_argv(path), on_signal=Signals()) == 0
-    assert given == [1]
+    assert given == [0]
 
 
 def test_ingest_has_ten_seconds_for_a_frame(
