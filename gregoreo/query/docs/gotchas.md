@@ -892,9 +892,12 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   (`PhaseEntry`) before the decisions it caused, and the edge takes an
   index in that write, but no row is built for it. A fact's `position.index`
   may therefore be above 0 with no visible fact before it, and a write of
-  edges alone is an empty live delta.
+  edges alone is an empty live delta. So is one of a check's definition
+  (`CheckDefinedEntry`), though the LSN moves.
 - **Why:** edges come at sample rate; as rows they would bury a check's own
   facts. The series-phase fold shows them as lanes, on the read side, later.
+  A definition belongs where its check is shown, and there is none until a
+  config lists it.
 - **Where:** `NOT_FACT_ROWS` in `gregoreo/query/application/facts.py`;
   `delta_text` in `gregoreo/query/application/live_shard.py`.
 

@@ -140,14 +140,14 @@ place, then `problem`, sticky. → `facts/infrastructure/audit_follower.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Audit format version (`AUDIT_FORMAT_VERSION`).** The number the
-audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 2 today: the
-format whose `Delivered` names its notifications. An unknown number, or a header of the log id
+audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 3: the
+format that holds checks' definitions (`CheckDefined`). An unknown number, or a header of the log id
 alone, is refused by number, never as damage: by a start, `gregoreo
 verify` and the *audit follower*. → [ADR 0031](adr/0031-audit-log.md),
 [`audit_codec.py`](../gregoreo/facts/infrastructure/audit_codec.py)
 
 **Audit log (`audit.log`).** A second file beside the segments, holding
-every domain fact except raw data (samples, definitions), each decision
+every domain fact except raw data (samples, series' definitions), each decision
 with the sample that caused it. Written after the WAL, never deleted by
 retention, so the history outlives the TTL. Derived from the WAL, not a
 second source of truth: recovery appends what it lacks. Written by `ingest`
@@ -359,6 +359,17 @@ future Wasm plugins and the Rust port too. →
 [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
 "Decision 8: the check contract",
 [`tests/test_check_purity.py`](../tests/test_check_purity.py)
+
+**Check defined (`CheckDefined`).** The fact that a check was defined: its
+name, its version, its whole *canonical definition*, and the writer's clock
+(`at`, evidence only). A *root fact*, with one *signature*, `reported`: no
+earlier fact makes somebody define a check. A record of its own
+(`CHECK_DEFINED`), audited whole (`CheckDefinedEntry`), never shown as a
+*fact row*. Not the same as in force: see *definition in force*. Planned:
+`ingest` writes one at a start for each configured check whose definition
+the log does not hold.
+→ `facts/domain/checks/definition.py`, `facts/infrastructure/check_fact_codec.py`,
+[ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
 **Check identity (`name@version`).** What a running check is known by: its
 name, at most 255 bytes of UTF-8 (`MAX_NAME_BYTES`), and a 16-hex-char hash of
@@ -953,7 +964,7 @@ check's identity. A text syntax, if one comes, compiles to it.
 **Fact (domain fact).** A domain event written to the WAL: something that
 happened and stays true, which replay must find, such as a sample,
 a *decision entry*, `ConfigApplied`, `RetentionForced`, `SegmentCompacted`,
-`CheckQuarantined`. Everything in the WAL is a fact, and its identity is
+`CheckQuarantined`, `CheckDefined`. Everything in the WAL is a fact, and its identity is
 its LSN, never reused and kept by a `.col`. A fact names what caused it
 (its *cause*), so facts form a causal graph. Not an alert transition:
 those are derived, not written. Every fact but raw data is also audited.

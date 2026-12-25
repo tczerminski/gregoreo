@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from enum import IntEnum
 
 from gregoreo.facts.domain import (
+    CheckDefined,
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -38,6 +39,10 @@ from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, Serie
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure import decision_codec
+from gregoreo.facts.infrastructure.check_fact_codec import (
+    decode_check_defined,
+    encode_check_defined,
+)
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.facts.infrastructure.wire import (
     EntryType,
@@ -150,6 +155,9 @@ class RecordType(IntEnum):
     # own (we had a cursor file first): one durability mechanism, and delivery
     # in the same trace as the decisions it delivers.
     DELIVERED = 28
+    # A check was defined: its canonical definition, a record each
+    # (docs/adr/0085, check_fact_codec.py).
+    CHECK_DEFINED = 29
 
 
 # Inside an EVENTS payload, entries follow each other: TYPE u8, then the entry.
@@ -667,11 +675,14 @@ def pack_fact[
         DeliveryFailed,
         DeliveryRestored,
         SegmentCompacted,
+        CheckDefined,
     )
 ](event: E) -> list[tuple[int, bytes, E]]:
     """A fact the store appends on its own, as (record type, payload, event) per record."""
     if isinstance(event, SegmentCompacted):
         return [(RecordType.SEGMENT_COMPACTED, encode_segment_compacted(event), event)]
+    if isinstance(event, CheckDefined):
+        return [(RecordType.CHECK_DEFINED, encode_check_defined(event), event)]
     if isinstance(event, CheckQuarantined):
         return [(RecordType.CHECK_QUARANTINED, encode_check_quarantined(event), event)]
     if isinstance(event, DeliveryFailed):
@@ -1004,6 +1015,8 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
             yield Recorded(lsn, decode_scrapers_config_applied(payload))
         case RecordType.CHECK_QUARANTINED:
             yield Recorded(lsn, decode_quarantine_at(lsn, payload))
+        case RecordType.CHECK_DEFINED:
+            yield Recorded(lsn, decode_check_defined(payload))
         case RecordType.DELIVERY_FAILED:
             yield Recorded(lsn, decode_delivery_failed(payload))
         case RecordType.DELIVERY_RESTORED:

@@ -14,6 +14,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.audit import (
     AuditEntry,
+    CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
@@ -37,6 +38,10 @@ from gregoreo.facts.domain.checks.base import (
     Cause,
 )
 from gregoreo.facts.domain.checks.kinds import CAUSE_CODE, CODE_CAUSE
+from gregoreo.facts.infrastructure.check_fact_codec import (
+    decode_check_defined,
+    encode_check_defined,
+)
 from gregoreo.facts.infrastructure.event_log import (
     CODE_REASON,
     LOG_ID_SIZE,
@@ -81,9 +86,10 @@ from gregoreo.facts.infrastructure.wire import (
 # than by its format. 1: the first numbered format, the one where an alert
 # transition caused by a sample follows that sample's phase entries (kind
 # 13). 2: a Delivered names its notifications and has no position
-# (docs/adr/0082). Bumped with any change a reader of the previous one would misread;
+# (docs/adr/0082). 3: checks' definitions are entries (kind 14, docs/adr/0085).
+# Bumped with any change a reader of the previous one would misread;
 # no reader of an older number is kept (docs/adr/0042).
-AUDIT_FORMAT_VERSION = 2
+AUDIT_FORMAT_VERSION = 3
 
 
 class AuditKind(IntEnum):
@@ -104,6 +110,7 @@ class AuditKind(IntEnum):
     DELIVERY_RESTORED = 11
     SEGMENT_COMPACTED = 12
     SERIES_PHASE_CHANGED = 13
+    CHECK_DEFINED = 14
 
 
 _FLAG = struct.Struct("<B")  # 0: the write ends in this record; 1: it goes on
@@ -128,9 +135,9 @@ _TTL = struct.Struct("<qIQQ")
 # SCRAPING_LEADER_CHANGED: the WAL's change payload, then the causing sample's
 # LABELS and VALUE (NaN kept bit for bit). SCRAPERS_CONFIG_APPLIED: the WAL's payload.
 # SERIES_PHASE_CHANGED: phase_entry_codec.py.
-# CHECK_QUARANTINED, DELIVERY_FAILED, DELIVERY_RESTORED: the WAL's payloads,
-# as the facts' own records hold them (event_log.py). Why the WAL's payload
-# and not an audit-only layout: each fact already names everything by labels
+# CHECK_QUARANTINED, DELIVERY_FAILED, DELIVERY_RESTORED, CHECK_DEFINED: the WAL's
+# payloads, as the facts' own records hold them (event_log.py, check_fact_codec.py).
+# Why the WAL's payload and not an audit-only layout: each fact already names everything by labels
 # and strings, never IDs, so it reads on its own; a second format would be a
 # second codec to fuzz and to keep in step. Options were an audit layout
 # (e.g. leaving the error out to save bytes: the error is the point of the
@@ -154,6 +161,7 @@ _KINDS: dict[type, AuditKind] = {
     CheckQuarantinedEntry: AuditKind.CHECK_QUARANTINED,
     DeliveryFailedEntry: AuditKind.DELIVERY_FAILED,
     DeliveryRestoredEntry: AuditKind.DELIVERY_RESTORED,
+    CheckDefinedEntry: AuditKind.CHECK_DEFINED,
 }
 
 
@@ -164,8 +172,8 @@ def kind_of(entry: AuditEntry) -> AuditKind:
 def encode_body(entry: AuditEntry) -> bytes:
     """An entry's body, the bytes after SOURCE_LSN|KIND; never empty.
 
-    Config, forced retention, deliveries, both scraping facts and the three
-    problem facts as the WAL's own payloads and entries (event_log.py):
+    Config, forced retention, deliveries, both scraping facts, the three
+    problem facts and a check's definition as the WAL's own payloads and entries (event_log.py):
     already self-contained (a leader change names its cluster and replicas,
     not IDs), so one format, not two.
     ValueError for a number or a string the layout can't hold.
@@ -229,8 +237,10 @@ def encode_body(entry: AuditEntry) -> bytes:
                 return encode_check_quarantined(entry.fact)
             case DeliveryFailedEntry():
                 return encode_delivery_failed(entry.fact)
-            case DeliveryRestoredEntry():  # pragma: no branch (the fourteen kinds are every entry)
+            case DeliveryRestoredEntry():
                 return encode_delivery_restored(entry.fact)
+            case CheckDefinedEntry():  # pragma: no branch (the fifteen kinds are every entry)
+                return encode_check_defined(entry.defined)
 
     try:
         return _encode_body()
@@ -338,6 +348,8 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
                 entry = DeliveryFailedEntry(lsn, decode_delivery_failed(body))
             case AuditKind.DELIVERY_RESTORED:
                 entry = DeliveryRestoredEntry(lsn, decode_delivery_restored(body))
+            case AuditKind.CHECK_DEFINED:
+                entry = CheckDefinedEntry(lsn, decode_check_defined(body))
             case _:
                 raise WALCorrupted(f"unknown audit kind {kind}")
     except ValueError as error:

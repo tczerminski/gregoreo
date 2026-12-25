@@ -49,6 +49,7 @@ from typing import Literal
 
 from gregoreo.facts.domain.audit import (
     AuditEntry,
+    CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
@@ -489,7 +490,7 @@ def delta_fragments(
         freezes them all, and a delivery of a removed check's closing. None for
         a config (it changes the checks it names by way of their decisions and
         removals, each a fact of its own) or a fact of no check (drops, scraping facts,
-        compaction)."""
+        compaction), or a definition, which no page shows as a fact."""
         match entry:
             case TransitionEntry():
                 return [(entry.check, entry.group)]
@@ -512,6 +513,7 @@ def delta_fragments(
                 | ScrapingLeaderEntry()
                 | ScrapersConfigEntry()
                 | PhaseEntry()
+                | CheckDefinedEntry()
             ):
                 return []
 

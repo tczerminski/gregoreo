@@ -22,7 +22,8 @@ share only what is in this package.
   domain: the standard library and itself, nothing else
   (`tests/test_architecture.py`, `tests/test_check_purity.py`).
 - `infrastructure/`: the log's formats and their versions (the record
-  file, the segment's EVENTS, the snapshot, the `.col`, the catalog, the
+  file, the segment's EVENTS and the records of single facts, a check's definition
+  among them (`check_fact_codec.py`), the snapshot, the `.col`, the catalog, the
   audit), the medium they are written on (`medium.py`, `disk_medium.py`),
   the log's one reading (`open_log.py`, `OpenLog`, the files opened, and
   `log_reader.py`, `LogReader`, the replay, and `files_check.py`,

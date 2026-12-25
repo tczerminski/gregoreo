@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from gregoreo.facts.domain import (
+    CheckDefined,
     CheckQuarantined,
     CompactionFailed,
     ConfigApplied,
@@ -1876,6 +1877,7 @@ class TimeSeriesStore:
                     | DeliveryRestored()
                     | SeriesPhaseChanged()
                     | AlertChanged()
+                    | CheckDefined()
                 ) if is_observer(projection) or isinstance(projection, DecidingProjection):
                     continue  # as live: to plain projections only, never to a check
                 case SeriesPhaseChanged() | AlertChanged() if inert(
@@ -1915,8 +1917,8 @@ class TimeSeriesStore:
     def _dispatch(self, entry: Recorded[DomainEvent]) -> None:
         def _bystanders() -> list[Projection]:
             """The projections a fact about the store itself goes to (a problem fact, a
-            SegmentCompacted): every one that is neither an Observer nor a check."""
-            # One list for both cases in _dispatch, so they can't drift apart.
+            SegmentCompacted, a CheckDefined): every one that is neither an Observer nor a check."""
+            # One list for every such case in _dispatch, so they can't drift apart.
             # Checks are excluded by id as well, not only as Observers: every
             # check is one today, but "never to a check" should not rest on that.
             return [
@@ -2078,14 +2080,19 @@ class TimeSeriesStore:
                 # not a check (this, as the problem facts above): the same
                 # set live and on replay, since both come here.
                 _apply_to(_bystanders())
-            # No case for "none of these": the fourteen are every kind of
+            case CheckDefined():
+                # docs/adr/0085. What a check is, not what it saw: never to a
+                # check, which has its definition from the config and would
+                # else decide by one the log holds, in force or not.
+                _apply_to(_bystanders())
+            # No case for "none of these": the fifteen are every kind of
             # DomainEvent, the union every caller is typed against, and
             # every event comes from the log's decoders or the store's own
             # writes, which make nothing else. (The registry, which ran
             # first, ignores what it doesn't know: it guards nothing here.)
             case (
                 ConfigApplied() | RetentionForced()
-            ):  # pragma: no branch (the fourteen kinds are every event)
+            ):  # pragma: no branch (the fifteen kinds are every event)
                 # To every projection: rare (once per config change, once
                 # per forced deletion), and facts an audit projection may want.
                 # A config closes the quarantine of an identity it drops.

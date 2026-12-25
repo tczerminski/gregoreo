@@ -9,6 +9,7 @@ from collections.abc import Callable, Collection, Generator, Iterator, Sequence
 from typing import Protocol, runtime_checkable
 
 from gregoreo.facts.domain import (
+    CheckDefined,
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -119,6 +120,7 @@ class Log(ReadableLog, Protocol):
             DeliveryFailed,
             DeliveryRestored,
             SegmentCompacted,
+            CheckDefined,
         )
     ](self, event: E) -> list[Recorded[E]]: ...
     def check_fits(self, event: Delivered | DeliveryFailed) -> None:
@@ -250,6 +252,8 @@ class EventLog[Encoded](Log, Protocol):
     ValueError before anything is written; a ScrapersConfigApplied as one; a
     CheckQuarantined, DeliveryFailed or DeliveryRestored as one, or
     ValueError before anything is written if it doesn't fit one record; a
+    CheckDefined as one, or ValueError before anything is written if its
+    time is past an i64; a
     SegmentCompacted as one, or ValueError before anything is written if it
     names no closed segment of the manifest, or one compacted already, or
     not the sealed `.col`'s hash and size.

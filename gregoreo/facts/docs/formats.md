@@ -16,7 +16,7 @@ segment's snapshot, which comes right after its header, is refused by
 | File | What it holds | Module | Version | Decided in |
 |---|---|---|---|---|
 | any record file | records: a header (length, CRC) and a payload of at most 64 KiB, synced one by one; a torn tail is cut at recovery | `facts/infrastructure/wal.py` | none: the record frame is fixed | ADR [0003](../../../docs/adr/0003-sync-every-record-and-torn-tail-recovery.md), [0013](../../../docs/adr/0013-group-commit-one-record-per-batch.md) |
-| `wal/<start>.seg` | a segment: its header, its snapshot, then the facts as EVENTS records | `facts/infrastructure/event_log.py`, `facts/infrastructure/wire.py`, `facts/infrastructure/decision_codec.py` | none in its header | ADR [0025](../../../docs/adr/0025-segments-and-series-catalog.md), [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md) |
+| `wal/<start>.seg` | a segment: its header, its snapshot, then the facts as EVENTS records | `facts/infrastructure/event_log.py`, `facts/infrastructure/wire.py`, `facts/infrastructure/decision_codec.py`, `facts/infrastructure/check_fact_codec.py` | none in its header | ADR [0025](../../../docs/adr/0025-segments-and-series-catalog.md), [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md) |
 | the snapshot at a segment's start | the state a start needs, cut into payloads | `facts/infrastructure/snapshot_codec.py` | `_VERSION` | ADR [0027](../../../docs/adr/0027-snapshot-at-the-start-of-each-segment.md) |
 | `wal/<start>.col` | a closed segment compacted to columns, expanded back byte for byte | `facts/infrastructure/compacted.py`, `facts/infrastructure/column_codec.py` | `FORMAT_VERSION` | ADR [0040](../../../docs/adr/0040-compacted-segments.md) |
 | `series.<lsn>.catalog` | the series catalog | `facts/infrastructure/catalog.py` | none in its header | ADR [0025](../../../docs/adr/0025-segments-and-series-catalog.md) |
@@ -83,6 +83,25 @@ A `Delivered` over one record is written as several, each of whole deliveries. O
 over a record is cut into parts that repeat everything up to GROUP. Only the final part has
 LAST 1, and only that part delivers the notification. One whose fields up to GROUP leave no
 room for its largest receipt is not written: `TooLargeForTheLog`.
+
+## The CHECK_DEFINED record
+
+Record type 29 in a segment, and the body of the audit's kind 14, byte for byte the same
+(ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)). Little endian.
+
+| Field | Type | Meaning |
+|---|---|---|
+| SIGNATURE | `u8` | what caused the fact: 0, `reported`, the only one |
+| AT | `i64` | when it was written, ms since the epoch, wall clock |
+| LENGTH | `u16` | how many bytes of definition follow, at most 16,384 |
+| DEFINITION | bytes | the check's canonical definition, to the payload's end |
+
+The check's name and version are not stored: they are read from the definition, the version
+as the first 16 hexadecimal digits of its SHA-256. A payload is refused if its signature is
+another, if its length is not what follows, or if the bytes are no stored definition. Of the
+`semantics` implemented, that is what `check_of` accepts. Of another whole number from 1, it is
+canonical JSON within the same limits of size and nesting: an object with that `semantics` and
+a `name` of 1 to 255 bytes.
 
 ## What is owed, in a snapshot
 

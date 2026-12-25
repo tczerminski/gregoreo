@@ -5,22 +5,27 @@ the check's identity. Options were the check's fields as a binary layout (a seco
 form beside the hashed one, and a new layout for each operator), the bytes of the source file
 (the log would hold spellings, and nobody could check an identity with a SHA-256 tool), or
 the canonical bytes (chosen, docs/adr/0085). Cost: a JSON parser where the log is replayed,
-once per definition, never per sample, and the names of the keys in each one (145 bytes for
+for each definition, never per sample, and the names of the keys in each one (145 bytes for
 the smallest check).
 
 The bytes may come from outside the process and are trusted for good once they are written,
 so `check_of` takes one spelling of a definition and refuses every other, and raises
 `InvalidDefinition` and nothing else, whatever it is given.
+
+`CheckDefined` is the fact that holds a definition. It may be of semantics that are not
+implemented here, so it asks less of one than `check_of` does (`_name_in`).
 """
 
+import hashlib
 import json
 import math
-from typing import NoReturn, TypeIs
+from dataclasses import dataclass
+from typing import NoReturn, Self, TypeIs
 
 # The module, not its number: `check_of` reads EVALUATION_SEMANTICS when it runs, as
 # `Check.definition` does, so the two never answer with different numbers.
 from gregoreo.facts.domain.checks import check as check_module
-from gregoreo.facts.domain.checks.check import Check
+from gregoreo.facts.domain.checks.check import MAX_NAME_BYTES, Check
 from gregoreo.facts.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration, Samples
 
 # The limits of the check language standard (gregoreo/facts/docs/check-language.md, Section
@@ -55,10 +60,15 @@ class InvalidDefinition(ValueError):
 def canonical(check: Check) -> bytes:
     """The check's definition as bytes: JSON with its keys sorted, no spaces, all ASCII.
 
-    The one serializer. `Check.version` hashes what it returns. A `Check` may be a little
-    more than a definition may (an empty name, `-0.0`): `check_of` of these bytes tells.
+    `Check.version` hashes what it returns. A `Check` may be a little more than a definition
+    may (an empty name, `-0.0`): `check_of` of these bytes tells.
     """
-    return json.dumps(check.definition(), sort_keys=True, separators=(",", ":")).encode("ascii")
+    return _spelled(check.definition())
+
+
+def version_of(definition: bytes) -> str:
+    """The version of the check these bytes define: the first 16 hex digits of their SHA-256."""
+    return hashlib.sha256(definition).hexdigest()[:16]
 
 
 def check_of(definition: bytes) -> Check:
@@ -67,6 +77,82 @@ def check_of(definition: bytes) -> Check:
     The order of the refusals is part of what it does, so of two faults the same one is
     always named: the bytes, the JSON, the keys and their types, the limits, the spelling.
     """
+    return _check_in(_members(definition), definition)
+
+
+@dataclass(frozen=True, slots=True)
+class CheckDefined:
+    """A check was defined (docs/adr/0085): what `ConfigApplied` lists by identity, whole.
+
+    `at` is the writer's clock, as evidence: nothing is decided from it. `check` and
+    `version` are what `definition` says, or the fact is refused with a ValueError: a name
+    that is not its definition's would explain an alert by a rule that did not decide it.
+    """
+
+    check: str
+    version: str
+    definition: bytes
+    at: int
+
+    def __post_init__(self) -> None:
+        check, version = _name_in(self.definition), version_of(self.definition)
+        if (self.check, self.version) != (check, version):
+            raise ValueError(f"named {self.identity}, but its definition is {check}@{version}")
+
+    @classmethod
+    def of(cls, definition: bytes, at: int) -> Self:
+        """The fact that holds these bytes, named by them; `InvalidDefinition` if they are
+        no definition. They are parsed here for the name and once more where the fact
+        checks itself: definitions are few, and no way in goes past that check."""
+        return cls(_name_in(definition), version_of(definition), definition, at)
+
+    @property
+    def identity(self) -> str:
+        return f"{self.check}@{self.version}"
+
+
+def _name_in(definition: bytes) -> str:
+    """The name of the check a stored definition defines; `InvalidDefinition` if it is none.
+
+    Of the semantics implemented, a definition is exactly what `check_of` accepts. Of any
+    other number only the envelope is asked for: the canonical spelling, the limits of the
+    bytes, that number and a name. It was sound when it was written, and what its other keys
+    mean is that semantics' to say, so booleans and `-0.0` are read as they stand. Options
+    were `check_of` alone (a release that raises EVALUATION_SEMANTICS would take every
+    definition stored before it for damage, and refuse the log) or the validator of each
+    number there ever was. Cost: such a definition can be shown, and never run.
+    """
+    members = _members(definition)
+    semantics = members.get("semantics")
+    if not _is_int(semantics) or semantics < 1:
+        raise InvalidDefinition("'semantics' must be a whole number from 1")
+    if semantics == check_module.EVALUATION_SEMANTICS:
+        return _check_in(members, definition).name
+    name = members.get("name")
+    if not isinstance(name, str) or not 1 <= len(name.encode()) <= MAX_NAME_BYTES:
+        raise InvalidDefinition(f"'name' must be a string of 1 to {MAX_NAME_BYTES} bytes of UTF-8")
+    _refuse_another_spelling(members, definition)
+    return name
+
+
+def _is_int(value: object) -> TypeIs[int]:
+    return isinstance(value, int) and not isinstance(value, bool)  # `true` is no 1
+
+
+def _spelled(value: object) -> bytes:
+    """The one serializer: what `canonical` writes and what every spelling is held to."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
+
+
+def _refuse_another_spelling(value: object, definition: bytes) -> None:
+    """Written again, a definition is the bytes it came as."""
+    if _spelled(value) != definition:
+        raise InvalidDefinition("not the canonical spelling of this definition")
+
+
+def _members(definition: bytes) -> dict[str, object]:
+    """The JSON object in these bytes, within the limits of size and nesting; its keys and
+    its spelling are still to be checked. The one reading of a definition's bytes."""
 
     def _nesting() -> int:
         """How deep the brackets go, by the standard's rule: those in a string do not count."""
@@ -136,8 +222,24 @@ def check_of(definition: bytes) -> Check:
             raise InvalidDefinition("a string holds a lone surrogate") from None
         return value
 
-    def _is_int(value: object) -> TypeIs[int]:
-        return isinstance(value, int) and not isinstance(value, bool)  # `true` is no 1
+    # The bytes, before any parser: its recursion must not be what decides how deep is too
+    # deep (RecursionError is no refusal), nor its guess what the encoding is.
+    if len(definition) > MAX_DEFINITION_BYTES:
+        raise InvalidDefinition(f"longer than {MAX_DEFINITION_BYTES} bytes")
+    if _nesting() > MAX_NESTING:
+        raise InvalidDefinition(f"nested deeper than {MAX_NESTING}")
+    if definition.startswith(b"\xef\xbb\xbf"):
+        raise InvalidDefinition("starts with a byte order mark")
+
+    members = _parsed()
+    if not isinstance(members, dict):
+        raise InvalidDefinition("a definition is a JSON object")
+    return members
+
+
+def _check_in(members: dict[str, object], definition: bytes) -> Check:
+    """The check `members`, read from `definition`, define, by every rule `check_of` has past
+    the JSON."""
 
     def _debounce(key: str, value: object) -> tuple[str, int] | None:
         """A debounce's measure and number, before its limits; None for no debounce."""
@@ -162,21 +264,7 @@ def check_of(definition: bytes) -> Check:
             return Duration(_within(key, number, _MAX_MS))
         return Samples(_within(key, number, MAX_SAMPLES))
 
-    # The bytes, before any parser: its recursion must not be what decides how deep is too
-    # deep (RecursionError is no refusal), nor its guess what the encoding is.
-    if len(definition) > MAX_DEFINITION_BYTES:
-        raise InvalidDefinition(f"longer than {MAX_DEFINITION_BYTES} bytes")
-    if _nesting() > MAX_NESTING:
-        raise InvalidDefinition(f"nested deeper than {MAX_NESTING}")
-    if definition.startswith(b"\xef\xbb\xbf"):
-        raise InvalidDefinition("starts with a byte order mark")
-
-    # The JSON.
-    members = _parsed()
-
     # The keys, and the type of each.
-    if not isinstance(members, dict):
-        raise InvalidDefinition("a definition is a JSON object")
     if unknown := sorted(members.keys() - _KEYS - _OPTIONAL_KEYS):
         raise InvalidDefinition(f"unknown key {', '.join(map(repr, unknown))}")
     if missing := sorted(_KEYS - members.keys()):
@@ -234,7 +322,6 @@ def check_of(definition: bytes) -> Check:
     except ValueError as e:
         raise InvalidDefinition(str(e)) from None
 
-    # The spelling, last: written again, a definition is the bytes it came as.
-    if canonical(check) != definition:
-        raise InvalidDefinition("not the canonical spelling of this definition")
+    # The spelling, last.
+    _refuse_another_spelling(check.definition(), definition)
     return check

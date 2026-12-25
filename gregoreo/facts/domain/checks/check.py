@@ -1,4 +1,3 @@
-import hashlib
 import math
 import struct
 from collections.abc import Mapping, Sequence
@@ -286,9 +285,9 @@ class Check:
         # checks import only pure modules, and an attribute does the same.
         if self._version is None:
             # Here, not at the top: definition.py builds checks, so it imports this module.
-            from gregoreo.facts.domain.checks.definition import canonical
+            from gregoreo.facts.domain.checks.definition import canonical, version_of
 
-            self._version = hashlib.sha256(canonical(self)).hexdigest()[:16]
+            self._version = version_of(canonical(self))
         return self._version
 
     @property

@@ -49,7 +49,7 @@ checks alone say which one was in force when.
 - **The canonical bytes, the ones that are hashed (chosen).** JSON with its keys sorted, no
   spaces, all ASCII. The first 16 hexadecimal digits of their SHA-256 are the version, so any
   SHA-256 tool can check an identity against a record. Cost: a JSON parser where the log is
-  replayed, once per definition and never per sample, and the names of the keys in each record.
+  replayed, for each definition and never per sample, and the names of the keys in each record.
 
 The smallest check, `up@e1b2d5cd41b197ca`, is 145 bytes. Printed for a reader, it is:
 
@@ -137,6 +137,10 @@ in the WAL, the snapshots and the audit were sound when they were written.
 So the way in (the config; planned: the port) asks for the implemented semantics, and a stored
 definition of another number is still read, with its identity, and shown. It is never run.
 
+Both cases have one parser and one check of the spelling. So under another number a boolean and
+`-0.0` are read exactly as they stand, though semantics 1 has neither, and a number that no float
+can hold is refused, as it is under 1.
+
 Cost: of such a definition only the envelope is checked, not that its other keys mean anything.
 A reader that shows it must not count on them. The number may also be one of a later release,
 whose definitions an older one then reads instead of refusing.
@@ -221,7 +225,8 @@ identity with no definition in the log reads "definition not recorded".
 - A snapshot grows by the definitions in force. One `ConfigApplied` lists about 2,000 checks at
   most. At 250 bytes each that is about 0.5 MB at the start of each segment, and at the largest
   size a definition may have, about 33 MB.
-- A replay parses each definition it meets, and builds its check to compare the bytes.
+- A replay parses each definition it meets twice, to name the fact and to check the name, and
+  builds its check to compare the bytes.
 - An older data directory is refused by its audit's format number, untouched. No reader of the
   older formats is kept (ADR 0042).
 - When the definition takes the form of an expression tree (ADR 0057, planned), the record's

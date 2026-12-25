@@ -32,6 +32,7 @@ from typing import Literal, NotRequired, TypedDict, final
 
 from gregoreo.facts.domain.audit import (
     AuditEntry,
+    CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
@@ -290,14 +291,20 @@ type FactRow = (
 )
 """An audit entry as a row: one type per kind, told apart by `kind`."""
 
-NOT_FACT_ROWS: frozenset[type] = frozenset({PhaseEntry})
-"""The audit entry kinds that are no fact row: a series' lifecycle edges.
+NOT_FACT_ROWS: frozenset[type] = frozenset({PhaseEntry, CheckDefinedEntry})
+"""The audit entry kinds that are no fact row: a series' lifecycle edges and
+checks' definitions.
 
 An edge is written for every change of a series' phase, so edges come at
 sample rate and, as rows, would bury a check's own facts (its transitions,
 quarantines, deliveries). The series-phase fold shows them as lanes, on the
 read side, later. Options were a row per edge or a named exclusion; the
-exclusion was chosen. A reader that walks entries skips these kinds."""
+exclusion was chosen.
+
+A definition is shown where its check is, not as a row (docs/adr/0085): the
+config that puts the check in force is the row that says something changed.
+
+A reader that walks entries skips these kinds."""
 
 # What decided a decision, the one vocabulary of every `cause` the answers
 # show: "sample" (a sample moved a series), "config" (a config announced
@@ -500,8 +507,10 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
         case DeliveryRestoredEntry():
             # A DeliveryRestored says when, and nothing else.
             return {"kind": "delivery_restored", **_head(entry.fact.at, "wall")}
+        # Refused, not shown: neither is a fact row (NOT_FACT_ROWS).
+        case CheckDefinedEntry():
+            raise ValueError("a check's definition is no fact row")
         case PhaseEntry():  # pragma: no branch (every entry kind is a case)
-            # Refused, not shown: an edge is no fact row (NOT_FACT_ROWS).
             raise ValueError("a phase entry is no fact row")
 
 

@@ -237,12 +237,21 @@ flowchart LR
 
 Config comes from the user's repo and is applied at start (ADR 0026). A
 check's identity is `name@hash`, so a changed check is a new identity.
+What each one is goes to the log as a `CheckDefined`, its whole definition
+(ADR 0085). The log, the audit and every reader know the fact; that a start
+writes it, before the `ConfigApplied` that lists the check, is planned, and
+so are definitions and removals through the ingest port.
 
 ```mermaid
 flowchart LR
   dev([developer: commit to the config repo]):::actor --> start[start with a config]:::command
   start --> store[TimeSeriesStore]:::aggregate
   store --> applied[ConfigApplied]:::event
+  store -.-> defines{{"a configured check whose definition the log does not hold → define it, before the ConfigApplied"}}:::planned
+  defines -.-> defined[CheckDefined]:::event
+  client([client of the ingest port]):::planned -.-> define[define a check, remove a check]:::planned
+  define -.-> defined
+  define -.-> removal[a check's removal, as a fact]:::planned
   applied --> gone{{"identity gone, or open but not configured → close all its alerts"}}:::policy
   gone --> removed[CheckRemoved]:::event
   applied --> came{{"new identity → warm up on the retained log, announce what fires"}}:::policy
@@ -369,7 +378,7 @@ Every domain event except raw data outlives retention in `audit.log`:
 decisions with what decided them (the sample's labels and value, or the
 drop's reason and note), config changes, removed checks, drops, forced
 deletions, compactions (`SegmentCompacted`), deliveries, scraping leader changes with the sample that caused each
-(its stored labels and value), scrapers' configs, problem facts (a quarantine, delivery failed and
+(its stored labels and value), scrapers' configs, checks' definitions, problem facts (a quarantine, delivery failed and
 restored), and every
 event added later (`Escalated`, once it
 exists, is in by default). The store writes it after the WAL, synced,
@@ -392,7 +401,7 @@ Its progress comes back to `ingest` as a fact, and retention waits for it.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · ScrapingLeaderChanged · ScrapersConfigApplied · CheckQuarantined · DeliveryFailed · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
+  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · ScrapingLeaderChanged · ScrapersConfigApplied · CheckQuarantined · DeliveryFailed · DeliveryRestored · CheckDefined]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
   escalated[Escalated]:::planned --> keep
   decided[SeriesPhaseChanged · AlertChanged, recorded in the WAL: a PhaseEntry, audit kind 13, and the alert's TransitionEntry, at the sample's LSN]:::event --> keep
   keep --> auditlog[LogWriter: audit.log]:::aggregate
@@ -533,7 +542,7 @@ only the status page and the stream say it (ADR 0084).
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailed · DeliveryRestored · ScrapingLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted]:::event --> auditlog[audit.log, written by ingest]:::aggregate
+  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailed · DeliveryRestored · ScrapingLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted · CheckDefined]:::event --> auditlog[audit.log, written by ingest]:::aggregate
   auditlog --> follower[AuditFollower: whole writes, by offset, read-only]:::read
   second{{"second look: damage believed when seen again at the same place, then problem; an OSError never (a doubt, retried every poll)"}}:::policy --> follower
   follower --> view[ShardView: checks live, quarantined, dead; episodes; deliveries; Owed; Problems; timeline]:::read

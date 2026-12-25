@@ -2,6 +2,7 @@ from collections.abc import Callable, Collection, Generator, Iterator, Sequence
 from typing import override
 
 from gregoreo.facts.domain import (
+    CheckDefined,
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -50,6 +51,7 @@ class MemoryEventLog(EventLog[int]):
             DeliveryFailed,
             DeliveryRestored,
             SegmentCompacted,
+            CheckDefined,
         )
     ](self, event: E) -> list[Recorded[E]]:
         return [Recorded(self._next(), event)]

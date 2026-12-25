@@ -568,7 +568,8 @@ root [gotchas](../../../docs/gotchas.md).
   a log would replay with every decision decided but not recorded.
   Since a `Delivered` names its notifications (ADR
   [0082](../../../docs/adr/0082-delivered-names-its-notifications.md)) the snapshot is
-  version 7 and the audit format 2.
+  version 7 and the audit format 2. Since a check's definition is a fact (ADR
+  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)) the audit format is 3.
 - **What to do:** start such a shard from an empty data directory.
 - **Where:** `snapshot_codec._VERSION`, ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("Older logs are refused").

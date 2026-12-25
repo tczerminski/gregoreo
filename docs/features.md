@@ -421,7 +421,10 @@ what decided it (the sample's labels and value, or the drop's reason, note
 and series), configs and removed checks, drops (an operator's with every
 series' labels, a TTL sweep as a count and an ID range), forced deletions,
 deliveries, scraping leader changes with the sample that caused each (its stored
-labels and value) and scrapers' configs. Written after the WAL, one synced
+labels and value), scrapers' configs and checks' definitions (`CheckDefined`,
+ADR [0085](adr/0085-a-checks-definition-is-a-fact.md); planned: `ingest`
+writes one at a start for each check whose definition the log does not hold).
+Written after the WAL, one synced
 record per write, before the caller hears; a crash in between is caught up
 at the next start. `store.audit()` reads it, in order (ADR
 [0031](adr/0031-audit-log.md)).

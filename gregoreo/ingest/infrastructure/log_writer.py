@@ -17,6 +17,7 @@ from enum import Enum, auto
 from typing import ClassVar
 
 from gregoreo.facts.domain import (
+    CheckDefined,
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -347,6 +348,7 @@ class LogWriter:
             DeliveryFailed,
             DeliveryRestored,
             SegmentCompacted,
+            CheckDefined,
         )
     ](self, event: E) -> list[Recorded[E]]:
         """Write a fact; a drop's record(s) each followed by its catalog entry.
