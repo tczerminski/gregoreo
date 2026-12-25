@@ -34,7 +34,7 @@ NONE_OWED = Owed.Summary(0, 0)
 AT = 1_796_997_731_000  # 2026-12-11T14:02:11Z
 QUARANTINE_REMEDY = "fix the check and deploy a new definition, or re-arm it"
 DELIVERY_REMEDY = (
-    "fix the notifier or what it sends to; delivery resumes on its own, from the oldest owed"
+    "fix what deliver sends to, then start deliver again; it goes on from the oldest owed"
 )
 JSON = {"Content-Type": "application/json", "Cache-Control": "no-store"}
 
@@ -159,7 +159,7 @@ def test_a_failing_delivery_with_what_is_owed(owed: Owed.Summary, impact: str) -
     assert _row(delivery(917_100, "down"), owed) == {
         "id": 917100,
         "kind": "delivery_failed",
-        "subject": "notifier",
+        "subject": "deliver",
         "since": {"lsn": 917100, "at": "1970-01-01T00:00:01Z"},
         "cause": None,
         "error": "E: down",
@@ -176,7 +176,7 @@ def test_a_problem_of_a_kind_the_gateway_does_not_know() -> None:
     assert row == {
         "id": 9,
         "kind": "unknown",
-        "subject": "notifier",
+        "subject": "deliver",
         "since": {"lsn": 9, "at": "1970-01-01T00:00:01Z"},
         "cause": None,
         "error": "E: ?",
@@ -311,7 +311,7 @@ def test_a_real_ingest_with_both_problems(path: Path) -> None:
             {
                 "id": failing,
                 "kind": "delivery_failed",
-                "subject": "notifier",
+                "subject": "deliver",
                 "since": {"lsn": failing, "at": "2026-12-11T14:02:11Z"},
                 "cause": None,
                 "error": "RuntimeError: receiver is down",

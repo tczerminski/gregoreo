@@ -914,7 +914,7 @@ def _outage(store: TimeSeriesStore) -> ProblemOpen:
     """PROBLEM_OPEN of the log's newest DeliveryFailed."""
     lsn, fact = _events(store, DeliveryFailed)[-1]
     return ProblemOpen(
-        Problem(lsn, "delivery_failed", "notifier", lsn, fact.at, fact.error, None), 0
+        Problem(lsn, "delivery_failed", "deliver", lsn, fact.at, fact.error, None), 0
     )
 
 

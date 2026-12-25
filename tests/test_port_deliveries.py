@@ -145,7 +145,7 @@ def test_a_failure_then_a_delivery_as_a_client_hears_them(path: Path, medium: Me
         answer, _ = received(client)
         [opened_, one, two, three, closed, owed, four] = frames_of(answer)
         assert isinstance(opened_, ProblemOpen)
-        assert (opened_.problem.kind, opened_.problem.subject) == ("delivery_failed", "notifier")
+        assert (opened_.problem.kind, opened_.problem.subject) == ("delivery_failed", "deliver")
         assert opened_.problem.error.type == "OSError"
         assert opened_.problem.error.message == "no route"
         assert up_to([one, two, three, four]) == [2, 3, 4, 5]

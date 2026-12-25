@@ -280,5 +280,5 @@ def refusals(outcome: object) -> list[tuple[int, str]]:
 def delivery(
     fact: int, message: str = "down", kind: ProblemKind = "delivery_failed", alerts: int = 0
 ) -> ProblemOpen:
-    problem = Problem(fact, kind, "notifier", fact, 1_000, ErrorValue("E", message), None)
+    problem = Problem(fact, kind, "deliver", fact, 1_000, ErrorValue("E", message), None)
     return ProblemOpen(problem, alerts)

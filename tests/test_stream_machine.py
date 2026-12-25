@@ -230,7 +230,7 @@ class Told:
                 self.problems[lsn] = ProblemOpen(problem, held)
             case DeliveryFailed(error=error, at=at):
                 self._failing = lsn
-                problem = Problem(lsn, "delivery_failed", "notifier", lsn, at, error, None)
+                problem = Problem(lsn, "delivery_failed", "deliver", lsn, at, error, None)
                 self.problems[lsn] = ProblemOpen(problem, 0)
             case DeliveryRestored():
                 assert self._failing is not None

@@ -1201,7 +1201,7 @@ def test_the_shard_says_what_burns_and_what_is_broken(data: Path) -> None:
         {
             "id": failing.id,
             "kind": "delivery_failed",
-            "subject": "notifier",
+            "subject": "deliver",
             "since": {"lsn": failing.since_lsn, "at": "2025-12-06T05:46:40Z"},
             "cause": None,
             "error": "Unreachable: the pager is down",

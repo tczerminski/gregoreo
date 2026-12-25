@@ -261,11 +261,11 @@ def test_a_quarantine_of_an_identity_no_config_named_makes_a_check() -> None:
 # Delivery problems.
 
 
-def test_delivery_failed_and_restored_open_and_close_the_notifier_problem() -> None:
+def test_delivery_failed_and_restored_open_and_close_the_problem_of_deliver() -> None:
     failing = DeliveryFailedEntry(12, DeliveryFailed("cpu", "v1", WEB, 9, DOWN, 3_000))
     restored = DeliveryRestoredEntry(14, DeliveryRestored(4_000))
     view = fold(failing)
-    assert view.problems() == (Problem(12, "delivery_failed", "notifier", 12, 3_000, DOWN, None),)
+    assert view.problems() == (Problem(12, "delivery_failed", "deliver", 12, 3_000, DOWN, None),)
     view.apply(restored, 200)
     assert view.problems() == ()
     # About the receiver, the shard's one: no check's, no alert's.

@@ -111,7 +111,7 @@ def outage(medium: MemoryMedium, error: object = None, at: int | None = None) ->
     if error is not None:
         assert (fact.error, fact.at) == (error, at)
     return ProblemOpen(
-        Problem(entry.lsn, "delivery_failed", "notifier", entry.lsn, fact.at, fact.error, None), 0
+        Problem(entry.lsn, "delivery_failed", "deliver", entry.lsn, fact.at, fact.error, None), 0
     )
 
 
