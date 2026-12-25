@@ -401,6 +401,27 @@ def test_the_pages_of_what_is_owed_show_the_line_and_the_banner(
         assert f"oldest: {LONG_CHECK} · host=l" in owed["banner"]
 
 
+def test_the_quiet_line_is_muted_its_link_included(laid_out: list[dict[str, Any]]) -> None:
+    """A wait that is not overdue asks for nothing: a link in the links' own
+    colour would be the brightest thing in the section. The underline says
+    that it is one."""
+    pages = [m for m in laid_out if m["path"] == WAITING]
+    assert pages
+    for m in pages:
+        line = m["owed"]["line"]
+        assert line["color"] == m["tokens"]["muted"]
+        assert line["link"] == line["color"], (m["zone"], m["width"])
+        assert line["decoration"] == "underline"
+
+
+def test_the_quiet_line_stands_10_px_under_what_is_above_it(
+    laid_out: list[dict[str, Any]],
+) -> None:
+    lines = [m["owed"]["line"] for m in laid_out if m["path"] == WAITING]
+    assert lines
+    assert {line["margin"] for line in lines} == {"10px 0px 0px"}
+
+
 def test_no_text_runs_out_of_its_box(laid_out: list[dict[str, Any]]) -> None:
     found = [
         (m["path"], m["zone"], m["width"], o["what"], o["client"], o["scroll"])
