@@ -18,9 +18,17 @@ Cost: a few lines that say the same thing twice.
 """
 
 import struct
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
 
+from gregoreo.facts.domain.checks.check import MAX_NAME_BYTES
+from gregoreo.facts.domain.delivery import (
+    NotificationName,
+    Receipt,
+    ReportedDelivery,
+    ReportedFailure,
+)
 from gregoreo.facts.domain.events import ErrorValue, QuarantineCause
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.owed import Owed
@@ -37,6 +45,8 @@ from gregoreo.facts.domain.port import (
     ProblemOpen,
     Refusal,
     RefusalCode,
+    ReportedDelivered,
+    ReportedDeliveryFailed,
     Samples,
     StreamEnded,
 )
@@ -51,12 +61,17 @@ OPENING = b"GREG\x01\0\0\0"
 MAX_TEXT_BYTES = 256
 MAX_TEXTS = 100
 
+# The most receipts of one delivery. With the bounds on its texts, every delivery fits a
+# frame.
+MAX_RECEIPTS = 16
+
 
 class _Kind(IntEnum):
-    """KIND. DELIVERED (2) and DELIVERY_FAILED (3) are planned: not here, so they
-    are refused as any unknown kind is."""
+    """KIND."""
 
     SAMPLES = 1
+    DELIVERED = 2
+    DELIVERY_FAILED = 3
     LABELLED_SAMPLES = 4
     ACKNOWLEDGED = 128
     STREAM_ENDED = 129
@@ -65,7 +80,7 @@ class _Kind(IntEnum):
     OWED = 132
 
 
-_FROM_CLIENT = (_Kind.SAMPLES, _Kind.LABELLED_SAMPLES)
+_FROM_CLIENT = (_Kind.SAMPLES, _Kind.DELIVERED, _Kind.DELIVERY_FAILED, _Kind.LABELLED_SAMPLES)
 _FROM_INGEST = tuple(kind for kind in _Kind if kind not in _FROM_CLIENT)
 
 # ABOUT of PROBLEM_OPEN is a place in this tuple. "unknown" is not in it: it is
@@ -103,7 +118,7 @@ def head(first: bytes, *, from_ingest: bool = False) -> Head:
     than the limit is never read. The rest is judged by who reads:
 
     - `ingest` reads what a client sent. KIND is next, and any kind but a client's
-      two is code 2, `ingest`'s own kinds included.
+      four is code 2, `ingest`'s own kinds included.
     - A client reads what `ingest` sent (`from_ingest=True`). KIND is not judged:
       a new kind does not change VERSION and a client skips one it does not know,
       for which it needs LENGTH.
@@ -150,9 +165,11 @@ class _Body:
         self._at += size
         return self._data[start : self._at]
 
-    def text(self) -> str:
-        """A `str`: LENGTH u16, then UTF-8."""
+    def text(self, most: int = 0xFFFF) -> str:
+        """A `str` of at most `most` bytes: LENGTH u16, then UTF-8."""
         (length,) = struct.unpack("<H", self.take(2))
+        if length > most:
+            raise BadFrame(EndCode.BAD_BODY, f"a string of {length} bytes, over {most}")
         try:
             return self.take(length).decode()
         except UnicodeDecodeError:
@@ -196,6 +213,39 @@ def decode(head: Head, rest: bytes) -> Frame:
             labels, tuple(struct.unpack("<qd", body.take(16)) for _ in range(count))
         )
 
+    def notification() -> NotificationName:
+        about, fact = struct.unpack("<BQ", body.take(9))
+        if about > 1:
+            raise BadFrame(EndCode.BAD_BODY, f"a notification about {about}")
+        check, version = body.text(MAX_NAME_BYTES), body.text(MAX_NAME_BYTES)
+        return NotificationName(check, version, None if about else Labels(body.labels()), fact)
+
+    def delivery() -> ReportedDelivery:
+        name = notification()
+        at, count = struct.unpack("<qI", body.take(12))
+        if count > MAX_RECEIPTS:
+            raise BadFrame(EndCode.BAD_BODY, f"{count} receipts, over {MAX_RECEIPTS}")
+        receipts = (
+            Receipt(body.text(), body.text(), body.text(), body.text()) for _ in range(count)
+        )
+        return ReportedDelivery(name, at, tuple(receipts))
+
+    def failure() -> ReportedFailure:
+        name = notification()
+        (at,) = struct.unpack("<q", body.take(8))
+        return ReportedFailure(name, at, ErrorValue(body.text(), body.text()))
+
+    def reported[Fact](fact: Callable[[], Fact]) -> tuple[Fact, ...]:
+        """COUNT u32, then that many facts."""
+        (count,) = struct.unpack("<I", body.take(4))
+        # The bounds of a receipt's fields and of an error's texts, and the order of a
+        # group's labels, are the facts' own rules, checked by the facts' types as in
+        # `problem_open`.
+        try:
+            return tuple(fact() for _ in range(count))
+        except ValueError as refused:
+            raise BadFrame(EndCode.BAD_BODY, str(refused)) from None
+
     def refusal(index: int) -> Refusal:
         place, code = struct.unpack("<IH", body.take(6))
         text = body.text()
@@ -237,6 +287,10 @@ def decode(head: Head, rest: bytes) -> Frame:
             while body.left():
                 series.append(labelled_series())
             frame = LabelledSamples(tuple(series))
+        case _Kind.DELIVERED:
+            frame = ReportedDelivered(reported(delivery))
+        case _Kind.DELIVERY_FAILED:
+            frame = ReportedDeliveryFailed(reported(failure))
         case _Kind.ACKNOWLEDGED:
             up_to, series_count, refused_count = struct.unpack("<QII", body.take(16))
             ids = tuple(struct.unpack("<II", body.take(8)) for _ in range(series_count))
@@ -263,14 +317,17 @@ def decode(head: Head, rest: bytes) -> Frame:
     return frame
 
 
-def decode_reported(head: Head, rest: bytes) -> Samples | LabelledSamples:
+def decode_reported(
+    head: Head, rest: bytes
+) -> Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed:
     """`decode` for `ingest`, which takes only what a client reports; BadFrame (code 2)
     for any other kind, whatever its body. `head` refuses those before the rest is read;
     here the type says so too."""
     # The `isinstance` is for the type checker, to which `decode` returns any frame. It is
     # never false once the kind is a client's.
     if head.kind in _FROM_CLIENT and isinstance(
-        frame := decode(head, rest), Samples | LabelledSamples
+        frame := decode(head, rest),
+        Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed,
     ):
         return frame
     raise BadFrame(EndCode.UNKNOWN_KIND, f"kind {head.kind} is not one a client sends")
@@ -283,7 +340,8 @@ def decode_told(
     skip, whatever its body: one this version does not know, or a client's own."""
     # The `isinstance` is for the type checker, as in `decode_reported`.
     if head.kind in _FROM_INGEST and not isinstance(
-        frame := decode(head, rest), Samples | LabelledSamples
+        frame := decode(head, rest),
+        Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed,
     ):
         return frame
     return None
@@ -294,15 +352,18 @@ def encode(frame: Frame) -> bytes:
 
     ValueError or struct.error for a frame the page does not allow (an empty block,
     columns of two lengths, a number out of its field, a string over 65,535 bytes,
-    a BODY over the limit, a problem of kind "unknown"). That is a bug of the
+    a check's name or version over 255, more than 16 receipts, a BODY over the limit,
+    a problem of kind "unknown"). That is a bug of the
     caller, and sending the bytes would end a stream that other facts share.
 
     Not checked: how the fields agree with each other or with the stream (the places
     of refusals, a REPLICA with ID 0). That is the caller's.
     """
 
-    def text(value: str) -> bytes:
+    def text(value: str, most: int = 0xFFFF) -> bytes:
         raw = value.encode()
+        if len(raw) > most:
+            raise ValueError(f"a string of {len(raw)} bytes, over {most}")
         return struct.pack("<H", len(raw)) + raw
 
     def labels(pairs: tuple[tuple[str, str], ...]) -> bytes:
@@ -325,6 +386,31 @@ def encode(frame: Frame) -> bytes:
         samples = (struct.pack("<qd", time, value) for time, value in of.samples)
         count = struct.pack("<I", len(of.samples))
         return b"".join((labels(of.labels), count, *samples))
+
+    def notification(of: NotificationName) -> bytes:
+        return b"".join(
+            (
+                struct.pack("<BQ", of.group is None, of.lsn),
+                text(of.check, MAX_NAME_BYTES),
+                text(of.version, MAX_NAME_BYTES),
+                b"" if of.group is None else labels(of.group.pairs),
+            )
+        )
+
+    def delivery(of: ReportedDelivery) -> bytes:
+        if len(of.receipts) > MAX_RECEIPTS:
+            raise ValueError(f"{len(of.receipts)} receipts, over {MAX_RECEIPTS}")
+        fields = (
+            text(field)
+            for told in of.receipts
+            for field in (told.recipient, told.channel, told.target, told.reference)
+        )
+        counted = struct.pack("<qI", of.at, len(of.receipts))
+        return b"".join((notification(of.name), counted, *fields))
+
+    def failure(of: ReportedFailure) -> bytes:
+        at = struct.pack("<q", of.at)
+        return b"".join((notification(of.name), at, text(of.error.type), text(of.error.message)))
 
     def refusal(index: int, of: Refusal) -> bytes:
         # The bounds on the texts are kept here and not by whoever refuses: an
@@ -360,6 +446,12 @@ def encode(frame: Frame) -> bytes:
                 return _Kind.SAMPLES, b"".join(map(block, blocks))
             case LabelledSamples(series):
                 return _Kind.LABELLED_SAMPLES, b"".join(map(labelled_series, series))
+            case ReportedDelivered(deliveries):
+                count = struct.pack("<I", len(deliveries))
+                return _Kind.DELIVERED, count + b"".join(map(delivery, deliveries))
+            case ReportedDeliveryFailed(failures):
+                count = struct.pack("<I", len(failures))
+                return _Kind.DELIVERY_FAILED, count + b"".join(map(failure, failures))
             case Acknowledged(up_to, ids, refused):
                 counts = struct.pack("<QII", up_to, len(ids), len(refused))
                 pairs = (struct.pack("<II", series_id, replica) for series_id, replica in ids)

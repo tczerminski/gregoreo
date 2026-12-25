@@ -29,7 +29,7 @@ names the earlier facts that caused it. A derived fact (decided while
 another fact was applied) cites a trigger in the same record (today
 `BACK`, a decision's sample) and, for kinds that need them, context roles
 further back (an escalation's `awaited_since`); a reported fact
-(reported by a client of the ingest port, such as a planned `Delivered`) has no
+(reported by a client of the ingest port, such as a `Delivered`) has no
 trigger, only context roles (the notification it delivered). A sample is
 a root. Evidence (a debounce window), the definition in force and actors
 are not edges. Today only a decision's edge to its sample is recorded;
@@ -79,8 +79,8 @@ older sample is refused as late (`OutOfOrderSample`), live and after a
 restart alike.
 
 The ingest port, on a Unix domain socket (`--socket`), is the only way in: a client
-reports samples in frames. `PortServer` reads them, and a `Stream`, one per connection,
-makes each frame one `append_batch`
+reports samples in frames, or deliveries (section 2). `PortServer` reads them, and a
+`Stream`, one per connection, makes each frame of samples one `append_batch`
 ([port.md](../gregoreo/facts/docs/port.md), ADR 0079). Before it acknowledges a
 frame, the `Stream` tells its client what changed in the open problems and in what
 is owed (section 8).
@@ -124,7 +124,7 @@ flowchart LR
   reporter([client of the ingest port]):::actor --> portserver{{"serve, PortServer: one whole frame per client in turn; a client with an unsent acknowledgement is not read; the log fails → exit 70 at once, no acknowledgement"}}:::policy
   gatewayhttp --> gateway{{"IngestStream (gateway): a request → frames, one in flight; all settled → accepted or some refused; an end, silence or a dropped series → unsettled, the sender repeats; a blamed frame → never sent again"}}:::policy
   gateway --> portserver
-  portserver --> stream{{"Stream: each frame one append_batch; samples by id get their labels back; a frame that does not follow the page → the stream ends, nothing written"}}:::policy
+  portserver --> stream{{"Stream: each frame of samples one append_batch; samples by id get their labels back; a frame that does not follow the page → the stream ends, nothing written"}}:::policy
   stream --> append[append_batch]:::command
   append --> scraping{{"scraping cluster: the leader's sample → accept, replica label removed; no leader, or the leader silent past failover_timeout → elect the sender; another replica's → drop, acknowledged as settled"}}:::policy
   scraping --> leaders[ScrapingLeaders]:::aggregate
@@ -167,7 +167,8 @@ Which notifications still have to go out is one machine, `Owed`, by the
 notification's name ([owed.md](../gregoreo/facts/docs/owed.md), ADR 0082). `ingest`
 feeds it with the WAL's facts, `query` and `deliver` with the audit's. A delivery
 enters by two commands of the store only, `report_delivered` and
-`report_delivery_failed`; the round is a loop that calls them.
+`report_delivery_failed`. The round is a loop that calls them, and a `Stream` of the ingest
+port calls them for a client's frame.
 
 `deliver` exists, minimal (ADR 0065): its `Deliverer` follows `audit.log`
 read-only, through its `AuditSource` port, folds each poll into `Owed`, and
@@ -205,6 +206,9 @@ flowchart LR
   notifier -. failed .-> reportfailed[report_delivery_failed]:::command
   reportfailed --> retry{{"not delivered → stays owed, sent again next round; while no delivery problem is open, also writes DeliveryFailed (section 8)"}}:::policy
   retry --> deliver
+  client([client of the ingest port]):::actor --> stream{{"Stream: a frame of DELIVERED or DELIVERY_FAILED → one report; not owed → refused, 13; too large for the log → refused, 12, and stays owed"}}:::policy
+  stream --> reportdelivered
+  stream --> reportfailed
   delivered --> escalate{{"escalation check over delivery facts: no ack within N wall-clock ticks → escalate"}}:::planned
   ticks[WallClockTicked, reported by deliver]:::planned --> escalate
   escalate --> escalated[Escalated]:::planned
@@ -219,7 +223,8 @@ flowchart LR
   auditowed --> journalit{{"whenever a poll is folded → journal what is still owed after the journal's last audit position"}}:::policy
   journalit --> journal[Journal: one synced line per notification]:::read
   journal --> reader([reader of the journal: the end-to-end test, an operator]):::actor
-  journal -.-> reported[Delivered, reported through the ingest port over UDS]:::planned
+  journal -.-> reported[deliver reports it through the ingest port]:::planned
+  reported -.-> stream
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000

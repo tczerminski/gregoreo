@@ -14,7 +14,7 @@ shard per process, one `ingest` per data directory.
 - `application/`: the store (`store.py`, `TimeSeriesStore`), its port to the
   log (`ports.py`), a batch's
   admission (`admission.py`), the checks' decisions on it (`deciding.py`),
-  the ingest port's side of one connection, each frame a batch (`stream.py`,
+  the ingest port's side of one connection, each frame one call of the store (`stream.py`,
   `Stream`),
   delivery inside `ingest` with its `Notifier` port (`delivery.py`), and
   the shard's config (`config.py`, `load_config`).
@@ -62,12 +62,14 @@ so it needs the codec as long as `ingest` does either. Two more are in
 - In: the ingest port on a Unix domain socket, the only way in. Its protocol is
   [port.md](../facts/docs/port.md) (why it is so: ADR
   [0079](../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md)). It takes samples,
-  which the [gateway](../gateway/README.md) reports for the senders that speak HTTP.
-  Planned: the other processes report their facts through it.
+  which the [gateway](../gateway/README.md) reports for the senders that speak HTTP, and
+  deliveries, which nobody reports yet.
+  Planned: `deliver` does, and the other processes report their facts through it.
 - Inside, for delivery: `report_delivered` and `report_delivery_failed` of the store, the
   only way a delivery enters the log (ADR
   [0082](../../docs/adr/0082-delivered-names-its-notifications.md)). The delivery round
-  calls them.
+  calls them, and so does the ingest port. Each refuses by itself a report that names nothing
+  owed or that no record can hold.
 - Out: the `Notifier` port. `ingest` runs with `Refusing`, so every alert
   stays owed and the gateway's `/status` shows `delivery_failed` (ADR 0039).
 - Inside: the store's log port, `EventLog[Encoded]`

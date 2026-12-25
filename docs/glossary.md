@@ -346,7 +346,7 @@ future Wasm plugins and the Rust port too. →
 [`tests/test_check_purity.py`](../tests/test_check_purity.py)
 
 **Check identity (`name@version`).** What a running check is known by: its
-name and a 16-hex-char hash of its definition (`Check.identity`). Change any
+name, at most 255 bytes of UTF-8 (`MAX_NAME_BYTES`), and a 16-hex-char hash of its definition (`Check.identity`). Change any
 parameter and it is a new identity, which starts fresh. Not the name alone:
 two versions of `cpu_high` are two identities. The threshold is held as a
 float (`Check.threshold`), the one value the version hashes and `evaluate`
@@ -739,8 +739,8 @@ segment. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-st
 
 **Deliver (`gregoreo/deliver`).** The process that follows `audit.log`
 read-only and hands each *audited notification* to its *notification
-sink*, today the *journal*. Minimal: it reports no `Delivered` yet, as the
-*ingest port* takes only samples, so `ingest` keeps its `Refusing`
+sink*, today the *journal*. Minimal: it reports nothing through the
+*ingest port* yet, so `ingest` keeps its `Refusing`
 notifier. → [gregoreo/deliver](../gregoreo/deliver/README.md), [ADR 0065](adr/0065-one-directory-per-process.md)
 
 **Deliverer (`Deliverer`).** `deliver`'s use case: each `poll` reads its
@@ -1086,8 +1086,8 @@ mismatch. → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
 **Ingest port (`PortServer`, `listen`).** `ingest`'s
 one inbound port and the only way in, on a Unix domain socket (`--socket`): clients report facts,
 which `ingest` writes to the WAL or refuses. A connection is a *stream* of
-*frames*, and each frame becomes a batch for the store. It takes samples today.
-Planned: the other kinds (deliveries, check definitions, wall-clock ticks, TTL
+*frames*, and each frame becomes one call of the store. It takes samples and
+*reported deliveries* today. Planned: the other kinds (check definitions, wall-clock ticks, TTL
 drops), each validated its own way. Its client for the senders' HTTP is the *gateway*.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [`port_server.py`](../gregoreo/ingest/adapters/port/port_server.py),
@@ -1672,10 +1672,11 @@ one-cause case of ADR 0067, under its kept code name.
 **Refusal (`port.Refusal`, `port.RefusalCode`).** What a client of the *ingest
 port* is told of a *reported fact* that `ingest` will not accept as sent: its place
 in the *frame*, a code and a text. Clients act on the code only. Permanent, except
-for a dropped series' id. Not a *bad frame*. Inside `ingest` a refused sample is an
+for a dropped series' id. Not a *bad frame*. Inside `ingest` a refused fact is an
 error with a type of its own, and `refusal_code` gives the code of each: what the
 log cannot hold is
-`LabelTooLong`, `TooManyLabels`, `TimeOutOfRange` or `TooLargeForTheLog`.
+`LabelTooLong`, `TooManyLabels`, `TimeOutOfRange` or `TooLargeForTheLog`, and a delivery
+of what is not *owed* is `NotOwed`.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
 
@@ -1747,14 +1748,16 @@ once. → [ADR 0041](adr/0041-codec-corpus.md)
 **Reported delivery (`ReportedDelivery`, `ReportedFailure`).** What a sender tells the
 store of one *notification*: that it went out, with the *receipts*, or that sending it
 failed. `report_delivered` and `report_delivery_failed` take them, write the facts and
-return the places of those that name nothing *owed*. It names no state: `ingest` has
-it. Today only `ingest`'s own *delivery round* reports.
+return the place and the error of each refused: one that names nothing *owed*, or that no
+record can hold. It names no state: `ingest` has it. On the *ingest port* a frame of them is
+DELIVERED (`ReportedDelivered`) or DELIVERY_FAILED (`ReportedDeliveryFailed`). Today only
+`ingest`'s own *delivery round* reports.
 → [`delivery.py`](../gregoreo/facts/domain/delivery.py), [ADR 0082](adr/0082-delivered-names-its-notifications.md)
 
 **Reported fact.** A *fact* a client reports through the *ingest port*, as against
 one `ingest` derives while it applies another. `ingest` writes it or refuses it (a
-*refusal*). It has no *trigger*, only *context*. Today samples; planned: deliveries,
-check definitions, ticks, drops, acknowledgements of alerts.
+*refusal*). It has no *trigger*, only *context*. Today samples and
+deliveries; planned: check definitions, ticks, drops, acknowledgements of alerts.
 → [ADR 0067](adr/0067-facts-form-a-causal-dag.md), [ADR 0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md)
 
 **Retained segments (`RetainedSegments`).** The segments a log holds, oldest

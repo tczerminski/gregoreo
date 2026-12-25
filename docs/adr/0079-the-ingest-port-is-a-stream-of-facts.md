@@ -1,8 +1,9 @@
 # 79. The ingest port is a stream of reported facts
 
-- Status: Accepted; the kinds DELIVERED and DELIVERY_FAILED are planned; amended
+- Status: Accepted; amended
   2026-12-24 by [0080](0080-the-gateway.md): the order a gateway keeps, and what it looks
-  labels up by; amended 2026-12-25: HTTP is gone from `ingest`, and the port is the only way in
+  labels up by; amended 2026-12-25: HTTP is gone from `ingest`, and the port is the only way in;
+  amended 2026-12-25: `ingest` takes DELIVERED and DELIVERY_FAILED
 - Date: 2026-12-24
 - Amends: [0037](0037-labels-normalized-at-ingest.md) (where the label rules
   live), [0044](0044-the-check-language-and-the-config-compiler.md)
@@ -334,3 +335,14 @@ record that changes:
   `gregoreo/ingest/adapters/port/serving.py`, beside `PortServer`, and takes it by its own
   type: `IngestPort` is gone.
 - "Two ways in, for now" no longer holds: no slow HTTP sender holds up the port's clients.
+
+## Amended 2026-12-25: deliveries go through the port
+
+`ingest` takes the kinds DELIVERED and DELIVERY_FAILED. A frame of either is one call of the
+store's `report_delivered` or `report_delivery_failed`
+(ADR [0082](0082-delivered-names-its-notifications.md)), so 500 notifications sent together
+are one record and not 500. What is refused, and why, is in that record.
+
+The labels of a notification's group are held to their order, unlike those of a sample. They
+are a copy of what the audit says, so one that differs is a bug of the client, and ends the
+stream. Sorting them instead would hide it.

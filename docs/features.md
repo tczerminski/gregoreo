@@ -185,9 +185,9 @@ How to run it, and what to expect when `ingest` is slow or down:
 
 ### The ingest port
 
-`ingest` takes samples on a Unix domain socket, made at `--socket PATH`, and in no other
-way. The gateway is a client of it, and any process of the same user can be. A client
-opens a connection and sends frames of samples, the first time with a series' labels, then by the id it was told. It does not wait
+`ingest` takes samples, and reports of deliveries, on a Unix domain socket, made at
+`--socket PATH`, and in no other way. The gateway is a client of it, and any process of the
+same user can be. A client opens a connection and sends frames of samples, the first time with a series' labels, then by the id it was told. It does not wait
 for one frame to be acknowledged before it sends the next. An acknowledgement says
 up to which sample everything is settled: synced to the log with the checks'
 decisions, or refused, with a code per refused sample. Before it, the client is told
@@ -204,8 +204,9 @@ what changed in `ingest`'s open problems and in what it still owes.
   not written twice.
 - The socket is mode 0600, for the user `ingest` runs as. Its directory should be one
   that only this user can write.
-
-Reports of deliveries through the port are planned.
+- A delivery or a failed one is reported by the notification's name. One that is not owed is
+  refused, and so is one too large for the log, which stays owed. `deliver` does not report
+  through the port yet.
 
 ### Pointing Prometheus and vmagent at gregoreo
 

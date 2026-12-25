@@ -3,8 +3,7 @@
 > Version 1. The Python side reads and writes its frames with
 > `facts/infrastructure/port_codec.py`; any other implementation is written from
 > this page and its vectors. `ingest` listens when it is started with
-> `--socket`. DELIVERED and DELIVERY_FAILED are planned: they are described
-> here, but until `ingest` takes them either one is an unknown kind (code 2).
+> `--socket`.
 
 The port is the one way into `ingest`. A client (the gateway, `deliver`) opens
 a connection and reports facts, one after another. `ingest` decides which of
@@ -123,8 +122,8 @@ again on a new stream (see "When the stream ends") or left to their source.
 | Kind | Name | From |
 |---|---|---|
 | 1 | SAMPLES | client |
-| 2 | DELIVERED (planned) | client |
-| 3 | DELIVERY_FAILED (planned) | client |
+| 2 | DELIVERED | client |
+| 3 | DELIVERY_FAILED | client |
 | 4 | LABELLED_SAMPLES | client |
 | 128 | ACKNOWLEDGED | `ingest` |
 | 129 | STREAM_ENDED | `ingest` |
@@ -215,7 +214,7 @@ sample, so labels alone define nothing.
 Each sample is one fact, numbered series by series. The same labels may stand in
 a frame more than once.
 
-### DELIVERED (2), planned
+### DELIVERED (2)
 
 COUNT `u32`, then COUNT facts. Each says that one notification went out:
 
@@ -240,16 +239,24 @@ Any other ABOUT is code 4. FACT is copied from the audit and never interpreted
 by the client. It is an LSN today, and `ingest` relies on its order. Several
 notifications can share it, so only all the fields together name one.
 
+GROUP is copied from the audit too: in the order of its names' bytes, no name twice, and
+empty for a check that groups by nothing. Unlike the labels of a sample, which `ingest`
+judges as their sender gave them, one out of order or with a repeated name is code 4: only a
+bug makes it.
+
 The state the alert reached is not sent. `ingest` knows it from what it owes
 and writes it into the fact.
 
 RECIPIENT, CHANNEL, TARGET and REFERENCE are at most 1,024 bytes each, CHECK and
 CHECK_VERSION at most 255, and RECEIPT_COUNT at most 16; more is code 4. So every
-`Delivered` fits a frame. It is never refused for its size: `ingest` writes a
-large one across several records. Otherwise a notification that went out could
-never be recorded, and would be sent again at every start.
+delivery fits a frame. No check has a longer name: `ingest` does not start with one.
 
-### DELIVERY_FAILED (3), planned
+`ingest` writes a large delivery across several records, cut between receipts. One is too
+large all the same when its name leaves no room in a record for its largest receipt, which
+takes a GROUP of about 60 KiB. It is refused with code 12, the facts beside it are taken, and
+the notification stays owed. Reported with smaller receipts, it is accepted.
+
+### DELIVERY_FAILED (3)
 
 COUNT `u32`, then COUNT facts. Each says that sending one notification failed:
 
@@ -263,7 +270,8 @@ COUNT `u32`, then COUNT facts. Each says that sending one notification failed:
 The client cuts the two texts. A longer one is code 4.
 
 `ingest` writes only the first failure of an outage. The others are settled
-without a write.
+without a write. So only one that would be written can be too large for the log (code 12);
+the next one that is owed then takes its place.
 
 ### ACKNOWLEDGED (128)
 
@@ -325,12 +333,12 @@ fits a frame: a refusal without a text takes 8 bytes and no fact takes fewer tha
 | 9 | too old | both kinds of samples |
 | 10 | too far in the future | both kinds of samples |
 | 11 | a time the log cannot hold | both kinds of samples |
-| 12 | too large for the log | both kinds of samples |
+| 12 | too large for the log | both kinds of samples, DELIVERED, DELIVERY_FAILED |
 | 13 | the notification is not owed | DELIVERED, DELIVERY_FAILED |
 | 14 | the series was dropped, its id is no longer in use | SAMPLES |
 
 A refusal is permanent, also with a code the client does not know, except code
-14. Code 13 is
+14. Whether a notification is owed (13) is judged before the size (12). Code 13 is
 what a repeated `Delivered` gets: `ingest` cannot tell "already delivered" from
 "never owed", as it does not keep every delivery for ever. `deliver` treats the
 notification as done.

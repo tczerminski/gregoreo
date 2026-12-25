@@ -309,9 +309,9 @@ entry that spans packages stays here.
 - **What happens:** `/status` goes on saying `delivery_failed`, and the
   notification stays owed in `ingest`, while `deliver`'s journal holds
   its line.
-- **Why:** `deliver` reads the audit and reports nothing back: the ingest
-  port takes only samples yet, and no CLI is a way in, so no `Delivered` is
-  written and `ingest` keeps its `Refusing` notifier. The two processes
+- **Why:** `deliver` reads the audit and reports nothing back yet, though the
+  ingest port takes such reports, and no CLI is a way in. So no `Delivered` is
+  written, and `ingest` keeps its `Refusing` notifier. The two processes
   each tell the truth about their own side.
 - **Where:** ADR [0065](adr/0065-one-directory-per-process.md) ("The gap,
   said plainly"), [gregoreo/deliver](../gregoreo/deliver/README.md).
