@@ -765,7 +765,7 @@ class TimeSeriesStore:
         # (new identities, quarantined ones, deciding projections without a
         # codec), which warm up as on any start. A check it has a section for sits out
         # until L, is restored there and replays only what follows. What was
-        # decided before L (owed, delivered, open, the config in force) is
+        # decided before L (owed, open, the config in force) is
         # the snapshot's, so warm-up decisions there are dropped and a
         # ConfigApplied there closes and announces nothing: the snapshot
         # already holds what it decided.
@@ -1208,7 +1208,7 @@ class TimeSeriesStore:
             Retention compares data time (a segment's newest sample) with the
             wall clock. Checks decide in data time only (docs/adr/0005); this is
             an operational policy, not a decision, and it changes none: checks
-            hold their state, the snapshot holds what is owed, delivered and
+            hold their state, the snapshot holds what is owed and
             open, and the catalog every series. Options were data time alone
             (the newest sample seen as "now": one sample from a skewed clock
             would delete a shard's history) or wall time alone (this, with
