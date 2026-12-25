@@ -2,10 +2,10 @@
 
 `FollowedAudit` gives the entries as it reads them, and `Deliverer` folds each as it comes and
 tells nothing before the last: a later entry may show that an earlier notification was
-delivered. What is held is counted in entries and in writes, not in bytes.
+delivered. What is held is counted in entries and in writes, not in bytes. An audit that can't
+be read to its end is tests/test_audit_doubt.py's.
 """
 
-import errno
 import weakref
 from collections.abc import Callable, Iterator
 from typing import override
@@ -100,7 +100,7 @@ def test_damage_past_the_first_piece_is_a_problem_after_all_before_it(
 class Pieces:
     """An `AuditSource` whose polls give what these make, as they make it."""
 
-    problem = None
+    problem = doubt = None
 
     def __init__(self, *polls: Callable[[], Read]) -> None:
         self._polls = list(polls)
@@ -121,20 +121,6 @@ def test_nothing_is_told_before_the_last_entry_is_read() -> None:
     deliverer = Deliverer(Pieces(read), sink, reports, WallClock())
     assert [deliverer.poll(), deliverer.poll()] == [1, 0]
     assert sink.lines == [((90_000, 0), removal(300))]
-
-
-def test_an_audit_that_cannot_be_read_to_its_end_tells_nothing() -> None:
-    sink, reports = MemorySink(), MemoryReports()
-
-    def read() -> Read:
-        yield (0, 0), transition(1)
-        raise OSError(errno.EIO, "Input/output error")
-
-    deliverer = Deliverer(Pieces(read), sink, reports, WallClock())
-    with pytest.raises(OSError, match="Input/output error"):
-        deliverer.poll()
-    assert (sink.lines, reports.frames) == ([], [])
-    assert deliverer.state is Deliverer.State.FAILED
 
 
 class Seen(DeliveryRestoredEntry):

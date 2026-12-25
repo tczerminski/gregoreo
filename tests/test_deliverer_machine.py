@@ -97,6 +97,8 @@ RARE = {
     "refused",
     "a failure reported",
     "damage waits for an acknowledgement",
+    "a doubt with notifications owed",
+    *(f"a doubt in {state.name}" for state in (D.RESUMING, D.FOLLOWING, D.REPORTING)),
     *(
         f"{state.name} -{happened.name}-> {to.name}"
         for (state, happened), to in Deliverer.TRANSITIONS.items()
@@ -127,7 +129,7 @@ class DelivererMachine(RuleBasedStateMachine):
         self.frames: list[list[NotificationName]] = []
         self.answer: Answer = ()  # what `ingest` says to every report of a turn
         self.lsn = self.offset = 0
-        self.damaged = self.damage_read = self.source_raises = False
+        self.damaged = self.damage_read = self.source_raises = self.doubted = False
         self.sink.fail_after = self.fail_after = fail_after
         self.audit_write(first)
 
@@ -175,7 +177,16 @@ class DelivererMachine(RuleBasedStateMachine):
 
     # What ends a run is drawn now and then, or most runs would end before there is a history.
 
-    @precondition(lambda self: not self.damaged)
+    @precondition(lambda self: not self.damaged and not self.doubted)
+    @rule(now=st.sampled_from([False, False, True]))
+    def doubt(self, *, now: bool) -> None:
+        """The next poll does not read to the end: what it read may not be all there is."""
+        if not now:
+            return
+        self.source.doubts.append("an error (scripted)")
+        self.doubted = True
+
+    @precondition(lambda self: not self.damaged and not self.doubted)
     @rule(now=st.sampled_from([False, False, True]))
     def damage(self, *, now: bool) -> None:
         if not now:
@@ -283,8 +294,14 @@ class DelivererMachine(RuleBasedStateMachine):
             self.script.append(entries)
             self._read(entries)
         self.damage_read = self.damaged
-        self._edge(DE.POLLED, D.REPORTING if self.in_flight else D.FOLLOWING)
-        count = 0 if self.in_flight else self._hand_on()
+        doubted, self.doubted = self.doubted, False
+        if doubted:
+            self._reach(f"a doubt in {self.state.name}")
+            if self.owed and not self.in_flight:
+                self._reach("a doubt with notifications owed")
+        else:
+            self._edge(DE.POLLED, D.REPORTING if self.in_flight else D.FOLLOWING)
+        count = 0 if self.in_flight or doubted else self._hand_on()
         self._settle()
         if self.damaged and not self.owed and not self.in_flight:
             raise AuditDamaged
