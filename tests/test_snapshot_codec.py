@@ -1175,6 +1175,15 @@ def test_a_notification_owed_from_an_lsn_below_0_is_refused(of: str, lsn: int) -
         )
 
 
+@pytest.mark.parametrize("of", ["alert", "closing"])
+def test_a_notification_owed_from_lsn_0_is_taken(of: str) -> None:
+    one = _owed_alert(_alert(lsn=0)) if of == "alert" else _owed_closing(0)
+    payloads = _stream(_body(owed=_n(1, one)))
+    snapshot = snapshot_codec.decode(payloads)
+    assert [n.lsn for n in snapshot.owed] == [0]
+    assert snapshot_codec.encode(snapshot) == payloads
+
+
 def test_snapshot_version_6_is_refused() -> None:
     # Version 6 had a position after its LSN and what was pending in the order it was
     # decided in: refused by its number, not misread as a config's flag.

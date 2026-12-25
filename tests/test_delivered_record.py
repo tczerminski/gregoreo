@@ -108,6 +108,16 @@ def test_a_delivery_with_its_receipts_reads_as_it_was_written(
     assert list(decode_record(64, RecordType.DELIVERED, payload)) == [Recorded(64, event)]
 
 
+@pytest.mark.parametrize("of", [alert, closing])
+def test_a_delivery_of_the_last_lsn_an_i64_holds_is_taken(of: Callable[..., Delivery]) -> None:
+    # One more is refused (below); a bound one too low would refuse this one.
+    event = Delivered((of(2**63 - 1),))
+    payload = delivered_bytes(event)
+    assert struct.pack("<Q", 2**63 - 1) in payload
+    assert encode_delivered(event) == payload
+    assert decode_delivered(payload) == event
+
+
 def test_the_type_of_the_record_is_28_and_4_is_no_type_any_more() -> None:
     # The layout changed, so the number did. An old record is refused by it, never read
     # as something else.
