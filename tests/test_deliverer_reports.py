@@ -223,9 +223,9 @@ MOST = [Receipt(*["x" * 1_024] * 4)] * 16  # what the largest receipts take: 65,
 
 def _of(size: int) -> Labels:
     """A group with which a notification of "hot" takes `size` bytes in a frame: ABOUT and
-    FACT, CHECK, VERSION, COUNT, four labels, AT and RECEIPT_COUNT."""
-    rest = size - 9 - (2 + 3) - (2 + len(VERSION)) - 4 - 4 * (2 + 2 + 2) - 12
-    values = [rest // 4] * 3 + [rest - 3 * (rest // 4)]
+    FACT, CHECK, VERSION, COUNT, five labels, AT and RECEIPT_COUNT."""
+    rest = size - 9 - (2 + 3) - (2 + len(VERSION)) - 4 - 5 * (2 + 2 + 2) - 12
+    values = [rest // 5] * 4 + [rest - 4 * (rest // 5)]
     return Labels.of({f"l{n}": "x" * value for n, value in enumerate(values)})
 
 
@@ -252,36 +252,60 @@ def test_one_that_waits_for_the_next_frame_is_not_overtaken_by_a_smaller_one() -
     assert world.reported == [[1], [2, 3]]
 
 
-# --- a name that no frame can hold ----------------------------------------------------------
+# --- a large name ---------------------------------------------------------------------------
+
+# With the most receipts, a notification of so many bytes fills a frame to its last one: what
+# is larger may go out, and then turn out to be too large to report.
+WITH_THE_MOST = LIMIT - 4 - 65_664
+WITH_ONE = LIMIT - 4 - (4 * 2 + 5 + 5 + 7 + 3)  # the largest that has room for RECEIPT
 
 
-HUGE = Labels.of({f"l{n}": "x" * 60_000 for n in range(5)})  # 300,000 bytes, a frame has 262,144
-
-
-@pytest.mark.parametrize("huge", [1, 2, 3])
-def test_a_name_no_frame_can_hold_is_told_once_and_keeps_nothing_back(huge: int) -> None:
-    # `ingest` can owe one (tests/test_deliveries_too_large.py). It would refuse the report if
-    # there were a frame for it, as no record holds it either. So it is as a refused one: done
-    # with in this run, told again by the next, and owed in `ingest`, where /status says so.
-    entries = [transition(lsn, group=HUGE if lsn == huge else A) for lsn in (1, 2, 3)]
+@pytest.mark.parametrize("large", [1, 2, 3])
+@pytest.mark.parametrize(
+    ("size", "receipts", "fits"),
+    [
+        (WITH_THE_MOST, MOST, True),
+        (WITH_THE_MOST + 1, MOST, False),
+        (WITH_THE_MOST + 1, [RECEIPT], True),
+        (230_000, [RECEIPT], True),
+        (WITH_ONE, [RECEIPT], True),
+        (WITH_ONE + 1, [RECEIPT], False),
+        (300_000, [RECEIPT], False),
+    ],
+)
+def test_a_large_name_is_told_once_and_keeps_nothing_back(
+    size: int, receipts: list[Receipt], large: int, *, fits: bool
+) -> None:
+    # `ingest` can owe one (tests/test_deliveries_too_large.py), and no record holds its
+    # delivery. One that no frame holds either is as a refused one: done with in this run,
+    # told again by the next, and owed in `ingest`, where /status says so.
+    entries = [transition(lsn, group=_of(size if lsn == large else 200)) for lsn in (1, 2, 3)]
     world = World(*entries)
-    world.polls(6)
+    world.sink.receipts = receipts
+    assert sum(world.polls(6)) == 3
     assert world.told == [1, 2, 3]
-    others = [lsn for lsn in (1, 2, 3) if lsn != huge]
-    assert [lsn for frame in world.reported for lsn in frame] == others
+    reported = [lsn for lsn in (1, 2, 3) if fits or lsn != large]
+    assert [lsn for frame in world.reported for lsn in frame] == reported
     assert world.state() is D.FOLLOWING
-    world.write(*(delivered(10 + lsn, lsn, A) for lsn in others))
+    small = [lsn for lsn in (1, 2, 3) if lsn != large]
+    world.write(*(delivered(10 + lsn, lsn, _of(200)) for lsn in small))
     world.restart()
-    world.polls(3)
-    assert (world.told, world.reported) == ([huge], [])
+    assert world.polls(3) == [1, 0, 0]
+    assert world.told == [large]
 
 
-def test_a_failed_send_of_a_name_no_frame_can_hold_raises_the_sink_s_error() -> None:
-    world = World(transition(1, group=HUGE))
+@pytest.mark.parametrize(
+    ("size", "told_of"), [(230_000, [[1]]), (LIMIT - 4, []), (300_000, [])], ids=str
+)
+def test_a_failed_send_of_a_large_name_raises_the_sink_s_error(
+    size: int, told_of: list[list[int]]
+) -> None:
+    # The failure has the name too, and may fit no frame. What ends `deliver` is the sink.
+    world = World(transition(1, group=_of(size)))
     world.sink.fail_after = 0
     with pytest.raises(OSError, match="Input/output error"):
         world.deliverer.poll()
-    assert world.reports.frames == []
+    assert world.reported == told_of
     assert world.state() is D.FAILED
 
 

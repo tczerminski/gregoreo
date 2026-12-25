@@ -95,21 +95,28 @@ def test_a_name_that_fills_a_record_is_refused_with_no_receipts_too(medium: Memo
         assert names(store) == [over]
 
 
-def test_a_name_larger_than_a_frame_can_be_owed_and_keeps_no_other_back(
-    medium: MemoryMedium,
+@pytest.mark.parametrize(
+    ("count", "length", "over_a_frame"),
+    [(780, 254, False), (30_000, 6, True)],
+    ids=["no room for the most receipts", "over a frame"],
+)
+def test_a_name_no_record_bounds_can_be_owed_and_keeps_no_other_back(
+    medium: MemoryMedium, count: int, length: int, *, over_a_frame: bool
 ) -> None:
     # A group has each label of `independent_by`, "" for one the series lacks, and what a new
     # config finds firing is announced in the audit alone. So no record bounds the name.
     with opened(medium, []) as store:
         assert store.append_batch([(CPU, 1, 1.0)]).rejected == ()
-    labels = [f"l{n:05}" for n in range(30_000)]
+    labels = [f"l{n:05}".ljust(length, "x") for n in range(count)]
     checks = [Check("a", CPU, 0.9, independent_by=labels), Check("b", CPU, 0.9)]
     with open_test_store(medium, checks) as store:
         huge, small = names(store)
         assert (huge.check, small.check) == ("a", "b")
         # COUNT, then a fact: ABOUT and FACT, CHECK, VERSION, COUNT and the labels, AT and
         # RECEIPT_COUNT (gregoreo/facts/docs/port.md, "DELIVERED").
-        assert LIMIT < 4 + 9 + (2 + 1) + (2 + 16) + 4 + 30_000 * (2 + 6 + 2) + 12
+        size = 4 + 9 + (2 + 1) + (2 + 16) + 4 + count * (2 + length + 2) + 12
+        assert size > LIMIT - 16 * 4 * (2 + 1_024)  # the most receipts have no room
+        assert (size > LIMIT) is over_a_frame
         sink, stream = MemorySink(), Stream(store)
 
         class Port:
