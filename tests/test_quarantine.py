@@ -1262,13 +1262,13 @@ def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past: in
     assert files_of(medium) == before
 
 
-@pytest.mark.parametrize("old", [2, 3, 4, 5, 6])
+@pytest.mark.parametrize("old", [2, 3, 4, 5, 6, 7])
 def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old: int) -> None:
     # No legacy formats: a snapshot written before problems were in it (2),
     # before each series' newest sample and the manifest (3), before a
     # threshold state counted its window's samples (4), before decisions were
-    # entries of their sample's record (5), or before it named what is owed
-    # instead of a position (6).
+    # entries of their sample's record (5), before it named what is owed
+    # instead of a position (6), or before the definitions in force were in it (7).
     medium = MemoryMedium()
     store = _open("rolled", medium, [Check("cpu_high", CPU, 0.9)])
     for t in range(1, 6):
@@ -1280,7 +1280,7 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old: int)
     whole = whole_records(medium, newest)
     index = next(i for i, (_, rtype, _) in enumerate(whole) if rtype == RecordType.SNAPSHOT)
     lsn, rtype, payload = whole[index]
-    assert payload[0] == 7
+    assert payload[0] == 8
     entries[index] = (lsn, rtype, bytes([old]) + payload[1:])
     medium.replace(newest, entries, base_of(newest))
     before = files_of(medium)

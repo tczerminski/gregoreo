@@ -50,6 +50,9 @@ The ceilings:
   a store's reads: over the new-module bound,
   because the replay is one pass whose checks share its state, and closures
   of it (ADR 0066); about half of it is comments and docstrings;
+- `snapshot_codec.py`: 665: the 629 it had, over the new-module bound as one codec of
+  one body, and 36 for the definitions in force: their section, written and read by
+  closures of `encode` and `decode`;
 - `audit_log.py`: 600, the new-module bound, once the scanner moved to
   `gregoreo/facts/infrastructure/audit_scanner.py` and the codec to
   `gregoreo/facts/infrastructure/audit_codec.py` (it had reached 806);
@@ -91,6 +94,7 @@ SPLIT_DUE = {
     "gregoreo/ingest/infrastructure/log_writer.py": 909 + 58 + 3,
     "gregoreo/facts/infrastructure/log_reader.py": 769,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
+    "gregoreo/facts/infrastructure/snapshot_codec.py": 665,
     # The series' state of the one kind of check, held at the size it had
     # when it moved to a module of its own.
     "gregoreo/facts/domain/checks/series_state.py": 161,

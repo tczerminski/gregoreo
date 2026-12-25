@@ -1,5 +1,5 @@
 {
-  "lsn": 631,
+  "lsn": 635,
   "check": "hot",
   "version": "fd981b52d3db3b2d",
   "identity": "hot@fd981b52d3db3b2d",
@@ -29,7 +29,7 @@
   },
   "group_key": "a636c0d9d02440df",
   "opened": {
-    "lsn": 263,
+    "lsn": 267,
     "at": 1765000000000,
     "clock": "data",
     "cause": "sample",
@@ -46,7 +46,7 @@
     ]
   },
   "closed": {
-    "lsn": 509,
+    "lsn": 513,
     "at": 1765000120000,
     "clock": "data",
     "cause": "sample",
@@ -68,7 +68,7 @@
   "facts": [
     {
       "kind": "transition",
-      "lsn": 263,
+      "lsn": 267,
       "at": 1765000000000,
       "clock": "data",
       "role": "cause",
@@ -94,7 +94,7 @@
     },
     {
       "kind": "transition",
-      "lsn": 509,
+      "lsn": 513,
       "at": 1765000120000,
       "clock": "data",
       "role": "cause",
@@ -121,7 +121,7 @@
   ],
   "deliveries": [
     {
-      "lsn": 385,
+      "lsn": 389,
       "at": 1765000000000,
       "clock": "wall",
       "position": {
@@ -129,16 +129,16 @@
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 263,
+      "decision_lsn": 267,
       "identity": "hot@fd981b52d3db3b2d",
       "state": "firing",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-263"
+      "reference": "ref-267"
     },
     {
-      "lsn": 631,
+      "lsn": 635,
       "at": 1765000060000,
       "clock": "wall",
       "position": {
@@ -146,13 +146,13 @@
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 509,
+      "decision_lsn": 513,
       "identity": "hot@fd981b52d3db3b2d",
       "state": "ok",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-509"
+      "reference": "ref-513"
     }
   ],
   "pending": "recorded from the next release"

@@ -564,7 +564,7 @@ _LABELS_NONE = _ZERO
 _NO_SCRAPERS = b"\x00"
 
 
-def _stream(body: bytes, version: int = 7) -> list[bytes]:
+def _stream(body: bytes, version: int = 8) -> list[bytes]:
     return [struct.pack("<BQI", version, len(body), zlib.crc32(body)) + body]
 
 
@@ -580,6 +580,7 @@ def _body(
     problems: bytes = _ZERO,
     pos: bytes = _POS,
     manifest: bytes = _ZERO,
+    definitions: bytes = _ZERO,
 ) -> bytes:
     return (
         pos
@@ -593,6 +594,7 @@ def _body(
         + leaders
         + problems
         + manifest
+        + definitions
     )
 
 
@@ -618,13 +620,13 @@ def test_a_snapshot_of_the_format_before_scraping_leaders_is_refused() -> None:
     # No legacy formats (the project's rule): version 1 had no scrapers' section, and
     # is refused by its number, not misread as a body cut short.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 1"):
-        snapshot_codec.decode(_stream(_body()[: -len(_NO_SCRAPERS + _ZERO * 3)], version=1))
+        snapshot_codec.decode(_stream(_body()[: -len(_NO_SCRAPERS + _ZERO * 4)], version=1))
 
 
 def test_a_snapshot_of_the_format_before_problems_is_refused() -> None:
     # Version 2 had no problems section: refused by its number, as version 1.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 2"):
-        snapshot_codec.decode(_stream(_body()[: -len(_ZERO * 2)], version=2))
+        snapshot_codec.decode(_stream(_body()[: -len(_ZERO * 3)], version=2))
 
 
 def test_the_crafted_empty_body_is_a_valid_snapshot() -> None:
@@ -729,12 +731,14 @@ def test_bytes_the_encoder_never_writes_are_corruption(payloads: list[bytes]) ->
     ("body", "match"),
     [
         (
-            _body(scrapers=b"", leaders=b"", problems=b"", manifest=b""),
+            _body(scrapers=b"", leaders=b"", problems=b"", manifest=b"", definitions=b""),
             "truncated scrapers' config",
         ),  # the body ends before it
         (_body(scrapers=b"\x02"), "bad scrapers' config flag 2"),
         (
-            _body(scrapers=_scrapers()[:-1], leaders=b"", problems=b"", manifest=b""),
+            _body(
+                scrapers=_scrapers()[:-1], leaders=b"", problems=b"", manifest=b"", definitions=b""
+            ),
             "truncated scrapers' config",
         ),  # timeout cut
         (
@@ -753,7 +757,10 @@ def test_bytes_the_encoder_never_writes_are_corruption(payloads: list[bytes]) ->
         ),
         (_body(leaders=_n(2, _leader("x"), _leader("x", "b"))), "scraping leaders not sorted"),
         (_body(leaders=_n(1, _leader("x")[:-1])), "truncated snapshot"),
-        (_body(leaders=_n(1, _str("x")), problems=b"", manifest=b""), "truncated string"),
+        (
+            _body(leaders=_n(1, _str("x")), problems=b"", manifest=b"", definitions=b""),
+            "truncated string",
+        ),
     ],
 )
 def test_a_damaged_scrapers_section_is_corruption(body: bytes, match: str) -> None:
@@ -1188,22 +1195,32 @@ def test_snapshot_version_6_is_refused() -> None:
     # Version 6 had a position after its LSN and what was pending in the order it was
     # decided in: refused by its number, not misread as a config's flag.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 6"):
-        snapshot_codec.decode(_stream(_body(pos=struct.pack("<qq", 6, -1)), version=6))
+        snapshot_codec.decode(
+            _stream(_body(pos=struct.pack("<qq", 6, -1), definitions=b""), version=6)
+        )
     with pytest.raises(WALCorrupted, match="unknown snapshot version 6"):
-        snapshot_codec.decode(_stream(_body(), version=6))
+        snapshot_codec.decode(_stream(_body(definitions=b""), version=6))
+
+
+def test_a_snapshot_of_version_7_is_refused_by_its_number() -> None:
+    # Version 7 had no definitions section: refused by its number, not misread as a body
+    # that stops short of one. As it was, and with the section it never had.
+    for body in (_body(definitions=b""), _body()):
+        with pytest.raises(WALCorrupted, match="unknown snapshot version 7"):
+            snapshot_codec.decode(_stream(body, version=7))
 
 
 def test_decode_refuses_version_3() -> None:
     # Version 3 had no newest samples and no manifest: refused by its number.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 3"):
-        snapshot_codec.decode(_stream(_body()[: -len(_ZERO)], version=3))
+        snapshot_codec.decode(_stream(_body()[: -len(_ZERO * 2)], version=3))
 
 
 def test_decode_refuses_version_4() -> None:
     # Version 4's threshold states had no COUNT: refused by its number, not
     # misread as a state of the wrong size.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 4"):
-        snapshot_codec.decode(_stream(_body(), version=4))
+        snapshot_codec.decode(_stream(_body(definitions=b""), version=4))
 
 
 def test_snapshot_version_5_is_refused() -> None:
@@ -1212,7 +1229,7 @@ def test_snapshot_version_5_is_refused() -> None:
     # from before them would replay with every decision "decided but not
     # recorded", so it is refused by its number instead.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 5"):
-        snapshot_codec.decode(_stream(_body(), version=5))
+        snapshot_codec.decode(_stream(_body(definitions=b""), version=5))
     assert snapshot_codec.decode(_stream(_body())) == _empty()
 
 
