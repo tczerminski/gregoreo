@@ -194,7 +194,8 @@ curl http://127.0.0.1:8428/status
 
 The check fired. The sample is in the log, and the decision in `data/audit.log` with that
 sample. `ingest` sends nothing itself: the notification is *owed* until `deliver` reports
-through the port that it went out. It does not run yet. `/status` says so, with 200 at
+through the port that it went out. Under `docker compose up` it runs already, so `count` is 0
+and there is nothing more to start. Here it does not run yet. `/status` says so, with 200 at
 first, and with 503 and `"degraded"` once the oldest one has waited for 60 seconds:
 
 ```json
