@@ -72,7 +72,7 @@ class Deliverer:
 
     A finite state machine, `Deliverer.State`. What is owed is `Owed`, folded from the whole
     audit. What went out is in flight, and the state REPORTING, until `ingest` has
-    acknowledged it; nothing more goes out before. It starts in RESUMING; STOPPED and FAILED
+    acknowledged it; nothing more goes out before. It starts in STARTING; STOPPED and FAILED
     are final.
     """
 
@@ -80,7 +80,7 @@ class Deliverer:
     # object's state and nothing else's, so a reader finds the lifecycle where
     # the object is, and the name says whose state it is (`Deliverer.State`).
     class State(Enum):
-        RESUMING = "resuming"
+        STARTING = "starting"
         FOLLOWING = "following"
         REPORTING = "reporting"
         STOPPED = "stopped"
@@ -95,15 +95,15 @@ class Deliverer:
 
     TRANSITIONS = MappingProxyType(
         {
-            (State.RESUMING, Event.POLLED): State.FOLLOWING,
+            (State.STARTING, Event.POLLED): State.FOLLOWING,
             (State.FOLLOWING, Event.POLLED): State.FOLLOWING,
             (State.REPORTING, Event.POLLED): State.REPORTING,
             (State.FOLLOWING, Event.TOLD): State.REPORTING,
             (State.REPORTING, Event.ACKNOWLEDGED): State.FOLLOWING,
-            (State.RESUMING, Event.STOP_ASKED): State.STOPPED,
+            (State.STARTING, Event.STOP_ASKED): State.STOPPED,
             (State.FOLLOWING, Event.STOP_ASKED): State.STOPPED,
             (State.REPORTING, Event.STOP_ASKED): State.STOPPED,
-            (State.RESUMING, Event.FAILED): State.FAILED,
+            (State.STARTING, Event.FAILED): State.FAILED,
             (State.FOLLOWING, Event.FAILED): State.FAILED,
             (State.REPORTING, Event.FAILED): State.FAILED,
         }
@@ -122,7 +122,7 @@ class Deliverer:
         self._clock = clock
         self._owed = Owed[tuple[AuditPosition, AuditedNotification]]()
         self._in_flight = ReportedDelivered(())  # it means something in REPORTING only
-        self._state = Deliverer.State.RESUMING
+        self._state = Deliverer.State.STARTING
 
     @property
     def state(self) -> Deliverer.State:

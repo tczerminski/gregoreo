@@ -9,7 +9,7 @@ and nothing else; `tests/test_lifecycle.py` compares them edge for edge.
 ## `Deliverer.State`
 
 The use case in [deliverer.py](../application/deliverer.py). It starts in
-`RESUMING`, until a poll has read the whole audit. In `FOLLOWING`
+`STARTING`, until a poll has read the whole audit. In `FOLLOWING`
 nothing is in flight, and a poll hands on the next portion of what is owed. In
 `REPORTING` a portion went out and `ingest` has not acknowledged it: a poll reads
 the audit and reports the portion once more, and nothing further goes out.
@@ -18,15 +18,15 @@ nothing called.
 
 ```mermaid
 stateDiagram-v2
-  RESUMING --> FOLLOWING : POLLED
+  STARTING --> FOLLOWING : POLLED
   FOLLOWING --> FOLLOWING : POLLED
   FOLLOWING --> REPORTING : TOLD
   REPORTING --> REPORTING : POLLED
   REPORTING --> FOLLOWING : ACKNOWLEDGED
-  RESUMING --> STOPPED : STOP_ASKED
+  STARTING --> STOPPED : STOP_ASKED
   FOLLOWING --> STOPPED : STOP_ASKED
   REPORTING --> STOPPED : STOP_ASKED
-  RESUMING --> FAILED : FAILED
+  STARTING --> FAILED : FAILED
   FOLLOWING --> FAILED : FAILED
   REPORTING --> FAILED : FAILED
 ```
@@ -35,7 +35,7 @@ One poll may take several edges. With `ingest` there, a poll that hands somethin
 `POLLED`, `TOLD`, `ACKNOWLEDGED`, and ends in `FOLLOWING`.
 
 A poll that could not read the audit to its end (the source has a `doubt`) hands on nothing new
-and takes no edge. So `RESUMING` is over only once the whole audit was read. In `REPORTING` the poll
+and takes no edge. So `STARTING` is over only once the whole audit was read. In `REPORTING` the poll
 still reports what is in flight, and goes `ACKNOWLEDGED` if `ingest` settles it.
 
 A notification whose report fits no frame is told and never in flight, so that poll stays in

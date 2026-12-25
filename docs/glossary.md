@@ -751,8 +751,8 @@ its *notification sink*, in order, and reports it (`Reports`), or reports again 
 flight. Fail-stop: a sink error is reported and propagates.
 → [`deliver/application/deliverer.py`](../gregoreo/deliver/application/deliverer.py)
 
-**Deliverer state (`Deliverer.State`; `RESUMING`, `FOLLOWING`, `REPORTING`, `STOPPED`, `FAILED`).**
-The `Deliverer`'s lifecycle: RESUMING until its first poll, FOLLOWING while nothing is in
+**Deliverer state (`Deliverer.State`; `STARTING`, `FOLLOWING`, `REPORTING`, `STOPPED`, `FAILED`).**
+The `Deliverer`'s lifecycle: STARTING until a poll has read the whole audit, FOLLOWING while nothing is in
 flight, REPORTING while a *portion* went out and is not acknowledged, STOPPED when asked,
 FAILED on a sink error, a *blamed* frame or *audit damaged*;
 the last two are final. Its events are `Deliverer.Event` (`POLLED`, `TOLD`, `ACKNOWLEDGED`,
