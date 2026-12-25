@@ -118,7 +118,7 @@ composition root's, gregoreo/deliver/compose.py. `gateway --socket PATH` takes H
 reports to the `ingest` at PATH; its root is gregoreo/gateway/compose.py.
 
 Every command, on a platform other than Linux (ADR 0052), exits 2 before it
-opens anything, with one line on stderr naming the container to run it in.
+opens anything, with one line on stderr naming the command that runs it in containers.
 """
 
 import argparse
@@ -281,8 +281,8 @@ def main(
     # gregoreo/. Code 2, as for other unusable starting conditions.
     if sys.platform != "linux":
         print(
-            "gregoreo supports Linux only (ADR 0052); run it in its container: "
-            "docker compose --profile dev run --rm dev uv run python -m gregoreo ...",
+            "gregoreo supports Linux only (ADR 0052); run it in its containers: "
+            "docker compose up (README.md, Quick start)",
             file=sys.stderr,
         )
         return 2
