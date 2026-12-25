@@ -20,7 +20,7 @@ import pytest
 
 from gregoreo.deliver.adapters.journal.journal import Journal
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
-from gregoreo.deliver.domain.owed import AuditedNotification, AuditPosition
+from gregoreo.deliver.domain.owed import AuditPosition
 from gregoreo.facts.domain import DropReason, Labels
 from gregoreo.facts.domain.audit import (
     CheckRemovedEntry,
@@ -29,6 +29,7 @@ from gregoreo.facts.domain.audit import (
     TransitionEntry,
 )
 from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.owed import AuditedNotification
 from gregoreo.facts.domain.status_json import number
 from tests.deliver_fakes import JOURNAL_OPEN, WriteFailure, removal, transition
 
