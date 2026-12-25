@@ -120,7 +120,7 @@ def test_a_start_that_could_not_read_on_tells_only_what_is_owed(
     for _ in range(times):
         assert shard.polls(1) == [0]
         assert (shard.told, shard.reported) == ([], [])
-        assert shard.state() is D.RESUMING  # its audit is not read yet
+        assert shard.state() is D.STARTING  # its audit is not read yet
     assert shard.polls(2) == [2, 0]
     assert (shard.told, shard.reported) == (owed, [owed])
     assert shard.state() is D.FOLLOWING
@@ -131,7 +131,7 @@ def test_an_error_that_lasts_tells_nothing_until_the_stop(shard: Shard) -> None:
     report_all(shard.store)
     shard.fails_at(lsns[150], FOR_EVER)
     assert shard.polls(20) == [0] * 20
-    assert shard.state() is D.RESUMING
+    assert shard.state() is D.STARTING
     shard.deliverer.stop()
     assert shard.state() is D.STOPPED
     assert (shard.told, shard.reported) == ([], [])
@@ -143,7 +143,7 @@ def test_an_error_without_a_text_is_a_doubt_too(shard: Shard) -> None:
     shard.reads.error = OSError()
     shard.fails_at(lsns[1], 1)
     assert shard.polls(1) == [0]
-    assert shard.state() is D.RESUMING
+    assert shard.state() is D.STARTING
     assert shard.polls(1) == [0]
     assert (shard.told, shard.state()) == ([], D.FOLLOWING)
 
@@ -198,7 +198,7 @@ def test_damage_is_doubted_before_what_stands_before_it_is_told(shard: Shard) ->
     data[at] ^= 0xFF
     shard.path.write_bytes(data)
     assert shard.polls(1) == [0]
-    assert (shard.told, shard.state()) == ([], D.RESUMING)
+    assert (shard.told, shard.state()) == ([], D.STARTING)
     assert shard.polls(1) == [100]
     with pytest.raises(AuditDamaged):
         shard.deliverer.poll()

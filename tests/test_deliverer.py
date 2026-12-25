@@ -122,7 +122,7 @@ def test_a_start_tells_what_the_audit_owes_whatever_the_sink_holds() -> None:
     for lines in ([], held, [((10**9, 7), other)]):
         sink = MemorySink(lines)
         deliverer = over(ScriptedAuditSource([entries]), sink)
-        assert deliverer.state is Deliverer.State.RESUMING
+        assert deliverer.state is Deliverer.State.STARTING
         assert [deliverer.poll(), deliverer.poll()] == [1, 0]
         assert sink.lines == [*lines, ((100, 0), b)]
 

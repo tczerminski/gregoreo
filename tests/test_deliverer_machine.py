@@ -98,7 +98,7 @@ RARE = {
     "a failure reported",
     "damage waits for an acknowledgement",
     "a doubt with notifications owed",
-    *(f"a doubt in {state.name}" for state in (D.RESUMING, D.FOLLOWING, D.REPORTING)),
+    *(f"a doubt in {state.name}" for state in (D.STARTING, D.FOLLOWING, D.REPORTING)),
     *(
         f"{state.name} -{happened.name}-> {to.name}"
         for (state, happened), to in Deliverer.TRANSITIONS.items()
@@ -120,7 +120,7 @@ class DelivererMachine(RuleBasedStateMachine):
         self.script: list[list[Any]] = []
         self.source = ScriptedAuditSource(self.script)
         self.deliverer = Deliverer(self.source, self.sink, self.reports, WallClock())
-        self.state = D.RESUMING
+        self.state = D.STARTING
         self.unread: list[tuple[AuditPosition, AuditEntry]] = []
         self.told: list[AuditedNotification] = []  # every notification of the audit
         self.lines: list[tuple[AuditPosition, AuditedNotification]] = []  # the sink's

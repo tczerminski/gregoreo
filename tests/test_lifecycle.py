@@ -61,15 +61,15 @@ J = Journal.Tail
 JE = Journal.Event
 
 DELIVERER_TABLE = {
-    (D.RESUMING, DE.POLLED): D.FOLLOWING,
+    (D.STARTING, DE.POLLED): D.FOLLOWING,
     (D.FOLLOWING, DE.POLLED): D.FOLLOWING,
     (D.REPORTING, DE.POLLED): D.REPORTING,
     (D.FOLLOWING, DE.TOLD): D.REPORTING,
     (D.REPORTING, DE.ACKNOWLEDGED): D.FOLLOWING,
-    (D.RESUMING, DE.STOP_ASKED): D.STOPPED,
+    (D.STARTING, DE.STOP_ASKED): D.STOPPED,
     (D.FOLLOWING, DE.STOP_ASKED): D.STOPPED,
     (D.REPORTING, DE.STOP_ASKED): D.STOPPED,
-    (D.RESUMING, DE.FAILED): D.FAILED,
+    (D.STARTING, DE.FAILED): D.FAILED,
     (D.FOLLOWING, DE.FAILED): D.FAILED,
     (D.REPORTING, DE.FAILED): D.FAILED,
 }
@@ -86,12 +86,13 @@ def test_the_tables_are_exactly() -> None:
     assert dict(Deliverer.TRANSITIONS) == DELIVERER_TABLE
     assert dict(Journal.TRANSITIONS) == JOURNAL_TABLE
     assert set(Deliverer.State) == {
-        D.RESUMING,
+        D.STARTING,
         D.FOLLOWING,
         D.REPORTING,
         D.STOPPED,
         D.FAILED,
     }
+    assert D.STARTING.value == "starting"
     assert set(Deliverer.Event) == {
         DE.POLLED,
         DE.TOLD,
@@ -230,10 +231,10 @@ def _state(deliverer: Deliverer) -> Deliverer.State:
 def test_every_edge_is_reached_through_the_public_api(tmp_path: Path) -> None:
     reached = set()
 
-    # Deliverer: RESUMING -POLLED-> FOLLOWING -POLLED-> FOLLOWING -STOP_ASKED-> STOPPED.
+    # Deliverer: STARTING -POLLED-> FOLLOWING -POLLED-> FOLLOWING -STOP_ASKED-> STOPPED.
     source, reports = ScriptedAuditSource([]), MemoryReports(None, None)
     deliverer = _over(source, MemorySink(), reports)
-    assert _state(deliverer) is D.RESUMING
+    assert _state(deliverer) is D.STARTING
     deliverer.poll()
     assert _state(deliverer) is D.FOLLOWING
     deliverer.poll()
@@ -249,7 +250,7 @@ def test_every_edge_is_reached_through_the_public_api(tmp_path: Path) -> None:
     deliverer.stop()
     assert _state(deliverer) is D.STOPPED
     reached |= {
-        (D.RESUMING, DE.POLLED),
+        (D.STARTING, DE.POLLED),
         (D.FOLLOWING, DE.POLLED),
         (D.FOLLOWING, DE.TOLD),
         (D.REPORTING, DE.POLLED),
@@ -270,20 +271,20 @@ def test_every_edge_is_reached_through_the_public_api(tmp_path: Path) -> None:
                 deliverer.poll()
         assert _state(deliverer) is ends
     reached |= {(D.REPORTING, DE.STOP_ASKED), (D.REPORTING, DE.FAILED)}
-    # RESUMING -STOP_ASKED-> STOPPED.
+    # STARTING -STOP_ASKED-> STOPPED.
     deliverer = _over(ScriptedAuditSource([]), MemorySink())
     deliverer.stop()
     assert _state(deliverer) is D.STOPPED
-    reached.add((D.RESUMING, DE.STOP_ASKED))
-    # RESUMING -FAILED-> FAILED: the audit cannot be read at all.
+    reached.add((D.STARTING, DE.STOP_ASKED))
+    # STARTING -FAILED-> FAILED: the audit cannot be read at all.
     source = ScriptedAuditSource([])
     source.raises = OSError(errno.EIO, "Input/output error")
     deliverer = _over(source, MemorySink())
     with pytest.raises(OSError, match="Input/output error"):
         deliverer.poll()
     assert _state(deliverer) is D.FAILED
-    reached.add((D.RESUMING, DE.FAILED))
-    # RESUMING -POLLED-> FOLLOWING -FAILED-> FAILED: damage after the first poll.
+    reached.add((D.STARTING, DE.FAILED))
+    # STARTING -POLLED-> FOLLOWING -FAILED-> FAILED: damage after the first poll.
     deliverer = _over(ScriptedAuditSource([[]], 1), MemorySink())
     with pytest.raises(AuditDamaged):
         deliverer.poll()
