@@ -110,9 +110,9 @@ PARTS = {
     "InputSample": _part(FACTS, "InputSample", "labels value timestamp"),
     "DropObject": _part(FACTS, "DropObject", "reason note series"),
     "FailureObject": _part(FACTS, "FailureObject", "lsn labels timestamp value"),
-    "RoundDelivery": _part(
+    "DeliveredReceipt": _part(
         FACTS,
-        "RoundDelivery",
+        "DeliveredReceipt",
         "decision_lsn identity group state recipient channel target reference at",
     ),
     "ScrapersConfigObject": _part(
@@ -193,7 +193,7 @@ NESTED: dict[str, dict[str, tuple[str, str]]] = {
         "change": ("Change", "one"),
         "position": ("PositionObject", "one"),
     },
-    "delivered": {"deliveries": ("RoundDelivery", "list")},
+    "delivered": {"deliveries": ("DeliveredReceipt", "list")},
     "scraping_leader_changed": {"sample": ("InputSample", "one")},
     "scrapers_config_applied": {"config": ("ScrapersConfigObject", "one")},
     "check_quarantined": {"failure": ("FailureObject", "one")},
