@@ -1,0 +1,53 @@
+"""What compose.yaml lets each container do (docs/adr/0081), read from the file.
+
+tests/containers/test_compose_up.py starts the services, and could not tell a mount that
+is writable for no reason, or a port open to the network, from the right ones.
+"""
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.test_ci_partition import parse
+
+COMPOSE = Path(__file__).resolve().parent.parent / "compose.yaml"
+PROCESSES = {"ingest", "gateway", "query", "deliver"}
+
+
+@pytest.fixture(scope="module")
+def services() -> dict[str, Any]:
+    """The services, each with the keys of the `x-` block it merges in."""
+    # `parse` reads neither a script as an item of a list nor an anchor: the scripts and the
+    # anchors' names go, and the merges are made here.
+    text = re.sub(r"(?m)^( +)- \|\n(?:\1 .*\n|\n)+", r"\1- a script\n", COMPOSE.read_text())
+    document = parse(re.sub(r"(?m)^(x-[a-z]+): &[a-z]+$", r"\1:", text))
+    return {
+        name: document[f"x-{service['<<'].removeprefix('*')}"] | service
+        for name, service in document["services"].items()
+    }
+
+
+def test_only_ingest_may_write_the_data(services: dict[str, Any]) -> None:
+    mounts = {
+        name: mount
+        for name, service in services.items()
+        for mount in service["volumes"]
+        if mount.startswith("data:") or "/data" in mount
+    }
+    assert mounts == {"ingest": "data:/data", "query": "data:/data:ro", "deliver": "data:/data:ro"}
+
+
+def test_a_port_is_published_on_the_loopback_only(services: dict[str, Any]) -> None:
+    # A port without an address is open to the host's network, and nothing here asks
+    # who is there.
+    published = {name: service["ports"] for name, service in services.items() if "ports" in service}
+    assert set(published) == {"gateway", "query"}
+    assert all(port.startswith("127.0.0.1:") for ports in published.values() for port in ports)
+    assert not any("network_mode" in service for service in services.values())
+
+
+def test_a_bare_up_starts_gregoreo_and_not_the_gates(services: dict[str, Any]) -> None:
+    profiles = {name: service.get("profiles") for name, service in services.items()}
+    assert profiles == dict.fromkeys(PROCESSES) | {"gates": ["dev"], "dev": ["dev"]}
