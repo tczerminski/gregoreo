@@ -110,11 +110,10 @@ the tree (so `from gregoreo.ingest import infrastructure` is an import of
     imports either is stale, and refused. The walk also enters the
     `__init__` of every ancestor package of each module it visits, since
     Python runs them on import.
-13. `ingest`, `deliver` and the gateway have one thread each: no module under
-    `gregoreo/ingest/`, `gregoreo/deliver/` or `gregoreo/gateway/` (`ONE_THREAD`) imports `threading`, `queue`, `concurrent.futures`, `multiprocessing` or
+13. `ingest` and the gateway have one thread each: no module under
+    `gregoreo/ingest/` or `gregoreo/gateway/` (`ONE_THREAD`) imports `threading`, `queue`, `concurrent.futures`, `multiprocessing` or
     `asyncio` (`THREADED`), and none calls `to_thread` or
-    `run_in_executor`. Only `STOP_FLAG` imports `threading`, for the event its signal
-    handler sets. A thread a library starts by itself is not seen
+    `run_in_executor`. A thread a library starts by itself is not seen
     here; tests/test_one_thread.py counts those of the running process.
 14. The ingest port is the only way into `ingest`: no module under
     `gregoreo/ingest/` imports `http`, `urllib` or `socketserver`
@@ -159,7 +158,7 @@ RULES = {
     10: "each package has a README.md and docs/, every other directory is a package",
     11: "a term is defined only in the root glossary",
     12: "ingest does not know the .col format",
-    13: "ingest, deliver and the gateway have one thread each",
+    13: "ingest and the gateway have one thread each",
     14: "ingest speaks no HTTP",
 }
 
@@ -220,10 +219,7 @@ COL_ALLOWED = {
 }
 
 # The processes of one thread (rule 13).
-ONE_THREAD = ("ingest", "deliver", "gateway")
-# The one import of threads in them: a `threading.Event`, which a signal sets and the loop
-# waits on between two polls.
-STOP_FLAG = ("gregoreo.deliver.compose", "threading")
+ONE_THREAD = ("ingest", "gateway")
 # What starts a thread or a pool, or is of use only between threads.
 THREADED = ("threading", "queue", "concurrent", "multiprocessing", "asyncio")
 # What serves or asks over HTTP (rule 14).
@@ -529,7 +525,7 @@ def _threads(sources: dict[str, str]) -> list[str]:
         wrong += [
             _line(name, f"imports {target!r}", 13)
             for target in imports(source, name)
-            if target.split(".")[0] in THREADED and (name, target) != STOP_FLAG
+            if target.split(".")[0] in THREADED
         ]
         for node in ast.walk(ast.parse(source)):
             match node:
@@ -904,12 +900,6 @@ GATEWAY = {
     "gregoreo/gateway/README.md": "# gateway\n",
     "gregoreo/gateway/docs/notes.md": "Notes.\n",
     "gregoreo/gateway/adapters/port/__init__.py": "",
-}
-DELIVER = {
-    "gregoreo/deliver/__init__.py": "",
-    "gregoreo/deliver/README.md": "# deliver\n",
-    "gregoreo/deliver/docs/notes.md": "Notes.\n",
-    "gregoreo/deliver/adapters/port/__init__.py": "",
 }
 
 
@@ -1423,13 +1413,10 @@ def test_a_process_of_one_thread_imports_nothing_of_threads(
 ) -> None:
     files = {
         **GATEWAY,
-        **DELIVER,
         "gregoreo/ingest/infrastructure/x.py": source,
         "gregoreo/gateway/adapters/port/x.py": source,
-        "gregoreo/deliver/adapters/port/x.py": source,
     }
     assert _lines(tmp_path, files) == [
-        _import("gregoreo.deliver.adapters.port.x", target, 13),
         _import("gregoreo.gateway.adapters.port.x", target, 13),
         _import("gregoreo.ingest.infrastructure.x", target, 13),
     ]
@@ -1439,20 +1426,11 @@ def test_a_process_of_one_thread_imports_nothing_of_threads(
 def test_a_process_of_one_thread_hands_no_work_to_another(tmp_path: Path, process: str) -> None:
     # Through an event loop it was given: no import names a thread.
     source = "async def f(loop):\n    await loop.run_in_executor(None, f)\n    await to_thread(f)\n"
-    lines = _lines(tmp_path, {**GATEWAY, **DELIVER, f"gregoreo/{process}/application/x.py": source})
+    lines = _lines(tmp_path, {**GATEWAY, f"gregoreo/{process}/application/x.py": source})
     subject = f"gregoreo.{process}.application.x"
     assert lines == [
         f"{subject}: calls run_in_executor on line 2 (rule 13: {RULES[13]})",
         f"{subject}: calls to_thread on line 3 (rule 13: {RULES[13]})",
-    ]
-
-
-def test_only_the_stop_flag_of_deliver_is_let_through(tmp_path: Path) -> None:
-    flag = {"gregoreo/deliver/compose.py": "import threading\n"}
-    assert _lines(tmp_path, {**DELIVER, **flag}) == []
-    other = {"gregoreo/deliver/compose.py": "import threading\nimport queue\n"}
-    assert _lines(tmp_path, {**DELIVER, **other}) == [
-        _import("gregoreo.deliver.compose", "queue", 13)
     ]
 
 

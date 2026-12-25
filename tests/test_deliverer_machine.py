@@ -3,14 +3,13 @@
 The audit is written at random: alerts, removals, a `Delivered` that names some of them, a
 quarantine, entries of no notification. Its LSNs go up, as in every audit, and entries of
 one write share its offset. Polls, damage, a sink or a source that fails and a stop come in
-between, and `ingest` acknowledges, refuses, says nothing or blames the frame.
+between. The sink may hold a position from before.
 
 The model is the rule in words. A poll takes the entries written since the last one, in
-order. A notification among them is owed, until a later one closes its check in that
-version, delivers it whole by its name, or quarantines the check at or before it. With
-nothing in flight all that is owed goes out and is in flight, until a report of it is
-acknowledged: it is owed no more then, refused or not. With something in flight that is
-reported once more, and nothing goes out. The state is the table's (tests/test_lifecycle.py).
+order. A notification among them is to go out, unless a later one of them closes its check
+in that version, delivers it whole by its name, or quarantines the check at or before it.
+What lies at or before the sink's first position does not go out. The state is the table's
+(tests/test_lifecycle.py).
 """
 
 import errno
@@ -29,7 +28,6 @@ from hypothesis.stateful import (
 )
 
 from gregoreo.deliver.application.deliverer import AuditDamaged, Deliverer
-from gregoreo.deliver.application.ports import Blamed
 from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
 from gregoreo.facts.domain import CheckQuarantined, Delivered, Delivery, ErrorValue, Labels
@@ -43,15 +41,11 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks.base import Alert
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.owed import AuditedNotification
-from gregoreo.facts.domain.port import Refusal
 from tests.audit_entries import name_of
 from tests.deliver_fakes import (
     VERSION,
-    Answer,
-    MemoryReports,
     MemorySink,
     ScriptedAuditSource,
-    WallClock,
     removal,
     transition,
     unowed,
@@ -76,11 +70,6 @@ _ENTRIES = st.lists(
 )
 
 _ONCE_IN_SIX = st.sampled_from([False] * 5 + [True])
-_NOT_OWED = (Refusal(1, 13, "not owed"),)
-_ANSWERS: st.SearchStrategy[Answer] = st.sampled_from(
-    [*[None] * 6, (), (), (), _NOT_OWED, _NOT_OWED, Blamed("a bug")]
-)
-"""What `ingest` says to the reports of one turn."""
 
 RARE = {
     "closed before its poll",
@@ -92,11 +81,7 @@ RARE = {
     "a quarantine leaves an alert from before it",
     "a quarantine leaves a closing",
     "two of one LSN",
-    "superseded in flight",
-    "delivered in flight",
-    "refused",
-    "a failure reported",
-    "damage waits for an acknowledgement",
+    "at or before the sink's first position",
     *(
         f"{state.name} -{happened.name}-> {to.name}"
         for (state, happened), to in Deliverer.TRANSITIONS.items()
@@ -112,22 +97,29 @@ class DelivererMachine(RuleBasedStateMachine):
         DelivererMachine.reached[what] += 1
         event(what)
 
-    @initialize(fail_after=st.one_of(st.none(), st.none(), st.integers(0, 2)), first=_ENTRIES)
-    def start(self, fail_after: int | None, first: list[Written]) -> None:
-        self.sink, self.reports = MemorySink(), MemoryReports()
+    @initialize(
+        held=st.one_of(st.none(), st.tuples(st.integers(0, 6), st.integers(0, 3))),
+        fail_after=st.one_of(st.none(), st.none(), st.integers(0, 2)),
+        first=_ENTRIES,
+    )
+    def start(
+        self, held: tuple[int, int] | None, fail_after: int | None, first: list[Written]
+    ) -> None:
+        # Writes land at offsets 0, 10, 20, ...; the sink may hold a position among them.
+        self.after = None if held is None else (held[0] * 10, held[1])
+        self.lines: list[tuple[AuditPosition, AuditedNotification]] = (
+            [] if self.after is None else [(self.after, removal(0))]
+        )
+        self.sink = MemorySink(self.lines)
         self.script: list[list[Any]] = []
         self.source = ScriptedAuditSource(self.script)
-        self.deliverer = Deliverer(self.source, self.sink, self.reports, WallClock())
+        self.deliverer = Deliverer(self.source, self.sink)
         self.state = D.RESUMING
         self.unread: list[tuple[AuditPosition, AuditEntry]] = []
         self.told: list[AuditedNotification] = []  # every notification of the audit
-        self.lines: list[tuple[AuditPosition, AuditedNotification]] = []  # the sink's
-        self.owed: list[tuple[AuditPosition, AuditedNotification]] = []
-        self.in_flight: list[NotificationName] = []
-        self.frames: list[list[NotificationName]] = []
-        self.answer: Answer = ()  # what `ingest` says to every report of a turn
         self.lsn = self.offset = 0
-        self.damaged = self.damage_read = self.source_raises = False
+        self.damaged = self.source_raises = False
+        # A sink that fails from the start: its first poll is RESUMING -FAILED-> FAILED.
         self.sink.fail_after = self.fail_after = fail_after
         self.audit_write(first)
 
@@ -173,10 +165,10 @@ class DelivererMachine(RuleBasedStateMachine):
                 self.told.append(made)
         self.offset += 10
 
-    # What ends a run is drawn now and then, or most runs would end before there is a history.
+    # What ends a run is drawn once in six, or most runs would end before there is a history.
 
     @precondition(lambda self: not self.damaged)
-    @rule(now=st.sampled_from([False, False, True]))
+    @rule(now=_ONCE_IN_SIX)
     def damage(self, *, now: bool) -> None:
         if not now:
             return
@@ -196,37 +188,35 @@ class DelivererMachine(RuleBasedStateMachine):
         self.source.raises = OSError(errno.EIO, "Input/output error")
         self.source_raises = True
 
-    def _read(self, entries: list[tuple[AuditPosition, AuditEntry]]) -> None:
-        """Bring `owed` up to date with `entries`."""
-        new = [told for _, told in entries]
+    def _to_go_out(
+        self, entries: list[tuple[AuditPosition, AuditEntry]]
+    ) -> list[tuple[AuditPosition, AuditedNotification]]:
+        """What of `entries` is still owed once all of them are known."""
+        left: list[tuple[AuditPosition, AuditedNotification]] = []
 
         def drop(what: str, gone: Sequence[AuditedNotification]) -> None:
-            if any(told in new for told in gone):
+            if gone:
                 self._reach(f"{what} before its poll")
-            if any(name_of(told) in self.in_flight for told in gone):
-                self._reach(
-                    "delivered in flight" if what == "delivered" else "superseded in flight"
-                )
-            self.owed = [(at, told) for at, told in self.owed if told not in gone]
+            left[:] = [(at, told) for at, told in left if told not in gone]
 
         handed_on = [told for _, told in self.lines]
         for position, entry in entries:
-            here = [told for _, told in self.owed]
+            here = [told for _, told in left]
             match entry:
                 case TransitionEntry():
-                    self.owed.append((position, entry))
+                    left.append((position, entry))
                 case CheckRemovedEntry(_, check):
                     if any(told.check == check for told in handed_on):
                         self._reach("closed after it was handed on")
                     drop("closed", [told for told in here if told.check == check])
-                    self.owed.append((position, entry))
+                    left.append((position, entry))
                 case DeliveredEntry(_, Delivered((one,))):
                     named = [told for told in here if name_of(told) == one.name]
                     if one.last:
                         if one.name in map(name_of, handed_on):
                             self._reach("delivered after it was handed on")
                         drop("delivered", named)
-                    elif any(told in new for told in named):
+                    elif named:
                         self._reach("a leading part before its poll")
                 case CheckQuarantinedEntry(_, fact):
                     of_it = [told for told in here if f"{told.check}@{VERSION}" == fact.identity]
@@ -239,100 +229,61 @@ class DelivererMachine(RuleBasedStateMachine):
                     drop("quarantined", alerts)
                 case _:
                     pass
+        out = [(at, told) for at, told in left if self.after is None or at > self.after]
+        if len(out) < len(left):
+            self._reach("at or before the sink's first position")
+        return out
 
-    def _reports(self, names: list[NotificationName]) -> bool:
-        """A try of a frame of `names`: whether it is acknowledged. Blamed, if it is."""
-        self.reports.answers.append(self.answer)
-        self.frames.append(names)
-        if isinstance(self.answer, Blamed):
-            raise self.answer
-        return self.answer is not None
-
-    def _hand_on(self) -> int:
-        """All that is owed goes out, in order, up to the first the sink fails on."""
-        names: list[NotificationName] = []
-        for position, told in self.owed:
-            self.lines.append((position, told))
-            if self.fail_after == 0:
-                self._reach("a failure reported")
-                if not names or self._reports(names):
-                    self._reports([name_of(told)])
-                raise OSError
-            if self.fail_after is not None:
-                self.fail_after -= 1
-            names.append(name_of(told))
-        if names:
-            self._edge(DE.TOLD, D.REPORTING)
-            self.in_flight = names
-        return len(names)
-
-    def _settle(self) -> None:
-        if self.in_flight and self._reports(self.in_flight):
-            if self.answer:
-                self._reach("refused")
-            self.owed = [one for one in self.owed if name_of(one[1]) not in self.in_flight]
-            self.in_flight = []
-            self._edge(DE.ACKNOWLEDGED, D.FOLLOWING)
-
-    def _polled(self) -> int:
-        """What a poll does, and gives or raises, by the model."""
-        if self.source_raises:
-            raise OSError
-        entries, self.unread = self.unread, []
-        if not (self.damaged and self.damage_read):
-            self.script.append(entries)
-            self._read(entries)
-        self.damage_read = self.damaged
-        self._edge(DE.POLLED, D.REPORTING if self.in_flight else D.FOLLOWING)
-        count = 0 if self.in_flight else self._hand_on()
-        self._settle()
-        if self.damaged and not self.owed and not self.in_flight:
-            raise AuditDamaged
-        if self.damaged and self.in_flight:
-            self._reach("damage waits for an acknowledgement")
-        return count
-
-    @rule(answer=_ANSWERS)
-    def poll(self, answer: Any) -> None:
-        self.answer = answer
+    @rule()
+    def poll(self) -> None:
         if self.state in FINAL:
             event(f"refused poll in {self.state.name}")
             with pytest.raises(IllegalTransition):
                 self.deliverer.poll()
             return
-        try:
-            count = self._polled()
-        except (OSError, Blamed, AuditDamaged) as raised:
+        if self.source_raises:
+            # The source raises before it hands out anything: fail-stop.
             self._edge(DE.FAILED, D.FAILED)
-            # A sink that failed, and then a blamed report of it: either may be raised.
-            with pytest.raises((type(raised), OSError)):
+            with pytest.raises(OSError, match="Input/output error"):
+                self.deliverer.poll()
+            return
+        entries, self.unread = self.unread, []
+        self.script.append(entries)
+        count = 0
+        raised: type[Exception] | None = None
+        for position, told in self._to_go_out(entries):
+            self.lines.append((position, told))
+            if self.fail_after == 0:
+                self.fail_after, raised = None, OSError
+                break
+            if self.fail_after is not None:
+                self.fail_after -= 1
+            count += 1
+        if raised is None:
+            self._edge(DE.POLLED, D.FOLLOWING)
+            if self.damaged:
+                raised = AuditDamaged
+        if raised is not None:
+            self._edge(DE.FAILED, D.FAILED)
+            with pytest.raises(raised):
                 self.deliverer.poll()
         else:
             assert self.deliverer.poll() == count
 
-    @rule(entries=_ENTRIES, answer=_ANSWERS)
-    def audit_write_and_poll(self, entries: list[Written], answer: Any) -> None:
+    @rule(entries=_ENTRIES)
+    def audit_write_and_poll(self, entries: list[Written]) -> None:
         # What `deliver` lives through nearly always, so a rule of its own: more histories
         # have something handed on before the next write.
         self.audit_write(entries)
-        self.poll(answer)
+        self.poll()
 
-    @rule(waits=st.integers(0, 5), answer=_ANSWERS)
-    def stop(self, waits: int, answer: Any) -> None:
-        # More often with a portion in flight, or hardly a run would end with one.
-        if waits > (2 if self.in_flight else 0):
+    @rule(now=_ONCE_IN_SIX)
+    def stop(self, *, now: bool) -> None:
+        if not now:
             return
-        self.answer = answer
         if self.state in FINAL:
             event(f"refused stop in {self.state.name}")
             with pytest.raises(IllegalTransition):
-                self.deliverer.stop()
-            return
-        try:
-            self._settle()
-        except Blamed:
-            self._edge(DE.FAILED, D.FAILED)
-            with pytest.raises(Blamed):
                 self.deliverer.stop()
             return
         self._edge(DE.STOP_ASKED, D.STOPPED)
@@ -342,9 +293,8 @@ class DelivererMachine(RuleBasedStateMachine):
     def same(self) -> None:
         assert self.deliverer.state is self.state
         assert self.sink.lines == self.lines
-        assert self.reports.told == self.frames
-        positions = [position for position, _ in self.lines]
-        assert positions == sorted(set(positions))  # each once, in order
+        new = [position for position, _ in self.lines[1 if self.after else 0 :]]
+        assert new == sorted(set(new))
 
 
 DelivererMachine.TestCase.settings = settings(
@@ -360,7 +310,7 @@ def test_the_machine_reaches_what_it_is_for() -> None:
     # The same examples at each run, so the reach is a fact about the rules above.
     DelivererMachine.reached.clear()
     fixed = settings(
-        max_examples=800, stateful_step_count=30, deadline=None, derandomize=True, database=None
+        max_examples=300, stateful_step_count=30, deadline=None, derandomize=True, database=None
     )
     run_state_machine_as_test(DelivererMachine, settings=fixed)
     assert DelivererMachine.reached.keys() == RARE

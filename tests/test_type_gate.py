@@ -377,7 +377,7 @@ ANYS = [
     # frame argument is passed through, never read.
     "gregoreo/__main__.py: def ready(where: str, on_signal: Callable[[int, Any], object], stop: Callable[[], None]) -> None:",
     "gregoreo/__main__.py: on_signal: Callable[[int, Any], object] = signal.signal,",
-    "gregoreo/deliver/compose.py: def run(data: Path, journal: Path, socket: Path, on_signal: Callable[[int, Any], object]) -> int:",
+    "gregoreo/deliver/compose.py: def run(data: Path, journal: Path, on_signal: Callable[[int, Any], object]) -> int:",
     "gregoreo/gateway/compose.py: def run(socket: Path, host: str, port: int, on_signal: Callable[[int, Any], object]) -> int:",
     # struct.unpack's own return type: the layout, not the checker, says
     # what each field is.

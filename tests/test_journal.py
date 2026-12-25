@@ -3,9 +3,8 @@
 What the sink contract (tests/test_notification_sink_contract.py) cannot
 say: the exact bytes of each line shape, one sync per notification, and the
 torn last line a killed `deliver` leaves (sealed with "\\n" at open, so the
-next line is never glued onto it), and a write that fails partway. The file is read only to
-see whether its last line is ended: nothing resumes from what it says, so whatever it holds
-is left as it is and appended to.
+next line is never glued onto it, and never taken as the last position
+unless its bytes are a whole JSON object), and a write that fails partway.
 
 The expected lines are built here from each entry's own values, by
 `line_of`, never from the journal's output.
@@ -22,7 +21,7 @@ import pytest
 from gregoreo.deliver.adapters.journal.journal import Journal
 from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
-from gregoreo.facts.domain import DropReason, Labels, Receipt
+from gregoreo.facts.domain import DropReason, Labels
 from gregoreo.facts.domain.audit import (
     CheckRemovedEntry,
     DecidingSample,
@@ -253,6 +252,60 @@ def test_lines_are_appended_never_rewritten(tmp_path: Path) -> None:
     assert written == b"".join(line_of(transition(n), (n * 100, 0)).encode() for n in range(6))
 
 
+@pytest.mark.parametrize(
+    "cut",
+    [1, 30, -2, "mid-character"],
+    ids=["first byte", "inside", "all but the closing brace", "inside a character"],
+)
+def test_a_torn_last_line_is_not_the_last_position(tmp_path: Path, cut: int | str) -> None:
+    path = tmp_path / "journal"
+    whole = line_of(transition(1), (10, 0)).encode()
+    full = line_of(transition(2, series=UNICODE), (20, 3)).encode()
+    if isinstance(cut, str):
+        assert cut == "mid-character"
+        cut = full.index("🔥".encode()) + 2  # two of the emoji's four bytes
+    torn = full[:cut]
+    assert not torn.endswith(b"\n")
+    path.write_bytes(whole + torn)
+    journal = Journal(path)
+    assert journal.last_position() == (10, 0)
+    journal.close()
+    # Sealed now, the torn line ends in "\n": still no line, on every later open.
+    journal = Journal(path)
+    assert journal.last_position() == (10, 0)
+    journal.close()
+    # Only a torn line: no position at all.
+    path.write_bytes(torn)
+    journal = Journal(path)
+    assert journal.last_position() is None
+    journal.close()
+
+
+def test_a_whole_object_missing_only_its_newline_is_the_last_position_on_every_open(
+    tmp_path: Path,
+) -> None:
+    # A line is a notification when its bytes parse as a JSON object; "\n"
+    # ends a line, it does not commit one. Killed between the object and its
+    # newline, the object is whole: it is the last position, before the seal
+    # and after it.
+    path = tmp_path / "journal"
+    first = line_of(transition(1), (10, 0)).encode()
+    second = line_of(removal(2), (20, 3)).encode()
+    path.write_bytes(first + second[:-1])
+    journal = Journal(path)
+    assert journal.last_position() == (20, 3)
+    assert journal.tail is Journal.Tail.COMPLETE
+    journal.close()
+    assert path.read_bytes() == first + second
+    journal = Journal(path)
+    assert journal.last_position() == (20, 3)
+    journal.notify(transition(3), (30, 0))
+    journal.close()
+    journal = Journal(path)
+    assert journal.last_position() == (30, 0)
+    journal.close()
+
+
 def test_a_write_that_fails_partway_refuses_the_next_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -278,58 +331,145 @@ def test_a_write_that_fails_partway_refuses_the_next_line(
         journal.notify(transition(3), (30, 0))
     assert (journal.tail, path.read_bytes()) == (Journal.Tail.UNSYNCED, held)
     journal.close()
-    # Reopened: the half line is sealed.
+    # Reopened: the half line is sealed, and it is no position.
     journal = Journal(path)
     assert journal.tail is Journal.Tail.COMPLETE
+    assert journal.last_position() == (10, 0)
     journal.notify(removal(2), (20, 0))
     journal.close()
     raw = path.read_bytes()
     assert raw == first + half + b"\n" + line_of(removal(2), (20, 0)).encode()
     assert json.loads(raw.split(b"\n")[-2]) == json.loads(line_of(removal(2), (20, 0)))
+    journal = Journal(path)
+    assert journal.last_position() == (20, 0)
+    journal.close()
 
 
+# What the journal's reader takes from a file it did not write: the last line
+# that is JSON must be a notification line, or the open is refused.
+
+MAX_POSITION = 2**64
+"""Audit positions are unsigned 64-bit, as the Rust reader will hold them: one
+at or past this is no position this writer wrote."""
+
+
+def reference_last_position(raw: bytes) -> tuple[int, int] | None:
+    """The reference reader: what `Journal(path)` must say about `raw`.
+
+    A piece between two "\\n" that is not JSON in UTF-8 (a torn line, a
+    character cut in two, a number past Python's digit limit, nesting past
+    its recursion limit) is skipped, as a torn line is. The last piece that
+    is JSON is the last line: a notification line (an object whose
+    `audit_offset` and `audit_index` are integers, booleans not counted, in
+    [0, 2**64)) gives the position; anything else is refused with
+    `Journal.Refused("line N is not a notification")`, N counted from 1. No
+    JSON piece at all: None.
+    """
+    pieces = raw.split(b"\n")
+    for counted in range(len(pieces), 0, -1):
+        try:
+            value = json.loads(pieces[counted - 1].decode("utf-8"))
+        except ValueError, RecursionError:  # UnicodeDecodeError is a ValueError
+            continue
+        if isinstance(value, dict) and all(
+            type(value.get(key)) is int and 0 <= value[key] < MAX_POSITION
+            for key in ("audit_offset", "audit_index")
+        ):
+            return value["audit_offset"], value["audit_index"]
+        raise Journal.Refused(f"line {counted} is not a notification")
+    return None
+
+
+VALID = b'{"audit_offset":10,"audit_index":0}\n'
 HOSTILE = [
     b"123\n",
     b"{}\n",
+    b"null\n",
+    b"[1]\n",
+    b'"text"\n',
+    b"NaN\n",
     b'{"audit_offset":"x","audit_index":0}\n',
-    b'{"audit_offset":10,"audit_index":0}',
+    b'{"audit_offset":10}\n',
+    b'{"audit_offset":-1,"audit_index":0}\n',
+    b'{"audit_offset":10,"audit_index":-3}\n',
+    b'{"audit_offset":true,"audit_index":0}\n',
+    b'{"audit_offset":10,"audit_index":false}\n',
+    b'{"audit_offset":10.0,"audit_index":0}\n',
+    b'{"audit_offset":1e3,"audit_index":0}\n',
     b'{"audit_offset":18446744073709551616,"audit_index":0}\n',
+    b'{"audit_offset":' + b"9" * 5000 + b',"audit_index":0}\n',
+    b'{"audit_offset":null,"audit_index":0}\n',
+    b'{"audit_offset":[10],"audit_index":0}\n',
     b"\xff\xfe\xfd\n",
-    b"\xc3",
-    b"[" * 100_000,
-    b"\n\n",
-    b"\r",
+    b'{"audit_offset":1,"audit_index":0,"check":"\xc3"}\n',
+    '{"audit_offset":1,"audit_index":0}'.encode("utf-16-le") + b"\n",
+    b"[" * 100_000 + b"\n",
+    b"{" + b"\n",
 ]
-"""What no journal holds: other JSON, no JSON, no text."""
 
 
-@pytest.mark.parametrize("held", HOSTILE, ids=range(len(HOSTILE)))
-def test_whatever_the_file_holds_is_kept_and_appended_to(tmp_path: Path, held: bytes) -> None:
+@pytest.mark.parametrize("hostile", HOSTILE, ids=range(len(HOSTILE)))
+@pytest.mark.parametrize("before", [b"", VALID], ids=["alone", "after a valid line"])
+def test_a_journal_line_not_written_by_this_writer_is_refused_or_skipped(
+    tmp_path: Path, before: bytes, hostile: bytes
+) -> None:
+    """The open gives the reference's position, or refuses with its exact
+    reason, and a refused open changes no byte (it seals no torn tail
+    either)."""
     path = tmp_path / "journal"
-    path.write_bytes(held)
+    for raw in (before + hostile, before + hostile[:-1]):  # whole, and its newline missing
+        path.write_bytes(raw)
+        try:
+            expected, refusal = reference_last_position(raw), None
+        except Journal.Refused as error:
+            expected, refusal = None, str(error)
+        if refusal is not None:
+            with pytest.raises(Journal.Refused) as refused:
+                Journal(path)
+            assert str(refused.value) == refusal
+            assert path.read_bytes() == raw
+            continue
+        journal = Journal(path)
+        assert journal.last_position() == expected
+        journal.close()
+
+
+def test_the_refusal_names_the_last_json_line(tmp_path: Path) -> None:
+    path = tmp_path / "journal"
+    raw = VALID + b"{}\n" + b'{"audit_off\n'  # a torn line after the bad one
+    path.write_bytes(raw)
+    with pytest.raises(Journal.Refused, match=r"^line 2 is not a notification$"):
+        Journal(path)
+    assert path.read_bytes() == raw
+    assert issubclass(Journal.Refused, ValueError)
+
+
+def test_a_utf16_object_is_no_line(tmp_path: Path) -> None:
+    # json.loads on bytes guesses UTF-16 and UTF-32 from the byte pattern;
+    # the journal is UTF-8 only, so these bytes are no JSON and no position.
+    path = tmp_path / "journal"
+    path.write_bytes(VALID + '{"audit_offset":99,"audit_index":0}'.encode("utf-16-le") + b"\n")
     journal = Journal(path)
-    assert journal.tail is Journal.Tail.COMPLETE
-    journal.notify(removal(2), (20, 0))
+    assert journal.last_position() == (10, 0)
     journal.close()
-    ended = held if held.endswith(b"\n") else held + b"\n"
-    assert path.read_bytes() == ended + line_of(removal(2), (20, 0)).encode()
 
 
-@pytest.mark.parametrize("name", ["journal.jsonl", "ż" * 127, "j" * 255])
-def test_the_receipt_says_that_the_journal_has_it(tmp_path: Path, name: str) -> None:
-    # The file's name and not its path, which may be longer than a receipt's field.
-    journal = Journal(tmp_path / name)
-    given = [journal.notify(transition(1), (10, 0)), journal.notify(removal(2), (20, 0))]
-    journal.close()
-    assert [list(receipts) for receipts in given] == [[Receipt("journal", "journal", name)]] * 2
-
-
-def test_a_file_name_that_is_no_text_still_gives_a_receipt(tmp_path: Path) -> None:
-    # Any bytes but "/" and NUL name a file on Linux, and a receipt is UTF-8. One refused
-    # after the line was written would tell the same notification at each start.
-    path = tmp_path / os.fsdecode(b"journal-\xff")
+def test_the_largest_position_is_a_position(tmp_path: Path) -> None:
+    path = tmp_path / "journal"
+    path.write_bytes(b'{"audit_offset":18446744073709551615,"audit_index":0}\n')
     journal = Journal(path)
-    [receipt] = journal.notify(transition(1), (10, 0))
+    assert journal.last_position() == (MAX_POSITION - 1, 0)
     journal.close()
-    assert path.read_bytes() == line_of(transition(1), (10, 0)).encode()
-    assert receipt.target.encode().startswith(b"journal-")
+
+
+def test_a_refused_open_closes_its_file(tmp_path: Path) -> None:
+    from tests.test_deliver_main import open_files
+
+    path = tmp_path / "journal"
+    path.write_bytes(b"{}\n")
+    with pytest.raises(Journal.Refused) as refused:
+        Journal(path)
+    # `refused` keeps the traceback, and with it __init__'s frame, its `self`
+    # and that object's file: only an explicit close lets the fd go here.
+    assert refused.value.__traceback__ is not None
+    assert open_files(path) == []

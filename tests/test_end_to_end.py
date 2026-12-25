@@ -2,8 +2,8 @@
 
 Samples enter by remote write to the gateway here, and by the ingest port in
 tests/test_port_process.py. `query` answers from the same data directory, and
-`deliver` follows its audit, appends each notification to its journal,
-which the test reads back, and reports it to `ingest` through the port.
+`deliver` follows its audit and appends each notification to its journal,
+which the test reads back.
 
 Every wait on a process is bounded by `DEADLINE`, and every process started
 is killed in a `finally` if it is still running.
@@ -23,7 +23,6 @@ import pytest
 
 from gregoreo.ingest.application.config import load_config
 from tests.ingest_process import ROOT, Gateway, IngestProcess, series
-from tests.proc import threads
 from tests.test_query_http import get
 
 pytestmark = pytest.mark.process
@@ -33,7 +32,6 @@ pytestmark = pytest.mark.process
 CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
 SERIES = {"__name__": "temp", "host": "a"}
 DEADLINE = 20.0
-HEALTHY = {"status": "ok", "problems": [], "owed": {"count": 0}}
 # A half line, as a `deliver` killed mid-write leaves it: no JSON object.
 TORN = b'{"notification":"alert_transition","audit_off'
 
@@ -65,8 +63,8 @@ def start(*arguments: str) -> subprocess.Popen[str]:
     )
 
 
-def start_deliver(data: Path, journal: Path, socket: Path) -> subprocess.Popen[str]:
-    return start("deliver", "--data", str(data), "--journal", str(journal), "--socket", str(socket))
+def start_deliver(data: Path, journal: Path) -> subprocess.Popen[str]:
+    return start("deliver", "--data", str(data), "--journal", str(journal))
 
 
 def terminate(process: subprocess.Popen[str]) -> tuple[int, str]:
@@ -166,7 +164,7 @@ def test_a_sample_is_shown_by_query_and_journaled_by_deliver(
     [check] = load_config(config).checks
     journal = tmp_path / "journal.jsonl"
     ingest = IngestProcess(config, data, gateway.path)
-    deliver = start_deliver(data, journal, gateway.path)
+    deliver = start_deliver(data, journal)
     query = start("query", "--data", str(data), "--config", str(config), "--port", "0")
     try:
         url = listening(query)
@@ -179,21 +177,12 @@ def test_a_sample_is_shown_by_query_and_journaled_by_deliver(
         assert fired == expected(check.version, ("ok", "firing"), t, 0.95)
         assert resolved.pop("lsn") > json.loads(first)["lsn"]
         assert resolved == expected(check.version, ("firing", "ok"), t + 15_000, 0.5)
-        nothing_owed(gateway)
         assert terminate(query)[0] == 0
         assert terminate(deliver)[0] == 0
         assert ingest.terminate() == 0
         assert len(lines(journal)) == 2
     finally:
         killed(query, deliver, ingest)
-
-
-def nothing_owed(gateway: Gateway) -> None:
-    """Until the gateway says that `ingest` owes nothing, at most DEADLINE seconds."""
-    deadline = time.monotonic() + DEADLINE
-    while (answer := gateway.status()) != (200, HEALTHY):
-        assert time.monotonic() < deadline, f"still owed: {answer}"
-        time.sleep(0.05)
 
 
 def _restarted(
@@ -205,19 +194,18 @@ def _restarted(
     [check] = load_config(config).checks
     journal = tmp_path / "journal.jsonl"
     ingest = IngestProcess(config, data, gateway.path)
-    deliver = start_deliver(data, journal, gateway.path)
+    deliver = start_deliver(data, journal)
     again = None
     try:
         t = int(time.time() * 1000) - 60_000
         assert gateway.write([series(SERIES, t, 0.95)]) == 204
         assert gateway.write([series(SERIES, t + 15_000, 0.5)]) == 204
         before = wait_for_lines(journal, 2, deliver)
-        nothing_owed(gateway)
         assert terminate(deliver)[0] == 0
         with journal.open("ab") as file:
             file.write(torn)
         assert gateway.write([series(SERIES, t + 30_000, 0.95)]) == 204
-        again = start_deliver(data, journal, gateway.path)
+        again = start_deliver(data, journal)
         wait_for_lines(journal, 3 + (1 if torn else 0), again)
         assert terminate(again)[0] == 0
         assert ingest.terminate() == 0
@@ -231,14 +219,14 @@ def _restarted(
         killed(deliver, ingest, *([again] if again is not None else []))
 
 
-def test_a_restarted_deliver_tells_only_what_is_still_owed(
+def test_a_restarted_deliver_resumes_after_its_last_line(
     tmp_path: Path, config: Path, data: Path, gateway: Gateway
 ) -> None:
     held = _restarted(tmp_path, config, data, gateway, b"")
     assert len(held) == 3
 
 
-def test_deliver_ends_a_torn_last_line_and_tells_what_is_owed(
+def test_deliver_resumes_after_a_torn_last_line(
     tmp_path: Path, config: Path, data: Path, gateway: Gateway
 ) -> None:
     held = _restarted(tmp_path, config, data, gateway, TORN)
@@ -255,7 +243,7 @@ def test_deliver_started_before_ingest_journals_its_first_write(
     `ingest` has started and written it."""
     [check] = load_config(config).checks
     journal = tmp_path / "journal.jsonl"
-    deliver = start_deliver(data, journal, gateway.path)
+    deliver = start_deliver(data, journal)
     ingest = None
     try:
         # The journal is created at deliver's open, after the data directory's:
@@ -276,54 +264,3 @@ def test_deliver_started_before_ingest_journals_its_first_write(
         assert ingest.terminate() == 0
     finally:
         killed(deliver, *([ingest] if ingest is not None else []))
-
-
-def test_a_deliver_with_another_journal_tells_nothing_twice(
-    tmp_path: Path, config: Path, data: Path, gateway: Gateway
-) -> None:
-    """What was delivered is in the log, not in the journal: one that is lost, or a second
-    one, changes nothing."""
-    first, second = tmp_path / "first.jsonl", tmp_path / "second.jsonl"
-    ingest = IngestProcess(config, data, gateway.path)
-    deliver = start_deliver(data, first, gateway.path)
-    again = None
-    try:
-        t = int(time.time() * 1000) - 60_000
-        assert gateway.write([series(SERIES, t, 0.95)]) == 204
-        wait_for_lines(first, 1, deliver)
-        nothing_owed(gateway)
-        assert terminate(deliver) == (0, "")
-        again = start_deliver(data, second, gateway.path)
-        assert gateway.write([series(SERIES, t + 15_000, 0.5)]) == 204
-        [line] = wait_for_lines(second, 1, again)
-        assert transition(line)["to"] == "ok"
-        nothing_owed(gateway)
-        assert terminate(again) == (0, "")
-        assert ingest.terminate() == 0
-        assert len(lines(second)) == 1
-    finally:
-        killed(deliver, ingest, *([again] if again is not None else []))
-
-
-def test_deliver_has_one_thread_with_ingest_there_and_away(
-    tmp_path: Path, config: Path, data: Path, gateway: Gateway
-) -> None:
-    # tests/test_architecture.py holds that it imports none to start; this counts those the
-    # running process has, whoever started them, as tests/test_one_thread.py does.
-    journal = tmp_path / "journal.jsonl"
-    ingest = IngestProcess(config, data, gateway.path)
-    deliver = start_deliver(data, journal, gateway.path)
-    try:
-        t = int(time.time() * 1000) - 60_000
-        assert gateway.write([series(SERIES, t, 0.95)]) == 204
-        wait_for_lines(journal, 1, deliver)
-        assert threads(deliver.pid) == 1
-        nothing_owed(gateway)
-        # Killed at once, so the next report may be one that nobody takes.
-        assert gateway.write([series(SERIES, t + 15_000, 0.5)]) == 204
-        ingest.kill9()
-        wait_for_lines(journal, 2, deliver)
-        assert threads(deliver.pid) == 1
-        assert terminate(deliver) == (0, "")
-    finally:
-        killed(deliver, ingest)

@@ -41,10 +41,8 @@ from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.owed import AuditedNotification
 from tests.deliver_fakes import (
     JOURNAL_OPEN,
-    MemoryReports,
     MemorySink,
     ScriptedAuditSource,
-    WallClock,
     WriteFailure,
     removal,
     transition,
@@ -63,15 +61,10 @@ JE = Journal.Event
 DELIVERER_TABLE = {
     (D.RESUMING, DE.POLLED): D.FOLLOWING,
     (D.FOLLOWING, DE.POLLED): D.FOLLOWING,
-    (D.REPORTING, DE.POLLED): D.REPORTING,
-    (D.FOLLOWING, DE.TOLD): D.REPORTING,
-    (D.REPORTING, DE.ACKNOWLEDGED): D.FOLLOWING,
     (D.RESUMING, DE.STOP_ASKED): D.STOPPED,
     (D.FOLLOWING, DE.STOP_ASKED): D.STOPPED,
-    (D.REPORTING, DE.STOP_ASKED): D.STOPPED,
     (D.RESUMING, DE.FAILED): D.FAILED,
     (D.FOLLOWING, DE.FAILED): D.FAILED,
-    (D.REPORTING, DE.FAILED): D.FAILED,
 }
 JOURNAL_TABLE = {
     (J.TORN, JE.SEALED): J.COMPLETE,
@@ -85,20 +78,8 @@ FINAL = (D.STOPPED, D.FAILED)
 def test_the_tables_are_exactly() -> None:
     assert dict(Deliverer.TRANSITIONS) == DELIVERER_TABLE
     assert dict(Journal.TRANSITIONS) == JOURNAL_TABLE
-    assert set(Deliverer.State) == {
-        D.RESUMING,
-        D.FOLLOWING,
-        D.REPORTING,
-        D.STOPPED,
-        D.FAILED,
-    }
-    assert set(Deliverer.Event) == {
-        DE.POLLED,
-        DE.TOLD,
-        DE.ACKNOWLEDGED,
-        DE.STOP_ASKED,
-        DE.FAILED,
-    }
+    assert set(Deliverer.State) == {D.RESUMING, D.FOLLOWING, D.STOPPED, D.FAILED}
+    assert set(Deliverer.Event) == {DE.POLLED, DE.STOP_ASKED, DE.FAILED}
     assert set(Journal.Tail) == {J.EMPTY, J.COMPLETE, J.TORN, J.UNSYNCED}
     assert set(Journal.Event) == {JE.SEALED, JE.APPENDED, JE.SYNCED}
 
@@ -115,15 +96,9 @@ def test_step_follows_the_table() -> None:
 # --- refusals ----------------------------------------------------------------------
 
 
-def _over(
-    source: ScriptedAuditSource, sink: MemorySink, reports: MemoryReports | None = None
-) -> Deliverer:
-    return Deliverer(source, sink, reports or MemoryReports(), WallClock())
-
-
 def _stopped() -> tuple[Deliverer, ScriptedAuditSource, MemorySink]:
     source, sink = ScriptedAuditSource([[((10, 0), transition(1))]]), MemorySink()
-    deliverer = _over(source, sink)
+    deliverer = Deliverer(source, sink)
     deliverer.stop()
     return deliverer, source, sink
 
@@ -132,7 +107,7 @@ def _failed() -> tuple[Deliverer, ScriptedAuditSource, MemorySink]:
     source = ScriptedAuditSource([[((10, 0), transition(1))], [((20, 0), removal(2))]])
     sink = MemorySink()
     sink.fail_after = 0
-    deliverer = _over(source, sink)
+    deliverer = Deliverer(source, sink)
     with pytest.raises(OSError, match="Input/output error"):
         deliverer.poll()
     return deliverer, source, sink
@@ -168,8 +143,7 @@ def test_every_pair_outside_a_table_is_refused_and_changes_nothing(tmp_path: Pat
     refuses(JOURNAL_TABLE, Journal.Tail, Journal.Event)
 
     # Through the public API: a final Deliverer refuses poll and stop, and
-    # calls nothing (the source is not polled, the sink holds what it held; the reports are
-    # tests/test_deliverer_reports.py's).
+    # calls nothing (the source is not polled, the sink holds what it held).
     for make in (_stopped, _failed):
         deliverer, source, sink = make()
         state, polled, lines = deliverer.state, source.polled, list(sink.lines)
@@ -231,60 +205,28 @@ def test_every_edge_is_reached_through_the_public_api(tmp_path: Path) -> None:
     reached = set()
 
     # Deliverer: RESUMING -POLLED-> FOLLOWING -POLLED-> FOLLOWING -STOP_ASKED-> STOPPED.
-    source, reports = ScriptedAuditSource([]), MemoryReports(None, None)
-    deliverer = _over(source, MemorySink(), reports)
+    deliverer = Deliverer(ScriptedAuditSource([[((10, 0), transition(1))]]), MemorySink())
     assert _state(deliverer) is D.RESUMING
     deliverer.poll()
     assert _state(deliverer) is D.FOLLOWING
+    reached.add((D.RESUMING, DE.POLLED))
     deliverer.poll()
     assert _state(deliverer) is D.FOLLOWING
-    # FOLLOWING -TOLD-> REPORTING -POLLED-> REPORTING -ACKNOWLEDGED-> FOLLOWING.
-    source.polls.append([((10, 0), transition(1))])
-    deliverer.poll()
-    assert _state(deliverer) is D.REPORTING
-    deliverer.poll()
-    assert _state(deliverer) is D.REPORTING
-    deliverer.poll()
-    assert _state(deliverer) is D.FOLLOWING
+    reached.add((D.FOLLOWING, DE.POLLED))
     deliverer.stop()
     assert _state(deliverer) is D.STOPPED
-    reached |= {
-        (D.RESUMING, DE.POLLED),
-        (D.FOLLOWING, DE.POLLED),
-        (D.FOLLOWING, DE.TOLD),
-        (D.REPORTING, DE.POLLED),
-        (D.REPORTING, DE.ACKNOWLEDGED),
-        (D.FOLLOWING, DE.STOP_ASKED),
-    }
-    # REPORTING -STOP_ASKED-> STOPPED, and REPORTING -FAILED-> FAILED.
-    for ends in (D.STOPPED, D.FAILED):
-        source = ScriptedAuditSource([[((10, 0), transition(1))]])
-        deliverer = _over(source, MemorySink(), MemoryReports(None, None))
-        deliverer.poll()
-        assert _state(deliverer) is D.REPORTING
-        if ends is D.STOPPED:
-            deliverer.stop()
-        else:
-            source.raises = OSError(errno.EIO, "Input/output error")
-            with pytest.raises(OSError, match="Input/output error"):
-                deliverer.poll()
-        assert _state(deliverer) is ends
-    reached |= {(D.REPORTING, DE.STOP_ASKED), (D.REPORTING, DE.FAILED)}
+    reached.add((D.FOLLOWING, DE.STOP_ASKED))
     # RESUMING -STOP_ASKED-> STOPPED.
-    deliverer = _over(ScriptedAuditSource([]), MemorySink())
+    deliverer = Deliverer(ScriptedAuditSource([]), MemorySink())
     deliverer.stop()
     assert _state(deliverer) is D.STOPPED
     reached.add((D.RESUMING, DE.STOP_ASKED))
-    # RESUMING -FAILED-> FAILED: the audit cannot be read at all.
-    source = ScriptedAuditSource([])
-    source.raises = OSError(errno.EIO, "Input/output error")
-    deliverer = _over(source, MemorySink())
-    with pytest.raises(OSError, match="Input/output error"):
-        deliverer.poll()
+    # RESUMING -FAILED-> FAILED: the first poll's sink fails.
+    deliverer, _, _ = _failed()
     assert _state(deliverer) is D.FAILED
     reached.add((D.RESUMING, DE.FAILED))
     # RESUMING -POLLED-> FOLLOWING -FAILED-> FAILED: damage after the first poll.
-    deliverer = _over(ScriptedAuditSource([[]], 1), MemorySink())
+    deliverer = Deliverer(ScriptedAuditSource([[((10, 0), transition(1))]], 1), MemorySink())
     with pytest.raises(AuditDamaged):
         deliverer.poll()
     assert _state(deliverer) is D.FAILED
@@ -417,6 +359,9 @@ class JournalMachine(RuleBasedStateMachine):
         if initial is not None:
             self.path.write_bytes(initial)
         self.bytes = initial or b""
+        self.last = None if start in ("missing", "empty") else (5, 0)
+        if start == "torn" and cut == len(TORN_FROM) - 1:
+            self.last = (6, 0)  # the whole object, only its newline missing
         self.offset = 10
         self.journal = Journal(self.path)
         if start == "torn":
@@ -452,6 +397,7 @@ class JournalMachine(RuleBasedStateMachine):
             self.bytes += self.writes.written  # half a line: no notification
         else:
             self.bytes += line_of(entry, position).encode()
+            self.last = position
 
     @rule(entry=notifications(KINDS[:-1]))
     def notify(self, entry: AuditedNotification) -> None:
@@ -475,6 +421,7 @@ class JournalMachine(RuleBasedStateMachine):
             event("journal: TORN -SEALED-> COMPLETE (a write that failed)")
             self.bytes += b"\n"
         self.tail = J.EMPTY if not self.bytes else J.COMPLETE
+        assert self.journal.last_position() == self.last
 
     @invariant()
     def same(self) -> None:
