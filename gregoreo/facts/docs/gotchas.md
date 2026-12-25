@@ -347,8 +347,10 @@ root [gotchas](../../../docs/gotchas.md).
   values.
 - **What happens:** the file is refused, by its name, for an empty `"name"`, for
   more than 8 names in `"independent_by"` (or one over 255 bytes), for
-  `"threshold": -0.0`, for half of a surrogate pair in any string, and for a
-  definition of over 16,384 bytes. `Check(...)` takes all of these.
+  `"threshold": -0.0`, for half of a surrogate pair in the matcher or in
+  `"independent_by"`, and for a definition of over 16,384 bytes. `Check(...)`
+  takes all of these. Half of a pair in the name it refuses itself, with a
+  `UnicodeEncodeError`, as it counts the name's bytes.
 - **Why:** a file has to give a definition the log may hold, so
   `load_config` returns what `check_of` makes of the check's canonical bytes,
   and `check_of` is the stricter one.

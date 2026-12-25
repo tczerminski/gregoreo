@@ -751,25 +751,60 @@ rules. They are what is hashed (Section 11.1) and what `ingest` accepts.
 
 1. **Objects.** Members are written in ascending order of their keys,
    compared as sequences of Unicode code points. No key appears twice.
+   The keys compared are the strings themselves, before rule 3 escapes
+   them: `"` (U+0022) comes before `#` (U+0023), though it is written
+   `\"`. A key that begins another comes first. U+FFFF comes before
+   U+10000: this is the order of the strings' UTF-8 bytes, and not that of
+   their UTF-16 code units.
 2. **Separators.** `,` between members and elements, `:` between a key
-   and its value, and no whitespace anywhere.
-3. **Strings.** Between double quotes, with exactly these escapes:
+   and its value, and no whitespace anywhere, none before the first byte
+   or after the last. An object with no members is `{}`.
+3. **Strings.** Keys and values alike, between double quotes, with
+   exactly these escapes:
    `\"` and `\\`; `\n`, `\r`, `\t`, `\b`, `\f`; every other code point
    below U+0020, and every code point from U+007F up, as `\uXXXX` with
    four lowercase hexadecimal digits, a code point above U+FFFF as its
-   UTF-16 surrogate pair. `/` is not escaped. The bytes are therefore
-   ASCII. A string is a sequence of Unicode scalar values: a surrogate
+   UTF-16 surrogate pair, the high half first: U+007F is `\u007f`,
+   U+000B is `\u000b`, U+1F600 is `\ud83d\ude00`. `/` is not escaped, and
+   nothing is normalized. The bytes are therefore ASCII. A string is a sequence of Unicode scalar values: a surrogate
    code point on its own, escaped or not, is not a string, and bytes
    that hold one are refused (GRG0100).
 4. **Integers.** Decimal digits with no leading zero, `-` before a
-   negative one, no fraction and no exponent.
-5. **Floats.** The shortest decimal string that reads back as the same
-   float, written as follows. Let the digits be `d1 d2 ... dk` and the
-   value `0.d1...dk x 10^e`.
-   - If `-4 < e <= 16`: positional notation, with at least one digit after
-     the point (`90.0`, `0.9`, `0.0001`, `1000000000000000.0`).
-   - Otherwise: `d1[.d2...dk]e[+-]XX`, the exponent `e - 1` with a sign and
-     at least two digits (`1e-05`, `1e+16`, `1.5e+16`, `5e-324`).
+   negative one, no fraction and no exponent. Zero is `0`.
+5. **Floats.** A float is always written as a float token, `90.0` and
+   never `90`. Zero is `0.0`. Any other float is written with `-` first if
+   it is negative, then its magnitude, in two steps: which digits, and
+   where the point goes.
+
+   **The digits** `d1 d2 ... dk`, with `d1` and `dk` not `0`, stand for
+   the value `0.d1...dk x 10^e`. A choice of digits and `e` *reads back*
+   when that value, rounded to the nearest float, ties to even, is the
+   float. Of all that read back:
+   - the fewest digits are taken (the least `k`);
+   - of several with as few digits, the one whose value is nearest to the
+     float's exact value;
+   - of two as near, the one whose last digit `dk` is even.
+
+   | Float | Written | Not |
+   |---|---|---|
+   | 100/3 | `33.333333333333336` | `33.333333333333333`, as short, reads back, but is less near |
+   | 1125899906842624.25 | `1125899906842624.2` | `1125899906842624.3`, as short and as near, but odd |
+   | 2^-44 | `5.684341886080802e-14` | `5.684341886080801e-14`, nearer, but reads back as the float before |
+
+   A library's shortest form may choose otherwise among strings of one
+   length, so it has to be held to these three.
+
+   **The point.**
+   - If `-4 < e <= 16`: positional notation, with at least one digit on
+     each side of the point. For `e <= 0`, `0.`, then `-e` zeros, then the
+     digits (`0.9`, `0.0001`). For `0 < e < k`, the point after `e` digits
+     (`12.5`). For `e >= k`, the digits, `e - k` zeros, then `.0` (`90.0`,
+     `1000000000000000.0`).
+   - Otherwise: `d1`, then `.d2...dk` only if `k > 1`, then `e`, the sign
+     of `e - 1`, always written, and its magnitude in at least two
+     digits, padded with one zero if it has one (`1e-05`, `1e+16`,
+     `1.5e+16`, `5e-324`). So the exponent form begins at `1e+16`, and
+     below `0.0001`.
    - Negative zero is not a value of a definition: its token is refused
      (GRG0201, Section 7.3) before anything is serialized.
 6. **`null`** is `null`. Booleans do not occur.
@@ -847,12 +882,26 @@ the definition without a tree: `type`, `semantics`, `name`, `matcher`,
 `threshold`, `debounce`, `resolve_debounce`, `max_gap`, and `independent_by`
 when it is not empty. It works in the order above and holds the limits of
 Section 12.1 on the name, `independent_by`, a debounce count, a duration, the
-canonical bytes and the nesting. It differs from this section in three ways. A
-refusal is an `InvalidDefinition` with a text and no diagnostic code. The
-limits on a matcher's members and on the length of a number token are not
-held. And `1e-999` and an unsorted `independent_by` are refused in step 3, as
-second spellings. It judges one definition; the rules about several checks are
-the config loader's (ADR 0085).
+canonical bytes and the nesting. It differs from this document as follows.
+
+It accepts what other sections refuse:
+
+- of a `matcher` it asks only that it is an object whose values are
+  strings. So it accepts no members, over 30 members, an empty value
+  (`{"job": ""}`) and an empty label name (Sections 4.2, 7.3 and 8);
+- it accepts a label that is never stored, such as `__replica__`, in a
+  `matcher` and in `independent_by` (Section 4.2).
+
+It refuses the same bytes, for another reason:
+
+- a refusal is an `InvalidDefinition` with a text and no diagnostic code;
+- `1e-999`, `-0` and an unsorted `independent_by` are refused in step 3,
+  as second spellings, where no rule before it refuses them;
+- the length of a number token is not looked at. One of over 32
+  characters is still never accepted: no canonical number is that long.
+
+It judges one definition; the rules about several checks are the config
+loader's (ADR 0085).
 
 ### 7.6. The source form and the compiler
 

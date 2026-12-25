@@ -74,7 +74,7 @@ identity changes with this decision.
 ### One validator, one spelling
 
 `check_of(definition)` gives the check that the bytes define, or raises `InvalidDefinition` and
-nothing else. It is pure, and every reader of a definition uses it. It refuses in a fixed order,
+nothing else. It is pure, and every way in for a definition uses it. It refuses in a fixed order,
 so of two faults it always names the same one:
 
 1. **The bytes:** over 16,384 of them, nested deeper than 32, or with a byte order mark. The
@@ -102,6 +102,12 @@ writes a definition by hand has to write it exactly.
 | the canonical bytes | at most 16,384 |
 | their nesting | at most 32 |
 
+A matcher has no limit of its own beyond the size: any object of strings is accepted. The check
+language standard refuses more, namely no members or over 30, an empty label name or value, and a
+label that is never stored, such as `__replica__` (that one in `independent_by` too). Such a
+check watches every series, or none, but it has one spelling and one meaning, and refusing it
+would refuse check files that load. Those rules are planned with the standard's compiler.
+
 A threshold of negative zero is refused. It decides as `0.0` does and hashes apart, so one check
 would have two identities.
 
@@ -110,6 +116,30 @@ config loader returns the check of its own canonical bytes: a file that loads is
 the log may hold. The other option was to repeat the stricter rules in the loader, which would
 name the file's key better and could drift from the validator. And the store refuses, before it
 writes anything, to start with a check whose bytes `check_of` refuses.
+
+### A stored definition outlives its semantics
+
+A definition carries the number of the semantics it was written under (ADR 0056), and `check_of`
+accepts only the number the release implements. That is right for the way in: `ingest` cannot run
+a check whose semantics it does not have. It is wrong for what is stored already. The definitions
+in the WAL, the snapshots and the audit were sound when they were written.
+
+- **Read stored definitions with `check_of` alone.** One rule for everything. But after a release
+  that raises `EVALUATION_SEMANTICS`, every stored definition would read as corruption: `ingest`
+  would refuse its log, and `query` its audit, which is never deleted. Rejected.
+- **Keep the validator of every number there ever was.** Each stored definition would be held to
+  its own rules, and each release would carry the code of all those before it. Rejected.
+- **Ask less of a definition of another number (chosen).** For the number implemented, the
+  decoders accept exactly what `check_of` accepts. For any other whole number from 1 they ask for
+  canonical JSON within the limits of size and nesting: an object with that `semantics` and a
+  `name` of 1 to 255 bytes. The version is the hash of the bytes in both cases.
+
+So the way in (the config; planned: the port) asks for the implemented semantics, and a stored
+definition of another number is still read, with its identity, and shown. It is never run.
+
+Cost: of such a definition only the envelope is checked, not that its other keys mean anything.
+A reader that shows it must not count on them. The number may also be one of a later release,
+whose definitions an older one then reads instead of refusing.
 
 ### The fact and its record
 
@@ -196,5 +226,5 @@ identity with no definition in the log reads "definition not recorded".
   older formats is kept (ADR 0042).
 - When the definition takes the form of an expression tree (ADR 0057, planned), the record's
   layout stays: it holds opaque bytes, and only what `check_of` accepts changes.
-- A release that raises `EVALUATION_SEMANTICS` refuses the definitions of the one before it. It
-  has to say what becomes of a log that holds them.
+- A release that raises `EVALUATION_SEMANTICS` still reads the logs and audits of the one before
+  it. Its first start defines each configured check again, under its new identity.
