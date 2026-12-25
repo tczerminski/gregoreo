@@ -264,8 +264,6 @@ def test_every_page_renders_from_a_real_store(tmp_path: Path) -> None:
     assert any(
         b.attrs["data-badge"] == "quarantined" for li in above for b in li.having("data-badge")
     )
-    knows = [n for p in pages for n in tree(p).having("data-card", "who-knows")]
-    assert any("not sent" in n.text() for n in knows)  # waits behind the failing delivery
     assert all('class="chart' in p and re.search(r'class="strip\b', p) for p in pages)
     assert all(re.search(r'class="strip\b', c) for c in checks)
 

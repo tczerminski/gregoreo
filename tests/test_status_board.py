@@ -1508,7 +1508,14 @@ def test_the_marble_rows_are_what_the_check_does(board: Board) -> None:
         e = alert["evidence"]
         marble_diagrams(alert)  # one per edge, in order
         diagrams = all_marble_diagrams(alert)
-        owed = set(e["blocked_by"]["decisions"]) if e["blocked_by"] else set()
+        # A diagram shows the decisions of the episodes before and after too.
+        owed = {
+            lsn
+            for near in (other["evidence"] for other in board.alerts)
+            if (near["check"], near["group_key"]) == (e["check"], e["group_key"])
+            and near["blocked_by"] is not None
+            for lsn in near["blocked_by"]["decisions"]
+        }
         samples = board.written[e["group"]["host"]]
         spec = WRITTEN_SPECS[alert["check"]]
         for diagram in diagrams:
@@ -1923,8 +1930,8 @@ def board_numbers(html: str) -> dict[str, Any]:
             (config(1, "cpu@v1"), firing(2), FAILED, RESTORED),
             {
                 "check": "firing",
-                "notified": "1 of 1 notified",
-                "alerts": [("firing", "yes")],
+                "notified": "0 of 1 notified",
+                "alerts": [("firing", "no")],
                 "banners": {},
             },
             id="restored",
@@ -1933,11 +1940,31 @@ def board_numbers(html: str) -> dict[str, Any]:
             (config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=3)),
             {
                 "check": "quarantined",
-                "notified": "1 of 1 notified",
-                "alerts": [("firing", "yes")],
+                "notified": "0 of 1 notified",
+                "alerts": [("firing", "no")],
                 "banners": {"check_quarantined": "1"},
             },
             id="quarantined",
+        ),
+        pytest.param(
+            (config(1, "cpu@v1"), firing(2)),
+            {
+                "check": "firing",
+                "notified": "0 of 1 notified",
+                "alerts": [("firing", "no")],
+                "banners": {},
+            },
+            id="decided",
+        ),
+        pytest.param(
+            (config(1, "cpu@v1"), firing(2), delivered(3, delivery(2))),
+            {
+                "check": "firing",
+                "notified": "1 of 1 notified",
+                "alerts": [("firing", "yes")],
+                "banners": {},
+            },
+            id="delivered",
         ),
     ],
 )
