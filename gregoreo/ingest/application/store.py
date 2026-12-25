@@ -29,6 +29,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesDropped,
     SeriesId,
+    TooLargeForTheLog,
 )
 from gregoreo.facts.domain.audit import DATA_EVENTS, Audited, AuditEntry, DecidingSample
 from gregoreo.facts.domain.checks import (
@@ -1341,23 +1342,30 @@ class TimeSeriesStore:
             newest_samples=self._registry.newest_samples(),
         )
 
-    def report_delivered(self, reports: Sequence[ReportedDelivery]) -> list[int]:
+    def report_delivered(self, reports: Sequence[ReportedDelivery]) -> list[tuple[int, Exception]]:
         """Take notifications as delivered: writes one `Delivered` that names them, then a
-        DeliveryRestored if delivery's problem was open. Returns the places in `reports` of
-        those not owed, of which nothing is written; one named twice is owed once.
+        DeliveryRestored if delivery's problem was open. Returns (place in `reports`, error)
+        of each refused, of which nothing is written: NotOwed (one named twice is owed
+        once), or TooLargeForTheLog for one no record can hold, which stays owed.
 
         With `report_delivery_failed`, the only way in for a delivery (docs/adr/0082).
-        ValueError, and nothing changed, for a delivery no record can hold.
         """
         log = self._writable()
         accepted: dict[NotificationName, Delivery] = {}
-        not_owed = []
+        refused: list[tuple[int, Exception]] = []
         for place, report in enumerate(reports):
             notification = self._owed.get(report.name)
+            # Owed first, then the size: what is not owed is done with, whatever its size.
             if notification is None or report.name in accepted:
-                not_owed.append(place)
+                refused.append((place, NotOwed(f"not owed: {report.name}")))
+                continue
+            delivery = Delivery.of(notification, report.at, report.receipts)
+            try:
+                log.check_fits(Delivered((delivery,)))
+            except TooLargeForTheLog as error:
+                refused.append((place, error))
             else:
-                accepted[report.name] = Delivery.of(notification, report.at, report.receipts)
+                accepted[report.name] = delivery
         if accepted:
             # One fact for all, not one each: a storm of 500 alerts costs one synced record
             # (or a few, if it doesn't fit one), not 500.
@@ -1371,32 +1379,36 @@ class TimeSeriesStore:
             if self._problems.delivery_failed():
                 self._record(DeliveryRestored(self._clock()))
             self._audit([Audited(entry.lsn, entry.event) for entry in recorded])
-        return not_owed
+        return refused
 
-    def report_delivery_failed(self, reports: Sequence[ReportedFailure]) -> list[int]:
+    def report_delivery_failed(
+        self, reports: Sequence[ReportedFailure]
+    ) -> list[tuple[int, Exception]]:
         """Take notifications as failed: they stay owed. Writes a DeliveryFailed for the
-        first one owed, unless delivery's problem is open already. Returns the places in
-        `reports` of those not owed."""
+        first one owed that a record can hold, unless delivery's problem is open already.
+        Returns (place in `reports`, error) of each refused: NotOwed, or TooLargeForTheLog
+        for one that was to be written and that no record can hold."""
         # Only the transition is a fact, or a notifier down for an hour would fill the WAL
         # with the same one. Whether the problem is open is the Problems projection's to
         # say, the one source, which replay rebuilds from the facts.
-        self._writable()
-        not_owed = []
-        first = None
+        log = self._writable()
+        refused: list[tuple[int, Exception]] = []
         for place, report in enumerate(reports):
-            if self._owed.get(report.name) is None:
-                not_owed.append(place)
-            elif first is None:
-                first = report
-        if first is not None and not self._problems.delivery_failed():
-            name = first.name
-            self._record(
-                DeliveryFailed(
-                    name.check, name.version, name.group, name.lsn, first.error, first.at
+            name = report.name
+            if self._owed.get(name) is None:
+                refused.append((place, NotOwed(f"not owed: {name}")))
+            elif not self._problems.delivery_failed():
+                fact = DeliveryFailed(
+                    name.check, name.version, name.group, name.lsn, report.error, report.at
                 )
-            )
-            self._audit([])
-        return not_owed
+                try:
+                    log.check_fits(fact)
+                except TooLargeForTheLog as error:
+                    refused.append((place, error))
+                else:
+                    self._record(fact)  # the problem is open from here on
+                    self._audit([])
+        return refused
 
     def _deliver_round(self) -> None:
         # docs/adr/0006. Why at least once and not exactly once: exactly once would need the
@@ -1418,6 +1430,7 @@ class TimeSeriesStore:
             sent.append(ReportedDelivery(name, self._clock(), receipts))
         # What went out first: a round that sent some and then failed reads in the log as
         # it happened. In an outage that is a DeliveryRestored and then a DeliveryFailed.
+        # One too large for the log is refused: it stays owed, and the next round sends it again.
         self.report_delivered(sent)
         if failed is not None:
             name, cause = failed

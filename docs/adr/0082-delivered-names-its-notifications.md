@@ -84,8 +84,8 @@ owed, as the audit does, would hold every notification there ever was and walk o
 each poll.
 
 **Two commands of the store are the only way in for a delivery:** `report_delivered` and
-`report_delivery_failed`. Each returns which of its reports name nothing owed and writes nothing
-of those. A caller cannot tell "delivered already" from "never owed", as `Owed` forgets both. In
+`report_delivery_failed`. Each returns the reports it refuses, by place and with the error, and
+writes nothing of those: what is not owed, and what no record can hold (below). A caller cannot tell "delivered already" from "never owed", as `Owed` forgets both. In
 either case there is nothing left to do. The state in the fact is the one `ingest` decided, never
 the caller's word. `ingest`'s own round is a loop that calls the notifier and then these two, so
 the rules are written once.
@@ -108,6 +108,35 @@ could never be recorded, and would be sent at every start) or to drop receipts (
 not say who was told). A receipt's field is at most 1,024 bytes, so a delivery with 16 receipts
 takes two parts at most, unless its name is itself tens of KiB.
 
+**What no record can hold is refused alone, with code 12 of the port.** A name with a group of
+about 60 KiB can leave no room for one large receipt, and then no cut helps. A sample's own
+alert is in its sample's record, which bounds it, but one that a config announces is not. The
+port's page allows such a delivery, so the options were:
+
+- *Raise, as the store does when its log fails.* One legal frame would end `ingest`, and a
+  client that repeats what is not acknowledged would end it again at each start.
+- *Code 13, not owed.* The client is done with it, as it should be. But it is owed, and the code
+  would say that it was delivered or never decided.
+- *Take it without its receipts.* The log would not say who was told.
+- *Code 12, too large for the log (chosen).* The other facts of the frame are taken and the
+  notification stays owed, which is the truth: nothing in the log says that it went out. Cost:
+  it is sent once more at each start of whoever sends it, and `/status` counts it as owed, until
+  its check is removed or changed.
+
+Whether it is owed is judged first, so a repeated delivery gets 13 whatever its size. A failure
+gets code 12 too, but only while no delivery problem is open: with one open nothing would be
+written of it. The next owed failure of the frame then opens the problem. Cost: if there is none,
+the outage is seen only in what is owed.
+
+The store asks the log for each fact (`check_fits`), which encodes it once more than the write
+does. The bound is the log's layout, so a copy of it in the domain could differ from it.
+
+**A check's name has at most 255 bytes of UTF-8,** as CHECK has on the port. A longer one could
+not be reported at all: each frame with it would end the stream. It is refused where the check
+is defined, so the author hears of it and not whoever delivers. The number is in one place,
+`MAX_NAME_BYTES`, and the port's codec reads it there. Cost: a config with a longer name is
+refused at the start.
+
 **Formats.** `DELIVERED` is record type 28, and type 4 is retired: an older record is refused as
 an unknown type, not read as another layout. The snapshot's version is 7: after its LSN there is
 no position, and `owed` is in the order of sending, each once, decided before the snapshot. The
@@ -129,6 +158,3 @@ audit's format number is 2. No reader of the older versions is kept (ADR 0042). 
   labels of `tests/test_owed_timelapse.py`.
 - `store.pending` is `store.owed`. "Pending" is only a series' phase now.
 - An older data directory is refused by its audit's format number.
-- **Left open:** a notification whose name alone does not fit a record can never be recorded as
-  delivered. `report_delivered` refuses it before anything is written. The bound that would
-  exclude it belongs to check definitions.

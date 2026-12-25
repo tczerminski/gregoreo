@@ -242,6 +242,22 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** `Receipt` in `gregoreo/facts/domain/delivery.py`, `Notifier.notify` in
   `gregoreo/ingest/application/delivery.py`.
 
+### A delivery that is owed can be refused, and stays owed
+
+- **You might expect:** a delivery the port's page allows to be recorded, or the notification
+  to be done with once `ingest` has answered.
+- **What happens:** the name of an alert with a group of about 60 KiB can leave no room in a
+  record for a large receipt. `ingest` refuses that delivery with code 12, takes the rest of the
+  frame, and still owes the notification. A failure with such a name and a long error is refused
+  as well, but only while no delivery problem is open: once one is, the same failure is accepted,
+  as nothing is written of it.
+- **What to do:** report the delivery with smaller receipts, or group the check by fewer labels.
+- **Why:** nothing in the log says that it went out, so "not owed" would be untrue, and an error
+  that ends `ingest` would end it again each time the frame is repeated.
+- **Where:** `report_delivered` and `report_delivery_failed` in
+  `gregoreo/ingest/application/store.py`, `LogWriter.check_fits`, ADR
+  [0082](../../../docs/adr/0082-delivered-names-its-notifications.md).
+
 ### One round can write a restored and a failed fact together
 
 - **You might expect:** a round that ends in a failure, in an outage, to change nothing about

@@ -56,14 +56,10 @@ encode_series_dropped  # event_log: SERIES_DROPPED payloads, against decode_seri
 decode_manifest  # snapshot_codec: the manifest alone, against encode_manifest
 encode_catalog  # catalog: a DEFINITIONS payload, against decode_catalog
 
-# Write paths with no entry point yet: the ingest port, which takes only samples
+# Write paths with no entry point yet: the ingest port, which takes neither
 # so far, and checks arriving as facts in the WAL, settle them.
 drop_series  # an operator's drop: the ingest port will call it once it takes one
 subscribe  # a check added at runtime: checks as facts in the WAL settle whether it stays
-
-# The port's protocol, ahead of `ingest` taking every kind of its frames. The name
-# goes from here when the port uses it.
-NOT_OWED  # port.RefusalCode 13: a planned report of a delivery is refused with it
 
 # Records: provenance kept beside the files it describes, and a value a
 # benchmark run records. The vendoring record (where a static file came from,

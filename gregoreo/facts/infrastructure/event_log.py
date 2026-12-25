@@ -463,8 +463,8 @@ def pack_delivered(event: Delivered) -> list[tuple[bytes, Delivered]]:
     not say who was told) or this. Cost: after a crash between two parts the notification
     is sent again to those the first part names, which at least once allows.
 
-    ValueError, before anything is written, for a delivery whose name leaves no room in a
-    record for its largest receipt: no cut makes it fit.
+    TooLargeForTheLog, before anything is written, for a delivery whose name leaves no room
+    in a record for its largest receipt: no cut makes it fit.
     """
     limit = MAX_PAYLOAD_SIZE - _U32.size
 
@@ -472,7 +472,7 @@ def pack_delivered(event: Delivered) -> list[tuple[bytes, Delivered]]:
         room = limit - len(_encode_delivery(replace(whole, receipts=())))
         sizes = [len(_encode_receipt(receipt)) for receipt in whole.receipts]
         if room < max(sizes, default=0):
-            raise ValueError("WAL - one delivery exceeds a record, however it is cut")
+            raise TooLargeForTheLog("WAL - one delivery exceeds a record, however it is cut")
         start, free = 0, room
         for index, size in enumerate(sizes):
             if size > free:
@@ -705,14 +705,14 @@ def _decode_error(payload: bytes, pos: int) -> tuple[tuple[str, str], int]:
 
 
 def _whole(payload: bytes, what: str) -> bytes:
-    """The payload, or ValueError, before anything is written, if it exceeds a record.
+    """The payload, or TooLargeForTheLog, before anything is written, if it exceeds a record.
 
     One record, never split: a problem fact is one transition, and half of
     one would read as a different fact. Only labels or strings far past any
     real one get here (64 KiB of them).
     """
     if len(payload) > MAX_PAYLOAD_SIZE:
-        raise ValueError(f"WAL - the {what} exceeds a record")
+        raise TooLargeForTheLog(f"WAL - the {what} exceeds a record")
     return payload
 
 

@@ -81,7 +81,8 @@ bytes.
 
 A `Delivered` over one record is written as several, each of whole deliveries. One delivery
 over a record is cut into parts that repeat everything up to GROUP. Only the final part has
-LAST 1, and only that part delivers the notification.
+LAST 1, and only that part delivers the notification. One whose fields up to GROUP leave no
+room for its largest receipt is not written: `TooLargeForTheLog`.
 
 ## What is owed, in a snapshot
 
