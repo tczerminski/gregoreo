@@ -11,7 +11,7 @@ shrinks a module lowers its ceiling by a one-line change in the same
 commit, so the space freed is not quietly filled again.
 
 The ceilings:
-- `store.py`: 2280 lines: 2453, 60 below the 2513 it had before a batch's
+- `store.py`: 2220 lines: 2453, 60 below the 2513 it had before a batch's
   admission moved to `gregoreo/ingest/application/admission.py`, then 11
   more when its single-use helpers were folded into their callers as
   closures (ADR 0066, held by tests/test_code_style.py), then 26 more when
@@ -20,7 +20,7 @@ The ceilings:
   log port's encoding was typed (the port split into `Log` and
   `EventLog[Encoded]`, the `_admit` closure that binds the encoding, and
   the why-comments of it and of the checks held by id); then 2 when the
-  retention deletion was folded into the round as a closure, with its
+  retention deletion was folded into its caller as a closure, with its
   phase comment; then 10 when its checks became one dict by id (the
   list read from it); then 8 fewer when the decision ledger took a
   sample's LSN and event instead of its entry, and the three refusals
@@ -32,7 +32,8 @@ The ceilings:
   `gregoreo/ingest/application/ports.py`; then 25 more for what a stream of the
   ingest port asks the store: the labels of a series by its id, and the scrapers
   config in force; then 28 fewer, its size once it stopped keeping the LSN of its newest
-  record, which only `ingest`'s own `/status` told. Its split follows the TLA+ spec;
+  record, which only `ingest`'s own `/status` told; then 60 fewer when it stopped sending what it
+  owes, and only takes reports of it. Its split follows the TLA+ spec;
 - `log_writer.py`: 909, once the reading of a log (`log_reader.py`), the open
   `.col` (`compaction.py`) and the catalog (`catalog_writer.py`) had left it:
   over the new-module bound, because what stays needs the whole log (what is
@@ -79,7 +80,7 @@ SPLIT_DUE = {
     # Each with its growth from folding single-use helpers into closures
     # (indentation) and from the strict type check (refusals, annotations,
     # the reasons of its pragmas, the log port's encoding): no new behaviour.
-    "gregoreo/ingest/application/store.py": 2509 - 226 + 25 - 28,
+    "gregoreo/ingest/application/store.py": 2509 - 226 + 25 - 28 - 60,
     "gregoreo/ingest/infrastructure/log_writer.py": 909 + 58 + 3,
     "gregoreo/facts/infrastructure/log_reader.py": 769,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
