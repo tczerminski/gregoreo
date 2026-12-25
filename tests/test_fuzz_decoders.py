@@ -181,6 +181,7 @@ from gregoreo.query.domain.episodes import group_key
 from tests import gateway_serving
 from tests import port_deliveries as reports
 from tests.delivered_bytes import delivery_bytes, payload_of, text
+from tests.drawn_definitions import hostile_definitions
 from tests.explain_store import WALL, A, Receipts, hot
 from tests.gateway_peers import Served
 from tests.hypothesis_profiles import examples
@@ -3967,3 +3968,18 @@ def test_only_the_opening_is_an_opening(data: bytes) -> None:
     with pytest.raises(port.BadFrame) as refused:
         port_codec.check_opening(data)
     assert refused.value.code == 1
+
+
+@settings(max_examples=examples(500))
+@given(hostile_definitions())
+def test_any_bytes_as_a_definition_are_a_check_or_refused(drawn: tuple[str, bytes]) -> None:
+    from gregoreo.facts.domain.checks.definition import InvalidDefinition, canonical, check_of
+
+    fault, data = drawn
+    try:
+        check = check_of(data)
+    except InvalidDefinition:
+        event(f"a definition with {fault}: refused")
+        return
+    event(f"a definition with {fault}: a check")
+    assert canonical(check) == data

@@ -62,6 +62,7 @@ The ceilings:
   added to the view next needs a split first;
 - every module of `gregoreo/` added with check decisions recorded in the
   WAL (ADR 0049), listed by name: 600 each;
+- `definition.py`, a check's canonical definition and its validator: 600;
 - the modules the helpers around the log's class moved to (the segments, the
   catalog, the checks of a log as it is read, its opening, the check of its
   files), listed by name: 600 each;
@@ -107,6 +108,7 @@ NEW_MODULES = [
     "gregoreo/facts/domain/checks/check.py",
     "gregoreo/facts/domain/checks/series_phase_machine.py",
     "gregoreo/facts/domain/checks/decisions.py",
+    "gregoreo/facts/domain/checks/definition.py",
     "gregoreo/facts/domain/checks/kinds.py",
     "gregoreo/facts/domain/checks/phases.py",
     "gregoreo/facts/infrastructure/audit_codec.py",

@@ -127,6 +127,34 @@ def test_a_threshold_that_is_no_finite_number_is_the_config_s_wrong_type(
     assert _refusal(tmp_path, content) == "c.json: 'threshold' has the wrong type"
 
 
+# What a definition in the log may not hold (check_of, tests/test_definition.py). A file
+# that breaks one of these loads into a check whose definition would be refused, so the
+# file is. The words are the validator's; that it names the file and the fault is pinned.
+NO_DEFINITION = [
+    pytest.param(_with(name=""), "name", id="an empty name"),
+    pytest.param(
+        _with(independent_by=[f"n{n}" for n in range(9)]), "independent_by", id="nine names"
+    ),
+    pytest.param(
+        _with(independent_by=["n" * 256]), "independent_by", id="a label's name of 256 bytes"
+    ),
+    pytest.param(_with(threshold=-0.0), "threshold", id="-0.0"),
+    pytest.param(
+        _with().replace('"threshold": 0.9', '"threshold": -1e-999'), "threshold", id="-1e-999"
+    ),
+    pytest.param(_with(matcher={"job": "\ud800"}), "surrogate", id="half a pair in the matcher"),
+    pytest.param(_with(independent_by=["\ud800"]), "surrogate", id="half a pair in independent_by"),
+    pytest.param(_with(matcher={"job": "x" * 16_384}), r"16[,_]?384", id="over 16,384 bytes"),
+]
+
+
+@pytest.mark.parametrize(("content", "named"), NO_DEFINITION)
+def test_a_file_whose_check_is_no_definition_is_refused(
+    tmp_path: Path, content: str, named: str
+) -> None:
+    assert re.search(named, _refusal(tmp_path, content).removeprefix("c.json: "))
+
+
 TOO_LARGE = "'threshold' is too large, the most is 1.7976931348623157e+308"
 # The largest float, 2**1024 - 2**971, written out: an expected value never
 # comes from the code under test, sys.float_info included.
