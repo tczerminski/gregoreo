@@ -84,7 +84,9 @@ on reopen it is the last position, not journaled again. Fail-stop: a sink
 or a source that raises stops the poll at once and the `Deliverer` is
 `FAILED`; damage in the audit (`AuditDamaged`) comes after everything
 before it was journaled. Either way the remedy is a restart, which
-resumes from the journal.
+resumes from the journal. A SIGTERM during a start, before the handlers are
+installed, ends the process with the signal (-15, or 143 from a shell) and not
+with 0. Nothing is lost: the first poll comes after the handlers.
 
 A stated limit: after an fsync that failed with EIO, Linux may mark the
 page clean, so a reopen can read the line from the page cache and take it

@@ -93,7 +93,10 @@ and recovery replays the log); a corrupted log
 exits 65 and is never repaired by a restart. One refusal must not be restarted at
 all: at `segment N, the active one, is gone from the medium`, put the file back
 in `wal/` first, as the next start would accept the log without it
-([ADR 0078](../../docs/adr/0078-a-log-that-lost-data-is-refused.md)). The exit codes and output:
+([ADR 0078](../../docs/adr/0078-a-log-that-lost-data-is-refused.md)).
+A SIGTERM during a start, before the handlers are installed, ends the process with the
+signal (-15, or 143 from a shell) and not with 0. Nothing is lost: the next start recovers
+as after a kill. The exit codes and output:
 [Running `ingest`](../../docs/features.md#running-ingest).
 
 ## Running and testing

@@ -256,9 +256,9 @@ Every line is a fact from the audit, with its LSN, or a claim derived
 from one that names it ("blocked … derived from the fact at LSN 390").
 `--json` prints the same answer as JSON. The same answers, live in a
 browser, as a status board: the shard's problems first with how many
-alerts they left unnotified, each check's state and history, and per
-alert why it fired, who knows, a chart of the series that decided, and
-the series phase machine sample by sample:
+notifications are owed, each check's state and history, and per alert
+whether it was sent or not sent, why it fired, who knows, a chart of the
+series that decided, and the series phase machine sample by sample:
 
 ```sh
 uv run python -m gregoreo query --data data --config config   # http://127.0.0.1:9091
