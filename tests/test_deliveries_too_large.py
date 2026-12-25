@@ -1,0 +1,80 @@
+"""How a store comes to owe a notification that no DELIVERED record has room to deliver.
+
+What a stream answers then, whatever stands beside it in the frame, is in
+tests/test_stream_deliveries.py. Here are the ways that lead to such a notification: from
+samples alone, and with a name that fills a record by itself.
+"""
+
+import pytest
+
+from gregoreo.facts.domain import Receipt
+from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.debounce import Samples
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.ingest.application.stream import Stream
+from tests.medium_tools import files
+from tests.test_reported_deliveries import ALICE, names, opened, refusals, sent
+from tests.test_stream_deliveries import delivered, refused, up_to
+
+LARGE = Receipt(*["x" * 1_024] * 4)  # the largest there is
+CPU = {"__name__": "cpu"}
+
+
+def wide(count: int) -> dict[str, str]:
+    """`count` labels of 263 bytes each in a record: two strings, each behind its length."""
+    return {f"l{i:03}": "v" * 255 for i in range(count)}
+
+
+@pytest.fixture
+def medium() -> MemoryMedium:
+    return MemoryMedium()
+
+
+def test_samples_alone_lead_to_a_delivery_too_large_for_the_log(medium: MemoryMedium) -> None:
+    group = wide(240)
+    series = CPU | group
+
+    def second() -> Check:  # a new one for each start: a check holds its state
+        return Check("cpu", CPU, 0.9, debounce=Samples(2), independent_by=list(group))
+
+    # A record holds the group once with room to spare, and not twice. So the sample that
+    # both defines the series and fires is refused, and its alert is never owed.
+    at_once = Check("cpu", CPU, 0.9, independent_by=list(group))
+    with opened(MemoryMedium(), [at_once]) as store:
+        assert refusals(list(store.append_batch([(series, 1, 1.0)]).rejected)) == [(0, 12)]
+        assert names(store) == []
+    # With a debounce the series is defined by the first sample and the second one fires.
+    with opened(medium, [second()]) as store:
+        for time in (1, 2):
+            assert names(store) == []
+            assert store.append_batch([(series, time, 1.0)]).rejected == ()
+        [name] = names(store)
+        before = files(medium)
+        [*_, ack] = Stream(store).take(delivered(sent(name, LARGE)))
+        assert (refused(ack), up_to(ack)) == ([(1, 12)], 1)
+        assert (files(medium), names(store)) == (before, [name])
+    with opened(medium.crash(), [second()]) as store:
+        assert names(store) == [name]
+        stream = Stream(store)
+        assert refused(stream.take(delivered(sent(name, LARGE)))[-1]) == [(1, 12)]
+        assert refused(stream.take(delivered(sent(name, ALICE)))[-1]) == []
+        assert names(store) == []
+
+
+def test_a_name_that_fills_a_record_is_refused_with_no_receipts_too(medium: MemoryMedium) -> None:
+    group = wide(248) | {"m": "v" * 5}
+    with opened(medium, []) as store:
+        assert store.append_batch([(CPU | group, 1, 1.0)]).rejected == ()
+    # From the layout (gregoreo/facts/docs/formats.md, "The DELIVERED record"): COUNT, the
+    # head, the check, its version of 16, the group, RECEIPT_COUNT.
+    rest = 4 + 19 + 2 + (2 + 16) + (4 + 248 * 263 + 2 + 1 + 2 + 5) + 2
+    fits = 65_536 - rest
+    checks = [Check("c" * size, CPU, 0.9, independent_by=list(group)) for size in (fits, fits + 1)]
+    with opened(medium.crash(), checks) as store:
+        full, over = sorted(names(store), key=lambda name: len(name.check))
+        # The smallest receipt is four empty strings, and `full` has no room for it.
+        empty = Receipt("", "", "")
+        reports = [sent(over), sent(over, empty), sent(full, empty)]
+        assert refusals(store.report_delivered(reports)) == [(0, 12), (1, 12), (2, 12)]
+        assert store.report_delivered([sent(full)]) == []
+        assert names(store) == [over]
