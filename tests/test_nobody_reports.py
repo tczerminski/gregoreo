@@ -428,6 +428,80 @@ def test_every_snapshot_holds_all_that_is_owed_and_grows_by_its_bytes(
     assert snapshot_of(medium, segments(medium)[-1]).owed == ()
 
 
+def _quiet_batches(
+    medium: MemoryMedium, retention: Retention | None, *, restarted: bool
+) -> tuple[list[int], MemoryMedium]:
+    """120 batches of ten samples that decide nothing, to segments of 8 KiB; `restarted`: with
+    a restart before each. Which of the batches ended in a roll, and the log after them."""
+
+    def opened() -> TimeSeriesStore:
+        return open_test_store(
+            medium, [cpu()], clock=lambda: AT, segment_size=_SEGMENT, retention=retention
+        )
+
+    rolls = []
+    store = opened()
+    for number in range(120):
+        if restarted:
+            store.close()
+            medium = medium.crash()
+            store = opened()
+        newest = segments(medium)[-1]
+        store.append_batch([(host(f"q{i}"), 10 + number, 0.1) for i in range(10)])
+        if segments(medium)[-1] != newest:
+            rolls.append(number)
+    store.close()
+    return rolls, medium
+
+
+_SEGMENT = 8_192
+
+
+def _owing(alerts: int) -> MemoryMedium:
+    """A log whose newest segment has just begun, with `alerts` of 1,000 series owed."""
+    medium = MemoryMedium()
+    with open_test_store(medium, [cpu()], clock=lambda: AT, segment_size=1) as store:
+        batch = [(host(f"h{i:04}"), 1, 1.0 if i < alerts else 0.1) for i in range(1_000)]
+        store.append_batch(batch)
+        assert len(store.owed) == alerts
+        assert len(segments(medium)) == 2
+    return medium.crash()
+
+
+@pytest.mark.parametrize("restarted", [False, True], ids=["live", "restarted"])
+def test_a_log_rolls_as_often_with_far_more_owed_than_a_segment_holds(*, restarted: bool) -> None:
+    # A segment is full by its events. Were its snapshot counted, one that owes more than a
+    # segment holds would be full as it begins, and every batch would write all of it again.
+    rolls, _ = _quiet_batches(_owing(0), None, restarted=restarted)
+    with_owed, medium = _quiet_batches(_owing(1_000), None, restarted=restarted)
+    assert with_owed == rolls
+    assert 3 <= len(rolls) < 20
+    newest = snapshot_of(medium, segments(medium)[-1])
+    assert len(newest.owed) == 1_000
+    assert 1_000 * OWED_BYTES > 10 * _SEGMENT
+
+
+@pytest.mark.parametrize("restarted", [False, True], ids=["live", "restarted"])
+def test_a_disk_limit_counts_the_snapshots_so_what_is_owed_leaves_fewer_segments(
+    *,
+    restarted: bool,
+) -> None:
+    # The limit is on the bytes of whole files, and each begins with all that is owed. A limit
+    # the log just fits in with nothing owed forces older segments out with 1,000 owed,
+    # though they hold no more samples.
+    _, unlimited = _quiet_batches(_owing(0), None, restarted=False)
+    limit = sum(unlimited.size(name) for name in unlimited.names())
+    retention = Retention(ttl_ms=1 << 40, max_disk_bytes=limit)
+    rolls, light = _quiet_batches(_owing(0), retention, restarted=restarted)
+    with_owed, heavy = _quiet_batches(_owing(1_000), retention, restarted=restarted)
+    assert segments(light) == segments(unlimited)
+    assert len(rolls) >= 3
+    assert len(with_owed) == len(rolls)
+    assert (len(segments(light)), len(segments(heavy))) == (5, 1)
+    with open_test_store(heavy.crash(), [cpu()], clock=lambda: AT) as store:
+        assert len(store.owed) == 1_000  # the segments are gone, what is owed is not
+
+
 # --- whoever delivers, in the tests (tests/delivering.py) -------------------------------------------
 
 
