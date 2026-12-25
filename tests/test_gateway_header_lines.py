@@ -93,6 +93,8 @@ BAD = {
     "a-colon-alone": b":",
     "not-ascii-in-the-name": b"X-\xc3\xa9: 1",
     "a-control-in-the-name": b"X-\x01: 1",
+    # Forbidden in a value by HTTP (RFC 9110, section 5.5): to some readers it ends a text.
+    "nul-in-a-value": b"X-A: 1\x002",
     # The first line of a mailbox. The parser keeps it, and says nothing.
     "from-of-a-mailbox": b"From a@b.example Fri Dec 25 10:00:00 2026",
     # Folded: HTTP allows a 400, or one blank for the line's end. The parser takes the
@@ -219,7 +221,7 @@ SENDERS = {
             b"Content-Length: %d" % len(FRAME),
             b"Content-Encoding: zstd",
             b"Content-Type: application/x-protobuf",
-            b"X-Prometheus-Remote-Write-Version: 0.1.0",
+            b"X-VictoriaMetrics-Remote-Write-Version: 1",
             b"Accept-Encoding: gzip",
         ],
     ),
@@ -258,6 +260,8 @@ ODD = {
     "not-ascii": b"X-A: caf\xc3\xa9 \xff\x80",
     "a-line-end-of-unicode": b"X-A: 1\x85Transfer-Encoding: chunked",
     "a-blank-of-latin-1": b"X-A: \xa0",
+    # The same section lets a reader keep the control characters that are not CR, LF or NUL.
+    "other-controls": b"X-A: 1\x01\x0b\x0c\x1c\x7f2",
     "every-mark-a-name-may-have": b"!#$%&'*+-.^_`|~09Az: 1",
     "one-letter": b"a: 1",
     # HTTP has a header of this name; a mailbox has the word and a blank.
