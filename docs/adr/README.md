@@ -84,3 +84,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0081 | [Compose runs a container per process, from one image](0081-compose-runs-a-container-per-process.md) | Accepted; amended 2026-12-25 by 0083: `deliver` mounts the socket and has 30 s to stop, and a test starts the stack |
 | 0082 | [`Delivered` names its notifications, and what is owed is one machine](0082-delivered-names-its-notifications.md) | Accepted; amends 0006, 0017, 0027, 0031, 0038, 0042, 0045, 0065, 0067; amended 2026-12-25 by 0032: `ingest` has no round; amended 2026-12-25 by 0083: `deliver` reports |
 | 0083 | [`deliver` goes on from what is owed, and reports through the port](0083-deliver-goes-on-from-what-is-owed.md) | Accepted; amends 0006, 0017, 0018, 0032, 0065, 0081, 0082 |
+| 0084 | [The board judges what is owed by its own watch](0084-the-board-judges-what-is-owed-by-its-own-watch.md) | Accepted |

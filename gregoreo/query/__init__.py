@@ -85,7 +85,7 @@ def open_live_shard(
     The series cache is folded before it is given; the audit is folded by
     the first `tick`s, a bounded chunk each (live_shard.py says why the two
     differ). `options` are LiveShard's (`writes_per_poll`, `kept_deltas`,
-    `kept_rows`, the renderers, `coalescing_wait`). An injected
+    `kept_rows`, the renderers, `watch`, `coalescing_wait`). An injected
     `coalescing_wait` has to end by itself: `stop` cuts short only the
     default one. `data` must be a directory, as for both.
     """
