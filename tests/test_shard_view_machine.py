@@ -19,7 +19,7 @@ After every step:
   deliveries the audit holds and whose decisions it does not, is dead.
 - **Owed**: the view counts what `Owed` makes of the same audit, and that is what the
   store owes, a subscribed check's alerts apart; each episode with a decision owed is
-  among the check's `owed_episodes`, and no other.
+  among the check's episodes with a decision owed, and no other.
 - **Problems**: the shard answer's problem rows are the store's `/status`
   rows, minus `impact` and `remedy` (what only the store's live queue state
   says, and the audit does not hold).
@@ -67,7 +67,7 @@ from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.domain.shard_view import ShardView
 from gregoreo.query.infrastructure.series_follower import LogFollower
-from tests.audit_entries import decided_in
+from tests.audit_entries import decided_in, owed_episodes
 from tests.drawn_types import initialize, rule
 from tests.explain_store import TEMP, WALL, NanBuggy, Switch, hot, warm
 from tests.hypothesis_profiles import examples
@@ -461,7 +461,7 @@ class ShardMachine(RuleBasedStateMachine):
         assert names == known
         assert view.owed() == len(names)
         for check in view.checks():
-            assert view.owed_episodes(check) == {
+            assert owed_episodes(view, check) == {
                 (episode.group_key, episode.opening_lsn)
                 for episode in view.episodes(check)
                 if decided_in(episode) & set(names)

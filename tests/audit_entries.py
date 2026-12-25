@@ -270,6 +270,16 @@ def decided_in(episode: Episode) -> set[NotificationName]:
     return {name_of(entry) for entry in episode.facts if isinstance(entry, kinds)}
 
 
+def owed_episodes(view: ShardView, check: str) -> set[tuple[str, int]]:
+    """`check`'s episodes with a decision owed: (group key, opening LSN), as two groups'
+    episodes may open at one LSN."""
+    return {
+        (episode.group_key, episode.opening_lsn)
+        for episode in view.episodes(check)
+        if view.owed_decisions(episode)
+    }
+
+
 def fold(*entries: AuditEntry) -> ShardView:
     view = CheckedView()
     for offset, entry in writes(entries):

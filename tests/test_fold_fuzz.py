@@ -36,6 +36,7 @@ from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckRemovedEntry,
     DecidingSample,
+    DeliveredEntry,
     DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
@@ -45,10 +46,12 @@ from gregoreo.facts.domain.audit import (
 )
 from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.owed import Owed, audited
 from gregoreo.facts.infrastructure.audit_codec import write_records
 from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
 from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.query.application.board import board_alerts
 from gregoreo.query.application.evidence import (
     blocked_by,
     check,
@@ -69,6 +72,8 @@ from tests.audit_entries import (
     delivery,
     firing,
     leader,
+    name_of,
+    owed_episodes,
     phase,
     quarantined,
     resolved,
@@ -250,20 +255,29 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
             return [leader(lsn)]
 
 
-def _answers(view: ShardView, owed: Owed[None]) -> None:
+def _answers(view: ShardView, owed: Owed[None], whole: set[NotificationName]) -> None:
     """Every answer builder over `view`, and the open outage against the open
     problems: the view holds it twice (the problem, and the DeliveryFailed
     `outage` answers with), so after every write the two must agree.
     `owed`: the same entries folded by `audited` alone. The view owes as much, and an
-    episode waits exactly for those of its decisions that are owed."""
+    episode waits exactly for those of its decisions that are owed. `whole`: the names
+    delivered whole. An open alert is sent if its latest decision is one of them."""
     failing = [p for p in view.problems() if p.kind == "delivery_failed"]
     outage = view.outage()
     assert (outage is None) == (not failing)
     if outage is not None:
         assert [p.id for p in failing] == [outage.lsn]
-    shard(view)
+    alerts = board_alerts(view, shard(view), _no_definition)
+    kinds = TransitionEntry | CheckRemovedEntry
+    latest = [
+        name_of(next(fact for fact in reversed(episode.facts) if isinstance(fact, kinds)))
+        for episode in view.open_alerts()
+    ]
+    assert [alert["notified"] for alert in alerts] == [name in whole for name in latest]
     waiting = {name for name, _ in owed}
     assert view.owed() == len(waiting)
+    if any(name not in whole and name not in waiting for name in latest):
+        event("an open alert superseded and not delivered")
     if waiting and outage is None:
         event("something owed and no outage")
     before = None
@@ -278,7 +292,7 @@ def _answers(view: ShardView, owed: Owed[None]) -> None:
             quarantined_since(episode)
             here = decided_in(episode) & waiting
             address = (episode.group_key, episode.opening_lsn)
-            assert (address in view.owed_episodes(name)) == bool(here)
+            assert (address in owed_episodes(view, name)) == bool(here)
             blocked = blocked_by(view, episode)
             if outage is None or not here:
                 assert blocked is None
@@ -303,6 +317,7 @@ def test_every_accepted_audit_folds_into_answers_that_are_all_made(
     scanner = AuditScanner()
     view = ShardView()
     owed = Owed[None]()
+    whole: set[NotificationName] = set()
     for offset, kind in enumerate(kinds):
         entries = _write(audit, kind, data)
         if not entries:
@@ -312,4 +327,6 @@ def test_every_accepted_audit_folds_into_answers_that_are_all_made(
         for entry in entries:
             view.apply(entry, offset)
             audited(owed, entry, lambda _: None)
-        _answers(view, owed)
+            if isinstance(entry, DeliveredEntry):
+                whole |= {one.name for one in entry.delivered.deliveries if one.last}
+        _answers(view, owed, whole)

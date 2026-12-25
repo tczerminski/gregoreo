@@ -1,4 +1,4 @@
-"""What `query` says is owed: `ShardView.owed` and `owed_episodes`, and `blocked_by`.
+"""What `query` says is owed: `ShardView.owed` and `owed_decisions`, and `blocked_by`.
 
 The view folds the audit into `Owed`, the machine `ingest` keeps what it owes in. So the two
 count the same, whether delivery works or not: a notification is owed from its decision until
@@ -33,6 +33,7 @@ from tests.audit_entries import (
     delivery,
     firing,
     fold,
+    owed_episodes,
     quarantined,
     removed,
     resolved,
@@ -63,7 +64,7 @@ def waiting(view: ShardView, episode: Episode) -> list[int] | None:
 
 def test_a_view_of_nothing_owes_nothing() -> None:
     assert ShardView().owed() == 0
-    assert ShardView().owed_episodes("cpu") == set()
+    assert owed_episodes(ShardView(), "cpu") == set()
 
 
 def test_what_was_decided_is_owed_while_delivery_works() -> None:
@@ -71,16 +72,16 @@ def test_what_was_decided_is_owed_while_delivery_works() -> None:
     view = fold(*fired)
     assert view.outage() is None
     assert view.owed() == 3
-    assert view.owed_episodes("cpu") == {(group_key(WEB), 7)}
-    assert view.owed_episodes("mem") == {(group_key(DB), 9)}
-    assert view.owed_episodes("disk") == set()
+    assert owed_episodes(view, "cpu") == {(group_key(WEB), 7)}
+    assert owed_episodes(view, "mem") == {(group_key(DB), 9)}
+    assert owed_episodes(view, "disk") == set()
     # Each leaves by its own name: the later one first, and not the other check's of its LSN.
     view = fold(*fired, delivered(10, delivery(9, state=OK)))
     assert view.owed() == 2
-    assert view.owed_episodes("cpu") == {(group_key(WEB), 7)}
+    assert owed_episodes(view, "cpu") == {(group_key(WEB), 7)}
     view = fold(*fired, delivered(10, delivery(9, state=OK), delivery(7)))
     assert view.owed() == 1
-    assert view.owed_episodes("cpu") == set()
+    assert owed_episodes(view, "cpu") == set()
 
 
 def test_nothing_waits_behind_a_problem_there_is_not() -> None:
@@ -97,7 +98,7 @@ def test_a_closing_leaves_itself_owed_and_tells_of_all_it_closed() -> None:
     view = fold(*alerts, *gone)
     assert view.owed() == 1
     # What it superseded no longer tells of the episode it did not close.
-    assert view.owed_episodes("cpu") == {(group_key(DB), 8)}
+    assert owed_episodes(view, "cpu") == {(group_key(DB), 8)}
     closing = delivery(12, group=None, state=OK)
     assert fold(*alerts, *gone, delivered(13, closing)).owed() == 0
 
@@ -105,7 +106,7 @@ def test_a_closing_leaves_itself_owed_and_tells_of_all_it_closed() -> None:
 def test_a_closing_that_closed_nothing_is_owed_and_tells_of_no_episode() -> None:
     view = fold(CONFIG, config(12, "mem@v1"), removed(12))
     assert view.owed() == 1
-    assert view.owed_episodes("cpu") == set()
+    assert owed_episodes(view, "cpu") == set()
 
 
 def test_a_closing_supersedes_an_earlier_closing_of_its_identity() -> None:
@@ -125,7 +126,7 @@ def test_a_changed_version_is_owed_as_a_closing_and_an_announcement() -> None:
     changed = (config(12, "cpu@v2"), removed(12), firing(12, version="v2", cause=Cause.CONFIG))
     view = fold(config(3, "cpu@v1"), firing(7), *changed)
     assert view.owed() == 2
-    assert view.owed_episodes("cpu") == {(group_key(WEB), 7)}
+    assert owed_episodes(view, "cpu") == {(group_key(WEB), 7)}
     [episode] = view.episodes("cpu")
     view = fold(config(3, "cpu@v1"), firing(7), *changed, failed(13, 12, None))
     assert waiting(view, episode) == [12]  # two notifications of one LSN
@@ -138,7 +139,7 @@ def test_an_announcement_of_an_alert_the_audit_never_saw_firing_is_owed() -> Non
     applied = config(9, "probe@v1")
     view = fold(told, applied, resolved(9, "probe", cause=Cause.CONFIG))
     assert view.owed() == 1
-    assert view.owed_episodes("probe") == set()
+    assert owed_episodes(view, "probe") == set()
 
 
 def test_a_delivery_to_nobody_is_a_delivery() -> None:
@@ -161,7 +162,7 @@ def test_the_leading_part_of_a_delivery_leaves_its_notification_owed(to: tuple[s
     part = dataclasses.replace(whole, last=False)
     view = fold(CONFIG, firing(7), delivered(8, part))
     assert view.owed() == 1
-    assert view.owed_episodes("cpu") == {(group_key(WEB), 7)}
+    assert owed_episodes(view, "cpu") == {(group_key(WEB), 7)}
     view = fold(CONFIG, firing(7), failed(8, 7), delivered(9, part))
     [episode] = view.episodes("cpu")
     assert waiting(view, episode) == [7]
@@ -179,7 +180,7 @@ def test_a_quarantine_takes_the_alerts_from_its_failed_lsn_on() -> None:
     alerts = (CONFIG, firing(7), resolved(8), firing(9, group=DB), firing(9, "mem"))
     view = fold(*alerts, quarantined(10, failed_lsn=8))
     assert view.owed() == 2
-    assert view.owed_episodes("cpu") == {(group_key(WEB), 7)}
+    assert owed_episodes(view, "cpu") == {(group_key(WEB), 7)}
     # Nor do they wait: `ingest` will never send them.
     view = fold(*alerts, quarantined(10, failed_lsn=8), failed(11, 7))
     [web, db] = view.episodes("cpu")
@@ -191,7 +192,7 @@ def test_a_quarantine_leaves_a_closing_owed() -> None:
     gone = (config(12, "mem@v1"), removed(12), config(13, "cpu@v1", "mem@v1"))
     view = fold(CONFIG, firing(7), *gone, quarantined(14, failed_lsn=7))
     assert view.owed() == 1
-    assert view.owed_episodes("cpu") == {(group_key(WEB), 7)}
+    assert owed_episodes(view, "cpu") == {(group_key(WEB), 7)}
 
 
 # --- while delivery fails -------------------------------------------------------------------
@@ -234,7 +235,7 @@ def test_a_problem_that_closed_leaves_owed_what_is_owed() -> None:
     view = fold(*entries, restored(11))
     [_, db] = view.episodes("cpu")
     assert view.owed() == 1
-    assert view.owed_episodes("cpu") == {(group_key(DB), 8)}
+    assert owed_episodes(view, "cpu") == {(group_key(DB), 8)}
     assert waiting(view, db) is None
     # And the next problem finds it, though it failed at another one.
     view = fold(*entries, restored(11), firing(12, "mem"), failed(13, 12, check="mem"))

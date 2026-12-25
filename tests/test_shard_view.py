@@ -52,6 +52,7 @@ from tests.audit_entries import (
     firing,
     fold,
     leader,
+    owed_episodes,
     quarantined,
     removed,
     resolved,
@@ -86,7 +87,7 @@ def everything(view: ShardView) -> tuple[Any, ...]:
         view.timeline_positions(None, 10_000),
         view.outage(),
         view.owed(),
-        {name: view.owed_episodes(name) for name in checks},
+        {name: owed_episodes(view, name) for name in checks},
     )
 
 
