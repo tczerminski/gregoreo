@@ -1,15 +1,15 @@
-"""`ingest`'s one loop: one frame of each client at a time, one compaction step between.
+"""`ingest`'s one loop: one frame of each client at a time, fail-stop, and the stop.
 
 What is pinned here, on real sockets with `serve` on a thread of its own:
 - a frame is written, checked, durable and acknowledged before the next is taken;
 - what `append_batch` or a compaction step raises is fail-stop: one critical
   line and the exit, with no acknowledgement and no `close()`;
-- a stop finishes the frame in hand and closes the store;
-- what the loop waits for: the port's sockets and the build's output.
+- a stop finishes the frame in hand and closes the store.
 
 What a client does wrong costs only its own connection: tests/test_port_ends.py and its
-neighbours hold that, at the server itself. tests/test_port_loop.py holds the order of the
-rounds with several clients and a real compaction, one round at a time.
+neighbours hold that, at the server itself. tests/test_compaction_steps.py holds what the loop
+does between frames, and tests/test_port_loop.py the rounds with several clients and a real
+compaction, one round at a time.
 
 No test waits by sleeping: a gate in the store, or a step of the compaction, holds the
 loop where a test needs it.
@@ -18,8 +18,6 @@ loop where a test needs it.
 import inspect
 import logging
 import os
-import select
-import selectors
 import subprocess
 import sys
 import threading
@@ -45,7 +43,7 @@ from tests.background import in_background
 from tests.ingest_process import ROOT
 from tests.port_client import NO_FACTS, PortClient, labelled, socket_directory
 from tests.serving import WAIT, Exited, Gate, Samples, closes_of, exited, raising
-from tests.serving_port import serving_port
+from tests.serving_port import Compaction, serving_port
 from tests.stores import copied, disk_events, fd_path, memory_events, open_disk_store
 from tests.test_broad_handlers import Dies
 
@@ -62,22 +60,6 @@ class _Recorder:
         assert isinstance(notification, AlertTransition), notification
         self.hosts.append(dict(notification.labels.pairs)["host"])
         return ()
-
-
-class _Compaction:
-    """What the loop sees of a Compactor; `on_step` is the test's."""
-
-    def __init__(self, on_step: Callable[[], None]) -> None:
-        self.state = compactor.Compactor.State.IDLE
-        self.output: int | None = None
-        self.step = on_step
-        self.closes = 0
-
-    def waits_on(self) -> int | None:
-        return self.output
-
-    def close(self) -> None:
-        self.closes += 1
 
 
 # --- the values ----------------------------------------------------------------------
@@ -305,7 +287,7 @@ def test_a_failed_log_ends_the_round_for_the_clients_after_it() -> None:
     # must not be judged from it.
     held, release = threading.Event(), threading.Event()
     store = open_memory_store(MemoryMedium())
-    compaction = _Compaction(lambda: None)
+    compaction = Compaction(lambda: None)
     with serving_port(store, compactor=compaction) as served:
         clients = [served.client(), served.client()]
         for client in clients:
@@ -352,7 +334,7 @@ def test_a_compaction_step_that_raises_is_fail_stop(caplog: pytest.LogCaptureFix
     # `.col` of a backlog the last run left.
     store = open_memory_store(MemoryMedium())
     closes = closes_of(store)
-    compaction = _Compaction(raising(OSError(28, "No space left on device")))
+    compaction = Compaction(raising(OSError(28, "No space left on device")))
     with serving_port(store, compactor=compaction) as served:
         assert isinstance(served.death(), Exited)
         assert served.fail_stops == 1
@@ -373,7 +355,7 @@ def test_what_ends_the_process_is_no_log_failure(
     if where == "append":
         Gate(store, then=raising(Dies("a write that ends the process"))).release.set()
     else:
-        compaction = _Compaction(raising(Dies("a step that ends the process")))
+        compaction = Compaction(raising(Dies("a step that ends the process")))
     with serving_port(store, compactor=compaction) as served:
         served.client().send(labelled(1, "a"))
         assert isinstance(served.death(), Dies)
@@ -457,7 +439,7 @@ def test_stop_before_the_loop_starts_stops_it() -> None:
     store = open_memory_store(MemoryMedium())
     closes = closes_of(store)
     steps: list[str] = []
-    compaction: Any = _Compaction(lambda: steps.append("step"))
+    compaction: Any = Compaction(lambda: steps.append("step"))
     with socket_directory() as directory:
         port = PortServer(store, listen(directory / "port"))
         in_background(
@@ -470,166 +452,3 @@ def test_stop_before_the_loop_starts_stops_it() -> None:
         ).result(WAIT)
     assert steps == []
     assert (closes, compaction.closes) == ([0], 1)
-
-
-# --- the compaction, between frames --------------------------------------------------------------
-
-
-@pytest.fixture
-def waits(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
-    """Every timeout the loop gave its selector. A wait that would end by itself
-    is stretched past the test's own: only something to do wakes the loop, so
-    no test here passes on the half-second tick."""
-    asked: list[float | None] = []
-    select = selectors.DefaultSelector.select
-
-    def stretched(selector: selectors.DefaultSelector, timeout: float | None = None) -> Any:
-        asked.append(timeout)
-        return select(selector, 0 if timeout == 0 else 2 * WAIT)
-
-    monkeypatch.setattr(selectors.DefaultSelector, "select", stretched)
-    return asked
-
-
-def test_one_step_is_done_between_two_frames() -> None:
-    # A waiting frame goes first: a `.col` is never written as one block.
-    done: list[str] = []
-    store = open_memory_store(MemoryMedium())
-    gate = Gate(store)
-    append_batch = store.append_batch
-
-    def noted(samples: Samples) -> BatchResult:
-        done.append("frame")
-        return append_batch(samples)
-
-    vars(store)["append_batch"] = noted
-    compaction = _Compaction(lambda: done.append("step"))
-    compaction.state = compactor.Compactor.State.WRITING  # always more to write
-    with serving_port(store, compactor=compaction) as served:
-        client = served.client()
-        client.send(labelled(1, "a"))
-        assert gate.entered.wait(WAIT)
-        for t in (2, 3):
-            client.send(labelled(t, "a"))
-        gate.release.set()
-        assert [client.acknowledged().refused for _ in range(3)] == [()] * 3
-    first = done.index("frame")
-    assert done[first : first + 5] == ["frame", "step", "frame", "step", "frame"]
-    assert compaction.closes == 1
-
-
-def test_a_frame_that_came_during_a_step_goes_before_the_next_step() -> None:
-    done: list[str] = []
-    hold, entered, release = threading.Event(), threading.Event(), threading.Event()
-
-    def step() -> None:
-        if hold.is_set() and not entered.is_set():
-            done.append("held step")
-            entered.set()
-            assert release.wait(WAIT), "the test never released the step"
-        else:
-            done.append("step")
-
-    store = open_memory_store(MemoryMedium())
-    compaction = _Compaction(step)
-    compaction.state = compactor.Compactor.State.WRITING  # a step is due at once
-    with serving_port(store, compactor=compaction) as served:
-        client = served.client()
-        client.report(NO_FACTS)  # its connection is taken: only the frame is new
-        Gate(store, then=lambda: done.append("frame")).release.set()
-        hold.set()
-        assert entered.wait(WAIT)
-        client.send(labelled(1, "a"))
-        release.set()
-        assert client.acknowledged().refused == ()
-    held = done.index("held step")
-    assert done[held : held + 2] == ["held step", "frame"]
-
-
-def test_a_frame_that_wakes_the_loop_goes_before_a_step(waits: list[float | None]) -> None:
-    # A step may be a slice of a `.col`, four syncs: whoever comes to an idle
-    # loop does not wait behind one.
-    done: list[str] = []
-    store = open_memory_store(MemoryMedium())
-    Gate(store, then=lambda: done.append("frame")).release.set()
-
-    class Noted(_Compaction):
-        @override
-        def waits_on(self) -> int | None:
-            done.append("wait")  # what the loop asks before each of its waits
-            return super().waits_on()
-
-    with serving_port(store, compactor=Noted(lambda: done.append("step"))) as served:
-        assert served.client().report(labelled(1, "a")).refused == ()
-    frame = done.index("frame")
-    assert done[frame - 1 : frame + 2] == ["wait", "frame", "step"]
-    assert set(waits) == {0.5}
-
-
-def test_a_frame_is_served_while_a_build_says_nothing() -> None:
-    output, child = os.pipe()
-    compaction = _Compaction(lambda: None)
-    compaction.output = output
-    compaction.state = compactor.Compactor.State.BUILDING
-    try:
-        with serving_port(open_memory_store(MemoryMedium()), compactor=compaction) as served:
-            assert served.client().report(labelled(1, "a")).refused == ()
-    finally:
-        os.close(output)
-        os.close(child)
-
-
-def test_the_loop_wakes_on_the_output_of_each_build(waits: list[float | None]) -> None:
-    # Two builds, one after the other, on one descriptor: a kernel gives the
-    # next pipe the number the last one freed, so a build that ended must have
-    # left the selector.
-    output, child = os.pipe()
-    due = threading.Event()
-    built = threading.Semaphore(0)
-
-    def step() -> None:
-        if compaction.output is None and due.is_set():
-            due.clear()
-            compaction.output = output
-            compaction.state = compactor.Compactor.State.BUILDING
-        elif compaction.output is not None and select.select([output], [], [], 0)[0]:
-            os.read(output, 1)
-            compaction.output = None
-            compaction.state = compactor.Compactor.State.IDLE
-            built.release()
-
-    compaction = _Compaction(step)
-    try:
-        with serving_port(open_memory_store(MemoryMedium()), compactor=compaction) as served:
-            client = served.client()
-            for _ in range(2):
-                due.set()
-                client.report(NO_FACTS)  # wakes the idle loop: a build starts
-                os.write(child, b"x")
-                assert built.acquire(timeout=WAIT), "the build's output woke nobody"
-    finally:
-        os.close(output)
-        os.close(child)
-    # And the wait is bounded: how late a stop or a build's timeout is seen.
-    assert set(waits) == {0.5}
-
-
-def test_the_loop_does_not_wait_while_there_is_a_col_to_write(waits: list[float | None]) -> None:
-    left = [3]
-    written = threading.Event()
-
-    def step() -> None:
-        if compaction.state is compactor.Compactor.State.IDLE:
-            compaction.state = compactor.Compactor.State.WRITING
-            return
-        left[0] -= 1
-        if left[0] == 0:
-            compaction.state = compactor.Compactor.State.IDLE
-            vars(compaction)["step"] = lambda: None
-            written.set()
-
-    compaction = _Compaction(step)
-    with serving_port(open_memory_store(MemoryMedium()), compactor=compaction) as served:
-        served.client().report(NO_FACTS)  # one frame, then none
-        assert written.wait(WAIT), "the loop waited with a slice to write"
-    assert set(waits) == {0, 0.5}

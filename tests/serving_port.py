@@ -1,18 +1,36 @@
-"""`ingest`'s loop (`serve`) on a thread of a test's own, and the clients of its port."""
+"""`ingest`'s loop (`serve`) on a thread of a test's own, the clients of its port, and a
+compaction whose steps are the test's."""
 
 import contextlib
 import socket
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NoReturn
 
 from gregoreo.ingest.adapters.port.port_server import PortServer, listen
 from gregoreo.ingest.adapters.port.serving import serve
 from gregoreo.ingest.application.store import TimeSeriesStore
+from gregoreo.ingest.infrastructure import compactor
 from tests.background import in_background
 from tests.port_client import PortClient, socket_directory
 from tests.serving import WAIT, Exited
+
+
+class Compaction:
+    """What the loop sees of a Compactor; `on_step` is the test's."""
+
+    def __init__(self, on_step: Callable[[], None]) -> None:
+        self.state = compactor.Compactor.State.IDLE
+        self.output: int | None = None
+        self.step = on_step
+        self.closes = 0
+
+    def waits_on(self) -> int | None:
+        return self.output
+
+    def close(self) -> None:
+        self.closes += 1
 
 
 class Serving:
