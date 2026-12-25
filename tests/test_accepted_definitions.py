@@ -11,9 +11,17 @@ and do not edit it. Either ask the new rule at the way in alone, of new definiti
 loader, later the port), or raise `EVALUATION_SEMANTICS`. After it is raised, `CheckDefined`
 still reads this list, `check_of` does not, and a list for the next number stands beside it.
 
-A definition may be added at any time. Each is an edge of what is accepted, above all one that a
-sensible rule would refuse: the check language standard already refuses an empty matcher, more
-than 30 labels in one, an empty label name or value, and `__replica__`.
+A definition may be added at any time. Each is an edge of what is accepted:
+
+- the least and the most of each key, and each form its value has (a measure, an exponent);
+- each optional key alone, without the key it seems to need, and all of them together;
+- two keys whose values look wrong beside each other;
+- what a sensible rule would refuse: the check language standard already refuses an empty
+  matcher, more than 30 labels in one, an empty label name or value, and `__replica__`;
+- text at its longest once escaped, and text that looks like JSON, a path or a reserved name.
+
+A key added to a definition brings its own, by the same list. A rule nobody thought of is seen
+only if a definition here breaks it, so of two candidates the stranger one is worth more.
 """
 
 import pytest
@@ -138,6 +146,44 @@ UNDER_1: dict[str, bytes] = {
     "the threshold nearest to zero": (
         b'{"debounce":null,"matcher":{"__name__":"up"},"max_gap":null,"name":"up",'
         b'"resolve_debounce":null,"semantics":1,"threshold":5e-324,"type":"threshold"}'
+    ),
+    # A guard on the way back and none on the way in, and a name with all that JSON gives meaning.
+    "a resolve_debounce alone, and a name of brackets, quotes and a slash": (
+        rb'{"debounce":null,"matcher":{"__name__":"up"},"max_gap":1,"name":"a/\"b\"\\[{[{",'
+        rb'"resolve_debounce":{"ms":1},"semantics":1,"threshold":0.5,"type":"threshold"}'
+    ),
+    "every optional key, the way back longer than the way in": (
+        b'{"debounce":{"samples":1},"independent_by":["__name__","gregoreo_x"],'
+        b'"matcher":{"__name__":"up"},"max_gap":1,"name":"up",'
+        b'"resolve_debounce":{"samples":2},"semantics":1,"threshold":1e+16,"type":"threshold"}'
+    ),
+    "a max_gap alone, and a small threshold": (
+        b'{"debounce":null,"matcher":{"__name__":"up"},"max_gap":1,"name":"up",'
+        b'"resolve_debounce":null,"semantics":1,"threshold":1e-07,"type":"threshold"}'
+    ),
+    # 255 bytes each, and 1,530 as they are escaped.
+    "names of 255 NUL characters, and a threshold past 2^53": (
+        rb'{"debounce":null,"independent_by":["'
+        + rb"\u0000" * 255
+        + rb'"],"matcher":{"__name__":"up"},"max_gap":null,"name":"'
+        + rb"\u0000" * 255
+        + rb'","resolve_debounce":null,"semantics":1,"threshold":1.2345678901234568e+17,'
+        rb'"type":"threshold"}'
+    ),
+    "a name of characters that are none": (
+        rb'{"debounce":null,"matcher":{"__name__":"up"},"max_gap":null,"name":"\uffff\ufdd0",'
+        rb'"resolve_debounce":null,"semantics":1,"threshold":0.5,"type":"threshold"}'
+    ),
+    # "000" to "63f".
+    "a matcher of 1,600 labels": (
+        b'{"debounce":null,"matcher":{'
+        + b",".join(b'"%03x":""' % n for n in range(1_600))
+        + b'},"max_gap":null,"name":"up",'
+        b'"resolve_debounce":null,"semantics":1,"threshold":0.5,"type":"threshold"}'
+    ),
+    "a label name of 10,000 bytes": (
+        b'{"debounce":null,"matcher":{"' + b"n" * 10_000 + b'":"x"},"max_gap":null,"name":"up",'
+        b'"resolve_debounce":null,"semantics":1,"threshold":0.5,"type":"threshold"}'
     ),
     # 138 bytes and the value.
     "16,384 bytes": (
