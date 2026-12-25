@@ -138,7 +138,9 @@ What becomes of a request, and its HTTP status:
 
 A line or a native histogram that is not read makes a 204 a 400, and leaves a 503 a 503. A
 request that cannot be read at all is 400 (also one with no `Content-Length`, with two
-that differ or with a `Transfer-Encoding`: where its body ends is then anyone's guess), 413 (a
+that differ or with a `Transfer-Encoding`, or with
+[a header line that is none](docs/gotchas.md#one-bad-header-line-refuses-the-whole-request): where
+its body ends is then anyone's guess), 413 (a
 body over 32 MiB, or over 64 MiB decompressed) or 415, and nothing of it is written. The whole table is in
 [ADR 0033](../../docs/adr/0033-remote-write-ingestion.md), "The gateway's answers".
 
@@ -209,6 +211,7 @@ The tests run in the gates (AGENTS.md, "Gates"):
 - `tests/test_gateway_http.py`, `tests/test_gateway_server.py`: requests over HTTP, against
   a real store and port, and against an `ingest` that says what the test wrote;
 - `tests/test_gateway_transfer_encoding.py`: a request with a `Transfer-Encoding` is refused;
+- `tests/test_gateway_header_lines.py`: so is one with a header line that is none;
 - `tests/test_text_format.py`, `tests/test_gateway_status.py`, `tests/test_gateway_owed.py`: the
   text format, `/status` and `/health`, and what `/status` says of what is owed;
 - `tests/test_gateway_main.py`: the command;

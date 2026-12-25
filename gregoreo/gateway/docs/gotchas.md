@@ -157,6 +157,21 @@ in the root [gotchas](../../../docs/gotchas.md).
   `gregoreo/gateway/adapters/http/http_gateway.py`, ADR
   [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("Known limit").
 
+### One bad header line refuses the whole request
+
+- **You might expect:** a header line that the gateway has no use for, or cannot read, is passed
+  over.
+- **What happens:** a 400 that gives the line's number, for a `GET /health` too, and nothing is
+  written. Refused are a blank or a tab before the colon (`X-A : 1`), a line with no colon or no
+  name, a name with a blank or a byte that HTTP has no place for there, a folded line (one
+  that begins with a blank and continues the one before), and a CR anywhere but in the line's CR LF.
+  LF alone at the end of a line is taken, and so is any other byte in a value.
+- **Why:** Python's parser drops such a line, and mostly all that follow it. A `Content-Length` or a
+  `Transfer-Encoding` among them would be gone without a word: `Transfer-Encoding : chunked`
+  used to be a 204 for a body read by the wrong length.
+- **Where:** `parse_request` in `gregoreo/gateway/adapters/http/http_gateway.py`, ADR
+  [0080](../../../docs/adr/0080-the-gateway.md) ("a header line that is none is refused").
+
 ## Time
 
 ### One sender holds up every other
