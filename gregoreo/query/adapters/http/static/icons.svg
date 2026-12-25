@@ -1,4 +1,4 @@
-<!-- @license lucide-static v1.91.0 - ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) for check, circle-pause, circle-x, clock, server, trash-2, triangle-alert, x: see icons.LICENSE -->
+<!-- @license lucide-static v1.91.0 - ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) for check, circle-pause, circle-x, clock, server, trash-2, triangle-alert: see icons.LICENSE -->
 <!-- A subset of lucide-static 1.91.0 sprite.svg: these symbols, their shapes unchanged. The release keeps
      file-warning, trash-2 and triangle-alert as old names that only point at another
      symbol; here each holds that symbol's shapes. -->
@@ -106,10 +106,6 @@
       <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
       <path d="M12 9v4" />
       <path d="M12 17h.01" />
-    </symbol>
-  <symbol id="x" viewBox="0 0 24 24">
-      <path d="M18 6 6 18" />
-      <path d="m6 6 12 12" />
     </symbol>
 </defs>
 </svg>

@@ -662,21 +662,21 @@ held to these hashes by a test:
 |---|---|---|---|---|
 | `htmx.min.js` | `htmx.org` | 2.0.11 | `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717` | 0BSD |
 | `sse.js` | `htmx-ext-sse` | 2.2.4 | `3b5992a541619babefc4c169505af474df5c3039da51e59b96ccf9241ecd61d2` | 0BSD |
-| `icons.svg` | `lucide-static` | 1.91.0-4e46777d | `4e46777d7c69e3a49d1f988a22b12612dd38a80fcfd2e4b366cb95de400b10db` | ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) for `check`, `circle-pause`, `circle-x`, `clock`, `server`, `trash-2`, `triangle-alert`, `x` |
+| `icons.svg` | `lucide-static` | 1.91.0-80e6eba4 | `80e6eba4c664b8a6f166a2eb463796c9384a63f7b9c08a2eae92b9bfec838536` | ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) for `check`, `circle-pause`, `circle-x`, `clock`, `server`, `trash-2`, `triangle-alert` |
 | `icons.LICENSE` | `lucide-static` | 1.91.0 | `b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57` | ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) |
 
-`icons.svg` is a subset of the release's `package/sprite.svg`: the 23
+`icons.svg` is a subset of the release's `package/sprite.svg`: the 22
 symbols the pages use, their shapes unchanged, under a licence comment
 naming both licences (the release's own said ISC alone) and a comment
 saying what the subset is. The hash is the subset's. Lucide is ISC;
-eight of the symbols used (`check`, `circle-pause`, `circle-x`, `clock`,
-`server`, `trash-2`, `triangle-alert`, `x`) are derived from Feather and
+seven of the symbols used (`check`, `circle-pause`, `circle-x`, `clock`,
+`server`, `trash-2`, `triangle-alert`) are derived from Feather and
 stay under its MIT licence; the release's LICENSE lists three of them by
 their old names (`pause-circle`, `x-circle`, `alert-triangle`). The release's
 LICENSE (`package/LICENSE`), holding both texts, ships unchanged beside
 the sprite as `static/icons.LICENSE`, pinned like the others (not
 served: the server serves only the types a page loads). An icon is
-`<svg class="i" aria-hidden="true"><use href="/static/icons.svg?v=1.91.0-4e46777d#name"/></svg>`,
+`<svg class="i" aria-hidden="true"><use href="/static/icons.svg?v=1.91.0-80e6eba4#name"/></svg>`,
 always beside the words it stands for. Its URL is one constant
 (`page_parts.ICONS`), not the page's versioned assets: an icon sits inside
 fragments the stream sends, and a delta must equal a fresh render byte for
@@ -692,7 +692,8 @@ they drew nothing: a gap on the page, with no request failing. Decided: each
 holds the shapes of the symbol it points at. The other option, adding the
 three targets to the subset, leaves a browser one more reference to resolve
 inside a sprite it already reaches through a `<use>`, for symbols nothing
-else uses.
+else uses. `x`, which no page used, is dropped: a test holds every symbol to
+one the code names.
 
 Decided with it: the sprite's version is the release's followed by the first
 8 digits of the file's sha256. The file is a subset, so its bytes can change

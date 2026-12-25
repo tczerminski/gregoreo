@@ -69,18 +69,18 @@ VENDORED = (
     # subset can change within one release, and under the release's version
     # alone a browser would keep the old bytes for the year they are cached.
     #
-    # Lucide is ISC; eight of the symbols used (check, circle-pause, circle-x,
-    # clock, server, trash-2, triangle-alert, x) are derived from Feather,
+    # Lucide is ISC; seven of the symbols used (check, circle-pause, circle-x,
+    # clock, server, trash-2, triangle-alert) are derived from Feather,
     # under MIT. The release's LICENSE, both texts, sits beside it
     # (icons.LICENSE, below); it lists three of them by their old names:
     # pause-circle, x-circle, alert-triangle.
     Vendored(
         name="icons.svg",
-        version="1.91.0-4e46777d",
+        version="1.91.0-80e6eba4",
         url="https://registry.npmjs.org/lucide-static/-/lucide-static-1.91.0.tgz",
-        sha256="4e46777d7c69e3a49d1f988a22b12612dd38a80fcfd2e4b366cb95de400b10db",
+        sha256="80e6eba4c664b8a6f166a2eb463796c9384a63f7b9c08a2eae92b9bfec838536",
         license="ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) for check,"
-        " circle-pause, circle-x, clock, server, trash-2, triangle-alert, x",
+        " circle-pause, circle-x, clock, server, trash-2, triangle-alert",
     ),
     # The release's `package/LICENSE`, unchanged: the sprite's two licences'
     # texts, kept beside it. Not served (no page loads it: `_TYPES`).

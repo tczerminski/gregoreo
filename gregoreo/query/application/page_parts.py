@@ -36,7 +36,7 @@ from gregoreo.query.application.fact_text import CLOCKS, Row, glyph, parts, titl
 from gregoreo.query.application.facts import LabelsObject
 from gregoreo.query.application.svg import esc
 
-ICONS = "/static/icons.svg?v=1.91.0-4e46777d"
+ICONS = "/static/icons.svg?v=1.91.0-80e6eba4"
 """The icon sprite's URL (static/icons.svg, Lucide 1.91.0).
 
 One constant, not the page's `Assets`: an icon sits inside fragments the
