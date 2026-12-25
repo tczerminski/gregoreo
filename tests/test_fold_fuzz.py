@@ -12,7 +12,8 @@ generator that writes an invalid one fails here, not silently), then is
 folded by a plain ShardView. After every write, every answer builder runs
 over the fold: the shard, each check, each episode's summary, evidence,
 blocked_by and quarantined_since, and every timeline page. None raises,
-and the open outage is the open delivery problem's.
+the open outage is the open delivery problem's, and what is owed is what `Owed` makes of
+the same entries.
 
 This is the proof that what the fold builds is all the answers need: a
 refusal in an answer builder of a shape no accepted audit gives is dead
@@ -44,6 +45,7 @@ from gregoreo.facts.domain.audit import (
 )
 from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
+from gregoreo.facts.domain.owed import Owed, audited
 from gregoreo.facts.infrastructure.audit_codec import write_records
 from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
 from gregoreo.facts.infrastructure.event_log import RecordType
@@ -62,6 +64,7 @@ from tests.audit_entries import (
     DOWN,
     WEB,
     config,
+    decided_in,
     delivered,
     delivery,
     firing,
@@ -247,16 +250,22 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
             return [leader(lsn)]
 
 
-def _answers(view: ShardView) -> None:
+def _answers(view: ShardView, owed: Owed[None]) -> None:
     """Every answer builder over `view`, and the open outage against the open
     problems: the view holds it twice (the problem, and the DeliveryFailed
-    `outage` answers with), so after every write the two must agree."""
+    `outage` answers with), so after every write the two must agree.
+    `owed`: the same entries folded by `audited` alone. The view owes as much, and an
+    episode waits exactly for those of its decisions that are owed."""
     failing = [p for p in view.problems() if p.kind == "delivery_failed"]
     outage = view.outage()
     assert (outage is None) == (not failing)
     if outage is not None:
         assert [p.id for p in failing] == [outage.lsn]
     shard(view)
+    waiting = {name for name, _ in owed}
+    assert view.owed() == len(waiting)
+    if waiting and outage is None:
+        event("something owed and no outage")
     before = None
     while True:
         page = timeline(view, before, 5)
@@ -267,8 +276,18 @@ def _answers(view: ShardView) -> None:
         for episode in view.episodes(name):
             episode_summary(episode)
             quarantined_since(episode)
-            if blocked_by(view, episode) is not None:
+            here = decided_in(episode) & waiting
+            address = (episode.group_key, episode.opening_lsn)
+            assert (address in view.owed_episodes(name)) == bool(here)
+            blocked = blocked_by(view, episode)
+            if outage is None or not here:
+                assert blocked is None
+            else:
                 event("an episode blocked by an open delivery problem")
+                lsns = sorted({decision.lsn for decision in here})
+                assert blocked == {"derived": True, "fact": outage.lsn, "decisions": lsns}
+                if lsns[0] < outage.fact.lsn:
+                    event("a decision from before the failing one is blocked")
             if episode.closed_by is not None:
                 event(f"an episode closed by {episode.closed_by}")
             found = evidence(view, name, episode.group_key, episode.opening_lsn, _no_definition)
@@ -283,6 +302,7 @@ def test_every_accepted_audit_folds_into_answers_that_are_all_made(
     audit = Audit()
     scanner = AuditScanner()
     view = ShardView()
+    owed = Owed[None]()
     for offset, kind in enumerate(kinds):
         entries = _write(audit, kind, data)
         if not entries:
@@ -291,4 +311,5 @@ def test_every_accepted_audit_folds_into_answers_that_are_all_made(
             scanner.feed(audit.lsn, RecordType.AUDIT, payload)
         for entry in entries:
             view.apply(entry, offset)
-        _answers(view)
+            audited(owed, entry, lambda _: None)
+        _answers(view, owed)

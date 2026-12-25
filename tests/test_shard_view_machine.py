@@ -17,6 +17,9 @@ After every step:
   the config and the store's open problems make it; the open alerts are the
   FIRING alerts of the checks the store runs; a subscribed check, whose
   deliveries the audit holds and whose decisions it does not, is dead.
+- **Owed**: the view counts what `Owed` makes of the same audit, and that is what the
+  store owes, a subscribed check's alerts apart; each episode with a decision owed is
+  among the check's `owed_episodes`, and no other.
 - **Problems**: the shard answer's problem rows are the store's `/status`
   rows, minus `impact` and `remedy` (what only the store's live queue state
   says, and the audit does not hold).
@@ -50,6 +53,8 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 from gregoreo.facts.domain import Delivered, Recorded
 from gregoreo.facts.domain.audit import ScrapingLeaderEntry, TransitionEntry
 from gregoreo.facts.domain.checks import Alert, Check
+from gregoreo.facts.domain.delivery import NotificationName
+from gregoreo.facts.domain.owed import Owed, audited
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
@@ -62,6 +67,7 @@ from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.domain.shard_view import ShardView
 from gregoreo.query.infrastructure.series_follower import LogFollower
+from tests.audit_entries import decided_in
 from tests.drawn_types import initialize, rule
 from tests.explain_store import TEMP, WALL, NanBuggy, Switch, hot, warm
 from tests.hypothesis_profiles import examples
@@ -388,6 +394,7 @@ class ShardMachine(RuleBasedStateMachine):
             restart.refresh()
             view = restart.view
             self._model(view)
+            self._owed(view)
             self._problems(view)
             self._live_is_restart_or_its_prefix(view)
 
@@ -441,6 +448,29 @@ class ShardMachine(RuleBasedStateMachine):
         leaders = any(isinstance(e, ScrapingLeaderEntry) for e in view.timeline(None, 10**6))
         event(f"scraping leader change folded: {leaders}")
         event(f"sections: {sorted({s.section for s in checks.values()})}")
+
+    def _owed(self, view: ShardView) -> None:
+        owed = Owed[None]()
+        with DiskMedium(self.data, base_of, read_only=True) as medium:
+            for entry in AuditFollower(medium).poll():
+                audited(owed, entry, lambda _: None)
+        names = [name for name, _ in owed]
+        # The audit holds no decision of a subscribed check, but a config closes one.
+        of_the_store = [NotificationName.of(notification) for notification in self.store.owed]
+        known = [name for name in of_the_store if name.check != PROBE or name.group is None]
+        assert names == known
+        assert view.owed() == len(names)
+        for check in view.checks():
+            assert view.owed_episodes(check) == {
+                (episode.group_key, episode.opening_lsn)
+                for episode in view.episodes(check)
+                if decided_in(episode) & set(names)
+            }
+        event(f"owed: {min(len(names), 3)}")
+        if len(known) < len(of_the_store):
+            event("owed of a subscribed check, which the audit does not know")
+        if any(name.group is None for name in names):
+            event("a closing is owed")
 
     def _problems(self, view: ShardView) -> None:
         _, body = gateway_status(self.store)

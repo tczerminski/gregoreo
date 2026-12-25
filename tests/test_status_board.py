@@ -49,7 +49,16 @@ from gregoreo.query.application.explorer import ConfiguredChecks
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.application.live_shard import LiveShard, Reader
 from gregoreo.query.application.page_parts import alert_href, check_href
-from tests.audit_entries import DOWN, WEB, config, firing, quarantined, resolved
+from tests.audit_entries import (
+    DOWN,
+    WEB,
+    config,
+    delivered,
+    delivery,
+    firing,
+    quarantined,
+    resolved,
+)
 from tests.board_store import (
     FLAPS,
     MINUTE_SPEC,
@@ -2036,8 +2045,9 @@ def test_a_failing_delivery_with_no_alert_open_still_counts_what_it_owes() -> No
     view, _ = folded(
         config(1, "cpu@v1"),
         firing(2),
-        resolved(3),
-        DeliveryFailedEntry(4, DeliveryFailed("cpu", "v1", WEB, 3, DOWN, 40)),
+        delivered(3, delivery(2)),
+        resolved(4),
+        DeliveryFailedEntry(5, DeliveryFailed("cpu", "v1", WEB, 4, DOWN, 40)),
     )
     page = tree(page_of(view))
     banner = one(page.having("data-problem", "delivery_failed"), "delivery banners")

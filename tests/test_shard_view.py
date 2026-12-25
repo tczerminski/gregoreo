@@ -84,6 +84,9 @@ def everything(view: ShardView) -> tuple[Any, ...]:
         view.problems(),
         view.timeline(None, 10_000),
         view.timeline_positions(None, 10_000),
+        view.outage(),
+        view.owed(),
+        {name: view.owed_episodes(name) for name in checks},
     )
 
 
