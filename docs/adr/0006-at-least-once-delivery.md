@@ -1,6 +1,7 @@
 # 6. Check decisions are delivered at least once
 
-- Status: Accepted; refined by [0038](0038-problems-are-facts.md)
+- Status: Accepted; refined by [0038](0038-problems-are-facts.md);
+  amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md): no position
 - Date: 2026-12-09
 - Commits: 6c031da, 7e874e3
 
@@ -29,3 +30,12 @@ describe a prefix). A check added at runtime discards decisions from warm-up.
 
 Consumers deduplicate by `(check, series_id, lsn)`. Where the position is
 stored: ADR 0008, superseded by ADR 0009.
+
+## Amended 2026-12-25: no position
+
+A `Delivered` names each notification that went out, by check, version, group and LSN, so
+there is no position and no prefix to describe (ADR
+[0082](0082-delivered-names-its-notifications.md)). What still has to go out is
+`store.owed`, once `pending`. Delivery is at least once as before. The round still stops at the
+first failure, by choice: a notifier that is down fails for everything, and each try holds up a
+batch. Consumers deduplicate by `(check, version, group, lsn)`.

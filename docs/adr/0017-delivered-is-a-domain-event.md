@@ -1,6 +1,8 @@
 # 17. Delivered is a domain event: what, to whom, how, where, when
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-25 by
+  [0082](0082-delivered-names-its-notifications.md): no position, one delivery per
+  notification with 0..n receipts, record type 28
 - Date: 2026-12-10
 - Supersedes: ADR 0009's "DELIVERED is an application record" and its
   position-only payload
@@ -82,3 +84,17 @@ has to be recorded when it happens.
 - Not done yet: failed attempts, which escalation will need ("the pager
   didn't answer, send an SMS"). They will be another event, added when
   escalation comes.
+
+## Amended 2026-12-25: a delivery per notification, by name
+
+`Delivered(deliveries)` has no `up_to` (ADR
+[0082](0082-delivered-names-its-notifications.md)). A `Delivery` is one notification, by its
+name, with the time and 0..n receipts. It was one receipt of one notification, and a
+notification sent to nobody had none. A record of several is no longer a round that counts only
+when its last part is there: each record's deliveries stand on their own. Only one delivery too
+big for a record is cut, by its receipts, and then its final part is what delivers it.
+
+The rejected "derive the position from the facts" fell to two costs, and both are gone. What
+recovery holds is what is owed, not what was delivered, and a delivery to nobody is a fact.
+
+`DELIVERED` is record type 28. Type 4 is no longer read, as type 2 before it.

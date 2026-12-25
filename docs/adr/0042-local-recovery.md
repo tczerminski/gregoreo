@@ -7,7 +7,8 @@
   on disk; the duplicate check's form (a bounded window per series or a
   digest of each request) is open, to be decided in the writer's project;
   amended 2026-12-23 by [0075](0075-a-log-reader-and-a-log-writer.md) (where
-  the code is now)
+  the code is now); amended 2026-12-25 by
+  [0082](0082-delivered-names-its-notifications.md) (how a start finds what is owed)
 - Date: 2026-12-12
 - Scope: stage 1 of cold storage, with no backend and no network; stage
   2 (backends as output adapters) is a project of its own
@@ -738,3 +739,15 @@ start (ADR [0078](0078-a-log-that-lost-data-is-refused.md)). Of the catalog's
 entries for segments older than H, which a start trusts, one lost alone is now
 refused at a start too: H's or the active segment's snapshot has the newest time
 of every live series.
+
+## Amended 2026-12-25: how a start finds what is owed
+
+A start resumes delivery from names, not from a position (ADR
+[0082](0082-delivered-names-its-notifications.md)). It takes what the snapshot owes and what the
+replay decides, in the order of sending, and at the end subtracts every notification that a
+replayed `Delivered` names. It cannot subtract as it goes: checks are drained in bulk, so a
+`Delivered` can come before the decision it names.
+
+A name that is not owed is passed over, not refused. The check may not be configured any more,
+or a closing superseded the notification. A snapshot of version 6 and an audit of format 1 are
+refused by their numbers.

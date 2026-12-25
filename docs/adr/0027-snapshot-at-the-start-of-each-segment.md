@@ -3,7 +3,9 @@
 - Status: Accepted; refined by [0038](0038-problems-are-facts.md) and
   [0040](0040-compacted-segments.md) (head and chain kept through
   compaction); amended 2026-12-12 by [0042](0042-local-recovery.md) (a
-  start reads the hot tail; the oldest replayed `PREV_HASH` is checked)
+  start reads the hot tail; the oldest replayed `PREV_HASH` is checked);
+  amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md) (what is owed,
+  and no delivery position)
 - Date: 2026-12-10
 - Refines: [0025](0025-segments-and-series-catalog.md) (what a segment
   holds, when it rolls, how recovery reads it)
@@ -237,3 +239,14 @@ its name says where the segment before it must end. A log where it ends
 elsewhere is refused (ADR [0078](0078-a-log-that-lost-data-is-refused.md)). So
 is a lone unfinished segment 0 beside a catalog generation later than 0. The
 definitions appended in step 5 are the active segment's only.
+
+## Amended 2026-12-25: what is owed, and no delivery position
+
+The snapshot holds what is owed at its LSN and no delivered position (ADR
+[0082](0082-delivered-names-its-notifications.md)). It is enough: a notification decided before
+that LSN is either in it or settled, and every `Delivered` from that LSN on is replayed and
+subtracted by name. The second list, of what went out but that the position did not cover, is
+gone with the position.
+
+The list is in the order of sending, each notification once, and each decided before the
+snapshot. The codec refuses any other, on writing and on reading. The version is 7.

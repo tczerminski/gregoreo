@@ -6,7 +6,9 @@
   without `as_of_lsn`, read from the store itself;
   amended 2026-12-24 by [0080](0080-the-gateway.md): `/status` and `/health`
   through the gateway; amended 2026-12-25: through the gateway only;
-  amended 2026-12-25: `DeliveryFailing` is now `DeliveryFailed`
+  amended 2026-12-25: `DeliveryFailing` is now `DeliveryFailed`;
+  amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md): when the
+  delivery problem closes
 - Date: 2026-12-11
 - Refines: [0007](0007-quarantine.md) (a quarantine is now written in the
   log, and replay obeys it), [0006](0006-at-least-once-delivery.md)
@@ -406,3 +408,22 @@ its own name, the delivery problem. The text above keeps the old name.
 No stored byte changes, so no format has a new version. A reader of the answers does see
 another `kind`: a monitor that looks for `delivery_failing` in `/status` has to look for
 `delivery_failed`.
+
+## Amendment (2026-12-25): when the delivery problem closes
+
+A delivery is reported to the store by name (ADR
+[0082](0082-delivered-names-its-notifications.md)), and the two facts follow from the reports,
+not from how a round ended:
+
+- `DeliveryFailed` is written for the first failed notification that is owed, while no delivery
+  problem is open. A report of one that is not owed opens nothing.
+- `DeliveryRestored` is written after any accepted `Delivered` while the problem is open, also of
+  another notification than the one that failed. That one may be superseded, and then no
+  delivery of it ever comes.
+- At a start that owes nothing while the problem is open, `DeliveryRestored` is written too. This
+  is the case the text above calls "a round with nothing pending". It happens only at a start,
+  as only there something owed can go without being delivered.
+
+So a round that sends some and then fails, in an outage, writes both: restored, then failed.
+
+`/status` says "owed" where it said "pending": `1 notification owed, oldest from LSN …`.
