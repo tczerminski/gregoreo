@@ -23,7 +23,7 @@ from gregoreo.facts.domain import (
     Receipt,
     port,
 )
-from gregoreo.facts.domain.checks import Alert, Check
+from gregoreo.facts.domain.checks import Alert
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
@@ -49,16 +49,19 @@ from tests.test_reported_deliveries import (
     BOB,
     CLOCK,
     GONE,
+    by_host,
     cpu,
     facts,
     failed,
     firing,
+    grouped,
     host,
     mem,
     names,
     opened,
     owing,
     sent,
+    to_announce,
 )
 from tests.test_stream import POISON, Buggy
 
@@ -426,21 +429,100 @@ def test_a_delivery_over_a_record_is_taken_as_one_fact(medium: MemoryMedium) -> 
         assert max(sizes) <= 65_536
 
 
-def test_a_delivery_no_record_can_hold_is_not_acknowledged(medium: MemoryMedium) -> None:
-    # ADR 0082, "Left open": its labels leave no room in a record for a receipt. All of it
-    # is within the page's bounds, so the port carries it. No refusal: with code 13 the
-    # sender would take the notification as done, and nothing would say it went out. The
-    # alert is one that a config announces: any other is in its sample's record, with the
-    # series, and would not fit there.
-    wide = {f"l{i:03}": "v" * 255 for i in range(240)}
-    check = Check("cpu", {"__name__": "cpu"}, 0.9, independent_by=[*wide, "host"])
-    with opened(medium, []) as store:
-        store.append_batch([({**host("a"), **wide}, 1, 1.0), (host("b"), 1, 1.0)])
-    with opened(medium := medium.crash(), [check]) as store:
-        owed = names(store)
-        assert len(owed) == 2
-        largest = Receipt(*["x" * 1_024] * 4)
+# --- a delivery no record can hold ----------------------------------------------------------------
+
+# Each letter is one fact. `W` and `V` are two alerts whose names leave no room for the
+# receipt they come with; `w` is the first of them with a small one. `a` and `b` fit, and
+# `-` is owed by nobody. The digits are the answers: 0 is taken.
+FRAMES = [
+    ("W", [12]),
+    ("Wab", [12, 0, 0]),
+    ("aWb", [0, 12, 0]),
+    ("abW", [0, 0, 12]),
+    ("WV", [12, 12]),
+    ("-W", [13, 12]),
+    ("W-", [12, 13]),
+    ("aW-b", [0, 12, 13, 0]),
+    ("WaVb-", [12, 0, 12, 0, 13]),
+    ("WW", [12, 12]),
+    ("Ww", [12, 0]),
+    ("Www", [12, 0, 13]),
+    ("WwW", [12, 0, 13]),  # taken by then, so no longer owed, whatever its size
+    ("wW", [0, 13]),
+]
+
+
+@pytest.mark.parametrize("in_outage", [False, True], ids=["well", "in an outage"])
+@pytest.mark.parametrize(("frame", "answers"), FRAMES, ids=[frame for frame, _ in FRAMES])
+def test_a_delivery_too_large_for_the_log_is_refused_alone(
+    medium: MemoryMedium, frame: str, answers: list[int], *, in_outage: bool
+) -> None:
+    # The page allows it, so it ends neither the stream nor `ingest`. Code 13 would say that
+    # it is not owed: the sender would be done, and nothing would say that it went out.
+    medium = to_announce(medium, wide=["W", "V"], narrow=["a", "b", "first"])
+    with opened(medium, [grouped()]) as store:
+        name = by_host(store)
+        # The start's own round found the notifier down: this ends that outage.
+        assert store.report_delivered([sent(name.pop("first"))]) == []
+        large = Receipt(*["x" * 1_024] * 4)
+        reports = {
+            "W": sent(name["W"], large),
+            "V": sent(name["V"], ALICE, large),
+            "w": sent(name["W"], BOB),
+            "a": sent(name["a"], large),
+            "b": sent(name["b"]),
+            "-": sent(firing("nobody", 1), large),
+        }
+        stream = Stream(store)
+        stream.take(failures(failed(name["a"])) if in_outage else NO_FACTS)
+        problems, before, written = store.problems(), files(medium), len(facts(medium))
+        assert len(problems) == in_outage
+        answer = stream.take(delivered(*(reports[letter] for letter in frame)))
+        taken = [reports[one] for one, code in zip(frame, answers, strict=True) if not code]
+        assert refused(answer[-1]) == [(p, code) for p, code in enumerate(answers, 1) if code]
+        assert up_to(answer[-1]) == len(frame) + in_outage
+        told = {one.name for one in taken}
+        assert set(names(store)) == set(name.values()) - told
+        if not taken:
+            assert len(answer) == 1
+            assert files(medium) == before
+            assert store.problems() == problems
+            return
+        assert answer[:-1] == [
+            *(ProblemClosed(problem.id) for problem in problems),
+            Owed.Summary(4 - len(told), name["a"].lsn),
+        ]
+        fact, *restored = facts(medium)[written:]
+        assert [(one.name, one.receipts) for one in fact.deliveries] == [
+            (one.name, one.receipts) for one in taken
+        ]
+        assert restored == [DeliveryRestored(CLOCK)] * in_outage
+
+
+def test_a_delivery_too_large_is_refused_again_and_stays_owed_over_a_restart(
+    medium: MemoryMedium,
+) -> None:
+    medium = to_announce(medium, wide=["w"], narrow=["a"])
+    with opened(medium, [grouped()]) as store:
+        name = by_host(store)
+        large = Receipt(*["x" * 1_024] * 4)
+        frame = delivered(sent(name["a"]), sent(name["w"], large))
+        assert refused(Stream(store).take(frame)[-1]) == [(2, 12)]
         before = files(medium)
-        with pytest.raises(ValueError, match="record"):
-            Stream(store).take(delivered(*(sent(name, largest) for name in owed[::-1])))
-        assert (files(medium), names(store)) == (before, owed)
+        for stream in (Stream(store), Stream(store)):
+            assert refused(stream.take(frame)[-1]) == [(1, 13), (2, 12)]
+        assert files(medium) == before
+    with opened(medium := medium.crash(), [grouped()]) as store:
+        before = files(medium)
+        stream = Stream(store)
+        problem = outage(medium)  # the start's own round found the notifier down
+        *news, ack = stream.take(frame)
+        assert news == [problem, Owed.Summary(1, name["w"].lsn)]
+        assert refused(ack) == [(1, 13), (2, 12)]
+        assert (files(medium), names(store)) == (before, [name["w"]])
+        # With receipts that fit it is taken, on the same stream.
+        assert stream.take(delivered(sent(name["w"], ALICE))) == [
+            ProblemClosed(problem.problem.id),
+            NOTHING_OWED,
+            Acknowledged(3, (), ()),
+        ]

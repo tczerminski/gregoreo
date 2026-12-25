@@ -102,3 +102,11 @@ def test_the_page_plans_no_kind_that_ingest_takes() -> None:
     ]
     headings = re.findall(r"^### ([A-Z_]+ \(\d+\).*)$", page, re.MULTILINE)
     assert {"DELIVERED (2)", "DELIVERY_FAILED (3)"} <= set(headings)
+
+
+def test_the_page_gives_the_codes_of_a_delivery_and_no_promise_against_them() -> None:
+    page = PAGE.read_text(encoding="utf-8")
+    kinds = dict(re.findall(r"^\| (\d+) \| [^|]+ \| ([^|]+) \|$", page, re.MULTILINE))
+    assert kinds["12"] == "both kinds of samples, DELIVERED"
+    assert kinds["13"] == "DELIVERED, DELIVERY_FAILED"
+    assert "never refused for its size" not in " ".join(page.split())

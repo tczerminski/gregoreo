@@ -37,7 +37,17 @@ from tests.port_deliveries import (
 from tests.port_serving import LIMIT, Loop, frames_of, received, up_to
 from tests.stores import events_from, log_of
 from tests.test_port_codec import framed
-from tests.test_reported_deliveries import facts, firing, names, opened, owing, sent
+from tests.test_reported_deliveries import (
+    by_host,
+    facts,
+    firing,
+    grouped,
+    names,
+    opened,
+    owing,
+    sent,
+    to_announce,
+)
 from tests.test_reported_deliveries import failed as failure
 
 ALICE = ("alice", "slack", "#oncall", "msg-1")
@@ -161,6 +171,27 @@ def test_a_sender_and_a_gateway_share_ingest(path: Path, medium: MemoryMedium) -
         assert len(told_whole(medium)) == 3
 
 
+def test_a_delivery_too_large_for_the_log_ends_neither_ingest_nor_its_stream(
+    path: Path, medium: MemoryMedium
+) -> None:
+    medium = to_announce(medium, wide=["w"], narrow=["a", "b"])
+    with opened(medium, [grouped()]) as store, Loop(store, path) as loop:
+        name = by_host(store)
+        client = loop.raw(OPENING + frame_of(name["w"], name["a"], receipts=[FULL]))
+        loop.settle()
+        client.sendall(frame_of(name["w"], receipts=[FULL]) + frame_of(name["b"]))
+        loop.settle()
+        answer, ended = received(client)
+        acks = [frame for frame in frames_of(answer) if isinstance(frame, Acknowledged)]
+        assert [[(r.place, r.code) for r in ack.refused] for ack in acks] == [
+            [(1, 12)],
+            [(1, 12)],
+            [],
+        ]
+        assert (up_to(acks), ended) == ([2, 3, 4], False)
+        assert (told_whole(medium), names(store)) == ([name["a"], name["b"]], [name["w"]])
+
+
 @pytest.mark.parametrize("kind", [DELIVERED, DELIVERY_FAILED])
 def test_a_full_frame_of_refusals_is_answered_in_one_frame(
     path: Path, medium: MemoryMedium, kind: int
@@ -245,7 +276,7 @@ def test_a_sender_that_closes_its_side_has_its_whole_frames_settled(
     [
         OSError(errno.EIO, "Input/output error"),
         BlockingIOError(errno.EAGAIN, "a disk that would block"),
-        ValueError("WAL - one delivery exceeds a record, however it is cut"),
+        ValueError("a refusal the port has no code for"),
         TypeError("a bug"),
     ],
     ids=repr,

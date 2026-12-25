@@ -35,6 +35,7 @@ from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery, R
 from gregoreo.facts.domain.owed import AuditedNotification, Owed, audited
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application.admission import refusal_code
 from tests.medium_tools import files
 from tests.restart_tools import down
 from tests.stores import copied, holds, memory_events, open_test_store
@@ -95,6 +96,62 @@ def sent(name: NotificationName, *receipts: Receipt, at: int = 500) -> ReportedD
     return ReportedDelivery(name, at, receipts)
 
 
+def refusals(rejected: list[tuple[int, Exception]]) -> list[tuple[int, int]]:
+    """(place, code of the port's table) of what `report_delivered` refused."""
+    return [(place, refusal_code(error)) for place, error in rejected]
+
+
+def not_owed(*places: int) -> list[tuple[int, int]]:
+    return [(place, 13) for place in places]
+
+
+# --- an alert so wide that its name leaves a record no room for a large receipt ------------
+
+_WIDE = {f"l{i:03}": "v" * 255 for i in range(240)}
+# What a DELIVERED record of 64 KiB has left for the receipts of a wide alert, from the
+# layout (gregoreo/facts/docs/formats.md, "The DELIVERED record"): COUNT, the head, the check,
+# its version, the group's 240 labels and `host`, RECEIPT_COUNT.
+WIDE_ROOM = 65_536 - 4 - 19 - (2 + 3) - (2 + 16) - (4 + 240 * (2 + 4 + 2 + 255) + 2 + 4 + 2 + 1) - 2
+
+
+def grouped() -> Check:
+    return Check("cpu", {"__name__": "cpu"}, 0.9, independent_by=[*_WIDE, "host"])
+
+
+def to_announce(
+    medium: MemoryMedium, *, wide: Iterable[str], narrow: Iterable[str]
+) -> MemoryMedium:
+    """A log whose next start with `grouped()` owes an alert for each host, all of one LSN.
+
+    Such an alert is in no sample's record. One that its own sample decides is in a record
+    with the series, and labels as wide as these would not fit there twice."""
+    with opened(medium, []) as store:
+        result = store.append_batch(
+            [({**host(name), **_WIDE}, 1, 1.0) for name in wide]
+            + [(host(name), 1, 1.0) for name in narrow]
+        )
+        assert result.rejected == ()
+    return medium.crash()
+
+
+def by_host(store: TimeSeriesStore) -> dict[str, NotificationName]:
+    found = {}
+    for name in names(store):
+        assert name.group is not None
+        found[dict(name.group.pairs)["host"]] = name
+    return found
+
+
+def receipt_of(size: int) -> Receipt:
+    """One receipt that takes `size` bytes of a record: four strings, each behind its length."""
+    left, fields = size - 4 * 2, []
+    for _ in range(4):
+        fields.append("x" * min(left, 1_024))
+        left -= len(fields[-1])
+    assert left == 0
+    return Receipt(*fields)
+
+
 def failed(name: NotificationName, at: int = 600, error: ErrorValue = GONE) -> ReportedFailure:
     return ReportedFailure(name, at, error)
 
@@ -134,7 +191,7 @@ def test_a_name_that_is_not_owed_is_said_by_its_place_and_the_others_are_written
     with opened(medium) as store:
         a, b = owing(store, "a", "b")
         reports = [sent(a, at=1), sent(firing("a", b.lsn), at=2), sent(b, at=3)]
-        assert store.report_delivered(reports) == [1]
+        assert refusals(store.report_delivered(reports)) == not_owed(1)
         assert store.owed == ()
         [told] = [fact for fact in facts(medium) if isinstance(fact, Delivered)]
         assert [(one.name, one.at) for one in told.deliveries] == [(a, 1), (b, 3)]
@@ -143,7 +200,8 @@ def test_a_name_that_is_not_owed_is_said_by_its_place_and_the_others_are_written
 def test_a_name_twice_in_one_report_is_delivered_once(medium: MemoryMedium) -> None:
     with opened(medium) as store:
         a, b = owing(store, "a", "b")
-        assert store.report_delivered([sent(a, ALICE), sent(b), sent(a, BOB)]) == [2]
+        refused = store.report_delivered([sent(a, ALICE), sent(b), sent(a, BOB)])
+        assert refusals(refused) == not_owed(2)
         [told] = [fact for fact in facts(medium) if isinstance(fact, Delivered)]
         assert [(one.name, one.receipts) for one in told.deliveries] == [(a, (ALICE,)), (b, ())]
 
@@ -162,7 +220,8 @@ def test_a_report_of_nothing_owed_writes_nothing(medium: MemoryMedium) -> None:
             NotificationName("cpu", b.version, Labels(()), b.lsn),
         ]
         before = files(medium)
-        assert store.report_delivered([sent(name) for name in strangers]) == list(range(7))
+        refused = store.report_delivered([sent(name) for name in strangers])
+        assert refusals(refused) == not_owed(*range(7))
         assert store.report_delivered([]) == []
         assert files(medium) == before
         assert names(store) == [b]
@@ -200,28 +259,42 @@ def test_a_delivery_cut_in_two_records_is_delivered_once(medium: MemoryMedium) -
     assert [r for one in told for r in one.receipts] == receipts
 
 
-def test_a_notification_whose_head_no_record_holds_is_refused_and_all_stays_owed(
-    medium: MemoryMedium,
-) -> None:
-    # A series' definition has no check in it, so labels that fit a record there do not
-    # fit one beside the name of a check. A sample's own decisions are in its record, which
-    # holds the check too; an alert that a config announces is in none.
-    wide = {f"l{i:03}": "v" * 255 for i in range(240)}
-    check = Check("c" * 3_000, {"__name__": "cpu"}, 0.9, independent_by=[*wide, "host"])
-    with opened(medium, []) as store:
-        result = store.append_batch([(host("a"), 1, 1.0), ({**host("b"), **wide}, 1, 1.0)])
-        assert result.rejected == ()
-    with opened(medium := medium.crash(), [check]) as store:
-        owed = names(store)
-        assert [name.group is not None and len(name.group.pairs) for name in owed] == [241, 241]
+def test_a_delivery_no_record_can_hold_is_refused_alone(medium: MemoryMedium) -> None:
+    medium = to_announce(medium, wide=["w"], narrow=["a", "b"])
+    with opened(medium, [grouped()]) as store:
+        name = by_host(store)
+        before = len(facts(medium))
+        refused = store.report_delivered(
+            [sent(name["a"], ALICE), sent(name["w"], receipt_of(WIDE_ROOM + 1)), sent(name["b"])]
+        )
+        assert refusals(refused) == [(1, 12)]
+        assert by_host(store) == {"w": name["w"]}
+        [told, restored] = facts(medium)[before:]
+        assert restored == DeliveryRestored(CLOCK)  # the start's round found the notifier down
+        assert [one.name for one in told.deliveries] == [name["a"], name["b"]]
+
+
+def test_a_receipt_takes_the_room_a_name_leaves_to_the_last_byte(medium: MemoryMedium) -> None:
+    medium = to_announce(medium, wide=["w"], narrow=[])
+    with opened(medium, [grouped()]) as store:
+        name = by_host(store)["w"]
         before = files(medium)
-        with pytest.raises(ValueError, match="record"):
-            store.report_delivered([sent(name, ALICE) for name in owed])
+        # One receipt too large is enough, wherever it stands, and none of the parts that
+        # would fit is written: a leading part says that somebody was told.
+        for receipts in (
+            [receipt_of(WIDE_ROOM + 1)],
+            [ALICE, receipt_of(WIDE_ROOM + 1)],
+            [receipt_of(WIDE_ROOM), receipt_of(WIDE_ROOM + 1), ALICE],
+        ):
+            assert refusals(store.report_delivered([sent(name, *receipts)])) == [(0, 12)]
         assert files(medium) == before
-        assert names(store) == owed
-        # The store goes on: what can be written still is.
-        assert store.report_delivered([sent(owed[0], ALICE)]) == []
-        assert names(store) == owed[1:]
+        assert names(store) == [name]
+        # Each fits a record, so the delivery is cut into three.
+        fits = [receipt_of(WIDE_ROOM)] * 3
+        assert store.report_delivered([sent(name, *fits)]) == []
+        assert names(store) == []
+    told = [one for fact in facts(medium) if isinstance(fact, Delivered) for one in fact.deliveries]
+    assert [(len(one.receipts), one.last) for one in told] == [(1, False), (1, False), (1, True)]
 
 
 # --- failed -------------------------------------------------------------------------------
@@ -321,7 +394,8 @@ def test_the_problem_closes_although_what_failed_is_owed_no_more(medium: MemoryM
         assert [p.id for p in store.problems()] == [problem.id]
         alert, closing = names(store)
         assert (alert.check, closing.check, closing.group) == ("mem", "cpu", None)
-        assert store.report_delivered([sent(a)]) == [0]  # superseded: closes nothing
+        # Superseded: closes nothing.
+        assert refusals(store.report_delivered([sent(a)])) == not_owed(0)
         assert [p.id for p in store.problems()] == [problem.id]
         assert store.report_delivered([sent(alert)]) == []
         assert store.problems() == ()

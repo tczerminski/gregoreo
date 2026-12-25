@@ -42,7 +42,7 @@ from tests import restart_tools
 from tests.drawn_types import rule
 from tests.hypothesis_profiles import examples
 from tests.stores import copied, locked_reader, log_of, memory_events, with_log
-from tests.test_reported_deliveries import Taking
+from tests.test_reported_deliveries import Taking, not_owed, refusals
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 CPU = {"__name__": "cpu"}
@@ -204,7 +204,8 @@ class LiveAndRestarted(RuleBasedStateMachine):
     def report_delivered(self, picks: list[int], receipts: tuple[Receipt, ...]) -> None:
         named, owed = self._named(picks)
         reports = [ReportedDelivery(name, self.time, receipts) for name in named]
-        assert self.store.report_delivered(reports) == self._refused(named, once=True)
+        refused = refusals(self.store.report_delivered(reports))
+        assert refused == not_owed(*self._refused(named, once=True))
         if named and not owed:
             self._reach("delivered: nothing that is owed")
         if len(set(named)) < len(named) and owed:

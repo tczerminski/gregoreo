@@ -20,7 +20,7 @@ from gregoreo.ingest.application.config import Retention
 from tests.medium_tools import segment_start, segments
 from tests.restart_tools import snapshot_now
 from tests.stores import compact_inline, open_test_store
-from tests.test_reported_deliveries import ALICE, Taking
+from tests.test_reported_deliveries import ALICE, Taking, not_owed, refusals
 from tests.test_retention import Clock
 
 MINUTE = 60_000
@@ -93,7 +93,7 @@ def _lapse(alerts: int, hours: int) -> None:
     reports = [ReportedDelivery(name, clock.now, (ALICE,)) for name in reversed(names)]
     assert store.report_delivered(reports) == []
     assert (store.owed, store.problems()) == ((), ())
-    assert store.report_delivered(reports) == list(range(len(names)))
+    assert refusals(store.report_delivered(reports)) == not_owed(*range(len(names)))
     for _ in range(2):
         store.close()
         medium = medium.crash()

@@ -15,6 +15,7 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
+    Delivery,
     DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
@@ -425,6 +426,9 @@ class FullReplay:
 
     def append_encoded(self, batch: Sequence[Encoded]) -> Iterator[tuple[int, list[int]]]:
         return self.log.append_encoded(batch)
+
+    def check_delivery_fits(self, delivery: Delivery) -> None:
+        self.log.check_delivery_fits(delivery)
 
     def append[
         E: (
