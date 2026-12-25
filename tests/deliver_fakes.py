@@ -18,7 +18,7 @@ tests/test_reports_contract.py) pin by running the same tests on the fake and on
 - A source whose `poll` raises (an `OSError` reading audit.log) propagates
   it; the fake's `raises` does that at its next poll.
 - `PortReports` encodes each frame, so one the page has no room for is a ValueError; it
-  gives None for whatever is no acknowledgement, and raises `Blamed`.
+  gives False for whatever is no acknowledgement, and raises `Blamed`.
 """
 
 import builtins
@@ -158,16 +158,16 @@ class MemoryReports:
     def told(self) -> list[list[NotificationName]]:
         return [reported(frame) for frame in self.frames]
 
-    def settle(self, frame: Report) -> Sequence[Refusal] | None:
+    def settle(self, frame: Report) -> bool:
         assert reported(frame), "a frame that reports nothing"
         encode(frame)  # ValueError for what no frame can hold
         self.frames.append(frame)
         if self.away:
-            return None
+            return False
         answer = self.answers.popleft() if self.answers else ()
         if isinstance(answer, Blamed):
             raise answer
-        return answer
+        return answer is not None
 
 
 class WallClock:

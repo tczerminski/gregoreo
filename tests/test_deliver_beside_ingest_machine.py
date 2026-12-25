@@ -35,7 +35,7 @@ from gregoreo.facts.domain.audit import (
 )
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery
 from gregoreo.facts.domain.owed import AuditedNotification
-from gregoreo.facts.domain.port import Acknowledged, Refusal
+from gregoreo.facts.domain.port import Acknowledged
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.port_codec import decode, encode, head
@@ -141,11 +141,11 @@ class Beside(RuleBasedStateMachine):
             self.lines_left -= 1
         return [RECEIPT]
 
-    def settle(self, frame: Report) -> Sequence[Refusal] | None:
+    def settle(self, frame: Report) -> bool:
         fate = self.streams.pop(0) if self.streams else "settled"
         if fate == "away":
             self._reach("ingest away")
-            return None
+            return False
         data = encode(frame)
         read = decode(head(data[:8]), data[8:])
         assert read == frame
@@ -163,11 +163,11 @@ class Beside(RuleBasedStateMachine):
         if fate == "lost":
             self._reach("a settled frame unacknowledged")
             self.stream, self.up_to = Stream(self.store), 0
-            return None
+            return False
         if last.refused:
             self._reach("refused")
         self.settled |= set(reported(frame))
-        return last.refused
+        return True
 
     # --- the steps -----------------------------------------------------------------------
 

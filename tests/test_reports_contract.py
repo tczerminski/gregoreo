@@ -1,9 +1,8 @@
 """The Reports contract, run on the fake (`MemoryReports`) and on the real adapter
 (`PortReports` over a socket), so the fake cannot drift from it.
 
-`settle` tries a frame once. It gives the refusals once `ingest` has settled the frame, none
-of them for a frame that was accepted whole; None when that is not known, and then the same
-frame may be tried again; and raises `Blamed`, with the reason, for a frame that must not be.
+`settle` tries a frame once. True: `ingest` has settled the frame, whatever it refused of it.
+False: that is not known, and the same frame may be tried again. It raises `Blamed`, with the reason, for a frame that must not be.
 A frame the page has no room for is a ValueError, and is not sent.
 """
 
@@ -77,20 +76,13 @@ def test_each_try_has_one_answer(kind: _Fake | _Real) -> None:
     some = (Refusal(1, 13, "not owed"), Refusal(2, 99, "?"))
     reports = kind.reports((), some, None, None, some[:1], ())
     given = [reports.settle(_frame()) for _ in range(6)]
-    assert [one if one is None else tuple(one) for one in given] == [
-        (),
-        some,
-        None,
-        None,
-        some[:1],
-        (),
-    ]
+    assert given == [True, True, False, False, True, True]
     assert kind.tried() == 6
 
 
 def test_a_blamed_frame_is_raised_with_the_reason(kind: _Fake | _Real) -> None:
     reports = kind.reports((), Blamed("what is wrong"))
-    assert reports.settle(_frame()) is not None
+    assert reports.settle(_frame()) is True
     with pytest.raises(Blamed, match="what is wrong"):
         reports.settle(_frame())
 

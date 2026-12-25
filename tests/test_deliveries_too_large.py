@@ -6,8 +6,6 @@ samples alone, with a name that fills a record by itself, and with one that no f
 port holds either, which `deliver` must not wait behind.
 """
 
-from collections.abc import Sequence
-
 import pytest
 
 from bench.memlog import MemoryEventLog
@@ -16,7 +14,7 @@ from gregoreo.deliver.application.deliverer import Deliverer
 from gregoreo.facts.domain import Receipt
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.debounce import Samples
-from gregoreo.facts.domain.port import Acknowledged, Refusal
+from gregoreo.facts.domain.port import Acknowledged
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.port_codec import encode
@@ -120,11 +118,11 @@ def test_a_name_no_record_bounds_can_be_owed_and_keeps_no_other_back(
         sink, stream = MemorySink(), Stream(store)
 
         class Port:
-            def settle(self, frame: Report) -> Sequence[Refusal]:
+            def settle(self, frame: Report) -> bool:
                 encode(frame)  # a ValueError for one over the limit
                 [*_, ack] = stream.take(frame)
                 assert isinstance(ack, Acknowledged)
-                return ack.refused
+                return True
 
         source = FollowedAudit(AuditFollower(medium))
         deliverer = Deliverer(source, sink, Port(), WallClock())

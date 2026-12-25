@@ -87,17 +87,8 @@ def test_frames_go_one_after_another_on_one_stream(
         Said(ProblemClosed(3), ack(3, refusal)),
         Said(ack(5, Refusal(1, 13, "x"), Refusal(2, 99, "y"))),
     ]
-    assert list(reports.settle(TWO) or ()) == []
-    assert list(reports.settle(ONE) or ()) == [refusal]
-    assert list(reports.settle(TWO) or ()) == [Refusal(1, 13, "x"), Refusal(2, 99, "y")]
+    assert [reports.settle(TWO), reports.settle(ONE), reports.settle(TWO)] == [True] * 3
     assert port.frames == [(1, TWO_BYTES), (1, ONE_BYTES), (1, TWO_BYTES)]
-
-
-def test_an_acknowledgement_of_no_refusals_is_not_none(
-    port: AnsweringPort, reports: PortReports
-) -> None:
-    port.answers.append(Said(TOLD, ack(2)))
-    assert reports.settle(TWO) is not None
 
 
 @pytest.mark.parametrize(
@@ -141,19 +132,19 @@ def test_what_is_no_acknowledgement_is_tried_again_on_a_new_stream(
     port: AnsweringPort, reports: PortReports, answer: Said
 ) -> None:
     port.answers += [answer, Said(TOLD, ack(2)), Said(ack(3))]
-    assert reports.settle(TWO) is None
-    assert reports.settle(TWO) is not None
-    assert reports.settle(ONE) is not None
+    assert reports.settle(TWO) is False
+    assert reports.settle(TWO) is True
+    assert reports.settle(ONE) is True
     whole = [(1, TWO_BYTES)] if not answer.reset else []  # a reset: it was never read
     assert port.frames == [*whole, (2, TWO_BYTES), (2, ONE_BYTES)]
 
 
 def test_a_new_stream_counts_from_1_again(port: AnsweringPort, reports: PortReports) -> None:
     port.answers += [Said(TOLD, ack(2)), Said(ends=True), Said(TOLD, ack(1)), Said(ack(3))]
-    assert reports.settle(TWO) is not None
-    assert reports.settle(ONE) is None
-    assert reports.settle(ONE) is not None
-    assert reports.settle(TWO) is not None
+    assert reports.settle(TWO) is True
+    assert reports.settle(ONE) is False
+    assert reports.settle(ONE) is True
+    assert reports.settle(TWO) is True
     assert [number for number, _ in port.frames] == [1, 1, 2, 2]
 
 
@@ -163,9 +154,9 @@ def test_a_stream_that_ended_since_the_last_frame_costs_no_try(
 ) -> None:
     # `ingest` was started again between two portions: nothing was sent to the old one.
     port.answers += [Said(TOLD, ack(2)), Said(TOLD, ack(1))]
-    assert reports.settle(TWO) is not None
+    assert reports.settle(TWO) is True
     port.hang_up(*word)
-    assert reports.settle(ONE) is not None
+    assert reports.settle(ONE) is True
     assert port.frames == [(1, TWO_BYTES), (2, ONE_BYTES)]
 
 
@@ -188,11 +179,11 @@ def test_where_nobody_listens_nothing_is_acknowledged_until_somebody_does(path: 
         return connect(path, 10.0)
 
     reports = PortReports(dial)
-    assert [reports.settle(TWO), reports.settle(TWO)] == [None, None]
+    assert [reports.settle(TWO), reports.settle(TWO)] == [False, False]
     assert dials == 2  # one connect a try
     with AnsweringPort(path, Said(TOLD, ack(2))) as port:
         reports = PortReports(port.dial)
-        assert reports.settle(TWO) is not None
+        assert reports.settle(TWO) is True
         reports.close()
 
 
@@ -202,7 +193,7 @@ def test_the_stream_is_opened_with_the_first_frame_and_closed_once(
     assert port.timeouts == []
     reports.close()  # nothing to close
     port.answers.append(Said(TOLD, ack(2)))
-    assert reports.settle(TWO) is not None
+    assert reports.settle(TWO) is True
     reports.close()
     assert port.sees_the_end()
     reports.close()
@@ -215,5 +206,5 @@ def test_a_stream_that_is_given_up_is_closed(
     # `ingest` would hold the connection for as long as `deliver` lives.
     port.answers.append(answer)
     with contextlib.suppress(Blamed):
-        assert reports.settle(TWO) is None
+        assert reports.settle(TWO) is False
     assert port.sees_the_end()
