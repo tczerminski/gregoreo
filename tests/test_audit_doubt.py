@@ -45,12 +45,13 @@ class FailingReads(FileOps):
     a record at a time, so a poll gives every write before `at`."""
 
     at = times = 0
+    error = OSError(errno.EIO, "Input/output error")
 
     @override
     def pread(self, fd: int, n: int, offset: int) -> bytes:
         if self.times and offset >= self.at:
             self.times -= 1
-            raise OSError(errno.EIO, "Input/output error")
+            raise self.error
         return super().pread(fd, n, offset)
 
 
@@ -136,6 +137,17 @@ def test_an_error_that_lasts_tells_nothing_until_the_stop(shard: Shard) -> None:
     assert (shard.told, shard.reported) == ([], [])
 
 
+def test_an_error_without_a_text_is_a_doubt_too(shard: Shard) -> None:
+    lsns = shard.alerts(3)
+    report_all(shard.store)
+    shard.reads.error = OSError()
+    shard.fails_at(lsns[1], 1)
+    assert shard.polls(1) == [0]
+    assert shard.state() is D.RESUMING
+    assert shard.polls(1) == [0]
+    assert (shard.told, shard.state()) == ([], D.FOLLOWING)
+
+
 @pytest.mark.parametrize("times", [1, 3])
 def test_an_error_while_following_holds_back_what_was_read(shard: Shard, times: int) -> None:
     first = shard.alerts(2)
@@ -151,6 +163,14 @@ def test_an_error_while_following_holds_back_what_was_read(shard: Shard, times: 
         assert (shard.told, shard.state()) == (first, D.FOLLOWING)
     assert shard.polls(2) == [1, 0]
     assert shard.told == [*first, owed]
+
+
+def test_an_error_while_nothing_is_owed_ends_nothing(shard: Shard) -> None:
+    told = shard.alerts(1)
+    assert shard.polls(1) == [1]
+    shard.fails_at(told[0], 2)
+    assert shard.polls(3) == [0, 0, 0]
+    assert (shard.told, shard.state()) == (told, D.FOLLOWING)
 
 
 def test_what_is_in_flight_is_reported_all_the_same(shard: Shard) -> None:
