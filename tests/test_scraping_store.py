@@ -37,6 +37,7 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType, decode_record
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.ports import EventLog
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools, restart_tools
@@ -461,6 +462,38 @@ def test_an_election_and_a_takeover_are_audited_with_their_sample() -> None:
         (ScrapingLeaderChanged("eu", "a", "b", 100), _stored("eu"), _bits(3.5)),
         (ScrapingLeaderChanged("us", "x", "y", 100), _stored("us"), _bits(4.5)),
     ]
+
+
+def test_a_batch_is_audited_before_the_roll_that_may_delete() -> None:
+    # Retention audits each deletion before it makes it, and an entry below the audit's last
+    # LSN is never written: a leader change audited after the roll of its own batch would be
+    # missing for good. Every batch here is from the other replica, so each changes the
+    # leader, and rolls; from the third on, a segment is past the TTL.
+    now = 0
+    m = MemoryMedium()
+    changes = [
+        ScrapingLeaderChanged("eu", previous, leader, at)
+        for previous, leader, at in [
+            (None, "a", 60),
+            ("a", "b", 120),
+            ("b", "a", 180),
+            ("a", "b", 240),
+            ("b", "a", 300),
+            ("a", "b", 360),
+        ]
+    ]
+    with open_test_store(
+        m,
+        clock=lambda: now,
+        segment_size=1,
+        retention=Retention(ttl_ms=100),
+        scrapers=ScrapersConfig(failover_timeout_ms=10),
+    ) as s:
+        for change in changes:
+            now = change.at
+            s.append(_sent("eu", change.leader), now, 1.0)
+        assert _logged(s, ScrapingLeaderChanged) != changes  # the log forgot the first ones
+        assert [change for _, change, _, _ in _scraping_entries(s)] == changes
 
 
 def test_a_nan_sample_that_elects_is_audited_with_its_bits() -> None:
