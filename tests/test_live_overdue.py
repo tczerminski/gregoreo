@@ -101,6 +101,15 @@ def tick_at(live: LiveShard, clocks: Clocks, seconds: float) -> None:
     live.tick()
 
 
+def ticks_behind(live: LiveShard) -> Iterator[None]:
+    """Ticks until one reads the audit to its end; yields after each that did not."""
+    for _ in range(10_000):
+        if not live.tick():
+            return
+        yield
+    raise AssertionError("the audit's end is never reached")
+
+
 def word(live: LiveShard) -> BoardWatch.Overdue | None:
     """`live.overdue`, asked by a call: a type checker takes a property to stay what it was."""
     return live.overdue
@@ -230,7 +239,7 @@ def test_no_word_while_a_long_history_is_folded_and_the_wait_counts_from_its_end
         for host in "bcdef":
             alert(store, {"__name__": "temp", "host": host})
         end = 0
-        while live.tick():
+        for _ in ticks_behind(live):
             assert word(live) is None
             end += 100
             clocks.at(end)
@@ -426,7 +435,7 @@ def test_a_tick_that_folds_without_telling_leaves_no_word_about_another_oldest(
     with owing(tmp_path / "data", writes_per_poll=1) as (store, live, clocks):
         first, second = alert(store, A), alert(store, B)
         clocks.at(0)
-        while live.tick():
+        for _ in ticks_behind(live):
             pass
         tick_at(live, clocks, 60)
         assert shown(live) == BoardWatch.Overdue(first, 1_000)
@@ -440,7 +449,7 @@ def test_a_tick_that_folds_without_telling_leaves_no_word_about_another_oldest(
         assert live.overdue_at(live.position, -1) == (1, None)
         # The wait of `second` counts from the end of the burst.
         clocks.at(80)
-        while live.tick():
+        for _ in ticks_behind(live):
             pass
         assert word(live) is None
         tick_at(live, clocks, 139.999)

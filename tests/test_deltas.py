@@ -28,8 +28,9 @@ from gregoreo.facts.domain.audit import (
 )
 from gregoreo.facts.domain.checks import Check
 from gregoreo.query.application import fragments
+from gregoreo.query.application.board_watch import BoardWatch
 from gregoreo.query.application.evidence import shard, timeline
-from gregoreo.query.application.fragments import delta_fragments, problem_count
+from gregoreo.query.application.fragments import delta_fragments, page_renderers, problem_count
 from gregoreo.query.application.page_parts import alert_href, check_href
 from gregoreo.query.application.timeline_html import timeline_page
 from tests.audit_entries import (
@@ -267,6 +268,21 @@ def test_older_pages_a_reader_loaded_go_when_rows_fall_out() -> None:
     patched_page = apply_swaps(page, delta)
     assert shown(patched_page) == shown(page_of(view))
     assert '<ol id="timeline-older" class="facts"></ol>' in patched_page
+
+
+@pytest.mark.usefixtures("three")
+def test_a_crossing_leaves_the_timeline_and_the_older_pages_alone() -> None:
+    """What the page's stream sends when a wait turns overdue is no fact: no row is added, so
+    none falls out, and what a reader loaded still joins the list."""
+    view = fold(config(1, "cpu@v1"), *leaders(2, 8), firing(9))
+    page = apply_swaps(page_of(view), timeline_page(timeline(view, 6, 3)))
+    sent = page_renderers()["render_overdue"](view, BoardWatch.Overdue(9, 1_000))
+    assert sections_in(sent) == {"problems", "problem-count", "checks", "open-alerts"}
+    late = apply_swaps(page, sent)
+    assert "delivery overdue" in late
+    for ident in ("lsn", "timeline", "timeline-older"):
+        assert tree(late).by_id(ident).text() == tree(page).by_id(ident).text()
+    assert re.search(r'<ol id="timeline-older" class="facts"><li id="f-5-0"', late)
 
 
 # The cards and the header.

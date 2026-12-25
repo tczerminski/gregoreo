@@ -13,7 +13,7 @@ clocks of the watch where the test puts them. Only the last tests have a server 
 
 import math
 import signal
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Unpack
@@ -63,7 +63,17 @@ from tests.test_board_owed import (
     says_nothing_of_owed,
     told,
 )
-from tests.test_live_overdue import Clocks, alert, deliver, heard, kinds, tick_at, woken
+from tests.test_fragments import sections_in
+from tests.test_live_overdue import (
+    Clocks,
+    alert,
+    deliver,
+    heard,
+    kinds,
+    tick_at,
+    ticks_behind,
+    woken,
+)
 from tests.test_live_shard import wait_until
 from tests.test_query_http import SseClient, get, get_json, serving
 from tests.test_query_main import Signals
@@ -132,14 +142,21 @@ class OpenPage:
 
     def __init__(self, live: LiveShard) -> None:
         self._live = live
-        self._crossed = -1
+        self._crossed: int | None = None  # None: its stream is to be connected
         self.html = loaded(live)
         self.position = live.position
 
     def follow(self) -> list[Event]:
         """Everything it lacks; the reader state aside, which is swapped in each time."""
+        if self._crossed is None:
+            connected = heard(self._live, self.position)
+            self.html = patched(self.html, connected)
+            self.position = connected[-1].position
+            self._crossed, _ = self._live.overdue_at(self.position, -1)
+            return [sent for sent in connected if sent.kind != "reader"]
         events: list[Event] = []
         while (change := self._live.changes_after(self.position)) is not None:
+            assert len(events) < 10, "the stream never goes quiet"
             self.position = change.position
             events.append(change)
         self._crossed, late = self._live.overdue_at(self.position, self._crossed)
@@ -285,7 +302,7 @@ def driven(data: Path, steps: Iterable[str], **options: Unpack[LiveShard.Options
         # a page loaded and on one patched alike, whatever is written after.
         store.append({"__name__": "other"}, 10**9, 1.0)
         with watched(data, clocks, **options) as live:
-            while live.tick():
+            for _ in ticks_behind(live):
                 pass
             open_page = OpenPage(live)
             pages = {open_page.html: open_page.position}
@@ -299,7 +316,7 @@ def driven(data: Path, steps: Iterable[str], **options: Unpack[LiveShard.Options
                     store = opened()
                 else:
                     act(step)
-                while live.tick():
+                for _ in ticks_behind(live):
                     look(whole=False)
                 look(whole=True)
     finally:
@@ -425,7 +442,7 @@ def test_no_page_blames_an_oldest_that_the_watch_has_not_judged(tmp_path: Path) 
     with owing_board(tmp_path / "data", writes_per_poll=1) as (store, live, clocks):
         first, second = alert(store, A), alert(store, B)
         clocks.at(0)
-        while live.tick():
+        for _ in ticks_behind(live):
             pass
         tick_at(live, clocks, 60)
         page = OpenPage(live)
@@ -495,7 +512,58 @@ def test_the_oldest_of_one_lsn_goes_on_to_the_next_with_the_same_wait(tmp_path: 
         assert told(tree(page.html)) == [SENT] * 3
 
 
+# How many outages a page has seen, and how many come in one delta.
+
+
+@pytest.mark.parametrize(
+    ("seen", "unseen"),
+    [
+        pytest.param("f", "rfr", id="a run begun on the page"),
+        pytest.param("fr", "fr", id="a pair on the page and one in the delta"),
+        pytest.param("frfr", "fr", id="a run on the page that goes on"),
+    ],
+)
+def test_failures_and_restorations_of_one_delta_are_grouped_as_on_a_fresh_page(
+    tmp_path: Path, seen: str, unseen: str
+) -> None:
+    """`f`: a delivery failed; `r`: the next one went out, which restored it. Four in a row, in
+    turn, are one row of the timeline, wherever the delta cuts them."""
+    with owing_board(tmp_path / "data") as (store, live, _):
+
+        def happens(story: str) -> None:
+            for fact in story:
+                if fact == "f":
+                    hand_on(store, Switch(up=False), lambda: WALL)
+                else:
+                    deliver(store, store.owed[0].lsn)
+
+        for host in "abcde":
+            alert(store, {**A, "host": host})
+        happens(seen)
+        live.tick()
+        page = OpenPage(live)
+        page.follow()
+        happens(unseen)
+        live.tick()
+        assert kinds(page.follow()) == ["delta"]
+        fresh = loaded(live)
+        pairs = (seen + unseen).count("f")
+        assert f"delivery failed ↔ restored <b>×{pairs}</b>" in fresh
+        assert shown(page.html) == shown(fresh)
+
+
 # What takes the event, and what does not.
+
+
+def test_a_crossing_sends_the_board_s_sections_and_no_others(tmp_path: Path) -> None:
+    """A reset would do for the board, and take the older pages that a reader loaded."""
+    with owing_board(tmp_path / "data") as (store, live, clocks):
+        alert(store, A)
+        tick_at(live, clocks, 0)
+        tick_at(live, clocks, 60)
+        _, late = heard(live, live.position)
+    assert late.kind == "overdue"
+    assert sections_in(late.data) == {"problems", "problem-count", "checks", "open-alerts"}
 
 
 def test_the_status_page_swaps_overdue_and_an_alert_page_does_not(tmp_path: Path) -> None:
@@ -558,6 +626,16 @@ def test_the_served_stream_sends_overdue_as_sse(tmp_path: Path) -> None:
             client.close()
 
 
+def event_of(client: SseClient, kind: str, after: Sequence[str]) -> dict[str, Any]:
+    """The next event of `kind`, with a few of the kinds in `after` before it at most."""
+    for _ in range(10):
+        found = client.event()
+        if found["event"] == kind:
+            return found
+        assert found["event"] in after, found
+    raise AssertionError(f"no {kind} among ten events")
+
+
 def test_the_command_gives_its_stream_the_word(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -584,12 +662,10 @@ def test_the_command_gives_its_stream_the_word(
         url = "http://" + said.removeprefix("gregoreo listening on ").strip()
         client = SseClient(url)
         try:
-            while (first := client.event()["event"]) != "reader":
-                assert first in ("delta", "reset")
+            event_of(client, "reader", after=("delta", "reset"))
             wait_until(lambda: get_json(url, "/api/shard")[1]["reader"]["caught_up"])
             clocks.at(60)
-            while client.event()["event"] != "overdue":
-                pass
+            event_of(client, "overdue", after=("reader",))
             page = get(url, "/")[2].decode()
             assert case(page) == "overdue"
             alert(store, B)
