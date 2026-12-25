@@ -469,6 +469,20 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   `gregoreo/query/application/evidence.py`, ADR
   [0045](../../../docs/adr/0045-query-process-and-explain.md) ("Notifications owed").
 
+### The board says "no open problems" while `/status` is 503
+
+- **You might expect:** the board and the gateway's `/status` to agree on whether something is
+  wrong.
+- **What happens:** with a `deliver` that does not run, `/status` is 503 once an alert has been owed
+  for 60 seconds, and names it under `owed`. The board's header says "no problems" and its status "no
+  open problems". Only the alert's own row says "not sent".
+- **Why:** the board counts what is owed only inside the banner of an open delivery problem, and
+  a `deliver` that does not run reports no failure, so none is open. That it waited too long is the
+  gateway's judgement, by its own clock, and no fact in the log.
+- **What to do:** watch `/status`, not the board, for whether alerts go out.
+- **Where:** `problems_section` in `gregoreo/query/application/fragments.py`, ADR
+  [0038](../../../docs/adr/0038-problems-are-facts.md).
+
 ### A firing duration moves only when a sample arrives
 
 - **You might expect:** "firing 12 min so far" on an open alert to count up
