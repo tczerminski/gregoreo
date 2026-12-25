@@ -61,7 +61,7 @@ operates the system later.
 **One log, open to extension.** Everything gregoreo knows is a fact in
 that log, so a new part of the monitoring chain is a plugin that reads it,
 not another system to integrate. This is mostly planned: output adapters
-(notifiers, cold storage) as optional parts named in config
+(notification adapters, cold storage) as optional parts named in config
 ([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md)),
 process plugins over the log and the audit
 ([ADR 0019](docs/adr/0019-retention-wal-truth-within-retention-history-to-plugins.md)),

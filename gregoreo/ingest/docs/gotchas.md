@@ -237,8 +237,10 @@ recorded. A gotcha that spans packages stays in the root
 - **What does not happen:** more rolls. A roll counts the segment's events and not its snapshot,
   so with 1,000 owed and segments of 8 KiB, 100 batches still roll 3 times, as with nothing owed.
 - **What gives first:** memory. What is owed is held in it, at some 20 times its bytes in a
-  snapshot. A start and a batch that rolls get slower too. One measurement in a container, with
-  200 series flipping and nobody reporting:
+  snapshot. A start and a batch that rolls get slower too. One internal measurement in a
+  container, with 200 series flipping and nobody reporting. The times and the memory are the
+  Python reference's: they show how it grows, and are not to be compared with anything else
+  (ADR [0046](../../../docs/adr/0046-measure-what-transfers.md)):
 
   | Owed | Start | A batch that rolls | Newest segment | Memory added | Peak |
   |---|---|---|---|---|---|
@@ -249,7 +251,8 @@ recorded. A gotcha that spans packages stays in the root
 - **And with a disk limit:** it counts whole files. Once the snapshots alone are over
   `max_disk_bytes`, every roll deletes every closed segment. With a limit of 100,000 bytes, after
   those 100 batches, a restart and 100 more, 1 segment was kept with 1,000 owed and 7 with none.
-- **What to do:** leave room for it in memory and in the disk limit. What a check owes is superseded when a config removes it: one `CheckRemoved` is left of it.
+- **What to do:** leave room for it in memory and in the disk limit. What a check owes is
+  superseded when a config removes it: one `CheckRemoved` is left of it.
 - **Why:** the snapshot is what lets retention delete old segments whatever is owed (ADR
   [0027](../../../docs/adr/0027-snapshot-at-the-start-of-each-segment.md)). Bounding it would
   mean dropping an alert that nobody was told of.
