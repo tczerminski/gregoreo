@@ -247,8 +247,8 @@ in the root [gotchas](../../../docs/gotchas.md).
   whatever was restarted meanwhile.
 - **What happens:** after a restart of the gateway `waited_seconds` starts at 0, and
   `/status` is 200 for another 60 seconds. A restart of `ingest` changes nothing: the wait goes
-  on if it owes the same as before.
-- **Why:** no fact says that nobody delivers. The gateway sees it, by watching what `ingest` tells
+  on if the oldest is the same.
+- **Why:** no fact says that a notification does not go out. The gateway sees it, by watching what `ingest` tells
   it, and keeps no file. The port tells which fact is the oldest owed, not when it was written.
 - **Watch out:** a gateway that is restarted more often than once a minute never says it. Its
   restarts are what to look at then.
@@ -259,15 +259,31 @@ in the root [gotchas](../../../docs/gotchas.md).
 
 - **You might expect:** with 500 notifications owed and the oldest an hour old,
   `waited_seconds` is 3600.
-- **What happens:** it is the time since the last sign of a delivery: another oldest, or a lower
-  count. While `deliver` works through a long backlog, each portion starts it again, and
-  `/status` is 200 with alerts an hour old. A count that rises starts nothing again, as new
-  alerts are no delivery.
-- **Why:** the question is whether somebody delivers, not how far behind they are. A backlog that
-  shrinks needs nobody to be woken.
-- **Watch out:** something superseded also looks like a delivery: a config that removes a
-  check, or a quarantine, lowers the count.
+- **What happens:** it is the time for which the oldest has been the same one. While `deliver`
+  works through a long backlog, oldest first, each new oldest starts it again, and `/status` is
+  200 with alerts an hour old.
+- **Why:** the question is whether the oldest gets out, not how far behind `deliver` is. A
+  backlog that moves needs nobody to be woken.
 - **Where:** `OwedWatch.told` in `gregoreo/gateway/domain/owed_watch.py`.
+
+### `/status` is 503 for what is owed although notifications go out
+
+- **You might expect:** a `count` that goes down says that `deliver` works, so `/status` is 200.
+- **What happens:** only another `oldest_lsn` starts the 60 seconds again. There are two cases:
+  - **One notification cannot go out, and others do.** The 503 stays. An example is
+    [a delivery too large for a record](../../ingest/docs/gotchas.md#a-delivery-that-is-owed-can-be-refused-and-stays-owed).
+  - **One LSN has more notifications than go out in 60 seconds,** as when a TTL drops
+    thousands of hosts with an alert each. The 503 ends by itself, with the last of them.
+- **What to do:** see whether `deliver` runs. If it does and `oldest_lsn` stays the same, remove or
+  change the check of that fact in the config and restart `ingest`: the closing of the old
+  version supersedes what is owed of it.
+- **Watch out:** if the one that is stuck is itself the closing of a removed check, only a later
+  closing supersedes it: put the check back as it was, restart, then remove it again.
+- **Why:** a lower count says that something was delivered, not that the oldest was. If it
+  started the wait again, the first case would stay hidden for as long as anything else is
+  delivered once a minute.
+- **Where:** `OwedWatch.told` in `gregoreo/gateway/domain/owed_watch.py`, ADR
+  [0038](../../../docs/adr/0038-problems-are-facts.md) ("what is owed, and for how long").
 
 ### The wait is measured between acknowledgements
 
@@ -275,9 +291,6 @@ in the root [gotchas](../../../docs/gotchas.md).
 - **What happens:** it counts from the first acknowledgement that tells of it. That is usually
   the one of the request that brought the sample. An alert decided by another client of the port
   is seen at the gateway's next frame, so the wait may start late, never early.
-- **What it misses:** what happened between two acknowledgements. If as many were
-  decided as were delivered, and the oldest is the same, it looks as if nothing moved, and the wait
-  runs on. A gateway that hears from `ingest` every few seconds sees the count move.
 - **Why:** the gateway has no timer. It asks `ingest` when somebody asks it.
 - **Where:** `IngestStream.Stream.report` in
   `gregoreo/gateway/application/ingest_stream.py`.

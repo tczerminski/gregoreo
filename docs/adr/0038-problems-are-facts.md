@@ -10,7 +10,8 @@
   amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md): when the
   delivery problem closes;
   amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): no rounds, so an owed alert is no problem;
-  amended 2026-12-25: `/status` says what is owed, and is 503 once it has waited 60 seconds
+  amended 2026-12-25: `/status` says what is owed, and is 503 once the
+  oldest has waited 60 seconds
 - Date: 2026-12-11
 - Refines: [0007](0007-quarantine.md) (a quarantine is now written in the
   log, and replay obeys it), [0006](0006-at-least-once-delivery.md)
@@ -446,8 +447,8 @@ A delivery problem opens only by a report. A `deliver` that is down, or was neve
 reports nothing, so `/status` was 200 while alerts went to nobody, for ever. That is the one
 failure an alerting system must not keep to itself.
 
-Decided: every known answer has `owed`, and the gateway answers 503 `"degraded"` once something
-has been owed for 60 seconds with no sign of a delivery. `problems` may then be empty.
+Decided: every known answer has `owed`, and the gateway answers 503 `"degraded"` once the
+oldest notification owed has been the same one for 60 seconds. `problems` may then be empty.
 
 ```json
 {
@@ -475,23 +476,27 @@ With nothing owed it is `"owed": {"count": 0}`. An `"unknown"` answer has no `ow
 - **`owed` beside `problems` (chosen).** Cost: a monitor that reads only `problems` sees a 503
   with an empty list. The status code and `status` still say it.
 
-**When the wait starts again:** when the oldest is another one, or the count went down.
+**When the wait starts again:** only when the oldest is another one.
 
-- *Only when the oldest changes:* many notifications can have one LSN, and it stands still
-  while they go out in portions.
-- *Whenever the count changes:* it also rises, with each alert decided while nobody delivers,
-  and a busy shard would never be overdue.
-- *Either (chosen).* Cost: when as many are decided as are delivered between two
-  acknowledgements, at one oldest LSN, the wait runs on wrongly. And something superseded
-  looks like a delivery.
+- *Also when the count goes down.* Rejected: that says that something was delivered, not that
+  the oldest was. With one notification that never goes out (LSN 267) and another decided and
+  delivered every 20 seconds, `/status` was still 200 with `waited_seconds` 0 after 80 seconds.
+  The one alert nobody hears of would be hidden by those that work.
+- *Only when the oldest changes (chosen).* Cost: a passing 503 while one LSN has more
+  notifications than go out in 60 seconds, for example when a TTL drops thousands of hosts with
+  an alert each. It ends by itself, when the last of them is out.
+
+**What to do about it:** if `deliver` is not running, start it. If it is and `oldest_lsn` stays the
+same, that notification cannot go out. Removing or changing its check, with a restart of `ingest`,
+supersedes it (ADR [0082](0082-delivered-names-its-notifications.md)).
 
 **Whose the wait is:** the gateway's (`OwedWatch`), told at every acknowledgement and measured on
 a monotonic clock. It outlives a stream, as a restart of `ingest` delivers nothing, and starts at 0
 with the gateway. A file for it would be state to keep for one minute's gain.
 
-**Why 60 seconds:** `deliver` looks for something to send every 200 ms, so a minute without
-progress is no busy moment. Shorter would call a restart of `deliver` a failure. A receiver
-that needs a minute for one portion would change it.
+**Why 60 seconds:** `deliver` looks for something to send every 200 ms, and sends the oldest
+first, so an oldest that stays for a minute is no busy moment. Shorter would call a restart of `deliver` a failure. A receiver
+that needs a minute for the notifications of one LSN would change it.
 
 `/health` does not look at it: samples can be written, and a restart of the gateway
 delivers nothing.

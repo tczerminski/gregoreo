@@ -382,13 +382,13 @@ said or its parser took: they say what changed for a sender that moved.
 
 ## Amended 2026-12-25: `/status` says what is owed
 
-`/status` is also 503 once something has been owed for 60 seconds with no sign of a delivery,
+`/status` is also 503 once the oldest notification owed has been the same for 60 seconds,
 and each known answer has `owed`. The rule, its options and why it is no problem are in ADR
 [0038](0038-problems-are-facts.md). What it means for the gateway:
 
 - **It keeps something about `ingest` between two streams,** for the first time: the
   `OwedWatch`, held by `IngestStream` outside its `Stream`. The ids cannot outlive a stream, as
-  another `ingest` may give them to other series. A count and an LSN mean the same on the next one.
+  another `ingest` may give them to other series. The LSN of the oldest means the same on the next one.
 - **Every acknowledgement counts,** those of samples and of `/health` too. Options were the
   questions of `/status` alone: a monitor that asks once an hour would then start the wait with
   its question, and hear of a dead `deliver` an hour late.

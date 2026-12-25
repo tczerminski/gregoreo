@@ -1457,9 +1457,9 @@ settled, these refused, each named by its index in the request), *unsettled* or 
 laid on top of an *on-call schedule*. A fact in the WAL, never an edit of
 the schedule. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 
-**Overdue (`OwedWatch.State.OVERDUE`, `LIMIT_SECONDS`).** Something has been *owed* for 60
-seconds or more with no sign of a delivery, as the *gateway* sees it: the oldest one is the
-same and the count has not gone down. `/status` is then 503, with `owed.waited_seconds`. Not a
+**Overdue (`OwedWatch.State.OVERDUE`, `LIMIT_SECONDS`).** The oldest notification
+*owed* has been the same one for 60 seconds or more, as the *gateway* sees it, whether others
+went out or not. `/status` is then 503, with `owed.waited_seconds`. Not a
 *problem*, as no fact opened it. `OwedWatch` is the machine that knows (`NOTHING_OWED`,
 `WAITING`, `OVERDUE`); it starts anew with the gateway.
 → [gateway/README.md](../gregoreo/gateway/README.md#how-long-something-has-been-owed),
@@ -2115,8 +2115,8 @@ drop is processed as shard time advances, so it replays the same, and the
 evidence names it. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
 **State of `ingest` (`StateOfIngest`; `Known`, `Unknown`).** What the *gateway* can say of
-`ingest` when asked: its open *problems*, what is *owed* and for how long that has stood
-still (`Known.waited`), as told up to the
+`ingest` when asked: its open *problems*, what is *owed*, for how long the oldest has
+been the same (`Known.waited`) and whether it is *overdue* (`Known.overdue`), as told up to the
 *acknowledgement* of a frame sent for the question, or the reason why it is not known. Not
 kept from an earlier frame. → [ADR 0080](adr/0080-the-gateway.md)
 

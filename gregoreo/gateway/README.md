@@ -22,18 +22,18 @@ HOST:PORT`.
 | `POST /api/v1/write` | Prometheus remote write 1.0, in snappy or in zstd (vmagent) |
 | `POST /api/v1/import/prometheus` | the text format as Prometheus reads it, but for the differences [ADR 0080](../../docs/adr/0080-the-gateway.md) lists |
 | `GET /health` | 200 when `ingest` can be written to, else 503 with the reason |
-| `GET /status` | 200 `"ok"`; 503 `"degraded"` with the open problems of `ingest`, each with its `kind` (`check_quarantined`, `delivery_failed` or `unknown`), or when [nobody seems to deliver](#what-a-503-of-status-means); 503 `"unknown"` with the reason when it does not answer |
+| `GET /status` | 200 `"ok"`; 503 `"degraded"` with the open problems of `ingest`, each with its `kind` (`check_quarantined`, `delivery_failed` or `unknown`), or when [the oldest notification owed does not go out](#what-a-503-of-status-means); 503 `"unknown"` with the reason when it does not answer |
 
 ### What a 503 of `/status` means
 
 | `status` | `problems` | `owed` | What it means |
 |---|---|---|---|
 | `degraded` | rows | any | each row says what is broken and how to fix it |
-| `degraded` | empty | `waited_seconds` of 60 or more | notifications are owed, and none was seen to be delivered for that long: is `deliver` running? |
+| `degraded` | empty | `waited_seconds` of 60 or more | the oldest notification owed has not gone out for that long: [what to do](#when-something-is-overdue) |
 | `unknown` | empty | absent | `ingest` did not answer; `reason` says why |
 
 `owed` is in every other answer too: `count`, and with a count above 0 `oldest_lsn`, the fact
-of the oldest one, and `waited_seconds`. An answer with nobody delivering:
+of the oldest one, and `waited_seconds`. An answer with something overdue:
 
 ```json
 {
@@ -49,6 +49,17 @@ of the oldest one, and `waited_seconds`. An answer with nobody delivering:
 
 `deliver` reports nothing yet (its [README](../deliver/README.md)), so today that is the answer
 from 60 seconds after the first alert on, though its journal has the notification.
+
+#### When something is overdue
+
+1. **Is `deliver` running?** If not, start it. Nothing is lost: what is owed stays owed.
+2. **Were very many decided at one LSN,** for example by a drop of thousands of hosts? Then
+   `count` falls, and the 503 passes when the last of them is out.
+3. **`deliver` runs, and `oldest_lsn` stays the same:** that one notification cannot go out, though
+   others may. The fact with that LSN in the audit names its check. Remove or change the
+   check in the config and restart `ingest`: the closing of the old version supersedes all that
+   is owed of it, and goes out in its place ([owed.md](../facts/docs/owed.md)). A changed check
+   that fires announces its alert again, as a new notification.
 
 Exit codes: 0 after SIGTERM or SIGINT, once the request in hand is answered; 2 for unusable
 arguments or an address it cannot have, with one line on stderr; 1 with a traceback for
@@ -77,8 +88,8 @@ flowchart LR
 
 - `domain/packing.py`: `pack` turns the samples of a request into frames, and refuses
   what no frame can carry.
-- `domain/owed_watch.py`: `OwedWatch` knows for how long something has been owed with no
-  sign of a delivery ([below](#how-long-something-has-been-owed)).
+- `domain/owed_watch.py`: `OwedWatch` knows for how long the oldest notification owed
+  has been the same ([below](#how-long-something-has-been-owed)).
 - `application/ingest_stream.py`: `IngestStream`, the use case. `settle` reports a
   request, `state` asks how `ingest` is. What holds only as long as one connection does
   (the ids, the count of facts, the state told) is in the inner `Stream`. The `OwedWatch` is
@@ -104,17 +115,17 @@ stateDiagram-v2
   [*] --> NOTHING_OWED
   NOTHING_OWED --> NOTHING_OWED : count 0
   NOTHING_OWED --> WAITING : count above 0, the wait starts
-  WAITING --> WAITING : no sign of a delivery, below 60 s
-  WAITING --> WAITING : a sign of a delivery, the wait starts again
-  WAITING --> OVERDUE : no sign of a delivery, 60 s or more
+  WAITING --> WAITING : the same oldest, below 60 s
+  WAITING --> WAITING : another oldest, the wait starts again
+  WAITING --> OVERDUE : the same oldest, 60 s or more
   WAITING --> NOTHING_OWED : count 0
-  OVERDUE --> OVERDUE : no sign of a delivery
-  OVERDUE --> WAITING : a sign of a delivery, the wait starts again
+  OVERDUE --> OVERDUE : the same oldest
+  OVERDUE --> WAITING : another oldest, the wait starts again
   OVERDUE --> NOTHING_OWED : count 0
 ```
 
-A sign of a delivery is another oldest, or a lower count than the last one told. A time before
-the last one is refused.
+The count matters only when it is 0. When it goes down, something was delivered or superseded,
+which need not be the oldest. A time before the last one is refused.
 
 ## Reads and writes
 
@@ -175,8 +186,8 @@ body over 32 MiB, or over 64 MiB decompressed) or 415, and nothing of it is writ
     seconds for its 503. It is not refused at once, as it is with no `ingest`.
   - A frame given up may still be written, once `ingest` goes on. The sender's repeat is
     then a duplicate.
-- **Nobody delivering is seen after 60 seconds** (`LIMIT_SECONDS` in `domain/owed_watch.py`),
-  as a 503 of `/status`. `/health` stays 200: samples can be written, and restarting the
+- **A notification that does not go out is seen after 60 seconds** (`LIMIT_SECONDS`
+  in `domain/owed_watch.py`), as a 503 of `/status`. `/health` stays 200: samples can be written, and restarting the
   gateway would deliver nothing.
 - **`ingest` may restart between two requests** and nobody notices: a stream that is over
   is found before the next request, and a new one opened.

@@ -196,7 +196,7 @@ sample. `ingest` sends nothing itself: the notification is *owed* until another 
 reports through the port that it went out, and none does yet. `deliver` hands it on to a
 journal on the host ([its README](gregoreo/deliver/README.md)) and does not report. So
 nothing is marked delivered. `/status` says so, with 200 at first, and with 503 and
-`"degraded"` once nothing was delivered for 60 seconds:
+`"degraded"` once the oldest one has waited for 60 seconds:
 
 ```json
 {

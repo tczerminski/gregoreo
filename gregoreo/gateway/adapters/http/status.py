@@ -1,5 +1,5 @@
 """`GET /status`: how `ingest` is, as JSON. 200 when all is well; 503 "degraded" with an
-open problem, or once something has been owed for 60 seconds with no sign of a delivery; 503
+open problem, or once the oldest notification owed has been the same for 60 seconds; 503
 "unknown" when `ingest` did not say.
 
 docs/adr/0038, "`GET /status`", with what the port tells (docs/adr/0080): not the LSN of
@@ -65,7 +65,7 @@ def render_status(state: StateOfIngest) -> tuple[int, bytes]:
             waiting |= {"oldest_lsn": owed.oldest, "waited_seconds": int(state.waited)}
         status, word = (503, "degraded") if state.problems or state.overdue else (200, "ok")
         # `owed` is no row of `problems`, though it makes a 503 alone: a problem has the
-        # fact that opened it, and no fact says that nobody delivers (docs/adr/0038).
+        # fact that opened it, and no fact says that one does not go out (docs/adr/0038).
         body = {
             "status": word,
             "problems": [row(told) for told in state.problems],

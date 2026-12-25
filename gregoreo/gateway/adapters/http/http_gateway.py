@@ -6,7 +6,7 @@ and the outcome becomes a status (docs/adr/0080; the table of answers: docs/adr/
   the standard library alone (`remote_write`, `snappy`, `compression.zstd`).
 - `POST /api/v1/import/prometheus`: the text format (`text_format`).
 - `GET /health`: `ingest` can be written to. `GET /status`: `ingest` has no open problem,
-  and what it owes does not stand still.
+  and the oldest notification it owes is not overdue.
 
 The gateway has one thread, and `serve` is its loop: a request is read, settled and
 answered before the next connection is accepted. Options were a thread per connection (a
