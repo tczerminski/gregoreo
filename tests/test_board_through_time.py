@@ -953,7 +953,8 @@ def test_the_command_gives_its_stream_the_word(
             event_of(client, "reader", after=("delta", "reset"))
             wait_until(lambda: get_json(url, "/api/shard")[1]["reader"]["caught_up"])
             clocks.at(60)
-            event_of(client, "overdue", after=("reader",))
+            # A client that connected before the audit was folded is sent it now, as a reset.
+            event_of(client, "overdue", after=("reader", "reset"))
             page = get(url, "/")[2].decode()
             assert case(page) == "overdue"
             alert(store, B)
