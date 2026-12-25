@@ -105,7 +105,22 @@ a `name` of 1 to 255 bytes.
 
 ## What is owed, in a snapshot
 
-Version 7 of the snapshot begins with its LSN (`i64`) alone; up to 6 a delivery position
+Since version 7 the snapshot begins with its LSN (`i64`) alone; up to 6 a delivery position
 followed it. Its section of what is owed is a `u32` count and as many notifications, whole, in
 the order they are sent in: by LSN, at one LSN closings first, then by identity and group. Each
 is there once, and each was decided at an LSN of 0 or more, before the snapshot's. Any other section is refused.
+
+## The definitions in force, in a snapshot
+
+The last section of version 8 (ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)).
+Little endian: COUNT `u32`, then for each definition, ascending by identity:
+
+| Field | Type | Meaning |
+|---|---|---|
+| LSN | `u64` | of its CHECK_DEFINED record, below the snapshot's |
+| LENGTH | `u32` | how many bytes of payload follow |
+| PAYLOAD | bytes | the payload of that record, byte for byte |
+
+Each identity is there once, and only one the snapshot's config lists. An identity it lists may
+be missing: a deciding projection that is no `Check` has no definition. Any other section is
+refused, whatever its CRC says.

@@ -211,9 +211,10 @@ A projection that decides and is no `Check` (a test's double) gets no definition
 ### What outlives retention
 
 Retention deletes the segment a definition was written in, so the snapshot at the start of each
-segment has a section with the definitions in force: the LSN of each fact and its payload. Only
-an identity that the snapshot's config lists may be there, and anything else is refused. The
-snapshot's version is 8.
+segment has a section with the definitions in force: the LSN of each fact and its payload, in the
+order of the identities. Only an identity that the snapshot's config lists may be there, and
+anything else is refused. One it lists may be missing, as a projection that is no `Check` has no
+definition. The snapshot's version is 8.
 
 Compaction needs nothing: a `.col` keeps every record that is no sample as it was.
 

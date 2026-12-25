@@ -1299,7 +1299,7 @@ stored inside; its own offsets are not LSNs.
 The closed segments retained at a snapshot's LSN, oldest first, each a
 `ManifestEntry`: `start`, `end`, `chain_hash`, `compacted` (its form),
 `physical_hash` (a `.col`'s), `newest_timestamp` (what TTL retention
-deletes by) and `size` (its file's bytes). The snapshot's last section,
+deletes by) and `size` (its file's bytes). A section of the snapshot,
 98 bytes per entry. At any LSN it is the snapshot's manifest advanced by
 the facts after it (`advance`: `SegmentCompacted` changes a form,
 `RetentionForced` removes the oldest); a fact that can't follow it is
@@ -2165,7 +2165,8 @@ segment's writes. → [ADR 0040](adr/0040-compacted-segments.md)
 **Snapshot.** The store's derived state, written at the start of every
 segment: check states, the notifications *owed*, each
 series' newest time and newest sample, the last config, the scraping leaders, open
-problems, and the manifest of closed segments (codec version 7).
+problems, the manifest of closed segments, and the *definitions in force*
+(codec version 8; the store leaves that section empty, filling it is planned).
 `TimeSeriesStore.snapshot(lsn)` takes one, for a roll to write. A restart
 restores checks from the newest one and replays the hot tail; no other
 sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
