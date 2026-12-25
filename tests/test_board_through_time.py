@@ -809,19 +809,24 @@ def test_a_delivery_ends_the_word_of_a_query_that_ended_at_once(tmp_path: Path) 
         pytest.param("", "frfr", id="a run of two in the delta"),
         pytest.param("", "frfrfr", id="a run of three in the delta"),
         pytest.param("", "frfrf", id="a run in the delta that has not ended"),
+        pytest.param("", "frfrd", id="a run in the delta and a newer row"),
+        pytest.param("", "dfrfr", id="a run in the delta and an older row"),
     ],
 )
 def test_failures_and_restorations_of_one_delta_are_grouped_as_on_a_fresh_page(
     tmp_path: Path, seen: str, unseen: str
 ) -> None:
-    """`f`: a delivery failed; `r`: the next one went out, which restored it. Four in a row, in
-    turn, are one row of the timeline, wherever the delta cuts them."""
+    """`f`: a delivery failed; `r`: the next one went out, which restored it; `d`: a series
+    dropped, a row of its own. Four of the first two in a row, in turn, are one row of the
+    timeline, wherever the delta cuts them."""
     with owing_board(tmp_path / "data") as (store, live, _):
 
         def happens(story: str) -> None:
             for fact in story:
                 if fact == "f":
                     hand_on(store, Switch(up=False), lambda: WALL)
+                elif fact == "d":
+                    drop_a_series(store)
                 else:
                     deliver(store, store.owed[0].lsn)
 
