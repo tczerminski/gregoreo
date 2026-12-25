@@ -1,6 +1,7 @@
 # 56. Evaluation semantics number: a change of what `threshold` decides is a new identity for every check
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-26 by
+  [0085](0085-a-checks-definition-is-a-fact.md) (a second reason to raise the number)
 - Date: 2026-12-16
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
   (what a check's version hashes),
@@ -78,6 +79,9 @@ Option 3.
   that decides the same for every input (a refactor, a comment, a faster
   path). The release test tells the two apart: every fixture log of the
   suite is replayed, and none may be quarantined.
+  Amended 2026-12-26: it is also raised if `check_of` is to refuse a definition it accepted
+  under the number, as the log may hold one (ADR 0085). A stricter rule that is asked at the way
+  in alone, of new definitions, keeps it.
 - It is not a config key. A config file never states it, and the config
   loader does not accept it: it describes the code, not the check.
 

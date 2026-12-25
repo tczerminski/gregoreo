@@ -77,6 +77,12 @@ def check_of(definition: bytes) -> Check:
     The order of the refusals is part of what it does, so of two faults the same one is
     always named: the bytes, the JSON, the keys and their types, the limits, the spelling.
     """
+    # Never stricter under one semantics number: it also reads the definitions in the log
+    # (`_name_in`), and one it stopped accepting would read as damage. A stricter rule is
+    # asked at the way in alone (the config, later the port), or it raises
+    # EVALUATION_SEMANTICS. Always raising it was the other option: every check would get a
+    # new identity, its alerts closed and opened again, for a rule on label names, say.
+    # Cost: a rule of the way in stands apart from these (docs/adr/0085).
     return _check_in(_members(definition), definition)
 
 

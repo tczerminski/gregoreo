@@ -56,7 +56,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0049 | [Decisions are facts in the WAL: every edge of a series' lifecycle, in its sample's record](0049-decisions-are-facts-in-the-wal.md) | Accepted (read side planned); refines 0001, 0031, 0045 |
 | 0052 | [Linux only: gregoreo supports Linux, and the gates run in a Linux container](0052-linux-only.md) | Accepted; amended 2026-12-24 by 0079: no `SOCK_SEQPACKET` |
 | 0055 | [Times in the reader's zone: the server says UTC, the page says it again](0055-times-in-the-readers-zone.md) | Accepted; refines 0045 |
-| 0056 | [Evaluation semantics number: a change of what `threshold` decides is a new identity for every check](0056-evaluation-semantics-number.md) | Accepted; refines 0026, 0049 |
+| 0056 | [Evaluation semantics number: a change of what `threshold` decides is a new identity for every check](0056-evaluation-semantics-number.md) | Accepted; refines 0026, 0049; amended 2026-12-26 by 0085: also raised if `check_of` is to refuse what it accepted |
 | 0057 | [The check language has a normative standard, and the standard is the test input](0057-the-check-language-standard.md) | Accepted; the standard itself is a draft; amended 2026-12-16: five open issues decided; two conformance targets; `all_firing` and `any_firing` |
 | 0058 | [ext4 is the recommended filesystem: many small synced appends, no parallel writes](0058-ext4-is-the-recommended-filesystem.md) | Accepted |
 | 0059 | [Notification adapters, on-call schedules, overrides and escalations](0059-notification-adapters-on-call-and-escalations.md) | Accepted (direction; not implemented yet); amended 2026-12-25 by 0032: `ingest` has no notifier |

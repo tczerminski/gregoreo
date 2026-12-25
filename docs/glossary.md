@@ -907,7 +907,8 @@ is the second key of every check's definition (`"semantics"`,
 after `"type"`), so it is hashed into every version. Bumped by a change
 that decides differently for some input, it gives every check a new
 identity instead of a `DecisionMismatch`; kept by one that decides the
-same. Not a config key. → [ADR 0056](adr/0056-evaluation-semantics-number.md),
+same. Bumped too if `check_of` is to refuse a definition it accepted
+([ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)). Not a config key. → [ADR 0056](adr/0056-evaluation-semantics-number.md),
 [`check.py`](../gregoreo/facts/domain/checks/check.py)
 
 **Evidence (the evidence contract).** An episode explained from its facts,

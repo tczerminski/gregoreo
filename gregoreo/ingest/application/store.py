@@ -2081,9 +2081,10 @@ class TimeSeriesStore:
                 # set live and on replay, since both come here.
                 _apply_to(_bystanders())
             case CheckDefined():
-                # docs/adr/0085. What a check is, not what it saw: never to a
-                # check, which has its definition from the config and would
-                # else decide by one the log holds, in force or not.
+                # docs/adr/0085. Never to a check, as the problem facts above:
+                # it would ignore the fact and be touched, so drained, for
+                # nothing. It decides by samples and series alone, and is told
+                # the same live and on replay.
                 _apply_to(_bystanders())
             # No case for "none of these": the fifteen are every kind of
             # DomainEvent, the union every caller is typed against, and

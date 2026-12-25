@@ -35,6 +35,9 @@ from gregoreo.facts.domain.series import Sample, SeriesId
 # identity: each warms up and is announced as a new check (docs/adr/0056).
 # Bump it with any change to what the series phase machine decides;
 # a change that decides the same (a refactor, a comment) keeps it.
+# Bump it too if `check_of` is to refuse a definition it accepted under this
+# number: the log may hold one, and would read as damaged. A stricter rule for
+# new definitions alone belongs at the way in, and keeps it (docs/adr/0085).
 EVALUATION_SEMANTICS = 1
 
 # The most bytes of UTF-8 in a check's name. The ingest port has no room for more

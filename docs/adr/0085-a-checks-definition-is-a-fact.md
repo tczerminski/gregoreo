@@ -106,7 +106,9 @@ A matcher has no limit of its own beyond the size: any object of strings is acce
 language standard refuses more, namely no members or over 30, an empty label name or value, and a
 label that is never stored, such as `__replica__` (that one in `independent_by` too). Such a
 check watches every series, or none, but it has one spelling and one meaning, and refusing it
-would refuse check files that load. Those rules are planned with the standard's compiler.
+would refuse check files that load. Those rules are planned with the standard's compiler, for the
+way in alone: `check_of` does not get them under semantics 1 (below, "A stored definition outlives
+its semantics").
 
 A threshold of negative zero is refused. It decides as `0.0` does and hashes apart, so one check
 would have two identities.
@@ -144,6 +146,21 @@ can hold is refused, as it is under 1.
 Cost: of such a definition only the envelope is checked, not that its other keys mean anything.
 A reader that shows it must not count on them. The number may also be one of a later release,
 whose definitions an older one then reads instead of refusing.
+
+**`check_of` of one number never gets stricter.** For the number implemented it is also what reads
+the log. A definition with the matcher `{}` is accepted under 1. If a release refused it and kept
+the number, a log that holds it would read as corrupted, and `ingest` would not start. The
+options for a stricter rule were:
+
+- *every stricter rule raises `EVALUATION_SEMANTICS`:* one validator, and the stored definitions
+  come under the rule for other numbers. But each check gets a new identity, so its alerts are
+  closed and opened again, on every shard. That is too high a price for, say, a rule on label
+  names, which changes nothing that is decided.
+- *it is asked at the way in alone, or it raises the number (chosen).* At the way in (the config;
+  planned: the port) a new definition is refused, and a stored one is still read. The number is
+  raised where what is decided changes (ADR 0056), or where `check_of` itself has to refuse what
+  it accepted. Cost: a rule of the way in stands apart from the others, and `check_of` alone no
+  longer says what a new definition may be.
 
 ### The fact and its record
 
@@ -230,6 +247,8 @@ identity with no definition in the log reads "definition not recorded".
 - An older data directory is refused by its audit's format number, untouched. No reader of the
   older formats is kept (ADR 0042).
 - When the definition takes the form of an expression tree (ADR 0057, planned), the record's
-  layout stays: it holds opaque bytes, and only what `check_of` accepts changes.
+  layout stays: it holds opaque bytes. If `check_of` then refuses the form without a tree, that
+  release raises `EVALUATION_SEMANTICS`. It costs no identity more: the bytes of every definition
+  change, and so does every version.
 - A release that raises `EVALUATION_SEMANTICS` still reads the logs and audits of the one before
   it. Its first start defines each configured check again, under its new identity.

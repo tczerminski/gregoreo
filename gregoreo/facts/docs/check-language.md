@@ -892,6 +892,10 @@ It accepts what other sections refuse:
 - it accepts a label that is never stored, such as `__replica__`, in a
   `matcher` and in `independent_by` (Section 4.2).
 
+It goes on accepting these under `semantics` 1, because the log may hold such
+a definition. The rules above, once implemented, are asked where a new
+definition comes in, or come with a higher `semantics` (ADR 0085).
+
 It refuses the same bytes, for another reason:
 
 - a refusal is an `InvalidDefinition` with a text and no diagnostic code;
