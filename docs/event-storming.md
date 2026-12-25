@@ -193,6 +193,8 @@ flowchart LR
   decided[AlertTransition · CheckRemoved]:::event -.-> owed[Owed: decided, neither delivered nor superseded]:::planned
   decided -.-> supersede{{"a check's closing → supersedes all that is owed of that check in that version"}}:::planned
   supersede -.-> owed
+  quarantined[CheckQuarantined]:::event -.-> supersedealerts{{"a check's quarantine → supersedes the alerts owed of it from its failed LSN on; a closing stays"}}:::planned
+  supersedealerts -.-> owed
   delivered -.-> owed
   owed -.-> deliver
   deliver --> notifier[notifier]:::aggregate

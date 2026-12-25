@@ -1399,11 +1399,12 @@ names as `fact`, is that first one's LSN. `DeliveryRestored` ends it.
 → `query/domain/shard_view.py`, [ADR 0038](adr/0038-problems-are-facts.md)
 
 **Owed (`Owed`).** A *notification* is owed from the moment it is decided until
-it is delivered, or superseded by the closing of its check in the same version.
-A closing supersedes all that is owed of its identity when it is decided,
-earlier closings included. `Owed` is the machine that holds what is owed, by
-*notification name* in the order of arrival; it forgets what is settled and
-refuses a delivery of anything else (`NotOwed`). `Owed.Summary` is the count and
+it is delivered or superseded. A closing supersedes all that is owed of its
+identity when it is decided, earlier closings included. A quarantine supersedes
+the alerts owed of its identity from the failed LSN on, that LSN included, and
+no closing. `Owed` is the machine that holds what is owed, by *notification
+name* in the order of arrival; it forgets what is delivered or superseded, and
+refuses a delivery of what it does not hold (`NotOwed`). `Owed.Summary` is the count and
 the LSN of the oldest one's fact: what OWED tells a client of the *ingest port*.
 `audited` applies the audit's entries to it. One rule for `ingest`, `query` and
 `deliver`, and none of them uses it yet: `ingest` has *pending*, the other two

@@ -20,6 +20,7 @@ from typing import ClassVar
 
 from gregoreo.facts.domain.audit import (
     AuditEntry,
+    CheckQuarantinedEntry,
     CheckRemovedEntry,
     DeliveredEntry,
     TransitionEntry,
@@ -38,10 +39,11 @@ class NotOwed(ValueError):
 class Owed[N]:
     """The notifications owed, by name, in the order they were decided.
 
-    `N` is what a process keeps of a notification until it is settled: `Owed` only
-    holds it and gives it back.
+    `N` is what a process keeps of a notification while it is owed: `Owed` only holds it
+    and gives it back.
 
-    A refusal changes nothing.
+    The methods are named after the facts they apply: nothing is decided or sent here. A
+    refusal changes nothing.
     """
 
     class State(Enum):
@@ -74,15 +76,15 @@ class Owed[N]:
         oldest: int
 
     def __init__(self) -> None:
-        # Only what is owed; a settled notification is forgotten. Options were keeping
+        # Only what is owed; one delivered or superseded is forgotten. Options were keeping
         # its name with its final state (a repeated delivery could then be told from one
         # of what was never owed) or this. Every notification there ever was would be
         # kept, for an answer nobody acts on: whoever delivered it is done with it either
-        # way. Cost: a settled name that is decided again is owed again, not refused. No
-        # log does that, as each fact is applied once. A client that had to tell the two
-        # apart would change this.
+        # way. Cost: such a name decided again is owed again, not refused. No log does
+        # that, as each fact is applied once. A client that had to tell the two apart
+        # would change this.
         #
-        # In the order of arrival, which is the order of LSNs (`decide` refuses any
+        # In the order of arrival, which is the order of LSNs (`decided` refuses any
         # other), so the first is the oldest. Options were keeping them sorted by
         # `NotificationName.order` (a search per fact, for an order that only a sender
         # needs, and only among the notifications of one LSN) or this.
@@ -90,13 +92,15 @@ class Owed[N]:
         # An OrderedDict and not a dict, though a dict keeps the order too: a dict leaves
         # a gap where an entry was deleted, and to find its first entry walks over the
         # gaps before it. Delivering n from the oldest on, with a summary after each,
-        # then takes about n²/2 steps. Cost: a linked list beside the table, about 45 bytes
+        # then takes about n²/2 steps. Cost: a linked list beside the table, 45 to 54 bytes
         # more per notification owed.
         self._owed: OrderedDict[NotificationName, N] = OrderedDict()
-        # (check, version) -> its names in `_owed`, for a closing to find what it
-        # supersedes. Options were a scan of all that is owed (simpler, but a config that
-        # removes many checks while delivery fails would scan it once for each) or this
-        # index. Cost: each name is in two places, which only `decide` and `_settle` change.
+        # (check, version) -> its names in `_owed`, for a closing and a quarantine to find
+        # what they supersede. Options were a scan of all that is owed (simpler, but a
+        # config that removes many checks while delivery fails would scan it once for each)
+        # or this index. Cost: each name is in two places, which only `decided` and
+        # `_forget` change, and about 310 bytes for a check with one notification owed, 33
+        # for each of a check with 1,000.
         self._by_identity: dict[tuple[str, str], set[NotificationName]] = {}
         self._newest = -1  # the highest LSN decided; -1 before the first
 
@@ -110,7 +114,7 @@ class Owed[N]:
     def summary(self) -> Owed.Summary:
         return Owed.Summary(len(self), next(iter(self._owed)).lsn if self._owed else 0)
 
-    def decide(self, name: NotificationName, notification: N) -> None:
+    def decided(self, name: NotificationName, notification: N) -> None:
         """`notification` was decided: it is owed from now on.
 
         A closing (no group) first supersedes all that is owed of its check in that
@@ -129,18 +133,36 @@ class Owed[N]:
         identity = (name.check, name.version)
         if name.group is None:
             for earlier in [*self._by_identity.get(identity, ())]:
-                self._settle(earlier, Owed.Event.SUPERSEDED)
+                self._forget(earlier, Owed.Event.SUPERSEDED)
         self._newest = name.lsn
         self._owed[name] = notification
         self._by_identity.setdefault(identity, set()).add(name)
 
-    def deliver(self, name: NotificationName) -> N:
+    def delivered(self, name: NotificationName) -> N:
         """The notification called `name` went out: returns it, owed no more.
         NotOwed if it was not owed."""
-        return self._settle(name, Owed.Event.DELIVERED)
+        return self._forget(name, Owed.Event.DELIVERED)
 
-    def _settle(self, name: NotificationName, event: Owed.Event) -> N:
-        """Take `name` to the final state `event` leads to, which is to forget it."""
+    def quarantined(self, check: str, version: str, failed_lsn: int) -> None:
+        """`check` was quarantined in `version`: it supersedes the alerts owed of it from
+        `failed_lsn` on, that LSN included. It is never refused: a check may owe nothing.
+
+        `ingest` drops what a check decided from the LSN it failed at, as a check that
+        failed there is not to be believed. The audit has those decisions all the same, if
+        they were written before the quarantine. Without this rule a reader of the audit
+        would owe what `ingest` does not, and `deliver` would tell it again at every start.
+
+        A closing stays owed, whatever its LSN: the store decided it, not the check that
+        failed, and a receiver that holds the alert has to hear that it is closed.
+
+        The newest LSN decided stays too: a quarantine decides no notification.
+        """
+        for name in [*self._by_identity.get((check, version), ())]:
+            if name.group is not None and name.lsn >= failed_lsn:
+                self._forget(name, Owed.Event.SUPERSEDED)
+
+    def _forget(self, name: NotificationName, event: Owed.Event) -> N:
+        """Take `name` to the final state `event` leads to: it is held no more."""
         if not self._allows(name, event):
             raise NotOwed(f"{name} is not owed")
         identity = (name.check, name.version)
@@ -160,7 +182,11 @@ def audited[N](owed: Owed[N], entry: AuditEntry, of: Callable[[AuditedNotificati
     """Apply one entry of the audit to `owed`; `of` makes what `owed` keeps of a notification.
 
     An alert's transition and a check's removal are decided, what a `Delivered` names is
-    delivered, and any other entry changes nothing.
+    delivered, a quarantine supersedes from the LSN its check failed at, and any other
+    entry changes nothing.
+
+    ValueError as `decided`, which goes through: the audit is in the order of LSNs and
+    has each decision once, so anything else is not to be folded with an entry missing.
 
     A delivery of what is not owed is passed over, not refused. The audit says what
     happened, and it may say it more than once: a notification sent again after a crash,
@@ -171,12 +197,16 @@ def audited[N](owed: Owed[N], entry: AuditEntry, of: Callable[[AuditedNotificati
     """
     match entry:
         case TransitionEntry(lsn, check, version, group):
-            owed.decide(NotificationName(check, version, group, lsn), of(entry))
+            owed.decided(NotificationName(check, version, group, lsn), of(entry))
         case CheckRemovedEntry(lsn, check, version):
-            owed.decide(NotificationName(check, version, None, lsn), of(entry))
+            owed.decided(NotificationName(check, version, None, lsn), of(entry))
         case DeliveredEntry(_, delivered):
             for one in delivered.deliveries:
                 with suppress(NotOwed):
-                    owed.deliver(NotificationName(one.check, one.version, one.group, one.lsn))
+                    owed.delivered(NotificationName(one.check, one.version, one.group, one.lsn))
+        case CheckQuarantinedEntry(_, fact):
+            # Cut at the last "@": a check's name may hold one, a version is a hash.
+            check, _, version = fact.identity.rpartition("@")
+            owed.quarantined(check, version, fact.failed_lsn)
         case _:
             pass
