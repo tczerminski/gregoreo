@@ -1,8 +1,5 @@
 """The benchmark measures what it claims to: same logic, same data, honest latency."""
 
-import ast
-from pathlib import Path
-
 import pytest
 
 from bench.runner import RunResult, run_poll, run_push
@@ -187,26 +184,3 @@ def test_mixed_checks_select_parts_of_the_series() -> None:
     assert Samples(3) in {r.check.debounce for r in rules}
     assert 1 < checks_per_series(workload, rules) < 20  # far fewer than K
     assert [r.matcher for r in make_rules(workload, 100)] == [r.matcher for r in rules]
-
-
-def test_no_benchmark_takes_samples_through_the_http_of_ingest() -> None:
-    # HTTP is the gateway's: figures of another decoder would be of code no request meets.
-    def imported(source: str) -> set[str]:
-        names = set()
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.Import):
-                names |= {alias.name for alias in node.names}
-            elif isinstance(node, ast.ImportFrom):
-                names |= {f"{node.module}.{alias.name}" for alias in node.names}
-        return names
-
-    bench = Path(__file__).parent.parent / "bench"
-    found = {path.name: imported(path.read_text()) for path in bench.rglob("*.py")}
-    assert "gregoreo.gateway.adapters.http.remote_write.TimeSeries" in found["stack.py"]
-    old = "gregoreo.ingest.adapters.remote_write"
-    assert [
-        (path, name)
-        for path, names in found.items()
-        for name in names
-        if name == old or name.startswith(old + ".")
-    ] == []

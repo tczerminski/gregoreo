@@ -74,7 +74,6 @@ def _row(told: ProblemOpen, owed: Owed = NONE_OWED) -> dict[str, Any]:
 def test_no_problem_is_200_and_ok() -> None:
     with scripted(Scripted(says(NONE_OWED, ack(0)))) as front:
         reply = front.ask("GET", "/status")
-    # No `durable_lsn`: the port does not tell it.
     assert reply.said == (200, '{"status": "ok", "problems": []}\n')
 
 
