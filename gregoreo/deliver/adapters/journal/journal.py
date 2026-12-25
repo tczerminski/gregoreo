@@ -27,6 +27,7 @@ tail torn again, sealed at the next open.
 import json
 import os
 from collections.abc import Sequence
+from contextlib import suppress
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
@@ -143,4 +144,10 @@ class Journal:
         return (self._receipt,)
 
     def close(self) -> None:
-        self._file.close()
+        # After a write or flush that failed (a full disk), its bytes are still in the file
+        # object, which tries them once more here and raises again. That error would take the
+        # place of the first, and of the exit code 70. It closes the file all the same.
+        # Nothing that counts can be lost: a line counts once `notify` returned, and then it
+        # is synced and the file object holds nothing.
+        with suppress(OSError):
+            self._file.close()
