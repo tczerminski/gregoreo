@@ -67,7 +67,7 @@ anything else.
 
 A client that sends a byte now and then keeps its request in hand, and so holds up a stop as
 well as everyone else. The supervisor's SIGKILL ends that, and nothing settled is lost: the
-gateway holds nothing, and what is not settled is still with its sender.
+gateway holds no sample, and what is not settled is still with its sender.
 
 ## What it holds
 
