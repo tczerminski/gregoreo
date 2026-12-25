@@ -164,13 +164,26 @@ in the root [gotchas](../../../docs/gotchas.md).
 - **What happens:** a 400 that gives the line's number, for a `GET /health` too, and nothing is
   written. Refused are a blank or a tab before the colon (`X-A : 1`), a line with no colon or no
   name, a name with a blank or a byte that HTTP has no place for there, a folded line (one
-  that begins with a blank and continues the one before), and a CR anywhere but in the line's CR LF.
-  LF alone at the end of a line is taken, and so is any other byte in a value.
+  that begins with a blank and continues the one before), a NUL, and a CR anywhere but in the
+  line's CR LF. LF alone at the end of a line is taken, and so are the other control characters
+  and the bytes over 7F in a value.
 - **Why:** Python's parser drops such a line, and mostly all that follow it. A `Content-Length` or a
   `Transfer-Encoding` among them would be gone without a word: `Transfer-Encoding : chunked`
   used to be a 204 for a body read by the wrong length.
 - **Where:** `parse_request` in `gregoreo/gateway/adapters/http/http_gateway.py`, ADR
   [0080](../../../docs/adr/0080-the-gateway.md) ("a header line that is none is refused").
+
+### A client still sending a large refused request gets a broken pipe
+
+- **You might expect:** a refusal reaches its client like any other answer.
+- **What happens:** the body of a request refused by its header is not read (a bad header line, a
+  `Transfer-Encoding`, a length that is none, and the 413 of one over `MAX_BODY`). A client that
+  is still sending it gets a broken pipe or a reset, with the answer there to be read; one that does
+  not look for it sees only the broken connection, and may send again.
+- **Why:** where the body ends is not known, and for the 413 reading it would spend what the limit
+  saves.
+- **Where:** `parse_request` and `read_body` in
+  `gregoreo/gateway/adapters/http/http_gateway.py`.
 
 ## Time
 

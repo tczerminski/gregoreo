@@ -169,7 +169,7 @@ Limits and refusals:
 - Both endpoints need a `Content-Length`, refuse two that differ or a
   `Transfer-Encoding` (400) and a body over 32 MiB (413).
 - A request with a header line that is none (a blank before the colon, no colon, a folded
-  line, a bare CR) is refused whole (400):
+  line, a bare CR, a NUL) is refused whole (400):
   [gotchas](../gregoreo/gateway/docs/gotchas.md#one-bad-header-line-refuses-the-whole-request).
 - Remote write 2.0 gets 415. Prometheus 3.17 does not fall back on it but
   drops the batches, so a Prometheus set to 2.0 must be set back to 1.0

@@ -422,8 +422,8 @@ goes on. What it drops can be the very line that says where the body ends:
 | `junk`, then `Transfer-Encoding: chunked` | drops both | 204 |
 | `X-A: 1`, a bare CR, `X-B: 2` | reads two lines, where HTTP has one | 204 |
 
-Decided: every line of the header has to be a name, a colon at once, and a value without a CR. Any
-other makes the request a 400 that names the line by its number, whatever the method and the
+Decided: every line of the header has to be a name, a colon at once, and a value without a CR or a
+NUL. Any other makes the request a 400 that names the line by its number, whatever the method and the
 path, with nothing sent to `ingest`, and the connection ends. A line may end with LF alone. The
 limits stay `http.server`'s: 431 for over 100 lines or one over 65,536 bytes.
 

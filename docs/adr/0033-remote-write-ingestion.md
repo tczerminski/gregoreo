@@ -5,7 +5,8 @@
   amendment superseded 2026-12-22 by [0072](0072-ingest-has-one-thread.md);
   amended 2026-12-24 by [0080](0080-the-gateway.md): the gateway's answers;
   amended 2026-12-25: they are the only ones, as `ingest` has no HTTP;
-  amended 2026-12-25 by [0080](0080-the-gateway.md): a `Transfer-Encoding` is refused
+  amended 2026-12-25 by [0080](0080-the-gateway.md): a `Transfer-Encoding` and a
+  header line that is none are refused
 - Date: 2026-12-11
 - Refines: [0015](0015-http-ingestion-prometheus-text.md) (which rejected
   remote write over its two libraries; this keeps zero runtime dependencies
@@ -121,7 +122,7 @@ checks have run, as for the text endpoint (ADR 0015).
 | Every sample written, or a duplicate of one already written (with or without a Content-Type: none is 1.0) | 204 | — |
 | A body that is only a zstd skippable frame: it holds no content, so it is an empty `WriteRequest`, as an empty snappy block is | 204 | —; nothing written |
 | Some series or samples refused: out of order, a conflicting value at the same time, a native histogram, a label name sent twice, no `__name__`, a label the log can't encode. Every valid sample is written first. | 400 | one line per reason, as on the text endpoint (indices below) |
-| The body can't be decoded (bad snappy, bad protobuf, a damaged or cut-short zstd frame, one that needs a dictionary or a window over `MAX_DECOMPRESSED`, or bytes or a second frame after it), no `Content-Encoding`, or a `Content-Length` that is missing, not a size, or given with two different values | 400 | the reason |
+| The body can't be decoded (bad snappy, bad protobuf, a damaged or cut-short zstd frame, one that needs a dictionary or a window over `MAX_DECOMPRESSED`, or bytes or a second frame after it), no `Content-Encoding`, or a `Content-Length` that is missing, not a size, or given with two different values, a `Transfer-Encoding`, or a header line that is none (ADR [0080](0080-the-gateway.md)) | 400 | the reason |
 | Remote write 2.0 (another `proto=`), a `Content-Type` other than `application/x-protobuf` (an absent or empty one is not refused: both are read as 1.0), a `Content-Encoding` other than snappy and zstd | 415 | the reason, naming the header as sent |
 | `Content-Length` over `MAX_BODY` (32 MiB) | 413 | the reason; the body is not read |
 | The snappy preamble or the zstd frame header declares more than `MAX_DECOMPRESSED` (64 MiB) | 413 | the reason; nothing is allocated |

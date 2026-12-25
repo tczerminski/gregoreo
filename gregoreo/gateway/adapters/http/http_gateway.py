@@ -114,8 +114,9 @@ VM_PROTO_VERSION = b"1"
 _V1_MESSAGE = "prometheus.WriteRequest"
 
 # A header line: a name of the characters HTTP allows in one, the colon at once, a value
-# without a CR, and the end of the line, for which LF alone will do (RFC 9112, section 2.2).
-_HEADER_LINE = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[^\r\n]*\r?\n")
+# without a CR or a NUL (RFC 9110, section 5.5), and the end of the line, for which LF alone
+# will do (RFC 9112, section 2.2).
+_HEADER_LINE = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[^\r\n\0]*\r?\n")
 
 
 class Refused(Exception):
