@@ -3,7 +3,8 @@
 The bytes come from the page, never from gregoreo: the vectors in
 `tests/vectors/port/` (its README says how to read one) are shared with every
 other implementation, and what they are too small to hold (a full frame, each
-bound) is built here by hand. The random frames and the damaged ones are in
+bound) is built here by hand, and for DELIVERED and DELIVERY_FAILED in
+tests/test_port_delivery_frames.py. The random frames and the damaged ones are in
 tests/test_fuzz_decoders.py.
 
 A frame is read as a stream is: `head` of its first 8 bytes, then `decode` of
@@ -25,6 +26,7 @@ from gregoreo.facts.domain import ErrorValue, Labels, QuarantineCause, port
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.infrastructure import port_codec
+from tests import port_deliveries
 
 VECTORS = Path(__file__).parent / "vectors" / "port"
 
@@ -40,6 +42,8 @@ KINDS = {
     "PROBLEM_CLOSED": 131,
     "OWED": 132,
 }
+# The kinds a client sends.
+REPORTED = ("SAMPLES", "DELIVERED", "DELIVERY_FAILED", "LABELLED_SAMPLES")
 LIMIT = 262_144
 
 type Vector = dict[str, Any]
@@ -149,6 +153,8 @@ def meant(means: Vector) -> port.Frame:
             return port.ProblemClosed(means["fact"])
         case "OWED":
             return Owed.Summary(means["count"], means["oldest"])
+        case "DELIVERED" | "DELIVERY_FAILED":
+            return port_deliveries.meant(means)
         case kind:
             raise AssertionError(f"no such kind on the page: {kind}")
 
@@ -206,11 +212,11 @@ def test_the_vectors_cover_the_page() -> None:
         )
         assert vector["from"] in ("client", "ingest")
     kinds = {v["means"]["kind"] for v in ALL.values() if "means" in v}
-    assert kinds == {"OPENING", *KINDS} - {"DELIVERED", "DELIVERY_FAILED"}
+    assert kinds == {"OPENING", *KINDS}
     assert {v["ends_with"] for v in ALL.values() if "ends_with" in v} == {1, 2, 3, 4}
-    # DELIVERED and DELIVERY_FAILED are planned: until `ingest` takes them, code 2.
     refused_kinds = {bytes.fromhex(v["bytes"])[4] for v in ALL.values() if v.get("ends_with") == 2}
-    assert refused_kinds >= {KINDS[k] for k in KINDS if k not in ("SAMPLES", "LABELLED_SAMPLES")}
+    assert refused_kinds >= {KINDS[k] for k in KINDS if k not in REPORTED}
+    assert refused_kinds.isdisjoint(KINDS[k] for k in REPORTED)
 
 
 def test_the_codes_are_the_pages() -> None:
@@ -262,6 +268,8 @@ def test_a_frame_never_changes() -> None:
         port.Block,
         port.LabelledSamples,
         port.LabelledSeries,
+        port.ReportedDelivered,
+        port.ReportedDeliveryFailed,
         port.Acknowledged,
         port.Refusal,
         port.StreamEnded,
@@ -292,9 +300,12 @@ def test_a_head_says_how_much_to_read(length: int) -> None:
         (struct.pack("<IB3s", LIMIT + 1, 1, b"\0\0\0"), port.EndCode.TOO_LONG),
         (struct.pack("<IB3s", LIMIT + 1, 99, b"\1\0\0"), port.EndCode.TOO_LONG),
         (struct.pack("<IB3s", LIMIT, 99, b"\1\0\0"), port.EndCode.UNKNOWN_KIND),
-        (struct.pack("<IB3s", LIMIT, 2, b"\1\0\0"), port.EndCode.UNKNOWN_KIND),
+        (struct.pack("<IB3s", LIMIT, 5, b"\1\0\0"), port.EndCode.UNKNOWN_KIND),
         (struct.pack("<IB3s", LIMIT, 128, b"\1\0\0"), port.EndCode.UNKNOWN_KIND),
         (struct.pack("<IB3s", LIMIT, 1, b"\0\0\1"), port.EndCode.BAD_BODY),
+        (struct.pack("<IB3s", LIMIT + 1, 2, b"\1\0\0"), port.EndCode.TOO_LONG),
+        (struct.pack("<IB3s", LIMIT, 2, b"\1\0\0"), port.EndCode.BAD_BODY),
+        (struct.pack("<IB3s", LIMIT, 3, b"\0\1\0"), port.EndCode.BAD_BODY),
     ],
 )
 def test_a_head_is_refused_before_its_body_is_read(first: bytes, code: port.EndCode) -> None:
@@ -484,6 +495,9 @@ def test_a_string_of_65535_bytes_is_carried() -> None:
 
 # --- a count is not trusted -------------------------------------------------------------
 
+_CLOSING = port_deliveries.notification(about=port_deliveries.REMOVED)
+_GROUPLESS = b"\0" + _CLOSING[1:]  # an alert, up to its GROUP
+
 
 @pytest.mark.parametrize("count", [2**20, 2**32 - 1])
 @pytest.mark.parametrize(
@@ -494,8 +508,24 @@ def test_a_string_of_65535_bytes_is_carried() -> None:
         (4, struct.pack("<I", 0), struct.pack("<qd", 1000, 1.0)),
         (128, struct.pack("<Q", 1), struct.pack("<III", 0, 1, 0)),
         (128, struct.pack("<QI", 1, 0), struct.pack("<IHH", 1, 7, 0)),
+        (2, b"", port_deliveries.delivered(_CLOSING)),
+        (2, b"\1\0\0\0" + _GROUPLESS, port_deliveries.text("a") * 2 + bytes(12)),
+        (2, b"\1\0\0\0" + _CLOSING + bytes(8), port_deliveries.text("a") * 4),
+        (3, b"", port_deliveries.failed(_CLOSING)),
+        (3, b"\1\0\0\0" + _GROUPLESS, port_deliveries.text("a") * 2 + bytes(12)),
     ],
-    ids=["samples", "labels", "labelled samples", "series", "refusals"],
+    ids=[
+        "samples",
+        "labels",
+        "labelled samples",
+        "series",
+        "refusals",
+        "deliveries",
+        "labels of a delivery's group",
+        "receipts",
+        "failures",
+        "labels of a failure's group",
+    ],
 )
 def test_a_count_reserves_nothing(kind: int, before: bytes, after: bytes, count: int) -> None:
     # 2**20 first: a decoder that reserves by the count shows there as megabytes,
@@ -587,8 +617,8 @@ def test_a_reported_frame_is_read_as_any_other(name: str) -> None:
     data = bytes.fromhex(GOOD[name]["bytes"])
     head = port_codec.head(data[:8])
     frame = port_codec.decode_reported(head, data[8:])
-    assert isinstance(frame, port.Samples | port.LabelledSamples)
     assert bits(frame) == bits(port_codec.decode(head, data[8:]))
+    assert bits(frame) == bits(meant(GOOD[name]["means"]))
 
 
 @pytest.mark.parametrize(
@@ -609,8 +639,8 @@ def test_a_frame_of_ingest_is_no_reported_one(name: str) -> None:
     assert bad.value.code == port.EndCode.UNKNOWN_KIND
 
 
-def test_any_kind_but_the_two_a_client_sends_is_unknown_whatever_its_body() -> None:
-    for kind in set(range(256)) - {KINDS["SAMPLES"], KINDS["LABELLED_SAMPLES"]}:
+def test_any_kind_but_the_four_a_client_sends_is_unknown_whatever_its_body() -> None:
+    for kind in set(range(256)) - {KINDS[name] for name in REPORTED}:
         for body in (bytes(16), b"\xff" * 16):
             with pytest.raises(port.BadFrame) as bad:
                 port_codec.decode_reported(port_codec.Head(kind, 16), body)

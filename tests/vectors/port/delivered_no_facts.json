@@ -1,0 +1,9 @@
+{
+  "name": "delivered no facts",
+  "from": "client",
+  "bytes": "04 00 00 00 02 00 00 00 00 00 00 00 00 00 00 00",
+  "means": {
+    "kind": "DELIVERED",
+    "facts": []
+  }
+}

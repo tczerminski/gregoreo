@@ -24,6 +24,7 @@ characters an underscore.
   given by its first 8 bytes, which are enough to refuse it.
 - `means`: the page's fields. A writer given the meaning writes `bytes`, and a
   reader given `bytes` reads the meaning. `kind` is the page's name, or `OPENING`.
+  Of a NOTIFICATION `group` is there only when `about` is 0, as in the bytes.
 - `ends_with`, in place of `means`: the code of STREAM_ENDED that `ingest`
   answers with. 1 is an opening, the others are frames. A frame `from` `ingest`
   has it too: the body does not follow the page, and a client must not accept it.

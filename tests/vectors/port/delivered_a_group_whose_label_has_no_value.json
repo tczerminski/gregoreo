@@ -1,0 +1,26 @@
+{
+  "name": "delivered a group whose label has no value",
+  "from": "client",
+  "bytes": "34 00 00 00 02 00 00 00 01 00 00 00 00 00 10 00 00 00 00 00 00 03 00 63 70 75 08 00 30 31 32 33 61 62 63 64 01 00 00 00 04 00 68 6f 73 74 00 00 00 68 e5 cf 8b 01 00 00 00 00 00 00 00 00 00 00",
+  "means": {
+    "kind": "DELIVERED",
+    "facts": [
+      {
+        "notification": {
+          "about": 0,
+          "fact": 4096,
+          "check": "cpu",
+          "check_version": "0123abcd",
+          "group": [
+            [
+              "host",
+              ""
+            ]
+          ]
+        },
+        "at": 1700000000000,
+        "receipts": []
+      }
+    ]
+  }
+}
