@@ -50,6 +50,27 @@ def test_the_processes_run_from_one_image(services: dict[str, Any]) -> None:
     assert [name for name in sorted(PROCESSES) if "build" in services[name]] == ["ingest"]
 
 
+def test_no_process_runs_an_image_older_than_the_tree(services: dict[str, Any]) -> None:
+    # `ingest` builds on every start, not only when there is no image. The others only take
+    # that image, as no registry has it, and bring `ingest` up first, which builds it.
+    starts = {
+        name: (services[name]["pull_policy"], services[name].get("depends_on"))
+        for name in PROCESSES
+    }
+    assert starts == {
+        "ingest": ("build", None),
+        **dict.fromkeys(PROCESSES - {"ingest"}, ("never", ["ingest"])),
+    }
+
+
+def test_a_signal_reaches_every_process(services: dict[str, Any]) -> None:
+    # The kernel ignores a SIGTERM to PID 1 that has no handler for it, as before a process
+    # serves: without an init, a stop then waits for the SIGKILL.
+    assert {name: service["init"] for name, service in services.items()} == dict.fromkeys(
+        services, "true"
+    )
+
+
 def test_a_port_is_published_on_the_loopback_only(services: dict[str, Any]) -> None:
     # A port without an address is open to the host's network, and nothing here asks
     # who is there.
