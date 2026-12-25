@@ -7,13 +7,16 @@ samples alone, and with a name that fills a record by itself.
 
 import pytest
 
+from bench.memlog import MemoryEventLog
 from gregoreo.facts.domain import Receipt
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.debounce import Samples
 from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.stream import Stream
 from tests.medium_tools import files
-from tests.test_reported_deliveries import ALICE, names, opened, refusals, sent
+from tests.restart_tools import down
+from tests.test_reported_deliveries import ALICE, cpu, names, opened, owing, refusals, sent
 from tests.test_stream_deliveries import delivered, refused, up_to
 
 LARGE = Receipt(*["x" * 1_024] * 4)  # the largest there is
@@ -78,3 +81,14 @@ def test_a_name_that_fills_a_record_is_refused_with_no_receipts_too(medium: Memo
         assert refusals(store.report_delivered(reports)) == [(0, 12), (1, 12), (2, 12)]
         assert store.report_delivered([sent(full)]) == []
         assert names(store) == [over]
+
+
+def test_a_log_without_records_has_room_for_any() -> None:
+    # The benchmarks' log. Did it refuse, a benchmark with deliveries would owe them all
+    # and measure a queue that grows.
+    with TimeSeriesStore(MemoryEventLog(), [cpu()], down()) as store:
+        [name] = owing(store, "a")
+        assert [problem.kind for problem in store.problems()] == ["delivery_failed"]
+        assert store.report_delivered([sent(name, *[LARGE] * 16)]) == []
+        assert names(store) == []
+        assert store.problems() == ()

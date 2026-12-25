@@ -27,6 +27,7 @@ from tests.port_deliveries import (
     failed,
     labels,
     notification,
+    text,
 )
 from tests.test_port_codec import LIMIT, framed, read
 
@@ -239,6 +240,24 @@ def test_a_body_cut_anywhere_is_a_bad_one(kind: int) -> None:
         assert bad.value.code is port.EndCode.BAD_BODY, size
 
 
+def test_what_is_over_a_bound_is_named_before_what_follows_it_is_read() -> None:
+    # Each body ends with the number that is wrong. So it is judged as it is met, not after
+    # what it counts, and whoever wrote the client is told of it and not of a short body.
+    head = struct.pack("<BQ", ALERT, 4096)
+    wide = struct.pack("<H", 256)
+    count = struct.pack("<qI", AT, 17)
+    for kind, fact, reason in (
+        (DELIVERED, struct.pack("<BQ", 2, 4096), "a notification about 2"),
+        (DELIVERY_FAILED, struct.pack("<BQ", 255, 4096), "a notification about 255"),
+        (DELIVERED, head + wide, "a string of 256 bytes, over 255"),
+        (DELIVERY_FAILED, head + text("cpu") + wide, "a string of 256 bytes, over 255"),
+        (DELIVERED, notification() + count, "17 receipts, over 16"),
+    ):
+        with pytest.raises(port.BadFrame, match=f"^{reason}$") as bad:
+            read(framed(kind, body(fact)))
+        assert bad.value.code is port.EndCode.BAD_BODY
+
+
 # --- what a caller must never ask for ------------------------------------------------------------
 
 _TOLD = Receipt("alice", "slack", "#ops")
@@ -294,6 +313,16 @@ def test_more_than_16_receipts_a_time_over_i64_or_too_many_facts_are_never_encod
         port.ReportedDelivered((one,) * 300),
     ):
         with pytest.raises((ValueError, struct.error)):
+            port_codec.encode(frame)
+
+
+def test_a_caller_is_told_which_bound_it_broke() -> None:
+    name = dataclasses.replace(ALERT_NAME, version="é" * 128)
+    for frame, reason in (
+        (_delivery(name), "a string of 256 bytes, over 255"),
+        (_delivery(ALERT_NAME, *[_TOLD] * 17), "17 receipts, over 16"),
+    ):
+        with pytest.raises(ValueError, match=f"^{reason}$"):
             port_codec.encode(frame)
 
 

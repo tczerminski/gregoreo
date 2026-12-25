@@ -467,6 +467,11 @@ def test_a_name_over_255_bytes_is_refused(longest: str, over: str, size: int) ->
         Check(over, CPU, threshold=0.9)
 
 
+def test_a_name_is_judged_before_the_check_s_other_rules() -> None:
+    with pytest.raises(ValueError, match=r"^a check's name has at most 255 bytes .* has 256$"):
+        Check("n" * 256, CPU, threshold=math.nan, max_gap=0, independent_by="host")
+
+
 @pytest.mark.parametrize("name", ["\ud800", "a\udfff", "\udc00" * 300])
 def test_a_name_that_is_not_unicode_text_is_refused(name: str) -> None:
     # Half of a surrogate pair has no UTF-8, so no record and no frame could name the check.
