@@ -34,6 +34,7 @@ from gregoreo.facts.domain.port import (
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.port_codec import OPENING, encode
 from gregoreo.ingest.application.store import TimeSeriesStore
+from tests import port_deliveries as reports
 from tests.faults import for_each_failure
 from tests.medium_tools import files
 from tests.port_client import (
@@ -60,6 +61,7 @@ from tests.port_serving import (
     written,
 )
 from tests.stores import events_from, log_of, open_test_store
+from tests.test_port_codec import framed
 from tests.test_stream import Buggy, Outbox
 
 VECTORS = Path(__file__).parent / "vectors" / "port"
@@ -469,7 +471,8 @@ def test_killed_after_the_sync_and_before_the_acknowledgement(path: Path, last: 
 @given(
     drawn=st.lists(
         st.tuples(
-            st.sampled_from(["labels", "ids"]), st.lists(st.integers(0, 1), min_size=1, max_size=5)
+            st.sampled_from(["labels", "ids", "delivered", "failed"]),
+            st.lists(st.integers(0, 1), min_size=1, max_size=5),
         ),
         min_size=1,
         max_size=4,
@@ -484,12 +487,21 @@ def test_a_damaged_stream_ends_and_the_process_lives(
     drawn: list[tuple[str, list[int]]], which: int, where: int, byte: int, cuts: list[int]
 ) -> None:
     medium, *ids = seeded()
-    frames = [
-        encode(labelled(time, *("ab"[i] for i in series)))
-        if kind == "labels"
-        else encode(Samples((Block(time, 0, (1.0,) * len(series), tuple(ids[i] for i in series)),)))
-        for time, (kind, series) in enumerate(drawn, 2)
-    ]
+
+    def frame_of(time: int, kind: str, series: list[int]) -> bytes:
+        match kind:
+            case "labels":
+                return encode(labelled(time, *("ab"[i] for i in series)))
+            case "ids":
+                of = tuple(ids[i] for i in series)
+                return encode(Samples((Block(time, 0, (1.0,) * len(series), of),)))
+            case _:  # of notifications nobody owes: each is refused
+                names = [reports.notification(about=i) for i in series]
+                made = reports.delivered if kind == "delivered" else reports.failed
+                number = reports.DELIVERED if kind == "delivered" else reports.DELIVERY_FAILED
+                return framed(number, reports.body(*map(made, names)))
+
+    frames = [frame_of(time, *of) for time, of in enumerate(drawn, 2)]
     which %= len(frames)
     damaged = bytearray(frames[which])
     damaged[where % len(damaged)] = byte
