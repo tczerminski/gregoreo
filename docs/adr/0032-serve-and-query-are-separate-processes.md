@@ -14,7 +14,8 @@
   amended 2026-12-25 by [0038](0038-problems-are-facts.md):
   `DeliveryFailing` is now `DeliveryFailed`;
   amended 2026-12-25: `ingest` sends nothing;
-  amended 2026-12-25 by [0083](0083-deliver-goes-on-from-what-is-owed.md): `deliver` reports what went out
+  amended 2026-12-25 by [0083](0083-deliver-goes-on-from-what-is-owed.md): `deliver` reports what went out;
+  amended 2026-12-25 by [0085](0085-a-checks-definition-is-a-fact.md): `query` takes no `--config`
 - Date: 2026-12-11
 - Refines: [0020](0020-sharding-kubernetes-native-operator.md) (a shard
   runs two roles), [0022](0022-python-prototype-correctness-first-rust-later.md)
@@ -384,8 +385,7 @@ Options were:
 ## Amendment (2026-12-14): the query process exists, and its first job is explaining alerts
 
 ADR [0045](0045-query-process-and-explain.md). `python -m gregoreo query
---data DIR [--config DIR] [--host 127.0.0.1] [--port 9091]
-[--cache-bytes N]` runs, read-only, beside `ingest`: it opens every file
+--data DIR [--host 127.0.0.1] [--port 9091] [--cache-bytes N]` runs, read-only, beside `ingest`: it opens every file
 with `DiskMedium(..., read_only=True)`, writes nothing, takes no lock, and
 starts whether `ingest` runs or not. Its first job is not PromQL but
 explaining the shard: it folds `audit.log` into a `ShardView` (checks,

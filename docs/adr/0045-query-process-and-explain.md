@@ -85,8 +85,8 @@ Constraints that shape the answer:
 
 ### The process: `gregoreo query`
 
-`python -m gregoreo query --data DIR [--config DIR] [--host 127.0.0.1]
-[--port 9091] [--cache-bytes N]`. Standard library only: `http.server`
+`python -m gregoreo query --data DIR [--host 127.0.0.1] [--port 9091]
+[--cache-bytes N]`. Standard library only: `http.server`
 threads, as `ingest`'s HTTP is. It opens every file read-only
 (`DiskMedium(..., read_only=True)`), writes nothing, creates nothing and
 takes no lock, so it starts whether `ingest` runs or not, and before
@@ -95,7 +95,7 @@ authentication. A damaged audit or log is not an exit: `query` keeps what
 it folded and says why it stopped following.
 
 It holds one `LiveShard` (`application/live_shard.py`): an `Explorer` (the
-audit followed into a `ShardView`, plus the definitions a config gives)
+audit followed into a `ShardView`, plus the definitions it holds)
 and a `SeriesCache` (the WAL's series, followed, for charts). One poller
 thread calls `tick` every 200 ms; request handlers and stream clients
 read. `gregoreo explain` holds an `Explorer` alone, in-process, and prints
@@ -310,19 +310,18 @@ shape.
   `"wall"` (a config, a delivery, a drop's closing). NaN is the string
   `"NaN"`; labels are objects; every key is always there.
 - **`definitions`, by identity.** Each identity the episode's decisions
-  name gets an entry: the config's definition when the config given
-  hashes to exactly that identity, else `"definition": null` with a note.
-  Until a fact records definitions (a planned `CheckDefined`), a
-  definition comes only from a matching `--config`; a dead check, or a
-  config that drifted, says "definition not recorded". A decision is
-  never paired with another version's definition.
+  name gets an entry: the definition the audit holds for exactly that
+  identity (`CheckDefined`, ADR 0085), of a dead check too, else
+  `"definition": null` with a note, "definition not recorded". A decision is
+  never paired with another version's definition. One of another semantics
+  number is given as it is stored, with a note that names the number.
 - **`pending`** says `"recorded from the next release"`: no fact records a
   series over its threshold and waiting for its debounce, so nothing is
   shown and nothing is guessed from samples.
 
 An episode whose version a config changed while it was open, from a real
 store (`hot` over `temp` fired at 0.95 under threshold 0.9; a config moved
-it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
+it to 0.8; 0.5 resolved it), with only the definition of the 0.8 version in the log:
 
 ```json
 {
@@ -334,7 +333,7 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     "hot@fd981b52d3db3b2d": {
       "definition": null,
       "source": null,
-      "note": "definition not recorded: no config given here defines hot@fd981b52d3db3b2d (none was given, or it has drifted)"
+      "note": "definition not recorded: the log holds none for hot@fd981b52d3db3b2d"
     },
     "hot@a7bd412dd97dd2a3": {
       "definition": {
@@ -1386,9 +1385,8 @@ What this cut measured, by that rule:
 - A chart of a new series in an uncompacted `.seg` under a budget smaller
   than the segment decodes the whole segment (a `.seg` has no index);
   compaction bounds it.
-- Definitions come only from a matching `--config` until a fact records
-  them; a dead check's definition is "not recorded" unless the config
-  given still defines that very identity.
+- `query` holds every definition the audit has in memory, those of dead
+  checks too (ADR 0085).
 - A drop's closing is stamped in wall time (the TTL drop is decided by the
   wall clock at a roll, a temporary exception, ADR 0032's amendment):
   such a fact is *placed* on a data-time axis, never plotted at its own

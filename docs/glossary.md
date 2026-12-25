@@ -565,11 +565,6 @@ that match nothing, cost estimates, the backtest; its own process reading
 the logs). `ingest` refuses an invalid config through the same library.
 → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
-**Configured checks (`ConfiguredChecks`).** What `query` needs from a
-config: only its `checks`, a protocol `ingest`'s `Config` satisfies, so
-`query` gets definitions without depending on `ingest`. →
-[gregoreo/query/README.md](../gregoreo/query/README.md)
-
 **Conformance case (planned).** One block of the check language standard
 that is a test: a marble diagram, a step table, a canonical tree with its
 identity, a refusal with its diagnostic code, a warning, or a source for
@@ -770,6 +765,12 @@ lists. Not every definition in the log: one stays there after its check was
 changed or removed. Known by its identity, so it is payload of a fact and never its *cause*.
 → [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
+**Definition of other semantics.** A definition in the log whose *evaluation
+semantics number* is not the one implemented. It is shown as it is stored, with
+a note, and never run or interpreted: no rule, threshold, chart line or diagram
+comes from it (`interpreted` gives None, `why_not_interpreted` the note).
+→ `query/application/definitions.py`, [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
+
 **Deliver (`gregoreo/deliver`).** The process that follows `audit.log`
 read-only and hands each *audited notification* to its *notification
 sink*, today the *journal*, and reports it through the *ingest port*.
@@ -946,13 +947,13 @@ local start expands no `.col`. Strict: any deviation is
 `WALCorrupted`. → [ADR 0040](adr/0040-compacted-segments.md), "Lossless, proven by the builder"
 
 **Explain (`gregoreo explain`).** `python -m gregoreo explain CHECK --data
-DIR [--group GROUP [--opened LSN]] [--config DIR] [--json]`: a check's
+DIR [--group GROUP [--opened LSN]] [--json]`: a check's
 episodes, or one episode's evidence, from the audit, read-only, beside
 `ingest`; as text, or with `--json` the answer `query`'s API serves. GROUP
 is a group key or the group's labels. → `gregoreo/query/adapters/cli/explain_cli.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Explorer (`Explorer`).** The shard as a reader holds it: an *audit
-follower* folded into a `ShardView`, plus the definitions a config gives
+follower* folded into a `ShardView`, plus the definitions it holds
 (`definition(identity)`). `gregoreo explain` and `query` each hold one;
 `gregoreo.query.open_explorer` builds it over a read-only medium.
 → `query/application/explorer.py`
@@ -1666,7 +1667,7 @@ same place; its open alerts stay open and `firing`, quarantined (the
 carry on. → [ADR 0007](adr/0007-quarantine.md), [ADR 0038](adr/0038-problems-are-facts.md)
 
 **Query process (`gregoreo query`).** `python -m gregoreo query --data DIR
-[--config DIR] [--host 127.0.0.1] [--port 9091] [--cache-bytes N]`: the
+[--host 127.0.0.1] [--port 9091] [--cache-bytes N]`: the
 shard explorer's API, its page and its live stream, read-only over the
 audit and the segments, without a lock, with a looser SLA than `ingest`
 (`LiveShard`, `query_http.py`). The Prometheus query API is planned there

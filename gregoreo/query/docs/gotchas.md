@@ -618,19 +618,19 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Where:** `gregoreo/query/application/live_shard.py` (`WRITES_PER_POLL`),
   ADR [0045](../../../docs/adr/0045-query-process-and-explain.md).
 
-### A check's definition is shown only when a config defines that very version
+### A definition of other semantics is shown and not interpreted
 
-- **You might expect:** the explorer to show what each check was, from the
-  audit.
-- **What happens:** the audit records a check's identity (`name@version`),
-  not its definition. A definition is shown when `--config` defines exactly
-  that identity (its definition hashes to the version); otherwise
-  "definition not recorded": a dead check, an old version, a config that
-  drifted, or no `--config` at all.
-- **Why:** a definition from a config that does not hash to the identity
-  would explain a decision with rules that did not make it. A fact that
-  records definitions is planned.
-- **Where:** `gregoreo/query/application/evidence.py` (`definitions`), ADR [0045](../../../docs/adr/0045-query-process-and-explain.md).
+- **You might expect:** an old alert to keep its threshold on every page,
+  since its definition is in the log.
+- **What happens:** after a release that raises `EVALUATION_SEMANTICS`, the
+  definitions written before it are shown as they are stored, keys sorted, with
+  a note that names their number. No rule stands on the check's page, no
+  threshold beside a value or on the chart, and there is no marble diagram. The
+  same is true of a later release's definitions, read after a step back.
+- **Why:** the number says that the same keys may decide differently. A rule
+  read from them could explain an alert by what did not decide it.
+- **Where:** `gregoreo/query/application/definitions.py` (`interpreted`),
+  ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md).
 
 ### A drop's closing is stamped in wall time
 

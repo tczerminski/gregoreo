@@ -645,13 +645,14 @@ and nothing it does can delay an alert (ADR
 [0032](adr/0032-serve-and-query-are-separate-processes.md)):
 
 ```sh
-uv run python -m gregoreo query --data data --config config
+uv run python -m gregoreo query --data data
 ```
 
 It prints `gregoreo listening on 127.0.0.1:9091`; open that address for
-the page. `--config` gives the definitions of what runs (a definition is
-shown only when the config defines that very version); `--cache-bytes`
-bounds the decoded older segments kept for charts (256 MiB by default;
+the page. A check's definition comes from the log, for each version there
+ever was, removed ones too (ADR [0085](adr/0085-a-checks-definition-is-a-fact.md));
+one of other evaluation semantics is shown as it is stored, and no rule is told from it.
+`--cache-bytes` bounds the decoded older segments kept for charts (256 MiB by default;
 the two newest segments are always in memory, about 16 bytes a sample).
 `--host` and `--port` choose where it listens: 127.0.0.1 by default, since
 there is no authentication.

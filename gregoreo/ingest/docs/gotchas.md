@@ -199,7 +199,7 @@ recorded. A gotcha that spans packages stays in the root
 
 - **You might expect:** a file `ingest` doesn't use to be ignored, and settings
   it can't open to mean the defaults, as a missing `shard.json` does.
-- **What happens:** `ingest`, `query`, `verify` and `explain` exit 2 when the
+- **What happens:** `ingest` and `verify` exit 2 when the
   directory given to `--config` holds the name `tenant.json`: an empty file, a
   directory or a symlink to nothing, and also beside a good `shard.json`. They
   exit 2 as well when `shard.json` is a symlink to nothing, or when the

@@ -25,6 +25,7 @@ from gregoreo.query.application.alert_cards import (
     why,
 )
 from gregoreo.query.application.chart import ChartAnswer, Point
+from gregoreo.query.application.definitions import interpreted
 from gregoreo.query.application.evidence import EvidenceAnswer
 from gregoreo.query.application.fact_text import title, words
 from gregoreo.query.application.fragments import stream_url
@@ -206,13 +207,13 @@ def episode_page(
         tuple[int, int],
     ]:
         """The chart's threshold lines (per version band, when its definition
-        records one), its decision dots (inputs with a finite value) and, by
+        is recorded and interpreted), its decision dots (inputs with a finite value) and, by
         each dot's time, what the readout's label says of its decision."""
         facts = placed(evidence)
         thresholds: list[tuple[int, int, float, str]] = []
         for band in version_spans(evidence, facts, end):
             entry = evidence["definitions"].get(band.kind)
-            definition = None if entry is None else entry["definition"]
+            definition = interpreted(None if entry is None else entry["definition"])
             if definition is not None:
                 value = definition["threshold"]
                 thresholds.append((band.start, band.end, value, f"{band.kind}: threshold {value}"))

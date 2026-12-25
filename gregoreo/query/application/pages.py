@@ -29,6 +29,7 @@ from collections.abc import Collection, Mapping
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import series_text
 from gregoreo.query.application.alert_cards import definition_html, identity_title
+from gregoreo.query.application.definitions import interpreted
 from gregoreo.query.application.evidence import CheckAnswer, EpisodeSummary
 from gregoreo.query.application.fact_text import title
 from gregoreo.query.application.facts import LabelsObject
@@ -86,16 +87,17 @@ FLAP_MIN = 3
 
 def summary(check: CheckAnswer) -> str:
     """What the check watches, in a check file's terms: `> 0.9 on temp, per
-    host`, from its newest recorded threshold definition; nothing for
-    another type or none recorded."""
+    host`, from its newest recorded definition; nothing for
+    none recorded, or for one that is not interpreted (definitions.py): an
+    older version's rule is not what the check watches."""
     found = [
         entry["definition"]
         for entry in check["definitions"].values()
         if entry["definition"] is not None
     ]
-    if not found:
+    definition = interpreted(found[-1]) if found else None
+    if definition is None:
         return ""
-    definition = found[-1]
     selector = series_text(Labels.of(definition["matcher"]))
     per = ", ".join(definition.get("independent_by", ()))
     said = f"> {definition['threshold']:g} on {selector}" + (f", per {per}" if per else "")

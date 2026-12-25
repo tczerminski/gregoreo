@@ -1,7 +1,7 @@
 """`python -m gregoreo ingest --config <dir> --data <dir> --socket <path>`,
 `python -m gregoreo verify --data <dir> [--config <dir>]`,
 `python -m gregoreo explain <check> --data <dir> [...]`,
-`python -m gregoreo query --data <dir> [--config <dir>] [--host 127.0.0.1] [--port 9091]`,
+`python -m gregoreo query --data <dir> [--host 127.0.0.1] [--port 9091]`,
 `python -m gregoreo deliver --data <dir> --journal <file> --socket <path>` and
 `python -m gregoreo gateway --socket <path> [--host 127.0.0.1] [--port 8428]`.
 
@@ -67,7 +67,7 @@ the codec level only, and the line says so. Exit codes:
 - 1, with Python's traceback, for anything else, as for `ingest`: a bug,
   whose traceback is what a fix needs.
 
-`explain CHECK --data DIR [--group GROUP [--opened LSN]] [--config DIR] [--json]`
+`explain CHECK --data DIR [--group GROUP [--opened LSN]] [--json]`
 explains a check's alerts from the audit in `--data` (Explorer, the evidence
 contract in gregoreo/query/application/evidence.py), read-only and without a
 lock, as `verify` reads: it runs beside `ingest`. Without `--group` it lists
@@ -75,10 +75,9 @@ the check's episodes, newest first, one line each with its group key; with
 `--group` it explains that group's newest episode, or the one that opened
 at `--opened`; GROUP is the key the listing shows or the group's labels
 (`host=a,job=api`, `{host="a"}`). `--json` prints the answer the query API serves (the check,
-or the episode's evidence) instead of text. `--config` gives definitions:
-the answer's `definitions` map has an entry per identity its decisions
-name, the config's definition when the config defines exactly that
-identity, else a note saying it is not recorded. Exit codes:
+or the episode's evidence) instead of text. The answer's `definitions` map
+has an entry per identity its decisions name: the definition the audit
+holds, else a note saying it is not recorded. Exit codes:
 - 0, and the answer on stdout.
 - 1 for a check no fact names, or a group or opening LSN with no episode,
   or an audit with no facts yet (no audit.log at all, or only its header):
@@ -86,25 +85,25 @@ identity, else a note saying it is not recorded. Exit codes:
   the check groups by, every one of which a group gives. Not 2: the
   arguments are well formed, the audit just holds no such thing (yet).
 - 2 for unusable arguments: a `--group` that is neither a key nor a label set, `--opened`
-  without `--group`, a `--data` that is missing or not a directory, a bad
-  `--config`. One line on stderr.
+  without `--group`, a `--data` that is missing or not a directory. One line
+  on stderr.
 - 65 when audit.log can't be followed (damage, another log, a file that
   shrank): one line on stderr, nothing on stdout, since an answer from the
   part before the damage could miss what closed an alert.
 - 70 for any other OSError opening the data (EIO), as for `ingest`.
 
-`query --data DIR [--config DIR] [--host 127.0.0.1] [--port 9091]
-[--cache-bytes N]` serves the shard explorer's API and live stream
+`query --data DIR [--host 127.0.0.1] [--port 9091] [--cache-bytes N]` serves
+the shard explorer's API and live stream
 (query/adapters/http/query_http.py) from the audit and the log in `--data`,
 read-only and without a lock, as `explain` and `verify` read: it starts
-whether `ingest` runs or not, and before `ingest` ever wrote. `--config`
-gives definitions, as for `explain`; `--cache-bytes` bounds the decoded
-cold segments the series cache keeps (256 MiB by default). It prints
+whether `ingest` runs or not, and before `ingest` ever wrote.
+`--cache-bytes` bounds the decoded cold segments the series cache keeps
+(256 MiB by default). It prints
 `gregoreo listening on HOST:PORT` once bound, which says the port when `--port 0`
 asked for any. Exit codes:
 - 0 after SIGTERM or SIGINT.
-- 2 for unusable arguments: a `--data` missing or not a directory, a bad
-  `--config`, a negative `--cache-bytes`, a port that can't be had.
+- 2 for unusable arguments: a `--data` missing or not a directory, a
+  negative `--cache-bytes`, a port that can't be had.
 - 70 for any other OSError opening the data (EIO), as for `ingest`.
 - 1, with Python's traceback, for anything else.
 A damaged audit or log is not an exit: `query` keeps what it folded and
@@ -150,7 +149,7 @@ from gregoreo.query.adapters.cli import explain_cli as explain_text
 from gregoreo.query.adapters.http.query_http import DEFAULT_PORT, serve_query
 from gregoreo.query.application.evidence import check as check_answer
 from gregoreo.query.application.evidence import evidence
-from gregoreo.query.application.explorer import Explorer, config_definitions
+from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.fragments import page_renderers
 from gregoreo.query.application.series_cache import DEFAULT_CACHE_BYTES
 from gregoreo.query.domain.episodes import Episode
@@ -205,9 +204,9 @@ def main(
         it groups by (its `independent_by`), `name=` for one a series lacks.
 
         Learned from the episodes' groups, which hold every grouping label (a
-        missing one as ""): the audit records no definition, and `--config` may
-        be absent or drifted. Each version's labels when versions differ; nothing
-        when the check never fired, as there is no group to learn them from.
+        missing one as ""), whether the definition is recorded, and interpreted, or
+        not. Each version's labels when versions differ; nothing when the check
+        never fired, as there is no group to learn them from.
         Options were saying only "no episode" (a reader who wrote `host=a` for a
         check grouping by host and job is left guessing) or the labels (this).
         """
@@ -308,11 +307,9 @@ def main(
     )
     why.add_argument("--opened", type=int, help="with --group: the LSN the episode opened at")
     why.add_argument("--data", required=True, help="the data directory")
-    why.add_argument("--config", help="the shard's config: definitions of what runs")
     why.add_argument("--json", action="store_true", help="print the answer as JSON")
     query = commands.add_parser("query", help="serve the shard explorer's API, read-only")
     query.add_argument("--data", required=True, help="the data directory")
-    query.add_argument("--config", help="the shard's config: definitions of what runs")
     query.add_argument("--host", default="127.0.0.1")
     query.add_argument("--port", type=int, default=DEFAULT_PORT, help="0 for any free port")
     query.add_argument(
@@ -397,10 +394,9 @@ def main(
                 group = explain_text.parse_group(args.group)
             except ValueError as error:
                 raise _Refused(str(error)) from None
-        config = None if args.config is None else _config(Path(args.config))
         data = Path(args.data)
         try:
-            with open_explorer(data, config) as explorer:
+            with open_explorer(data) as explorer:
                 # Twice: the follower calls damage only when two reads agree (a
                 # writer's restart can show a passing one; audit_follower.py), so
                 # one read could print a prefix as if it were the whole audit. The
@@ -431,20 +427,19 @@ def main(
 
     def _query() -> None:
         """Serve the shard in `--data` until a signal; or a refusal before binding."""
-        config = None if args.config is None else _config(Path(args.config))
         data = Path(args.data)
         with ExitStack() as opened:
             try:
-                # The page's cards read the config's thresholds, as its API does;
+                # The page's cards read the definitions' thresholds, as its API does;
                 # its open alerts' FIRING ends at the live shard's newest sample,
-                # and its watch says what is overdue. Both are asked at each render
+                # and its watch says what is overdue. All are asked at each render
                 # (after `live` is bound: no render runs before a stream follows it).
                 renderers = page_renderers(
-                    config_definitions(config).get, lambda: live.newest(), lambda: live.overdue
+                    lambda identity: live.definition(identity),
+                    lambda: live.newest(),
+                    lambda: live.overdue,
                 )
-                live = opened.enter_context(
-                    open_live_shard(data, config, args.cache_bytes, **renderers)
-                )
+                live = opened.enter_context(open_live_shard(data, args.cache_bytes, **renderers))
             except OSError as error:
                 # Opening the media (missing, not a directory, EACCES: 2) or the
                 # series cache's first fold failing under them (EIO: 70); the

@@ -151,7 +151,7 @@ docker compose up
 ```
 
 It runs `ingest`, `gateway`, `query` and `deliver`, a container each
-([ADR 0081](docs/adr/0081-compose-runs-a-container-per-process.md)). They read `config`,
+([ADR 0081](docs/adr/0081-compose-runs-a-container-per-process.md)). `ingest` reads `config`,
 so make it first, as below: where it is missing, compose makes an empty one, and `ingest`
 runs with no checks and does not say so. They keep their data in volumes, which outlive the containers. `deliver`'s journal is there too:
 `docker compose exec deliver cat /journal/journal.jsonl`. A command that the sections
@@ -247,10 +247,10 @@ e3b0c44298fc1c14  {}  opened at LSN 267 by sample, open
 ```
 
 Each line is an alert (an *episode*): its group's key, its group, what
-opened it. Explain one, with the config for the check's definition:
+opened it. Explain one, with the check's definition from the log:
 
 ```sh
-uv run python -m gregoreo explain cpu_high --data data --config config --group e3b0c44298fc1c14
+uv run python -m gregoreo explain cpu_high --data data --group e3b0c44298fc1c14
 ```
 
 ```
@@ -280,7 +280,7 @@ whether it was sent or not sent, why it fired, who knows, a chart of the
 series that decided, and the series phase machine sample by sample:
 
 ```sh
-uv run python -m gregoreo query --data data --config config   # http://127.0.0.1:9091
+uv run python -m gregoreo query --data data   # http://127.0.0.1:9091
 ```
 
 <!-- SCREENSHOT: the shard explorer's alert page for cpu_high, to be added -->

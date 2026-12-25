@@ -97,7 +97,6 @@ from dataclasses import dataclass
 from typing import Literal, NamedTuple, Protocol, TypedDict
 
 from gregoreo.facts.domain.audit import AuditEntry
-from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.board_watch import BoardWatch, still_overdue
@@ -108,6 +107,7 @@ from gregoreo.query.application.chart import (
     episode_chart,
     lead_window,
 )
+from gregoreo.query.application.definitions import StoredDefinition
 from gregoreo.query.application.evidence import (
     CheckAnswer,
     EvidenceAnswer,
@@ -523,8 +523,9 @@ class LiveShard:
             view = self._explorer.view
             return build(view), self._reader(), view.position
 
-    def definition(self, identity: str) -> Check.Definition | None:
-        """An identity's definition from the config, None when not recorded."""
+    def definition(self, identity: str) -> StoredDefinition | None:
+        """An identity's definition from the audit, None when not recorded. For the
+        renderers, as `overdue` is: they run while the lock is held, so it takes none."""
         return self._explorer.definition(identity)
 
     def check(self, name: str) -> CheckAnswer | None:

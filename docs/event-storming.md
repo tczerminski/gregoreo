@@ -546,7 +546,7 @@ flowchart LR
   auditlog --> follower[AuditFollower: whole writes, by offset, read-only]:::read
   second{{"second look: damage believed when seen again at the same place, then problem; an OSError never (a doubt, retried every poll)"}}:::policy --> follower
   follower --> view[ShardView: checks live, quarantined, dead; episodes; deliveries; Owed; Problems; timeline]:::read
-  view --> explorer[Explorer: the view, plus definitions from a matching config]:::read
+  view --> explorer[Explorer: the view, plus the definitions in the audit]:::read
   wal[WAL: segments + catalog]:::aggregate --> logf[LogFollower: active segment and catalog, by offset, read-only]:::read
   logf --> cache[SeriesCache: hot tail in memory, older segments in an LRU]:::read
   doubt{{"a series poll in doubt → a chart says the last poll could not read the log, not no series; a held series answers with a note"}}:::policy --> cache

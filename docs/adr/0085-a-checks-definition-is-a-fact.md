@@ -232,6 +232,17 @@ included. `query` and `explain` take no `--config`.
 The entry gives no row on the pages: they show the definition where they show the check. An
 identity with no definition in the log reads "definition not recorded".
 
+A definition of another semantics number is shown as it is stored, its keys sorted, with a note
+that names the number. Its keys may look like this release's and mean something else, so nothing
+is derived from them: no rule on the check's page, no threshold beside a value, no line on a
+chart, no series picked by its matcher, no diagram.
+
+- **Say "not recorded".** False: it is in the log, and its text is evidence.
+- **Interpret the keys that look familiar.** An alert would be explained by a rule that may not
+  have decided it.
+- **Show it and interpret nothing (chosen).** Cost: once a release raises the number, the pages of
+  older alerts have their facts and samples, and no rule.
+
 ## Consequences
 
 - "Which rule decided this alert" is answered from the log alone, on any host that has the data.

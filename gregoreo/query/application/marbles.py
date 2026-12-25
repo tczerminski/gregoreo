@@ -70,6 +70,7 @@ from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.chart import Point
+from gregoreo.query.application.definitions import interpreted, why_not_interpreted
 from gregoreo.query.application.evidence import CheckAnswer, Closed, EvidenceAnswer, Opened
 from gregoreo.query.application.facts import Number
 from gregoreo.query.application.page_parts import alert_href, icon
@@ -282,8 +283,8 @@ def diagrams(
     unsent: Collection[int],
 ) -> str:
     """The episode's marble diagrams, one per edge, each in a wide and a phone
-    layout with its replay button; an empty state when the check is not a
-    threshold check whose definition is recorded, or there are no samples.
+    layout with its replay button; an empty state when the check's definition is
+    not recorded or not interpreted (definitions.py), or there are no samples.
     `points`: the series' samples ([t, value]) from before the edge's wait
     (the chart's, read further back when its window starts inside the wait);
     `known`: the decisions of the episode's group (`decisions_of`), the
@@ -302,7 +303,10 @@ def diagrams(
     # max_gap), built only from a recorded definition.
     opened, closed = evidence["opened"], evidence["closed"]
     entry = evidence["definitions"].get(opened["identity"])
-    definition = None if entry is None else entry["definition"]
+    stored = None if entry is None else entry["definition"]
+    if stored is not None and (why := why_not_interpreted(stored)) is not None:
+        return f'<p class="none" data-empty="">no diagram: {esc(why)}</p>'
+    definition = interpreted(stored)
     if definition is None or not points:
         return (
             '<p class="none" data-empty="">no diagram: no threshold definition recorded,'

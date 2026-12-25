@@ -6,7 +6,7 @@ from typing import Unpack
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
-from gregoreo.query.application.explorer import ConfiguredChecks, Explorer
+from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache
 from gregoreo.query.infrastructure.series_follower import LogFollower
@@ -14,9 +14,7 @@ from gregoreo.query.infrastructure.series_log import LogSeries
 
 
 @contextmanager
-def open_explorer(
-    data: str | os.PathLike[str], config: ConfiguredChecks | None
-) -> Iterator[Explorer]:
+def open_explorer(data: str | os.PathLike[str]) -> Iterator[Explorer]:
     """An `Explorer` of the shard in `data`: its audit followed read-only, beside
     the `ingest` that writes it or without one.
 
@@ -28,7 +26,7 @@ def open_explorer(
     empty shard, which the next refresh may fill.
     """
     with DiskMedium(data, base_of, read_only=True) as medium:
-        yield Explorer(AuditFollower(medium), config)
+        yield Explorer(AuditFollower(medium))
 
 
 @contextmanager
@@ -74,7 +72,6 @@ def open_series_cache(
 @contextmanager
 def open_live_shard(
     data: str | os.PathLike[str],
-    config: ConfiguredChecks | None,
     cache_bytes: int = DEFAULT_CACHE_BYTES,
     **options: Unpack[LiveShard.Options],
 ) -> Iterator[LiveShard]:
@@ -89,7 +86,7 @@ def open_live_shard(
     `coalescing_wait` has to end by itself: `stop` cuts short only the
     default one. `data` must be a directory, as for both.
     """
-    with open_explorer(data, config) as explorer, open_series_cache(data, cache_bytes) as cache:
+    with open_explorer(data) as explorer, open_series_cache(data, cache_bytes) as cache:
         yield LiveShard(explorer, cache, **options)
 
 
