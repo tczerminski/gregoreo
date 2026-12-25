@@ -23,7 +23,7 @@ bound) mid-recovery. Each phase sends to series of its own (`h{phase}-{h}`),
 so older ones age out and retention drops them.
 
 Segment compaction runs as in production: a child builds each closed
-segment's `.col`, `ingest` appends it between requests and commits it
+segment's `.col`, `ingest` appends it between frames and commits it
 (docs/adr/0040). With 1 KiB segments every few batches roll, so kills land
 mid-build, mid-slice, mid-commit and among `.col` files retention deletes;
 recovery must accept every one of those states. The kills in COL_KILLS wait

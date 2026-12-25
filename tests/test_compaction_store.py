@@ -508,7 +508,7 @@ def test_a_forced_deletion_skims_the_deleted_col_once_and_expands_none(
     # trim; the next segment, a `.col` too, is not read at all. Neither is
     # expanded: the delete skims the deleted one (compacted.skim, no block
     # decoded), and a read that went on into the next would expand it
-    # whole, between two requests, while the disk is filling.
+    # whole, between two frames, while the disk is filling.
     m = MemoryMedium()
     store, batch, oldest = _limited(m)
     assert log_of(store).segments()[1].compacted  # the next one is a `.col` too

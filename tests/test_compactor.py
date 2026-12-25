@@ -1,4 +1,4 @@
-"""The Compactor: a closed segment built in a child, written between requests.
+"""The Compactor: a closed segment built in a child, written between frames.
 
 docs/adr/0040, "Who builds, who writes, who commits". The store's steps
 (begin, write, commit) are tests/test_compaction_store.py's; here the
@@ -288,7 +288,7 @@ def _no_children() -> bool:
 
 def test_the_defaults() -> None:
     # The values compactor.py argues for: ten minutes for a build, a minute before a
-    # retry, 256 KiB of `.col` per gap between requests.
+    # retry, 256 KiB of `.col` per gap between frames.
     values = (compactor.TIMEOUT_S, compactor.RETRY_AFTER_S, compactor.SLICE_BYTES)
     assert values == (600.0, 60.0, 256 << 10)
 

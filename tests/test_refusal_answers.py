@@ -1,4 +1,4 @@
-"""The whole body of a 400, for each kind of refusal, on both ways in over HTTP.
+"""The whole body of a 400, for each kind of refusal, in both formats: the text and remote write.
 
 A sender's log shows these words, so giving a refusal a type must leave every byte of
 them. One request each to a gateway before a real store, with a sample before it where
