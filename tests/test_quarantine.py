@@ -217,7 +217,7 @@ def _memory_store(
     return open_test_store(medium, projections, receiver, clock)
 
 
-def test_a_projection_failing_on_a_delivery_round_is_quarantined() -> None:
+def test_a_projection_failing_on_a_delivered_is_quarantined() -> None:
     class FailsOnDelivered:
         def apply(self, entry: Recorded) -> None:
             if isinstance(entry.event, Delivered):

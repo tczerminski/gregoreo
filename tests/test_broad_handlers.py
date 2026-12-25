@@ -84,7 +84,7 @@ WAIVERS: list[tuple[Waiver, tuple[str, ...]]] = [
     (
         ("gregoreo/ingest/application/store.py", "_apply_to", "quarantines the projection"),
         (
-            "tests/test_quarantine.py::test_a_projection_failing_on_a_delivery_round_is_quarantined",
+            "tests/test_quarantine.py::test_a_projection_failing_on_a_delivered_is_quarantined",
             "tests/test_quarantine.py::test_a_projection_that_ends_the_process_is_not_quarantined",
         ),
     ),

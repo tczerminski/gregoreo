@@ -272,7 +272,7 @@ class Once(Receipts):
         return super().notify(notification)
 
 
-def test_a_delivery_banner_links_to_the_failure_of_a_round_that_sent_some_first(
+def test_a_delivery_banner_links_to_the_failure_of_a_turn_that_sent_some_first(
     tmp_path: Path,
 ) -> None:
     """hot and warm fire on one sample: two notifications in one turn. The

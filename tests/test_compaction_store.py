@@ -358,8 +358,8 @@ def test_retention_cancels_compaction(how: str) -> None:
     store.close()
     # Recovery is clean: it reads what the store had, and its repairs
     # (finish_recovery) find nothing to do. The log's, not a store's: a
-    # store's start writes facts of its own (its delivery round's, a
-    # ConfigApplied), though it never rolls.
+    # store's start may write facts of its own (a ConfigApplied, a
+    # DeliveryRestored), though it never rolls.
     m = m.crash()
     assert memory_events(_copy_medium(m)) == events
     log = LogWriter(m, SEGMENT_SIZE)
@@ -436,8 +436,8 @@ def test_every_failure_around_a_store_compaction_recovers_one_form_per_segment()
             if compacted_name(segment.start) in names:
                 assert any(event.start == segment.start for _, event in facts)
         # A second recovery repairs nothing: byte for byte the same files.
-        # The log's, not a store's: a store's start writes facts of its own
-        # (it never rolls, but its delivery round is a record).
+        # The log's, not a store's: a store's start may write facts of its
+        # own (it never rolls, but a ConfigApplied is a record).
         files = medium_tools.files(m)
         log = LogWriter(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
         list(log.recover()[1])

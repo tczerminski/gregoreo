@@ -297,7 +297,7 @@ B = {"__name__": "temp", "host": "b"}
 
 def _story(data: Path) -> None:
     """A real store's audit with every fact kind a short run makes: a
-    scraping leader change, delivered rounds, a delivery that fails and is restored,
+    scraping leader change, deliveries, a delivery that fails and is restored,
     an operator drop closing an episode, a config change closing another
     (with its difference), a quarantine with its alert open, and a delivery
     failing at the end, an open problem that blocks an open alert."""
@@ -368,7 +368,7 @@ _DEFINITIONS = {
 
 def _every_kind(seen: Seen) -> None:
     """The answers over a fold of an entry of every kind, and the live
-    stream's delta of them (where a delivered round lists its deliveries)."""
+    stream's delta of them (where a `delivered` row lists its receipts)."""
     view = every_kind()
     for line in delta_text(view, [((i, 0), e) for i, e in enumerate(EVERY_KIND)]).split("\n"):
         row = json.loads(line)

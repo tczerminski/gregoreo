@@ -112,7 +112,7 @@ def test_a_batch_with_decisions_is_one_record_and_one_sync(
     ][:checks]
     path = tmp_path / str(checks)
     # The receiver is down from the first decision on: its one DeliveryFailed
-    # is written before the batch measured, and no round after it writes.
+    # is written before the batch measured, and no report after it writes.
     with open_disk_store(path, projections=hot, receiver=restart_tools.down()) as store:
         store.append(CPU_A, 0, 0.9)
         syncs.clear()
@@ -268,7 +268,7 @@ def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path: Path) -
         (result.lsns[2], FIRING),
     ]
     delivered = [r.event for r in events(path) if isinstance(r.event, Delivered)]
-    # One round, so one fact: both alerts by name, told to nobody.
+    # One report, so one fact: both alerts by name, told to nobody.
     [told] = delivered
     assert [(one.name.lsn, one.state, one.receipts) for one in told.deliveries] == [
         (result.lsns[0], FIRING, ()),
