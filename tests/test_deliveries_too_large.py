@@ -2,20 +2,30 @@
 
 What a stream answers then, whatever stands beside it in the frame, is in
 tests/test_stream_deliveries.py. Here are the ways that lead to such a notification: from
-samples alone, and with a name that fills a record by itself.
+samples alone, with a name that fills a record by itself, and with one that no frame of the
+port holds either, which `deliver` must not wait behind.
 """
+
+from collections.abc import Sequence
 
 import pytest
 
 from bench.memlog import MemoryEventLog
+from gregoreo.deliver.adapters.audit.followed_audit import FollowedAudit
+from gregoreo.deliver.application.deliverer import Deliverer
 from gregoreo.facts.domain import Receipt
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.debounce import Samples
+from gregoreo.facts.domain.port import Acknowledged, Refusal
+from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.port_codec import encode
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.stream import Stream
+from tests.deliver_fakes import MemorySink, Report, WallClock
 from tests.delivering import delivering
 from tests.medium_tools import files
+from tests.port_serving import LIMIT
 from tests.restart_tools import down
 from tests.stores import open_test_store
 from tests.test_reported_deliveries import ALICE, cpu, names, opened, owing, refusals, sent
@@ -83,6 +93,38 @@ def test_a_name_that_fills_a_record_is_refused_with_no_receipts_too(medium: Memo
         assert refusals(store.report_delivered(reports)) == [(0, 12), (1, 12), (2, 12)]
         assert store.report_delivered([sent(full)]) == []
         assert names(store) == [over]
+
+
+def test_a_name_larger_than_a_frame_can_be_owed_and_keeps_no_other_back(
+    medium: MemoryMedium,
+) -> None:
+    # A group has each label of `independent_by`, "" for one the series lacks, and what a new
+    # config finds firing is announced in the audit alone. So no record bounds the name.
+    with opened(medium, []) as store:
+        assert store.append_batch([(CPU, 1, 1.0)]).rejected == ()
+    labels = [f"l{n:05}" for n in range(30_000)]
+    checks = [Check("a", CPU, 0.9, independent_by=labels), Check("b", CPU, 0.9)]
+    with open_test_store(medium, checks) as store:
+        huge, small = names(store)
+        assert (huge.check, small.check) == ("a", "b")
+        # COUNT, then a fact: ABOUT and FACT, CHECK, VERSION, COUNT and the labels, AT and
+        # RECEIPT_COUNT (gregoreo/facts/docs/port.md, "DELIVERED").
+        assert LIMIT < 4 + 9 + (2 + 1) + (2 + 16) + 4 + 30_000 * (2 + 6 + 2) + 12
+        sink, stream = MemorySink(), Stream(store)
+
+        class Port:
+            def settle(self, frame: Report) -> Sequence[Refusal]:
+                encode(frame)  # a ValueError for one over the limit
+                [*_, ack] = stream.take(frame)
+                assert isinstance(ack, Acknowledged)
+                return ack.refused
+
+        source = FollowedAudit(AuditFollower(medium))
+        deliverer = Deliverer(source, sink, Port(), WallClock())
+        for _ in range(4):
+            deliverer.poll()
+        assert [told.check for _, told in sink.lines] == ["a", "b"]
+        assert names(store) == [huge]
 
 
 def test_a_log_without_records_has_room_for_any() -> None:

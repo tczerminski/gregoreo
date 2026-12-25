@@ -216,6 +216,39 @@ def test_no_frame_is_over_the_page_s_limit_whatever_the_receipts(size: int, rece
     assert min(counts[:-1], default=30) >= 2
 
 
+# --- a name that no frame can hold ----------------------------------------------------------
+
+
+HUGE = Labels.of({f"l{n}": "x" * 60_000 for n in range(5)})  # 300,000 bytes, a frame has 262,144
+
+
+@pytest.mark.parametrize("huge", [1, 2, 3])
+def test_a_name_no_frame_can_hold_is_told_once_and_keeps_nothing_back(huge: int) -> None:
+    # `ingest` can owe one (tests/test_deliveries_too_large.py). It would refuse the report if
+    # there were a frame for it, as no record holds it either. So it is as a refused one: done
+    # with in this run, told again by the next, and owed in `ingest`, where /status says so.
+    entries = [transition(lsn, group=HUGE if lsn == huge else A) for lsn in (1, 2, 3)]
+    world = World(*entries)
+    world.polls(6)
+    assert world.told == [1, 2, 3]
+    others = [lsn for lsn in (1, 2, 3) if lsn != huge]
+    assert [lsn for frame in world.reported for lsn in frame] == others
+    assert world.state() is D.FOLLOWING
+    world.write(*(delivered(10 + lsn, lsn, A) for lsn in others))
+    world.restart()
+    world.polls(3)
+    assert (world.told, world.reported) == ([huge], [])
+
+
+def test_a_failed_send_of_a_name_no_frame_can_hold_raises_the_sink_s_error() -> None:
+    world = World(transition(1, group=HUGE))
+    world.sink.fail_after = 0
+    with pytest.raises(OSError, match="Input/output error"):
+        world.deliverer.poll()
+    assert world.reports.frames == []
+    assert world.state() is D.FAILED
+
+
 # --- a sink that fails ----------------------------------------------------------------------
 
 
