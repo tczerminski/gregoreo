@@ -38,7 +38,7 @@ from gregoreo.gateway.adapters.http.http_gateway import WRITE_PATH
 from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.port.port_server import PortServer, listen
-from gregoreo.ingest.adapters.remote_write.http_ingest import serve
+from gregoreo.ingest.adapters.port.serving import serve
 from gregoreo.ingest.application.config import load_config
 from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
@@ -218,11 +218,8 @@ def status(url: str) -> tuple[int, dict[str, Any]]:
 
 
 def _arguments(config: Path, data: Path, socket: Path | None) -> list[str]:
-    # The port of its own HTTP, which no test here uses, is any free one: two at once
-    # could not both have the default.
-    own_http = ["--port", "0"]
     named = [] if socket is None else ["--socket", str(socket)]
-    return ["--config", str(config), "--data", str(data), *named, *own_http]
+    return ["--config", str(config), "--data", str(data), *named]
 
 
 def run_ingest(config: Path, data: Path, socket: Path) -> subprocess.CompletedProcess[Any]:
@@ -248,16 +245,14 @@ def ingest_over(ops: FileOps, argv: Sequence[str]) -> None:
     parser = argparse.ArgumentParser()
     for name in ("--config", "--data", "--socket"):
         parser.add_argument(name, required=True)
-    parser.add_argument("--port", type=int)
     args = parser.parse_args(argv)
     with DiskMedium(args.data, base_of, ops=ops) as medium, listen(Path(args.socket)) as listener:
         store = open_store(medium, load_config(args.config), Refusing())
         serve(
             store,
-            port=args.port,
-            ready=lambda server: ready(server, signal.signal, server.stop),
+            PortServer(store, listener),
+            lambda stop: ready(args.socket, signal.signal, stop),
             compactor=disk_compactor(store, args.data),
-            port_server=PortServer(store, listener),
         )
 
 

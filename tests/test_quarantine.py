@@ -56,6 +56,7 @@ from tests import restart_tools
 from tests.drawn_types import rule
 from tests.faults import for_each_failure
 from tests.stores import (
+    events_from,
     forge_snapshots,
     locked_reader,
     log_of,
@@ -1462,7 +1463,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
 
     @rule(host=st.integers(0, 1))
     def drop(self, host: int) -> None:
-        last = self.store.status_view().durable_lsn
+        last = max(entry.lsn for entry in events_from(log_of(self.store)))
         self.store.drop_series({"host": f"h{host}"}, "gone")
         self.dropped_next.add(last)
 

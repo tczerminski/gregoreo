@@ -19,7 +19,7 @@ import zstandard
 
 from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.domain.checks import Alert, AlertChanged, Check
-from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from tests.gateway_peers import Served
 from tests.gateway_serving import SNAPPY, TEXT, WRITE, ZSTD, Front, Reply, message
 from tests.port_client import socket_directory

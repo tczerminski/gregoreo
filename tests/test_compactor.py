@@ -73,7 +73,7 @@ from tests.background import in_background
 from tests.drawn_types import rule
 from tests.ingest_process import ROOT, Gateway, IngestProcess, series
 from tests.port_client import labelled
-from tests.serving import serving_port
+from tests.serving_port import serving_port
 from tests.stores import (
     compact_inline,
     disk_events,
@@ -1440,7 +1440,8 @@ def test_a_build_larger_than_the_pipe_completes_while_frames_are_served(tmp_path
     vars(job)["close"] = closing
     col = compacted_name(start).removeprefix("wal/")
     served = 0
-    with serving_port(store, compactor=job) as (client, _):
+    with serving_port(store, compactor=job) as serving:
+        client = serving.client()
 
         def compacted_after_a_frame() -> bool:
             nonlocal served

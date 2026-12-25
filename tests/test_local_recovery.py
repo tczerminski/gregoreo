@@ -970,7 +970,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         """Where its log stands, and what decides a resend, whichever it is: each
         series' newest time, and the samples held within the TTL."""
         return (
-            store.status_view().durable_lsn,
+            log_of(store).segments()[-1].end,
             log_of(store).manifest(),
             restart_tools.snapshot_now(store).last_timestamps,
             restart_tools.held(store, self.clock.now - TTL),

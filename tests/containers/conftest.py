@@ -84,7 +84,7 @@ from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.gateway.adapters.http.http_gateway import WRITE_PATH
 from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.port.port_server import PortServer, listen
-from gregoreo.ingest.adapters.remote_write.http_ingest import serve
+from gregoreo.ingest.adapters.port.serving import serve
 from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.application.config import Config, load_config
 from gregoreo.ingest.application.delivery import Notifier
@@ -384,7 +384,7 @@ class Gregoreo:
         self.port = self._relay.server_address[1]
         self._relaying = threading.Thread(target=self._relay.serve_forever, daemon=True)
         self._relaying.start()
-        self._server: Any = None
+        self._stop: Callable[[], None] | None = None
         self._thread: threading.Thread | None = None
 
     def __enter__(self) -> Self:
@@ -421,7 +421,7 @@ class Gregoreo:
     def start(self) -> None:
         """Have `ingest` serve, on the socket of its last run if there was one."""
         assert self._thread is None, "already serving"
-        self._server = None
+        self._stop = None
         # Held until stop(): serve closes the store, the opener the medium.
         self.medium = DiskMedium(self.data, base_of)
         try:
@@ -443,17 +443,14 @@ class Gregoreo:
             self.fatal.set()
             raise SystemExit(70)  # ends this thread alone, and says nothing
 
-        def ready(server: Any) -> None:
-            self._server = server
+        def ready(stop: Callable[[], None]) -> None:
+            self._stop = stop
             started.set()
 
         self._thread = threading.Thread(
             target=serve,
-            args=(store,),
+            args=(store, PortServer(store, listen(self.gateway.path)), ready),
             kwargs={
-                "port": 0,  # its own HTTP, which nobody uses here
-                "port_server": PortServer(store, listen(self.gateway.path)),
-                "ready": ready,
                 "fail_stop": fail_stop,
                 "compactor": disk_compactor(store, self.data) if self.compact else None,
             },
@@ -473,8 +470,8 @@ class Gregoreo:
             self._release()
             return
         try:
-            if self._server is not None:  # None: serve never got to listen
-                self._server.stop()
+            if self._stop is not None:  # None: serve never got to listen
+                self._stop()
             self._thread.join(40)
             assert not self._thread.is_alive(), "serve did not return"
         finally:

@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from gregoreo.facts.domain import SampleAppended
-from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from tests.background import in_background
 from tests.gateway_serving import TEXT, Reply, message
 from tests.ingest_process import IngestProcess, series, status, write
