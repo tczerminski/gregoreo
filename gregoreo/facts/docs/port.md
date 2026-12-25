@@ -251,6 +251,10 @@ RECIPIENT, CHANNEL, TARGET and REFERENCE are at most 1,024 bytes each, CHECK and
 CHECK_VERSION at most 255, and RECEIPT_COUNT at most 16; more is code 4. So every
 delivery fits a frame. `ingest` does not start with a check of a longer name.
 
+A sink shortens the fields of its receipt to that limit itself, before it returns the
+receipt. A receipt is evidence of who was told. A field that is cut still says so, while a report
+that is refused for its length means that the notification is told again.
+
 `ingest` writes a large delivery across several records, cut between receipts. One is too
 large all the same when its name leaves no room in a record for its largest receipt, which
 takes a GROUP of about 60 KiB. It is refused with code 12, the facts beside it are taken, and

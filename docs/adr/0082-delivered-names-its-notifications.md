@@ -1,7 +1,9 @@
 # 82. `Delivered` names its notifications, and what is owed is one machine
 
 - Status: Accepted;
-  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): `ingest` has no round
+  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): `ingest` has no round;
+  amended 2026-12-25 by [0083](0083-deliver-goes-on-from-what-is-owed.md): `deliver` reports, and
+  resumes from nothing but what is owed
 - Date: 2026-12-25
 - Amends: [0006](0006-at-least-once-delivery.md) (no position),
   [0017](0017-delivered-is-a-domain-event.md) (the fact's shape and its record),
@@ -181,3 +183,10 @@ write would be a second place that writes the fact, for a case that does not occ
 
 A sender chooses by itself whether to stop at the first failure. A notification owed costs 109
 bytes in a snapshot with the labels of `tests/test_nobody_reports.py`.
+
+## Amended 2026-12-25: `deliver` reports
+
+`deliver` folds the whole audit, not only what comes after its journal's last position, and
+reports what it sent (ADR [0083](0083-deliver-goes-on-from-what-is-owed.md)). So it owes at its start
+what `query` does. While it runs it also takes out what `ingest` acknowledged, before the audit
+shows it, and what `ingest` refused.

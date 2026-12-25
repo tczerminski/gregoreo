@@ -305,16 +305,14 @@ entry that spans packages stays here.
 
 - **You might expect:** once `deliver` has journaled a notification, `ingest` to
   count it as delivered.
-- **What happens:** it stays owed in `ingest`, and `query`'s pages say "not sent ✗",
-  while `deliver`'s journal holds its line. `/status` answers 200 for 60 seconds
-  and then 503, with no problem open: as far as `ingest` knows, nobody delivers.
-- **Why:** `deliver` reads the audit and reports nothing back yet, though the
-  ingest port takes such reports. So no `Delivered` is written, and `ingest` sends
-  nothing itself. The two processes each tell the truth about their own side.
-- **Watch out:** what is owed only grows meanwhile, and so does every snapshot
-  ([ingest's gotchas](../gregoreo/ingest/docs/gotchas.md#what-is-owed-grows-while-nobody-reports)).
-- **Where:** ADR [0065](adr/0065-one-directory-per-process.md) ("The gap,
-  said plainly"), [gregoreo/deliver](../gregoreo/deliver/README.md).
+- **What happens:** that is so only once `ingest` has acknowledged `deliver`'s report. Until then
+  the notification is owed in `ingest`, and `query`'s pages say "not sent ✗", while the journal
+  holds its line. As a rule that is a moment. It lasts while `ingest` is away, when the
+  sync of the line failed, and when no record can hold the delivery.
+- **Why:** `deliver` sends first and reports after, and only a `Delivered` in the log counts for
+  the others. The two processes each tell the truth about their own side.
+- **Where:** ADR [0083](adr/0083-deliver-goes-on-from-what-is-owed.md),
+  [gregoreo/deliver](../gregoreo/deliver/README.md).
 
 ### `query.application.facts` is not `gregoreo.facts`
 

@@ -3,7 +3,8 @@
 - Status: Accepted; amended 2026-12-25 by
   [0082](0082-delivered-names-its-notifications.md): no position, one delivery per
   notification with 0..n receipts, record type 28;
-  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): receipts come with a report
+  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): receipts come with a report;
+  amended 2026-12-25 by [0083](0083-deliver-goes-on-from-what-is-owed.md): the sink makes the receipts
 - Date: 2026-12-10
 - Supersedes: ADR 0009's "DELIVERED is an application record" and its
   position-only payload
@@ -105,3 +106,11 @@ recovery holds is what is owed, not what was delivered, and a delivery to nobody
 `Notifier.notify` is gone with `ingest`'s delivery round (ADR
 [0032](0032-serve-and-query-are-separate-processes.md)). A sender passes its receipts with the
 delivery it reports (`report_delivered`), and none still means that it went to nobody.
+
+## Amended 2026-12-25: the sink makes the receipts
+
+`deliver`'s `NotificationSink.notify` returns the receipts of the notification it sent, and
+`deliver` reports them with its name and the time it went out (ADR
+[0083](0083-deliver-goes-on-from-what-is-owed.md)). The journal's one receipt has `journal` as
+recipient and channel, and the file's name as target. A sink cuts the fields to
+their limit itself: a receipt is evidence, and not worth a notification told again.

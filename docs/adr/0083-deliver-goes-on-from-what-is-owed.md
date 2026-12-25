@@ -1,0 +1,154 @@
+# 83. `deliver` goes on from what is owed, and reports through the port
+
+- Status: Accepted
+- Date: 2026-12-25
+- Amends: [0006](0006-at-least-once-delivery.md) (what can be told twice, and when),
+  [0017](0017-delivered-is-a-domain-event.md) (who makes the receipts),
+  [0018](0018-one-source-of-truth-file-derived-files-allowed.md) and
+  [0065](0065-one-directory-per-process.md) (the journal is output only, no start resumes
+  from it), [0032](0032-serve-and-query-are-separate-processes.md) and
+  [0082](0082-delivered-names-its-notifications.md) (`deliver` reports)
+- Builds on: [0079](0079-the-ingest-port-is-a-stream-of-facts.md) (the port),
+  [0038](0038-problems-are-facts.md) (the delivery problem, and what is overdue),
+  [0072](0072-ingest-has-one-thread.md) (one sync per frame)
+
+## Context
+
+`deliver` wrote each notification into its journal and told nobody. In `ingest` every alert
+stayed owed for ever, every snapshot carried it, and `/status` was 503 from a minute after the
+first alert on. After a restart `deliver` went on after its journal's last line. That has three
+faults:
+
+- a sink that cannot be read back, such as a chat or a pager, has no last line;
+- a journal kept while the data directory was replaced skipped every notification up to its
+  old position, without a word;
+- what went out was known to a file beside the log, which only `deliver` could read.
+
+The port takes reports of deliveries by name (ADR 0079, ADR 0082), so the log can say it.
+
+## Decision
+
+Decided: `deliver` hands a portion of what is owed to its sink, reports it to `ingest`, and hands
+on nothing more until `ingest` has acknowledged it. A start folds the whole audit into `Owed` and
+goes on from the oldest one owed. There is no cursor and no other state on disk.
+
+One poll, every 200 ms, on one thread:
+
+1. Read the audit and fold it into `Owed`.
+2. If a portion is in flight, report it once more, and nothing else.
+3. Else take the oldest owed, at most 100 and what fits one frame, hand each to the sink, and
+   report them in one DELIVERED frame.
+
+The lifecycle is in [lifecycle.md](../../gregoreo/deliver/docs/lifecycle.md).
+
+### Where a start goes on
+
+- **After the sink's last position (as it was).** It has the three faults above.
+- **A cursor file.** A second truth beside the log, which can disagree with it (ADR 0018).
+- **What the audit says is owed, but no older than some age.** A start after a long time would
+  not send old alerts. Rejected: nobody was told of them, and `deliver` would mark them as told
+  or leave them owed for ever.
+- **The same, with older notifications of one alert collapsed into the newest.** Rejected for the
+  same reason: a `Delivered` would say of a notification that it went out when it did not.
+- **What the audit says is owed (this).**
+
+Cost: a start reads the whole audit, as `query` does. A shard that ran for long without `deliver`
+tells its whole backlog at the first start. What would change it: a fact that says "delivered to
+nobody", written on an operator's word.
+
+### Send first, report after
+
+- **Ask `ingest` before sending.** With `ingest` away nothing would go out twice. Rejected: when
+  `ingest` dies, the last alerts it decided are in the audit and nobody has heard them. They are
+  worth the most, and would be withheld.
+- **Send, then report (this).**
+
+Cost: a `deliver` that dies between the two sends the portion again. With `ingest` away, each
+restart of `deliver` tells the same portion again.
+
+### At most 100 notifications, and one frame
+
+- **One at a time.** A crash repeats one at most, but each costs `ingest` a sync and `deliver` a
+  poll, so five a second.
+- **All that is owed.** One frame may not hold it, and a crash in a storm tells the storm again.
+- **At most 100 and one frame (this).** One sync in `ingest` for a portion. The journal still
+  syncs each line. Cost: up to 100 are told twice after a crash.
+
+How many receipts a sink returns is known only after the send. So a portion leaves room for the most
+receipts one notification can have, 65,664 bytes, and ends early when the receipts of those before
+have taken the room.
+
+### What `ingest` refuses is done with, for this run
+
+`ingest` refuses a delivery of what is not owed (13) and one that no record can hold (12). A
+refusal is permanent: the same report gets the same answer.
+
+- **Tell it again.** For ever, every 200 ms.
+- **End `deliver`.** One alert with a very large group would silence all the others.
+- **Forget it until the next start (this),** also for a code that this version does not know.
+
+Cost: a notification refused with 12 stays owed in `ingest`, so each start tells it once more, and
+`/status` is 503 once it is the oldest. It is never lost.
+
+### A sink that fails
+
+- **Go on with the next one.** The order at the receiver would have a hole, and a journal whose
+  sync failed is not to be written to.
+- **Try again in place.** The use case would need a policy for it: how often, how long.
+- **Report and end (this).** What went out before is reported first. Then the failure is reported, which
+  opens the delivery problem that `/status` shows. Then `deliver` exits with 70, whether `ingest`
+  acknowledged or not. The order matters: any accepted delivery closes the problem, so the
+  failure is the last word.
+
+If the first frame is not acknowledged, the failure is not tried. Each frame has 10 s, so a sink
+that failed ends the process after 20 s at most. Cost: with `ingest` away the failure is no
+problem on `/status`; what is owed for 60 seconds is a 503 all the same (ADR 0038).
+
+What would change it: several receivers, of which one may fail while the others go on.
+
+### A frame that `ingest` blames
+
+`ingest` ends the stream with code 2, 3 or 4 when the frame itself is wrong. That is a bug on one
+side, and the same frame would get the same answer.
+
+- **Drop the frame.** The portion would stay owed with nobody saying why.
+- **Take it as done.** The same, and `deliver` would go on as if nothing had happened.
+- **End with 70 and the text of `ingest` (this).** Cost: a supervisor that starts `deliver` again tells the
+  portion again each time, until the bug is fixed.
+
+Any other end, and no answer in time, leaves the portion in flight, and the next poll reports the same
+frame on a new stream. `ingest` refuses with 13 what it has already written, so no delivery is
+written twice.
+
+### One delivery problem for the shard
+
+A delivery problem has the subject `deliver`, not the name of a sink or of a notification. Two
+`deliver`s over one data directory are neither supported nor refused: both would send
+everything. Cost: with several sinks one day, the problem does not say which one
+failed; its error text does.
+
+### One client socket, two exchanges
+
+`deliver` and the gateway both connect to the port. They share the socket
+(`PortConnection`, in `facts`), and each has its own port in its application and its own
+exchange. The gateway's is about the ids of series, `deliver`'s about the names of
+notifications.
+
+- **One client class for both.** It would carry the ids for a process that has none, and a change
+  for one would be a change for the other.
+- **An exchange each (this).** Cost: about 25 lines that are alike.
+
+## Consequences
+
+- An alert that went out is no longer owed. Snapshots stop growing with it, `query` says "sent",
+  and `/status` stays 200.
+- The journal is output only. Deleting it repeats nothing, and it is not a list of all
+  that was told unless it was kept. Whatever file is there is appended to, one that `deliver` did not write
+  too: the check for it guarded the resume.
+- `AuditPosition` stays in each line of the journal, as evidence of where it came from.
+- Damage in the audit is raised once all before it is told and acknowledged. With `ingest` away,
+  `deliver` waits with it.
+- A stop reports a portion in flight once more. With an `ingest` that is silent, a stop asked
+  during a try takes almost 20 s: the rest of that try, and the last one.
+- `deliver` needs `--socket`. It starts without an `ingest`, as the gateway does.
+- What `ingest` says is owed (OWED) is not used: the audit says it by name.

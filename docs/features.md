@@ -208,8 +208,8 @@ changed in `ingest`'s open problems and in what it still owes.
 - The socket is mode 0600, for the user `ingest` runs as. Its directory should be one
   that only this user can write.
 - A delivery or a failed one is reported by the notification's name. One that is not owed is
-  refused, and so is one too large for the log, which stays owed. `deliver` does not report
-  through the port yet.
+  refused, and so is one too large for the log, which stays owed. `deliver` reports
+  what it sent this way.
 
 ### Pointing Prometheus and vmagent at gregoreo
 
@@ -374,8 +374,7 @@ reports through the ingest port, with a `Receipt` for each message: to whom, how
 (channel), where (target) and the receiving system's reference. The store then appends a
 `Delivered` domain event: each notification that went out, by its name (check,
 version, group, LSN), with the time and its receipts, none if it
-went to nobody. No process reports yet (`deliver` journals), so today every alert stays
-owed. A restart owes every decision that no `Delivered` names, except
+went to nobody. `deliver` does so for each notification it journals. A restart owes every decision that no `Delivered` names, except
 those superseded: by a later closing of the check, or by its quarantine, which
 takes its alerts from the LSN it failed at on. Projections that are not
 Observers see `Delivered` like any event, so escalations and alert history
@@ -533,10 +532,10 @@ uv run python -m gregoreo ingest --config config --data data --socket run/port
   `ingest` has a child process that builds compacted segments; it exits
   with `ingest`.
 - **It sends nothing.** Alerts are decided and written to the audit with
-  their deciding samples, and stay owed until another process reports them
-  delivered. None does yet, so nothing is marked delivered to nobody (ADR
-  [0032](adr/0032-serve-and-query-are-separate-processes.md)), and every
-  snapshot carries all that is owed
+  their deciding samples, and stay owed until `deliver` reports them
+  delivered (ADR
+  [0032](adr/0032-serve-and-query-are-separate-processes.md)). Every
+  snapshot carries all that is owed, which grows while `deliver` does not run
   ([gotcha](../gregoreo/ingest/docs/gotchas.md#what-is-owed-grows-while-nobody-reports)).
 
 Exit codes:
@@ -731,7 +730,7 @@ debounce) is not shown until a fact records it. What surprises:
 ### Handing notifications on: `deliver`
 
 ```sh
-uv run python -m gregoreo deliver --data data --journal journal.jsonl
+uv run python -m gregoreo deliver --data data --journal journal.jsonl --socket run/port
 ```
 
 `deliver` follows `audit.log` in `--data` read-only, without a lock, as
@@ -739,21 +738,23 @@ uv run python -m gregoreo deliver --data data --journal journal.jsonl
 removed check's closing) to the
 journal, one compact JSON line each, synced line by line. One that was
 superseded or delivered by the time it is read is left out. It polls every
-200 ms and resumes after the journal's last complete line, so a restart
-neither repeats nor skips a notification (a torn last line is journaled
-again). It reports nothing to `ingest` yet, so every alert stays owed there,
-and `/status` is 503 from 60 seconds after the first one on, though the journal has it. The
-journal's lines and the resume rule:
+200 ms, hands on at most 100 notifications at a time, and reports them to `ingest` through
+the socket at `--socket`. Until `ingest` has acknowledged them it hands on nothing more. A restart
+goes on from the oldest one owed: what was acknowledged is not repeated, nothing is
+skipped, and what went out unacknowledged is told again (ADR
+[0083](adr/0083-deliver-goes-on-from-what-is-owed.md)). When the journal fails, `deliver` reports
+that too, and `/status` shows it as `delivery_failed`. A stop can take almost 20 s with an
+`ingest` that does not answer. The journal's lines:
 [gregoreo/deliver/docs/journal.md](../gregoreo/deliver/docs/journal.md).
 
 Exit codes, with one line on stderr for each but 0:
 
 | Code | Meaning |
 |---|---|
-| 0 | after SIGTERM or SIGINT, once the poll in progress is done |
-| 2 | unusable arguments: a `--data` that is missing, not a directory or not ours to read, a journal that can't be opened (its directory missing, a directory, no permission), a missing `--journal`; the data directory is checked first, so a refused start creates no journal |
-| 65 | `audit.log` can't be followed (damage): what came before it was journaled, and a restart can't repair it; or the journal's last JSON line is no notification line (a file this writer did not write), refused before the first poll with nothing changed |
-| 70 | the journal failed while running (a write or a sync): fail-stop, and the restart resumes from the journal; also any other error opening `--data` (EIO), as for `query` |
+| 0 | after SIGTERM or SIGINT, once the poll in progress is done and what is unacknowledged was reported once more |
+| 2 | unusable arguments: a `--data` that is missing, not a directory or not ours to read, a journal that can't be opened (its directory missing, a directory, no permission), a `--socket` that is over 107 bytes or no socket, a missing argument; the journal is opened last, so a refused start creates no journal |
+| 65 | `audit.log` can't be followed (damage): what came before it was journaled and reported, and a restart can't repair it |
+| 70 | the journal failed while running (a write or a sync): fail-stop, and the next start goes on from the oldest owed; or `ingest` ended the stream because of a frame, which is a bug; also any other error opening `--data` (EIO), as for `query` |
 
 ### As a library
 
@@ -805,7 +806,7 @@ gregoreo/
 ├── ingest/            # the write path: TimeSeriesStore, SeriesRegistry, the log's writer, the serve loop, the ingest port
 ├── query/             # the shard explorer: ShardView, Explorer, SeriesCache, LiveShard, the page, explain
 ├── compact/           # the planned compaction process (compaction runs inside ingest today)
-├── deliver/           # follows the audit, journals each notification; compose.py wires it
+├── deliver/           # follows the audit, journals each notification owed and reports it; compose.py wires it
 ├── gateway/           # takes HTTP (remote write, text), reports to ingest through its port: IngestStream; compose.py wires it
 ├── verify/            # the read-only full check of a log, a tool, not a process
 ├── __init__.py        # a docstring; imports nothing from gregoreo

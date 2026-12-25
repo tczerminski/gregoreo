@@ -16,8 +16,8 @@ commands from `TimeSeriesStore`.
 | 🧍 pale yellow | actor | Prometheus / vmagent, operator, receiver |
 
 A dashed border means planned, not built yet: escalations, cold storage,
-the `compact`, `downsample`, `audit` and `deliver` processes reporting
-events to `ingest` (`deliver` exists and only journals), hash-linked
+the `compact`, `downsample` and `audit` processes, `deliver` reporting more than
+deliveries to `ingest`, hash-linked
 audit chunks, the query side's PromQL (ADR 0032, ADR 0019 and ADR 0031,
 amendments of 2026-12-13), the check language
 with its watermark and config compiler (ADR 0044), notification adapters,
@@ -170,13 +170,13 @@ enters by two commands of the store only, `report_delivered` and
 `report_delivery_failed`. A `Stream` of the ingest port calls them for a client's frame.
 `ingest` sends nothing itself.
 
-`deliver` exists, minimal (ADR 0065): its `Deliverer` follows `audit.log`
-read-only, through its `AuditSource` port, folds each poll into `Owed`, and
-hands what is still owed to its
-`NotificationSink` port, today the `Journal` (one synced line each),
-resuming after the journal's last line. It reports nothing back yet.
-So every alert stays owed in `ingest`. Planned: `deliver` reports `Delivered`
-to `ingest`, the single writer, through the ingest port over UDS.
+`deliver` (ADR 0065, ADR 0083): its `Deliverer` follows `audit.log`
+read-only, through its `AuditSource` port, folds it into `Owed`, and
+hands a portion of what is owed to its
+`NotificationSink` port, today the `Journal` (one synced line each). It reports the portion
+through its `Reports` port, today `PortReports`, to `ingest`, the single writer, which
+records `Delivered` or `DeliveryFailed`. The audit brings the `Delivered` back to `deliver`, so
+a start goes on from what is owed.
 Sending outside `ingest` keeps every wall-clock timer (retries) out of `ingest`,
 whose checks run on data time (ADR 0032's amendment of 2026-12-13);
 later escalations are checks timed by the wall-clock ticks `deliver`
@@ -216,11 +216,14 @@ flowchart LR
   policy -.-> adapters
   audited[TransitionEntry · CheckRemovedEntry · DeliveredEntry · CheckQuarantinedEntry in audit.log]:::event --> follow[Deliverer.poll, through AuditSource]:::command
   follow --> auditowed[Owed, folded from the audit]:::aggregate
-  auditowed --> journalit{{"whenever a poll is folded → journal what is still owed after the journal's last audit position"}}:::policy
+  auditowed --> journalit{{"nothing in flight → hand on the oldest owed, at most 100 and one frame"}}:::policy
   journalit --> journal[Journal: one synced line per notification]:::read
   journal --> reader([reader of the journal: the end-to-end test, an operator]):::actor
-  journal -.-> reported[deliver reports it through the ingest port]:::planned
-  reported -.-> stream
+  journalit --> settle[Reports.settle: what went out, or what failed, through the ingest port]:::command
+  settle --> stream
+  settle --> again{{"not acknowledged → report the same portion at the next poll, hand on nothing more"}}:::policy
+  again --> settle
+  settle -- acknowledged or refused --> auditowed
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000

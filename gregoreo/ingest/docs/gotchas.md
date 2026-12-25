@@ -229,7 +229,8 @@ recorded. A gotcha that spans packages stays in the root
 
 ### What is owed grows while nobody reports
 
-- **You might expect:** alerts nobody reports delivered to cost their records in the log, once.
+- **You might expect:** alerts nobody reports delivered, because `deliver` does not run, to cost
+  their records in the log, once.
 - **What happens:** each stays owed, and every segment begins with a snapshot that holds all
   that is owed. That is 109 bytes a notification for a check grouped by one short label, in every
   snapshot: 1,000 owed take 109,000 bytes of each. Nothing bounds it. A resolved alert owes two
@@ -251,7 +252,8 @@ recorded. A gotcha that spans packages stays in the root
 - **And with a disk limit:** it counts whole files. Once the snapshots alone are over
   `max_disk_bytes`, every roll deletes every closed segment. With a limit of 100,000 bytes, after
   those 100 batches, a restart and 100 more, 1 segment was kept with 1,000 owed and 7 with none.
-- **What to do:** leave room for it in memory and in the disk limit. What a check owes is
+- **What to do:** run `deliver`, which reports what it sent. Where it may be down for long, leave
+  room for this in memory and in the disk limit. What a check owes is
   superseded when a config removes it: one `CheckRemoved` is left of it.
 - **Why:** the snapshot is what lets retention delete old segments whatever is owed (ADR
   [0027](../../../docs/adr/0027-snapshot-at-the-start-of-each-segment.md)). Bounding it would

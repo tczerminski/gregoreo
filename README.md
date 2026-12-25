@@ -192,11 +192,9 @@ curl http://127.0.0.1:8428/status
 ```
 
 The check fired. The sample is in the log, and the decision in `data/audit.log` with that
-sample. `ingest` sends nothing itself: the notification is *owed* until another process
-reports through the port that it went out, and none does yet. `deliver` hands it on to a
-journal on the host ([its README](gregoreo/deliver/README.md)) and does not report. So
-nothing is marked delivered. `/status` says so, with 200 at first, and with 503 and
-`"degraded"` once the oldest one has waited for 60 seconds:
+sample. `ingest` sends nothing itself: the notification is *owed* until `deliver` reports
+through the port that it went out. It does not run yet. `/status` says so, with 200 at
+first, and with 503 and `"degraded"` once the oldest one has waited for 60 seconds:
 
 ```json
 {
@@ -208,6 +206,14 @@ nothing is marked delivered. `/status` says so, with 200 at first, and with 503 
     "waited_seconds": 4
   }
 }
+```
+
+In a fourth terminal, start `deliver`. It writes the notification to a journal on the host
+([its README](gregoreo/deliver/README.md)) and reports it, and `/status` is 200 with a `count` of
+0:
+
+```sh
+uv run python -m gregoreo deliver --data data --journal journal.jsonl --socket run/port
 ```
 
 To feed it real metrics, point Prometheus at it with remote write:
@@ -285,19 +291,16 @@ will give agents ([ADR 0045](docs/adr/0045-query-process-and-explain.md);
 
 `gateway` takes samples and reports them to `ingest`, which writes; `query`
 answers and `deliver` hands notifications on, over the same data directory. The
-two readers open it read-only, without a lock, beside `ingest`. In another terminal:
+two readers open it read-only, without a lock, beside `ingest`.
 
-```sh
-uv run python -m gregoreo deliver --data data --journal journal.jsonl
-```
-
-It appends one JSON line per alert transition and check removal in the
-audit to `journal.jsonl`, and resumes after its last complete line when restarted
+`deliver` appends one JSON line per notification owed (an alert's transition or a check's
+removal) to `journal.jsonl` and reports it to `ingest` through the port. Started again, it goes on
+from the oldest that nobody was told of
 ([gregoreo/deliver/README.md](gregoreo/deliver/README.md)). The end-to-end
 path, held by the `-m process` tests: a sample enters the `gateway` by remote
 write, its check decides in the write path, `query` shows the alert with
-the LSN it opened at, and `deliver`'s journal holds the notification with
-that same LSN.
+the LSN it opened at, `deliver`'s journal holds the notification with
+that same LSN, and `ingest` owes it no more.
 
 ## Architecture
 
@@ -315,7 +318,7 @@ rebuilt.
 | `query` | the shard explorer: explains alerts from the audit, with charts, as a page, an API and a live stream; later dashboards and the Prometheus query API, from its own read-optimized indexes | a command, read-only beside `ingest` ([ADR 0045](docs/adr/0045-query-process-and-explain.md)); PromQL planned |
 | `downsample` | reads closed `.col`, writes derived tiers (5 min, 1 h) that `query` reads | planned ([ADR 0019](docs/adr/0019-retention-wal-truth-within-retention-history-to-plugins.md#amendment-2026-12-13-downsampling-is-derived-data-on-the-read-side)) |
 | `audit` | copies the WAL's events (no samples) into hash-linked audit chunks | `ingest` writes `audit.log` today; its own process is planned ([ADR 0031](docs/adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)) |
-| `deliver` | sends notifications, routing, later schedules, escalations, acknowledgements; reports wall-clock ticks as facts; the wall clock decides only which facts are written, never inside a check | a command, read-only beside `ingest`: follows the audit and journals each notification on the host ([ADR 0065](docs/adr/0065-one-directory-per-process.md)); it reports no `Delivered` yet, so every alert stays owed; notification adapters to other hosts planned ([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-ingest-is-the-single-writer-and-the-other-processes-report-events-to-it-planned)) |
+| `deliver` | sends notifications, routing, later schedules, escalations, acknowledgements; reports wall-clock ticks as facts; the wall clock decides only which facts are written, never inside a check | a command, read-only beside `ingest`: follows the audit and journals each notification on the host ([ADR 0065](docs/adr/0065-one-directory-per-process.md)); and reports it to `ingest` ([ADR 0083](docs/adr/0083-deliver-goes-on-from-what-is-owed.md)); notification adapters to other hosts planned ([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-ingest-is-the-single-writer-and-the-other-processes-report-events-to-it-planned)) |
 
 The split goes down to the data structures: the planned writer holds only
 what deciding a sample needs (series and check state; the hot tail of the

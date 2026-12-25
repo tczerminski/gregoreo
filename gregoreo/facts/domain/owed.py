@@ -6,8 +6,9 @@ out, `deliver` hands them on.
 
 A process feeds an `Owed` with the facts it sees, in the log's order: `ingest` with the
 WAL's, `query` and `deliver` with the audit's, through `audited`. Of a sound log `ingest`
-and `query` owe the same but for two kinds of check, which docs/gotchas.md names. `deliver`
-owes less: only what comes after the last notification its sink holds.
+and `query` owe the same but for two kinds of check, which docs/gotchas.md names. So does
+`deliver` at its start. While it runs it also takes out what `ingest` acknowledged, before the
+audit shows it, and what `ingest` refused.
 
 The lifecycle of one notification is drawn in gregoreo/facts/docs/owed.md.
 """

@@ -2,7 +2,7 @@
 `python -m gregoreo verify --data <dir> [--config <dir>]`,
 `python -m gregoreo explain <check> --data <dir> [...]`,
 `python -m gregoreo query --data <dir> [--config <dir>] [--host 127.0.0.1] [--port 9091]`,
-`python -m gregoreo deliver --data <dir> --journal <file>` and
+`python -m gregoreo deliver --data <dir> --journal <file> --socket <path>` and
 `python -m gregoreo gateway --socket <path> [--host 127.0.0.1] [--port 8428]`.
 
 The process's composition (docs/adr/0039, "`python -m gregoreo ingest`"): the
@@ -41,7 +41,7 @@ Its own output is one line on stderr once it serves, `gregoreo listening on
 PATH`, the path as `--socket` gave it. Warnings
 come from `logging`, which with no handler configured prints them to
 stderr. An alert prints nothing: `ingest` sends no notification, it owes each
-until a client of its port reports it as delivered, and none does yet.
+until a client of its port, `deliver`, reports it as delivered.
 
 `verify` reads the whole retained log in `--data` as a full-read start
 does (verify_log), on a read-only medium: it writes nothing and takes no
@@ -110,10 +110,11 @@ asked for any. Exit codes:
 A damaged audit or log is not an exit: `query` keeps what it folded and
 says why it stopped following in `/api/shard`'s `reader`.
 
-`deliver --data DIR --journal FILE` journals the notifications in the
-audit in `--data` (read-only) into FILE; its wiring and exit codes are its
-composition root's, gregoreo/deliver/compose.py. `gateway --socket PATH` takes HTTP and
-reports to the `ingest` at PATH; its root is gregoreo/gateway/compose.py.
+`deliver --data DIR --journal FILE --socket PATH` journals the notifications owed by the audit
+in `--data` (read-only) into FILE and reports them to the `ingest` at PATH; its wiring and exit
+codes are its composition root's, gregoreo/deliver/compose.py.
+`gateway --socket PATH` takes HTTP and reports to the `ingest` at PATH; its root is
+gregoreo/gateway/compose.py.
 
 Every command, on a platform other than Linux (ADR 0052), exits 2 before it
 opens anything, with one line on stderr naming the command that runs it in containers.
@@ -320,16 +321,17 @@ def main(
         default=DEFAULT_CACHE_BYTES,
         help="decoded cold segments kept in memory, in bytes (default 256 MiB)",
     )
-    deliver = commands.add_parser("deliver", help="journal the audit's notifications")
+    deliver = commands.add_parser("deliver", help="journal what is owed and report it to ingest")
     deliver.add_argument("--data", required=True, help="the data directory, read-only")
     deliver.add_argument("--journal", required=True, help="the journal file, appended to")
+    deliver.add_argument("--socket", required=True, help="the Unix socket ingest listens on")
     gateway = commands.add_parser("gateway", help="take HTTP and report to ingest by its port")
     gateway.add_argument("--socket", required=True, help="the Unix socket ingest listens on")
     gateway.add_argument("--host", default="127.0.0.1")
     gateway.add_argument("--port", type=int, default=8428, help="0 for any free port")
     args = parser.parse_args(argv)
     if args.command == "deliver":
-        return compose.run(Path(args.data), Path(args.journal), on_signal)
+        return compose.run(Path(args.data), Path(args.journal), Path(args.socket), on_signal)
     if args.command == "gateway":
         return gateway_compose.run(Path(args.socket), args.host, args.port, on_signal)
 

@@ -13,7 +13,8 @@
   duplicate check, and the memory budget rules them out at GiB segments;
   amended 2026-12-25 by [0038](0038-problems-are-facts.md):
   `DeliveryFailing` is now `DeliveryFailed`;
-  amended 2026-12-25: `ingest` sends nothing
+  amended 2026-12-25: `ingest` sends nothing;
+  amended 2026-12-25 by [0083](0083-deliver-goes-on-from-what-is-owed.md): `deliver` reports what went out
 - Date: 2026-12-11
 - Refines: [0020](0020-sharding-kubernetes-native-operator.md) (a shard
   runs two roles), [0022](0022-python-prototype-correctness-first-rust-later.md)
@@ -460,3 +461,9 @@ The cost, until a process reports: every alert stays owed, and every snapshot ca
 some 109 bytes each. `deliver` journals and does not report yet. `/status` answers 200
 for the first 60 seconds, as an owed alert is no problem by itself, and 503 from then on, as
 the oldest one does not go out (ADR [0038](0038-problems-are-facts.md)).
+
+## Amended 2026-12-25: `deliver` reports what went out
+
+The cost named above has ended: `deliver` reports each notification it sent through the ingest
+port (ADR [0083](0083-deliver-goes-on-from-what-is-owed.md)). An alert is owed until then, so
+snapshots carry only what did not go out yet, and `/status` stays 200 while `deliver` works.

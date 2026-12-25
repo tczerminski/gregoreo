@@ -8,28 +8,42 @@ and nothing else; `tests/test_lifecycle.py` compares them edge for edge.
 
 ## `Deliverer.State`
 
-The use case in [deliverer.py](../application/deliverer.py). A
-`Deliverer` is built only once its sink is open, so it starts in
-`RESUMING`, before its first poll; `STOPPED` and `FAILED` are final, and a
-poll or a stop there is refused with nothing called. A notification is
-handed on only when its position is after `after`, the position the sink
-held at start; the source never repeats a write, so later polls need no
-other guard.
+The use case in [deliverer.py](../application/deliverer.py). It starts in
+`RESUMING`, before its first poll, which reads the whole audit. In `FOLLOWING`
+nothing is in flight, and a poll hands on the next portion of what is owed. In
+`REPORTING` a portion went out and `ingest` has not acknowledged it: a poll reads
+the audit and reports the portion once more, and nothing further goes out.
+`STOPPED` and `FAILED` are final, and a poll or a stop there is refused with
+nothing called.
 
 ```mermaid
 stateDiagram-v2
   RESUMING --> FOLLOWING : POLLED
   FOLLOWING --> FOLLOWING : POLLED
+  FOLLOWING --> REPORTING : TOLD
+  REPORTING --> REPORTING : POLLED
+  REPORTING --> FOLLOWING : ACKNOWLEDGED
   RESUMING --> STOPPED : STOP_ASKED
   FOLLOWING --> STOPPED : STOP_ASKED
+  REPORTING --> STOPPED : STOP_ASKED
   RESUMING --> FAILED : FAILED
   FOLLOWING --> FAILED : FAILED
+  REPORTING --> FAILED : FAILED
 ```
 
-`FAILED` comes from a sink that raised or a source whose poll raised
-(fail-stop: the error propagates at once, from either state), or from a
-source that reported a problem after the poll (`AuditDamaged`, after
-`POLLED`).
+One poll may take several edges. With `ingest` there, a poll that hands something on goes
+`POLLED`, `TOLD`, `ACKNOWLEDGED`, and ends in `FOLLOWING`.
+
+A refused notification is acknowledged like any other: it is done with until the next
+start. A stop in `REPORTING` reports the portion once more. Whether that is acknowledged or
+not, `STOPPED` follows, and what is unreported is told again by the next start.
+
+`FAILED` comes from four things, and the error propagates at once:
+
+- a source whose poll raised, in any state;
+- a sink that raised. What went out before it is reported first, and then the failure;
+- a frame that `ingest` blames (`Blamed`), at a poll or at the stop;
+- a source with a problem (`AuditDamaged`), once nothing before it is owed or in flight.
 
 ## `Journal.Tail`
 

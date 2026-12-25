@@ -61,8 +61,8 @@ so it needs the codec as long as `ingest` does either. Two more are in
   [port.md](../facts/docs/port.md) (why it is so: ADR
   [0079](../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md)). It takes samples,
   which the [gateway](../gateway/README.md) reports for the senders that speak HTTP, and
-  deliveries, which nobody reports yet.
-  Planned: `deliver` does, and the other processes report their facts through it.
+  deliveries, which [`deliver`](../deliver/README.md) reports.
+  Planned: the other processes report their facts through it.
 - Inside, for delivery: `report_delivered` and `report_delivery_failed` of the store, the
   only way a delivery enters the log (ADR
   [0082](../../docs/adr/0082-delivered-names-its-notifications.md)). The ingest port

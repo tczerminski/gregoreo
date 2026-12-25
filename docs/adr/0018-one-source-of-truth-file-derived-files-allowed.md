@@ -3,7 +3,8 @@
 - Status: Accepted; refined by [0031](0031-audit-log.md) (a second stateful
   file: the audit log, derived from the WAL and never deleted); amended by
   [0065](0065-one-directory-per-process.md) (`deliver`'s journal is an adapter's output it resumes
-  from, not a stateful file to ask about)
+  from, not a stateful file to ask about); amended 2026-12-25 by
+  [0083](0083-deliver-goes-on-from-what-is-owed.md): no start resumes from the journal
 - Date: 2026-12-10
 - Refines: ADR 0009 ("the store's whole durable state is the one WAL file")
 
@@ -49,3 +50,10 @@ SQLite draws the same line. The database file is the truth. In WAL mode the
   truth within retention, older history goes out through plugins). Once old WAL segments are dropped
   (snapshots, retention), the history in them leaves the log. A derived file
   that kept it would then become its only copy, and stop being derived.
+
+## Amended 2026-12-25: the journal is output only
+
+`deliver` no longer resumes from its journal (ADR
+[0083](0083-deliver-goes-on-from-what-is-owed.md)). What still has to go out is what the audit says
+is owed. The journal is read by nobody but people and tests: a start looks at its last byte only,
+to end a torn line.

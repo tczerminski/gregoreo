@@ -37,10 +37,11 @@ def render_status(state: StateOfIngest) -> tuple[int, bytes]:
             impact = f"{count(owed.count, 'notification')} owed"
             if owed.count:
                 impact += f", oldest from LSN {owed.oldest}"
-            # No action: delivery tries again by itself (docs/adr/0006).
+            # No action: nothing here can start a process. `deliver` ends when a send fails
+            # (docs/adr/0083).
             remedy = (
-                "fix the notifier or what it sends to;"
-                " delivery resumes on its own, from the oldest owed"
+                "fix what deliver sends to, then start deliver again;"
+                " it goes on from the oldest owed"
             )
         else:
             # A newer `ingest` told it. Options were leaving it out (a 200 with a problem

@@ -27,10 +27,10 @@ name `Owed` does not hold.
 all of the audit's entries, through `audited`, so of a sound log the two owe the same
 ([with two exceptions](../../../docs/gotchas.md#what-ingest-owes-is-not-always-what-its-audit-says-in-two-cases)).
 
-`deliver` (`Deliverer`) goes through `audited` too, but it takes what it handed on as
-delivered, and after a restart it folds only the entries after its sink's last position.
-So it owes less than the audit does. Nothing reports a `Delivered` for it yet: by the
-audit alone all that its sink holds is still owed, and every start would hand it on again.
+`deliver` (`Deliverer`) goes through `audited` too, over the whole audit, so at its start it
+owes what `query` does. While it runs it also takes out what `ingest` has acknowledged, before
+the audit shows it as `Delivered`, and what `ingest` has refused. The second stays owed in the audit
+if no record could hold it, and the next start hands it on again.
 
 A refusal changes nothing. `NotOwed` does not say whether the notification was
 never decided, delivered already or superseded, as `Owed` no longer knows.
@@ -64,7 +64,7 @@ and leave the one at 10:
 
 `ingest` drops what a check decided from the LSN it failed at. The audit can hold
 those decisions, written before the quarantine. A reader that kept them would owe
-what `ingest` does not, and `deliver` would tell it again at every start.
+what `ingest` does not, and `deliver` would tell people of it.
 
 A closing stays owed, whatever its LSN. The store decided it, not the check that
 failed, and a receiver that holds the alert has to hear that it is closed. It can
