@@ -19,6 +19,9 @@ holds a sample of a series that no check watches, with a label padded until the 
 is longer than that record by 14 bytes (17 of header, 1 of flag and 13 before the payload, less the record's own 17),
 and the place of an audit write is in the pages too. `Moved` adds those bytes to the place of each later write.
 
+Its snapshots have no section for definitions either. An empty one is a count of 4 bytes, and the log begins with a
+snapshot: the first of those samples is 4 bytes longer, so that every LSN after it is the one of a log with the section.
+
 ```python
 import json, sys, tempfile
 from pathlib import Path
@@ -60,7 +63,9 @@ def unwatched(data, check):
         log = LogWriter(medium)
         list(log.recover()[1])
         log.finish_recovery()
-        [sample] = [e for e in map(encoded, range(1, 200)) if HEADER + len(e.data) == size]
+        section = 4 if number == 1 else 0
+        padded = map(encoded, range(1, 200))
+        [sample] = [e for e in padded if HEADER + len(e.data) == size + section]
         [(_, lsns)] = log.append_encoded([sample])
         log.audit([])
         log.close()

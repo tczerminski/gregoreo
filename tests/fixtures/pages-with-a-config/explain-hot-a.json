@@ -1,5 +1,5 @@
 {
-  "lsn": 3528,
+  "lsn": 3532,
   "check": "hot",
   "version": "a7bd412dd97dd2a3",
   "identity": "hot@a7bd412dd97dd2a3",
@@ -48,7 +48,7 @@
   },
   "group_key": "a636c0d9d02440df",
   "opened": {
-    "lsn": 989,
+    "lsn": 993,
     "at": 1764000015000,
     "clock": "data",
     "cause": "sample",
@@ -65,7 +65,7 @@
     ]
   },
   "closed": {
-    "lsn": 2757,
+    "lsn": 2761,
     "at": 1764000120000,
     "clock": "data",
     "cause": "sample",
@@ -87,7 +87,7 @@
   "facts": [
     {
       "kind": "transition",
-      "lsn": 989,
+      "lsn": 993,
       "at": 1764000015000,
       "clock": "data",
       "role": "cause",
@@ -113,7 +113,7 @@
     },
     {
       "kind": "config_applied",
-      "lsn": 2152,
+      "lsn": 2156,
       "at": 1765000004000,
       "clock": "wall",
       "role": "cause",
@@ -143,7 +143,7 @@
     },
     {
       "kind": "check_removed",
-      "lsn": 2152,
+      "lsn": 2156,
       "at": null,
       "clock": null,
       "role": "cause",
@@ -156,7 +156,7 @@
     },
     {
       "kind": "transition",
-      "lsn": 2152,
+      "lsn": 2156,
       "at": 1764000090000,
       "clock": "data",
       "role": "cause",
@@ -173,7 +173,7 @@
     },
     {
       "kind": "transition",
-      "lsn": 2757,
+      "lsn": 2761,
       "at": 1764000120000,
       "clock": "data",
       "role": "cause",
@@ -200,7 +200,7 @@
   ],
   "deliveries": [
     {
-      "lsn": 1211,
+      "lsn": 1215,
       "at": 1765000001000,
       "clock": "wall",
       "position": {
@@ -208,16 +208,16 @@
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 989,
+      "decision_lsn": 993,
       "identity": "hot@fd981b52d3db3b2d",
       "state": "firing",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-989"
+      "reference": "ref-993"
     },
     {
-      "lsn": 2253,
+      "lsn": 2257,
       "at": 1765000005000,
       "clock": "wall",
       "position": {
@@ -225,16 +225,16 @@
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 2152,
+      "decision_lsn": 2156,
       "identity": "hot@fd981b52d3db3b2d",
       "state": "ok",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-2152"
+      "reference": "ref-2156"
     },
     {
-      "lsn": 2253,
+      "lsn": 2257,
       "at": 1765000006000,
       "clock": "wall",
       "position": {
@@ -242,16 +242,16 @@
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 2152,
+      "decision_lsn": 2156,
       "identity": "hot@a7bd412dd97dd2a3",
       "state": "firing",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-2152"
+      "reference": "ref-2156"
     },
     {
-      "lsn": 2978,
+      "lsn": 2982,
       "at": 1765000008000,
       "clock": "wall",
       "position": {
@@ -259,13 +259,13 @@
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 2757,
+      "decision_lsn": 2761,
       "identity": "hot@a7bd412dd97dd2a3",
       "state": "ok",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-2757"
+      "reference": "ref-2761"
     }
   ],
   "pending": "recorded from the next release"

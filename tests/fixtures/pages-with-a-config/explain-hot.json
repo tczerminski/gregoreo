@@ -1,5 +1,5 @@
 {
-  "lsn": 3528,
+  "lsn": 3532,
   "name": "hot",
   "section": "live",
   "identities": [
@@ -9,7 +9,7 @@
   "live_identity": "hot@a7bd412dd97dd2a3",
   "periods": [
     {
-      "from": 798,
+      "from": 802,
       "to": null
     }
   ],
@@ -61,7 +61,7 @@
       },
       "identity": "hot@a7bd412dd97dd2a3",
       "opened": {
-        "lsn": 3306,
+        "lsn": 3310,
         "at": 1764000165000,
         "clock": "data",
         "cause": "sample",
@@ -86,7 +86,7 @@
       },
       "identity": "hot@a7bd412dd97dd2a3",
       "opened": {
-        "lsn": 989,
+        "lsn": 993,
         "at": 1764000015000,
         "clock": "data",
         "cause": "sample",
@@ -103,7 +103,7 @@
         ]
       },
       "closed": {
-        "lsn": 2757,
+        "lsn": 2761,
         "at": 1764000120000,
         "clock": "data",
         "cause": "sample",
@@ -125,7 +125,7 @@
   "facts": [
     {
       "kind": "config_applied",
-      "lsn": 798,
+      "lsn": 802,
       "at": 1765000000000,
       "clock": "wall",
       "position": {
@@ -141,7 +141,7 @@
     },
     {
       "kind": "config_applied",
-      "lsn": 2152,
+      "lsn": 2156,
       "at": 1765000004000,
       "clock": "wall",
       "position": {
@@ -157,7 +157,7 @@
     },
     {
       "kind": "check_removed",
-      "lsn": 2152,
+      "lsn": 2156,
       "at": null,
       "clock": null,
       "position": {
