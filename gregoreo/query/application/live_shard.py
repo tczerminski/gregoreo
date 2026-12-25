@@ -84,7 +84,7 @@ differs (a reconnect made by the browser carries no token, so a stale
 
 The watch (`BoardWatch`, docs/adr/0084). A tick that read the audit soundly to its end tells
 it what is owed. No entry says that the oldest turned overdue, so that is an event of its own,
-`overdue`, which moves nothing. Its end needs none: only an entry changes the oldest.
+`overdue`, which moves nothing. Its end needs none: it takes an entry.
 """
 
 import json
@@ -452,13 +452,13 @@ class LiveShard:
                     # which a reset serves as well.
                     _forget()
                 self._changed.notify_all()
-            explorer, oldest = self._explorer, self._explorer.view.oldest_owed()
+            explorer = self._explorer
             # A read stopped by damage or an error is `caught_up` as well: hence all three.
             if explorer.caught_up and explorer.problem is None and explorer.doubt is None:
-                lsn = 0 if oldest is None else oldest[0].lsn
+                lsn = oldest[0].lsn if (oldest := explorer.view.oldest_owed()) else 0
                 if self._watch.told(Owed.Summary(explorer.view.owed(), lsn)):
                     self._changed.notify_all()
-            return not explorer.caught_up
+            return not self._explorer.caught_up
 
     def run(self, interval: float = POLL_INTERVAL_S) -> None:
         """Tick until `stop`: at once again while the audit is behind, else every

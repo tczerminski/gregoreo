@@ -1486,6 +1486,14 @@ by as much as those moments do.
 → [gateway/README.md](../gregoreo/gateway/README.md#how-long-something-has-been-owed),
 [ADR 0038](adr/0038-problems-are-facts.md)
 
+**Overdue event (`Event.kind` `overdue`, `LiveShard.overdue_at`).** A stream event saying that the
+oldest notification owed is *overdue*: how many are owed, which is the oldest, and since when.
+Every stream gets one for each time a wait turns overdue, and one on connect while it is, after its
+catch-up and its *reader event*. It is named by the position the client is at, and moves nothing.
+There is none for the end, which a delta or a reset carries.
+→ `query/application/live_shard.py`,
+[ADR 0084](adr/0084-query-judges-what-is-owed-by-its-own-watch.md)
+
 **Overdue word (`BoardWatch.Overdue`, `still_overdue`).** What the *board watch* says while the
 oldest notification owed is *overdue*: the LSN of the one it judged (`oldest`) and the wall time
 at which this `query` first saw it as the oldest (`since`), which is not when it was decided.
