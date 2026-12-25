@@ -7,9 +7,12 @@ to the real one by tests/test_reports_contract.py.
 """
 
 import errno
+import itertools
 from collections.abc import Sequence
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from gregoreo.deliver.application.deliverer import AuditDamaged, Deliverer
 from gregoreo.deliver.application.ports import Blamed
@@ -33,6 +36,7 @@ from tests.deliver_fakes import (
     removal,
     transition,
 )
+from tests.hypothesis_profiles import examples
 from tests.port_serving import LIMIT
 from tests.test_deliverer import A, B, delivered, quarantined, written
 
@@ -250,6 +254,24 @@ def test_one_that_waits_for_the_next_frame_is_not_overtaken_by_a_smaller_one() -
     assert world.polls(3) == [1, 2, 0]
     assert world.told == [1, 2, 3]
     assert world.reported == [[1], [2, 3]]
+
+
+@settings(max_examples=examples(60), deadline=None)
+@given(
+    st.lists(st.sampled_from([200, 40_000, 65_000, 90_000, 130_812, 130_813]), max_size=9),
+    st.integers(0, 16),
+)
+def test_a_portion_is_as_many_as_a_frame_holds_with_the_most_receipts(
+    sizes: list[int], receipts: int
+) -> None:
+    world = World(*(transition(lsn, group=_of(size)) for lsn, size in enumerate(sizes)))
+    world.sink.receipts = MOST[:receipts]
+    world.polls(len(sizes) + 1)
+    assert world.told == [*range(len(sizes))]
+    assert [lsn for frame in world.reported for lsn in frame] == world.told
+    for frame, after in itertools.pairwise(world.reported):
+        taken = 4 + sum(sizes[lsn] + receipts * 4 * 1_026 for lsn in frame)
+        assert taken + sizes[after[0]] + 65_664 > LIMIT  # one more might not have fitted
 
 
 # --- a large name ---------------------------------------------------------------------------
