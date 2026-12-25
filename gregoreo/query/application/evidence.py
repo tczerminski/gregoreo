@@ -23,7 +23,7 @@ once; read with the config that defines that very version. The head of the
 answer and its first fact:
 
     {
-      "lsn": 644,
+      "lsn": 631,
       "check": "hot",
       "version": "fd981b52d3db3b2d",
       "identity": "hot@fd981b52d3db3b2d",
@@ -31,7 +31,7 @@ answer and its first fact:
       "facts": [
         {
           "kind": "transition",
-          "lsn": 271,
+          "lsn": 263,
           "at": 1765000000000,
           "clock": "data",
           "role": "cause",
@@ -84,6 +84,7 @@ from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.status_json import ProblemRow, problem_object
 from gregoreo.query.application.facts import (
+    NOBODY,
     Change,
     CheckQuarantinedRow,
     CheckRemovedRow,
@@ -182,7 +183,8 @@ class BlockedBy(TypedDict):
 
 
 class EpisodeDelivery(TypedDict):
-    """A delivery of one of an episode's decisions (`evidence`'s `_delivery`)."""
+    """What one receiver was told of one of an episode's decisions (`evidence`'s
+    `_delivery`); of a delivery to nobody, one row with no receiver (`NOBODY`)."""
 
     lsn: int
     at: int
@@ -343,9 +345,10 @@ def evidence(
         return None
 
     def _delivery(entry: DeliveredEntry, position: Position) -> EpisodeDelivery:
-        # The fold holds each delivery in an entry of its own round
+        # The fold holds each receipt in an entry of its own round
         # (`ShardView.apply`'s `_deliver`).
         [delivery] = entry.delivered.deliveries
+        [receipt] = delivery.receipts or (NOBODY,)
         return {
             "lsn": entry.lsn,
             "at": delivery.at,
@@ -354,13 +357,13 @@ def evidence(
             # At least once: where each round that sent it again is ("paged
             # twice"), read back from the file like any position.
             "also_at": [{"offset": offset, "index": index} for offset, index in position.also_at],
-            "decision_lsn": delivery.lsn,
-            "identity": identity_of(delivery.check, delivery.version),
+            "decision_lsn": delivery.name.lsn,
+            "identity": delivery.name.identity,
             "state": delivery.state.value,
-            "recipient": delivery.recipient,
-            "channel": delivery.channel,
-            "target": delivery.target,
-            "reference": delivery.reference,
+            "recipient": receipt.recipient,
+            "channel": receipt.channel,
+            "target": receipt.target,
+            "reference": receipt.reference,
         }
 
     def _identities() -> list[str]:
@@ -587,9 +590,9 @@ def blocked_by(view: ShardView, episode: Episode) -> BlockedBy | None:
     Delivery is in LSN order and stops at the first failure (ADR 0006), so
     while the problem is open every notification from the failing one's LSN
     on is still owed: a decision of this episode at or after it with no
-    delivery recorded is blocked. Below it, it went out, possibly to nobody
-    (a round that sends to nobody records no Delivery), so "no delivery" alone
-    would be no evidence. The failing notification may be another alert's:
+    delivery recorded is blocked. One below it with no delivery is not: a
+    closing may have superseded it, so "no delivery" alone would be no
+    evidence. The failing notification may be another alert's:
     the claim then names a fact this episode does not hold, which is why it
     names it.
 
@@ -598,13 +601,8 @@ def blocked_by(view: ShardView, episode: Episode) -> BlockedBy | None:
     were a `problem` key beside it (always equal to `fact`: two keys a reader
     must check agree) or one.
 
-    What it can't tell: after the failure, a round may send the failing one
-    and stop at a later one without a new fact (only the start of a failure
-    is one); a decision sent to nobody in such a round still reads as
-    blocked here. `Delivered.up_to` would tell, and the fold doesn't fold
-    it, for the same reason `/status`'s impact (quarantined alerts, pending
-    counts) is not reproduced in these answers: those are the store's numbers now,
-    computed from its pending queue, which no fact the view keeps holds.
+    `/status`'s impact (quarantined alerts, how many are owed) is not reproduced
+    in these answers: those are the store's numbers now.
     """
     # The DeliveryFailed that opened the open delivery problem, as the view
     # holds it (its LSN is the problem's id); None while delivery works.
@@ -612,7 +610,9 @@ def blocked_by(view: ShardView, episode: Episode) -> BlockedBy | None:
     if entry is None:
         return None
     from_lsn = entry.fact.lsn
-    delivered = {(d.version, d.lsn) for e in episode.deliveries for d in e.delivered.deliveries}
+    delivered = {
+        (d.name.version, d.name.lsn) for e in episode.deliveries for d in e.delivered.deliveries
+    }
     owed = [
         decision.lsn
         for decision in episode.facts
@@ -684,10 +684,10 @@ def shard(view: ShardView) -> ShardAnswer:
         """A problem as `/status` shows it, by `/status`'s own serializer (status_json):
         one problem, one shape, `cause` included. Without `impact` and `remedy`,
         which `/status` appends: those are computed from the store's state now
-        (quarantined alerts, pending notifications), which the fold does not hold
+        (quarantined alerts, notifications owed), which the fold does not hold
         (see `blocked_by`); the fact, and the alerts it blocks or holds, are what the
         audit can show. Options were deriving them from the audit (a second
-        reading of the store's pending queue, which a restart filters and a live
+        reading of what the store owes, which a restart filters and a live
         store does not: two answers for one problem) or leaving them out (this)."""
         return problem_object(problem)
 

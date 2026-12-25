@@ -80,7 +80,7 @@ def _locked_reader(medium: Medium, created: OpenLog | None) -> LogReader:
 
 def empty_snapshot(lsn: int) -> Snapshot:
     """The state of a log with nothing in it yet: what its first segment begins with."""
-    return Snapshot(lsn, {}, (), -1, OpenAlertsState((), ()), {}, None)
+    return Snapshot(lsn, {}, (), OpenAlertsState((), ()), {}, None)
 
 
 class LogWriter:

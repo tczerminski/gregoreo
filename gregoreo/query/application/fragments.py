@@ -533,7 +533,8 @@ def delta_fragments(
             case DeliveryFailedEntry():
                 return [(entry.fact.check, entry.fact.group)]
             case DeliveredEntry():
-                return list(dict.fromkeys((d.check, d.group) for d in entry.delivered.deliveries))
+                names = [delivery.name for delivery in entry.delivered.deliveries]
+                return list(dict.fromkeys((name.check, name.group) for name in names))
             case (  # pragma: no branch (every entry kind is a case)
                 ConfigEntry()
                 | DeliveryRestoredEntry()

@@ -11,7 +11,12 @@ with the kind, in the same change.
 """
 
 from gregoreo.facts.domain.status_json import iso_time
-from gregoreo.query.application.evidence import DeliveryRow, EpisodeConfigRow, Opened
+from gregoreo.query.application.evidence import (
+    DeliveryRow,
+    EpisodeConfigRow,
+    EpisodeDelivery,
+    Opened,
+)
 from gregoreo.query.application.facts import (
     CheckQuarantinedRow,
     ConfigAppliedRow,
@@ -19,6 +24,7 @@ from gregoreo.query.application.facts import (
     DeliveryFailedRow,
     FactRow,
     LabelsObject,
+    RoundDelivery,
     ScrapersConfigAppliedRow,
     TransitionRow,
 )
@@ -70,6 +76,12 @@ def series_text(labels: LabelsObject) -> str:
     return f"{name}{{{rest}}}"
 
 
+def told_nobody(row: RoundDelivery | EpisodeDelivery) -> bool:
+    """Whether the row is of a delivery to nobody (facts.py, `NOBODY`). By three
+    fields: a webhook's receipt may have a target and no recipient."""
+    return not (row["recipient"] or row["channel"] or row["target"])
+
+
 def parts(row: Row) -> list[str]:
     """What the fact says, in parts: a part ends at the fact's own separator
     (`:` or `;`), never at one inside a value, so a page can set each part
@@ -117,22 +129,25 @@ def parts(row: Row) -> list[str]:
                 parts = _then(parts, ";", [change["note"]])
         return parts
 
+    def _told(row: RoundDelivery | DeliveryRow) -> str:
+        """Who was told of which decision, or that nobody was."""
+        said = f"{row['state']} {row['identity']} to"
+        if told_nobody(row):
+            return f"{said} nobody (decision LSN {row['decision_lsn']})"
+        return (
+            f"{said} {row['recipient']} via {row['channel']} {row['target']}"
+            f" (decision LSN {row['decision_lsn']}, ref {row['reference']})"
+        )
+
     def _delivered(row: DeliveredRow) -> list[str]:
-        said = [
-            f"{d['state']} {d['identity']} to {d['recipient']} via {d['channel']}"
-            f" {d['target']} (decision LSN {d['decision_lsn']}, ref {d['reference']})"
-            for d in row["deliveries"]
-        ]
+        said = [_told(d) for d in row["deliveries"]]
         listed = [part + ";" for part in said[:-1]] + said[-1:]
-        return [f"delivered up to LSN {row['up_to']}:", *(listed or ["to nobody"])]
+        return ["delivered:", *(listed or ["nothing"])]
 
     def _delivery(row: DeliveryRow) -> str:
         """One delivery of an episode (evidence.py's `deliveries`, given the kind
         "delivery" by the page): where it went, and how often."""
-        text = (
-            f"{row['state']} {row['identity']} to {row['recipient']} via {row['channel']}"
-            f" {row['target']} (decision LSN {row['decision_lsn']}, ref {row['reference']})"
-        )
+        text = _told(row)
         if row["also_at"]:
             text += f", sent {1 + len(row['also_at'])} times"
         return text

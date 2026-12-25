@@ -1,6 +1,7 @@
 import logging
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
@@ -41,8 +42,10 @@ from gregoreo.facts.domain.checks import (
     Notification,
     SeriesPhaseChanged,
 )
+from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.events import holds
 from gregoreo.facts.domain.open_alerts import OpenAlerts
+from gregoreo.facts.domain.owed import NotOwed, Owed
 from gregoreo.facts.domain.problems import Problem, Problems, StatusView
 from gregoreo.facts.domain.scraping import ScrapersConfig, ScrapingLeaders, ScrapingScratchpad
 from gregoreo.facts.domain.snapshot import Snapshot
@@ -59,7 +62,7 @@ from gregoreo.ingest.application.deciding import (
     mismatched,
     wants,
 )
-from gregoreo.ingest.application.delivery import Notifier, Silent, delivery_order, identity_of
+from gregoreo.ingest.application.delivery import Notifier, Silent
 from gregoreo.ingest.application.ports import EventLog, Log, ReadableLog, Segment
 from gregoreo.ingest.domain.registry import RecordScratchpad, SeriesRegistry, UnknownSeries
 
@@ -97,13 +100,13 @@ class TimeSeriesStore:
 
     Checks' decisions are delivered at least once. A check decides alerts
     (docs/adr/0028): one per check, or one per group of `independent_by`
-    values, each FIRING while a series of it is. Every decision waits in
-    `pending`, ordered by LSN, until the notifier accepts it. Each delivery
-    round is a `Delivered` event in the log: which transitions went out, to
-    whom, how and where, and up to which LSN everything did. Projections see
-    it like any other event. On restart the log rebuilds every decision, and
-    those past the delivered position are owed again. Warming up a new check
-    discards its decisions: they are about the past.
+    values, each FIRING while a series of it is. Every decision is `owed`,
+    in LSN order, until it is reported delivered (`report_delivered`) or a
+    later closing of its check supersedes it. Each report is a `Delivered`
+    event in the log: which notifications went out, each by its name, to
+    whom, how and where. Projections see it like any other event. On restart
+    the log rebuilds every decision, and those no `Delivered` names are owed
+    again. Warming up a new check discards its decisions: they are about the past.
 
     Samples are routed: when a series is defined, the store asks each
     Observer whether it observes the series, and from then on hands that
@@ -179,7 +182,7 @@ class TimeSeriesStore:
         refuses is refused), quarantines what the facts say, then stops before any
         write (repairs, a ConfigApplied, the audit's catch-up, retention's deletions)
         or delivery. RuntimeError from every write method, and from what only a start
-        that may write works out (`pending`: an empty one would say nothing is owed)."""
+        that may write works out (`owed`: an empty one would say nothing is owed)."""
 
         # The phases: the fields; the closures after them (after: the type checker
         # infers a field from its first assignment); the replay (`for entry in entries`);
@@ -266,8 +269,8 @@ class TimeSeriesStore:
         self._hot_tail = 0
         # The open problems (docs/adr/0038). Built in and always present, fed
         # by _dispatch as the registry is. Options were a projection the caller
-        # passes in (then a store could run without one, and the delivery
-        # machine below, which reads it, would have nothing to read), or one of
+        # passes in (then a store could run without one, and the reports of
+        # deliveries, which read it, would have nothing to read), or one of
         # self._projections (it would be quarantined if it raised, and its
         # state be untrusted exactly when problems happen). Built in, it is
         # never quarantined: an error in it is fatal, like the registry's, and
@@ -281,7 +284,7 @@ class TimeSeriesStore:
         # job and it makes every delete) or this; _delete_segment clears it.
         self._compacting: int | None = None
         # Facts the store wrote on its own in the middle of a write (a
-        # quarantine during a batch, delivery's fact in a round), waiting for
+        # quarantine during a batch, delivery's fact in a report), waiting for
         # that write's audit: they are audited with it, sorted by LSN with
         # everything else, never alone (docs/adr/0031: auditing one alone
         # would move the audit's last SOURCE_LSN past decisions of the same
@@ -323,12 +326,8 @@ class TimeSeriesStore:
         # a check quarantined on replay is still configured.
         self._applied: frozenset[str] = frozenset()
         self._config: ConfigApplied | None = None  # the last one, for snapshots
-        # Notifications that went out but that the delivered position doesn't
-        # cover yet (another one of the same LSN failed). Replay can't tell
-        # them from the unsent ones and owes them again, so a snapshot holds
-        # them too: a restart from a snapshot then owes exactly what a
-        # restart replaying the whole log would (docs/adr/0027).
-        self._resend: list[Notification] = []
+        # What is still to go out (docs/adr/0082). Empty until the replay is over.
+        self._owed = Owed[Notification]()
         configured = tuple(sorted(c.identity for c in self._checks))
         # Today's config (the checks given), which a problem fact must name to
         # be obeyed or shown on replay: a fact for an identity outside it is a
@@ -476,11 +475,11 @@ class TimeSeriesStore:
                 crossed += 1
 
         # `held` is passed: the replay sets it to None once restored.
-        def _restore(held: TimeSeriesStore.Held) -> tuple[int, list[Notification]]:
-            """Replay reached the snapshot: take its state; returns (delivered, decided)."""
+        def _restore(held: TimeSeriesStore.Held) -> list[Notification]:
+            """Replay reached the snapshot: take its state; returns what it owes."""
             snapshot = held.snapshot
             # Decisions of checks warming up are about a past the snapshot already
-            # accounts for (owed in its pending, or delivered): drop them.
+            # accounts for (in its `owed`, or settled): drop them.
             for check in self._checks:
                 check.drain()
             self._salvaged, self._touched = [], {}
@@ -564,13 +563,13 @@ class TimeSeriesStore:
                 for q in self._quarantined
                 if isinstance(q.projection, DecidingProjection)
             }
-            return snapshot.delivered, [
+            return [
                 n
-                for n in snapshot.pending
+                for n in snapshot.owed
                 if isinstance(n, CheckRemoved)
                 or (
-                    identity_of(n) in self._applied
-                    and n.lsn < stopped.get(identity_of(n), n.lsn + 1)
+                    (identity := NotificationName.of(n).identity) in self._applied
+                    and n.lsn < stopped.get(identity, n.lsn + 1)
                 )
             ]
 
@@ -599,7 +598,9 @@ class TimeSeriesStore:
             config, or present while a config without it was in force): its
             decisions are about a past nobody was to be told of, as with subscribe.
             """
-            kept = [t for t in self._drain_checks() if identity_of(t) in self._applied]
+            kept = [
+                t for t in self._drain_checks() if NotificationName.of(t).identity in self._applied
+            ]
             for decision in kept:
                 self._open.record(decision)
             return kept
@@ -693,12 +694,8 @@ class TimeSeriesStore:
                     break
                 self._delete_segment(segment.start)
 
-        # No Delivered record yet means nothing has gone out: everything is owed.
-        # There are no logs from before delivery existed, so no "first start
-        # on an old log" case to tell apart.
-        # The highest position, not the last: part of a round too big for one
-        # record carries none (-1), and a position never moves back anyway.
-        delivered = -1
+        # The names of what replay finds delivered, for the end of the start.
+        delivered: list[NotificationName] = []
         decided: list[Notification] = []
         snapshot, recovered = self._log.recover()
         # The pre-pass (problems as facts, "Recovery"): every quarantine fact
@@ -796,7 +793,7 @@ class TimeSeriesStore:
         for entry in entries:
             _cross(entry.lsn)
             if held is not None and entry.lsn >= held.snapshot.lsn:
-                delivered, decided = _restore(held)
+                decided = _restore(held)
                 held = None
             # Before dispatch, after a restore: a check whose fact names L
             # never applies L, held behind the snapshot or not. One whose L
@@ -819,8 +816,9 @@ class TimeSeriesStore:
                     pending = len(facts)
                 facts.append(self._fact(entry))
             match entry.event:
-                case Delivered(up_to, _):
-                    delivered = max(delivered, up_to)
+                case Delivered(deliveries):
+                    # The final part alone, if a delivery was cut: see Delivery.last.
+                    delivered += [one.name for one in deliveries if one.last]
                     self._dispatch(entry)
                 case ConfigApplied() as event if held is None:
                     decided += _apply_config(Recorded(entry.lsn, event))
@@ -850,7 +848,7 @@ class TimeSeriesStore:
         _cross(None)
         mismatched(self._ledger.close(), self._checks_by_id.values(), self._quarantine)
         if held is not None:
-            delivered, decided = _restore(held)
+            decided = _restore(held)
         # The replay is over: every entry from here on is new, so past the
         # hot tail's start anyway. Back to 0 all the same, so the live path
         # plainly holds nothing back, whatever a roll later makes the hot
@@ -1004,29 +1002,25 @@ class TimeSeriesStore:
             self._audit([Audited(entry.lsn, event)], [n for n in changes if n.lsn == entry.lsn])
             decided += changes
 
-        self._delivered = delivered
-        # A closing supersedes every earlier decision of its identity, owed
-        # or not (docs/adr/0026: one closing for the whole check; receivers
-        # tolerate a resolve without a trigger). Options were delivering
-        # them first, then the closing (what the log alone can't always do:
-        # a full replay makes no decisions for a check that isn't configured
-        # today, a snapshot restart may still hold them) or this, the same
-        # on every path. A re-added identity starts afresh, from its
-        # announcement.
-        closed: dict[str, int] = {}
-        for n in decided:
-            if isinstance(n, CheckRemoved):
-                identity = f"{n.check}@{n.version}"
-                closed[identity] = max(n.lsn, closed.get(identity, -1))
-        self._pending = sorted(
-            (
-                n
-                for n in decided
-                if n.lsn > delivered
-                and (isinstance(n, CheckRemoved) or n.lsn >= closed.get(identity_of(n), -1))
-            ),
-            key=delivery_order,
-        )
+        # What is owed (docs/adr/0082): everything decided, less what the log says went out.
+        # Subtracted here, after the last drain, not as replay meets each Delivered: checks
+        # are drained in bulk, so a Delivered can come before the decision it names.
+        #
+        # A name that is not owed is passed over, here and nowhere else: this log is not
+        # damaged. It may name a notification of a check that is not configured today, one of a
+        # check added with subscribe, or one a closing superseded since. Options were refusing
+        # the log (a check could then never be removed) or this. The cost: a Delivered
+        # that names what was never decided goes unnoticed.
+        self._owe(decided)
+        for name in delivered:
+            with suppress(NotOwed):
+                self._owed.delivered(name)
+        # What failed may be owed no more without having been sent: a closing superseded it,
+        # or its check was added with subscribe. With nothing left to send, no delivery
+        # would ever close the problem.
+        if not self._owed and self._problems.delivery_failed():
+            self._record(DeliveryRestored(self._clock()))
+            self._audit([])
         # A start delivers, but never rolls (docs/adr/0029, "live equals
         # restart"). Live, a roll's retention and a compaction's commit
         # write facts into the segment that roll just began, and may fill
@@ -1158,15 +1152,14 @@ class TimeSeriesStore:
         )
 
     def deliver(self) -> None:
-        """Notify pending transitions in LSN order, stopping at the first failure.
+        """Send what is owed, in LSN order, stopping at the first failure.
 
         A failure is logged, not raised: the sample is already durable, and
-        whatever wasn't delivered stays pending for the next try. A Delivered
-        record is appended once per round, and only passes an LSN when every
-        transition with that LSN went out; a crash before it is durable means
-        re-delivery, which at-least-once allows. A round that starts or ends
-        a failure writes a fact after it, DeliveryFailed or DeliveryRestored
-        (see _delivery_fact); a failed append of either raises.
+        whatever wasn't delivered stays owed for the next try. What went out
+        and what failed are then reported to the store itself
+        (`report_delivered`, `report_delivery_failed`), which write the facts; a
+        failed append raises. A crash before the Delivered is durable means
+        re-delivery, which at-least-once allows.
 
         Then the log may roll, starting a segment with a snapshot: here,
         after the round, so the snapshot holds what the round changed. After
@@ -1326,7 +1319,7 @@ class TimeSeriesStore:
         A read: it changes nothing."""
         self._writable()
         # Public, not deliver's closure: the tests holding a restart to live read it too.
-        # Pending notifications are in it, so a notifier that is down never
+        # What is owed is in it, so a notifier that is down never
         # keeps old segments alive (docs/adr/0027). OpenAlerts goes in as it
         # is: OK markers included, since a marker is what keeps an older
         # Delivered replayed after the snapshot from reopening an alert;
@@ -1334,8 +1327,7 @@ class TimeSeriesStore:
         return Snapshot(
             lsn,
             {c.identity: c.snapshot() for c in self._checks if isinstance(c, Check)},
-            (*self._resend, *self._pending),
-            self._delivered,
+            self.owed,
             self._open.snapshot(),
             self._registry.last_timestamps(),
             self._config,
@@ -1349,94 +1341,86 @@ class TimeSeriesStore:
             newest_samples=self._registry.newest_samples(),
         )
 
-    def _deliver_round(self) -> None:
-        def _record_round() -> list[Audited]:
-            """Take the `sent` first pending notifications as delivered and write the
-            round's Delivered, if it says anything; returns it as audited."""
-            done, self._pending = self._pending[:sent], self._pending[sent:]
-            # One sample can make several checks change state, so several
-            # transitions share an LSN. The position may only pass an LSN once all
-            # of them went out, or a restart would lose the ones that didn't.
-            owed_lsn = self._pending[0].lsn if self._pending else None
-            safe = [t.lsn for t in done if owed_lsn is None or t.lsn < owed_lsn]
-            moved = bool(safe) and safe[-1] > self._delivered
-            if moved:
-                self._delivered = safe[-1]
-            self._resend = [t for t in (*self._resend, *done) if t.lsn > self._delivered]
-            # Recorded even when the position can't move (a transition at the
-            # same LSN failed): those notifications did go out, and the log is
-            # where the facts live. A restart still notifies again from the
-            # position, so they may be recorded twice; at least once allows it.
-            if not (moved or deliveries):
-                return []
-            # Once per round, not per transition: a storm of 500 alerts costs
-            # one synced record (or a few, if it doesn't fit one), not 500.
-            recorded = self._writable().append(Delivered(self._delivered, tuple(deliveries)))
+    def report_delivered(self, reports: Sequence[ReportedDelivery]) -> list[int]:
+        """Take notifications as delivered: writes one `Delivered` that names them, then a
+        DeliveryRestored if delivery's problem was open. Returns the places in `reports` of
+        those not owed, of which nothing is written; one named twice is owed once.
+
+        With `report_delivery_failed`, the only way in for a delivery (docs/adr/0082).
+        ValueError, and nothing changed, for a delivery no record can hold.
+        """
+        log = self._writable()
+        accepted: dict[NotificationName, Delivery] = {}
+        not_owed = []
+        for place, report in enumerate(reports):
+            notification = self._owed.get(report.name)
+            if notification is None or report.name in accepted:
+                not_owed.append(place)
+            else:
+                accepted[report.name] = Delivery.of(notification, report.at, report.receipts)
+        if accepted:
+            # One fact for all, not one each: a storm of 500 alerts costs one synced record
+            # (or a few, if it doesn't fit one), not 500.
+            recorded = log.append(Delivered(tuple(accepted.values())))
+            for name in accepted:
+                self._owed.delivered(name)
             for entry in recorded:
                 self._dispatch(entry)
-            return [Audited(entry.lsn, entry.event) for entry in recorded]
+            # Any delivery closes the problem, not only that of the notification that
+            # failed: that one may be superseded, and then nobody ever delivers it.
+            if self._problems.delivery_failed():
+                self._record(DeliveryRestored(self._clock()))
+            self._audit([Audited(entry.lsn, entry.event) for entry in recorded])
+        return not_owed
 
-        def _delivery_fact() -> DeliveryFailed | DeliveryRestored | None:
-            """The fact the round ends in (`failed`), if it moves delivery's problem;
-            None if not.
-
-            A two-state machine: a round that ends in a failure while no delivery
-            problem is open writes DeliveryFailed, one that ends without a
-            failure while it is open writes DeliveryRestored, a round with
-            nothing pending included. Only transitions are facts: every other
-            failed round is a DEBUG log line (_deliver_round), or a notifier down
-            for an hour would fill the WAL with the same fact. Options for when Restored is
-            written were the first round that delivers anything (but pending can
-            empty without a send: after a restart a later CheckRemoved may
-            supersede what was owed, and the problem would never close) or this.
-            Whether it is open is the Problems projection's, the one source,
-            which replay rebuilds from the facts like the rest of the store.
-            """
-            failing = self._problems.delivery_failed()
-            if failed is not None and not failing:
-                transition, error = failed
-                # A removed check's closing names no group (docs/adr/0026), as
-                # Delivery.group says it: None, not the empty Labels, a real group.
-                group = None if isinstance(transition, CheckRemoved) else transition.group
-                return DeliveryFailed(
-                    transition.check,
-                    transition.version,
-                    group,
-                    transition.lsn,
-                    ErrorValue.of(error),
-                    self._clock(),
+    def report_delivery_failed(self, reports: Sequence[ReportedFailure]) -> list[int]:
+        """Take notifications as failed: they stay owed. Writes a DeliveryFailed for the
+        first one owed, unless delivery's problem is open already. Returns the places in
+        `reports` of those not owed."""
+        # Only the transition is a fact, or a notifier down for an hour would fill the WAL
+        # with the same one. Whether the problem is open is the Problems projection's to
+        # say, the one source, which replay rebuilds from the facts.
+        self._writable()
+        not_owed = []
+        first = None
+        for place, report in enumerate(reports):
+            if self._owed.get(report.name) is None:
+                not_owed.append(place)
+            elif first is None:
+                first = report
+        if first is not None and not self._problems.delivery_failed():
+            name = first.name
+            self._record(
+                DeliveryFailed(
+                    name.check, name.version, name.group, name.lsn, first.error, first.at
                 )
-            if failed is None and failing:
-                return DeliveryRestored(self._clock())
-            return None
+            )
+            self._audit([])
+        return not_owed
 
+    def _deliver_round(self) -> None:
         # docs/adr/0006. Why at least once and not exactly once: exactly once would need the
         # notifier's side effect and our record of it to commit together,
         # which a webhook or a pager can't do. So delivery may repeat, never
         # skip, and consumers deduplicate by (check, version, group, lsn).
         #
-        # Why stop at the first failure instead of skipping ahead: delivery
-        # is in LSN order, and a single position can only describe a prefix.
-        # Skipping would need a set of delivered transitions in the log.
-        sent = 0
-        deliveries: list[Delivery] = []
-        failed: tuple[Notification, Exception] | None = None
-        for transition in self._pending:
+        # Why stop at the first failure instead of skipping ahead: a notifier that is
+        # down fails for every notification, and each try would hold up the batch that
+        # waits for this round. The log could name what a round skipped to.
+        sent: list[ReportedDelivery] = []
+        failed: tuple[NotificationName, Exception] | None = None
+        for name, notification in self._owed:
             try:
-                receipts = self._notifier.notify(transition)
+                receipts = tuple(self._notifier.notify(notification))
             except Exception as error:  # noqa: BLE001 (ends the round, tried again)
-                failed = (transition, error)
+                failed = (name, error)
                 break
-            at = self._clock()
-            deliveries += [Delivery.of(transition, receipt, at) for receipt in receipts]
-            sent += 1
-        owed = len(self._pending) - sent
-        written = _record_round() if sent else []
-        # Then the problem's transition, if the round made one: after the
-        # round's Delivered, so a round that sent some and then failed reads
-        # in the log as it happened.
-        fact = _delivery_fact()
+            sent.append(ReportedDelivery(name, self._clock(), receipts))
+        # What went out first: a round that sent some and then failed reads in the log as
+        # it happened. In an outage that is a DeliveryRestored and then a DeliveryFailed.
+        self.report_delivered(sent)
         if failed is not None:
+            name, cause = failed
             # One WARNING, with the traceback, when delivery starts failing
             # (the round that writes DeliveryFailed); DEBUG for every round
             # that fails after it, until DeliveryRestored. A notifier down
@@ -1450,25 +1434,17 @@ class TimeSeriesStore:
             # failed round of each process: after a restart the outage is
             # already open in the log (no new DeliveryFailed), and without
             # it the new process's logs would say nothing at all.
-            first = not self._warned_delivery
-            warn = first or isinstance(fact, DeliveryFailed)
+            warn = not (self._warned_delivery and self._problems.delivery_failed())
             self._warned_delivery = True
-            level = logging.WARNING if warn else logging.DEBUG
             logger.log(
-                level,
-                "notifier failed; %d transition(s) stay pending",
-                owed,
-                exc_info=failed[1],
+                logging.WARNING if warn else logging.DEBUG,
+                "notifier failed; %d notification(s) stay owed",
+                len(self._owed),
+                exc_info=cause,
             )
-        match fact:  # one kind per call, as the log's `append` takes them
-            case DeliveryFailed():
-                self._record(fact)
-            case DeliveryRestored():
-                self._record(fact)
-            case None:  # pragma: no branch (a fact of either kind, or none)
-                pass
-        if written or self._unaudited:
-            self._audit(written)
+            self.report_delivery_failed(
+                [ReportedFailure(name, self._clock(), ErrorValue.of(cause))]
+            )
 
     def _delete_segment(self, start: int) -> None:
         """Delete the oldest closed segment; a compaction of it is cancelled with it."""
@@ -1668,10 +1644,10 @@ class TimeSeriesStore:
         return recorded
 
     def _decided(self) -> list[AlertTransition]:
-        """Queue what the touched checks decided since the last drain, in delivery
-        order; returns those of applied identities, which the audit keeps
+        """Owe what the touched checks decided since the last drain; returns those
+        of applied identities, which the audit keeps
         but a sample's (audit_order: the audit has those as recorded)."""
-        decided = sorted(self._drain_checks(), key=delivery_order)
+        decided = self._drain_checks()
         # As replay does (_settle): a decision of an identity that isn't
         # applied (a check added with subscribe) is known to receivers only
         # once delivered. Recording it here too would make a restart from a
@@ -1683,13 +1659,19 @@ class TimeSeriesStore:
         # not be caught up after a crash, and two restarts of one log would
         # leave different audits. Options were keeping them (an audit that
         # depends on whether the process crashed) or this.
-        kept = [d for d in decided if identity_of(d) in self._applied]
+        kept = [d for d in decided if NotificationName.of(d).identity in self._applied]
         for decision in kept:
             self._open.record(decision)
-        # Appending keeps pending in order: these LSNs are past every
-        # pending one.
-        self._pending.extend(decided)
+        self._owe(decided)
         return kept
+
+    def _owe(self, decided: Iterable[Notification]) -> None:
+        """Owe `decided`, in the order they are to be sent in. Sorted by the whole of
+        that order, not by LSN alone: checks are drained in another order live than
+        on a replay, and those of one LSN would go out in another order too."""
+        named = [(NotificationName.of(n), n) for n in decided]
+        for name, notification in sorted(named, key=lambda one: one[0].order):
+            self._owed.decided(name, notification)
 
     def _fact(self, entry: Recorded[DomainEvent]) -> Audited:
         """A fact for the audit, with what the event alone doesn't say: an operator's
@@ -1707,17 +1689,17 @@ class TimeSeriesStore:
         # Problems at once, the rest later. A fact is written in the middle
         # of a dispatch (a check raised on an entry at L, and projections
         # after it in L's route, and the rest of L's record, have yet to see
-        # theirs) or of a round, and its LSN is past all of that. Options
+        # theirs) or of a report, and its LSN is past all of that. Options
         # were (a) dispatching it at once, as before: a plain projection then
         # saw it before entries of lower LSN, and replay hands it over after
         # them, so live and replay disagreed on the order; (b) queuing it
-        # whole, Problems too: delivery's two-state machine reads Problems
-        # (_delivery_fact), and a round would then read a state its own
-        # write already changed; or (c) this: Problems now, the projections
-        # in LSN order, through _dispatch, before any entry of a higher LSN
-        # and at the end of the write (_flush). Problems still sees the log
-        # in LSN order: only facts and configs feed it, and what is left of
-        # L's record (samples, definitions, a leader change) is neither.
+        # whole, Problems too: the reports of deliveries read Problems, and
+        # one would then read a state its own write already changed; or (c)
+        # this: Problems now, the projections in LSN order, through _dispatch,
+        # before any entry of a higher LSN and at the end of the write (_flush).
+        # Problems still sees the log in LSN order: only facts and configs feed
+        # it, and what is left of L's record (samples, definitions, a leader
+        # change) is neither.
         for entry in self._writable().append(event):
             self._unaudited.append(self._fact(entry))
             self._problems.apply(entry)
@@ -1739,7 +1721,7 @@ class TimeSeriesStore:
         # Every write the store makes ends in an audit, and every fact queued
         # is one not yet audited (both are filled in _record), so this is the
         # one place that sees every write end. Options were a flush at each
-        # end of a write (the batch, the start's config, a round, subscribe,
+        # end of a write (the batch, the start's config, a report, subscribe,
         # a drop, a forced delete: one forgotten leaves a fact undispatched
         # until the next write) or this.
         self._flush()
@@ -1830,10 +1812,10 @@ class TimeSeriesStore:
         ]
 
     @property
-    def pending(self) -> tuple[Notification, ...]:
-        """Notifications not yet accepted by the notifier, in LSN order."""
+    def owed(self) -> tuple[Notification, ...]:
+        """The notifications still to go out, in the order they are sent in."""
         self._writable()
-        return tuple(self._pending)
+        return tuple(notification for _, notification in self._owed)
 
     @property
     def quarantined(self) -> tuple[Quarantine, ...]:
@@ -1847,21 +1829,16 @@ class TimeSeriesStore:
         """Read-only: the open problems and what their impact is computed from, now.
 
         Nothing here is stored: a quarantine's quarantined alerts are read from OpenAlerts,
-        delivery's backlog from what is pending, at the moment of the call.
+        delivery's backlog from what is owed, at the moment of the call.
         """
-        self._writable()  # as `pending`, whose copy of all that is owed no frame can afford
+        self._writable()  # as `owed`, whose copy of it all no frame can afford
         problems = self._problems.open()
         quarantined = {
             p.subject: self._open.open_count(p.subject)
             for p in problems
             if p.kind == "check_quarantined"
         }
-        return StatusView(
-            problems,
-            MappingProxyType(quarantined),
-            len(self._pending),
-            self._pending[0].lsn if self._pending else None,
-        )
+        return StatusView(problems, MappingProxyType(quarantined), self._owed.summary())
 
     def series_labels(self, series_id: int) -> Labels | None:
         """Read-only: the labels of the series with this id, None once it was dropped;
@@ -2094,11 +2071,12 @@ class TimeSeriesStore:
                         self._quarantine(projection, entry, error)
                 # A projection that raised was quarantined before it could join.
                 self._routes[series_id] = tuple(route)
-            case Delivered(_, deliveries):
+            case Delivered(deliveries):
                 for d in deliveries:
-                    # A removed check's closing names no group; the closing
-                    # itself is recorded where its ConfigApplied is applied.
-                    if d.group is not None:
+                    # A leading part delivers nothing (Delivery.last). A removed
+                    # check's closing names no group; the closing itself is
+                    # recorded where its ConfigApplied is applied.
+                    if d.last and d.name.group is not None:
                         self._open.delivered(d)
                 # To every projection that isn't an Observer. An Observer
                 # declares which series it wants, and a delivery is about

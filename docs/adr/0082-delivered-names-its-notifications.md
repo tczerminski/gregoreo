@@ -1,0 +1,108 @@
+# 82. `Delivered` names its notifications, and what is owed is one machine
+
+- Status: Accepted; `query` and `deliver` count what is owed by rules of their own until they
+  use the machine too
+- Date: 2026-12-25
+- Amends: [0006](0006-at-least-once-delivery.md) (no position),
+  [0017](0017-delivered-is-a-domain-event.md) (the fact's shape and its record),
+  [0027](0027-snapshot-at-the-start-of-each-segment.md) and
+  [0042](0042-local-recovery.md) (what a snapshot and a start know of delivery),
+  [0031](0031-audit-log.md) (the audit's format number),
+  [0038](0038-problems-are-facts.md) (when the delivery problem closes),
+  [0067](0067-facts-form-a-causal-dag.md) (the causes of the delivery facts)
+
+## Context
+
+`Delivered` carried a position: the LSN up to which everything went out. A position can only
+say "all up to here", and three things followed from it.
+
+- **One failure held back the word on every later success.** With notifications owed at LSN
+  10 and 20 and the one of 10 failing, that of 20 could not be recorded as delivered. The
+  process that is to deliver, `deliver`, sends to several receivers and will report them one
+  by one, so this is its normal case.
+- **Two notifications of one LSN could not be told apart.** One sample can fire two checks. If
+  the first went out and the second failed, the position stayed below both, and a restart sent
+  the first again. The snapshot carried a second list (`_resend`) only so that a restart from
+  it made the same mistake as a replay of the whole log.
+- **A delivery to nobody left no fact.** It was known only from the position having passed it.
+
+A notification needs no number to be told from every other. Its check, the check's version, the
+group and the LSN of the fact that decided it do that: a sample moves a group's alert at most
+once per check, a drop closes a group at most once, and a config either closes an identity or
+announces it.
+
+## Options
+
+1. **Keep the position, and add the names of what went out past it.** The smallest change of
+   the format. But there are then two ways to say "delivered", every reader has to combine
+   them, and the position still needs a rule for a closing that supersedes what it waits for.
+2. **A fact for each notification.** The simplest record. A storm of 500 alerts would cost 500
+   synced records where one is enough (ADR 0013).
+3. **One fact that names each notification, with 0..n receipts, and no position (chosen).**
+
+And for what is owed, given the names:
+
+1. **Derive it on demand**, from the decisions and the deliveries. The deliveries would have to
+   be remembered for as long as the log is.
+2. **A set of what is owed: decided adds, delivered and superseded remove (chosen).** Its size
+   is what is still to go out, and nothing more.
+
+## Decision
+
+**`Delivered(deliveries)`.** Each `Delivery` has a `NotificationName` (check, version, group or
+None for a removed check's closing, LSN), the state it told of, the time, and its receipts. One
+to nobody has no receipt and is a fact like any other.
+
+**What is owed is the machine `Owed`** (`facts/domain/owed.py`). A notification is owed from its
+decision until a `Delivered` names it or a later closing of its check supersedes it. A closing
+now supersedes earlier closings of its identity too: each says "close all", so one is enough.
+
+**Two commands of the store are the only way in for a delivery:** `report_delivered` and
+`report_delivery_failed`. Each returns which of its reports name nothing owed and writes nothing
+of those. A caller cannot tell "delivered already" from "never owed", as `Owed` forgets both. In
+either case there is nothing left to do. The state in the fact is the one `ingest` decided, never
+the caller's word. `ingest`'s own round is a loop that calls the notifier and then these two, so
+the rules are written once.
+
+**The delivery problem closes with any accepted delivery,** not only with that of the
+notification that failed: that one may be superseded, and nobody would ever deliver it. It also
+closes at a start that owes nothing.
+
+**A replay subtracts at its end.** Checks are drained in bulk during a replay, so a `Delivered`
+can come before the decision it names. The start collects the names, sorts what was decided into
+the order of sending, and subtracts. A name that is not owed is passed over there, and only
+there: it may name a check that is not configured any more, and refusing the log for it would
+mean that a check can never be removed.
+
+**A delivery that does not fit a record is cut by its receipts.** A record holds whole
+deliveries, and the next one starts a new record. One delivery over a record (64 KiB) becomes
+parts that repeat its name, and only the final part has `last`. A leading part is evidence of
+who was told and delivers nothing. The options were to refuse such a delivery (it went out,
+could never be recorded, and would be sent at every start) or to drop receipts (the log would
+not say who was told). A receipt's field is at most 1,024 bytes, so a delivery with 16 receipts
+takes two parts at most, unless its name is itself tens of KiB.
+
+**Formats.** `DELIVERED` is record type 28, and type 4 is retired: an older record is refused as
+an unknown type, not read as another layout. The snapshot's version is 7: after its LSN there is
+no position, and `owed` is in the order of sending, each once, decided before the snapshot. The
+audit's format number is 2. No reader of the older versions is kept (ADR 0042). The bytes are in
+`gregoreo/facts/docs/formats.md`.
+
+## Consequences
+
+- A notification behind a failed one is acknowledged by itself, and one that shares its LSN with
+  a failed one is not sent again after a restart.
+- Delivery stays at least once. A crash between sending and the synced record sends again. If the
+  `Delivered` took several records, only what the synced ones lack goes out again.
+- A round that sends something and then fails writes, in an outage, a `DeliveryRestored` and then
+  a `DeliveryFailed`. Before, it wrote neither. Something did work between the two failures, and
+  the log says so.
+- `ingest`'s round still stops at the first failure. That is no longer forced by the log, only
+  cheap: a notifier that is down fails for everything, and each try holds up a batch.
+- A snapshot costs 107 bytes per notification owed, labels included, measured with the
+  labels of `tests/test_owed_timelapse.py`.
+- `store.pending` is `store.owed`. "Pending" is only a series' phase now.
+- An older data directory is refused by its audit's format number.
+- **Left open:** a notification whose name alone does not fit a record can never be recorded as
+  delivered. `report_delivered` refuses it before anything is written. The bound that would
+  exclude it belongs to check definitions.

@@ -33,13 +33,13 @@ def render_status(state: StateOfIngest) -> tuple[int, bytes]:
             # Not there yet, and marked so: a client never has to guess what would help.
             actions = [{"action": "rearm_check", "check": problem.subject, "available": False}]
         elif problem.kind == "delivery_failed":
-            impact = f"{count(owed.count, 'notification')} pending"
+            impact = f"{count(owed.count, 'notification')} owed"
             if owed.count:
                 impact += f", oldest from LSN {owed.oldest}"
             # No action: delivery tries again by itself (docs/adr/0006).
             remedy = (
                 "fix the notifier or what it sends to;"
-                " delivery resumes on its own, from the oldest pending"
+                " delivery resumes on its own, from the oldest owed"
             )
         else:
             # A newer `ingest` told it. Options were leaving it out (a 200 with a problem

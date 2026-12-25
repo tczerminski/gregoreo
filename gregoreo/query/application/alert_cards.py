@@ -18,7 +18,7 @@ from gregoreo.query.application.evidence import (
     EpisodeFact,
     EvidenceAnswer,
 )
-from gregoreo.query.application.fact_text import words
+from gregoreo.query.application.fact_text import told_nobody, words
 from gregoreo.query.application.page_parts import (
     age_html,
     badge,
@@ -173,9 +173,10 @@ def who_knows(evidence: EvidenceAnswer, page: str) -> str:
     none ("nobody" is no fact)."""
 
     def _told(d: DeliveryRow) -> str:
+        receiver = "nobody" if told_nobody(d) else f"{esc(d['recipient'])} · {esc(d['channel'])}"
         return (
             f'<div class="v" title="{esc(words(d))}">{icon("mail")}'
-            f"{esc(d['recipient'])} · {esc(d['channel'])} {time_html(d['at'], d['clock'])}</div>"
+            f"{receiver} {time_html(d['at'], d['clock'])}</div>"
         )
 
     told = [_told({**d, "kind": "delivery"}) for d in evidence["deliveries"]]

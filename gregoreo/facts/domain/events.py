@@ -389,14 +389,14 @@ class CheckQuarantined:
 
 @dataclass(frozen=True, slots=True)
 class DeliveryFailed:
-    """Delivery failed: the first failed round after a successful one, or after the
+    """Delivery failed: the first failure since delivery last worked, or since the
     start. Names the notification that failed: check, version, group and LSN.
 
     `group` is None for a removed check's closing (docs/adr/0026), as in
-    Delivery.group. Not the empty Labels: that is a real group, the one of
+    NotificationName.group. Not the empty Labels: that is a real group, the one of
     a check without independent_by, so it can't also mean "no group".
 
-    Only this transition is a fact, not every failed round: those go to the
+    Only this transition is a fact, not every failure: those go to the
     log line, or a notifier down for an hour would fill the WAL with the same
     fact. `at` is wall clock, ms, evidence only.
     """
@@ -411,13 +411,14 @@ class DeliveryFailed:
 
 @dataclass(frozen=True, slots=True)
 class DeliveryRestored:
-    """Written at the first delivery round that ends without a failure while a
-    delivery problem is open (after a DeliveryFailed), a round with nothing
-    pending included: pending can empty without a send (a later CheckRemoved
-    supersedes what was owed), and the problem must still close.
+    """Delivery works again: written after the first Delivered while a delivery
+    problem is open (after a DeliveryFailed), whichever notification it names.
+    Also by a start that owes nothing with the problem open: what is owed can go
+    without being sent (a later CheckRemoved supersedes it), and the problem must
+    still close.
 
-    Only `at`, wall clock, ms: what was delivered, if anything, is the
-    round's Delivered, written before it, so a copy here could only disagree.
+    Only `at`, wall clock, ms: what was delivered, if anything, is in the
+    Delivered written before it, so a copy here could only disagree.
     """
 
     at: int

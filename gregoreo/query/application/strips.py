@@ -56,7 +56,7 @@ from gregoreo.query.application.evidence import (
     EvidenceAnswer,
     QuarantinedSince,
 )
-from gregoreo.query.application.fact_text import Row
+from gregoreo.query.application.fact_text import Row, told_nobody
 from gregoreo.query.application.facts import FailureObject, InputSample, LabelsObject
 from gregoreo.query.application.page_parts import ICONS, KIND_ICONS, STATE_ICONS
 from gregoreo.query.application.svg import (
@@ -479,9 +479,14 @@ def events(
         for delivery in evidence["deliveries"]:
             t = decisions.get(delivery["decision_lsn"], evidence["opened"]["at"])
             times = 1 + len(delivery["also_at"])
+            receiver = (
+                "nobody"
+                if told_nobody(delivery)
+                else f"{delivery['recipient']} via {delivery['channel']} {delivery['target']}"
+                f" (ref {delivery['reference']})"
+            )
             what = (
-                f"delivered {delivery['state']} to {delivery['recipient']}"
-                f" via {delivery['channel']} {delivery['target']} (ref {delivery['reference']}),"
+                f"delivered {delivery['state']} to {receiver},"
                 f" decision LSN {delivery['decision_lsn']}"
                 + (f", sent {times} times" if times > 1 else "")
             )

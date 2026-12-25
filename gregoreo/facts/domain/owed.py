@@ -2,7 +2,8 @@
 
 One rule for every process that has to know it, so that no two of them can answer
 differently: `ingest` decides the notifications, `query` shows which are still to go
-out, `deliver` sends them. No process uses it yet; each still has a rule of its own.
+out, `deliver` sends them. `ingest` uses it; the other two still have a rule of their
+own each.
 
 A process feeds an `Owed` with the facts it sees, in the log's order; one that reads the
 audit does it through `audited`.
@@ -111,6 +112,10 @@ class Owed[N]:
         """Each name owed with its notification, in the order they were decided."""
         return iter(self._owed.items())
 
+    def get(self, name: NotificationName) -> N | None:
+        """The notification called `name`, None if it is not owed."""
+        return self._owed.get(name)
+
     def summary(self) -> Owed.Summary:
         return Owed.Summary(len(self), next(iter(self._owed)).lsn if self._owed else 0)
 
@@ -182,18 +187,16 @@ def audited[N](owed: Owed[N], entry: AuditEntry, of: Callable[[AuditedNotificati
     """Apply one entry of the audit to `owed`; `of` makes what `owed` keeps of a notification.
 
     An alert's transition and a check's removal are decided, what a `Delivered` names is
-    delivered, a quarantine supersedes from the LSN its check failed at, and any other
+    delivered (a leading part of one delivers nothing, see `Delivery.last`), a quarantine
+    supersedes from the LSN its check failed at, and any other
     entry changes nothing.
 
     ValueError as `decided`, which goes through: the audit is in the order of LSNs and
     has each decision once, so anything else is not to be folded with an entry missing.
 
     A delivery of what is not owed is passed over, not refused. The audit says what
-    happened, and it may say it more than once: a notification sent again after a crash,
-    or one told to several people, which has a `Delivery` for each.
-
-    A notification that was sent to nobody has no `Delivery`: only the `Delivered`'s
-    `up_to` covers it, which is not read here, so it stays owed.
+    happened, and that may name what was never decided there: an alert of a check that no
+    config lists.
     """
     match entry:
         case TransitionEntry(lsn, check, version, group):
@@ -202,8 +205,9 @@ def audited[N](owed: Owed[N], entry: AuditEntry, of: Callable[[AuditedNotificati
             owed.decided(NotificationName(check, version, None, lsn), of(entry))
         case DeliveredEntry(_, delivered):
             for one in delivered.deliveries:
-                with suppress(NotOwed):
-                    owed.delivered(NotificationName(one.check, one.version, one.group, one.lsn))
+                if one.last:
+                    with suppress(NotOwed):
+                        owed.delivered(one.name)
         case CheckQuarantinedEntry(_, fact):
             # Cut at the last "@": a check's name may hold one, a version is a hash.
             check, _, version = fact.identity.rpartition("@")

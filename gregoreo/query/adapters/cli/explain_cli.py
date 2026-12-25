@@ -30,6 +30,7 @@ from gregoreo.query.application.evidence import (
     Opened,
     QuarantinedSince,
 )
+from gregoreo.query.application.fact_text import told_nobody
 from gregoreo.query.application.facts import Difference, LabelsObject
 from gregoreo.query.domain.episodes import group_key
 
@@ -237,9 +238,14 @@ def episode(answer: EvidenceAnswer) -> str:
 def delivery_line(row: EpisodeDelivery) -> str:
     """One delivery: when, to whom, for which decision, and its repeats."""
     reference = f" (ref {row['reference']})" if row["reference"] else ""
+    receiver = (
+        "nobody"
+        if told_nobody(row)
+        else f"{row['recipient']} via {row['channel']} to {row['target']}{reference}"
+    )
     line = (
         f"  LSN {row['lsn']}  {_time(row['at'], row['clock'])}"
-        f"  {row['recipient']} via {row['channel']} to {row['target']}{reference}"
+        f"  {receiver}"
         f" for the decision at LSN {row['decision_lsn']} ({row['state']})"
     )
     if row["also_at"]:

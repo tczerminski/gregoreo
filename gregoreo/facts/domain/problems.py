@@ -21,6 +21,7 @@ from gregoreo.facts.domain.events import (
     Recorded,
     holds,
 )
+from gregoreo.facts.domain.owed import Owed
 
 # "unknown" is made by the port's decoder only, for a problem of a kind a newer
 # `ingest` names and this client does not (gregoreo/facts/docs/port.md,
@@ -67,15 +68,13 @@ class StatusView:
     Immutable: `quarantined_alerts` is a read-only mapping.
 
     `quarantined_alerts`: per quarantined identity, its alerts still open
-    (fired, and never closed: the check is blind). `pending`: notifications not yet
-    accepted by the notifier, `oldest_pending_lsn` the first one's LSN (None
-    when none are pending).
+    (fired, and never closed: the check is blind). `owed`: how many notifications
+    are still to go out, and the oldest one's LSN.
     """
 
     problems: tuple[Problem, ...]
     quarantined_alerts: Mapping[str, int]
-    pending: int
-    oldest_pending_lsn: int | None
+    owed: Owed.Summary
 
 
 type Opening = Recorded[CheckQuarantined] | Recorded[DeliveryFailed]
@@ -173,7 +172,7 @@ class Problems:
         return tuple(_problem(entry) for entry in openings)
 
     def delivery_failed(self) -> bool:
-        """Whether the delivery problem is open: what decides a round's fact."""
+        """Whether the delivery problem is open: what decides if a delivery fact is written."""
         return ("delivery_failed", NOTIFIER) in self._open
 
     def failed_lsn(self, identity: str) -> int | None:

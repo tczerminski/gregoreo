@@ -41,8 +41,8 @@ Exit codes:
 Its own output is one line on stderr once it serves, `gregoreo listening on
 PATH`, the path as `--socket` gave it. Warnings
 come from `logging`, which with no handler configured prints them to
-stderr: a notifier that fails prints "notifier failed; N transition(s)
-stay pending" with its traceback, and `ingest` has no notifier yet
+stderr: a notifier that fails prints "notifier failed; N notification(s)
+stay owed" with its traceback, and `ingest` has no notifier yet
 (`Refusing`), so its first decision prints one.
 
 `verify` reads the whole retained log in `--data` as a full-read start

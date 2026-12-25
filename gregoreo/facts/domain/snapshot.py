@@ -59,16 +59,17 @@ class Snapshot:
     """The derived state at `lsn`: replaying the log from there gives the rest.
 
     Plain values only, so it can be encoded without knowing what built it.
-    Self-contained on purpose: pending notifications carry their labels
+    Self-contained on purpose: the notifications owed carry their labels
     (an AlertTransition does), because after retention the definitions they refer
     to may be gone from the log.
 
     `checks`: per identity (`name@version`), the bytes of Check.snapshot.
-    `pending`: decisions made but not yet delivered, in the order they were
-    made. `delivered`: the highest LSN up to which every notification went out
-    (-1 for none), as in Delivered.up_to. `last_timestamps`: the newest sample
-    time per series, for the out-of-order guard. `config`: the last
-    ConfigApplied, whose identities are the checks that were running.
+    `owed`: the notifications decided before `lsn` and neither delivered nor
+    superseded, whole, in the order they are sent in (NotificationName.order).
+    What it lacks of that time is settled, so no other word on delivery is
+    needed (docs/adr/0082). `last_timestamps`: the newest sample time per
+    series, for the out-of-order guard. `config`: the last ConfigApplied, whose
+    identities are the checks that were running.
     `scrapers_config`: the scrapers' config in force (None: there is none), and
     `scraping_leaders`: each scraping cluster's (leader, last_seen),
     ScrapingLeaders.table() (docs/adr/0034).
@@ -114,8 +115,7 @@ class Snapshot:
 
     lsn: int
     checks: dict[str, bytes]
-    pending: tuple[Notification, ...]
-    delivered: int
+    owed: tuple[Notification, ...]
     open_alerts: OpenAlertsState
     last_timestamps: dict[SeriesId, int]
     config: ConfigApplied | None

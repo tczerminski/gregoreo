@@ -95,8 +95,9 @@ class Episode:
     opened it, or the one a version change continued it under (the change is
     a row in `facts`). `facts`: its transitions, the removal that closed or
     continued it, and the evidence of it (see gregoreo/query/domain/shard_view.py), in
-    audit order. `deliveries`: each Delivery of its decisions, one per entry
-    (see `ShardView.apply`'s `_deliver`). `positions` and `delivery_positions`, parallel
+    audit order. `deliveries`: each Delivery of its decisions, one receipt
+    per entry, or none in the entry of a delivery to nobody (see
+    `ShardView.apply`'s `_deliver`). `positions` and `delivery_positions`, parallel
     to them, say where each is in audit.log.
     """
 
@@ -138,7 +139,8 @@ class EpisodeRecord:
     # and cleared together (a version change reopens it).
     closing: tuple[int, ClosedBy] | None = None
     facts: list[Held[AuditEntry]] = field(default_factory=list)
-    # Each holds its round's entry with one delivery (`ShardView.apply`'s `_deliver`).
+    # Each holds its round's entry with one delivery to one receiver
+    # (`ShardView.apply`'s `_deliver`).
     deliveries: list[Held[DeliveredEntry]] = field(default_factory=list)
 
     @property

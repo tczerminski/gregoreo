@@ -149,7 +149,6 @@ class Stream:
                 problem.id: ProblemOpen(problem, view.quarantined_alerts.get(problem.subject, 0))
                 for problem in view.problems
             }
-            owed = Owed.Summary(view.pending, view.oldest_pending_lsn or 0)
             # Opened before closed, as the page says: no moment without a problem while
             # one takes the place of another.
             #
@@ -161,9 +160,9 @@ class Stream:
                 problem for fact, problem in problems.items() if self._problems.get(fact) != problem
             ]
             frames += [ProblemClosed(fact) for fact in self._problems if fact not in problems]
-            if owed != self._owed:
-                frames.append(owed)
-            self._problems, self._owed = problems, owed
+            if view.owed != self._owed:
+                frames.append(view.owed)
+            self._problems, self._owed = problems, view.owed
             return frames
 
         # The whole frame is judged before any of it is written: a BadFrame in the last
