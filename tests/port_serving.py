@@ -236,12 +236,14 @@ def written(store: TimeSeriesStore) -> list[tuple[str, int, float]]:
 
 def gateway_status(store: TimeSeriesStore) -> tuple[int, dict[str, Any]]:
     """What a gateway answers to `GET /status` when an `ingest` over `store` tells it how
-    it is: the HTTP status, and the body."""
+    it is: the HTTP status, and the body. It is told so for the first time."""
     with socket_directory() as directory, Loop(store, directory / "port") as loop:
         client = loop.client()
         client.report(NO_FACTS)
         assert client.owed is not None
-        status, body = render_status(Known(tuple(client.problems.values()), client.owed))
+        waited = 0.0 if client.owed.count else None
+        known = Known(tuple(client.problems.values()), client.owed, waited=waited)
+        status, body = render_status(known)
     return status, json.loads(body)
 
 

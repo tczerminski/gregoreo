@@ -1211,12 +1211,19 @@ def test_ingest_end_to_end(config: Path, data: Path, gateway: Gateway) -> None:
     finally:
         first.kill9()
     # h4 (0.9) is not above the threshold, h5 (1.0) is: one alert, which nobody
-    # delivers. That is no problem until somebody reports that it failed.
+    # delivers. That is no problem until somebody reports that it failed, or for 60 s.
+    owed = before.pop("owed")
     assert (code, before) == (200, {"status": "ok", "problems": []})
+    assert owed["count"] == 1
 
     second = IngestProcess(config, data, gateway.path)
     try:
-        assert gateway.status() == (code, before)
+        code, after = gateway.status()
+        still = after.pop("owed")
+        assert (code, after) == (200, before)
+        # The same alert, and its wait went on: it is the gateway's, which did not restart.
+        assert still.pop("waited_seconds") >= owed.pop("waited_seconds")
+        assert still == owed
     finally:
         exit_code = second.terminate()
     assert exit_code == 0
@@ -1230,7 +1237,7 @@ def test_ingest_end_to_end(config: Path, data: Path, gateway: Gateway) -> None:
             (dict(labels.pairs)["host"], s.timestamp, s.value) for _, labels, s in store.latest({})
         }
         assert found == {(labels["host"], timestamp, value) for labels, timestamp, value in sent}
-        assert len(store.owed) == 1
+        assert [told.lsn for told in store.owed] == [owed["oldest_lsn"]]
     kinds = (Delivered, DeliveryFailed, DeliveryRestored)
     assert [r for r in disk_events(data) if isinstance(r.event, kinds)] == []
 

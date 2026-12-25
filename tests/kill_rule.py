@@ -132,9 +132,14 @@ def check(kill: int, found: dict[int, set[tuple[str, int]]], out: dict[str, Any]
 
 def owed_and_well(gateway: Gateway) -> Owed.Summary:
     """What the restarted `ingest` owes, as its port says. It fired, and nobody reports a
-    delivery: that is no problem of its own, so `/status` is ok."""
+    delivery: that is no problem of its own, and `/status` is ok until it has waited for
+    60 s. The gateway outlives every `ingest` of a run, so it may have."""
     code, body = gateway.status()
-    assert (code, body) == (200, {"status": "ok", "problems": []})
+    late = body.pop("owed")["waited_seconds"] >= 60
+    assert (code, body) == (
+        503 if late else 200,
+        {"status": "degraded" if late else "ok", "problems": []},
+    )
     with PortClient.connected(gateway.path) as client:
         client.report(NO_FACTS)
         assert client.owed is not None

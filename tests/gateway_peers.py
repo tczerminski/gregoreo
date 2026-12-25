@@ -127,6 +127,16 @@ class Connects:
         return end
 
 
+class Clock:
+    """The gateway's clock, which stands where the test puts it."""
+
+    def __init__(self, now: float = 0.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
 class Served:
     """A real store behind a real `PortServer` at `path`, which a test stops and starts.
 
@@ -161,10 +171,11 @@ class Served:
         self.medium = MemoryMedium()
         self.connects = 0
         self.frames: list[Samples | LabelledSamples] = []  # every one the gateway sent
-        self.gateway = IngestStream(self._connect)
+        self.gateway = IngestStream(self.connect)
         self.start(**settings)
 
-    def _connect(self) -> Served.Reached:
+    def connect(self) -> Served.Reached:
+        """The `Connect` of `gateway`, and of any other a test makes."""
         self.connects += 1
         return self.Reached(self)
 

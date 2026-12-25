@@ -125,6 +125,7 @@ NEW_MODULES = [
     "gregoreo/deliver/adapters/journal/journal.py",
     "gregoreo/ingest/adapters/port/serving.py",
     # The gateway's hexagon.
+    "gregoreo/gateway/domain/owed_watch.py",
     "gregoreo/gateway/domain/packing.py",
     "gregoreo/gateway/application/ports.py",
     "gregoreo/gateway/application/ingest_stream.py",

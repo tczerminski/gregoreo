@@ -193,7 +193,7 @@ class GatewayIsABatch(RuleBasedStateMachine):
 
     @rule()
     def ask(self) -> None:
-        assert self.served.gateway.state() == Known((), Owed.Summary(0, 0))
+        assert self.served.gateway.state() == Known((), Owed.Summary(0, 0), waited=None)
 
     @override
     def teardown(self) -> None:
