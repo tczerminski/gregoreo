@@ -285,7 +285,8 @@ SUBJECT `deliver`), and any accepted DELIVERED closes it, whichever notification
 reports what went out first and the failure last, and sends no DELIVERED of a later
 notification until its sink works again. A client that reports the failure of the fifth of ten first, and then
 the four that went out, closes the problem it has just opened: `/status` is 200 while its receiver is
-down, until something has been owed for 60 seconds.
+down, until something has been owed for 60 seconds. An exchange in
+`tests/vectors/port/exchanges/` shows a failure that opens the problem and a delivery that closes it.
 
 `ingest` writes only the first failure while the problem is open. The others are settled
 without a write. So only one that would be written can be too large for the log (code 12);
