@@ -349,6 +349,34 @@ def test_below_the_disk_limit_nothing_is_forced() -> None:
         assert _forced(s) == []
 
 
+def test_a_drop_that_ends_a_pass_over_the_limit_waits_for_the_next_roll() -> None:
+    # One pass for a roll: the drop of a series past the TTL comes last in it, and its bytes
+    # are over a limit that the log was within. Nothing goes until the next pass.
+    def dropped(limit: int | None) -> tuple[TimeSeriesStore, Clock]:
+        clock = Clock(1_000)
+        retention = Retention(ttl_ms=100, max_disk_bytes=limit)
+        store = _store(MemoryMedium(), clock, retention, segment_size=1)
+        store.append({**CPU, "host": "a"}, 1_000, 1.0)
+        clock.now = 1_200
+        store.append({**CPU, "host": "b"}, 1_200, 1.0)
+        return store, clock
+
+    def reasons(store: TimeSeriesStore) -> list[str]:
+        return [forced.reason for forced in _forced(store)]
+
+    store, _ = dropped(None)
+    with store:
+        size = log_of(store).size()
+        assert reasons(store) == ["ttl"]
+    store, clock = dropped(size - 1)
+    with store:
+        assert log_of(store).size() == size
+        assert reasons(store) == ["ttl"]
+        clock.now = 1_201
+        store.append({**CPU, "host": "b"}, 1_201, 1.0)
+        assert "max_disk_bytes" in reasons(store)
+
+
 def test_the_ttl_deletes_first_and_the_disk_limit_only_what_is_still_over() -> None:
     m = MemoryMedium()
     clock = Clock(1000)
