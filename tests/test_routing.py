@@ -7,7 +7,7 @@ import pytest
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     ErrorValue,
@@ -212,7 +212,7 @@ class Facts:
         self.facts: list[Any] = []
 
     def apply(self, entry: Recorded) -> None:
-        if isinstance(entry.event, CheckQuarantined | DeliveryFailing | DeliveryRestored):
+        if isinstance(entry.event, CheckQuarantined | DeliveryFailed | DeliveryRestored):
             self.facts.append(entry.event)
 
 
@@ -223,22 +223,22 @@ class FactsCheck(CountingCheck):
 
     @override
     def apply(self, entry: Recorded) -> None:
-        if isinstance(entry.event, CheckQuarantined | DeliveryFailing | DeliveryRestored):
+        if isinstance(entry.event, CheckQuarantined | DeliveryFailed | DeliveryRestored):
             self.facts.append(entry.event)
         super().apply(entry)
 
 
 # The quarantine after another record: a fact is refused unless its failed
 # LSN (0) is below its own.
-FAILING = DeliveryFailing("cpu", "1", Labels(()), 0, ErrorValue("OSError", "down"), 2)
+FAILED = DeliveryFailed("cpu", "1", Labels(()), 0, ErrorValue("OSError", "down"), 2)
 QUARANTINED = CheckQuarantined("cpu@1", 0, None, ErrorValue("KeyError", "'x'"), 1)
 RESTORED = DeliveryRestored(3)
-PROBLEMS: list[DomainEvent] = [FAILING, QUARANTINED, RESTORED]
+PROBLEMS: list[DomainEvent] = [FAILED, QUARANTINED, RESTORED]
 
 
 def _append_problems(store: TimeSeriesStore) -> None:
     """PROBLEMS written to the store's log, each as the fact of its kind."""
-    log_of(store).append(FAILING)
+    log_of(store).append(FAILED)
     log_of(store).append(QUARANTINED)
     log_of(store).append(RESTORED)
 

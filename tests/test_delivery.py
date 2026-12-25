@@ -8,7 +8,7 @@ import pytest
 from gregoreo.facts.domain import (
     Delivered,
     Delivery,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     ErrorValue,
     Labels,
@@ -132,12 +132,12 @@ def test_a_failing_notifier_logs_one_warning_per_outage(caplog: pytest.LogCaptur
 
 
 def test_a_restart_into_an_open_outage_logs_one_warning(caplog: pytest.LogCaptureFixture) -> None:
-    """The outage is open in the log, so no new DeliveryFailing: the new process
+    """The outage is open in the log, so no new DeliveryFailed: the new process
     still warns once, on its first failed round, then DEBUG."""
     medium = MemoryMedium()
     with open_memory_store(medium, [cpu_high()], FlakyNotifier(down=True)) as store:
         store.append(CPU, timestamp=1, value=1.0)
-        assert store.problems()  # delivery_failing is open
+        assert store.problems()  # delivery_failed is open
     caplog.clear()
     with (
         caplog.at_level(logging.DEBUG, logger="gregoreo.ingest.application.store"),
@@ -355,7 +355,7 @@ def test_a_round_with_no_receipts_and_no_progress_writes_nothing() -> None:
     [segment] = [n for n in medium.names() if n.startswith("wal/")]
     # After the segment's header, snapshot and snapshot end:
     rtypes = [rtype for _, rtype, _ in medium.open(segment).recover()][3:]
-    assert rtypes == [RecordType.CONFIG_APPLIED, RecordType.EVENTS, RecordType.DELIVERY_FAILING]
+    assert rtypes == [RecordType.CONFIG_APPLIED, RecordType.EVENTS, RecordType.DELIVERY_FAILED]
 
 
 def test_delivery_rounds_go_to_plain_projections_not_to_observers() -> None:
@@ -401,22 +401,22 @@ def _logged(medium: MemoryMedium) -> list[Any]:
 
 
 def _problem_facts(medium: MemoryMedium) -> list[Any]:
-    kinds = (Delivered, DeliveryFailing, DeliveryRestored)
+    kinds = (Delivered, DeliveryFailed, DeliveryRestored)
     return [r.event for r in _logged(medium) if isinstance(r.event, kinds)]
 
 
-def test_failing_then_recovering_delivery_writes_one_failing_and_one_restored() -> None:
+def test_failing_then_recovering_delivery_writes_one_failed_and_one_restored() -> None:
     medium, notifier = MemoryMedium(), FlakyNotifier(down=True)
     store = _store_on(medium, [cpu_high()], notifier)
     fired = store.append(CPU, timestamp=1, value=1.0)  # round 1 fails
     assert fired is not None
     store.deliver()  # round 2 fails
     store.deliver()  # round 3 fails
-    assert [p.kind for p in store.problems()] == ["delivery_failing"]
+    assert [p.kind for p in store.problems()] == ["delivery_failed"]
     notifier.down = False
     store.deliver()  # delivers
     assert store.problems() == ()
-    failing = DeliveryFailing(
+    failing = DeliveryFailed(
         "cpu_high",
         cpu_high().version,
         Labels.of({}),
@@ -425,19 +425,19 @@ def test_failing_then_recovering_delivery_writes_one_failing_and_one_restored() 
         7,
     )
     facts = _problem_facts(medium)
-    assert [type(f) for f in facts] == [DeliveryFailing, Delivered, DeliveryRestored]
+    assert [type(f) for f in facts] == [DeliveryFailed, Delivered, DeliveryRestored]
     assert facts[0] == failing
     assert facts[2] == DeliveryRestored(7)
 
 
-def test_a_round_that_sends_then_fails_writes_delivered_then_failing() -> None:
+def test_a_round_that_sends_then_fails_writes_delivered_then_failed() -> None:
     medium = MemoryMedium()
     checks = [cpu_high(), Check("cpu_very_high", CPU, threshold=0.95)]
     store = _store_on(medium, checks, FlakyNotifier(fail_on_calls=(2,)))
     fired = store.append(CPU, timestamp=1, value=1.0)
     assert fired is not None
-    records = [r for r in _logged(medium) if isinstance(r.event, (Delivered, DeliveryFailing))]
-    assert [type(r.event) for r in records] == [Delivered, DeliveryFailing]
+    records = [r for r in _logged(medium) if isinstance(r.event, (Delivered, DeliveryFailed))]
+    assert [type(r.event) for r in records] == [Delivered, DeliveryFailed]
     assert records[0].lsn < records[1].lsn
     sent, failed = records[0].event, records[1].event
     assert [d.check for d in sent.deliveries] == ["cpu_high"]
@@ -456,7 +456,7 @@ def test_a_failing_round_while_failing_writes_nothing_more() -> None:
     store.append(CPU, timestamp=1, value=1.0)
     store.append(CPU, timestamp=2, value=0.1)
     store.deliver()
-    assert [type(f) for f in _problem_facts(medium)] == [DeliveryFailing]
+    assert [type(f) for f in _problem_facts(medium)] == [DeliveryFailed]
 
 
 def test_a_healthy_round_with_no_problem_writes_no_fact() -> None:
@@ -474,15 +474,15 @@ def test_restored_is_written_by_a_round_with_nothing_pending() -> None:
     medium = MemoryMedium()
     store = _store_on(medium, (), FlakyNotifier(down=True))
     store.subscribe(cpu_high())
-    store.append(CPU, timestamp=1, value=1.0)  # fails: DeliveryFailing
-    assert [p.kind for p in store.problems()] == ["delivery_failing"]
+    store.append(CPU, timestamp=1, value=1.0)  # fails: DeliveryFailed
+    assert [p.kind for p in store.problems()] == ["delivery_failed"]
 
     medium = medium.crash()
     notifier = FlakyNotifier()
     store = _store_on(medium, (), notifier)
     assert (store.pending, notifier.calls) == ((), 0)
     assert store.problems() == ()
-    assert [type(f) for f in _problem_facts(medium)] == [DeliveryFailing, DeliveryRestored]
+    assert [type(f) for f in _problem_facts(medium)] == [DeliveryFailed, DeliveryRestored]
 
 
 def test_a_failing_closing_names_no_group() -> None:
@@ -495,7 +495,7 @@ def test_a_failing_closing_names_no_group() -> None:
     store = _store_on(medium, (), FlakyNotifier(down=True))  # the check goes
     [closing] = store.pending
     assert isinstance(closing, CheckRemoved)
-    [failed] = [f for f in _problem_facts(medium) if isinstance(f, DeliveryFailing)]
+    [failed] = [f for f in _problem_facts(medium) if isinstance(f, DeliveryFailed)]
     assert (failed.check, failed.version, failed.group, failed.lsn) == (
         "cpu_high",
         cpu_high().version,
@@ -534,7 +534,7 @@ def test_the_facts_are_audited_in_lsn_order_with_their_batch() -> None:
         "TransitionEntry",
         "CheckQuarantinedEntry",
         "DeliveredEntry",  # cpu_high went out
-        "DeliveryFailingEntry",  # cpu_very_high did not
+        "DeliveryFailedEntry",  # cpu_very_high did not
     ]
     assert [e.lsn for e in entries] == sorted(e.lsn for e in entries)
     assert {e.lsn for e in entries[1:5]} == {poisoned}
@@ -547,7 +547,7 @@ def test_the_facts_are_audited_in_lsn_order_with_their_batch() -> None:
 def _failing_scenario(medium: MemoryMedium) -> None:
     notifier = FlakyNotifier(down=True)
     store = _store_on(medium, [cpu_high()], notifier)
-    store.append(CPU, timestamp=1, value=1.0)  # fails: DeliveryFailing
+    store.append(CPU, timestamp=1, value=1.0)  # fails: DeliveryFailed
     store.append(CPU, timestamp=2, value=0.1)  # fails again: no fact
     notifier.down = False
     store.deliver()  # Delivered, then DeliveryRestored
@@ -558,16 +558,16 @@ def test_a_crash_appending_a_delivery_fact_stops_the_store() -> None:
     # append raises (for_each_failure refuses a scenario that swallows it),
     # and the log holds a prefix of the uncrashed run's, each fact once or
     # not at all. A restart then takes delivery's state from the last fact:
-    # with its notifier down it writes a DeliveryFailing only if none is
+    # with its notifier down it writes a DeliveryFailed only if none is
     # open, so the facts still alternate, and its problem is open exactly
-    # when the last one is a DeliveryFailing.
+    # when the last one is a DeliveryFailed.
     whole = MemoryMedium()
     _failing_scenario(whole)
     every = _logged(whole)
     assert [
-        type(r.event) for r in every if isinstance(r.event, (DeliveryFailing, DeliveryRestored))
+        type(r.event) for r in every if isinstance(r.event, (DeliveryFailed, DeliveryRestored))
     ] == [
-        DeliveryFailing,
+        DeliveryFailed,
         DeliveryRestored,
     ]
 
@@ -579,16 +579,16 @@ def test_a_crash_appending_a_delivery_fact_stops_the_store() -> None:
         facts = [
             type(e)
             for e in _problem_facts(medium)
-            if isinstance(e, (DeliveryFailing, DeliveryRestored))
+            if isinstance(e, (DeliveryFailed, DeliveryRestored))
         ]
-        assert facts == [DeliveryFailing, DeliveryRestored, DeliveryFailing][: len(facts)]
+        assert facts == [DeliveryFailed, DeliveryRestored, DeliveryFailed][: len(facts)]
         assert [p.kind for p in store.problems()] == (
-            ["delivery_failing"] if facts[-1:] == [DeliveryFailing] else []
+            ["delivery_failed"] if facts[-1:] == [DeliveryFailed] else []
         )
 
     # A new log's catalog (header, end), audit header and segment start
     # (header, snapshot, end): 6. Then the config, two samples,
-    # DeliveryFailing, Delivered, DeliveryRestored: 6, plus the series'
+    # DeliveryFailed, Delivered, DeliveryRestored: 6, plus the series'
     # catalog entry and the audit's 5 appends, one after each write that
     # had something to audit.
     assert for_each_failure(_failing_scenario, check) == 6 + 6 + 1 + 5

@@ -12,7 +12,7 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     Recorded,
@@ -116,7 +116,7 @@ class Log(ReadableLog, Protocol):
             SeriesDropped,
             ScrapersConfigApplied,
             CheckQuarantined,
-            DeliveryFailing,
+            DeliveryFailed,
             DeliveryRestored,
             SegmentCompacted,
         )
@@ -237,7 +237,7 @@ class EventLog[Encoded](Log, Protocol):
     SeriesDropped of some of the series, in ID order (docs/adr/0030), and a
     note too big to leave room for a single series in any record is
     ValueError before anything is written; a ScrapersConfigApplied as one; a
-    CheckQuarantined, DeliveryFailing or DeliveryRestored as one, or
+    CheckQuarantined, DeliveryFailed or DeliveryRestored as one, or
     ValueError before anything is written if it doesn't fit one record; a
     SegmentCompacted as one, or ValueError before anything is written if it
     names no closed segment of the manifest, or one compacted already, or

@@ -93,8 +93,8 @@ ROWS = {
     "check_quarantined": _part(
         FACTS, "CheckQuarantinedRow", f"{HEAD} identity failed_lsn failure error", HEAD_OPTIONAL
     ),
-    "delivery_failing": _part(
-        FACTS, "DeliveryFailingRow", f"{HEAD} notification error", HEAD_OPTIONAL
+    "delivery_failed": _part(
+        FACTS, "DeliveryFailedRow", f"{HEAD} notification error", HEAD_OPTIONAL
     ),
     "delivery_restored": _part(FACTS, "DeliveryRestoredRow", HEAD, HEAD_OPTIONAL),
 }
@@ -118,7 +118,7 @@ PARTS = {
     "ScrapersConfigObject": _part(
         FACTS, "ScrapersConfigObject", "cluster_label replica_label failover_timeout_ms"
     ),
-    "FailingNotification": _part(FACTS, "FailingNotification", "identity group lsn"),
+    "FailedNotification": _part(FACTS, "FailedNotification", "identity group lsn"),
     "ProblemRow": _part(
         "facts.domain.status_json", "ProblemRow", "id kind subject since cause error"
     ),
@@ -197,7 +197,7 @@ NESTED: dict[str, dict[str, tuple[str, str]]] = {
     "scraping_leader_changed": {"sample": ("InputSample", "one")},
     "scrapers_config_applied": {"config": ("ScrapersConfigObject", "one")},
     "check_quarantined": {"failure": ("FailureObject", "one")},
-    "delivery_failing": {"notification": ("FailingNotification", "one")},
+    "delivery_failed": {"notification": ("FailedNotification", "one")},
     "Change": {"difference": ("Difference", "list")},
     "ProblemRow": {"since": ("ProblemSince", "one"), "cause": ("ProblemCause", "one")},
     "EvidenceAnswer": {

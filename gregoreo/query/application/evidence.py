@@ -56,8 +56,8 @@ the fact to this episode:
 
 - `"cause"`: because of this alert. It names it (its transitions, its
   removal, the config of its version change, a quarantine of its identity,
-  a DeliveryFailing naming one of its decisions) or ends a problem that
-  named it (the DeliveryRestored after that DeliveryFailing).
+  a DeliveryFailed naming one of its decisions) or ends a problem that
+  named it (the DeliveryRestored after that DeliveryFailed).
 - `"context"`: because it happened while the alert was open. A scraping leader
   change joins every open episode of the shard; it is often why an alert
   closed, but it is about none of them.
@@ -90,7 +90,7 @@ from gregoreo.query.application.facts import (
     Clock,
     ConfigAppliedRow,
     DeliveredRow,
-    DeliveryFailingRow,
+    DeliveryFailedRow,
     DeliveryRestoredRow,
     Difference,
     DropObject,
@@ -237,7 +237,7 @@ type EpisodeFact = (
     | ScrapingLeaderChangedRow
     | ScrapersConfigAppliedRow
     | CheckQuarantinedRow
-    | DeliveryFailingRow
+    | DeliveryFailedRow
     | DeliveryRestoredRow
 )
 """A row among an episode's facts: a config there is an EpisodeConfigRow."""
@@ -522,7 +522,7 @@ def _closed(episode: Episode) -> Closed | None:
     if episode.closed_by is None:
         return None
     # The closing fact: the transition or removal at the closing LSN. Not
-    # simply the last fact: a closed episode still takes the DeliveryFailing
+    # simply the last fact: a closed episode still takes the DeliveryFailed
     # that names its closing decision, and the DeliveryRestored after it.
     # Searched from the end, where it is; a removal and a transition never
     # share a closing LSN (a version change at a removal's LSN reopens it).
@@ -593,7 +593,7 @@ def blocked_by(view: ShardView, episode: Episode) -> BlockedBy | None:
     the claim then names a fact this episode does not hold, which is why it
     names it.
 
-    `fact` is the DeliveryFailing's LSN, which is also the problem's id
+    `fact` is the DeliveryFailed's LSN, which is also the problem's id
     (Problem.id is its opening fact's LSN), so one key names both. Options
     were a `problem` key beside it (always equal to `fact`: two keys a reader
     must check agree) or one.
@@ -606,7 +606,7 @@ def blocked_by(view: ShardView, episode: Episode) -> BlockedBy | None:
     counts) is not reproduced in these answers: those are the store's numbers now,
     computed from its pending queue, which no fact the view keeps holds.
     """
-    # The DeliveryFailing that opened the open delivery problem, as the view
+    # The DeliveryFailed that opened the open delivery problem, as the view
     # holds it (its LSN is the problem's id); None while delivery works.
     entry = view.outage()
     if entry is None:

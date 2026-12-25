@@ -13,7 +13,7 @@ spans.
   held it,
   "removed" after a removal closed it;
 - events: the decisions (with their inputs), the deliveries (with how
-  often each went out), delivery failing and restored, quarantines, and
+  often each went out), delivery failed and restored, quarantines, and
   scraping leader changes (muted: context, not cause).
 
 Where a fact lands on a data-time axis. A transition carries data time; a
@@ -467,8 +467,8 @@ def events(
             elif row["kind"] == "check_quarantined":
                 what = f"quarantined {row['identity']}: {row['error']}"
                 out.append((t, KIND_ICONS[row["kind"]], YELLOW, _fact_title(row, what), row))
-            elif row["kind"] == "delivery_failing":
-                what = f"delivery failing: {row['error']}"
+            elif row["kind"] == "delivery_failed":
+                what = f"delivery failed: {row['error']}"
                 out.append((t, KIND_ICONS[row["kind"]], PROBLEM, _fact_title(row, what), row))
             elif row["kind"] == "delivery_restored":
                 said = _fact_title(row, "delivery restored")

@@ -40,7 +40,7 @@ HOSTS = 4
 # Fires on every host from batch 1 on (batch n's value is n), and each
 # phase brings new hosts, so every run between kills writes new alert
 # transitions. With ingest's Refusing notifier they stay pending: the kills
-# land among transition audits, DeliveryFailing facts and check-state
+# land among transition audits, DeliveryFailed facts and check-state
 # snapshots at rolls, not only among samples. Options were no check (what
 # the runs had: none of those records was ever cut) or one that also
 # resolves (the values only grow, so a threshold can't, and a second check

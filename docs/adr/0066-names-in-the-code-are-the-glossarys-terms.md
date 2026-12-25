@@ -1,6 +1,8 @@
 # 66. Names in the code are the glossary's terms
 
-- Status: Accepted
+- Status: Accepted;
+  amended 2026-12-25 by [0038](0038-problems-are-facts.md):
+  `DeliveryFailing` is now `DeliveryFailed`
 - Date: 2026-12-18
 - Amends: [0064](0064-a-check-has-no-type-and-a-removed-check-is-removed.md)
   (its rename list: "`ThresholdState` becomes `CheckState`" is superseded

@@ -18,7 +18,7 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     Delivered,
     Delivery,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     DropReason,
@@ -42,14 +42,14 @@ from gregoreo.facts.infrastructure.event_log import (
     HASH_SIZE,
     RecordType,
     decode_check_quarantined,
-    decode_delivery_failing,
+    decode_delivery_failed,
     decode_delivery_restored,
     decode_record,
     decode_scrapers_config_applied,
     decode_segment_compacted,
     decode_series_dropped,
     encode_check_quarantined,
-    encode_delivery_failing,
+    encode_delivery_failed,
     encode_delivery_restored,
     encode_events,
     encode_scrapers_config_applied,
@@ -547,7 +547,7 @@ def test_problem_codes_are_the_ones_the_plan_fixes() -> None:
     # Stored codes: changing one would change what an existing log means.
     assert (
         RecordType.CHECK_QUARANTINED,
-        RecordType.DELIVERY_FAILING,
+        RecordType.DELIVERY_FAILED,
         RecordType.DELIVERY_RESTORED,
     ) == (18, 19, 20)
 
@@ -751,23 +751,23 @@ QUARANTINED = [
         "", 0, QuarantineCause(Labels(()), 2**64 - 1, float("inf"), 0), ERROR, 2**63 - 1
     ),
 ]
-FAILING = [
-    DeliveryFailing("cpu", "1", CPU, 4096, ERROR, 1_700_000_000_000),
+FAILED = [
+    DeliveryFailed("cpu", "1", CPU, 4096, ERROR, 1_700_000_000_000),
     # A removed check's closing: no group, as Delivery.group (docs/adr/0026).
-    DeliveryFailing("cpu", "1", None, 4096, ERROR, 1),
-    DeliveryFailing("", "", Labels(()), 2**64 - 1, ErrorValue("OSError", "ü" * 512), -(2**63)),
+    DeliveryFailed("cpu", "1", None, 4096, ERROR, 1),
+    DeliveryFailed("", "", Labels(()), 2**64 - 1, ErrorValue("OSError", "ü" * 512), -(2**63)),
 ]
 RESTORED = [DeliveryRestored(1_700_000_000_000), DeliveryRestored(-(2**63))]
 
 
 def _pack_problem(
-    event: CheckQuarantined | DeliveryFailing | DeliveryRestored,
+    event: CheckQuarantined | DeliveryFailed | DeliveryRestored,
 ) -> Sequence[tuple[int, bytes, DomainEvent]]:
     """pack_fact of a problem fact of any kind: its type variable takes one at a time."""
     match event:
         case CheckQuarantined():
             return pack_fact(event)
-        case DeliveryFailing():
+        case DeliveryFailed():
             return pack_fact(event)
         case DeliveryRestored():
             return pack_fact(event)
@@ -781,12 +781,12 @@ HUGE = Labels.of({"a": "x" * 40_000, "b": "x" * 40_000})
     ("rtype", "event"),
     [
         *((RecordType.CHECK_QUARANTINED, e) for e in QUARANTINED),
-        *((RecordType.DELIVERY_FAILING, e) for e in FAILING),
+        *((RecordType.DELIVERY_FAILED, e) for e in FAILED),
         *((RecordType.DELIVERY_RESTORED, e) for e in RESTORED),
     ],
 )
 def test_a_problem_fact_round_trips(
-    rtype: int, event: CheckQuarantined | DeliveryFailing | DeliveryRestored
+    rtype: int, event: CheckQuarantined | DeliveryFailed | DeliveryRestored
 ) -> None:
     [(written_type, payload, part)] = _pack_problem(event)
     assert (written_type, part) == (rtype, event)  # one record, never split
@@ -819,7 +819,7 @@ def test_problem_facts_go_into_a_segment_like_any_other_fact() -> None:
     log = LogWriter(m, 4096)
     list(log.recover()[1])
     log.finish_recovery()
-    written = [*log.append(QUARANTINED[2]), *log.append(FAILING[1]), *log.append(RESTORED[1])]
+    written = [*log.append(QUARANTINED[2]), *log.append(FAILED[1]), *log.append(RESTORED[1])]
     log.close()
     log = LogWriter(m.crash(), 4096)
     try:
@@ -845,9 +845,9 @@ def test_check_quarantined_is_laid_out_as_documented() -> None:
     )
 
 
-def test_delivery_failing_and_restored_are_laid_out_as_documented() -> None:
-    event = DeliveryFailing("c", "v", Labels.of({"a": "b"}), 4, ErrorValue("E", "m"), 9)
-    assert encode_delivery_failing(event) == (
+def test_delivery_failed_and_restored_are_laid_out_as_documented() -> None:
+    event = DeliveryFailed("c", "v", Labels.of({"a": "b"}), 4, ErrorValue("E", "m"), 9)
+    assert encode_delivery_failed(event) == (
         struct.pack("<qQB", 9, 4, 0)
         + _str(b"c")
         + _str(b"v")
@@ -857,8 +857,8 @@ def test_delivery_failing_and_restored_are_laid_out_as_documented() -> None:
         + _str(b"E")
         + _str(b"m")
     )
-    closing = DeliveryFailing("c", "v", None, 4, ErrorValue("E", "m"), 9)
-    assert encode_delivery_failing(closing) == (
+    closing = DeliveryFailed("c", "v", None, 4, ErrorValue("E", "m"), 9)
+    assert encode_delivery_failed(closing) == (
         struct.pack("<qQB", 9, 4, 1) + _str(b"c") + _str(b"v") + _str(b"E") + _str(b"m")
     )
     assert encode_delivery_restored(DeliveryRestored(9)) == struct.pack("<q", 9)
@@ -872,17 +872,17 @@ def test_delivery_failing_and_restored_are_laid_out_as_documented() -> None:
         (CheckQuarantined("c", 0, None, ERROR, 2**63), "can't be encoded"),
         (CheckQuarantined("c", 0, QuarantineCause(CPU, -1, 0.0, 0), ERROR, 0), "can't be encoded"),
         (CheckQuarantined("c", -1, QuarantineCause(CPU, 0, 0.0, -1), ERROR, 0), "can't be encoded"),
-        (DeliveryFailing("c", "v", CPU, -1, ERROR, 0), "can't be encoded"),
-        (DeliveryFailing("c", "v", CPU, 0, ERROR, 2**63), "can't be encoded"),
-        (DeliveryFailing("c", "v" * 0x10000, CPU, 0, ERROR, 0), "string too long"),
+        (DeliveryFailed("c", "v", CPU, -1, ERROR, 0), "can't be encoded"),
+        (DeliveryFailed("c", "v", CPU, 0, ERROR, 2**63), "can't be encoded"),
+        (DeliveryFailed("c", "v" * 0x10000, CPU, 0, ERROR, 0), "string too long"),
         (DeliveryRestored(2**63), "can't be encoded"),
         (CheckQuarantined("c", 0, QuarantineCause(HUGE, 0, 0.0, 0), ERROR, 0), "exceeds a record"),
-        (DeliveryFailing("c", "v", None, -1, ERROR, 0), "can't be encoded"),
-        (DeliveryFailing("c", "v", HUGE, 0, ERROR, 0), "exceeds a record"),
+        (DeliveryFailed("c", "v", None, -1, ERROR, 0), "can't be encoded"),
+        (DeliveryFailed("c", "v", HUGE, 0, ERROR, 0), "exceeds a record"),
     ],
 )
 def test_a_problem_fact_that_cannot_be_written_is_refused(
-    event: CheckQuarantined | DeliveryFailing | DeliveryRestored, match: str
+    event: CheckQuarantined | DeliveryFailed | DeliveryRestored, match: str
 ) -> None:
     # ValueError before anything is written, as for every other fact.
     with pytest.raises(ValueError, match=match):
@@ -906,7 +906,7 @@ def _quarantined(
     return body + (error if error is not None else _str(b"E") + _str(b"m")) + tail
 
 
-def _failing(
+def _failed(
     labels: bytes | None = None, tail: bytes = b"", error: bytes | None = None, kind: int = 0
 ) -> bytes:
     return (
@@ -926,10 +926,10 @@ def test_the_controls_for_the_damaged_problem_facts_are_valid() -> None:
     assert decode_check_quarantined(_quarantined(flag=0)) == CheckQuarantined(
         "c", 4, None, ErrorValue("E", "m"), 9
     )
-    assert decode_delivery_failing(_failing()) == DeliveryFailing(
+    assert decode_delivery_failed(_failed()) == DeliveryFailed(
         "c", "v", Labels(()), 4, ErrorValue("E", "m"), 9
     )
-    assert decode_delivery_failing(_failing(kind=1)) == DeliveryFailing(
+    assert decode_delivery_failed(_failed(kind=1)) == DeliveryFailed(
         "c", "v", None, 4, ErrorValue("E", "m"), 9
     )
     assert decode_delivery_restored(struct.pack("<q", 9)) == DeliveryRestored(9)
@@ -974,32 +974,32 @@ _TYPE_TOO_LONG = _str(b"E" * 129) + _str(b"m")
             "quarantine record not as we write them: .*type longer than 128",
         ),
         (
-            RecordType.DELIVERY_FAILING,
-            _failing(error=_TYPE_TOO_LONG),
-            "delivery failing record not as we write them: .*type longer than 128",
+            RecordType.DELIVERY_FAILED,
+            _failed(error=_TYPE_TOO_LONG),
+            "delivery failed record not as we write them: .*type longer than 128",
         ),
         (
             RecordType.CHECK_QUARANTINED,
             _quarantined(cause=struct.pack("<QdQ", 3, 0.5, 5)),
             "quarantine record not as we write them: cause at LSN 5, not at the failed LSN 4",
         ),
-        (RecordType.DELIVERY_FAILING, _failing()[:16], "^truncated delivery failing record$"),
-        (RecordType.DELIVERY_FAILING, _failing(kind=2), "bad delivery failing kind 2"),
+        (RecordType.DELIVERY_FAILED, _failed()[:16], "^truncated delivery failed record$"),
+        (RecordType.DELIVERY_FAILED, _failed(kind=2), "bad delivery failed kind 2"),
         # A closing with a group after it: read as the error, its count's
         # bytes are an empty type and a message cut short.
         (
-            RecordType.DELIVERY_FAILING,
-            _failing(kind=1, labels=struct.pack("<I", 0)),
-            "trailing bytes in delivery failing",
+            RecordType.DELIVERY_FAILED,
+            _failed(kind=1, labels=struct.pack("<I", 0)),
+            "trailing bytes in delivery failed",
         ),
-        (RecordType.DELIVERY_FAILING, _failing(labels=_UNSORTED), "labels not sorted"),
-        (RecordType.DELIVERY_FAILING, _failing(labels=b"\x01", error=b""), "truncated labels"),
-        (RecordType.DELIVERY_FAILING, _failing(error=b""), "truncated string"),
-        (RecordType.DELIVERY_FAILING, _failing(tail=b"\x00"), "trailing bytes in delivery failing"),
+        (RecordType.DELIVERY_FAILED, _failed(labels=_UNSORTED), "labels not sorted"),
+        (RecordType.DELIVERY_FAILED, _failed(labels=b"\x01", error=b""), "truncated labels"),
+        (RecordType.DELIVERY_FAILED, _failed(error=b""), "truncated string"),
+        (RecordType.DELIVERY_FAILED, _failed(tail=b"\x00"), "trailing bytes in delivery failed"),
         (
-            RecordType.DELIVERY_FAILING,
-            _failing(error=_TOO_LONG),
-            "delivery failing record not as we write them: .*longer than 512",
+            RecordType.DELIVERY_FAILED,
+            _failed(error=_TOO_LONG),
+            "delivery failed record not as we write them: .*longer than 512",
         ),
         (RecordType.DELIVERY_RESTORED, b"\x00" * 7, "^truncated delivery restored record$"),
         (RecordType.DELIVERY_RESTORED, b"\x00" * 9, "trailing bytes in delivery restored"),

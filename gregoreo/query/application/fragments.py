@@ -21,8 +21,8 @@ to bottom (docs/adr/0045, the status board):
   threshold, since when, and whether anyone was told (✓ or ✗);
 - `#timeline`: the facts that belong to no one check or alert (ShardView),
   newest first, `PAGE_ROWS` of them, older pages on demand
-  (`/fragments/timeline?before=LSN`); a run of a delivery failing and
-  being restored, again and again, collapsed into one line that opens to
+  (`/fragments/timeline?before=LSN`); a run of delivery failed and
+  restored, again and again, collapsed into one line that opens to
   every one of its facts.
 
 Why server-rendered fragments swapped by htmx over SSE, not a client app
@@ -51,7 +51,7 @@ from gregoreo.facts.domain.audit import (
     CheckRemovedEntry,
     ConfigEntry,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
     PhaseEntry,
@@ -142,7 +142,7 @@ _BOARD = (
     CheckRemovedEntry,
     ConfigEntry,
     CheckQuarantinedEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     DeliveredEntry,
 )
@@ -266,12 +266,12 @@ def problems_section(model: BoardModel) -> str:
         since = time_html(problem.since_at, "wall")
         key = f' data-key="p-{esc(answer["id"])}"'
         error = f'<div class="err">{esc(answer["error"])}</div>'
-        if answer["kind"] == "delivery_failing":
+        if answer["kind"] == "delivery_failed":
             owed = model["owed"]
             banners.append(
-                f'<div class="banner failing" data-problem="delivery_failing"{key}'
+                f'<div class="banner failed" data-problem="delivery_failed"{key}'
                 f' data-owed="{owed}">'
-                f'<div class="what">{icon("bell-off")}delivery failing</div>'
+                f'<div class="what">{icon("bell-off")}delivery failed</div>'
                 f'<div class="impact"><b>{owed}</b> notification{"" if owed == 1 else "s"}'
                 " owed</div>"
                 f'<div class="since">since {since}</div>{error}'
@@ -436,7 +436,7 @@ def _oob(fragment: str) -> str:
     return f'{name} hx-swap-oob="true" {rest}'
 
 
-_RUN_KIND = {DeliveryFailingEntry: "delivery_failing", DeliveryRestoredEntry: "delivery_restored"}
+_RUN_KIND = {DeliveryFailedEntry: "delivery_failed", DeliveryRestoredEntry: "delivery_restored"}
 
 
 def delta_fragments(
@@ -530,7 +530,7 @@ def delta_fragments(
                 return [(entry.check, None)]
             case CheckQuarantinedEntry():
                 return [(check_name(entry.fact.identity), None)]
-            case DeliveryFailingEntry():
+            case DeliveryFailedEntry():
                 return [(entry.fact.check, entry.fact.group)]
             case DeliveredEntry():
                 return list(dict.fromkeys((d.check, d.group) for d in entry.delivered.deliveries))

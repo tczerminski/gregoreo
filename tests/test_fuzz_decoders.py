@@ -33,7 +33,7 @@ from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
     Delivery,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     DropReason,
@@ -59,7 +59,7 @@ from gregoreo.facts.domain.audit import (
     ConfigEntry,
     DecidingSample,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     DropCause,
     OperatorDropEntry,
@@ -144,7 +144,7 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_check_quarantined,
     encode_config,
     encode_delivered,
-    encode_delivery_failing,
+    encode_delivery_failed,
     encode_delivery_restored,
     encode_events,
     encode_retention_forced,
@@ -222,8 +222,8 @@ def _encode(events: Sequence[DomainEvent]) -> bytes:
         return encode_scrapers_config_applied(events[0])
     if len(events) == 1 and isinstance(events[0], CheckQuarantined):
         return encode_check_quarantined(events[0])
-    if len(events) == 1 and isinstance(events[0], DeliveryFailing):
-        return encode_delivery_failing(events[0])
+    if len(events) == 1 and isinstance(events[0], DeliveryFailed):
+        return encode_delivery_failed(events[0])
     if len(events) == 1 and isinstance(events[0], DeliveryRestored):
         return encode_delivery_restored(events[0])
     entries = (
@@ -830,12 +830,12 @@ def test_a_valid_check_quarantined_record_round_trips(
 
 
 @given(st.text(max_size=6), st.text(max_size=6), st.none() | _PROBLEM_LABELS, _U64, _ERRORS, _I64)
-def test_a_valid_delivery_failing_record_round_trips(
+def test_a_valid_delivery_failed_record_round_trips(
     check: str, version: str, group: Labels | None, lsn: int, error: ErrorValue, at: int
 ) -> None:
-    event = DeliveryFailing(check, version, group, lsn, error, at)
-    payload = encode_delivery_failing(event)
-    assert [r.event for r in decode_record(_LSN, RecordType.DELIVERY_FAILING, payload)] == [event]
+    event = DeliveryFailed(check, version, group, lsn, error, at)
+    payload = encode_delivery_failed(event)
+    assert [r.event for r in decode_record(_LSN, RecordType.DELIVERY_FAILED, payload)] == [event]
 
 
 @given(_I64)
@@ -930,8 +930,8 @@ def test_check_quarantined_shaped_payload_decodes_exactly_or_is_corruption(paylo
 
 
 @st.composite
-def _failing_payload(draw: st.DrawFn) -> bytes:
-    """Bytes shaped like a DELIVERY_FAILING payload: AT|LSN|KIND, CHECK, VERSION, the
+def _failed_payload(draw: st.DrawFn) -> bytes:
+    """Bytes shaped like a DELIVERY_FAILED payload: AT|LSN|KIND, CHECK, VERSION, the
     GROUP for KIND 0, then the error.
 
     A kind past 1, with or without a group after it, so a decoder reading
@@ -946,9 +946,9 @@ def _failing_payload(draw: st.DrawFn) -> bytes:
     return _cut_or_tail(draw, data + _raw_error(draw))
 
 
-@given(_failing_payload())
-def test_delivery_failing_shaped_payload_decodes_exactly_or_is_corruption(payload: bytes) -> None:
-    _decodes_exactly_or_refuses(payload, RecordType.DELIVERY_FAILING)
+@given(_failed_payload())
+def test_delivery_failed_shaped_payload_decodes_exactly_or_is_corruption(payload: bytes) -> None:
+    _decodes_exactly_or_refuses(payload, RecordType.DELIVERY_FAILED)
 
 
 # --- decisions in an EVENTS record --------------------------------------------
@@ -1527,7 +1527,7 @@ _REMOVALS = st.builds(CheckRemoved, _TEXT, _TEXT, _I64)
 @st.composite
 def _problems(
     draw: st.DrawFn, below: int
-) -> tuple[Recorded[CheckQuarantined] | Recorded[DeliveryFailing], ...]:
+) -> tuple[Recorded[CheckQuarantined] | Recorded[DeliveryFailed], ...]:
     """Open problems as a snapshot at LSN `below` holds them: one per kind and
     subject (quarantines of distinct identities, at most one failing
     delivery), each opened by a fact below the snapshot, a quarantine's
@@ -1562,12 +1562,12 @@ def _problems(
         )
         return CheckQuarantined(identity, failed_lsn, cause, draw(_ERRORS), draw(_I64))
 
-    problems: list[Recorded[CheckQuarantined] | Recorded[DeliveryFailing]] = []
+    problems: list[Recorded[CheckQuarantined] | Recorded[DeliveryFailed]] = []
     for lsn, identity in zip(lsns, kinds, strict=True):
         if identity is None:
             group = draw(st.none() | _PROBLEM_LABELS)
             check, version = draw(_TEXT), draw(_TEXT)
-            failing = DeliveryFailing(check, version, group, draw(_U64), draw(_ERRORS), draw(_I64))
+            failing = DeliveryFailed(check, version, group, draw(_U64), draw(_ERRORS), draw(_I64))
             problems.append(Recorded(lsn, failing))
         else:
             problems.append(Recorded(lsn, quarantine(identity, draw(st.integers(0, lsn - 1)))))
@@ -2046,10 +2046,10 @@ _AUDIT_ENTRIES = st.one_of(
         ),
     ),
     st.builds(
-        DeliveryFailingEntry,
+        DeliveryFailedEntry,
         _U64,
         st.builds(
-            DeliveryFailing,
+            DeliveryFailed,
             st.text(max_size=6),
             st.text(max_size=6),
             st.none() | _PROBLEM_LABELS,
@@ -3635,7 +3635,7 @@ def _port_problems(draw: st.DrawFn) -> port.ProblemOpen:
     fact = draw(_PORT_U64)
     problem = Problem(
         id=fact,
-        kind=draw(st.sampled_from(["check_quarantined", "delivery_failing"])),
+        kind=draw(st.sampled_from(["check_quarantined", "delivery_failed"])),
         subject=draw(_PORT_TEXT),
         since_lsn=fact,
         since_at=draw(_PORT_TIME),

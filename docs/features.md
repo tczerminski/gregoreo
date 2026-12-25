@@ -402,7 +402,7 @@ quarantines the check at the LSN the fact names, so even an environmental
 error (out of memory, say) that does not repeat leaves the same state. The
 check's open alerts stay open, quarantined, since nothing closes them; they close
 when a config drops the check. A notifier that keeps failing is a fact too
-(`DeliveryFailing`, then `DeliveryRestored`), and delivery still never
+(`DeliveryFailed`, then `DeliveryRestored`), and delivery still never
 skips. Errors in the series registry stay fatal: they mean the log itself
 is inconsistent (ADR [0007](adr/0007-quarantine.md)).
 
@@ -528,7 +528,7 @@ uv run python -m gregoreo ingest --config config --data data --socket run/port
 - **No notifier yet, on purpose.** `ingest` runs with a notifier that
   refuses every delivery. Alerts are decided and written to the audit with
   their deciding samples, and stay pending; the gateway's `/status`
-  answers 503 with `delivery_failing`.
+  answers 503 with `delivery_failed`.
   Nothing is marked delivered to nobody, so once a real notifier exists,
   everything still owed goes out (ADR 0039).
 
@@ -724,7 +724,7 @@ journal, one compact JSON line each, synced line by line. It polls every
 200 ms and resumes after the journal's last complete line, so a restart
 neither repeats nor skips a notification (a torn last line is journaled
 again). It reports no `Delivered` to `ingest` yet, so `ingest`'s own
-delivery keeps refusing and `/status` keeps saying `delivery_failing`. The
+delivery keeps refusing and `/status` keeps saying `delivery_failed`. The
 journal's lines and the resume rule:
 [gregoreo/deliver/docs/journal.md](../gregoreo/deliver/docs/journal.md).
 

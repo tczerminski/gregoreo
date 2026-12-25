@@ -37,7 +37,7 @@ from gregoreo.facts.domain.audit import (
     ConfigEntry,
     DecidingSample,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     DropCause,
     OperatorDropEntry,
@@ -128,8 +128,8 @@ class ScrapersConfigObject(TypedDict):
     failover_timeout_ms: int
 
 
-class FailingNotification(TypedDict):
-    """The notification a `delivery_failing` row names."""
+class FailedNotification(TypedDict):
+    """The notification a `delivery_failed` row names."""
 
     identity: str
     group: LabelsObject | None
@@ -257,9 +257,9 @@ class CheckQuarantinedRow(FactHead):
 
 
 @final
-class DeliveryFailingRow(FactHead):
-    kind: Literal["delivery_failing"]
-    notification: FailingNotification
+class DeliveryFailedRow(FactHead):
+    kind: Literal["delivery_failed"]
+    notification: FailedNotification
     error: str
 
 
@@ -280,7 +280,7 @@ type FactRow = (
     | ScrapingLeaderChangedRow
     | ScrapersConfigAppliedRow
     | CheckQuarantinedRow
-    | DeliveryFailingRow
+    | DeliveryFailedRow
     | DeliveryRestoredRow
 )
 """An audit entry as a row: one type per kind, told apart by `kind`."""
@@ -476,9 +476,9 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
                 "failure": failure_object(quarantined.cause),
                 "error": error_text(quarantined.error),
             }
-        case DeliveryFailingEntry(fact=failing):
+        case DeliveryFailedEntry(fact=failing):
             return {
-                "kind": "delivery_failing",
+                "kind": "delivery_failed",
                 **_head(failing.at, "wall"),
                 "notification": {
                     "identity": identity(failing.check, failing.version),

@@ -40,8 +40,8 @@ from typing import Any
 
 import pytest
 
-from gregoreo.facts.domain import DeliveryFailing, Labels
-from gregoreo.facts.domain.audit import DeliveryFailingEntry
+from gregoreo.facts.domain import DeliveryFailed, Labels
+from gregoreo.facts.domain.audit import DeliveryFailedEntry
 from gregoreo.query.application.fragments import PAGE_ROWS, delta_fragments
 from gregoreo.query.application.timeline_html import timeline_page
 from gregoreo.query.domain.episodes import group_key
@@ -371,14 +371,14 @@ def raw_text(node: Node) -> str:
     return "".join(c if isinstance(c, str) else raw_text(c) for c in node.children)
 
 
-FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30))
+FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
 
 
 def a_delta() -> tuple[str, list[dict[str, Any]], set[str]]:
     """The page before a delivery failed, the delta that says it did, and the
     keys of the rows whose words that delta changes (or that are new)."""
     before = page_of(folded(config(1, "cpu@v1"), firing(2))[0])
-    view, rows = folded(config(1, "cpu@v1"), firing(2), FAILING)
+    view, rows = folded(config(1, "cpu@v1"), firing(2), FAILED)
     fragments = delta_fragments(view, rows)
     old = {n.attrs["data-key"]: raw_text(n) for n in tree(before).having("data-key")}
     changed: set[str] = set()
@@ -591,11 +591,11 @@ def test_a_hostile_check_name_is_matched_whole(board: Board) -> None:  # noqa: F
 
 def _deltas() -> dict[str, str]:
     """A delta of each kind the status page's stream sends: the board's
-    sections (a delivery failing), new timeline rows prepended, rows pushed
+    sections (a failed delivery), new timeline rows prepended, rows pushed
     out of the shard timeline deleted by id (with the older pages' list and
     the button), the whole list sent again (a run cut), and a reset."""
     _, board_sections, _ = a_delta()
-    view, rows = folded(config(1, "cpu@v1"), firing(2), FAILING)
+    view, rows = folded(config(1, "cpu@v1"), firing(2), FAILED)
     shown = delta_fragments(view, rows)
     assert 'hx-swap-oob="true"' in shown, shown
     assert board_sections, shown

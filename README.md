@@ -193,7 +193,7 @@ curl http://127.0.0.1:8428/status
 
 The check fired. `ingest` has no notifier yet, on purpose: the sample is
 in the log, the decision in `data/audit.log` with that sample, and the
-notification stays owed. `/status` answers 503 with `delivery_failing` and
+notification stays owed. `/status` answers 503 with `delivery_failed` and
 an `impact` of `1 notification pending, oldest from LSN …`. Nothing is
 marked delivered to nobody. The terminal of `ingest` shows a WARNING, "notifier
 failed; 1 transition(s) stay pending", with a traceback: that is the
@@ -247,7 +247,7 @@ definitions
   cpu_high@8b615c7d2c33f3ed  {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 facts
   LSN 275  transition (cause)  data time 2026-12-14T13:36:22.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1797255382000}] drop=null
-  LSN 398  delivery_failing (cause)  wall time 2026-12-14T13:36:22.162Z  notification={"identity": "cpu_high@8b615c7d2c33f3ed", "group": {}, "lsn": 275} error="NotifierUnavailable: no notifier is configured"
+  LSN 398  delivery_failed (cause)  wall time 2026-12-14T13:36:22.162Z  notification={"identity": "cpu_high@8b615c7d2c33f3ed", "group": {}, "lsn": 275} error="NotifierUnavailable: no notifier is configured"
 deliveries  none
 pending     recorded from the next release
 ```

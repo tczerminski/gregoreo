@@ -14,7 +14,7 @@ from typing import Any, NoReturn
 
 import pytest
 
-from gregoreo.facts.domain import CheckQuarantined, DeliveryFailing, SampleAppended
+from gregoreo.facts.domain import CheckQuarantined, DeliveryFailed, SampleAppended
 from gregoreo.facts.domain.events import ErrorValue, QuarantineCause
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.owed import Owed
@@ -147,7 +147,7 @@ def test_a_cause_that_is_no_json_number_is_a_string(value: float, shown: float |
 def test_a_failing_delivery_with_what_is_owed(owed: Owed.Summary, impact: str) -> None:
     assert _row(delivery(917_100, "down"), owed) == {
         "id": 917100,
-        "kind": "delivery_failing",
+        "kind": "delivery_failed",
         "subject": "notifier",
         "since": {"lsn": 917100, "at": "1970-01-01T00:00:01Z"},
         "cause": None,
@@ -287,7 +287,7 @@ def test_a_real_ingest_with_both_problems(path: Path) -> None:
         gone = front.ask("GET", "/status")
         health = front.ask("GET", "/health")
     samples = [r.lsn for r in events if isinstance(r.event, SampleAppended)]
-    [failing] = [r.lsn for r in events if isinstance(r.event, DeliveryFailing)]
+    [failing] = [r.lsn for r in events if isinstance(r.event, DeliveryFailed)]
     [quarantined] = [r.lsn for r in events if isinstance(r.event, CheckQuarantined)]
     assert reply.status == 503
     assert json.loads(reply.body) == {
@@ -295,7 +295,7 @@ def test_a_real_ingest_with_both_problems(path: Path) -> None:
         "problems": [
             {
                 "id": failing,
-                "kind": "delivery_failing",
+                "kind": "delivery_failed",
                 "subject": "notifier",
                 "since": {"lsn": failing, "at": "2026-12-11T14:02:11Z"},
                 "cause": None,

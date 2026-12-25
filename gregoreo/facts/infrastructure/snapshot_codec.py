@@ -36,7 +36,7 @@ from typing import Any
 from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
-    DeliveryFailing,
+    DeliveryFailed,
     Labels,
     Recorded,
     Sample,
@@ -57,11 +57,11 @@ from gregoreo.facts.domain.problems import Opening
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
-    decode_delivery_failing,
+    decode_delivery_failed,
     decode_quarantine_at,
     decode_scrapers_config,
     encode_check_quarantined,
-    encode_delivery_failing,
+    encode_delivery_failed,
     encode_scrapers_config,
 )
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
@@ -127,7 +127,7 @@ _ALERT = struct.Struct("<BBBqQQBd")
 # PROBLEMS: COUNT, then per open problem, ascending by LSN: LSN u64 (of the
 # fact that opened it) | RTYPE u8 | LENGTH u32, then the fact's payload as
 # its record holds it. RTYPE is the record's type (CHECK_QUARANTINED or
-# DELIVERY_FAILING): one vocabulary and one layout for a fact, in a record
+# DELIVERY_FAILED): one vocabulary and one layout for a fact, in a record
 # or a snapshot. Options were a layout of the problem's own (a second
 # encoding of the same fact, to keep in step with the first) or this.
 _PROBLEM = struct.Struct("<QBI")
@@ -174,12 +174,12 @@ def encode(snapshot: Snapshot) -> list[bytes]:
                     f"newest sample at LSN {lsn} not below its snapshot's {snapshot.lsn}"
                 )
 
-    def _encode_problem(event: CheckQuarantined | DeliveryFailing) -> tuple[int, bytes]:
+    def _encode_problem(event: CheckQuarantined | DeliveryFailed) -> tuple[int, bytes]:
         match event:
             case CheckQuarantined():
                 return RecordType.CHECK_QUARANTINED, encode_check_quarantined(event)
-            case DeliveryFailing():
-                return RecordType.DELIVERY_FAILING, encode_delivery_failing(event)
+            case DeliveryFailed():
+                return RecordType.DELIVERY_FAILED, encode_delivery_failed(event)
         raise ValueError(f"not a fact that opens a problem: {event!r}")
 
     def _encode_config() -> bytes:
@@ -368,14 +368,14 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
         except ValueError:
             raise WALCorrupted("a pending alert that is not as we write them") from None
 
-    def _decode_problem() -> Recorded[CheckQuarantined] | Recorded[DeliveryFailing]:
+    def _decode_problem() -> Recorded[CheckQuarantined] | Recorded[DeliveryFailed]:
         lsn, rtype, length = r.unpack(_PROBLEM)
         payload = r.raw(length)
         match rtype:
             case RecordType.CHECK_QUARANTINED:
                 return Recorded(lsn, decode_quarantine_at(lsn, payload))
-            case RecordType.DELIVERY_FAILING:
-                return Recorded(lsn, decode_delivery_failing(payload))
+            case RecordType.DELIVERY_FAILED:
+                return Recorded(lsn, decode_delivery_failed(payload))
             case _:
                 raise WALCorrupted(f"unknown problem record type {rtype} in a snapshot")
 

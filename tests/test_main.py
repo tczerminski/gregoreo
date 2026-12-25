@@ -25,7 +25,7 @@ from typing import NoReturn, override
 import pytest
 
 from gregoreo.__main__ import main
-from gregoreo.facts.domain import DeliveryFailing, Recorded
+from gregoreo.facts.domain import DeliveryFailed, Recorded
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.port import LabelledSamples, LabelledSeries
 from gregoreo.facts.domain.series import Sample
@@ -1107,7 +1107,7 @@ def test_sigterm_closes_store_and_medium_and_returns_0(
         assert client.report(hot).refused == ()
         # The alert can't go out: Refusing. Told before the next acknowledgement at the latest.
         client.report(NO_FACTS)
-        assert [p.problem.kind for p in client.problems.values()] == ["delivery_failing"]
+        assert [p.problem.kind for p in client.problems.values()] == ["delivery_failed"]
 
     signals.handlers[number](number, None)
     assert serving.result(10) == 0
@@ -1184,7 +1184,7 @@ def test_ingest_end_to_end(config: Path, data: Path, gateway: Gateway) -> None:
     # h4 (0.9) is not above the threshold, h5 (1.0) is: one alert, which
     # Refusing never delivers.
     assert code == 503
-    assert [p["kind"] for p in before["problems"]] == ["delivery_failing"]
+    assert [p["kind"] for p in before["problems"]] == ["delivery_failed"]
 
     second = IngestProcess(config, data, gateway.path)
     try:
@@ -1205,7 +1205,7 @@ def test_ingest_end_to_end(config: Path, data: Path, gateway: Gateway) -> None:
         }
         assert found == {(labels["host"], timestamp, value) for labels, timestamp, value in sent}
         assert len(store.pending) == 1
-    [failing] = [r.lsn for r in disk_events(data) if isinstance(r.event, DeliveryFailing)]
+    [failing] = [r.lsn for r in disk_events(data) if isinstance(r.event, DeliveryFailed)]
     assert after["problems"][0]["since"]["lsn"] == failing
 
 

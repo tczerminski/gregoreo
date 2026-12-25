@@ -25,7 +25,7 @@ from typing import Any, override
 
 import pytest
 
-from gregoreo.facts.domain import CheckQuarantined, DeliveryFailing, SampleAppended
+from gregoreo.facts.domain import CheckQuarantined, DeliveryFailed, SampleAppended
 from gregoreo.facts.domain.audit import AuditEntry, CheckQuarantinedEntry
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import Notification
@@ -285,7 +285,7 @@ def test_a_delivery_banner_links_to_its_fact_when_the_fact_is_not_its_writes_fir
     with open_disk_store(data, [hot(), warm()], Once(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         failing = next(
-            r.lsn for r in log_of(store).replay(0) if isinstance(r.event, DeliveryFailing)
+            r.lsn for r in log_of(store).replay(0) if isinstance(r.event, DeliveryFailed)
         )
     with _walked(data) as live:
         [href] = _banner_links(live)
@@ -434,7 +434,7 @@ def test_a_delivery_banner_links_to_its_row_on_the_status_page_while_it_is_liste
     with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         failing = next(
-            r.lsn for r in log_of(store).replay(0) if isinstance(r.event, DeliveryFailing)
+            r.lsn for r in log_of(store).replay(0) if isinstance(r.event, DeliveryFailed)
         )
     _drop_many(data, Switch(up=False), 5)
     with _walked(data) as live:
@@ -472,7 +472,7 @@ def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(
     with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         failing = next(
-            r.lsn for r in log_of(store).replay(0) if isinstance(r.event, DeliveryFailing)
+            r.lsn for r in log_of(store).replay(0) if isinstance(r.event, DeliveryFailed)
         )
     _drop_many(data, Switch(up=False), 5)
     with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:

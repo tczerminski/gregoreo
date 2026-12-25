@@ -17,7 +17,7 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     ErrorValue,
@@ -259,7 +259,7 @@ def test_a_notifier_that_ends_the_process_ends_the_round_unanswered() -> None:
     store = _memory_store([Check("cpu_high", CPU, threshold=0.9)], Ending())
     with pytest.raises(Dies):
         store.append(CPU, timestamp=1, value=1.0)  # fires: a round to deliver
-    assert [p.subject for p in store.problems()] == []  # no DeliveryFailing for it
+    assert [p.subject for p in store.problems()] == []  # no DeliveryFailed for it
 
 
 def test_a_projection_that_ends_the_process_in_warm_up_is_not_quarantined() -> None:
@@ -839,18 +839,18 @@ def test_an_environmental_error_and_a_crash_before_f_quarantine_as_a_mismatch() 
 def test_a_restart_while_delivery_fails_keeps_the_problem_open(kind: str) -> None:
     medium = MemoryMedium()
     store = _open(kind, medium, [Check("cpu_high", CPU, 0.9)], Down())
-    store.append(CPU, 1, 1.0)  # fires, can't go out: DeliveryFailing
+    store.append(CPU, 1, 1.0)  # fires, can't go out: DeliveryFailed
     for t in range(2, 8):
         store.append(CPU, t, 1.0)
-    [failing] = _of(medium, DeliveryFailing)
+    [failing] = _of(medium, DeliveryFailed)
     store.close()
     medium = medium.crash()
     notifier = Toggle()
     notifier.down = True
     store = _open(kind, medium, [Check("cpu_high", CPU, 0.9)], notifier)
     [problem] = store.problems()
-    assert (problem.id, problem.kind) == (failing.lsn, "delivery_failing")
-    assert len(_of(medium, DeliveryFailing)) == 1  # still down: no second one
+    assert (problem.id, problem.kind) == (failing.lsn, "delivery_failed")
+    assert len(_of(medium, DeliveryFailed)) == 1  # still down: no second one
     notifier.down = False
     store.deliver()
     assert store.problems() == ()
@@ -858,7 +858,7 @@ def test_a_restart_while_delivery_fails_keeps_the_problem_open(kind: str) -> Non
 
 
 def test_a_restart_past_the_failing_fact_s_segment_keeps_the_problem_open() -> None:
-    # Retention deleted the segment of the DeliveryFailing: only the
+    # Retention deleted the segment of the DeliveryFailed: only the
     # snapshot's problems say it is open (snapshot v3).
     medium, now = MemoryMedium(), [1]
     retention = Retention(ttl_ms=5)
@@ -875,17 +875,17 @@ def test_a_restart_past_the_failing_fact_s_segment_keeps_the_problem_open() -> N
         )
 
     store = store_on(medium)
-    store.append(CPU, 1, 1.0)  # DeliveryFailing
+    store.append(CPU, 1, 1.0)  # DeliveryFailed
     failing = store.problems()[0].id
     for t in range(2, 40):
         now[0] = t
         store.append(CPU, t, 1.0)
-    assert _of(medium, DeliveryFailing) == []  # its segment is gone
+    assert _of(medium, DeliveryFailed) == []  # its segment is gone
     store.close()
     medium = medium.crash()
     store = store_on(medium)
-    assert [(p.id, p.kind) for p in store.problems()] == [(failing, "delivery_failing")]
-    assert _of(medium, DeliveryFailing) == []  # and none written again
+    assert [(p.id, p.kind) for p in store.problems()] == [(failing, "delivery_failed")]
+    assert _of(medium, DeliveryFailed) == []  # and none written again
 
 
 def _flaky_on(
@@ -1537,10 +1537,10 @@ def test_the_live_and_recovered_machine_reaches_quarantines_and_failing_delivery
     machine.append([POISON, 1.0])
     machine.recovered_agrees()
     kinds = sorted(p.kind for p in machine.store.problems())
-    assert kinds == ["check_quarantined", "check_quarantined", "delivery_failing"]
+    assert kinds == ["check_quarantined", "check_quarantined", "delivery_failed"]
     machine.restart(1)
     machine.recovered_agrees()
-    assert [p.kind for p in machine.store.problems()] == ["delivery_failing"]
+    assert [p.kind for p in machine.store.problems()] == ["delivery_failed"]
     machine.notifier_recovers()
     machine.restart(0)
     machine.recovered_agrees()

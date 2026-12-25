@@ -5,7 +5,7 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     Recorded,
@@ -47,7 +47,7 @@ class MemoryEventLog(EventLog[int]):
             SeriesDropped,
             ScrapersConfigApplied,
             CheckQuarantined,
-            DeliveryFailing,
+            DeliveryFailed,
             DeliveryRestored,
             SegmentCompacted,
         )

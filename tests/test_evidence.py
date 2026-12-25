@@ -26,7 +26,7 @@ from hypothesis import strategies as st
 
 from gregoreo.facts.domain import (
     Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DropReason,
     ErrorValue,
@@ -39,7 +39,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.audit import (
     AuditEntry,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
     PhaseEntry,
@@ -939,7 +939,7 @@ def test_an_undelivered_decision_behind_its_own_failure_is_blocked(data: Path) -
         [problem] = explorer.view.problems()
     failing = found["facts"][1]
     assert failing == {
-        "kind": "delivery_failing",
+        "kind": "delivery_failed",
         "lsn": problem.since_lsn,
         "at": WALL,
         "clock": "wall",
@@ -979,7 +979,7 @@ def test_delivery_restored_unblocks_and_shows_what_ended_the_failure(data: Path)
         found = explain(explorer, only_episode(explorer))
     assert [f["kind"] for f in found["facts"]] == [
         "transition",
-        "delivery_failing",
+        "delivery_failed",
         "delivery_restored",
     ]
     restored = found["facts"][2]
@@ -1001,7 +1001,7 @@ def test_a_closed_episode_still_says_what_closed_it_after_later_facts(data: Path
         store.append(B, 2_000, 0.1)
     with explored(data) as explorer:
         found = explain(explorer, only_episode(explorer))
-    assert [f["kind"] for f in found["facts"]][-2:] == ["delivery_failing", "delivery_restored"]
+    assert [f["kind"] for f in found["facts"]][-2:] == ["delivery_failed", "delivery_restored"]
     assert _closed(found)["lsn"] == closed
     assert _closed(found)["inputs"][0]["value"] == 0.1
     assert found["blocked_by"] is None
@@ -1199,7 +1199,7 @@ def test_the_shard_says_what_burns_and_what_is_broken(data: Path) -> None:
     assert found["problems"] == [
         {
             "id": failing.id,
-            "kind": "delivery_failing",
+            "kind": "delivery_failed",
             "subject": "notifier",
             "since": {"lsn": failing.since_lsn, "at": "2025-12-06T05:46:40Z"},
             "cause": None,
@@ -1231,7 +1231,7 @@ def test_the_shards_problems_are_the_problems_status_shows(data: Path) -> None:
         store.append(A, 2_000, math.nan)
         _, body = gateway_status(store)
     shown = body["problems"]
-    assert [p["kind"] for p in shown] == ["delivery_failing", "check_quarantined"]
+    assert [p["kind"] for p in shown] == ["delivery_failed", "check_quarantined"]
     with explored(data) as explorer:
         found = shard(explorer.view)
     expected = [{k: v for k, v in p.items() if k not in ("impact", "remedy")} for p in shown]
@@ -1313,7 +1313,7 @@ def test_every_shard_fact_kind_reads_on_its_own() -> None:
         # As the store writes a restore: after the failure it ends.
         config(7, "cpu@v1"),
         firing(8),
-        DeliveryFailingEntry(9, DeliveryFailing("cpu", "v1", WEB, 8, DOWN, 90)),
+        DeliveryFailedEntry(9, DeliveryFailed("cpu", "v1", WEB, 8, DOWN, 90)),
         DeliveryRestoredEntry(10, DeliveryRestored(100)),
     )
     # Each row's position is where the fold wrote it; the kinds' own fields are
@@ -1365,7 +1365,7 @@ def test_every_shard_fact_kind_reads_on_its_own() -> None:
         },
         {"kind": "delivered", "lsn": 6, "at": None, "clock": None, "up_to": 5, "deliveries": []},
         {
-            "kind": "delivery_failing",
+            "kind": "delivery_failed",
             "lsn": 9,
             "at": 90,
             "clock": "wall",
@@ -1484,10 +1484,10 @@ def test_an_episode_carries_the_transition_that_opened_it() -> None:
 def test_blocked_by_reads_the_failing_fact_the_view_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The view holds the DeliveryFailing of its open delivery problem where
+    # The view holds the DeliveryFailed of its open delivery problem where
     # it placed it; blocked_by reads it there, never looking it up again on
     # the timeline, so no timeline can make it answer otherwise.
-    failing = DeliveryFailingEntry(9, DeliveryFailing("cpu", "v1", WEB, 8, DOWN, 90))
+    failing = DeliveryFailedEntry(9, DeliveryFailed("cpu", "v1", WEB, 8, DOWN, 90))
     view = fold(config(7, "cpu@v1"), firing(8), failing)
     [episode] = view.episodes("cpu")
 
@@ -1498,13 +1498,13 @@ def test_blocked_by_reads_the_failing_fact_the_view_holds(
     assert blocked_by(view, episode) == {"derived": True, "fact": 9, "decisions": [8]}
 
 
-def test_a_second_delivery_failing_inside_an_outage_leaves_it_the_first_s() -> None:
-    # `ingest` writes one DeliveryFailing per outage; were a second one
+def test_a_second_delivery_failed_inside_an_outage_leaves_it_the_first_s() -> None:
+    # `ingest` writes one DeliveryFailed per outage; were a second one
     # written inside it, the outage stays the first's, as the problem does:
     # `fact` names the problem's opening fact, and a decision between the
     # two is still blocked, the outage owing from the first's LSN.
-    first = DeliveryFailingEntry(9, DeliveryFailing("cpu", "v1", WEB, 8, DOWN, 90))
-    second = DeliveryFailingEntry(11, DeliveryFailing("cpu", "v1", WEB, 10, DOWN, 92))
+    first = DeliveryFailedEntry(9, DeliveryFailed("cpu", "v1", WEB, 8, DOWN, 90))
+    second = DeliveryFailedEntry(11, DeliveryFailed("cpu", "v1", WEB, 10, DOWN, 92))
     view = fold(config(7, "cpu@v1"), firing(8), first, resolved(10), second)
     [problem] = view.problems()
     assert view.outage() == first

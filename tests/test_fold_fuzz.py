@@ -6,7 +6,7 @@ announcements, a drop with its closings, quarantines, delivery rounds, an
 outage and its end, leader changes) with hostile shapes mixed in: a removal
 at a config's LSN that closes nothing, the same config written again with a
 removal of an identity no config lists, a version change of a firing alert,
-a second DeliveryFailing inside an outage, a Delivered of no deliveries.
+a second DeliveryFailed inside an outage, a Delivered of no deliveries.
 Each write first passes AuditScanner (one definition of a valid audit: a
 generator that writes an invalid one fails here, not silently), then is
 folded by a plain ShardView. After every write, every answer builder runs
@@ -25,7 +25,7 @@ from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
 from gregoreo.facts.domain import (
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     Labels,
     SeriesId,
@@ -34,7 +34,7 @@ from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckRemovedEntry,
     DecidingSample,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
     PhaseEntry,
@@ -86,7 +86,7 @@ KINDS = [
     "drop",
     "ttl_drop",
     "quarantine",
-    "failing",
+    "failed",
     "restored",
     "delivered",
     "leader",
@@ -210,15 +210,15 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
             name = data.draw(st.sampled_from(sorted(audit.live)))
             failed = data.draw(st.integers(0, lsn - 1))
             return [quarantined(lsn, f"{name}@{audit.live[name]}", failed_lsn=failed)]
-        case "failing":
+        case "failed":
             if not audit.decisions:
                 return []
             if audit.outage:
-                event("a second DeliveryFailing inside an outage")
+                event("a second DeliveryFailed inside an outage")
             name, version, named, at, _ = data.draw(st.sampled_from(audit.decisions))
             audit.outage = True
-            fact = DeliveryFailing(name, version, named, at, DOWN, 90 + lsn)
-            return [DeliveryFailingEntry(lsn, fact)]
+            fact = DeliveryFailed(name, version, named, at, DOWN, 90 + lsn)
+            return [DeliveryFailedEntry(lsn, fact)]
         case "restored":
             if not audit.outage:
                 return []
@@ -244,9 +244,9 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
 
 def _answers(view: ShardView) -> None:
     """Every answer builder over `view`, and the open outage against the open
-    problems: the view holds it twice (the problem, and the DeliveryFailing
+    problems: the view holds it twice (the problem, and the DeliveryFailed
     `outage` answers with), so after every write the two must agree."""
-    failing = [p for p in view.problems() if p.kind == "delivery_failing"]
+    failing = [p for p in view.problems() if p.kind == "delivery_failed"]
     outage = view.outage()
     assert (outage is None) == (not failing)
     if outage is not None:

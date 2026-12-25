@@ -19,7 +19,7 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     Labels,
     Sample,
     SeriesId,
@@ -169,9 +169,9 @@ def test_the_snapshot_s_problems_are_in_the_order_of_their_facts(m: MemoryMedium
         written(store, A, 1, 0.95)
         written(store, A, 2, 666.0)
         taken = store.snapshot(0)
-    kinds = (CheckQuarantined, DeliveryFailing)
+    kinds = (CheckQuarantined, DeliveryFailed)
     facts = [r for r in memory_events(m) if isinstance(r.event, kinds)]
-    assert [type(r.event) for r in facts] == [DeliveryFailing, CheckQuarantined]
+    assert [type(r.event) for r in facts] == [DeliveryFailed, CheckQuarantined]
     assert list(taken.problems) == facts
 
 

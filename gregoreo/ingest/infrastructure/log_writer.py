@@ -20,7 +20,7 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     Recorded,
@@ -334,7 +334,7 @@ class LogWriter:
             SeriesDropped,
             ScrapersConfigApplied,
             CheckQuarantined,
-            DeliveryFailing,
+            DeliveryFailed,
             DeliveryRestored,
             SegmentCompacted,
         )

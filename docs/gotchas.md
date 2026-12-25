@@ -28,7 +28,7 @@ entry that spans packages stays here.
 
 - **You might expect:** if `/status` reports a problem, the fact that started it is
   in the log.
-- **What happens:** a fact such as `DeliveryFailing` is written once, when the
+- **What happens:** a fact such as `DeliveryFailed` is written once, when the
   problem starts. Retention may delete its segment later; the state carries on
   in every snapshot since. Ask `/status`, not the log, for the current state.
 - **Where:** ADR [0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
@@ -279,11 +279,11 @@ entry that spans packages stays here.
   it mirrors, where `TimeSeriesStore.__init__` rebuilds `_pending` in
   `gregoreo/ingest/application/store.py`.
 
-### `/status` says `delivery_failing` while the journal holds the notification
+### `/status` says `delivery_failed` while the journal holds the notification
 
 - **You might expect:** once `deliver` has journaled a notification,
   `ingest` to count it as delivered.
-- **What happens:** `/status` goes on saying `delivery_failing`, and the
+- **What happens:** `/status` goes on saying `delivery_failed`, and the
   notification stays pending in `ingest`, while `deliver`'s journal holds
   its line.
 - **Why:** `deliver` reads the audit and reports nothing back: the ingest

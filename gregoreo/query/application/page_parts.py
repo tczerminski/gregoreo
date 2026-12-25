@@ -233,7 +233,7 @@ KIND_ICONS: dict[str, str] = {
     "scraping_leader_changed": "server",
     "scrapers_config_applied": "server",
     "check_quarantined": "circle-pause",
-    "delivery_failing": "bell-off",
+    "delivery_failed": "bell-off",
     "delivery_restored": "rotate-ccw",
 }
 """Each fact kind's symbol; a transition's is its `to` state's (STATE_ICONS),

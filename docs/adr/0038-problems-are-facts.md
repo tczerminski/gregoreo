@@ -5,7 +5,8 @@
   amended 2026-12-22 by [0072](0072-ingest-has-one-thread.md): `/status`
   without `as_of_lsn`, read from the store itself;
   amended 2026-12-24 by [0080](0080-the-gateway.md): `/status` and `/health`
-  through the gateway; amended 2026-12-25: through the gateway only
+  through the gateway; amended 2026-12-25: through the gateway only;
+  amended 2026-12-25: `DeliveryFailing` is now `DeliveryFailed`
 - Date: 2026-12-11
 - Refines: [0007](0007-quarantine.md) (a quarantine is now written in the
   log, and replay obeys it), [0006](0006-at-least-once-delivery.md)
@@ -388,3 +389,20 @@ until its HTTP goes.
 `ingest` has no HTTP any more, so the gateway's `/status` and `/health` are the only ones.
 `durable_lsn` is gone from the body and from the store: nothing told it any more. `query`'s
 answers carry the LSN of the newest audited fact it has read.
+
+## Amendment (2026-12-25): `DeliveryFailing` is `DeliveryFailed`
+
+A fact's name says what happened, in the past tense (ADR [0048](0048-domain-driven-design.md)).
+`DeliveryFailing` was the one domain event that named a state instead. The state it opens has
+its own name, the delivery problem. The text above keeps the old name.
+
+| Was | Is |
+|---|---|
+| `DeliveryFailing` | `DeliveryFailed` |
+| `DELIVERY_FAILING`, WAL record 19 and audit kind 10 | `DELIVERY_FAILED`, the same numbers |
+| the kind `delivery_failing` in `/status`, `query`'s answers and `explain` | `delivery_failed` |
+| "delivery failing" on the page | "delivery failed" |
+
+No stored byte changes, so no format has a new version. A reader of the answers does see
+another `kind`: a monitor that looks for `delivery_failing` in `/status` has to look for
+`delivery_failed`.

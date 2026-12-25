@@ -58,7 +58,7 @@ from testcontainers.core.container import DockerContainer
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     SampleAppended,
     ScrapersConfigApplied,
@@ -69,7 +69,7 @@ from gregoreo.facts.domain.audit import (
     CheckQuarantinedEntry,
     ConfigEntry,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     PhaseEntry,
     ScrapersConfigEntry,
@@ -302,7 +302,7 @@ class Down(Notifier):
     """A notifier that is down, for a fresh store opened to read the log back. It
     is never called: nothing is owed, so the start's delivery round sends
     nothing and the store writes nothing. With something owed, that round
-    would fail and write a DeliveryFailing (docs/adr/0038)."""
+    would fail and write a DeliveryFailed (docs/adr/0038)."""
 
     @override
     def notify(self, notification: Notification) -> tuple[Receipt]:
@@ -841,7 +841,7 @@ _FACTS = {
     ScrapingLeaderChanged: (ScrapingLeaderEntry, "change"),
     ScrapersConfigApplied: (ScrapersConfigEntry, "applied"),
     CheckQuarantined: (CheckQuarantinedEntry, "fact"),
-    DeliveryFailing: (DeliveryFailingEntry, "fact"),
+    DeliveryFailed: (DeliveryFailedEntry, "fact"),
     DeliveryRestored: (DeliveryRestoredEntry, "fact"),
 }
 

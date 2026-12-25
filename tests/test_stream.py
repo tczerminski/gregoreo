@@ -19,7 +19,7 @@ import pytest
 from gregoreo import ingest
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     ErrorValue,
@@ -911,10 +911,10 @@ def _quarantine(store: TimeSeriesStore, open_alerts: int, name: str = "buggy") -
 
 
 def _outage(store: TimeSeriesStore) -> ProblemOpen:
-    """PROBLEM_OPEN of the log's newest DeliveryFailing."""
-    lsn, fact = _events(store, DeliveryFailing)[-1]
+    """PROBLEM_OPEN of the log's newest DeliveryFailed."""
+    lsn, fact = _events(store, DeliveryFailed)[-1]
     return ProblemOpen(
-        Problem(lsn, "delivery_failing", "notifier", lsn, fact.at, fact.error, None), 0
+        Problem(lsn, "delivery_failed", "notifier", lsn, fact.at, fact.error, None), 0
     )
 
 
@@ -1005,7 +1005,7 @@ def test_a_delivery_problem_opens_grows_and_closes() -> None:
         # One more owed: the problem is the same, and is not told again.
         assert _news(stream, _labelled((b, (2, 99.0)))) == [Owed.Summary(2, oldest)]
         assert _news(stream, _labelled((b, (3, 99.0)))) == []
-        [(opened, _)] = _events(store, DeliveryFailing)
+        [(opened, _)] = _events(store, DeliveryFailed)
         outbox.down = False
         news = _news(stream, _labelled((b, (4, 99.0))))
         assert len(_events(store, DeliveryRestored)) == 1
@@ -1051,7 +1051,7 @@ def test_a_problem_that_opened_and_closed_in_between_is_not_mentioned() -> None:
         store.deliver()
         assert len(_events(store, DeliveryRestored)) == 1
         assert _news(idle) == []
-        [(opened, _)] = _events(store, DeliveryFailing)
+        [(opened, _)] = _events(store, DeliveryFailed)
         _same(_news(busy), ProblemClosed(opened), NOTHING_OWED)
 
 

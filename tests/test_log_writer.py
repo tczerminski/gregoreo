@@ -15,7 +15,7 @@ from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
     Delivery,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DropReason,
     Labels,
@@ -159,7 +159,7 @@ def test_the_store_rolls_once_per_batch_after_its_delivery_round() -> None:
                 SeriesDropped,
                 ScrapersConfigApplied,
                 CheckQuarantined,
-                DeliveryFailing,
+                DeliveryFailed,
                 DeliveryRestored,
                 SegmentCompacted,
             )

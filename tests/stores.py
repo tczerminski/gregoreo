@@ -15,7 +15,7 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     Projection,
@@ -434,7 +434,7 @@ class FullReplay:
             SeriesDropped,
             ScrapersConfigApplied,
             CheckQuarantined,
-            DeliveryFailing,
+            DeliveryFailed,
             DeliveryRestored,
             SegmentCompacted,
         )

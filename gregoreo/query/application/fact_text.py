@@ -16,7 +16,7 @@ from gregoreo.query.application.facts import (
     CheckQuarantinedRow,
     ConfigAppliedRow,
     DeliveredRow,
-    DeliveryFailingRow,
+    DeliveryFailedRow,
     FactRow,
     LabelsObject,
     ScrapersConfigAppliedRow,
@@ -39,7 +39,7 @@ GLYPHS: dict[str, tuple[str, str]] = {
     "scraping_leader_changed": ("⇄", "muted"),
     "scrapers_config_applied": ("⇄", "muted"),
     "check_quarantined": ("◐", "st-quarantined"),
-    "delivery_failing": ("⚠", "problem"),
+    "delivery_failed": ("⚠", "problem"),
     "delivery_restored": ("↺", "plain"),
     "delivery": ("✉", "plain"),
 }
@@ -144,10 +144,10 @@ def parts(row: Row) -> list[str]:
             parts = _then(parts, ";", [f"on {series_text(failure['labels'])} = {failure['value']}"])
         return parts
 
-    def _failing(row: DeliveryFailingRow) -> list[str]:
+    def _failed(row: DeliveryFailedRow) -> list[str]:
         notification = row["notification"]
         return [
-            f"delivery failing at {notification['identity']} decision LSN {notification['lsn']}:",
+            f"delivery failed at {notification['identity']} decision LSN {notification['lsn']}:",
             str(row["error"]),
         ]
 
@@ -190,8 +190,8 @@ def parts(row: Row) -> list[str]:
                 return _scrapers_config(row)
             case "check_quarantined":
                 return _quarantined(row)
-            case "delivery_failing":
-                return _failing(row)
+            case "delivery_failed":
+                return _failed(row)
             case "delivery_restored":
                 return "delivery restored"
             case "delivery":  # pragma: no branch (every kind is a case)

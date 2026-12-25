@@ -388,7 +388,7 @@ class CheckQuarantined:
 
 
 @dataclass(frozen=True, slots=True)
-class DeliveryFailing:
+class DeliveryFailed:
     """Delivery failed: the first failed round after a successful one, or after the
     start. Names the notification that failed: check, version, group and LSN.
 
@@ -412,7 +412,7 @@ class DeliveryFailing:
 @dataclass(frozen=True, slots=True)
 class DeliveryRestored:
     """Written at the first delivery round that ends without a failure while a
-    delivery problem is open (after a DeliveryFailing), a round with nothing
+    delivery problem is open (after a DeliveryFailed), a round with nothing
     pending included: pending can empty without a send (a later CheckRemoved
     supersedes what was owed), and the problem must still close.
 
@@ -433,7 +433,7 @@ class DeliveryRestored:
 # SeriesDropped with docs/adr/0030: forgetting a series is a fact the log
 # must replay, not a side effect of a file somewhere. ScrapingLeaderChanged and
 # ScrapersConfigApplied with docs/adr/0034: who leads a cluster, and by which
-# rule, decides which samples exist. CheckQuarantined, DeliveryFailing and
+# rule, decides which samples exist. CheckQuarantined, DeliveryFailed and
 # DeliveryRestored with problems as facts: a problem a restart must find,
 # and a view (/status, the audit) must explain, is in the log.
 # SeriesPhaseChanged and AlertChanged with docs/adr/0049: what a check
@@ -449,7 +449,7 @@ type DomainEvent = (
     | ScrapingLeaderChanged
     | ScrapersConfigApplied
     | CheckQuarantined
-    | DeliveryFailing
+    | DeliveryFailed
     | DeliveryRestored
     | SeriesPhaseChanged
     | AlertChanged

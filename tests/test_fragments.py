@@ -13,14 +13,14 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored, SampleAppended
+from gregoreo.facts.domain import DeliveryFailed, DeliveryRestored, SampleAppended
 from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
     PhaseEntry,
@@ -42,7 +42,7 @@ from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.chart import ChartAnswer
 from gregoreo.query.application.evidence import Definitions, check, evidence, shard, timeline
 from gregoreo.query.application.fact_text import GLYPHS, Row, glyph, words
-from gregoreo.query.application.facts import DeliveryFailingRow, fact
+from gregoreo.query.application.facts import DeliveryFailedRow, fact
 from gregoreo.query.application.fragments import (
     PAGE_ROWS,
     delta_fragments,
@@ -249,7 +249,7 @@ def test_every_page_renders_from_a_real_store(tmp_path: Path) -> None:
     banners = tree(page).by_id("problems").having("data-problem")
     assert sorted(b.attrs["data-problem"] for b in banners) == [
         "check_quarantined",
-        "delivery_failing",
+        "delivery_failed",
     ]
     for html in [page, *pages, *checks]:
         assert_html_whole(html)
@@ -512,7 +512,7 @@ _FIXED = {
     *("firing", "quarantine", "ended", "caught_up", "audit_problem", "series_problem"),
     *("poller_failure", "data", "sample", "check_quarantined", "quarantined", "x"),
     *("audit_doubt", "series_doubt"),
-    *("delivery_failing", "wall", "notification", "position", "offset", "index"),
+    *("delivery_failed", "wall", "notification", "position", "offset", "index"),
 }
 
 
@@ -525,14 +525,14 @@ def test_every_key_of_the_reader_fixture_is_a_fixed_text() -> None:
 
 
 def test_every_fixed_text_of_the_failing_fixture_is_a_fixed_text() -> None:
-    """The draws that once failed, pinned: `text="delivery_failing"` was the
+    """The draws that once failed, pinned: `text="delivery_failed"` was the
     fixture's own kind, so the fragment's shape changed with the text (a
-    delivery_failing row is drawn as one, with its icon), not an escaping
+    delivery_failed row is drawn as one, with its icon), not an escaping
     fault; `text="index"` renamed a key of its `position` in `_plain` (a
     KeyError in the title). As with `audit_doubt`, an `@example` would
     bypass the filter, so the pin is this: the failing fixture's kind, its
     clock and its keys are excluded from the texts."""
-    assert {"delivery_failing", "wall", "notification"} <= _FIXED
+    assert {"delivery_failed", "wall", "notification"} <= _FIXED
     assert {"position", "offset", "index"} <= _FIXED
 
 
@@ -578,8 +578,8 @@ def test_any_text_in_a_fragment_stays_in_its_place(text: str) -> None:
         "ended": None,
     }
     reader: Reader = {**READER, "audit_problem": text}
-    failing: DeliveryFailingRow = {
-        "kind": "delivery_failing",
+    failing: DeliveryFailedRow = {
+        "kind": "delivery_failed",
         "lsn": 3,
         "at": 4,
         "clock": "wall",
@@ -641,7 +641,7 @@ def _placed(
         | ScrapingLeaderEntry
         | ScrapersConfigEntry
         | CheckQuarantinedEntry
-        | DeliveryFailingEntry
+        | DeliveryFailedEntry
         | DeliveryRestoredEntry,
         tuple[int, int],
     ]
@@ -658,7 +658,7 @@ def test_a_restored_delivery_changes_only_the_problems_and_the_timeline() -> Non
     view, rows = folded(
         config(1, "cpu@v1"),
         firing(2),
-        DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30)),
+        DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30)),
         DeliveryRestoredEntry(4, DeliveryRestored(40)),
     )
     # The alert it blocked is notified now: its row (✓) and its check's count

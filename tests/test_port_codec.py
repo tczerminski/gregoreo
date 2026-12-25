@@ -130,7 +130,7 @@ def meant(means: Vector) -> port.Frame:
             return port.ProblemOpen(
                 Problem(
                     id=means["fact"],
-                    kind="delivery_failing" if means["about"] else "check_quarantined",
+                    kind="delivery_failed" if means["about"] else "check_quarantined",
                     subject=means["subject"],
                     since_lsn=means["fact"],
                     since_at=means["at"],

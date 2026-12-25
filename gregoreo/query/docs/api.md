@@ -25,7 +25,9 @@ the terms in the [glossary](../../../docs/glossary.md).
 | `GET /events[?after=ID]` | the live stream (Server-Sent Events) |
 
 Every JSON answer carries `lsn`, the last audit entry folded. A chart is
-named by its episode, never by labels. A static file asked for by its
+named by its episode, never by labels. Of the facts' kinds, `delivery_failed`
+and `delivery_restored` open and close the delivery problem, whose `kind` is
+`delivery_failed` too. A static file asked for by its
 current version is sent with a year's `immutable` cache; asked without it,
 or by another version, it is sent `no-store`. Each HTML answer carries a
 Content-Security-Policy that allows only this server's own files and no

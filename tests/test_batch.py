@@ -110,7 +110,7 @@ def test_a_batch_with_decisions_is_one_record_and_one_sync(
         Check("held", {"__name__": "cpu"}, 0.5, debounce=Samples(2)),
     ][:checks]
     path = tmp_path / str(checks)
-    # The notifier is down from the first decision on: its one DeliveryFailing
+    # The notifier is down from the first decision on: its one DeliveryFailed
     # is written before the batch measured, and no round after it writes.
     with open_disk_store(path, projections=hot, notifier=restart_tools.down()) as store:
         store.append(CPU_A, 0, 0.9)

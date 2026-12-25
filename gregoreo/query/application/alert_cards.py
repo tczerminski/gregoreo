@@ -99,7 +99,7 @@ def _evidence(evidence: EvidenceAnswer, page: str, lsn: int) -> str:
 
     Where it lands: the fact's row in the episode timeline; a delivery,
     which has no row there, on the time strip, where its icon's title names
-    its LSN; a fact older than the episode (a delivery failing before it
+    its LSN; a fact older than the episode (a failed delivery before it
     opened, which its decisions wait behind) on the shard timeline, where a
     fact of no one alert is listed: always on the timeline's own page from
     it down (`/timeline?before=<lsn + 1>`), a permalink. The log below an

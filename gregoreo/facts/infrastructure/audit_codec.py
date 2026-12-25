@@ -19,7 +19,7 @@ from gregoreo.facts.domain.audit import (
     ConfigEntry,
     DecidingSample,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     DropCause,
     OperatorDropEntry,
@@ -45,7 +45,7 @@ from gregoreo.facts.infrastructure.event_log import (
     decode_check_quarantined,
     decode_config,
     decode_delivered,
-    decode_delivery_failing,
+    decode_delivery_failed,
     decode_delivery_restored,
     decode_retention_forced,
     decode_scrapers_config_applied,
@@ -54,7 +54,7 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_check_quarantined,
     encode_config,
     encode_delivered,
-    encode_delivery_failing,
+    encode_delivery_failed,
     encode_delivery_restored,
     encode_retention_forced,
     encode_scrapers_config_applied,
@@ -99,7 +99,7 @@ class AuditKind(IntEnum):
     SCRAPING_LEADER_CHANGED = 7
     SCRAPERS_CONFIG_APPLIED = 8
     CHECK_QUARANTINED = 9
-    DELIVERY_FAILING = 10
+    DELIVERY_FAILED = 10
     DELIVERY_RESTORED = 11
     SEGMENT_COMPACTED = 12
     SERIES_PHASE_CHANGED = 13
@@ -127,7 +127,7 @@ _TTL = struct.Struct("<qIQQ")
 # SCRAPING_LEADER_CHANGED: the WAL's change payload, then the causing sample's
 # LABELS and VALUE (NaN kept bit for bit). SCRAPERS_CONFIG_APPLIED: the WAL's payload.
 # SERIES_PHASE_CHANGED: phase_entry_codec.py.
-# CHECK_QUARANTINED, DELIVERY_FAILING, DELIVERY_RESTORED: the WAL's payloads,
+# CHECK_QUARANTINED, DELIVERY_FAILED, DELIVERY_RESTORED: the WAL's payloads,
 # as the facts' own records hold them (event_log.py). Why the WAL's payload
 # and not an audit-only layout: each fact already names everything by labels
 # and strings, never IDs, so it reads on its own; a second format would be a
@@ -151,7 +151,7 @@ _KINDS: dict[type, AuditKind] = {
     ScrapingLeaderEntry: AuditKind.SCRAPING_LEADER_CHANGED,
     ScrapersConfigEntry: AuditKind.SCRAPERS_CONFIG_APPLIED,
     CheckQuarantinedEntry: AuditKind.CHECK_QUARANTINED,
-    DeliveryFailingEntry: AuditKind.DELIVERY_FAILING,
+    DeliveryFailedEntry: AuditKind.DELIVERY_FAILED,
     DeliveryRestoredEntry: AuditKind.DELIVERY_RESTORED,
 }
 
@@ -226,8 +226,8 @@ def encode_body(entry: AuditEntry) -> bytes:
                 return encode_scrapers_config_applied(entry.applied)
             case CheckQuarantinedEntry():
                 return encode_check_quarantined(entry.fact)
-            case DeliveryFailingEntry():
-                return encode_delivery_failing(entry.fact)
+            case DeliveryFailedEntry():
+                return encode_delivery_failed(entry.fact)
             case DeliveryRestoredEntry():  # pragma: no branch (the fourteen kinds are every entry)
                 return encode_delivery_restored(entry.fact)
 
@@ -333,8 +333,8 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
                 entry = ScrapersConfigEntry(lsn, decode_scrapers_config_applied(body))
             case AuditKind.CHECK_QUARANTINED:
                 entry = CheckQuarantinedEntry(lsn, decode_check_quarantined(body))
-            case AuditKind.DELIVERY_FAILING:
-                entry = DeliveryFailingEntry(lsn, decode_delivery_failing(body))
+            case AuditKind.DELIVERY_FAILED:
+                entry = DeliveryFailedEntry(lsn, decode_delivery_failed(body))
             case AuditKind.DELIVERY_RESTORED:
                 entry = DeliveryRestoredEntry(lsn, decode_delivery_restored(body))
             case _:

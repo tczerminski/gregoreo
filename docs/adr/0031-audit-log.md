@@ -7,7 +7,9 @@
   amended 2026-12-16: the audit has a format number; amended 2026-12-18
   by [0067](0067-facts-form-a-causal-dag.md): an entry holds its fact's
   cause as references plus a readable copy, one hop, of each cited fact
-  the audit does not hold (samples, wall-clock ticks)
+  the audit does not hold (samples, wall-clock ticks);
+  amended 2026-12-25 by [0038](0038-problems-are-facts.md):
+  `DeliveryFailing` is now `DeliveryFailed`
 - Date: 2026-12-11
 - Refines: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (a second stateful file, derived from the WAL and never deleted),

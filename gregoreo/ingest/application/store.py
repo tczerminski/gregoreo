@@ -10,7 +10,7 @@ from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
     Delivery,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     DropReason,
@@ -134,7 +134,7 @@ class TimeSeriesStore:
 
     Problems are facts in the log: a check quarantined while the store runs
     live gets a CheckQuarantined, and delivery's transitions from working
-    to failing and back a DeliveryFailing and a DeliveryRestored. The open
+    to failing and back a DeliveryFailed and a DeliveryRestored. The open
     ones are `problems()`, a projection of those facts, live and on replay.
     Recovery obeys them: a check whose fact is in force is quarantined at
     its failed LSN, whether or not it raises there again; a quarantine
@@ -535,7 +535,7 @@ class TimeSeriesStore:
                 )
             self._open.restore(snapshot.open_alerts)
             # The open problems: delivery's, so a restart while it fails writes no
-            # second DeliveryFailing, and the quarantines, of configured
+            # second DeliveryFailed, and the quarantines, of configured
             # identities only, as on replay (_dispatch).
             self._problems.restore(
                 entry
@@ -1165,7 +1165,7 @@ class TimeSeriesStore:
         record is appended once per round, and only passes an LSN when every
         transition with that LSN went out; a crash before it is durable means
         re-delivery, which at-least-once allows. A round that starts or ends
-        a failure writes a fact after it, DeliveryFailing or DeliveryRestored
+        a failure writes a fact after it, DeliveryFailed or DeliveryRestored
         (see _delivery_fact); a failed append of either raises.
 
         Then the log may roll, starting a segment with a snapshot: here,
@@ -1376,12 +1376,12 @@ class TimeSeriesStore:
                 self._dispatch(entry)
             return [Audited(entry.lsn, entry.event) for entry in recorded]
 
-        def _delivery_fact() -> DeliveryFailing | DeliveryRestored | None:
+        def _delivery_fact() -> DeliveryFailed | DeliveryRestored | None:
             """The fact the round ends in (`failed`), if it moves delivery's problem;
             None if not.
 
             A two-state machine: a round that ends in a failure while no delivery
-            problem is open writes DeliveryFailing, one that ends without a
+            problem is open writes DeliveryFailed, one that ends without a
             failure while it is open writes DeliveryRestored, a round with
             nothing pending included. Only transitions are facts: every other
             failed round is a DEBUG log line (_deliver_round), or a notifier down
@@ -1392,13 +1392,13 @@ class TimeSeriesStore:
             Whether it is open is the Problems projection's, the one source,
             which replay rebuilds from the facts like the rest of the store.
             """
-            failing = self._problems.delivery_failing()
+            failing = self._problems.delivery_failed()
             if failed is not None and not failing:
                 transition, error = failed
                 # A removed check's closing names no group (docs/adr/0026), as
                 # Delivery.group says it: None, not the empty Labels, a real group.
                 group = None if isinstance(transition, CheckRemoved) else transition.group
-                return DeliveryFailing(
+                return DeliveryFailed(
                     transition.check,
                     transition.version,
                     group,
@@ -1438,7 +1438,7 @@ class TimeSeriesStore:
         fact = _delivery_fact()
         if failed is not None:
             # One WARNING, with the traceback, when delivery starts failing
-            # (the round that writes DeliveryFailing); DEBUG for every round
+            # (the round that writes DeliveryFailed); DEBUG for every round
             # that fails after it, until DeliveryRestored. A notifier down
             # for an hour (or `ingest`'s Refusing, which is always down) would
             # otherwise log a traceback per batch. Options were a traceback
@@ -1448,10 +1448,10 @@ class TimeSeriesStore:
             # transitions (this): the same edges /status reports, so the log
             # and the open problem agree on when it started. Plus the first
             # failed round of each process: after a restart the outage is
-            # already open in the log (no new DeliveryFailing), and without
+            # already open in the log (no new DeliveryFailed), and without
             # it the new process's logs would say nothing at all.
             first = not self._warned_delivery
-            warn = first or isinstance(fact, DeliveryFailing)
+            warn = first or isinstance(fact, DeliveryFailed)
             self._warned_delivery = True
             level = logging.WARNING if warn else logging.DEBUG
             logger.log(
@@ -1461,7 +1461,7 @@ class TimeSeriesStore:
                 exc_info=failed[1],
             )
         match fact:  # one kind per call, as the log's `append` takes them
-            case DeliveryFailing():
+            case DeliveryFailed():
                 self._record(fact)
             case DeliveryRestored():
                 self._record(fact)
@@ -1699,7 +1699,7 @@ class TimeSeriesStore:
             return Audited(entry.lsn, entry.event, tuple(known[i] for i in entry.event.series_ids))
         return Audited(entry.lsn, entry.event)
 
-    def _record[E: (CheckQuarantined, DeliveryFailing, DeliveryRestored)](self, event: E) -> None:
+    def _record[E: (CheckQuarantined, DeliveryFailed, DeliveryRestored)](self, event: E) -> None:
         """Write a problem fact, apply it to Problems, queue it for the other
         projections (see _queued), and hold it for the audit of the write it
         happened in (see _unaudited). A failed append raises: the store fails
@@ -1958,7 +1958,7 @@ class TimeSeriesStore:
                     continue  # as live: these go to plain projections only
                 case (
                     CheckQuarantined()
-                    | DeliveryFailing()
+                    | DeliveryFailed()
                     | DeliveryRestored()
                     | SeriesPhaseChanged()
                     | AlertChanged()
@@ -2131,7 +2131,7 @@ class TimeSeriesStore:
                 # leader change would drain them all for nothing.
                 self._scraping_leaders.apply(entry.event)
                 _apply_to([p for p in self._projections if not is_observer(p)])
-            case CheckQuarantined() | DeliveryFailing() | DeliveryRestored():
+            case CheckQuarantined() | DeliveryFailed() | DeliveryRestored():
                 # Live, every fact is written by _record, which applied it to
                 # Problems already, at its append: once is all. On replay, a
                 # quarantine of an identity not configured is a no-op: its

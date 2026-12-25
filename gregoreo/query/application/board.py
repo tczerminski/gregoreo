@@ -171,7 +171,7 @@ def board_model(
         and the live trim and an older page would each have to know of it, or
         a duplicate id) or a link to the stream's fragment (no page: no style,
         no way back)."""
-        if problem.kind == "delivery_failing":
+        if problem.kind == "delivery_failed":
             [(_, index)] = view.timeline_positions(problem.since_lsn + 1, 1)
             return timeline_place(problem.since_lsn, listed_from(view), ""), index
         name = problem.subject.rpartition("@")[0]

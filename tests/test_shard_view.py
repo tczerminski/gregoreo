@@ -17,7 +17,7 @@ import pytest
 from gregoreo.facts.domain import (
     Delivered,
     Delivery,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     Labels,
     RetentionForced,
@@ -28,7 +28,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.audit import (
     AuditEntry,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
     RetentionEntry,
@@ -246,11 +246,11 @@ def test_a_quarantine_of_an_identity_no_config_named_makes_a_check() -> None:
 # Delivery problems.
 
 
-def test_delivery_failing_and_restored_open_and_close_the_notifier_problem() -> None:
-    failing = DeliveryFailingEntry(12, DeliveryFailing("cpu", "v1", WEB, 9, DOWN, 3_000))
+def test_delivery_failed_and_restored_open_and_close_the_notifier_problem() -> None:
+    failing = DeliveryFailedEntry(12, DeliveryFailed("cpu", "v1", WEB, 9, DOWN, 3_000))
     restored = DeliveryRestoredEntry(14, DeliveryRestored(4_000))
     view = fold(failing)
-    assert view.problems() == (Problem(12, "delivery_failing", "notifier", 12, 3_000, DOWN, None),)
+    assert view.problems() == (Problem(12, "delivery_failed", "notifier", 12, 3_000, DOWN, None),)
     view.apply(restored, 200)
     assert view.problems() == ()
     # About the notifier, the shard's one: no check's, no alert's.
@@ -729,12 +729,12 @@ def test_a_quarantine_is_in_every_episode_of_its_identity_open_then() -> None:
     assert view.check_facts("cpu")[-1] == q
 
 
-def test_delivery_failing_and_restored_are_in_the_episode_whose_delivery_failed() -> None:
+def test_delivery_failed_and_restored_are_in_the_episode_whose_delivery_failed() -> None:
     # Two outages, as the store's two states write them: failing, restored,
     # failing, restored. Each restored ends only the failing before it.
-    failing = DeliveryFailingEntry(8, DeliveryFailing("cpu", "v1", WEB, 7, DOWN, 3_000))
+    failing = DeliveryFailedEntry(8, DeliveryFailed("cpu", "v1", WEB, 7, DOWN, 3_000))
     restored = DeliveryRestoredEntry(10, DeliveryRestored(4_000))
-    failing_again = DeliveryFailingEntry(11, DeliveryFailing("cpu", "v1", DB, 9, DOWN, 5_000))
+    failing_again = DeliveryFailedEntry(11, DeliveryFailed("cpu", "v1", DB, 9, DOWN, 5_000))
     restored_again = DeliveryRestoredEntry(12, DeliveryRestored(6_000))
     view = fold(
         config(3, "cpu@v1"),
@@ -754,7 +754,7 @@ def test_delivery_failing_and_restored_are_in_the_episode_whose_delivery_failed(
 
 
 def test_a_failing_removal_delivery_is_in_every_episode_the_removal_closed() -> None:
-    failing = DeliveryFailingEntry(13, DeliveryFailing("cpu", "v1", None, 12, DOWN, 3_000))
+    failing = DeliveryFailedEntry(13, DeliveryFailed("cpu", "v1", None, 12, DOWN, 3_000))
     view = fold(
         config(3, "cpu@v1"), firing(7), firing(8, group=DB), config(12), removed(12), failing
     )
@@ -762,7 +762,7 @@ def test_a_failing_removal_delivery_is_in_every_episode_the_removal_closed() -> 
 
 
 def test_a_failing_delivery_of_no_audited_decision_is_on_the_timeline_only() -> None:
-    failing = DeliveryFailingEntry(8, DeliveryFailing("probe", "v1", WEB, 7, DOWN, 3_000))
+    failing = DeliveryFailedEntry(8, DeliveryFailed("probe", "v1", WEB, 7, DOWN, 3_000))
     view = fold(failing)
     assert view.checks() == {}
     assert view.timeline(None, 10) == [failing]

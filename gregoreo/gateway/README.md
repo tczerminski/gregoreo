@@ -22,7 +22,7 @@ HOST:PORT`.
 | `POST /api/v1/write` | Prometheus remote write 1.0, in snappy or in zstd (vmagent) |
 | `POST /api/v1/import/prometheus` | the text format as Prometheus reads it, but for the differences [ADR 0080](../../docs/adr/0080-the-gateway.md) lists |
 | `GET /health` | 200 when `ingest` can be written to, else 503 with the reason |
-| `GET /status` | 200 `"ok"`; 503 `"degraded"` with the open problems of `ingest`; 503 `"unknown"` with the reason when it does not answer |
+| `GET /status` | 200 `"ok"`; 503 `"degraded"` with the open problems of `ingest`, each with its `kind` (`check_quarantined`, `delivery_failed` or `unknown`); 503 `"unknown"` with the reason when it does not answer |
 
 Exit codes: 0 after SIGTERM or SIGINT, once the request in hand is answered; 2 for unusable
 arguments or an address it cannot have, with one line on stderr; 1 with a traceback for

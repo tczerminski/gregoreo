@@ -24,7 +24,7 @@ from gregoreo import ingest
 from gregoreo.facts.domain import (
     CheckQuarantined,
     Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     Labels,
     SampleAppended,
@@ -198,9 +198,9 @@ class Told:
                 held = len(set(self._firing[identity].values()))
                 problem = Problem(lsn, "check_quarantined", identity, lsn, at, error, at_sample)
                 self.problems[lsn] = ProblemOpen(problem, held)
-            case DeliveryFailing(error=error, at=at):
+            case DeliveryFailed(error=error, at=at):
                 self._failing = lsn
-                problem = Problem(lsn, "delivery_failing", "notifier", lsn, at, error, None)
+                problem = Problem(lsn, "delivery_failed", "notifier", lsn, at, error, None)
                 self.problems[lsn] = ProblemOpen(problem, 0)
             case DeliveryRestored():
                 assert self._failing is not None

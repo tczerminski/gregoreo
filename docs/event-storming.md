@@ -201,7 +201,7 @@ flowchart LR
   notifier --> receiver([receiver: pager, chat, webhook]):::actor
   notifier --> delivered[Delivered]:::event
   delivered --> open[OpenAlerts]:::aggregate
-  notifier -. failed .-> retry{{"not delivered → stays pending, sent again next round; the first failed round also writes DeliveryFailing (section 7)"}}:::policy
+  notifier -. failed .-> retry{{"not delivered → stays pending, sent again next round; the first failed round also writes DeliveryFailed (section 7)"}}:::policy
   retry --> deliver
   delivered --> escalate{{"escalation check over delivery facts: no ack within N wall-clock ticks → escalate"}}:::planned
   ticks[WallClockTicked, reported by deliver]:::planned --> escalate
@@ -362,7 +362,7 @@ Every domain event except raw data outlives retention in `audit.log`:
 decisions with what decided them (the sample's labels and value, or the
 drop's reason and note), config changes, removed checks, drops, forced
 deletions, compactions (`SegmentCompacted`), deliveries, scraping leader changes with the sample that caused each
-(its stored labels and value), scrapers' configs, problem facts (a quarantine, delivery failing and
+(its stored labels and value), scrapers' configs, problem facts (a quarantine, delivery failed and
 restored), and every
 event added later (`Escalated`, once it
 exists, is in by default). The store writes it after the WAL, synced,
@@ -385,7 +385,7 @@ Its progress comes back to `ingest` as a fact, and retention waits for it.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · ScrapingLeaderChanged · ScrapersConfigApplied · CheckQuarantined · DeliveryFailing · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
+  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · ScrapingLeaderChanged · ScrapersConfigApplied · CheckQuarantined · DeliveryFailed · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
   escalated[Escalated]:::planned --> keep
   decided[SeriesPhaseChanged · AlertChanged, recorded in the WAL: a PhaseEntry, audit kind 13, and the alert's TransitionEntry, at the sample's LSN]:::event --> keep
   keep --> auditlog[LogWriter: audit.log]:::aggregate
@@ -419,7 +419,7 @@ flowchart LR
   check[check] -. apply raised, store live .-> quarantined[CheckQuarantined]:::event
   check -. decided other than its record, DecisionMismatch .-> quarantined
   quarantined --> held{{"its open alerts stay open and firing, quarantined: nothing closes them"}}:::policy
-  notifier[notifier] -. round ends failed, none open .-> failing[DeliveryFailing]:::event
+  notifier[notifier] -. round ends failed, none open .-> failing[DeliveryFailed]:::event
   notifier --> restored[DeliveryRestored]:::event
   restored --> okround{{"round ends without a failure, a problem open → restored, even with nothing pending"}}:::policy
   quarantined --> problems[Problems]:::aggregate
@@ -518,7 +518,7 @@ the files `ingest` writes, into read models; nothing here becomes a fact.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailing · DeliveryRestored · ScrapingLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted]:::event --> auditlog[audit.log, written by ingest]:::aggregate
+  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailed · DeliveryRestored · ScrapingLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted]:::event --> auditlog[audit.log, written by ingest]:::aggregate
   auditlog --> follower[AuditFollower: whole writes, by offset, read-only]:::read
   second{{"second look: damage believed when seen again at the same place, then problem; an OSError never (a doubt, retried every poll)"}}:::policy --> follower
   follower --> view[ShardView: checks live, quarantined, dead; episodes; deliveries; notifications owed; Problems; timeline]:::read

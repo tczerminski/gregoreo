@@ -140,7 +140,7 @@ def test_frames_larger_than_a_socket_holds_go_both_ways(port: Port) -> None:
 
 def test_every_kind_ingest_sends_is_given(port: Port) -> None:
     ours, its = port.connected()
-    problem = Problem(3, "delivery_failing", "notifier", 3, 1_000, ErrorValue("E", "down"), None)
+    problem = Problem(3, "delivery_failed", "notifier", 3, 1_000, ErrorValue("E", "down"), None)
     ended = StreamEnded(1, "bye")
     frames: list[Frame] = [
         ProblemOpen(problem, 1),

@@ -34,8 +34,8 @@ from typing import Any, TypedDict, override
 
 import pytest
 
-from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
-from gregoreo.facts.domain.audit import AuditEntry, DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain import DeliveryFailed, DeliveryRestored
+from gregoreo.facts.domain.audit import AuditEntry, DeliveryFailedEntry, DeliveryRestoredEntry
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.problems import StatusView
@@ -410,7 +410,7 @@ def test_every_banner_text_meets_aa_contrast(board: Board) -> None:
         raise AssertionError(f"no rule gives {names}")
 
     banners = tree(board.status_html).having("data-problem")
-    assert {b.attrs["data-problem"] for b in banners} >= {"delivery_failing", "check_quarantined"}
+    assert {b.attrs["data-problem"] for b in banners} >= {"delivery_failed", "check_quarantined"}
     checked = 0
     for banner in banners:
         for node in [banner, *banner.walk()]:
@@ -522,7 +522,7 @@ def test_the_delivery_banner_counts_the_notifications_owed_as_ingest_does(board:
         if a["evidence"]["blocked_by"] is not None
     )
     assert waiting == pending > 12, (waiting, pending)
-    banner = one(tree(board.status_html).having("data-problem", "delivery_failing"), "banners")
+    banner = one(tree(board.status_html).having("data-problem", "delivery_failed"), "banners")
     assert int(attr(banner, "data-owed")) == pending
     said = OWED.search(banner.text())
     assert said, banner.text()
@@ -563,7 +563,7 @@ def test_the_owed_count_is_ingests_pending_count(tmp_path: Path, name: str) -> N
         for _ in range(100):
             live.tick()
         html = _get(live, "/")
-    banner = one(tree(html).having("data-problem", "delivery_failing"), "delivery banners")
+    banner = one(tree(html).having("data-problem", "delivery_failed"), "delivery banners")
     assert int(attr(banner, "data-owed")) == pending, (name, banner.text())
     said = OWED.search(banner.text())
     assert said, banner.text()
@@ -599,7 +599,7 @@ def _banner_owed(data: Path, config: ConfiguredChecks) -> int:
         for _ in range(100):
             live.tick()
         html = _get(live, "/")
-    banner = one(tree(html).having("data-problem", "delivery_failing"), "delivery banners")
+    banner = one(tree(html).having("data-problem", "delivery_failed"), "delivery banners")
     said = OWED.search(banner.text())
     assert said, banner.text()
     assert int(said[1]) == int(attr(banner, "data-owed")), banner.text()
@@ -641,7 +641,7 @@ def test_a_check_removed_during_an_outage_owes_what_ingest_owes(tmp_path: Path, 
 def test_two_decisions_at_one_lsn_owe_only_the_one_not_told(tmp_path: Path) -> None:
     """hot and warm fire on one sample: two decisions at one LSN. The round
     tells the first and fails on the second, and writes its Delivered before
-    its DeliveryFailing; the owing that starts at that LSN must leave out the
+    its DeliveryFailed; the owing that starts at that LSN must leave out the
     decision already told. Ingest holds one pending."""
     data = tmp_path / "data"
     with open_disk_store(data, [hot(), warm()], _Calls({1}), _wall()) as store:
@@ -1155,7 +1155,7 @@ EVENT_KINDS = {
     "transition",
     "check_removed",
     "check_quarantined",
-    "delivery_failing",
+    "delivery_failed",
     "delivery_restored",
     "scraping_leader_changed",
 }
@@ -1175,7 +1175,7 @@ def fact_symbol(row: Mapping[str, object]) -> str:
 def test_every_event_mark_is_an_icon_at_the_strips_type_size(board: Board) -> None:
     """Each event mark is the sprite's icon, as tall and as wide as the strip's
     text (what ◆ drew at), its symbol the one the facts list and the banners
-    draw for its kind: one mark per thing ("delivery failing" was a
+    draw for its kind: one mark per thing ("delivery failed" was a
     bell-off in the banner and the facts, and ⚠ under the strip)."""
     seen = set()
     for alert in board.alerts:
@@ -1192,7 +1192,7 @@ def test_every_event_mark_is_an_icon_at_the_strips_type_size(board: Board) -> No
             assert drawn == expected, (alert["check"], drawn, expected)
             seen |= drawn
     assert {"bell-off", "mail", "circle-pause"} <= seen, seen
-    banner = one(tree(board.status_html).having("data-problem", "delivery_failing"), "banners")
+    banner = one(tree(board.status_html).having("data-problem", "delivery_failed"), "banners")
     assert [symbol_of(u) for u in banner.tagged("use")][:1] == ["bell-off"]
 
 
@@ -1200,7 +1200,7 @@ KIND_WORDS = {
     "transition": "decision",
     "check_removed": "removed",
     "check_quarantined": "quarantined",
-    "delivery_failing": "delivery failing",
+    "delivery_failed": "delivery failed",
     "delivery_restored": "delivery restored",
     "scraping_leader_changed": "scraping leader",
     "delivery": "delivered",
@@ -1359,7 +1359,7 @@ def test_every_kind_of_event_has_an_icon_that_names_its_fact(board: Board) -> No
         {**wall, "kind": "check_removed", "lsn": decision["lsn"] + 2, "identity": "hot@x"},
         {**wall, "kind": "check_quarantined", "lsn": decision["lsn"] + 3, "identity": "hot@x"}
         | {"error": "E: x", "failure": None},
-        {**wall, "kind": "delivery_failing", "lsn": decision["lsn"] + 4, "error": "down"},
+        {**wall, "kind": "delivery_failed", "lsn": decision["lsn"] + 4, "error": "down"},
         {**wall, "kind": "delivery_restored", "lsn": decision["lsn"] + 5},
         {**wall, "kind": "scraping_leader_changed", "lsn": decision["lsn"] + 6}
         | {"previous": "n1", "leader": "n2"},
@@ -1874,7 +1874,7 @@ def test_nothing_is_fixed_wider_than_a_phone(board: Board) -> None:
 # Live updates: the row, the banner and the counts move together.
 
 
-FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30))
+FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
 RESTORED = DeliveryRestoredEntry(4, DeliveryRestored(40))
 
 
@@ -1901,17 +1901,17 @@ def board_numbers(html: str) -> dict[str, Any]:
     ("entries", "expected"),
     [
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), FAILING),
+            (config(1, "cpu@v1"), firing(2), FAILED),
             {
                 "check": "firing",
                 "notified": "0 of 1 notified",
                 "alerts": [("firing", "no")],
-                "banners": {"delivery_failing": "1"},
+                "banners": {"delivery_failed": "1"},
             },
             id="a-failing-delivery",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), FAILING, RESTORED),
+            (config(1, "cpu@v1"), firing(2), FAILED, RESTORED),
             {
                 "check": "firing",
                 "notified": "1 of 1 notified",
@@ -1942,12 +1942,12 @@ def test_a_delta_moves_the_row_the_banner_and_the_counts_together(
     assert board_numbers(patched) == expected
 
 
-def test_a_run_of_failing_and_restored_is_collapsed_with_every_fact_reachable() -> None:
+def test_a_run_of_failed_and_restored_is_collapsed_with_every_fact_reachable() -> None:
     pairs = 10
     entries: list[AuditEntry] = [config(1, "cpu@v1"), firing(2)]
     lsn = 3
     for _ in range(pairs):
-        entries.append(DeliveryFailingEntry(lsn, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, lsn)))
+        entries.append(DeliveryFailedEntry(lsn, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, lsn)))
         entries.append(DeliveryRestoredEntry(lsn + 1, DeliveryRestored(lsn + 1)))
         lsn += 2
     view, _ = folded(*entries)
@@ -1965,7 +1965,7 @@ def test_a_run_of_failing_and_restored_is_collapsed_with_every_fact_reachable() 
     summary = one(collapsed[0].tagged("summary"), "summaries")
     text = summary.text()
     assert f"×{pairs}" in text, text
-    assert "failing" in text, text
+    assert "failed" in text, text
     assert "restored" in text, text
 
 
@@ -2037,10 +2037,10 @@ def test_a_failing_delivery_with_no_alert_open_still_counts_what_it_owes() -> No
         config(1, "cpu@v1"),
         firing(2),
         resolved(3),
-        DeliveryFailingEntry(4, DeliveryFailing("cpu", "v1", WEB, 3, DOWN, 40)),
+        DeliveryFailedEntry(4, DeliveryFailed("cpu", "v1", WEB, 3, DOWN, 40)),
     )
     page = tree(page_of(view))
-    banner = one(page.having("data-problem", "delivery_failing"), "delivery banners")
+    banner = one(page.having("data-problem", "delivery_failed"), "delivery banners")
     assert page.by_id("open-alerts").having("data-notified") == []
     assert attr(banner, "data-owed") == "1"
     assert re.search(r"\b1 notification owed\b", banner.text()), banner.text()

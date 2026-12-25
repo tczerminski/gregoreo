@@ -15,7 +15,7 @@ import pytest
 from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     Labels,
     Projection,
     Recorded,
@@ -107,10 +107,10 @@ def test_refusing_raises_notifier_unavailable() -> None:
         Refusing().notify(Delivered(0))  # type: ignore[arg-type]
 
 
-def test_refusing_keeps_alerts_pending_and_status_shows_delivery_failing(tmp_path: Path) -> None:
+def test_refusing_keeps_alerts_pending_and_status_shows_delivery_failed(tmp_path: Path) -> None:
     # Why Refusing (docs/adr/0039): Silent would write every transition as
     # Delivered to nobody, permanently. Refused, the alert stays pending, the
-    # problem is a fact (DeliveryFailing), and /status says so (docs/adr/0038).
+    # problem is a fact (DeliveryFailed), and /status says so (docs/adr/0038).
     # A config per process, as `ingest` loads it: a check holds its alerts'
     # state, so a store must never share one with another store.
     def config() -> Config:
@@ -125,21 +125,21 @@ def test_refusing_keeps_alerts_pending_and_status_shows_delivery_failing(tmp_pat
         assert isinstance(owed, AlertTransition)
         assert owed.to_state is Alert.State.FIRING
         view = store.status_view()
-        assert [(p.kind, p.cause) for p in view.problems] == [("delivery_failing", None)]
+        assert [(p.kind, p.cause) for p in view.problems] == [("delivery_failed", None)]
         assert view.problems[0].error.type == "NotifierUnavailable"
         assert view.problems[0].error.message == "no notifier is configured"
         assert (view.pending, view.oldest_pending_lsn) == (1, owed.lsn)
         assert gateway_status(store)[0] == 503
     events = [r.event for r in disk_events(tmp_path)]
     assert not any(isinstance(e, Delivered) and e.deliveries for e in events)
-    assert sum(isinstance(e, DeliveryFailing) for e in events) == 1
+    assert sum(isinstance(e, DeliveryFailed) for e in events) == 1
     # A restart still owes it: nothing was lost.
     with (
         DiskMedium(tmp_path, base_of) as medium,
         open_store(medium, config(), Refusing(), lambda: 2_000) as store,
     ):
         assert store.pending == (owed,)
-        assert [p.kind for p in store.status_view().problems] == ["delivery_failing"]
+        assert [p.kind for p in store.status_view().problems] == ["delivery_failed"]
 
 
 def _run(medium: Medium, config: Config, batches: range) -> None:

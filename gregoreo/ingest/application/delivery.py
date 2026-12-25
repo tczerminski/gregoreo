@@ -36,7 +36,7 @@ class Refusing(Notifier):
     real notifier is plugged in, those alerts would never go out), refusing to
     start when there are checks (then `ingest` is useless with checks), a
     minimal webhook now (routing comes later in the vision), or this: `notify`
-    raises, so alerts stay pending, `/status` shows `delivery_failing`
+    raises, so alerts stay pending, `/status` shows `delivery_failed`
     (docs/adr/0038), nothing is lost, and everything owed goes out once a real
     notifier exists.
     """

@@ -79,7 +79,7 @@ def test_the_view_counts_quarantined_alerts_and_pending() -> None:
     [owed] = result.lsns
     store.append_batch([_sample("a", 3, POISON)])
     view = store.status_view()
-    assert [p.kind for p in view.problems] == ["delivery_failing", "check_quarantined"]
+    assert [p.kind for p in view.problems] == ["delivery_failed", "check_quarantined"]
     # a, b and c: a and b delivered, c pending; all three quarantined.
     assert dict(view.quarantined_alerts) == {check.identity: 3}
     assert (view.pending, view.oldest_pending_lsn) == (1, owed)

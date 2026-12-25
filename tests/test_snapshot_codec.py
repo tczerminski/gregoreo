@@ -14,7 +14,7 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivery,
-    DeliveryFailing,
+    DeliveryFailed,
     ErrorValue,
     Labels,
     QuarantineCause,
@@ -44,7 +44,7 @@ from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     encode_check_quarantined,
-    encode_delivery_failing,
+    encode_delivery_failed,
 )
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 
@@ -401,8 +401,8 @@ _QUARANTINED = CheckQuarantined(
     BOOM,
     1_700_000_000_000,
 )
-# A removed check's closing failed: no group (DeliveryFailing.group None).
-_FAILING = DeliveryFailing("gone", "v0", None, 50, ErrorValue("OSError", ""), 1)
+# A removed check's closing failed: no group (DeliveryFailed.group None).
+_FAILED = DeliveryFailed("gone", "v0", None, 50, ErrorValue("OSError", ""), 1)
 
 
 def _snapshot(**kw: Any) -> Snapshot:
@@ -423,7 +423,7 @@ def _snapshot(**kw: Any) -> Snapshot:
         config=ConfigApplied("abc123", ("a@v1", "b@v1"), 1_700_000_000_000),
         scrapers_config=ScrapersConfig("gregoreo_cluster", "__replica__", 30_000),
         scraping_leaders={"prod-eu": ("prometheus-0", 1_000), "prød": ("b", 2**64 - 1)},
-        problems=(Recorded(3000, _QUARANTINED), Recorded(3500, _FAILING)),
+        problems=(Recorded(3000, _QUARANTINED), Recorded(3500, _FAILED)),
     )
     fields.update(kw)
     return Snapshot(**fields)
@@ -447,7 +447,7 @@ def _empty() -> Snapshot:
         # cause, a failing delivery of an alert (a group, the empty one).
         _snapshot(problems=()),
         _snapshot(problems=(Recorded(3000, dataclasses.replace(_QUARANTINED, cause=None)),)),
-        _snapshot(problems=(Recorded(1, dataclasses.replace(_FAILING, group=Labels.of({}))),)),
+        _snapshot(problems=(Recorded(1, dataclasses.replace(_FAILED, group=Labels.of({}))),)),
         # A quarantine with a second fact failing earlier (an L' recovery wrote).
         _snapshot(
             problems=(
@@ -499,8 +499,8 @@ def test_a_snapshot_has_no_problems_unless_given_them() -> None:
 
 def test_problems_are_written_in_lsn_order_whatever_the_order_given() -> None:
     # The store gives them sorted (Problems.state); the codec does not rely on it.
-    a = _snapshot(problems=(Recorded(3000, _QUARANTINED), Recorded(3500, _FAILING)))
-    b = _snapshot(problems=(Recorded(3500, _FAILING), Recorded(3000, _QUARANTINED)))
+    a = _snapshot(problems=(Recorded(3000, _QUARANTINED), Recorded(3500, _FAILED)))
+    b = _snapshot(problems=(Recorded(3500, _FAILED), Recorded(3000, _QUARANTINED)))
     assert snapshot_codec.encode(a) == snapshot_codec.encode(b)
 
 
@@ -819,7 +819,7 @@ _AT_1000 = struct.pack("<qq", 1000, -1)
 
 def _problem(
     lsn: int,
-    event: CheckQuarantined | DeliveryFailing,
+    event: CheckQuarantined | DeliveryFailed,
     rtype: int | None = None,
     payload: bytes | None = None,
 ) -> bytes:
@@ -828,13 +828,13 @@ def _problem(
         payload = (
             encode_check_quarantined(event)
             if isinstance(event, CheckQuarantined)
-            else encode_delivery_failing(event)
+            else encode_delivery_failed(event)
         )
     if rtype is None:
         rtype = (
             RecordType.CHECK_QUARANTINED
             if isinstance(event, CheckQuarantined)
-            else RecordType.DELIVERY_FAILING
+            else RecordType.DELIVERY_FAILED
         )
     return struct.pack("<QBI", lsn, rtype, len(payload)) + payload
 
@@ -846,9 +846,9 @@ def _q(identity: str = "a@v1", failed_lsn: int = 10) -> CheckQuarantined:
 def test_a_crafted_problems_section_is_valid() -> None:
     # The control for the problem cases below.
     snapshot = snapshot_codec.decode(
-        _stream(_body(pos=_AT_1000, problems=_n(2, _problem(20, _q()), _problem(30, _FAILING))))
+        _stream(_body(pos=_AT_1000, problems=_n(2, _problem(20, _q()), _problem(30, _FAILED))))
     )
-    assert snapshot.problems == (Recorded(20, _q()), Recorded(30, _FAILING))
+    assert snapshot.problems == (Recorded(20, _q()), Recorded(30, _FAILED))
 
 
 def test_a_quarantine_s_second_fact_failing_earlier_is_valid() -> None:
@@ -890,7 +890,7 @@ def test_a_quarantine_s_second_fact_failing_earlier_is_valid() -> None:
             ),
             "two open problems",
         ),
-        (_n(2, _problem(20, _FAILING), _problem(30, _FAILING)), "two open problems"),
+        (_n(2, _problem(20, _FAILED), _problem(30, _FAILED)), "two open problems"),
         # Opened after the snapshot was taken: the snapshot is at 1000.
         (_n(1, _problem(1000, _q())), "after its snapshot"),
         # The fact's failed LSN not below its own: as a record, refused.
@@ -905,7 +905,7 @@ def test_a_damaged_problems_section_is_corruption(problems: bytes, match: str) -
 
 def test_an_unencodable_problem_is_a_value_error() -> None:
     with pytest.raises(ValueError, match="snapshot can't be encoded"):
-        snapshot_codec.encode(_snapshot(problems=(Recorded(-1, _FAILING),)))
+        snapshot_codec.encode(_snapshot(problems=(Recorded(-1, _FAILED),)))
     with pytest.raises(ValueError, match="not a fact that opens a problem: 'not a fact'"):
         snapshot_codec.encode(_snapshot(problems=(Recorded(1, "not a fact"),)))
 

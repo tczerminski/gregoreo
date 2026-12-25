@@ -1115,7 +1115,7 @@ def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides()
     live = check()
     m = MemoryMedium()
     with _open(m, [live], restart_tools.down()) as s:
-        s.append(host("b"), 1, 10.0)  # DeliveryFailing from here on: the notifier is down
+        s.append(host("b"), 1, 10.0)  # DeliveryFailed from here on: the notifier is down
         s.append_batch([(host("a"), 2, 99.0), (host("a"), 3, 10.0), (host("a"), 4, 10.0)])
         audited = len(_records(m, AUDIT))
         s.drop_series({"host": "a"}, "decommissioned")
@@ -1178,7 +1178,7 @@ def test_recovery_catches_up_by_the_cause_lsn() -> None:
     # twice.
     m = MemoryMedium()
     with _open(m, [_per_host()], restart_tools.down()) as s:
-        s.append(host("a"), 1, 99.0)  # DeliveryFailing, from here on down
+        s.append(host("a"), 1, 99.0)  # DeliveryFailed, from here on down
         s.append_batch([(host("b"), 2, 10.0), (host("b"), 3, 99.0)])
     stream = _audit_stream(m)
     assert _entries(stream)[-1][1] == 0  # the batch's last decision ends the audit
@@ -1195,7 +1195,7 @@ def test_a_crash_before_the_audit_write_is_caught_up_whatever_the_config() -> No
     m = MemoryMedium()
     with _open(m, [_per_host()], restart_tools.down()) as s:
         s.append(host("a"), 1, 10.0)
-        s.append(host("b"), 1, 99.0)  # DeliveryFailing, from here on down
+        s.append(host("b"), 1, 99.0)  # DeliveryFailed, from here on down
         audited = len(_records(m, AUDIT))
         lsns = s.append_batch([(host("a"), 2, 99.0), (host("a"), 3, 10.0)]).lsns
     whole = _audit_stream(m)

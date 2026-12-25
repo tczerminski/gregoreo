@@ -5,7 +5,7 @@ read-only, as `query` does, and appends each alert transition and check
 removal to a journal on the host, one JSON line each. It is minimal: it
 reports no `Delivered` back to `ingest` yet, because the ingest port
 takes only samples, so `ingest` keeps its `Refusing`
-notifier and `/status` keeps saying `delivery_failing`.
+notifier and `/status` keeps saying `delivery_failed`.
 
 ## What it holds
 

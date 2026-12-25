@@ -1790,7 +1790,7 @@ def test_the_state_machine_quarantines_alike_from_a_snapshot_and_from_the_whole_
     machine.the_same()
     for store in machine.stores:
         assert [i for i, *_ in _quarantined(store)] == [Fragile().identity]
-        assert sorted(p.kind for p in store.problems()) == ["check_quarantined", "delivery_failing"]
+        assert sorted(p.kind for p in store.problems()) == ["check_quarantined", "delivery_failed"]
     assert len(medium_tools.segments(machine.media[0])) > 2
     machine.teardown()
 

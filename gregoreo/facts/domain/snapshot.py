@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 
 from gregoreo.facts.domain.checks.base import Notification
-from gregoreo.facts.domain.events import CheckQuarantined, ConfigApplied, DeliveryFailing, Recorded
+from gregoreo.facts.domain.events import CheckQuarantined, ConfigApplied, DeliveryFailed, Recorded
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.series import Sample, SeriesId
@@ -79,10 +79,10 @@ class Snapshot:
     a log that never had a scrapers' config holds; the store fills them from its ScrapingLeaders.
 
     `problems`: the open problems, each as the fact that opened it, recorded
-    (Problems.state): a CheckQuarantined or a DeliveryFailing, below `lsn`.
+    (Problems.state): a CheckQuarantined or a DeliveryFailed, below `lsn`.
     Past retention only the snapshot says a problem is open: a restart
     must not quarantine again what it no longer knows was quarantined, nor
-    write a second DeliveryFailing (problems as facts, "Where the open
+    write a second DeliveryFailed (problems as facts, "Where the open
     problems live"). Its default, none, is what a store without problems holds.
 
     `newest_samples`: per series, its newest sample still held and the LSN
@@ -121,6 +121,6 @@ class Snapshot:
     config: ConfigApplied | None
     scrapers_config: ScrapersConfig | None = None
     scraping_leaders: dict[str, tuple[str, int]] = field(default_factory=dict)
-    problems: tuple[Recorded[CheckQuarantined] | Recorded[DeliveryFailing], ...] = ()
+    problems: tuple[Recorded[CheckQuarantined] | Recorded[DeliveryFailed], ...] = ()
     newest_samples: dict[SeriesId, tuple[Sample, int]] = field(default_factory=dict)
     manifest: tuple[ManifestEntry, ...] = ()

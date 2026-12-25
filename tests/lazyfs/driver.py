@@ -356,10 +356,10 @@ def run(seed: int, cuts: int, gateway: Gateway) -> int:
                 final = IngestProcess(config, data, gateway.path, command=command)
                 # 503: the check fired and its alerts are pending (Refusing);
                 # from /status, as tests/test_kill9.py, since the TTL deletes
-                # the segment of the one DeliveryFailing fact.
+                # the segment of the one DeliveryFailed fact.
                 code, body = gateway.status()
                 assert code == 503, body
-                assert [p["kind"] for p in body["problems"]] == ["delivery_failing"], body
+                assert [p["kind"] for p in body["problems"]] == ["delivery_failed"], body
                 assert final.terminate() == 0, "".join(final.lines)
             elif cut in STARTUP_CUTS:
                 # Mid-import, mid-recovery or just bound. The first within

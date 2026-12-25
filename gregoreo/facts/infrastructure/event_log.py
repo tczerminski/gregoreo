@@ -9,7 +9,7 @@ from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
     Delivery,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     DropReason,
@@ -111,7 +111,7 @@ class RecordType(IntEnum):
     # dispatch inside the payload every reader repeats) or a record type
     # each (this, as every other fact has).
     CHECK_QUARANTINED = 18
-    DELIVERY_FAILING = 19
+    DELIVERY_FAILED = 19
     DELIVERY_RESTORED = 20
     # A closed segment now lives as a compacted `.col` file (segment
     # compaction, docs/adr/0040):
@@ -231,14 +231,14 @@ _U64 = struct.Struct("<Q")
 # decoder knows the shape of what follows before it reads a string.
 _QUARANTINE_HEAD = struct.Struct("<qQB")
 _CAUSE = struct.Struct("<QdQ")
-# DELIVERY_FAILING payload: AT i64 | LSN u64 | KIND u8, then CHECK, VERSION,
+# DELIVERY_FAILED payload: AT i64 | LSN u64 | KIND u8, then CHECK, VERSION,
 # for KIND 0 the GROUP (encode_labels), then the error. KIND as in a
 # delivery (_ALERT, _CHECK_REMOVED): 0 a notification about one alert, 1 a
-# removed check's closing, which has no group (DeliveryFailing.group None).
+# removed check's closing, which has no group (DeliveryFailed.group None).
 # A kind byte rather than an empty group meaning "none", for the reason a
 # delivery has one: the empty group is a real one (a check without
 # independent_by).
-_FAILING_HEAD = struct.Struct("<qQB")
+_FAILED_HEAD = struct.Struct("<qQB")
 # DELIVERY_RESTORED payload: AT i64, nothing else (_AT).
 #
 # Explicit codes, as for states, not DropReason's order or values: renaming
@@ -561,7 +561,7 @@ def pack_fact[
         SeriesDropped,
         ScrapersConfigApplied,
         CheckQuarantined,
-        DeliveryFailing,
+        DeliveryFailed,
         DeliveryRestored,
         SegmentCompacted,
     )
@@ -571,8 +571,8 @@ def pack_fact[
         return [(RecordType.SEGMENT_COMPACTED, encode_segment_compacted(event), event)]
     if isinstance(event, CheckQuarantined):
         return [(RecordType.CHECK_QUARANTINED, encode_check_quarantined(event), event)]
-    if isinstance(event, DeliveryFailing):
-        return [(RecordType.DELIVERY_FAILING, encode_delivery_failing(event), event)]
+    if isinstance(event, DeliveryFailed):
+        return [(RecordType.DELIVERY_FAILED, encode_delivery_failed(event), event)]
     if isinstance(event, DeliveryRestored):
         return [(RecordType.DELIVERY_RESTORED, encode_delivery_restored(event), event)]
     if isinstance(event, ScrapersConfigApplied):
@@ -674,13 +674,13 @@ def decode_quarantine_at(lsn: int, payload: bytes) -> CheckQuarantined:
     return event
 
 
-def encode_delivery_failing(event: DeliveryFailing) -> bytes:
-    """A DELIVERY_FAILING payload; ValueError, before anything is written, if it can't be one."""
+def encode_delivery_failed(event: DeliveryFailed) -> bytes:
+    """A DELIVERY_FAILED payload; ValueError, before anything is written, if it can't be one."""
     kind = _CHECK_REMOVED if event.group is None else _ALERT
     try:
-        head = _FAILING_HEAD.pack(event.at, event.lsn, kind)
+        head = _FAILED_HEAD.pack(event.at, event.lsn, kind)
     except struct.error as error:
-        raise ValueError(f"delivery failing can't be encoded: {error}") from None
+        raise ValueError(f"delivery failed can't be encoded: {error}") from None
     payload = b"".join(
         (
             head,
@@ -690,28 +690,28 @@ def encode_delivery_failing(event: DeliveryFailing) -> bytes:
             _encode_error(event.error),
         )
     )
-    return _whole(payload, "delivery failing")
+    return _whole(payload, "delivery failed")
 
 
-def decode_delivery_failing(payload: bytes) -> DeliveryFailing:
-    """The fact `encode_delivery_failing` wrote; WALCorrupted otherwise."""
-    if len(payload) < _FAILING_HEAD.size:
-        raise WALCorrupted("truncated delivery failing record")
-    at, lsn, kind = _FAILING_HEAD.unpack_from(payload)
+def decode_delivery_failed(payload: bytes) -> DeliveryFailed:
+    """The fact `encode_delivery_failed` wrote; WALCorrupted otherwise."""
+    if len(payload) < _FAILED_HEAD.size:
+        raise WALCorrupted("truncated delivery failed record")
+    at, lsn, kind = _FAILED_HEAD.unpack_from(payload)
     if kind not in (_ALERT, _CHECK_REMOVED):
-        raise WALCorrupted(f"bad delivery failing kind {kind}")
-    check, pos = decode_str(payload, _FAILING_HEAD.size)
+        raise WALCorrupted(f"bad delivery failed kind {kind}")
+    check, pos = decode_str(payload, _FAILED_HEAD.size)
     version, pos = decode_str(payload, pos)
     group = None
     if kind == _ALERT:
         group, pos = decode_labels(payload, pos)
     error, pos = _decode_error(payload, pos)
     if pos != len(payload):
-        raise WALCorrupted("trailing bytes in delivery failing record")
+        raise WALCorrupted("trailing bytes in delivery failed record")
     try:
-        return DeliveryFailing(check, version, group, lsn, ErrorValue(*error), at)
+        return DeliveryFailed(check, version, group, lsn, ErrorValue(*error), at)
     except ValueError as reason:
-        raise WALCorrupted(f"delivery failing record not as we write them: {reason}") from None
+        raise WALCorrupted(f"delivery failed record not as we write them: {reason}") from None
 
 
 def encode_delivery_restored(event: DeliveryRestored) -> bytes:
@@ -968,8 +968,8 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
             yield Recorded(lsn, decode_scrapers_config_applied(payload))
         case RecordType.CHECK_QUARANTINED:
             yield Recorded(lsn, decode_quarantine_at(lsn, payload))
-        case RecordType.DELIVERY_FAILING:
-            yield Recorded(lsn, decode_delivery_failing(payload))
+        case RecordType.DELIVERY_FAILED:
+            yield Recorded(lsn, decode_delivery_failed(payload))
         case RecordType.DELIVERY_RESTORED:
             yield Recorded(lsn, decode_delivery_restored(payload))
         case RecordType.EVENTS:

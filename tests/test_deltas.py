@@ -8,14 +8,14 @@ from collections.abc import Sequence
 
 import pytest
 
-from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
+from gregoreo.facts.domain import DeliveryFailed, DeliveryRestored
 from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
     PhaseEntry,
@@ -49,7 +49,7 @@ from tests.board_tools import one, tree
 from tests.page_tools import apply_swaps, every_kind, shown
 from tests.test_fragments import folded, page_of, sections_in
 
-FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30))
+FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
 DEFINITIONS = {"cpu@v1": Check("cpu", {"__name__": "cpu"}, 0.9).definition()}
 
 
@@ -88,7 +88,7 @@ def rows_after(
         | ScrapingLeaderEntry
         | ScrapersConfigEntry
         | CheckQuarantinedEntry
-        | DeliveryFailingEntry
+        | DeliveryFailedEntry
         | DeliveryRestoredEntry,
     ]
 ]:
@@ -135,15 +135,15 @@ ALERTS_AND_BANNERS = frozenset({"open-alerts", "checks", "problems", "problem-co
             id="config-ending-a-quarantine",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), FAILING),
+            (config(1, "cpu@v1"), firing(2), FAILED),
             {"lsn", "problems", "problem-count", "+timeline-rows", "open-alerts", "checks"},
-            id="delivery-failing",
+            id="delivery-failed",
         ),
         pytest.param(
             (
                 config(1, "cpu@v1"),
                 firing(2),
-                FAILING,
+                FAILED,
                 DeliveryRestoredEntry(4, DeliveryRestored(40)),
             ),
             {"lsn", "problems", "problem-count", "+timeline-rows", "open-alerts", "checks"},
@@ -168,10 +168,10 @@ def test_each_kind_re_sends_what_it_changes_and_no_timeline_it_does_not(
 
 
 def test_a_failing_delivery_shows_as_a_banner_and_in_the_header() -> None:
-    page, _, _ = patched(config(1, "cpu@v1"), firing(2), FAILING)
+    page, _, _ = patched(config(1, "cpu@v1"), firing(2), FAILED)
     found = tree(page)
     [banner] = found.by_id("problems").having("data-problem")
-    assert banner.attrs["data-problem"] == "delivery_failing"
+    assert banner.attrs["data-problem"] == "delivery_failed"
     assert banner.attrs["data-owed"] == "1"
     assert "1" in found.by_id("problem-count").text()
 

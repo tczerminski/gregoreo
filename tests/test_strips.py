@@ -198,7 +198,7 @@ def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data: Path) -> None:
     assert {"band", "seg s-ok", "seg s-firing", "mark", "mark wall", "mark change wall"} <= kinds
     marks = [text for kind, text in titled if kind.startswith("mark")]
     assert any(m.startswith("delivered") for m in marks)
-    assert any(m.startswith("delivery failing") for m in marks)
+    assert any(m.startswith("delivery failed") for m in marks)
     assert any(m.startswith("delivery restored") for m in marks)
 
 

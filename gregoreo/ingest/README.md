@@ -65,7 +65,7 @@ so it needs the codec as long as `ingest` does either. Two more are in
   which the [gateway](../gateway/README.md) reports for the senders that speak HTTP.
   Planned: the other processes report their facts through it.
 - Out: the `Notifier` port. `ingest` runs with `Refusing`, so every alert
-  stays owed and the gateway's `/status` shows `delivery_failing` (ADR 0039).
+  stays owed and the gateway's `/status` shows `delivery_failed` (ADR 0039).
 - Inside: the store's log port, `EventLog[Encoded]`
   (`application/ports.py`), which `LogWriter` implements; the encoding is
   the log's own, bound once when the store is made. Given a log that can

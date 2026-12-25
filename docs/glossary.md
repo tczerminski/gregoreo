@@ -769,7 +769,7 @@ process alone, so that wall-clock timers stay out of `ingest`; today
 `deliver` only journals (see *deliver*) and reports no `Delivered`.
 → [ADR 0006](adr/0006-at-least-once-delivery.md)
 
-**Delivery problem (`DeliveryFailing`, `DeliveryRestored`).** Facts written
+**Delivery problem (`DeliveryFailed`, `DeliveryRestored`).** Facts written
 when delivery starts failing (the first failed round after a good one) and
 when it works again; only the transitions, not every failed round. Shown
 at `/status`. → [ADR 0038](adr/0038-problems-are-facts.md)
@@ -966,8 +966,8 @@ the medium exactly as found. The log takes writes only after it.
 → [ADR 0024](adr/0024-tested-like-sqlite.md), [ADR 0040](adr/0040-compacted-segments.md), "Recovery"
 
 **Flapping run (`timeline_html.blocks`, `TIMELINE_RUN`).** On the shard timeline, four
-or more rows alternating `delivery_failing` and `delivery_restored`,
-collapsed into one line (`delivery failing ↔ restored ×N`, N the failures,
+or more rows alternating `delivery_failed` and `delivery_restored`,
+collapsed into one line (`delivery failed ↔ restored ×N`, N the failures,
 from when to when) that opens to every one of its facts. On a check's
 page, three or more closed episodes of one series next to each other
 in the newest-first list are collapsed the same way (`pages.EPISODE_RUN`), saying how long each lasted (`each 15s`). A delta that would group the live timeline
@@ -1391,9 +1391,9 @@ order too: it can no longer be told from a late one.
 → [ADR 0033](adr/0033-remote-write-ingestion.md),
 [`ingest/domain/registry.py`](../gregoreo/ingest/domain/registry.py)
 
-**Outage (`ShardView.outage`).** The `DeliveryFailing` that opened the
+**Outage (`ShardView.outage`).** The `DeliveryFailed` that opened the
 open *delivery problem*, as `query`'s view holds it; None while delivery
-works. A second `DeliveryFailing` inside one outage leaves it the first's,
+works. A second `DeliveryFailed` inside one outage leaves it the first's,
 as the problem stays the first's: the problem's id, and what `blocked_by`
 names as `fact`, is that first one's LSN. `DeliveryRestored` ends it.
 → `query/domain/shard_view.py`, [ADR 0038](adr/0038-problems-are-facts.md)
@@ -1571,7 +1571,7 @@ event.
 
 **Problem (`/status`).** Something that keeps gregoreo from doing its job,
 recorded as a fact: a quarantined check (`check_quarantined`) or a
-delivery that keeps failing (`delivery_failing`). `/status` answers 503
+delivery that keeps failing (`delivery_failed`). `/status` answers 503
 while one is open. A client of the *ingest port* reads one of a kind it does not
 know as `unknown`: still a problem. The *gateway*'s `/status` says `"unknown"` in place of
 `"ok"` or `"degraded"` when `ingest` does not answer. Not a log line. → [ADR 0038](adr/0038-problems-are-facts.md)
@@ -2009,7 +2009,7 @@ tick*; a sample moves neither. Its rise (time advance) is how an operator
 learns that time passed with no data. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 5.3
 
 **Shard timeline.** The status page's list of facts that belong to no one
-check or alert: scraping leader changes, delivery failing and restored, drops,
+check or alert: scraping leader changes, delivery failed and restored, drops,
 retention, compaction, and configs that change no check. A check's facts
 are on its own page; an episode's in its *episode timeline*. The newest
 page of it is on the status page; `/timeline?before=LSN`, its own page,

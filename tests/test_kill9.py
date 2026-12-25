@@ -197,13 +197,13 @@ def test_kill9_at_random_points_recovers(tmp_path: Path, gateway: Gateway) -> No
     final = IngestProcess(config, data, gateway.path)
     try:
         # 503: the check fired and its alerts are pending, Refusing can't
-        # send them. Asked of /status, not of the log: the DeliveryFailing
+        # send them. Asked of /status, not of the log: the DeliveryFailed
         # fact is written once, when the outage starts, and the TTL deletes
         # its segment long before the last kill; the state carries on in
         # every snapshot since.
         code, body = gateway.status()
         assert code == 503
-        assert [p["kind"] for p in body["problems"]] == ["delivery_failing"]
+        assert [p["kind"] for p in body["problems"]] == ["delivery_failed"]
     finally:
         exit_code = final.terminate()
     assert exit_code == 0

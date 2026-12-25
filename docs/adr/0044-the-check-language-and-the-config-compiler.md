@@ -9,7 +9,8 @@
   ("Order"). Amended 2026-12-24 by
   [0079](0079-the-ingest-port-is-a-stream-of-facts.md): the port exists and
   takes samples, and what goes through it is a "reported fact", no longer a
-  "submission" (Decision 7).
+  "submission" (Decision 7). Amended
+  2026-12-25 by [0038](0038-problems-are-facts.md): `DeliveryFailing` is now `DeliveryFailed`.
 - Date: 2026-12-13
 - Builds on: [0043](0043-one-check-type.md) (one check type, the phase
   machine every check ends in)

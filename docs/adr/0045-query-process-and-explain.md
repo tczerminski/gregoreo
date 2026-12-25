@@ -20,7 +20,8 @@
   `cause` string becomes an object, `signature` and `roles`. Amended
   2026-12-23 by [0076](0076-the-gates-run-in-parallel.md): the fast gate
   in "The pre-PR gate" holds 100% branch coverage without the fuzz file,
-  which runs beside it with no coverage, not in a second full run.
+  which runs beside it with no coverage, not in a second full run. Amended
+  2026-12-25 by [0038](0038-problems-are-facts.md): `DeliveryFailing` is now `DeliveryFailed`.
 - Date: 2026-12-14
 - Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
   query process exists: its first cut explains alerts; PromQL is still

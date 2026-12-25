@@ -34,7 +34,7 @@ What it holds, and the rule for each:
 - **Evidence in the episode.** Besides its transitions, an episode holds
   the facts that explain it: the scraping leader changes while it was open (often
   why it closed), a quarantine of its identity while it was open (it was
-  quarantined there: the check is blind), the DeliveryFailing that names one of its
+  quarantined there: the check is blind), the DeliveryFailed that names one of its
   decisions and the DeliveryRestored that ended it, and, for a removal or a version change,
   the config that made it.
 - **The timeline**: the facts that belong to no check and no alert, and the
@@ -65,7 +65,7 @@ from gregoreo.facts.domain.audit import (
     CheckRemovedEntry,
     ConfigEntry,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     PhaseEntry,
     ScrapingLeaderEntry,
@@ -189,10 +189,10 @@ class ShardView:
         # failing. Its keys are ingest's own notifications, not episodes: its
         # size is the number `/status` says is pending.
         self._owed: dict[_Notice, list[EpisodeRecord]] = {}
-        # The DeliveryFailing that opened the open delivery problem, None
+        # The DeliveryFailed that opened the open delivery problem, None
         # while delivery works: the first of an outage, as Problems keeps it,
         # held so a reader (evidence's `blocked_by`) need not find it again.
-        self._outage: DeliveryFailingEntry | None = None
+        self._outage: DeliveryFailedEntry | None = None
         self._timeline: list[ShardView.Placed] = []
 
     @property
@@ -283,7 +283,7 @@ class ShardView:
             the Recorded is the one the store applied.
             """
             match entry:
-                case CheckQuarantinedEntry() | DeliveryFailingEntry() | DeliveryRestoredEntry():
+                case CheckQuarantinedEntry() | DeliveryFailedEntry() | DeliveryRestoredEntry():
                     return Recorded(entry.lsn, entry.fact)
                 case ConfigEntry():
                     return Recorded(entry.lsn, entry.config)
@@ -495,13 +495,13 @@ class ShardView:
                 for episode in self._open.values():
                     episode.facts.append(held)
                 _place(entry)
-            case DeliveryFailingEntry():
+            case DeliveryFailedEntry():
                 failing = entry.fact
                 held = _held(entry)
                 for episode in _decided(failing.check, failing.version, failing.group, failing.lsn):
                     episode.facts.append(held)
                     self._failing.append(episode)
-                # `ingest` writes one DeliveryFailing per outage; were a second
+                # `ingest` writes one DeliveryFailed per outage; were a second
                 # one written inside it, starting again adds nothing new (a
                 # set, and every decision since the first is in it already),
                 # and the first stays the outage's, as it stays the problem's.
@@ -581,8 +581,8 @@ class ShardView:
         """The open problems, as `/status` has them (oldest first)."""
         return self._problems.open()
 
-    def outage(self) -> DeliveryFailingEntry | None:
-        """The DeliveryFailing that opened the open delivery problem; None while
+    def outage(self) -> DeliveryFailedEntry | None:
+        """The DeliveryFailed that opened the open delivery problem; None while
         delivery works."""
         return self._outage
 

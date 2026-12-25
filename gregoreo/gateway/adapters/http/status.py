@@ -32,7 +32,7 @@ def render_status(state: StateOfIngest) -> tuple[int, bytes]:
             remedy = "fix the check and deploy a new definition, or re-arm it"
             # Not there yet, and marked so: a client never has to guess what would help.
             actions = [{"action": "rearm_check", "check": problem.subject, "available": False}]
-        elif problem.kind == "delivery_failing":
+        elif problem.kind == "delivery_failed":
             impact = f"{count(owed.count, 'notification')} pending"
             if owed.count:
                 impact += f", oldest from LSN {owed.oldest}"

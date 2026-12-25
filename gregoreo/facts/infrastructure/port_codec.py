@@ -70,7 +70,7 @@ _FROM_INGEST = tuple(kind for kind in _Kind if kind not in _FROM_CLIENT)
 
 # ABOUT of PROBLEM_OPEN is a place in this tuple. "unknown" is not in it: it is
 # read from any other number, and there is no number to write it as.
-_ABOUT: tuple[ProblemKind, ...] = ("check_quarantined", "delivery_failing")
+_ABOUT: tuple[ProblemKind, ...] = ("check_quarantined", "delivery_failed")
 
 
 @dataclass(frozen=True, slots=True)
