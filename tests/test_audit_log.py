@@ -94,6 +94,7 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import audit_entries as ae
 from tests import restart_tools
+from tests.audit_entries import delivered, delivery
 from tests.faults import for_each_failure
 from tests.stores import definitions, events_from, forget, log_of, whole_records
 from tests.test_drop_series import host, store_on
@@ -422,7 +423,7 @@ def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once() -> None:
         # facts it wrote to its WAL past the end: at most one, delivery's
         # transition. A DeliveryFailed if the crash took back the run's own
         # (its notifier is down, something is owed); a DeliveryRestored if
-        # the crash took back the run's Restored and nothing is pending.
+        # the crash took back the run's Restored and nothing is owed.
         config, end = _config_in_force(m), _wal_end(m)
         with store_on(m, Clock(1_000), config(), restart_tools.down()) as s:
             audit = list(s.audit())
@@ -1134,9 +1135,9 @@ def test_an_audited_closing_needs_its_drop_and_an_operator_drop_its_labels() -> 
 
 
 def test_a_delivery_round_reads_as_it_was_written() -> None:
-    delivered = Delivered(3, ())
-    [record] = write_records([DeliveredEntry(9, delivered)])
-    assert decode_write(record[1:]) == [DeliveredEntry(9, delivered)]
+    round_ = delivered(9, delivery(3), delivery(4, group=None, state=OK), delivery(5, to=()))
+    [record] = write_records([round_])
+    assert decode_write(record[1:]) == [round_]
 
 
 def _closing_body() -> bytearray:

@@ -99,7 +99,7 @@ IGNORES = [
     # A value of the wrong type, passed on purpose: the run-time refusal of
     # what the annotations already rule out is what the test checks.
     "tests/test_audit_log.py: encode_entry(Audited(0, Escalated()))  # type: ignore[arg-type]",
-    "tests/test_composition.py: Refusing().notify(Delivered(0))  # type: ignore[arg-type]",
+    "tests/test_composition.py: Refusing().notify(Delivered(()))  # type: ignore[arg-type]",
     "tests/test_composition.py: open_store(medium, _config(), None)  # type: ignore[arg-type]",
     'tests/test_corpus.py: CorpusSeries((("a", 1),), (1,), (0,)),  # type: ignore[arg-type]  # not a string',
     'tests/test_corpus.py: CorpusSeries((("a", "b"),), (1,), (1.0,)),  # type: ignore[arg-type]  # a float is not bits',
@@ -171,7 +171,6 @@ PRAGMAS = [
     "gregoreo/facts/infrastructure/wal.py: if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)",
     "gregoreo/ingest/adapters/port/serving.py: def exit_process() -> NoReturn:  # pragma: no cover (it would end the test run)",
     "gregoreo/ingest/application/store.py: ):  # pragma: no branch (the fourteen kinds are every event)",
-    "gregoreo/ingest/application/store.py: case None:  # pragma: no branch (a fact of either kind, or none)",
     "gregoreo/ingest/domain/registry.py: case None:  # pragma: no branch (the two shapes and None are every case)",
     "gregoreo/ingest/infrastructure/build_child.py: def main(argv: Sequence[str]) -> int:  # pragma: no cover (runs in the child only)",
     'gregoreo/ingest/infrastructure/build_child.py: if __name__ == "__main__":  # pragma: no cover (runs in the child only)',

@@ -19,6 +19,7 @@ from gregoreo.facts.domain import (
     ErrorValue,
     Labels,
     QuarantineCause,
+    Receipt,
     ScrapingLeaderChanged,
 )
 from gregoreo.facts.domain.audit import (
@@ -35,6 +36,7 @@ from gregoreo.facts.domain.audit import (
 )
 from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.infrastructure.audit_codec import write_records
 from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
 from gregoreo.facts.infrastructure.event_log import RecordType
@@ -141,17 +143,16 @@ def delivery(
     check: str = "cpu",
     version: str = "v1",
     group: Labels | None = WEB,
-    recipient: str = "alice",
+    to: tuple[str, ...] = ("alice",),
     state: Alert.State = Alert.State.FIRING,
     reference: str = "",
 ) -> Delivery:
-    return Delivery(
-        check, version, group, lsn, state, recipient, "slack", "#ops", reference, 5_000 + lsn
-    )
+    receipts = tuple(Receipt(one, "slack", "#ops", reference) for one in to)
+    return Delivery(NotificationName(check, version, group, lsn), state, 5_000 + lsn, receipts)
 
 
-def delivered(lsn: int, *deliveries: Delivery, up_to: int | None = None) -> DeliveredEntry:
-    return DeliveredEntry(lsn, Delivered(lsn - 1 if up_to is None else up_to, deliveries))
+def delivered(lsn: int, *deliveries: Delivery) -> DeliveredEntry:
+    return DeliveredEntry(lsn, Delivered(deliveries))
 
 
 def quarantined(

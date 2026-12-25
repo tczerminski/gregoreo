@@ -28,6 +28,7 @@ from gregoreo.facts.domain import (
     DropReason,
     ErrorValue,
     Labels,
+    Receipt,
     RetentionForced,
     Sample,
     SampleAppended,
@@ -45,6 +46,7 @@ from gregoreo.facts.domain.checks import (
     SeriesPhaseChanged,
 )
 from gregoreo.facts.domain.checks.phases import TRANSITIONS, PhaseEdge, Window
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.events import CompactionFailed
 from gregoreo.facts.infrastructure import column_codec, compacted, decision_codec
 from gregoreo.facts.infrastructure.column_codec import encode_block, read_varint, varint
@@ -196,7 +198,14 @@ _FACTS = st.one_of(
     ),
     st.builds(
         lambda lsn, state: Delivered(
-            lsn, (Delivery("a", "1", Labels.of({}), lsn, state, "r", "c", "t", "ref", 5),)
+            (
+                Delivery(
+                    NotificationName("a", "1", Labels.of({}), lsn),
+                    state,
+                    5,
+                    (Receipt("r", "c", "t", "ref"),),
+                ),
+            )
         ),
         st.integers(0, 99),
         st.sampled_from([Alert.State.OK, Alert.State.FIRING]),

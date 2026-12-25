@@ -40,6 +40,7 @@ from gregoreo.facts.domain import (
     ErrorValue,
     Labels,
     QuarantineCause,
+    Receipt,
     Recorded,
     RetentionForced,
     Sample,
@@ -80,10 +81,12 @@ from gregoreo.facts.domain.checks import (
     CheckRemoved,
     Duration,
     MalformedState,
+    Notification,
     Samples,
     SeriesPhaseChanged,
     SeriesState,
 )
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.owed import Owed
@@ -175,6 +178,7 @@ from gregoreo.query.adapters.http.query_http import Stream, respond
 from gregoreo.query.application.live_shard import LiveShard, event_id, parse_event_id
 from gregoreo.query.domain.episodes import group_key
 from tests import gateway_serving
+from tests.delivered_bytes import delivery_bytes, payload_of, text
 from tests.explain_store import WALL, A, Receipts, hot
 from tests.gateway_peers import Served
 from tests.hypothesis_profiles import examples
@@ -534,22 +538,16 @@ _INT64 = st.integers(-(2**63), 2**63 - 1)
 _GROUP = st.dictionaries(st.sampled_from(["a", "b", "é"]), _WORD, max_size=3).map(Labels.of)
 
 
+# A receipt's field, sometimes at the bound (1,024 bytes of UTF-8) or one byte over it.
+_FIELD = _WORD | st.sampled_from(["x" * 1_024, "é" * 512])
+_RECEIPTS = st.lists(st.builds(Receipt, _FIELD, _FIELD, _WORD, _WORD), max_size=3).map(tuple)
+
+
 def _deliveries_of(
     group: st.SearchStrategy[Labels | None], states: st.SearchStrategy[Alert.State]
 ) -> st.SearchStrategy[Delivery]:
-    return st.builds(
-        Delivery,
-        _WORD,
-        _WORD,
-        group,
-        st.integers(-1, 2**63 - 1),
-        states,
-        _WORD,
-        _WORD,
-        _WORD,
-        _WORD,
-        _INT64,
-    )
+    name = st.builds(NotificationName, _WORD, _WORD, group, _U64)
+    return st.builds(Delivery, name, states, _INT64, _RECEIPTS, st.booleans())
 
 
 # What the encoder writes: an alert's delivery (a group, OK or FIRING), or a
@@ -559,49 +557,79 @@ _DELIVERIES = _deliveries_of(_GROUP, st.sampled_from([_OK, _FIRING])) | _deliver
 )
 
 
-@given(st.lists(_DELIVERIES, max_size=4), st.integers(-1, 2**63 - 1))
-def test_a_valid_delivered_record_round_trips(deliveries: list[Delivery], up_to: int) -> None:
-    event = Delivered(up_to, tuple(deliveries))
+@given(st.lists(_DELIVERIES, min_size=1, max_size=4))
+def test_a_valid_delivered_record_round_trips(deliveries: list[Delivery]) -> None:
+    event = Delivered(tuple(deliveries))
     [recorded] = decode_record(_LSN, RecordType.DELIVERED, _encode([event]))
     assert recorded.event == event
 
 
 @st.composite
 def _delivered_payload(draw: st.DrawFn) -> bytes:
-    """Bytes shaped like a DELIVERED payload: mostly well-formed, sometimes damaged.
-
-    Well-formed deliveries (alerts and closings, as the encoder writes them),
-    so the decoder's valid path is reached often; then, now and then, one
-    delivery's KIND or STATE byte set to a value around the valid ones (a
-    closing with a group, a pending alert, an unknown kind or state), a
-    count that disagrees, a byte flipped or the payload cut.
-    """
-    head = struct.Struct("<qI")  # UP_TO|COUNT, then the deliveries
-    entries = []
-    for delivery in draw(st.lists(_DELIVERIES, max_size=3)):
-        raw = bytearray(encode_delivered(Delivered(0, (delivery,)))[head.size :])
-        # CHECK and VERSION, each LENGTH u16 and UTF-8.
-        fixed = 2 + len(delivery.check.encode()) + 2 + len(delivery.version.encode())
-        if draw(st.integers(0, 9)) == 0:  # KIND|LSN|STATE|AT: kind at 0, state at 9
-            raw[fixed + draw(st.sampled_from([0, 9]))] = draw(st.integers(0, 3))
-        entries.append(bytes(raw))
+    """Bytes shaped like a DELIVERED payload (tests/delivered_bytes.py, the layout):
+    whole deliveries, of which one may be spoilt where the decoder has a rule of its own
+    (an ABOUT, a LAST or a STATE with no meaning or that contradicts the group, a count
+    of receipts that is one off, a field over its bound or cut inside a character), and a
+    payload whose count disagrees, with a byte flipped, cut or added."""
+    deliveries = draw(st.lists(_DELIVERIES, min_size=1, max_size=3))
+    entries = [delivery_bytes(one) for one in deliveries]
     count = len(entries)
-    if draw(st.integers(0, 9)) == 0:
-        count = draw(st.integers(0, 4))
-    data = bytearray(head.pack(draw(st.integers(-1, 2**63 - 1)), count) + b"".join(entries))
-    match draw(st.integers(0, 9)):
-        case 0 if data:
-            data[draw(st.integers(0, len(data) - 1))] ^= draw(st.integers(1, 255))
-        case 1:
-            del data[draw(st.integers(0, len(data))) :]
-        case _:
-            pass  # left whole
+    at = draw(st.integers(0, len(entries) - 1))
+    one = deliveries[at]
+    hostile = ["none", "none", "about", "last", "state", "one receipt over", "one receipt under"]
+    how = draw(st.sampled_from([*hostile, "over the bound", "cut character", "count", "bytes"]))
+    event(f"a DELIVERED payload spoilt: {how}")
+    match how:
+        case "about":
+            entries[at] = delivery_bytes(one, about=draw(st.sampled_from([0, 1, 2, 255])))
+        case "last":
+            entries[at] = delivery_bytes(one, last=draw(st.sampled_from([2, 255])))
+        case "state":  # 2 is FIRING, which a closing never is
+            entries[at] = delivery_bytes(one, state=draw(st.sampled_from([0, 1, 2, 3])))
+        case "one receipt over":
+            entries[at] = delivery_bytes(one, receipt_count=len(one.receipts) + 1)
+        case "one receipt under":
+            entries[at] = delivery_bytes(one, receipt_count=max(0, len(one.receipts) - 1))
+        case "over the bound" | "cut character":
+            bad = b"x" * 1_025 if how == "over the bound" else "é".encode()[:1]
+            fields = [bad, b"", b"", b""]
+            told = b"".join(map(text, draw(st.permutations(fields))))
+            entries[at] = delivery_bytes(one, receipt_count=1, receipts=told)
+        case "count":
+            count = draw(st.sampled_from([0, count - 1, count + 1, 2**32 - 1]))
+        case _:  # nothing, or the bytes below
+            pass
+    data = bytearray(payload_of(entries, count=count))
+    if how == "bytes":
+        match draw(st.sampled_from(["flip", "cut", "append"])):
+            case "flip":
+                data[draw(st.integers(0, len(data) - 1))] ^= draw(st.integers(1, 255))
+            case "cut":
+                del data[draw(st.integers(0, len(data) - 1)) :]
+            case _:
+                data += draw(st.binary(min_size=1, max_size=3))
     return bytes(data)
 
 
 @given(_delivered_payload())
 def test_delivered_shaped_payload_decodes_exactly_or_is_corruption(payload: bytes) -> None:
     _decodes_exactly_or_refuses(payload, RecordType.DELIVERED)
+
+
+@given(_U64, _delivered_payload())
+def test_a_delivered_in_the_audit_decodes_exactly_or_is_corruption(
+    lsn: int, payload: bytes
+) -> None:
+    # The audit's entry of a round holds the same bytes, after SOURCE_LSN|KIND|LENGTH.
+    stream = struct.pack("<QBI", lsn, AuditKind.DELIVERED, len(payload)) + payload
+    try:
+        entries = decode_write(stream)
+    except WALCorrupted:
+        return
+    [entry] = entries
+    assert isinstance(entry, DeliveredEntry)
+    assert entry.lsn == lsn
+    assert encode_write(entries) == stream
 
 
 @st.composite
@@ -1668,6 +1696,18 @@ def _float_of(bits: int) -> float:
 
 
 @st.composite
+def _owed(draw: st.DrawFn, below: int) -> tuple[Notification, ...]:
+    """What a snapshot at LSN `below` owes: decided before it, in the order it is sent."""
+    if below < 1:
+        return ()
+    lsns = st.integers(0, below - 1) | st.integers(max(0, below - 3), below - 1)
+    drawn = draw(st.lists(st.tuples(_ALERTS | _REMOVALS, lsns), max_size=4))
+    owed = [dataclasses.replace(one, lsn=lsn) for one, lsn in drawn]
+    by_order = {NotificationName.of(one).order: one for one in owed}
+    return tuple(by_order[order] for order in sorted(by_order))
+
+
+@st.composite
 def _snapshots(draw: st.DrawFn) -> Snapshot:
     identities = draw(_IDENTITIES)
     decided_keys = draw(
@@ -1683,8 +1723,7 @@ def _snapshots(draw: st.DrawFn) -> Snapshot:
     return Snapshot(
         lsn,
         {i: draw(st.binary(max_size=12)) for i in identities},
-        tuple(draw(st.lists(_ALERTS | _REMOVALS, max_size=3))),
-        draw(_I64),
+        draw(_owed(lsn)),
         OpenAlertsState(decided, tuple(sorted(closed))),
         last_timestamps,
         config,
@@ -1737,7 +1776,6 @@ _BOTH_FORMS = (
         4096,
         {},
         (),
-        -1,
         OpenAlertsState((), ()),
         {SeriesId(3): 100},
         None,
@@ -1851,6 +1889,57 @@ def test_damaged_snapshot_decodes_exactly_or_is_corruption(
     else:
         raw += data.draw(st.binary(min_size=1, max_size=4), label="extra")
     _decodes_exactly_or_is_corruption([bytes(raw)] if raw else [])
+
+
+def _empty_but(*owed: Notification) -> Snapshot:
+    return Snapshot(2**62, {}, owed, OpenAlertsState((), ()), {}, None)
+
+
+@st.composite
+def _owed_section(draw: st.DrawFn) -> tuple[int, bytes]:
+    """A snapshot's LSN, and the bytes of what it owes as a decoder may meet them: whole
+    notifications near that LSN, in any order, one maybe twice, their count maybe wrong,
+    then maybe a byte flipped or the section cut."""
+    lsn = draw(st.integers(1, 6))
+    drawn = draw(st.lists(st.tuples(_ALERTS | _REMOVALS, st.integers(0, lsn)), max_size=3))
+    owed = [dataclasses.replace(one, lsn=at) for one, at in drawn]
+    if owed and draw(st.integers(0, 4)) == 0:
+        owed.append(draw(st.sampled_from(owed)))
+    if draw(st.booleans()):
+        owed.sort(key=lambda one: NotificationName.of(one).order)
+    # One notification's bytes: what an otherwise empty snapshot has between its count of
+    # owed ones and the four sections after them.
+    head, tail = _HEAD.size + 8 + 1 + 4 * 5, 1 + 4 * 3
+    encoded = [b"".join(snapshot_codec.encode(_empty_but(one)))[head:-tail] for one in owed]
+    count = draw(st.just(len(owed)) | st.sampled_from([len(owed) + 1, 2**32 - 1]))
+    data = bytearray(struct.pack("<I", count) + b"".join(encoded))
+    match draw(st.integers(0, 9)):
+        case 0:
+            data[draw(st.integers(0, len(data) - 1))] ^= draw(st.integers(1, 255))
+        case 1:
+            del data[draw(st.integers(0, len(data) - 1)) :]
+        case _:
+            pass  # left whole
+    return lsn, bytes(data)
+
+
+@given(_owed_section())
+def test_any_owed_section_decodes_exactly_or_is_corruption(section: tuple[int, bytes]) -> None:
+    lsn, owed = section
+    # No config, checks, times, decided or closed alerts before it; no scrapers' config,
+    # leaders, problems or manifest after it.
+    body = struct.pack("<qB", lsn, 0) + bytes(4 * 4) + owed + bytes(1 + 4 * 3)
+    raw = _HEAD.pack(7, len(body), zlib.crc32(body)) + body
+    try:
+        snapshot = snapshot_codec.decode([raw])
+    except WALCorrupted:
+        event("an owed section refused")
+        return
+    event(f"an owed section of {len(snapshot.owed)}")
+    assert snapshot_codec.encode(snapshot) == [raw]
+    orders = [NotificationName.of(one).order for one in snapshot.owed]
+    assert orders == sorted(set(orders))
+    assert all(one.lsn < lsn for one in snapshot.owed)
 
 
 # --- segment headers, the catalog header, a segment's frame (docs/adr/0027) ---
@@ -2018,7 +2107,11 @@ _AUDIT_ENTRIES = st.one_of(
             st.integers(1, 2**40),
         ).map(lambda t: SegmentCompacted(t[0], t[0] + t[1], t[2], t[3])),
     ),
-    st.builds(DeliveredEntry, _U64, st.builds(Delivered, _I64)),
+    st.builds(
+        DeliveredEntry,
+        _U64,
+        st.lists(_DELIVERIES, min_size=1, max_size=2).map(lambda told: Delivered(tuple(told))),
+    ),
     st.builds(
         ScrapingLeaderEntry,
         _U64,

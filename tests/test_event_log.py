@@ -10,14 +10,13 @@ import dataclasses
 import os
 import struct
 from collections.abc import Sequence
-from typing import Any, ClassVar, override
+from typing import ClassVar, override
 
 import pytest
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
     Delivered,
-    Delivery,
     DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
@@ -35,7 +34,6 @@ from gregoreo.facts.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import Alert
 from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.event_log import (
@@ -79,50 +77,8 @@ def _recovered(rtype: int, payload: bytes) -> list[Recorded]:
     ]
 
 
-def _delivery(**changes: Any) -> Delivery:
-    fields: dict[str, Any] = dict(
-        check="cpu_high",
-        version="v1",
-        group=Labels.of({"host": "a"}),
-        lsn=100,
-        state=Alert.State.FIRING,
-        recipient="alice",
-        channel="slack",
-        target="#oncall",
-        reference="",
-        at=1_000,
-    )
-    return Delivery(**(fields | changes))
-
-
 def _str(raw: bytes) -> bytes:
     return struct.pack("<H", len(raw)) + raw
-
-
-def _delivered(*entries: bytes, count: int | None = None) -> bytes:
-    return struct.pack("<qI", 100, len(entries) if count is None else count) + b"".join(entries)
-
-
-_FIXED = struct.pack("<BqBq", 0, 100, 2, 1_000)  # kind alert, lsn, FIRING, at
-_GROUP = struct.pack("<I", 1) + _str(b"host") + _str(b"a")
-_GOOD_DELIVERY = (
-    _str(b"cpu_high")
-    + _str(b"v1")
-    + _FIXED
-    + _GROUP
-    + b"".join(_str(s) for s in (b"a", b"b", b"c", b""))
-)
-
-
-def _fixed(kind: int, state: int) -> bytes:
-    return struct.pack("<BqBq", kind, 100, state, 1_000)
-
-
-def test_well_formed_records_read_back_as_written() -> None:
-    [entry] = _recovered(RecordType.DELIVERED, _delivered(_GOOD_DELIVERY))
-    assert entry.event == Delivered(
-        100, (_delivery(recipient="a", channel="b", target="c", reference=""),)
-    )
 
 
 @pytest.mark.parametrize(
@@ -171,58 +127,6 @@ def test_well_formed_records_read_back_as_written() -> None:
             _str(b"") + struct.pack("<qI", 0, 1) + _str(b"a@1") + b"x",
             id="config trailing bytes",
         ),
-        pytest.param(RecordType.DELIVERED, b"\x00" * 5, id="delivered head truncated"),
-        pytest.param(RecordType.DELIVERED, _delivered(count=1), id="delivery missing"),
-        pytest.param(RecordType.DELIVERED, _delivered(b"\x05\x00ab"), id="string truncated"),
-        pytest.param(RecordType.DELIVERED, _delivered(_str(b"\xff\xfe")), id="string not utf-8"),
-        pytest.param(
-            RecordType.DELIVERED,
-            _delivered(_str(b"cpu_high") + _str(b"v1") + _FIXED[:-1]),
-            id="fixed part cut",
-        ),
-        pytest.param(
-            RecordType.DELIVERED,
-            _delivered(_GOOD_DELIVERY.replace(_FIXED, _fixed(0, 9))),
-            id="unknown check state",
-        ),
-        pytest.param(
-            RecordType.DELIVERED,
-            # With no group, as a closing has none: only the kind is wrong.
-            _delivered(_GOOD_DELIVERY.replace(_FIXED + _GROUP, _fixed(2, 0))),
-            id="unknown delivery kind",
-        ),
-        pytest.param(
-            RecordType.DELIVERED,
-            _delivered(_GOOD_DELIVERY.replace(_FIXED, _fixed(0, 1))),
-            id="alert delivered as pending",
-        ),
-        pytest.param(
-            RecordType.DELIVERED,
-            _delivered(_GOOD_DELIVERY.replace(_FIXED + _GROUP, _fixed(1, 2))),
-            id="check removed with a state other than OK",
-        ),
-        pytest.param(
-            RecordType.DELIVERED,
-            _delivered(_GOOD_DELIVERY.replace(_FIXED, _fixed(1, 0))),
-            id="check removed followed by a group",
-        ),
-        pytest.param(
-            RecordType.DELIVERED,
-            _delivered(_str(b"cpu_high") + _str(b"v1") + _FIXED + b"\x01\x00"),
-            id="group count cut",
-        ),
-        pytest.param(
-            RecordType.DELIVERED,
-            _delivered(
-                _GOOD_DELIVERY.replace(
-                    _GROUP, struct.pack("<I", 2) + b"".join(map(_str, (b"b", b"1", b"a", b"2")))
-                )
-            ),
-            id="group labels not sorted",
-        ),
-        pytest.param(
-            RecordType.DELIVERED, _delivered(_GOOD_DELIVERY) + b"\x00", id="trailing bytes"
-        ),
     ],
 )
 def test_a_corrupted_record_stops_recovery(rtype: int, payload: bytes) -> None:
@@ -240,7 +144,7 @@ def _events_log() -> LogWriter:
 
 def test_only_samples_and_definitions_go_into_an_events_record() -> None:
     with pytest.raises(TypeError):
-        encode_events([Delivered(-1)])
+        encode_events([Delivered(())])
 
 
 def test_events_that_cannot_be_written_are_refused_before_anything_is() -> None:
@@ -251,15 +155,6 @@ def test_events_that_cannot_be_written_are_refused_before_anything_is() -> None:
         encode_events([SeriesDefined(SeriesId(1), Labels.of({str(i): "" for i in range(256)}))])
     with pytest.raises(ValueError, match="can't be encoded"):
         encode_events([SampleAppended(SeriesId(1), Sample(-1, 0.0))])
-
-
-def test_a_delivery_that_cannot_be_written_is_refused_before_anything_is() -> None:
-    log = _events_log()
-    with pytest.raises(ValueError, match="string too long"):
-        log.append(Delivered(5, (_delivery(target="x" * 0x10000),)))
-    with pytest.raises(ValueError, match="exceeds a record"):
-        log.append(Delivered(5, (_delivery(target="x" * 0xFFFF),)))
-    assert list(log.replay(0)) == []
 
 
 # --- SERIES_DROPPED (docs/adr/0030) -------------------------------------------

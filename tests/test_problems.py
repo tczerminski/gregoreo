@@ -23,6 +23,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.problems import Problem, Problems
+from tests.audit_entries import delivery
 
 BOOM = ErrorValue("ZeroDivisionError", "float division by zero")
 DOWN = ErrorValue("RuntimeError", "notifier is down")
@@ -115,7 +116,7 @@ def test_other_events_change_nothing() -> None:
         Problems(),
         (1, SeriesDefined(series, Labels.of({"__name__": "cpu"}))),
         (2, SampleAppended(series, Sample(1, 1.0))),
-        (3, Delivered(2, ())),
+        (3, Delivered((delivery(2),))),
         (4, RetentionForced(0, 1, "max_disk_bytes", 5)),
     )
     assert problems.open() == ()

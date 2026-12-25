@@ -18,6 +18,7 @@ from gregoreo.facts.domain import (
     ErrorValue,
     Labels,
     QuarantineCause,
+    Receipt,
     Recorded,
     Sample,
     SampleAppended,
@@ -37,6 +38,7 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.base import MalformedState
 from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
@@ -351,7 +353,8 @@ def _transition(
 
 
 def _delivery(check: str, sid: int, lsn: int) -> Delivery:
-    return Delivery(check, "v1", _group(sid), lsn, FIRING, "r", "ch", "t", "ref", 1)
+    name = NotificationName(check, "v1", _group(sid), lsn)
+    return Delivery(name, FIRING, 1, (Receipt("r", "ch", "t", "ref"),))
 
 
 def test_restored_open_alerts_behave_like_the_original() -> None:
@@ -412,12 +415,11 @@ def _snapshot(**kw: Any) -> Snapshot:
     fields: dict[str, Any] = dict(
         lsn=4096,
         checks={"a@v1": b"\x01\x02", "b@v1": b""},
-        pending=(
-            _transition("a", "v1", 1, 100, FIRING),
+        owed=(
             CheckRemoved("gone", "v0", 50),
+            _transition("a", "v1", 1, 100, FIRING),
             _transition("a", "v1", 2, 110, OK, Labels.of({"é": "ü", "x": ""})),
         ),
-        delivered=2048,
         open_alerts=alerts.snapshot(),
         last_timestamps={SeriesId(1): 10, SeriesId(2): 2**64 - 1},
         config=ConfigApplied("abc123", ("a@v1", "b@v1"), 1_700_000_000_000),
@@ -430,7 +432,7 @@ def _snapshot(**kw: Any) -> Snapshot:
 
 
 def _empty() -> Snapshot:
-    return Snapshot(0, {}, (), -1, OpenAlerts().snapshot(), {}, None)
+    return Snapshot(6, {}, (), OpenAlerts().snapshot(), {}, None)
 
 
 @pytest.mark.parametrize(
@@ -438,7 +440,7 @@ def _empty() -> Snapshot:
     [
         _snapshot(),
         _empty(),
-        _snapshot(config=None, delivered=-1),
+        _snapshot(config=None, owed=()),
         # No scrapers' config, with the leaders of the last one: kept, so
         # setting it again starts from them (docs/adr/0034).
         _snapshot(scrapers_config=None),
@@ -471,7 +473,7 @@ def test_snapshot_round_trips_across_many_payloads() -> None:
     snapshot = _snapshot(
         checks=states,
         last_timestamps={s: 1_000 + s for s in series},
-        pending=tuple(_transition("a", "v1", s, 100 + s, FIRING) for s in series[:500]),
+        owed=tuple(_transition("a", "v1", s, 100 + s, FIRING) for s in series[:500]),
     )
     payloads = snapshot_codec.encode(snapshot)
     assert len(payloads) > 1
@@ -540,7 +542,7 @@ def test_an_unencodable_snapshot_is_a_value_error() -> None:
     with pytest.raises(ValueError, match="string too long for the log"):
         snapshot_codec.encode(_snapshot(config=ConfigApplied("x" * 70_000, (), 0)))
     with pytest.raises(ValueError, match="not a notification: 'not a notification'"):
-        snapshot_codec.encode(_snapshot(pending=("not a notification",)))
+        snapshot_codec.encode(_snapshot(owed=("not a notification",)))
     with pytest.raises(ValueError, match="snapshot can't be encoded"):
         snapshot_codec.encode(_snapshot(scraping_leaders={"c": ("a", -1)}))
 
@@ -553,7 +555,7 @@ def _str(s: str) -> bytes:
     return struct.pack("<H", len(raw)) + raw
 
 
-_POS = struct.pack("<qq", 0, -1)
+_POS = struct.pack("<q", 6)  # above the LSN 5 of `_alert`
 _NO_CONFIG = b"\x00"
 _ZERO = struct.pack("<I", 0)
 _LABELS_NONE = _ZERO
@@ -562,7 +564,7 @@ _LABELS_NONE = _ZERO
 _NO_SCRAPERS = b"\x00"
 
 
-def _stream(body: bytes, version: int = 6) -> list[bytes]:
+def _stream(body: bytes, version: int = 7) -> list[bytes]:
     return [struct.pack("<BQI", version, len(body), zlib.crc32(body)) + body]
 
 
@@ -572,7 +574,7 @@ def _body(
     stamps: bytes = _ZERO,
     decided: bytes = _ZERO,
     closed: bytes = _ZERO,
-    pending: bytes = _ZERO,
+    owed: bytes = _ZERO,
     scrapers: bytes = _NO_SCRAPERS,
     leaders: bytes = _ZERO,
     problems: bytes = _ZERO,
@@ -586,7 +588,7 @@ def _body(
         + stamps
         + decided
         + closed
-        + pending
+        + owed
         + scrapers
         + leaders
         + problems
@@ -634,20 +636,36 @@ def _n(count: int, *items: bytes) -> bytes:
     return struct.pack("<I", count) + b"".join(items)
 
 
-def _pending(fixed: bytes, group: bytes = _LABELS_NONE, labels: bytes = _LABELS_NONE) -> bytes:
-    """One pending alert decision: KIND 0, CHECK, VERSION, GROUP, the fixed part, LABELS."""
-    return _n(1, b"\x00", _str("a"), _str("v"), group, fixed, labels)
+def _owed_alert(
+    fixed: bytes, group: bytes = _LABELS_NONE, labels: bytes = _LABELS_NONE, check: str = "a"
+) -> bytes:
+    """An owed alert decision: KIND 0, CHECK, VERSION, GROUP, the fixed part, LABELS."""
+    return b"".join((b"\x00", _str(check), _str("v"), group, fixed, labels))
+
+
+def _owed(fixed: bytes, group: bytes = _LABELS_NONE, labels: bytes = _LABELS_NONE) -> bytes:
+    return _n(1, _owed_alert(fixed, group, labels))
+
+
+def _owed_closing(lsn: int, check: str = "a") -> bytes:
+    """An owed closing of a removed check: KIND 1, CHECK, VERSION, LSN."""
+    return b"\x01" + _str(check) + _str("v") + struct.pack("<q", lsn)
 
 
 def _alert(
-    frm: int = 0, to: int = 2, has_value: int = 1, value: float = 1.0, cause: int = 0
+    frm: int = 0,
+    to: int = 2,
+    has_value: int = 1,
+    value: float = 1.0,
+    cause: int = 0,
+    lsn: int = 5,
 ) -> bytes:
-    return struct.pack("<BBBqQQBd", frm, to, cause, 5, 5, 1, has_value, value)
+    return struct.pack("<BBBqQQBd", frm, to, cause, lsn, 5, 1, has_value, value)
 
 
-def test_a_crafted_pending_alert_is_valid() -> None:
-    # The control for the pending cases below.
-    [decided] = snapshot_codec.decode(_stream(_body(pending=_pending(_alert())))).pending
+def test_a_crafted_owed_alert_is_valid() -> None:
+    # The control for the owed cases below.
+    [decided] = snapshot_codec.decode(_stream(_body(owed=_owed(_alert())))).owed
     assert isinstance(decided, AlertTransition)
     assert (decided.to_state, decided.value) == (FIRING, 1.0)
 
@@ -687,21 +705,19 @@ def test_a_crafted_pending_alert_is_valid() -> None:
         _stream(
             _body(config=b"\x01" + _str("") + struct.pack("<q", 0) + _n(2, _str("b"), _str("a")))
         ),
-        _stream(_body(pending=_n(1, b"\x09", _str("a"), _str("v")))),  # unknown kind
-        _stream(_body(pending=_pending(_alert(to=7)))),  # unknown state
-        _stream(_body(pending=_pending(_alert(to=1)))),  # an alert does not go pending
-        _stream(_body(pending=_pending(_alert(frm=2, to=2)))),  # not a change
-        _stream(_body(pending=_pending(_alert(has_value=2)))),  # a flag that is not 0 or 1
-        _stream(_body(pending=_pending(_alert(has_value=0, value=1.0)))),  # none, yet a value
-        _stream(_body(pending=_pending(_alert(has_value=0, value=-0.0)))),  # not the one zero
-        _stream(_body(pending=_pending(_alert(value=float("nan"))))),  # NaN decides nothing
-        _stream(_body(pending=_pending(_alert(), group=_n(1, _str("x"))))),  # group cut
-        _stream(_body(pending=_pending(_alert(cause=3)))),  # unknown cause
-        _stream(_body(pending=_pending(_alert(has_value=0, value=0.0)))),  # a sample, no value
-        _stream(_body(pending=_pending(_alert(cause=1)))),  # a config, yet a value
-        _stream(
-            _body(pending=_pending(_alert(has_value=0, value=0.0, cause=2)))
-        ),  # a drop to FIRING
+        _stream(_body(owed=_n(1, b"\x09", _str("a"), _str("v")))),  # unknown kind
+        _stream(_body(owed=_owed(_alert(to=7)))),  # unknown state
+        _stream(_body(owed=_owed(_alert(to=1)))),  # an alert does not go pending
+        _stream(_body(owed=_owed(_alert(frm=2, to=2)))),  # not a change
+        _stream(_body(owed=_owed(_alert(has_value=2)))),  # a flag that is not 0 or 1
+        _stream(_body(owed=_owed(_alert(has_value=0, value=1.0)))),  # none, yet a value
+        _stream(_body(owed=_owed(_alert(has_value=0, value=-0.0)))),  # not the one zero
+        _stream(_body(owed=_owed(_alert(value=float("nan"))))),  # NaN decides nothing
+        _stream(_body(owed=_owed(_alert(), group=_n(1, _str("x"))))),  # group cut
+        _stream(_body(owed=_owed(_alert(cause=3)))),  # unknown cause
+        _stream(_body(owed=_owed(_alert(has_value=0, value=0.0)))),  # a sample, no value
+        _stream(_body(owed=_owed(_alert(cause=1)))),  # a config, yet a value
+        _stream(_body(owed=_owed(_alert(has_value=0, value=0.0, cause=2)))),  # a drop to FIRING
     ],
 )
 def test_bytes_the_encoder_never_writes_are_corruption(payloads: list[bytes]) -> None:
@@ -772,35 +788,35 @@ def test_a_stream_of_exactly_whole_payloads_round_trips(k: int) -> None:
             snapshot_codec.decode(extra)
 
 
-def test_a_pending_announcement_has_no_value_and_round_trips() -> None:
+def test_an_owed_announcement_has_no_value_and_round_trips() -> None:
     # A config's announcement has no causing sample: value None, not a NaN
-    # (docs/adr/0028), and it can be pending when a snapshot is taken.
+    # (docs/adr/0028), and it can be owed when a snapshot is taken.
     # A sample's decision keeps whatever finite or infinite value it had.
     announced = _transition("a", "v1", 1, 100, FIRING, value=None, cause=Cause.CONFIG)
     sampled = [
         dataclasses.replace(announced, value=v, cause=Cause.SAMPLE)
         for v in (float("inf"), -0.0, 0.0)
     ]
-    for pending in (announced, *sampled):
-        snapshot = _snapshot(pending=(pending,))
+    for owed in (announced, *sampled):
+        snapshot = _snapshot(owed=(owed,))
         payloads = snapshot_codec.encode(snapshot)
         assert snapshot_codec.decode(payloads) == snapshot
         assert snapshot_codec.encode(snapshot_codec.decode(payloads)) == payloads
 
 
-def test_a_pending_alert_round_trips_with_each_cause() -> None:
+def test_an_owed_alert_round_trips_with_each_cause() -> None:
     closed = _transition("a", "v1", 1, 100, OK, value=None, cause=Cause.SERIES_DROPPED)
-    for pending in (
+    for owed in (
         _transition("a", "v1", 1, 100, FIRING),
         _transition("a", "v1", 1, 100, FIRING, value=None, cause=Cause.CONFIG),
         closed,
     ):
-        snapshot = _snapshot(pending=(pending,))
+        snapshot = _snapshot(owed=(owed,))
         decoded = snapshot_codec.decode(snapshot_codec.encode(snapshot))
         assert decoded == snapshot
-        [owed] = decoded.pending
-        assert isinstance(owed, AlertTransition)
-        assert owed.cause is pending.cause
+        [read] = decoded.owed
+        assert isinstance(read, AlertTransition)
+        assert read.cause is owed.cause
 
 
 def test_check_snapshot_naming_more_state_bytes_than_it_holds_is_refused() -> None:
@@ -814,7 +830,7 @@ def test_check_snapshot_naming_more_state_bytes_than_it_holds_is_refused() -> No
 # --- the open problems (problems as facts) -----------------------------------------
 
 # A snapshot at LSN 1000, so problems below it can be crafted.
-_AT_1000 = struct.pack("<qq", 1000, -1)
+_AT_1000 = struct.pack("<q", 1000)
 
 
 def _problem(
@@ -1079,6 +1095,79 @@ def test_encode_refuses_what_decode_would(change: dict[str, Any], match: str) ->
         snapshot_codec.encode(_snapshot(**change))
 
 
+def _host_group(value: str) -> bytes:
+    return _n(1, _str("host") + _str(value))
+
+
+def test_what_is_owed_is_written_in_the_order_it_is_sent_in() -> None:
+    # By LSN; at one LSN closings first, then by check@version, then by group.
+    owed = [
+        _owed_alert(_alert(lsn=3), check="z"),
+        _owed_closing(4, "x"),
+        _owed_closing(4, "y"),
+        _owed_alert(_alert(lsn=4), check="a", group=_host_group("a")),
+        _owed_alert(_alert(lsn=4), check="a", group=_host_group("b")),
+        _owed_alert(_alert(lsn=4), check="b"),
+        _owed_closing(5, "a"),
+    ]
+    payloads = _stream(_body(owed=_n(len(owed), *owed)))
+    snapshot = snapshot_codec.decode(payloads)
+    assert [(type(n), n.lsn, n.check) for n in snapshot.owed] == [
+        (AlertTransition, 3, "z"),
+        (CheckRemoved, 4, "x"),
+        (CheckRemoved, 4, "y"),
+        (AlertTransition, 4, "a"),
+        (AlertTransition, 4, "a"),
+        (AlertTransition, 4, "b"),
+        (CheckRemoved, 5, "a"),
+    ]
+    assert snapshot_codec.encode(snapshot) == payloads
+    # Any two beside each other the other way round: two orders would be two encodings
+    # of one state, and a start that sorted nothing would send them so.
+    for at in range(len(owed) - 1):
+        swapped = [*owed[:at], owed[at + 1], owed[at], *owed[at + 2 :]]
+        with pytest.raises(WALCorrupted, match="owed"):
+            snapshot_codec.decode(_stream(_body(owed=_n(len(swapped), *swapped))))
+        given = (*snapshot.owed[:at], *snapshot.owed[at : at + 2][::-1], *snapshot.owed[at + 2 :])
+        with pytest.raises(ValueError, match="owed"):
+            snapshot_codec.encode(dataclasses.replace(snapshot, owed=given))
+
+
+@pytest.mark.parametrize("one", [_owed_alert(_alert()), _owed_closing(5)], ids=["alert", "closing"])
+def test_a_notification_owed_twice_is_refused(one: bytes) -> None:
+    snapshot = snapshot_codec.decode(_stream(_body(owed=_n(1, one))))
+    with pytest.raises(WALCorrupted, match="owed"):
+        snapshot_codec.decode(_stream(_body(owed=_n(2, one, one))))
+    with pytest.raises(ValueError, match="owed"):
+        snapshot_codec.encode(dataclasses.replace(snapshot, owed=snapshot.owed * 2))
+
+
+@pytest.mark.parametrize("of", ["alert", "closing"])
+def test_a_notification_owed_from_the_snapshot_s_own_lsn_on_is_refused(of: str) -> None:
+    # A snapshot holds what was decided before it. `_POS` is LSN 6.
+    def section(lsn: int) -> bytes:
+        one = _owed_alert(_alert(lsn=lsn)) if of == "alert" else _owed_closing(lsn)
+        return _n(1, one)
+
+    snapshot = snapshot_codec.decode(_stream(_body(owed=section(5))))
+    assert [n.lsn for n in snapshot.owed] == [5]
+    for lsn in (6, 7):
+        with pytest.raises(WALCorrupted, match="owed"):
+            snapshot_codec.decode(_stream(_body(owed=section(lsn))))
+        late = (dataclasses.replace(snapshot.owed[0], lsn=lsn),)
+        with pytest.raises(ValueError, match="owed"):
+            snapshot_codec.encode(dataclasses.replace(snapshot, owed=late))
+
+
+def test_snapshot_version_6_is_refused() -> None:
+    # Version 6 had a position after its LSN and what was pending in the order it was
+    # decided in: refused by its number, not misread as a config's flag.
+    with pytest.raises(WALCorrupted, match="unknown snapshot version 6"):
+        snapshot_codec.decode(_stream(_body(pos=struct.pack("<qq", 6, -1)), version=6))
+    with pytest.raises(WALCorrupted, match="unknown snapshot version 6"):
+        snapshot_codec.decode(_stream(_body(), version=6))
+
+
 def test_decode_refuses_version_3() -> None:
     # Version 3 had no newest samples and no manifest: refused by its number.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 3"):
@@ -1118,7 +1207,7 @@ def _entry(
 
 
 # A snapshot at LSN 4096, so a manifest ending at or below it can be crafted.
-_AT_4096 = struct.pack("<qq", 4096, -1)
+_AT_4096 = struct.pack("<q", 4096)
 _VALID_MANIFEST = _n(
     2, _entry(0, 1000), _entry(1000, 4096, form=1, physical=_HASH, has=1, newest=5, size=77)
 )

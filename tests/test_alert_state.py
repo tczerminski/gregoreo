@@ -216,12 +216,10 @@ def test_event_log_refuses_a_delivery_stored_with_code_1(tmp_path: Path) -> None
     directory = _fired(tmp_path)
 
     def locate(_lsn: int, payload: bytes) -> int:
-        # DELIVERED: UP_TO|COUNT, then per delivery CHECK, VERSION, then
-        # KIND|LSN|STATE|AT, ...
+        # DELIVERED: COUNT, then per delivery ABOUT|LAST|STATE|LSN|AT, ...
         [delivery] = decode_delivered(payload).deliveries
         assert delivery.state is Alert.State.FIRING
-        strings = len(_string(delivery.check)) + len(_string(delivery.version))
-        return struct.calcsize("<qI") + strings + struct.calcsize("<Bq")
+        return struct.calcsize("<I") + struct.calcsize("<BB")
 
     _set_state_byte(directory / segment_name(0), RecordType.DELIVERED, locate)
     # Recovery names the segment; the rest is the decoder's own wording.

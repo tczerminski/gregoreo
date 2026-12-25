@@ -389,7 +389,7 @@ def test_transitions_and_deliveries_carry_the_version() -> None:
     assert [t.version for t in seen] == [check.version]
     log = LogWriter(medium)
     delivered = [r.event for r in log.recover()[1] if isinstance(r.event, Delivered)]
-    assert [d.version for e in delivered for d in e.deliveries] == [check.version]
+    assert [d.name.version for e in delivered for d in e.deliveries] == [check.version]
 
 
 def loaded(tmp_path: Path, **extra: object) -> Check:
