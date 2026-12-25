@@ -258,6 +258,11 @@ replica*, in columns: values, then *series ids*. Not a `COL_BLOCK`, which
 holds one series over many times.
 → [`port.md`](../gregoreo/facts/docs/port.md)
 
+**Board watch (`BoardWatch`).** `query`'s own `OwedWatch`, for its status page: besides
+whether the oldest notification owed is *overdue*, it knows since when by the wall clock (the
+*overdue word*) and how often a wait turned overdue (`crossings`). In memory, gone with the
+process. → `query/application/board_watch.py`
+
 **Bucketed strip (`row_strips.columns`, `COLUMNS`).** A row strip cut into at
 most 63 columns of whole LSNs, each drawn in the worst state of its LSNs
 (`SEVERITY`: quarantined, firing, ok, dead), neighbours of one state joined: a
@@ -1460,12 +1465,20 @@ laid on top of an *on-call schedule*. A fact in the WAL, never an edit of
 the schedule. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 
 **Overdue (`OwedWatch.State.OVERDUE`, `LIMIT_SECONDS`).** The oldest notification
-*owed* has been the same one for 60 seconds or more, as the *gateway* sees it, whether others
-went out or not. `/status` is then 503, with `owed.waited_seconds`. Not a
-*problem*, as no fact opened it. `OwedWatch` is the machine that knows (`NOTHING_OWED`,
-`WAITING`, `OVERDUE`); it starts anew with the gateway.
+*owed* has been the same one for 60 seconds or more, whether others went out or not. Two
+processes judge it by the one rule, each with its own watch and its own clock: the *gateway*,
+whose `/status` is then 503, with `owed.waited_seconds`, and `query`, for its status page
+(the *board watch*). Not a *problem*, as no fact opened it. `OwedWatch` is the machine that
+knows (`NOTHING_OWED`, `WAITING`, `OVERDUE`); it starts anew with its process, so the two can
+differ for a minute after one of them starts.
 → [gateway/README.md](../gregoreo/gateway/README.md#how-long-something-has-been-owed),
 [ADR 0038](adr/0038-problems-are-facts.md)
+
+**Overdue word (`BoardWatch.Overdue`, `still_overdue`).** What the *board watch* says while the
+oldest notification owed is *overdue*: the LSN of the one it judged (`oldest`) and the wall time
+at which this `query` first saw it as the oldest (`since`), which is not when it was decided.
+It holds only while the `ShardView`'s oldest is that same one; `still_overdue` drops it
+otherwise. → `query/application/board_watch.py`
 
 **Pager (`page_parts.pager`, `nav.pager`).** Under each of a check
 page's lists that grow with history, its series, its episodes and its
