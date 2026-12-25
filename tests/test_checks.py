@@ -450,6 +450,24 @@ def test_long_nan_stretch_counts_as_silence_for_the_gap_rule() -> None:
 
 
 @pytest.mark.parametrize(
+    ("longest", "over", "size"),
+    [
+        ("n" * 255, "n" * 256, 256),
+        ("n" * 255, "n" * 1_000, 1_000),
+        # In bytes, not in characters: the last one lies across the bound.
+        ("é" * 127 + "n", "é" * 128, 256),
+        ("n" * 252 + "€", "n" * 253 + "€", 256),
+        ("n" * 251 + "😀", "n" * 254 + "😀", 258),
+    ],
+)
+def test_a_name_over_255_bytes_is_refused(longest: str, over: str, size: int) -> None:
+    # The port has no room for more (CHECK), so its alerts could never be reported as sent.
+    assert Check(longest, CPU, threshold=0.9).name == longest
+    with pytest.raises(ValueError, match=f"^a check's name has .* 255 .* this one has {size}$"):
+        Check(over, CPU, threshold=0.9)
+
+
+@pytest.mark.parametrize(
     ("make", "reason"),
     [
         (

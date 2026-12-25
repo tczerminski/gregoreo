@@ -414,11 +414,10 @@ def test_config_applied_reaches_every_projection() -> None:
 
 def test_a_config_too_large_for_a_record_is_refused_before_anything_is_written() -> None:
     m = MemoryMedium()
-    name = "x" * 1000
-    checks = [Check(f"{name}{i}", CPU, threshold=0.9) for i in range(100)]
+    checks = [Check(f"{i:03}".ljust(255, "x"), CPU, threshold=0.9) for i in range(260)]
     with pytest.raises(ValueError, match="record"):
         open_memory_store(m, checks)
-    assert MAX_PAYLOAD_SIZE < 100 * 1000
+    assert MAX_PAYLOAD_SIZE < 260 * 255
     assert configs(m) == []
 
 

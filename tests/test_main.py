@@ -174,6 +174,18 @@ def test_invalid_config_exits_2_and_creates_nothing(
     assert tree(tmp_path) == before
 
 
+def test_a_check_s_name_too_long_for_the_port_exits_2_and_creates_nothing(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
+) -> None:
+    long = {"type": "threshold", "name": "n" * 256, "matcher": {"a": "b"}, "threshold": 1}
+    (config / "checks" / "long.json").write_text(json.dumps(long))
+    before = tree(tmp_path)
+    err = refused(capsys, ingest_argv(config, data))
+    assert str(config / "checks" / "long.json") in err
+    assert "has 256" in err
+    assert tree(tmp_path) == before
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
 def test_unreadable_config_exits_2_and_creates_nothing(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
