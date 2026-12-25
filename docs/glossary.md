@@ -516,7 +516,7 @@ and the `.seg` stays. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **`Compactor`.** What drives compaction in `ingest`: a finite state machine
 (`Compactor.State`: `IDLE`, `BUILDING`, `WRITING`) that the *serve loop*
-moves by `step()` between two requests. It asks the store for a
+moves by `step()` between two frames. It asks the store for a
 `compactable` segment, starts a *build child* for it, and has the store
 write the slices and commit. Enforces `TIMEOUT_S` and `RETRY_AFTER_S`. A
 job is *given up* (`Compactor.Event.GIVEN_UP`) when its build cannot start,
@@ -524,11 +524,11 @@ fails or runs past its timeout, or when it is cancelled: a WARNING says
 which, and when the next try comes. Not the builder.
 → [compaction.md](../gregoreo/compact/docs/compaction.md), [ADR 0040](adr/0040-compacted-segments.md), [ADR 0072](adr/0072-ingest-has-one-thread.md), [`compactor.py`](../gregoreo/ingest/infrastructure/compactor.py)
 
-**Composition root (`gregoreo/__main__.py`, `gregoreo/deliver/compose.py`; planned: `gregoreo/gateway/compose.py`).**
+**Composition root (`gregoreo/__main__.py`, `gregoreo/deliver/compose.py`, `gregoreo/gateway/compose.py`).**
 The one module of a process that builds its adapters and hands them to
 its core through the ports; the only modules that import a process's
 adapters. `__main__.py` wires `ingest`, `query`, `verify` and `explain`,
-and calls `deliver`'s own, `compose.run`. Not a port and not an adapter.
+and calls the `compose.run` of `deliver` and of `gateway`. Not a port and not an adapter.
 → [ADR 0065](adr/0065-one-directory-per-process.md)
 
 **Config compiler, analyzer (planned).** The library that checks a config
@@ -829,11 +829,6 @@ check and every read at the drop's LSN; alerts it held open close with
 cause `series_dropped`. Its samples stay in their segments until those are
 deleted. Its ID is never reused. → [ADR 0030](adr/0030-dropping-series.md)
 
-**Durable LSN (`durable_lsn`).** The LSN of the newest synced record the
-store has applied, shown at `/status`.
-→ [ADR 0038](adr/0038-problems-are-facts.md),
-[`problems.py`](../gregoreo/facts/domain/problems.py)
-
 **Episode (`Episode`).** One alert of a check, (check name, group), from
 the firing that opens it to the transition or removal that closes it
 (`closed_by`: `sample`, `drop` or `removed`), addressed by (check,
@@ -1011,7 +1006,7 @@ warms up. Its opposite is a *local start*. → [ADR 0042](adr/0042-local-recover
 **Gateway (`gregoreo/gateway/`, `IngestStream`, `GatewayServer`).** The process that stands between the
 senders of samples and `ingest`: a client of the *ingest port* that makes *frames* of a
 request, settles them on its one *stream* and turns the answers into one *outcome*, an HTTP
-status. It writes no file. `ingest` still takes HTTP itself too; planned: that goes.
+status. The only way in for HTTP. It writes no file.
 → [gregoreo/gateway/README.md](../gregoreo/gateway/README.md), [ADR 0080](adr/0080-the-gateway.md)
 
 **Group commit.** Writing a whole batch (a scrape, a remote-write request)
@@ -1082,13 +1077,12 @@ whose own `apply` raised a class of that name would count as a
 mismatch. → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
 [`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
 
-**Ingest port (`PortServer`, `listen`; `IngestPort` to the loop).** `ingest`'s
-one inbound port, on a Unix domain socket (`--socket`): clients report facts,
+**Ingest port (`PortServer`, `listen`).** `ingest`'s
+one inbound port and the only way in, on a Unix domain socket (`--socket`): clients report facts,
 which `ingest` writes to the WAL or refuses. A connection is a *stream* of
 *frames*, and each frame becomes a batch for the store. It takes samples today.
 Planned: the other kinds (deliveries, check definitions, wall-clock ticks, TTL
-drops), each validated its own way, and HTTP leaving `ingest` for the *gateway*, a
-client of the port. Until then remote write and the text import go beside it.
+drops), each validated its own way. Its client for the senders' HTTP is the *gateway*.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [`port_server.py`](../gregoreo/ingest/adapters/port/port_server.py),
 [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
@@ -1097,7 +1091,7 @@ client of the port. Until then remote write and the text import go beside it.
 **Ingest (`python -m gregoreo ingest`; code name `_ingest` in `__main__.py`).** The process that ingests, writes,
 runs checks, delivers and compacts, for one shard. The *write* side of
 ADR 0032; the query process is the other. Called `serve` before 2026-12-13
-(ADR 0032's amendment); the HTTP function `http_ingest.serve` keeps its name.
+(ADR 0032's amendment); `serve` is still the name of its loop (*serve loop*).
 Its memory is meant to be O(series + checks) with no samples: check
 states, the registry, routing and each series' newest sample. The hot
 tail's samples it holds today serve one thing, the duplicate check of a
@@ -1180,8 +1174,8 @@ corruption. → [ADR 0030](adr/0030-dropping-series.md)
 
 **Live equals restart.** The rule that whatever the running store answers
 is what a store restarted at that moment would answer, because the WAL is
-the only truth: `latest`, `read_series`, check states, problems, pending,
-the durable LSN and whether a resend is a duplicate or late. Why a start
+the only truth: `latest`, `read_series`, check states, problems, pending
+and whether a resend is a duplicate or late. Why a start
 never rolls. Tested at every checkpoint of the time-lapse tests and at
 every step of `LocalEqualsFullRead`.
 → [ADR 0029](adr/0029-retention-ttl-per-tenant.md), amendment
@@ -1656,7 +1650,7 @@ log cannot hold is
 **Rejected (`BatchResult.rejected`, `Admitted.rejected`).** The refused samples of
 one batch as *admission* leaves them: each sample's index in the batch, from 0, and
 the error. Only the name of that list: the act is "refuse", and a sample is
-"refused". HTTP makes the lines of a 400 of it, the *ingest port* a *refusal* each.
+"refused". The *ingest port* makes a *refusal* of each.
 A sample whose labels fail *label normalization*, or sent by the id of a dropped
 series, is refused before there is a batch, so it is never in this list.
 → [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
@@ -1681,11 +1675,10 @@ decision's `cause` key (`sample`, `config`, `series_dropped`,
 **Remote write (`remote_write.decode`, `WRITE_PATH`).** Prometheus' protocol
 for pushing samples: a protobuf `WriteRequest` in one snappy block (or, as
 vmagent may send it, one zstd frame) POSTed to `/api/v1/write`, version
-1.0. One of the two ways samples enter `ingest` or the *gateway* over HTTP, beside the
+1.0. One of the two ways samples enter the *gateway* over HTTP, beside the
 *text format*; Prometheus and vmagent send it unchanged. Decoded by hand, with the
 standard library only.
-→ [`ingest/adapters/remote_write/`](../gregoreo/ingest/adapters/remote_write/),
-[`gateway/adapters/http/`](../gregoreo/gateway/adapters/http/),
+→ [`gateway/adapters/http/`](../gregoreo/gateway/adapters/http/),
 [ADR 0033](adr/0033-remote-write-ingestion.md)
 
 **Replay (marble diagram, `static/chart.js`).** On an alert's page, the
@@ -1966,12 +1959,12 @@ check's snapshot section holds per series, in its own 23-byte codec
 (`SeriesState.encode`, `SeriesState.decode`).
 → [`checks/series_state.py`](../gregoreo/facts/domain/checks/series_state.py)
 
-**Serve loop (`serve`, `IngestServer`).** The whole of `ingest` once it has
-started, on its one thread: one request, read, written, checked and
-answered, then one step of the *Compactor*, and again. A signal ends it
-after the request in hand; a log failure ends the process there
+**Serve loop (`serve`).** The whole of `ingest` once it has
+started, on its one thread: one *frame* of each client that has sent one, read,
+written, checked and acknowledged, then one step of the *Compactor*, and again.
+A signal ends it after the round in hand; a log failure ends the process there
 (*fail-stop*).
-→ [ADR 0072](adr/0072-ingest-has-one-thread.md), [`http_ingest.py`](../gregoreo/ingest/adapters/remote_write/http_ingest.py)
+→ [ADR 0072](adr/0072-ingest-has-one-thread.md), [`serving.py`](../gregoreo/ingest/adapters/port/serving.py)
 
 **Shard.** One WAL and its one writer, `ingest`: the unit that orders
 facts. It has one config, one TTL and one clock: a data directory and the
@@ -2051,7 +2044,7 @@ the chain hash. Not `expand`, which rebuilds every record.
 without decoding a block"
 
 **Slice (compaction).** One step's share of a `.col`'s records (at most
-256 KiB), appended between two requests, so none waits behind a whole
+256 KiB), appended between two frames, so none waits behind a whole
 segment's writes. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **Snapshot.** The store's derived state, written at the start of every
@@ -2173,11 +2166,10 @@ which gregoreo itself runs through. →
 [ADR 0069](adr/0069-dead-code-is-a-gate.md),
 [ADR 0024](adr/0024-tested-like-sqlite.md)
 
-**Text format (`text_format.parse`, `TextParser`).** Prometheus' lines of
+**Text format (`text_format.parse`).** Prometheus' lines of
 `name{label="value"} value [timestamp]`, POSTed to `/api/v1/import/prometheus`. The
 *gateway* reads it as Prometheus does, but for the differences ADR 0080 lists, and refuses a
-bad line by its number;
-`ingest`'s own parser takes some lines that Prometheus does not.
+bad line by its number.
 → [ADR 0080](adr/0080-the-gateway.md), [ADR 0015](adr/0015-http-ingestion-prometheus-text.md)
 
 **Tier, tiered retention (planned).** A tier is one resolution of

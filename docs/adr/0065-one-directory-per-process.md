@@ -7,7 +7,8 @@
   writer, rules 9 and 12; amended 2026-12-24 by
   [0079](0079-the-ingest-port-is-a-stream-of-facts.md): the ingest port over a
   Unix domain socket exists; amended 2026-12-24 by
-  [0080](0080-the-gateway.md): a fifth process, `gateway`
+  [0080](0080-the-gateway.md): a fifth process, `gateway`; amended 2026-12-25:
+  `ingest` has one adapter, the port
 - Date: 2026-12-18
 - Amends: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (`deliver`'s journal is an adapter's output it resumes from, not a
@@ -412,3 +413,10 @@ as `ingest` deletes segments and says which to compact.
 no entry: `ingest` reaches it only through `log_reader.py`.
 
 The other rules are unchanged.
+
+## Amended 2026-12-25: `ingest` has one adapter
+
+`gregoreo/ingest/adapters/remote_write/` is deleted: HTTP is the gateway's (ADR
+[0080](0080-the-gateway.md)). What is left under `ingest/adapters/` is `port/`, with
+the socket's server and the process's loop. Samples enter `ingest` over the Unix domain
+socket only. The rules are unchanged.

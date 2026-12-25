@@ -13,7 +13,7 @@ recorded. A gotcha that spans packages stays in the root
 
 - **You might expect:** samples that arrive late are stored in their place.
 - **What happens:** each series is kept in time order. A sample older than the
-  series' last one is refused (400 on remote write). vmagent does not retry a
+  series' last one is refused (400 at the gateway). vmagent does not retry a
   400, so those samples are lost.
 - **What to do:** run vmagent with `-remoteWrite.queues=1`. With several queues,
   blocks held back by a dropped connection or a slow write are sent by several
@@ -32,8 +32,8 @@ recorded. A gotcha that spans packages stays in the root
 - **What happens:** a resend is a duplicate (204, nothing written) only if
   the registry still holds that sample: the hot tail (the newest closed
   segment and the active one) and each series' newest sample. A resend of an
-  older sample is refused as out of order (`OutOfOrderSample`, a 400 on
-  remote write), live and after a restart alike. The sample is still in the
+  older sample is refused as out of order (`OutOfOrderSample`, a 400 at
+  the gateway), live and after a restart alike. The sample is still in the
   log and readable (`read_series`); only the resend is refused.
 - **Why:** memory is bounded by the hot tail, not the TTL, and a restart
   replays only the hot tail; holding every retained sample to recognize
@@ -71,23 +71,6 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** [docs/features.md](../../../docs/features.md#group-commit), ADR [0013](../../../docs/adr/0013-group-commit-one-record-per-batch.md),
   [0037](../../../docs/adr/0037-labels-normalized-at-ingest.md).
 
-### Only `\n` ends a line of the text format
-
-- **You might expect:** a text body may end its lines in any way an editor
-  knows, a bare `\r` included.
-- **What happens:** a line ends at `\n` only (`\r\n` works, its `\r` is
-  stripped as whitespace). Samples separated by a bare `\r` are one line, and
-  that line is refused: `a 1 5\rb 2 5` is a 400 naming line 1, and neither
-  sample is written. With labels on the last sample only, `a 1 5\rb{x="1"} 2 5`,
-  it is refused for the blank inside the metric name. If such a body starts
-  with `#`, all of it is one comment: 204, and nothing is written.
-- **Why:** the format ends a line at `\n`, and a label value may hold any other
-  line separator as it is. Python's `str.splitlines()` also cuts at a lone
-  `\r`, `\v`, `\f`, U+001C to U+001E, U+0085, U+2028 and U+2029, so
-  `m{a="x<U+2028>y"} 1 5` was cut in two: an error for the first half, and for
-  the second a sample of a series named `y"}` that nobody sent.
-- **Where:** `TextParser.parse`.
-
 ### An integer threshold of `2**53 + 1` is refused, `2**53 + 2` loads
 
 - **You might expect:** any integer threshold up to the largest float loads.
@@ -106,82 +89,25 @@ recorded. A gotcha that spans packages stays in the root
 
 ### A log failure ends the process with no answer to anyone
 
-- **You might expect:** the request whose write failed hears a 503, and
+- **You might expect:** the client whose frame failed is told so, and
   `ingest` closes its store before it exits.
-- **What happens:** what `append_batch` or a compaction step raises is one
-  critical line, then `os._exit(70)`. The sender in hand and those that wait
-  see a dropped connection, and nothing is closed. They resend; what was
-  durable already is a duplicate.
+- **What happens:** what a frame or a compaction step raises is one
+  critical line, then `os._exit(70)`. Every client sees a dropped connection, and
+  nothing is closed. They report again what was not acknowledged; what was
+  durable already is a duplicate. The gateway answers its sender 503.
 - **Why:** an answer and a `close()` can each hang on the disk that failed,
   and a process that hangs in its exit looks alive to its supervisor.
-- **An error while decoding is not one:** it cannot have touched the store.
-  It is a traceback on stderr and a dropped connection, and `ingest` goes on.
+- **A frame that does not follow the page is not one:** it cannot have touched the
+  store. It ends its client's stream, and `ingest` goes on.
 - **Where:** `log_failure_exits` in
-  `gregoreo/ingest/adapters/remote_write/http_ingest.py`;
+  `gregoreo/ingest/adapters/port/serving.py`;
   ADR [0072](../../../docs/adr/0072-ingest-has-one-thread.md);
-  `tests/test_serve_loop.py`, `tests/test_one_thread.py`.
-
-### One client holds up everyone
-
-- **You might expect:** a client that is slow, or connects and says nothing,
-  costs only itself.
-- **What happens:** `ingest` serves one HTTP request at a time. A silent
-  connection is dropped after 5 s (`REQUEST_TIMEOUT`), and nobody else is
-  served until then; ten in a row cost 50 s. A client that keeps sending,
-  however slowly, is not dropped: every other request, the clients of the
-  ingest port, the alerts and `/health` wait until it is done. A slow client of
-  the port itself holds up nobody.
-- **A sender that gave up is still served.** Its request waits in the backlog
-  and is written like any other, and its resend is a duplicate. No request is
-  turned away with a 503, so an overloaded `ingest` spends time on requests
-  nobody waits for.
-- **A stop waits too.** SIGTERM lets the request in hand finish. If that
-  takes longer than the supervisor's grace period (10 s in Docker), the stop
-  becomes a kill, which recovery handles.
-- **What to do:** keep `ingest` on localhost, its default, or put something in
-  front of it that reads whole requests before it passes them on.
-- **Why:** the timeout bounds a silence, not a request. A limit on a whole
-  request would have to admit 32 MiB on the slowest link.
-- **Where:** `REQUEST_TIMEOUT` in
-  `gregoreo/ingest/adapters/remote_write/http_ingest.py`, ADR
-  [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("One request holds
-  up everyone").
-
-### `/health` does not answer while a request is served
-
-- **You might expect:** `/health` answers at once as long as the process is
-  up.
-- **What happens:** it waits for the request in hand like any other. With the
-  2000 samples Prometheus sends at most by default that is well under 0.1 s. A
-  32 MiB text body took about 8 s, a remote write of 1.4 million samples about
-  half a minute (one internal run, orders of magnitude only).
-- **What to do:** give a probe a timeout longer than the longest request your
-  senders make, or it restarts a healthy `ingest` in the middle of a write.
-- **What it tells you:** no answer for longer than that means `ingest` is
-  stuck, on a disk that hangs for example.
-- **Where:** ADR [0072](../../../docs/adr/0072-ingest-has-one-thread.md)
-  ("`/health` is silent while a request is written").
-
-### A request within the limits can need more memory than the machine has
-
-- **You might expect:** a body under `MAX_BODY` and `MAX_DECOMPRESSED` is safe
-  to accept.
-- **What happens:** the limits bound bytes, not samples. A remote write of
-  3.25 million samples in a 30 MB body needed over 3 GB, and the kernel
-  killed `ingest` on a machine of 3.7 GB. The sender resends the request after
-  the restart, and it happens again. A 17 MiB text body that is one label
-  value also ended `ingest` by SIGKILL, in a VM of 3.7 GB; the cause was not
-  established, memory in the text parser is likely.
-- **What to do:** keep the senders' batches small. Prometheus' default, 2000
-  samples, is far below this.
-- **Where:** `MAX_BODY` and `MAX_DECOMPRESSED` in
-  `gregoreo/ingest/adapters/remote_write/http_ingest.py`, ADR
-  [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("Known limit").
+  `tests/test_ingest_loop.py`, `tests/test_one_thread.py`.
 
 ### An acknowledgement on the port does not say that anything was written
 
 - **You might expect:** a sample `ingest` will not take, such as one older than
-  the retention time, ends the stream or gets some error, as a 400 does over HTTP.
+  the retention time, ends the stream or gets some error, as a 400 does at the gateway.
 - **What happens:** its frame is acknowledged like any other. The refusal is a
   line inside the acknowledgement, and a frame whose every sample is refused is
   acknowledged with nothing written. A client that only counts acknowledgements
@@ -203,7 +129,7 @@ recorded. A gotcha that spans packages stays in the root
   decided on the first ones, and an alert may have fired. No acknowledgement was sent.
 - **What to do:** report the whole frame again on a new stream. The samples already
   written are not written twice.
-- **Why:** a request over HTTP was never atomic either. A frame that is would need a
+- **Why:** a request at the gateway is not atomic either. A frame that is would need a
   mark in the WAL where it ends, and a recovery that takes back what comes before a
   missing one.
 - **Where:** [port.md](../../facts/docs/port.md) ("Frames"), ADR
@@ -222,7 +148,7 @@ recorded. A gotcha that spans packages stays in the root
   with code 7.
 - **What to do:** do not count code 7 as a loss for facts that are reported again.
 - **Why:** `ingest` holds the hot tail and each series' newest sample, not all it ever
-  wrote, as over HTTP
+  wrote
   ([above](#a-resend-older-than-the-hot-tail-is-refused-as-late)).
 - **Where:** [port.md](../../facts/docs/port.md) ("When the stream ends"),
   `SeriesRegistry`.
@@ -434,7 +360,7 @@ recorded. A gotcha that spans packages stays in the root
   It ignores Ctrl-C (SIGINT reaches the whole foreground process group), so
   a build in flight never looks like a failed one while `ingest` stops.
 - **Why:** building a `.col` is CPU work in Python; on `ingest`'s one thread
-  it would hold up every request, which would make alerts late.
+  it would hold up every client, which would make alerts late.
 - **Where:** `gregoreo/ingest/infrastructure/build_child.py`, `child_build` in
   `gregoreo/ingest/infrastructure/compactor.py`, ADR
   [0040](../../../docs/adr/0040-compacted-segments.md) ("Who builds, who writes, who commits").

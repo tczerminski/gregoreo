@@ -62,11 +62,11 @@ type, `threshold` (ADR 0043): each series waits out its own debounce, a
 count of its samples or a duration in data time, before it fires or
 resolves.
 
-`ingest` has one thread, and `serve` is its loop (ADR 0072): one request is
-read, decoded, written by one `append_batch` and answered, then one frame of each
-client of the ingest port that has sent one, then the next.
+`ingest` has one thread, and `serve` is its loop (ADR 0072): one frame of each client
+of the ingest port that has sent one is read, written by one `append_batch` and
+acknowledged, then the compaction moves a step, and again.
 When the log fails, it fails stop: the process exits with status 70 at once,
-with no answer to anyone, so recovery from the WAL rebuilds memory that may
+with no acknowledgement to anyone, so recovery from the WAL rebuilds memory that may
 be half applied.
 
 A resent sample (ADR 0033, "Idempotent retries"): the same series, time
@@ -78,9 +78,9 @@ active one) and each series' newest sample (ADR 0042), so a resend of an
 older sample is refused as late (`OutOfOrderSample`), live and after a
 restart alike.
 
-The ingest port, on a Unix domain socket (`--socket`): a client reports samples
-in frames. `PortServer` reads them, and a `Stream`, one per connection, makes each
-frame one `append_batch`, so what follows is the same whichever way a sample came
+The ingest port, on a Unix domain socket (`--socket`), is the only way in: a client
+reports samples in frames. `PortServer` reads them, and a `Stream`, one per connection,
+makes each frame one `append_batch`
 ([port.md](../gregoreo/facts/docs/port.md), ADR 0079). Before it acknowledges a
 frame, the `Stream` tells its client what changed in the open problems and in what
 is owed (section 8).
@@ -119,18 +119,14 @@ decisions there stay audited.
 
 ```mermaid
 flowchart LR
-  scraper([Prometheus / vmagent, alone or a scraping cluster]):::actor --> rw[remote_write]:::command
-  rw --> serve{{"serve: one request at a time, one append_batch each; the log fails → exit 70 at once, no answer"}}:::policy
-  client([HTTP client, text format]):::actor --> serve
-  serve --> append[append_batch]:::command
-  reporter([client of the ingest port]):::actor --> portserver{{"PortServer: one whole frame per client in turn; a client with an unsent acknowledgement is not read; the log fails → exit 70 at once, no acknowledgement"}}:::policy
-  scraper --> gatewayhttp[remote_write or text, to the gateway]:::command
-  client --> gatewayhttp
+  scraper([Prometheus / vmagent, alone or a scraping cluster]):::actor --> gatewayhttp[remote_write or text, to the gateway]:::command
+  client([HTTP client, text format]):::actor --> gatewayhttp
+  reporter([client of the ingest port]):::actor --> portserver{{"serve, PortServer: one whole frame per client in turn; a client with an unsent acknowledgement is not read; the log fails → exit 70 at once, no acknowledgement"}}:::policy
   gatewayhttp --> gateway{{"IngestStream (gateway): a request → frames, one in flight; all settled → accepted or some refused; an end, silence or a dropped series → unsettled, the sender repeats; a blamed frame → never sent again"}}:::policy
   gateway --> portserver
   portserver --> stream{{"Stream: each frame one append_batch; samples by id get their labels back; a frame that does not follow the page → the stream ends, nothing written"}}:::policy
-  stream --> append
-  append --> scraping{{"scraping cluster: the leader's sample → accept, replica label removed; no leader, or the leader silent past failover_timeout → elect the sender; another replica's → drop, answer 204"}}:::policy
+  stream --> append[append_batch]:::command
+  append --> scraping{{"scraping cluster: the leader's sample → accept, replica label removed; no leader, or the leader silent past failover_timeout → elect the sender; another replica's → drop, acknowledged as settled"}}:::policy
   scraping --> leaders[ScrapingLeaders]:::aggregate
   leaders --> changed[ScrapingLeaderChanged]:::event
   operator([operator, shard.json scrapers]):::actor --> open[open the store]:::command
@@ -309,7 +305,7 @@ After a roll, the oldest closed segment that is still a `.seg` (never the
 newest closed one: with the active segment it is the hot tail, which
 checks warm up from) is rewritten as a `.col`. A child process builds it;
 only `ingest`'s one thread changes the medium. The `Compactor`, a state
-machine, takes one `step()` between two requests, and at least twice a
+machine, takes one `step()` between two frames, and at least twice a
 second without any (ADR 0072). The order on the medium is the invariant: the
 `.col` complete and synced, then the fact, then the `.seg`'s delete.
 
@@ -321,11 +317,11 @@ still a fact in the one log.
 
 ```mermaid
 flowchart LR
-  roll[roll]:::command --> next{{"Compactor.step, between two requests: an older .seg than the newest closed one → compact it, oldest first, one at a time"}}:::policy
+  roll[roll]:::command --> next{{"Compactor.step, between two frames: an older .seg than the newest closed one → compact it, oldest first, one at a time"}}:::policy
   next --> child[child process: read the .seg by path, build the .col, expand it back and compare byte for byte]:::command
   child -. failed, died, timed out .-> retry{{"WARNING naming the segment and the backlog; same segment again after 60 s; the .seg stays"}}:::policy
   child --> begin[compaction_begin: an empty .col beside the .seg]:::command
-  begin --> slices[compaction_write: slices of at most 256 KiB between requests, every record synced]:::command
+  begin --> slices[compaction_write: slices of at most 256 KiB between frames, every record synced]:::command
   slices --> commit[compaction_commit: seal = the .col's hash equals the builder's]:::command
   commit -. hashes differ .-> abort[compaction_abort: the .col deleted, the .seg kept]:::command
   commit --> compacted[SegmentCompacted]:::event
@@ -400,10 +396,10 @@ flowchart LR
 
 When gregoreo cannot do its job, that is a fact in the log, not a log line.
 Only transitions are facts. `Problems` is a projection of them (live and on
-replay, and part of the snapshot, version 3), `/status` is its read model, and
-the audit keeps them past retention. A client of the ingest port is told the same
+replay, and part of the snapshot, version 3), `StatusView` is its read model, and
+the audit keeps them past retention. A client of the ingest port is told that
 view in its stream, before each acknowledgement that follows a change (ADR 0079). The
-gateway makes a `/status` of its own of it, "unknown" when `ingest` does not answer.
+gateway makes `/status` of it, "unknown" when `ingest` does not answer.
 
 ```mermaid
 flowchart LR
@@ -419,13 +415,11 @@ flowchart LR
   config[ConfigApplied] --> closeq{{"identity no longer listed → its quarantine closes"}}:::policy
   closeq --> problems
   problems --> snapshot[snapshot v3]:::read
-  problems --> view[StatusView, built by the store for each request and each frame]:::read
-  view --> status[GET /status: 200 ok, 503 degraded]:::read
-  monitor([monitor outside gregoreo]):::actor --> status
+  problems --> view[StatusView, built by the store for each frame]:::read
   view --> told[ProblemOpen · ProblemClosed · Owed: what changed since this client was last told]:::read
   told --> reporter([client of the ingest port]):::actor
   told --> gatewaystatus[GET /status of the gateway: 200 ok, 503 degraded or unknown]:::read
-  monitor --> gatewaystatus
+  monitor([monitor outside gregoreo]):::actor --> gatewaystatus
   quarantined --> audit[audit kinds 9, 10, 11]:::read
   failing --> audit
   restored --> audit

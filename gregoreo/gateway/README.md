@@ -1,17 +1,15 @@
 # gateway
 
 The process that takes HTTP from the senders of samples and reports to `ingest`
-through its port ([port.md](../facts/docs/port.md)), so that `ingest` needs no HTTP
+through its port ([port.md](../facts/docs/port.md)); `ingest` has no HTTP of its own
 ([ADR 0080](../../docs/adr/0080-the-gateway.md)). The samples of one request become frames
 of the port, are settled on one stream to `ingest`, and the sender hears what became of
 them.
 
-`ingest` still has HTTP of its own beside its port. Both can run at once, on two TCP ports.
-
 ## Running it
 
 ```sh
-uv run python -m gregoreo ingest --config config --data data --port 8429 --socket run/port
+uv run python -m gregoreo ingest --config config --data data --socket run/port
 uv run python -m gregoreo gateway --socket run/port   # [--host 127.0.0.1] [--port 8428]
 ```
 
@@ -59,7 +57,7 @@ flowchart LR
 - `application/ports.py`: `Connection` and `Connect`, the port the application owns.
 - `adapters/port/port_connection.py`: `PortConnection`, the socket.
 - `adapters/http/`: `http_gateway.py`, the server, its loop, the limits and the answer to
-  an outcome; `remote_write.py` and `snappy.py`, the decoders, for now copies of `ingest`'s;
+  an outcome; `remote_write.py` and `snappy.py`, the decoders;
   `text_format.py`; `status.py`, the body of `/status`.
 - `compose.py`: the composition root, which the `gateway` command calls.
 - `docs/`: the [gotchas](docs/gotchas.md).

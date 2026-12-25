@@ -52,7 +52,7 @@ as above, on every push to `master` and on pull requests (ADR 0052).
 | Suite | In the container (`gates`, `dev`) | CI |
 | --- | --- | --- |
 | The gates: `pytest` over the suite without the fuzzer, then over the fuzzer (ADR 0076), `ruff` (its rule families: ADR 0071), `mypy` (ADR 0068), `vulture` (ADR 0069) | yes, `gates` | `test` job, same image |
-| `-m process`, the end-to-end test of `ingest`, `query` and `deliver` and the gateway beside `ingest` included | yes, `dev` | `test` job, same image |
+| `-m process`, the end-to-end test of `ingest`, `query` and `deliver` and the gateway before `ingest` included | yes, `dev` | `test` job, same image |
 | The deep profile | yes, `dev` | nightly, `deep`, same image |
 | `-m timelapse`, in the final review of a branch | yes, `dev` | nightly, `timelapse`, same image |
 | `-m js` | no: the image has no node and no Chrome | `js` job, runner's CPython |
@@ -224,10 +224,10 @@ Four more markers are left out of the plain run too:
 - `process` starts and kills real `python -m gregoreo` processes:
   `ingest`, `query`, `deliver` and `gateway`:
   `uv run pytest -m process --no-cov`. CI runs it, in the gates' image.
-  Its end-to-end test (`tests/test_end_to_end.py`) runs all three on one
-  host: samples enter `ingest` by remote write, `query` shows the alert,
+  Its end-to-end test (`tests/test_end_to_end.py`) runs all four on one
+  host: samples enter the `gateway` by remote write, `query` shows the alert,
   and `deliver`'s journal is read back, also after a restart and after a
-  torn last line. `tests/test_gateway_process.py` runs the gateway beside an
+  torn last line. `tests/test_gateway_process.py` runs the gateway before an
   `ingest` that is killed and stopped.
 - `js` runs the status page's script (`gregoreo/query/adapters/http/static/shard.js`)
   in node, through `tests/js/shard_harness.js`: the stale older page rule

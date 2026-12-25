@@ -45,7 +45,7 @@ in the root [gotchas](../../../docs/gotchas.md).
 - **What it costs:** nothing is written twice and nothing is lost that was to be written. The
   sender counts a refused sample.
 - **Why:** who leads is part of what `ingest` knows when a sample comes, and the first
-  request changed it. The rule is `ingest`'s own and holds for its HTTP too. The gateway
+  request changed it. The rule is `ingest`'s own, and the gateway
   passes the answer on.
 - **Where:** `ScrapingLeaders`, ADR
   [0034](../../../docs/adr/0034-ha-pairs-a-leader-per-cluster.md).
@@ -78,6 +78,23 @@ in the root [gotchas](../../../docs/gotchas.md).
   timestamps. Remote write always does.
 - **Where:** `parse` in `gregoreo/gateway/adapters/http/text_format.py`, ADR
   [0033](../../../docs/adr/0033-remote-write-ingestion.md) ("Idempotent retries").
+
+### Only `\n` ends a line of the text format
+
+- **You might expect:** a text body may end its lines in any way an editor
+  knows, a bare `\r` included.
+- **What happens:** a line ends at `\n` only (`\r\n` works, its `\r` is
+  stripped as whitespace). Samples separated by a bare `\r` are one line, and
+  that line is refused: `a 1 5\rb 2 5` is a 400 naming line 1, and neither
+  sample is written. With labels on the last sample only, `a 1 5\rb{x="1"} 2 5`,
+  it is refused for the blank inside the metric name. If such a body starts
+  with `#`, all of it is one comment: 204, and nothing is written.
+- **Why:** the format ends a line at `\n`, and a label value may hold any other
+  line separator as it is. Python's `str.splitlines()` also cuts at a lone
+  `\r`, `\v`, `\f`, U+001C to U+001E, U+0085, U+2028 and U+2029, so
+  `m{a="x<U+2028>y"} 1 5` was cut in two: an error for the first half, and for
+  the second a sample of a series named `y"}` that nobody sent.
+- **Where:** `parse` in `gregoreo/gateway/adapters/http/text_format.py`.
 
 ### A newline inside a label value makes two lines
 
@@ -125,7 +142,61 @@ in the root [gotchas](../../../docs/gotchas.md).
 - **Where:** `do_GET` in `gregoreo/gateway/adapters/http/http_gateway.py`, ADR
   [0080](../../../docs/adr/0080-the-gateway.md).
 
+### A request within the limits can need more memory than the machine has
+
+- **You might expect:** a body under `MAX_BODY` and `MAX_DECOMPRESSED` is safe
+  to accept.
+- **What happens:** the limits bound bytes, not samples. While `ingest` still took HTTP
+  itself, a remote write of 3.25 million samples in a 30 MB body needed over 3 GB, and the
+  kernel killed it on a machine of 3.7 GB. The decoders are the same. The sender sends the
+  request again after the restart, and it happens again. What each kind of body takes per
+  byte is in the [README](../README.md#sla-and-failure-behaviour).
+- **What to do:** keep the senders' batches small. Prometheus' default, 2000
+  samples, is far below this.
+- **Where:** `MAX_BODY` and `MAX_DECOMPRESSED` in
+  `gregoreo/gateway/adapters/http/http_gateway.py`, ADR
+  [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("Known limit").
+
 ## Time
+
+### One sender holds up every other
+
+- **You might expect:** a sender that is slow, or connects and says nothing,
+  costs only itself.
+- **What happens:** the gateway serves one HTTP request at a time. A silent
+  connection is dropped after 5 s (`REQUEST_TIMEOUT`), and nobody else is
+  served until then; ten in a row cost 50 s. A sender that keeps sending,
+  however slowly, is not dropped: every other request, their alerts and `/health` wait
+  until it is done. `ingest` is not held up, nor are its other clients.
+- **A sender that gave up is still served.** Its request waits in the backlog
+  and is written like any other, and its resend is a duplicate. No request is
+  turned away because of a queue, so an overloaded gateway spends time on requests
+  nobody waits for.
+- **A stop waits too.** SIGTERM lets the request in hand finish. If that
+  takes longer than the supervisor's grace period (10 s in Docker), the stop
+  becomes a kill, and the sender repeats what was not settled.
+- **What to do:** keep the gateway on localhost, its default, or put something in
+  front of it that reads whole requests before it passes them on.
+- **Why:** the timeout bounds a silence, not a request. A limit on a whole
+  request would have to admit 32 MiB on the slowest link.
+- **Where:** `REQUEST_TIMEOUT` in
+  `gregoreo/gateway/adapters/http/http_gateway.py`, ADR
+  [0080](../../../docs/adr/0080-the-gateway.md), ADR
+  [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("One request holds
+  up everyone").
+
+### `/health` does not answer while a request is served
+
+- **You might expect:** `/health` answers at once as long as `ingest` can be written to.
+- **What happens:** it waits for the request in hand like any other. With the
+  2000 samples Prometheus sends at most by default that is well under 0.1 s. A request near
+  the limits takes many seconds: when `ingest` still took HTTP itself, a 32 MiB text body
+  took about 8 s, a remote write of 1.4 million samples about half a minute (one internal
+  run, orders of magnitude only).
+- **What to do:** give a probe a timeout longer than the longest request your
+  senders make.
+- **Where:** ADR [0072](../../../docs/adr/0072-ingest-has-one-thread.md)
+  ("`/health` is silent while a request is written").
 
 ### A write waits 10 seconds although `ingest` is only starting
 

@@ -1,7 +1,7 @@
 # 80. The gateway: a request settled on one stream to `ingest`
 
-- Status: Accepted; the gateway takes HTTP, beside `ingest`, which keeps its own until the
-  senders have moved
+- Status: Accepted; amended 2026-12-25: HTTP is gone from `ingest`, and the gateway is the
+  only way in for the senders
 - Date: 2026-12-24
 - Amends: [0065](0065-one-directory-per-process.md) (a fifth process, `gateway`),
   [0079](0079-the-ingest-port-is-a-stream-of-facts.md) (its page: the order a gateway
@@ -364,3 +364,17 @@ and an `ingest` that restarts, dies and hangs. `tests/test_text_format.py` has t
 above, `tests/test_gateway_status.py` the bodies of `/status`. `tests/test_gateway_process.py`
 (`-m process`) runs both processes. The fuzzer sends good and damaged requests, and compares
 what the good ones left in the log with a store written by `append_batch`.
+
+## Amended 2026-12-25: `ingest` has no HTTP
+
+`ingest`'s own HTTP is deleted, with its decoders, its text parser and its `/status`. The
+context above describes the time before, and so do the comparisons with what `ingest`'s HTTP
+said or its parser took: they say what changed for a sender that moved.
+
+- **A sender changes nothing but the process it reaches.** The paths and the default port,
+  8428, are the gateway's.
+- **"The decoders are there twice" no longer holds.** The gateway's are the only ones.
+- **There is no way back to one process.** The option was to keep HTTP in `ingest` as a second
+  way in for small setups. It would keep two sets of answers, two parsers and a slow sender
+  that holds up the log. Cost: two processes to run, also for a first try (ADR
+  [0081](0081-compose-runs-a-container-per-process.md)).

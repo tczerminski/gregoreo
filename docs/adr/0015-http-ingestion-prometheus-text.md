@@ -1,6 +1,7 @@
 # 15. HTTP ingestion: Prometheus' text format, one request per batch
 
-- Status: Accepted; refined by [0033](0033-remote-write-ingestion.md)
+- Status: Accepted; refined by [0033](0033-remote-write-ingestion.md); amended 2026-12-25 by
+  [0080](0080-the-gateway.md): the endpoint is the gateway's
 - Date: 2026-12-09
 
 ## Context
@@ -53,3 +54,11 @@ How a request maps to the store:
 - Not covered yet: auth, gzip, OpenMetrics extras, remote write.
 - Python parses every line: on the same input, that is gregoreo's cost
   against VictoriaMetrics' Go parser, and the benchmark shows it.
+
+## Amended 2026-12-25: the endpoint is the gateway's
+
+`ingest` has no HTTP any more. The gateway (ADR [0080](0080-the-gateway.md)) takes the text
+format at the same path, one request at a time, and a sample without a timestamp still gets
+the time of the request. What differs: a request can be answered 503, the format is read as
+Prometheus reads it but for the differences ADR 0080 lists, and there is no cache of parsed
+label sets.

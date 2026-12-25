@@ -5,7 +5,7 @@
   amended 2026-12-22 by [0072](0072-ingest-has-one-thread.md): `/status`
   without `as_of_lsn`, read from the store itself;
   amended 2026-12-24 by [0080](0080-the-gateway.md): `/status` and `/health`
-  through the gateway
+  through the gateway; amended 2026-12-25: through the gateway only
 - Date: 2026-12-11
 - Refines: [0007](0007-quarantine.md) (a quarantine is now written in the
   log, and replay obeys it), [0006](0006-at-least-once-delivery.md)
@@ -382,3 +382,9 @@ until its HTTP goes.
 - A problem of a kind the gateway does not know counts as one: "degraded".
 - **`/health` is about writing, not about the process.** It is 200 when `ingest` acknowledged
   a frame of no facts, also with a problem open, and 503 when it did not.
+
+## Amendment (2026-12-25): `/status` is the gateway's alone
+
+`ingest` has no HTTP any more, so the gateway's `/status` and `/health` are the only ones.
+`durable_lsn` is gone from the body and from the store: nothing told it any more. `query`'s
+answers carry the LSN of the newest audited fact it has read.

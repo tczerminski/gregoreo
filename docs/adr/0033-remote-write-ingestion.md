@@ -3,7 +3,8 @@
 - Status: Accepted; amended 2026-12-20: the decoder reads seven fields;
   amended 2026-12-22: the writer is crash-only; "Writer thread" and that
   amendment superseded 2026-12-22 by [0072](0072-ingest-has-one-thread.md);
-  amended 2026-12-24 by [0080](0080-the-gateway.md): the gateway's answers
+  amended 2026-12-24 by [0080](0080-the-gateway.md): the gateway's answers;
+  amended 2026-12-25: they are the only ones, as `ingest` has no HTTP
 - Date: 2026-12-11
 - Refines: [0015](0015-http-ingestion-prometheus-text.md) (which rejected
   remote write over its two libraries; this keeps zero runtime dependencies
@@ -579,3 +580,10 @@ empty one and vmagent's probe hold for the gateway word for word. What differs:
   dropped after `REQUEST_TIMEOUT` with no line, in the gateway as in `ingest`.
 - **A request to an unknown path** is read before its 404, as it is before a 415. Unread, a
   large one would reach its sender as a broken connection, to be sent again and again.
+
+## Amended 2026-12-25: the gateway's answers are the only ones
+
+`ingest`'s own HTTP is gone. The decoders, their limits and the retries of this ADR are the
+gateway's (`gregoreo/gateway/adapters/http/`), and a sender hears what the section above says.
+"What the real senders do" holds for the gateway: the container tests run Prometheus and
+vmagent against it.

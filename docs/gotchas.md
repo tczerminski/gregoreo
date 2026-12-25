@@ -1002,8 +1002,7 @@ test here, and to the Rust port, which is tested against this version.
   When a test fails on an unclosed socket it never opened, look at the tests
   that ran before it in that worker; `python -X tracemalloc=25` makes the
   warning say where the socket was opened.
-- **Where:** `_clients_closed` in `tests/test_serve_loop.py`, `SseClient` in
-  `tests/test_query_http.py`; ADR
+- **Where:** `SseClient` in `tests/test_query_http.py`; ADR
   [0076](adr/0076-the-gates-run-in-parallel.md).
 
 ### A record file a test leaves open warns of nothing
