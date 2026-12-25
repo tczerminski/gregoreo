@@ -6,13 +6,17 @@ gave its id, then by its id or its labels, as drawn. The twin takes the same sam
 batches, one per frame, with their labels. After every step the two media hold the same
 bytes, audit and snapshots included, so a stream adds nothing to what a batch does.
 
+A sender of notifications is a client too: it reports what is owed, what was delivered
+already and what never was, and the twin's commands take the same reports. Which of them are
+refused is the model's to say.
+
 What a client is told is held to a model of the page: which ids are in use, which
 alerts are open and what is owed are folded here from the facts of the log, one by one
 as they are written (`Told`), not asked of the store.
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, override
 
 import pytest
@@ -26,16 +30,19 @@ from gregoreo.facts.domain import (
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
+    ErrorValue,
     Labels,
+    Receipt,
     SampleAppended,
     ScrapingLeaderChanged,
     SeriesDefined,
     SeriesDropped,
     SeriesId,
+    port,
 )
 from gregoreo.facts.domain.checks import Check, Notification, SeriesPhase, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.series_state import SeriesState
-from gregoreo.facts.domain.delivery import NotificationName
+from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
@@ -141,6 +148,24 @@ _FRAME = st.tuples(
 )
 
 
+# Whose frame, whether of deliveries or of failures, and the notifications it names.
+_REPORT = st.tuples(
+    st.integers(0, 1),
+    st.booleans(),
+    st.lists(
+        st.tuples(
+            st.sampled_from(["owed", "owed", "owed", "delivered", "never decided"]),
+            st.integers(0, 7),
+            st.sampled_from([0, 0, 1, 2, 16]),  # receipts; 16 of the longest take two records
+        ),
+        max_size=5,
+    ),
+)
+_NEVER = NotificationName("buggy", "no version", Labels.of({"host": "h0"}), 0)
+_RECEIPT = Receipt("r" * 1_024, "c" * 1_024, "t" * 1_024, "f" * 1_024)
+_LOST = ErrorValue("TimeoutError", "nobody answered")
+
+
 class Told:
     """The page's "state of `ingest`", folded from the log's facts, one by one."""
 
@@ -196,7 +221,7 @@ class Told:
                 if (fact.series_id in self._firing[identity]) != firing:
                     self._move(identity, cause, fact.series_id, group, firing=firing)
             case Delivered(deliveries):
-                self._delivered.update(d.name for d in deliveries)
+                self._delivered.update(d.name for d in deliveries if d.last)
             case CheckQuarantined(identity, _, at_sample, error, at):
                 self._quarantined.add(identity)
                 held = len(set(self._firing[identity].values()))
@@ -213,9 +238,29 @@ class Told:
                 pass  # no other fact changes what a client is told
 
     @property
+    def waiting(self) -> list[NotificationName]:
+        return [name for name in self._decided if name not in self._delivered]
+
+    @property
     def owed(self) -> Owed.Summary:
-        waiting = [name.lsn for name in self._decided if name not in self._delivered]
+        waiting = [name.lsn for name in self.waiting]
         return Owed.Summary(len(waiting), min(waiting, default=0))
+
+    def named_as(self, how: str, which: int) -> NotificationName:
+        """One owed, one delivered already, or one like a decided one and never decided. The
+        last also when there is none of the first two."""
+        of = {"owed": self.waiting, "delivered": sorted(self._delivered, key=lambda n: n.order)}
+        if names := of.get(how):
+            return names[which % len(names)]
+        like = self._decided[which % len(self._decided)] if self._decided else _NEVER
+        changes: list[dict[str, Any]] = [
+            {"lsn": like.lsn + 1_000_000},
+            {"version": "another"},
+            {"check": "another"},
+            {"group": None},
+            {"group": Labels(())},
+        ]
+        return replace(like, **changes[which % len(changes)])
 
 
 @dataclass
@@ -422,6 +467,56 @@ class StreamIsABatch(RuleBasedStateMachine):
         ):
             if reached:
                 event(f"{name}, {how}")
+
+    @rule(reports=st.lists(_REPORT, min_size=1, max_size=3))
+    def report(self, reports: list[tuple[int, bool, list[tuple[str, int, int]]]]) -> None:
+        """Frames of a sender of notifications: what it says went out, or did not.
+
+        When nothing is owed, something is first: every host fires and resolves with the
+        notifier down. Left to the other rules, 1 run in 13 had a delivery taken and none a
+        failure (of 300)."""
+        if not self.told.waiting:
+            for outbox in self.outboxes:
+                outbox.down = True
+            for value in (99.0, 10.0):
+                self._send(reports[0][0], [(host, "", 0, value) for host in _HOSTS], 1, by_id=False)
+        for who, went_out, drawn in reports:
+            self.now += 1
+            client, waiting = self.clients[who], self.told.waiting
+            names = [self.told.named_as(how, which) for how, which, _ in drawn]
+            refused = [
+                place
+                for place, name in enumerate(names, 1)
+                # Delivered twice in one frame, it is owed for the first only.
+                if name not in waiting or (went_out and name in names[: place - 1])
+            ]
+            frame: port.ReportedDelivered | port.ReportedDeliveryFailed
+            if went_out:
+                deliveries = [
+                    ReportedDelivery(name, self.now + n, (_RECEIPT,) * receipts)
+                    for n, (name, (_, _, receipts)) in enumerate(zip(names, drawn, strict=True))
+                ]
+                self.stores[1].report_delivered(deliveries)
+                frame = port.ReportedDelivered(tuple(deliveries))
+            else:
+                failures = [
+                    ReportedFailure(name, self.now + n, _LOST) for n, name in enumerate(names)
+                ]
+                self.stores[1].report_delivery_failed(failures)
+                frame = port.ReportedDeliveryFailed(tuple(failures))
+            ack = client.hear(client.stream.take(frame))
+            facts = self._fold()
+            client.count += len(names)
+            assert (ack.up_to, ack.series) == (client.count, ())
+            assert [(r.place, r.code) for r in ack.refused] == [
+                (place, int(RefusalCode.NOT_OWED)) for place in refused
+            ]
+            assert client.problems == self.told.problems
+            assert client.owed == self.told.owed
+            for fact in facts:
+                event(f"{type(fact).__name__}, reported")
+            if 0 < len(refused) < len(names):
+                event("reports taken and refused in one frame")
 
     @rule(who=st.integers(0, 1), labelled=st.booleans())
     def send_nothing(self, *, who: int, labelled: bool) -> None:

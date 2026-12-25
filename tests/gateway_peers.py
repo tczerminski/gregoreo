@@ -16,11 +16,13 @@ from pathlib import Path
 from typing import Any
 
 from gregoreo.facts.domain.events import ErrorValue
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
     Block,
     LabelledSamples,
     LabelledSeries,
+    ProblemClosed,
     ProblemOpen,
     Refusal,
     Samples,
@@ -144,7 +146,8 @@ class Served:
 
         def receive(self) -> FromIngest | None:
             frame = self._client.read()
-            assert not isinstance(frame, Samples | LabelledSamples), "a client's frame"
+            told = Acknowledged | StreamEnded | ProblemOpen | ProblemClosed | Owed.Summary
+            assert frame is None or isinstance(frame, told), "a client's frame"
             return frame
 
         def over(self) -> bool:
