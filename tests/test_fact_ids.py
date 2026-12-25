@@ -31,7 +31,6 @@ from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.events import DomainEvent, Recorded
-from gregoreo.query import open_live_shard
 from gregoreo.query.application import fragments
 from gregoreo.query.application.fragments import delta_fragments, page_renderers
 from gregoreo.query.application.live_shard import LiveShard
@@ -41,6 +40,7 @@ from tests.board_tools import tree
 from tests.delivering import Receiver, Unreachable
 from tests.explain_store import TEMP, WALL, A, B, Receipts, Switch, hot, warm
 from tests.page_tools import answered, apply_swaps, shown
+from tests.readers import open_live_shard
 from tests.stores import audit_writes, log_of, open_disk_store
 from tests.test_deltas import rows_after
 from tests.test_fragments import folded, page_of

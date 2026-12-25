@@ -28,12 +28,12 @@ import pytest
 
 from gregoreo.facts.domain import SeriesDropped
 from gregoreo.facts.domain.scraping import ScrapersConfig
-from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import Reply
 from gregoreo.query.application.page_parts import PAGE_ROWS
 from tests.board_tools import Node, tree
 from tests.explain_store import WALL, Receipts, hot
 from tests.page_tools import answered
+from tests.readers import open_live_shard
 from tests.stores import log_of, open_disk_store
 
 FACT_ID = re.compile(r"f-(\d+)-(\d+)")

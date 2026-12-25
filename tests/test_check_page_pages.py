@@ -40,13 +40,13 @@ from typing import Any
 
 import pytest
 
-from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import Reply
 from gregoreo.query.application import pages, row_strips
 from gregoreo.query.application.fragments import PAGE_ROWS
 from tests.board_tools import Node, tree
 from tests.explain_store import WALL, Receipts, hot
 from tests.page_tools import answered
+from tests.readers import open_live_shard
 from tests.stores import open_disk_store
 
 SERIES_PAGE = "series_page"

@@ -60,6 +60,13 @@ def test_who_mounts_the_socket_s_volume_is_told_where_the_socket_is(
     assert mounts == sockets
 
 
+def test_query_reads_the_data_and_no_config(services: dict[str, Any]) -> None:
+    # The definitions are in the log. A mount of the config would be a second place to read
+    # them from, that an edit moves away from what `ingest` runs.
+    assert services["query"]["command"] == ["query", "--data", "/data", "--host", "0.0.0.0"]  # noqa: S104 (in its container; the published port is on the loopback)
+    assert services["query"]["volumes"] == ["data:/data:ro"]
+
+
 def test_deliver_has_the_time_that_a_stop_may_take(services: dict[str, Any]) -> None:
     # With an `ingest` that is silent, two frames of 10 s each. Compose kills after 10 s
     # unless told otherwise, and `deliver` then exits with 137 and not 0.

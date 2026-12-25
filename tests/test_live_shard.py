@@ -28,10 +28,11 @@ from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.segments import base_of
-from gregoreo.query import open_explorer, open_live_shard, open_series_cache, open_series_log
+from gregoreo.ingest.application.config import Config
+from gregoreo.query import open_series_cache, open_series_log
 from gregoreo.query.application.chart import SeriesAnswer, episode_chart
 from gregoreo.query.application.evidence import check, evidence, shard, timeline
-from gregoreo.query.application.explorer import ConfiguredChecks, Explorer
+from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.live_shard import (
     LiveShard,
 )
@@ -39,6 +40,7 @@ from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.domain.episodes import group_key
 from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.explain_store import WALL, A, B, Receipts, hot, shard_config
+from tests.readers import DefinedOnly, open_explorer, open_live_shard
 from tests.serving import WAIT
 from tests.stores import open_disk_store
 from tests.test_series_cache_follower import DOUBT_NOTE
@@ -48,14 +50,12 @@ KEY_B = group_key(Labels.of({"host": "b"}))
 
 
 @contextmanager
-def live_of(
-    data: Path, config: ConfiguredChecks | None = None, **options: Any
-) -> Iterator[LiveShard]:
+def live_of(data: Path, config: Config | None = None, **options: Any) -> Iterator[LiveShard]:
     with open_live_shard(data, config, **options) as live:
         yield live
 
 
-def fresh(data: Path, config: ConfiguredChecks | None = None) -> Explorer:
+def fresh(data: Path, config: Config | None = None) -> Explorer:
     """The view a fresh fold of the whole audit gives, and its explorer."""
     stack = ExitStack()
     explorer = stack.enter_context(open_explorer(data, config))
@@ -502,7 +502,9 @@ def test_a_transient_io_error_never_stops_query(tmp_path: Path, ticks: int, erro
     ):
         cache = SeriesCache(LogFollower(series_medium))
         cache.poll()
-        live = LiveShard(Explorer(AuditFollower(audit_medium), shard_config(hot())), cache)
+        live = LiveShard(
+            Explorer(DefinedOnly(AuditFollower(audit_medium), shard_config(hot()))), cache
+        )
         live.tick()
         with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
             opened = store.append(B, 2_000, 0.99)
@@ -544,7 +546,9 @@ def test_a_chart_says_the_last_series_poll_failed_while_it_is_in_doubt(tmp_path:
     ):
         cache = SeriesCache(LogFollower(series_medium))
         cache.poll()
-        live = LiveShard(Explorer(AuditFollower(audit_medium), shard_config(hot())), cache)
+        live = LiveShard(
+            Explorer(DefinedOnly(AuditFollower(audit_medium), shard_config(hot()))), cache
+        )
         live.tick()
         with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
             opened = store.append(B, 2_000, 0.99)

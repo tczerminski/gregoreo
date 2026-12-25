@@ -16,36 +16,26 @@ from typing import NoReturn
 
 import pytest
 
+from gregoreo import query
 from gregoreo.__main__ import main
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.ingest.application.config import load_config
-from gregoreo.query import open_explorer
-from gregoreo.query.adapters.cli.explain_cli import changed_line, delivery_line, parse_group
+from gregoreo.query.adapters.cli.explain_cli import (
+    changed_line,
+    delivery_line,
+    episode,
+    parse_group,
+)
 from gregoreo.query.application.evidence import EpisodeDelivery, check, evidence
 from gregoreo.query.domain.episodes import Episode, group_key
-from tests.explain_store import WALL, A, NanBuggy, Receipts, Switch, hot
+from tests.explain_store import WALL, A, NanBuggy, Receipts, Switch, hot, shard_config
+from tests.readers import define, open_explorer
 from tests.stores import open_disk_store
 
 KEY_A = group_key(Labels.of({"host": "a"}))
-CHECK = {
-    "type": "threshold",
-    "name": "hot",
-    "matcher": {"__name__": "temp"},
-    "threshold": 0.9,
-    "independent_by": ["host"],
-}
-
-
-@pytest.fixture
-def config(tmp_path: Path) -> Path:
-    directory = tmp_path / "config"
-    (directory / "checks").mkdir(parents=True)
-    (directory / "checks" / "hot.json").write_text(json.dumps(CHECK))
-    return directory
 
 
 @pytest.fixture
@@ -112,11 +102,12 @@ def test_a_check_with_no_episode_says_so(
 
 
 def test_the_listing_as_json_is_the_check_answer(
-    capsys: pytest.CaptureFixture[str], data: Path, config: Path
+    capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
-    code, out, _ = run(capsys, "hot", "--data", str(data), "--config", str(config), "--json")
+    define(data, hot())
+    code, out, _ = run(capsys, "hot", "--data", str(data), "--json")
     assert code == 0
-    with open_explorer(data, load_config(config)) as explorer:
+    with query.open_explorer(data) as explorer:
         explorer.refresh()
         expected = check(explorer.view, "hot", explorer.definition)
     assert json.loads(out) == expected
@@ -128,12 +119,11 @@ def test_the_listing_as_json_is_the_check_answer(
 
 
 def test_with_group_it_explains_the_newest_episode_of_that_group_as_text(
-    capsys: pytest.CaptureFixture[str], data: Path, config: Path
+    capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
     _, second = episodes(data)
-    code, out, err = run(
-        capsys, "hot", "--group", KEY_A, "--data", str(data), "--config", str(config)
-    )
+    define(data, hot())
+    code, out, err = run(capsys, "hot", "--group", KEY_A, "--data", str(data))
     assert (code, err) == (0, "")
     lines = out.splitlines()
     assert lines[0] == f'alert hot{{host="a"}}, opened at LSN {second.opening_lsn}, open'
@@ -166,6 +156,7 @@ def test_opened_picks_an_older_episode_of_the_group(
     capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
     first, _ = episodes(data)
+    define(data, hot())
     code, out, _ = run(
         capsys, "hot", "--group", KEY_A, "--opened", str(first.opening_lsn), "--data", str(data)
     )
@@ -178,21 +169,17 @@ def test_opened_picks_an_older_episode_of_the_group(
         f"closed      LSN {first.closing_lsn}, data time 1970-01-01T00:00:02.000Z,"
         ' by sample temp{host="a"} = 0.1'
     ) in out.splitlines()
-    assert (
-        f"            under hot@{hot().version}: definition not recorded: no config given here"
-        in out
-    )
+    assert f'            under hot@{hot().version}: {{"type": "threshold"' in out
 
 
 def test_the_json_round_trips_to_the_evidence(
-    capsys: pytest.CaptureFixture[str], data: Path, config: Path
+    capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
     _, second = episodes(data)
-    code, out, _ = run(
-        capsys, "hot", "--group", KEY_A, "--data", str(data), "--config", str(config), "--json"
-    )
+    define(data, hot())
+    code, out, _ = run(capsys, "hot", "--group", KEY_A, "--data", str(data), "--json")
     assert code == 0
-    with open_explorer(data, load_config(config)) as explorer:
+    with query.open_explorer(data) as explorer:
         explorer.refresh()
         expected = evidence(explorer.view, "hot", KEY_A, second.opening_lsn, explorer.definition)
     assert json.loads(out) == expected
@@ -349,14 +336,6 @@ def test_data_that_is_a_file_exits_2(capsys: pytest.CaptureFixture[str], tmp_pat
     code, _, err = run(capsys, "hot", "--data", str(path))
     assert code == 2
     assert err.startswith(f"data directory {path}: Not a directory")
-
-
-def test_a_bad_config_exits_2(
-    capsys: pytest.CaptureFixture[str], data: Path, tmp_path: Path
-) -> None:
-    code, out, err = run(capsys, "hot", "--data", str(data), "--config", str(tmp_path / "nope"))
-    assert (code, out) == (2, "")
-    assert err == f"config directory {tmp_path / 'nope'}: No such file or directory\n"
 
 
 def test_an_io_error_opening_the_data_exits_70(
@@ -653,9 +632,7 @@ def test_the_removal_a_config_made_is_a_sub_line_of_its_step(
     assert " check_removed (" not in out  # never a row of its own
 
 
-def test_a_config_change_is_a_step_between_the_rows_it_separates(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
+def test_a_config_change_is_a_step_between_the_rows_it_separates(tmp_path: Path) -> None:
     """hot(0.5) fires on 0.6; a config moves hot to 0.9, under which 0.6 fires
     nothing. The text reads in order: the opening under hot@old, then the
     change (saying the old definition is not recorded) with the removal it
@@ -666,15 +643,13 @@ def test_a_config_change_is_a_step_between_the_rows_it_separates(
         opened = store.append(A, 1_000, 0.6)
     with open_disk_store(data, [hot(0.9)], Receipts(), lambda: WALL):
         pass
-    config = tmp_path / "config"
-    (config / "checks").mkdir(parents=True)
-    (config / "checks" / "hot.json").write_text(json.dumps(CHECK))  # threshold 0.9
     old, new = f"hot@{hot(0.5).version}", f"hot@{hot(0.9).version}"
-    code, out, _ = run(
-        capsys, "hot", "--group", "host=a", "--data", str(data), "--config", str(config)
-    )
-    assert code == 0
-    lines = out.splitlines()
+    assert opened is not None
+    with open_explorer(data, shard_config(hot(0.9))) as explorer:
+        explorer.refresh()
+        answer = evidence(explorer.view, "hot", KEY_A, opened, explorer.definition)
+    assert answer is not None
+    lines = episode(answer).splitlines()
     rows = lines[lines.index("facts") + 1 : lines.index("deliveries")]
     # The audit's order, which is the truth: the removal is the change's own
     # effect, under `from`, so it reads inside the step, not after it.
@@ -688,16 +663,13 @@ def test_a_config_change_is_a_step_between_the_rows_it_separates(
     assert rows[2:] == [f"      closed the alert under {old} (check_removed)"]
     under = [line for line in lines if line.startswith("            under ")]
     assert under == [
-        f"            under {old}: definition not recorded: no config given here defines {old}"
-        " (none was given, or it has drifted)",
-        f"            under {old}: definition not recorded: no config given here defines {old}"
-        " (none was given, or it has drifted)",
+        f"            under {old}: definition not recorded: the log holds none for {old}",
+        f"            under {old}: definition not recorded: the log holds none for {old}",
     ]
     # Every identity of the episode with its definition, once, in its own block.
     block = lines[lines.index("definitions") + 1 : lines.index("facts")]
     assert block == [
-        f"  {old}  definition not recorded: no config given here defines {old}"
-        " (none was given, or it has drifted)",
+        f"  {old}  definition not recorded: the log holds none for {old}",
         f"  {new}  " + json.dumps(hot(0.9).definition(), separators=(", ", ": ")),
     ]
     assert "0.9" not in "\n".join(line for line in lines if old in line and "->" not in line)

@@ -173,7 +173,6 @@ from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.gateway.domain.packing import ReportedSample
 from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.domain.label_rules import normalize_labels
-from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.cli.explain_cli import parse_group
 from gregoreo.query.adapters.http.query_http import Stream, respond
 from gregoreo.query.application.live_shard import LiveShard, event_id, parse_event_id
@@ -188,6 +187,7 @@ from tests.gateway_peers import Served
 from tests.hypothesis_profiles import examples
 from tests.port_client import socket_directory
 from tests.port_serving import port_store
+from tests.readers import open_live_shard
 from tests.rw_reference import encode_write_request
 from tests.stores import events_from, holds, log_of, open_disk_store
 from tests.test_compacted import (

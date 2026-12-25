@@ -586,11 +586,10 @@ def test_an_alert_pages_status_card_says_current_status_only_while_open(board: B
 
 
 def test_a_definitions_source_is_in_its_tooltip_not_a_line_under_it(board: Board) -> None:  # noqa: F811
-    """Under each definition's JSON stood a line "config": the audit records
-    no definitions yet, so every one came from the config, and the line said
-    nothing. The source moves into the identity line's tooltip ("<identity>
-    · definition from the config"); no text of the version says it. The
-    evidence answer keeps its `source`, for the day the audit holds them."""
+    """Under each definition's JSON stood a line "config". Every definition is one
+    of a config, which `ingest` recorded, so the line said nothing. The source is
+    in the identity line's tooltip ("<identity> · definition from the config"),
+    and no text of the version says it. The evidence answer keeps its `source`."""
     seen = 0
     for i, alert in enumerate(board.alerts):
         e = alert["evidence"]

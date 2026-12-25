@@ -61,7 +61,6 @@ from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.query import open_explorer
 from gregoreo.query.application.evidence import shard
 from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.live_shard import LiveShard
@@ -73,6 +72,7 @@ from tests.drawn_types import initialize, rule
 from tests.explain_store import TEMP, WALL, NanBuggy, Switch, hot, warm
 from tests.hypothesis_profiles import examples
 from tests.port_serving import gateway_status
+from tests.readers import open_explorer
 from tests.restart_tools import snapshot_now
 from tests.stores import open_disk_store
 from tests.test_shard_view import everything
@@ -214,7 +214,7 @@ class ShardMachine(RuleBasedStateMachine):
         self.series_medium = DiskMedium(self.data, base_of, read_only=True)
         cache = SeriesCache(LogFollower(self.series_medium))
         cache.poll()
-        explorer = Explorer(AuditFollower(self.audit_medium), None)
+        explorer = Explorer(AuditFollower(self.audit_medium))
         self.live: LiveShard = LiveShard(explorer, cache, writes_per_poll=self.chunk)
         # The model of the reader: failed polls in a row since the last clean
         # one (a doubt while there are any).

@@ -687,8 +687,8 @@ def one_group(tmp_path_factory: pytest.TempPathFactory) -> list[Board.Alert]:
     `independent_by`), as `query` serves them: an episode it resolved and
     one still open. The board's checks all group by host."""
     from gregoreo.facts.domain.checks import Check
-    from gregoreo.query import open_live_shard
     from tests.explain_store import TEMP, WALL, Receipts, shard_config
+    from tests.readers import open_live_shard
     from tests.stores import open_disk_store
     from tests.test_status_board import Board
 

@@ -1,0 +1,17 @@
+alert minute{host="a"}, opened at LSN 1669, closed at LSN 2452 by sample
+identity    minute@5a6e4080b26466ac
+group key   a636c0d9d02440df
+audit       read to LSN 3528
+opened      LSN 1669, data time 2025-11-24T16:01:15.000Z, by sample temp{host="a"} = 0.95
+            under minute@5a6e4080b26466ac: {"type": "threshold", "semantics": 1, "name": "minute", "matcher": {"__name__": "temp"}, "threshold": 0.9, "debounce": {"ms": 60000}, "resolve_debounce": null, "max_gap": null, "independent_by": ["host"]}
+closed      LSN 2452, data time 2025-11-24T16:01:45.000Z, by sample temp{host="a"} = 0.85
+            under minute@5a6e4080b26466ac: {"type": "threshold", "semantics": 1, "name": "minute", "matcher": {"__name__": "temp"}, "threshold": 0.9, "debounce": {"ms": 60000}, "resolve_debounce": null, "max_gap": null, "independent_by": ["host"]}
+definitions
+  minute@5a6e4080b26466ac  {"type": "threshold", "semantics": 1, "name": "minute", "matcher": {"__name__": "temp"}, "threshold": 0.9, "debounce": {"ms": 60000}, "resolve_debounce": null, "max_gap": null, "independent_by": ["host"]}
+facts
+  LSN 1669  transition (cause)  data time 2025-11-24T16:01:15.000Z  identity="minute@5a6e4080b26466ac" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "temp", "host": "a"}, "value": 0.95, "timestamp": 1764000075000}] drop=null
+  LSN 2452  transition (cause)  data time 2025-11-24T16:01:45.000Z  identity="minute@5a6e4080b26466ac" from="firing" to="ok" cause="sample" inputs=[{"labels": {"__name__": "temp", "host": "a"}, "value": 0.85, "timestamp": 1764000105000}] drop=null
+deliveries
+  LSN 1797  wall time 2025-12-06T05:46:43.000Z  alice via slack to #ops (ref ref-1669) for the decision at LSN 1669 (firing)
+  LSN 2629  wall time 2025-12-06T05:46:47.000Z  alice via slack to #ops (ref ref-2452) for the decision at LSN 2452 (ok)
+pending     recorded from the next release

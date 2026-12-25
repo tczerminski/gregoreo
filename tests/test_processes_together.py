@@ -130,9 +130,7 @@ def _kill(process: subprocess.Popen[str]) -> None:
 
 
 def test_an_alert_goes_out_is_delivered_in_the_log_and_owed_by_nobody(shard: Shard) -> None:
-    query = start(
-        *("query", "--data", str(shard.data), "--config", str(shard.config), "--port", "0")
-    )
+    query = start("query", "--data", str(shard.data), "--port", "0")
     shard.started.append(query)
     url = listening(query)
     deliver = shard.start_deliver()

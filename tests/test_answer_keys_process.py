@@ -55,7 +55,7 @@ def test_every_answer_read_from_the_query_process_holds_its_documented_keys(
     data = tmp_path / "data"
     data.mkdir()
     ingest = IngestProcess(config, data, gateway.path)
-    query = start("query", "--data", str(data), "--config", str(config), "--port", "0")
+    query = start("query", "--data", str(data), "--port", "0")
     try:
         url = listening(query)
         t = int(time.time() * 1000) - 60_000

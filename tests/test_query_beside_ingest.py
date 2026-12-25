@@ -26,11 +26,12 @@ import pytest
 
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.ingest.application.config import Retention
-from gregoreo.query import open_live_shard, open_series_log
+from gregoreo.query import open_series_log
 from gregoreo.query.application.chart import SeriesAnswer, episode_chart
 from gregoreo.query.application.evidence import shard
 from gregoreo.query.application.live_shard import LiveShard, ReadShardAnswer
 from tests.explain_store import Receipts, hot, shard_config
+from tests.readers import open_live_shard
 from tests.stores import (
     after_each_roll,
     before_each_delete,

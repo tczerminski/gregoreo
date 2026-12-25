@@ -21,11 +21,11 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.static_files import DIRECTORY, FILES, VENDORED, url
 from gregoreo.query.application.page_parts import CLOCK_ICONS, ICONS, KIND_ICONS, STATE_ICONS
 from tests.board_tools import one
 from tests.page_tools import answered
+from tests.readers import open_live_shard
 
 SPRITE = DIRECTORY / "icons.svg"
 ROOT = Path(__file__).resolve().parent.parent

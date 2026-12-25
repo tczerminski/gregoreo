@@ -22,6 +22,7 @@ from gregoreo.__main__ import main
 from tests.background import in_background
 from tests.explain_store import hot
 from tests.ingest_process import ROOT, Gateway, IngestProcess, line_said, series
+from tests.readers import define
 from tests.test_live_shard import fired, wait_until
 from tests.test_query_http import get_json, tree
 
@@ -57,14 +58,15 @@ class Signals:
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
 def test_query_serves_until_a_signal_and_returns_0(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, number: signal.Signals
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, number: signal.Signals
 ) -> None:
     data = tmp_path / "data"
+    define(data, hot())
     fired(data)
     tree_before = tree(data)
     signals = Signals()
     result: list[int] = []
-    argv = ["query", "--data", str(data), "--config", str(config), "--port", "0"]
+    argv = ["query", "--data", str(data), "--port", "0"]
     thread = threading.Thread(
         target=lambda: result.append(main([*argv, "--cache-bytes", "1048576"], on_signal=signals)),
         daemon=True,
@@ -126,17 +128,6 @@ def test_query_of_a_missing_data_directory_exits_2(
     assert code == 2
     assert err.startswith(f"data directory {tmp_path / 'nowhere'}: No such file or directory")
     assert not (tmp_path / "nowhere").exists()
-
-
-def test_query_with_a_bad_config_exits_2(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path
-) -> None:
-    (config / "checks" / "hot.json").write_text("{")
-    data = tmp_path / "data"
-    data.mkdir()
-    code, err = refused(capsys, "--data", str(data), "--config", str(config), "--port", "0")
-    assert code == 2
-    assert err.startswith(f"config directory {config}: ")
 
 
 def test_query_on_a_port_in_use_exits_2(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
@@ -201,10 +192,7 @@ def test_query_beside_ingest_end_to_end(tmp_path: Path, config: Path, gateway: G
     data.mkdir()
     ingest = IngestProcess(config, data, gateway.path)
     query = subprocess.Popen(
-        [
-            *(sys.executable, "-m", "gregoreo", "query", "--data", str(data)),
-            *("--config", str(config), "--port", "0"),
-        ],
+        [sys.executable, "-m", "gregoreo", "query", "--data", str(data), "--port", "0"],
         cwd=ROOT,
         env={**os.environ, "PYTHONPATH": str(ROOT)},
         stdout=subprocess.DEVNULL,

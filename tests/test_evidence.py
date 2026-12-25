@@ -15,10 +15,10 @@ import json
 import math
 import os
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, get_args, override
+from typing import Any, get_args
 
 import pytest
 from hypothesis import HealthCheck, event, given, settings
@@ -55,7 +55,6 @@ from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.ingest.application.config import Config
-from gregoreo.query import open_explorer
 from gregoreo.query.application import facts
 from gregoreo.query.application.evidence import (
     PENDING,
@@ -70,7 +69,7 @@ from gregoreo.query.application.evidence import (
     shard,
     timeline,
 )
-from gregoreo.query.application.explorer import AuditSource, Explorer
+from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.facts import (
     Change,
     cause_of,
@@ -114,6 +113,7 @@ from tests.explain_store import (
 from tests.hypothesis_profiles import examples
 from tests.page_tools import EVERY_KIND
 from tests.port_serving import gateway_status
+from tests.readers import open_explorer
 from tests.stores import audit_writes, open_disk_store
 
 CAUSES = ("sample", "config", "series_dropped", "removed")
@@ -426,16 +426,14 @@ def test_a_held_entrys_index_is_its_place_in_its_write_read_back_from_the_file(
         assert set(entry.delivered.deliveries) <= set(kept.delivered.deliveries)
 
 
-# Definitions: by identity, from a config only when it hashes to that identity.
+# Definitions: by identity, only one that hashes to that identity.
 
 
-NOT_RECORDED = (
-    "definition not recorded: no config given here defines {} (none was given, or it has drifted)"
-)
+NOT_RECORDED = "definition not recorded: the log holds none for {}"
 
 
-def test_a_drifted_config_gives_no_definition_and_says_why(data: Path) -> None:
-    """The config defines `hot` with another threshold than the one running:
+def test_another_version_s_definition_is_not_given_and_the_answer_says_why(data: Path) -> None:
+    """The log defines `hot` with another threshold than the one that decided:
     the evidence must never show that threshold (it did not decide this)."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
@@ -448,7 +446,7 @@ def test_a_drifted_config_gives_no_definition_and_says_why(data: Path) -> None:
     assert "0.8" not in json.dumps(found)
 
 
-def test_without_a_config_there_is_no_definition(data: Path) -> None:
+def test_without_a_recorded_definition_there_is_none(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with explored(data) as explorer:
@@ -459,7 +457,7 @@ def test_without_a_config_there_is_no_definition(data: Path) -> None:
 
 
 def test_an_identity_that_no_longer_runs_still_gets_its_definition_by_hash(data: Path) -> None:
-    """The check was removed, and the config still defines that very identity:
+    """The check was removed, and the log still defines that very identity:
     the version is the hash of the definition, so it is the one that decided."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
@@ -1446,26 +1444,6 @@ def test_an_explorer_says_why_it_stopped_following(data: Path) -> None:
 def test_an_explorer_of_a_missing_directory_refuses(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError), open_explorer(tmp_path / "nowhere", None):
         pass  # pragma: no cover
-
-
-def test_a_definition_is_the_configs_check_of_that_identity() -> None:
-    config = shard_config(hot(), warm())
-
-    class Quiet(AuditSource):
-        last_offsets: Sequence[int] = ()
-        behind = False
-        problem = None
-        doubt = None
-
-        @override
-        def poll(self, max_writes: int | None = None) -> list[AuditEntry]:
-            return []
-
-    explorer = Explorer(Quiet(), config)
-    assert explorer.definition(f"hot@{hot().version}") == hot().definition()
-    assert explorer.definition(f"hot@{hot(0.8).version}") is None
-    assert explorer.definition("cold@0000") is None
-    assert Explorer(Quiet(), None).definition(f"hot@{hot().version}") is None
 
 
 def test_errors_read_as_a_traceback_line() -> None:

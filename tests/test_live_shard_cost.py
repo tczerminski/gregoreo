@@ -63,7 +63,7 @@ def counted(data: Path) -> Iterator[tuple[LiveShard, dict[str, int], dict[str, i
     ):
         cache = SeriesCache(LogFollower(series_medium))
         cache.poll()
-        live = LiveShard(Explorer(AuditFollower(audit_medium), None), cache)
+        live = LiveShard(Explorer(AuditFollower(audit_medium)), cache)
         live.tick()
         audit_ops.calls.clear()
         series_ops.calls.clear()

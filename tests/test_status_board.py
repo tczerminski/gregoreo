@@ -39,12 +39,11 @@ from gregoreo.facts.domain.audit import AuditEntry, DeliveryFailedEntry, Deliver
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.problems import StatusView
-from gregoreo.query import open_live_shard
+from gregoreo.ingest.application.config import Config
 from gregoreo.query.adapters.http.query_http import ASSETS
 from gregoreo.query.adapters.http.static_files import COPIED, DIRECTORY, VENDORED
 from gregoreo.query.application.chart import ChartAnswer, SeriesAnswer
 from gregoreo.query.application.evidence import CheckAnswer, EvidenceAnswer
-from gregoreo.query.application.explorer import ConfiguredChecks
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.application.live_shard import LiveShard, Reader
 from gregoreo.query.application.page_parts import alert_href, check_href
@@ -97,6 +96,7 @@ from tests.delivering import Unreachable
 from tests.explain_store import A, B, Receipts, hot, shard_config, warm
 from tests.marble import Marble, check_spec, run
 from tests.page_tools import answered, apply_swaps, shown
+from tests.readers import open_live_shard
 from tests.stores import open_disk_store
 from tests.test_fragments import folded, page_of
 
@@ -602,7 +602,7 @@ def _wall() -> Callable[[], int]:
     return lambda: next(clock)
 
 
-def _banner_owed(data: Path, config: ConfiguredChecks) -> int:
+def _banner_owed(data: Path, config: Config) -> int:
     """The status page's owed count, as served: `data-owed` and its words agree."""
     with open_live_shard(data, config) as live:
         for _ in range(100):

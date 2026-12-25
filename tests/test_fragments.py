@@ -23,7 +23,6 @@ from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.events import DomainEvent, Recorded
-from gregoreo.query import open_explorer, open_live_shard
 from gregoreo.query.application import fragments
 from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.chart import ChartAnswer
@@ -62,6 +61,7 @@ from tests.explain_store import (
 )
 from tests.hypothesis_profiles import examples
 from tests.page_tools import apply_swaps, every_kind, real_store, shown, structure
+from tests.readers import open_explorer, open_live_shard
 from tests.stores import open_disk_store, spy
 from tests.test_evidence import explored
 from tests.test_strips import fixture_evidence
