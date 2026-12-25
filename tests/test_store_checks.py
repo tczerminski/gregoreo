@@ -534,11 +534,13 @@ def _model(log_events: Iterable[Recorded], hot: int, checkpoint: int) -> list[An
 
 def _sampled(notifier: RecordingNotifier) -> list[tuple[Any, ...]]:
     """What the samples decided, without LSNs: a recovered twin's log holds its
-    own ConfigApplied, so its LSNs run ahead of the subscribing store's."""
+    own ConfigApplied, so its LSNs run ahead of the subscribing store's. A closing
+    is not one: a check subscribed at the checkpoint before told of an alert, and a
+    start without the check closes it."""
     return [
         (t.check, t.group, t.from_state, t.to_state, t.timestamp, t.series_id, t.value)
-        for t in notifier.transitions
-        if t.cause is Cause.SAMPLE
+        for t in notifier.sent
+        if isinstance(t, AlertTransition) and t.cause is Cause.SAMPLE
     ]
 
 

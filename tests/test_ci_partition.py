@@ -51,12 +51,12 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 REPLAY = "tests/containers/test_codec_corpus.py::test_the_committed_corpora_replay_completely"
 
 # Files whose change must run the replay on a pull request: everything it
-# runs through. The replay (bench.corpus_compare.compare) drives the store on
-# a DiskMedium through remote write, so it reaches the codec, the WAL (wal,
+# runs through. The replay (bench.corpus_compare.compare) appends decoded remote write
+# to the store on a DiskMedium, so it reaches the codec, the WAL (wal,
 # event_log, disk_medium) and the compacted segment in
-# gregoreo/facts/infrastructure/, the log's writer, compaction and the serve loop in
-# gregoreo/ingest/infrastructure/, the ingest path in
-# gregoreo/ingest/adapters/remote_write/; in bench/ the corpora, their reader, the
+# gregoreo/facts/infrastructure/, the log's writer and compaction in
+# gregoreo/ingest/infrastructure/, the decoder in
+# gregoreo/gateway/adapters/http/; in bench/ the corpora, their reader, the
 # remote-write client and the pinned VictoriaMetrics image; in tests/ its own
 # test and the one it imports; and the workflow that runs it. One file of each, so a
 # filter that lists only the codec, the WAL file and compaction fails here.
@@ -68,8 +68,8 @@ REPLAY_PATHS = [
     "gregoreo/facts/infrastructure/disk_medium.py",
     "gregoreo/ingest/infrastructure/compactor.py",
     "gregoreo/facts/infrastructure/compacted.py",
-    "gregoreo/ingest/adapters/remote_write/remote_write.py",
-    "gregoreo/ingest/adapters/remote_write/http_ingest.py",
+    "gregoreo/gateway/adapters/http/remote_write.py",
+    "gregoreo/gateway/adapters/http/http_gateway.py",
     "bench/corpus/node-15s.jsonl.zst",
     "bench/corpus.py",
     "bench/corpus_compare.py",
@@ -85,6 +85,7 @@ OTHER_PATHS = [
     "docs/glossary.md",
     "README.md",
     "gregoreo/query/application/explorer.py",
+    "gregoreo/ingest/adapters/port/port_server.py",
     "tests/test_page.py",
 ]
 

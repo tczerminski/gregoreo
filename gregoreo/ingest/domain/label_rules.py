@@ -28,13 +28,13 @@ def normalize_labels(pairs: Iterable[tuple[str, str]]) -> dict[str, str]:
     - no `__name__` (absent, or empty and so dropped) is refused
       (`no __name__ label`).
 
-    Why one function the decoders call, and not the rule in each decoder
-    (where it was: remote write had it, the text parser kept empty values
-    and let the last of two values win), nor the store dropping empty values
+    Why here, where `Stream` calls it for each label set a client sends, and not in
+    each client's decoder (where it was: remote write had it, the text parser kept
+    empty values and let the last of two values win), nor the store dropping empty values
     itself: the store gets a dict, so it can't see a name sent twice, and
-    silently changing what it was given hides a decoder that forgot the
+    silently changing what it was given hides a caller that forgot the
     rule. The store refuses an empty value instead (its guard in
-    `append_batch`), so such a decoder fails loudly.
+    `append_batch`), so such a caller fails loudly.
     """
     labels: dict[str, str] = {}
     seen: set[str] = set()

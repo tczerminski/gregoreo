@@ -56,8 +56,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from gregoreo.facts.domain import DeliveryFailing
-from gregoreo.facts.domain.audit import DeliveryFailingEntry
+from gregoreo.facts.domain import DeliveryFailed
+from gregoreo.facts.domain.audit import DeliveryFailedEntry
 from gregoreo.query.application.alert_page import CHART_HEIGHT, CHART_WIDTH
 from gregoreo.query.application.chart import ChartAnswer
 from gregoreo.query.application.fragments import delta_fragments
@@ -354,7 +354,7 @@ def _stream() -> tuple[Node, list[Node], list[Node]]:
     and the elements every swapped part holds."""
     configs = [config(lsn, "cpu@v1") for lsn in range(1, 3)]
     page = tree(page_of(folded(*configs)[0]))
-    failing = DeliveryFailingEntry(4, DeliveryFailing("cpu", "v1", WEB, 3, DOWN, 30))
+    failing = DeliveryFailedEntry(4, DeliveryFailed("cpu", "v1", WEB, 3, DOWN, 30))
     view, rows = folded(*configs, firing(3), failing)
     fragments = tree(delta_fragments(view, rows))
     sections: list[Node] = []

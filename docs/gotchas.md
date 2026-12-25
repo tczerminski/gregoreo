@@ -17,7 +17,9 @@ those about admission, delivery inside `ingest` and compaction in
 those about the pages, the answers and the followers of `query` in
 [gregoreo/query/docs/gotchas.md](../gregoreo/query/docs/gotchas.md), and
 those about the journal of `deliver` in
-[gregoreo/deliver/docs/gotchas.md](../gregoreo/deliver/docs/gotchas.md). An
+[gregoreo/deliver/docs/gotchas.md](../gregoreo/deliver/docs/gotchas.md), and
+those about the requests that go through the gateway in
+[gregoreo/gateway/docs/gotchas.md](../gregoreo/gateway/docs/gotchas.md). An
 entry that spans packages stays here.
 
 ## Storage
@@ -26,7 +28,7 @@ entry that spans packages stays here.
 
 - **You might expect:** if `/status` reports a problem, the fact that started it is
   in the log.
-- **What happens:** a fact such as `DeliveryFailing` is written once, when the
+- **What happens:** a fact such as `DeliveryFailed` is written once, when the
   problem starts. Retention may delete its segment later; the state carries on
   in every snapshot since. Ask `/status`, not the log, for the current state.
 - **Where:** ADR [0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
@@ -265,24 +267,47 @@ entry that spans packages stays here.
 - **You might expect:** the banner's "N notifications owed" to be the sum
   of the decisions each alert page says wait behind the failing delivery.
 - **What happens:** when a check is removed, or its version changes, while
-  delivery fails, the banner counts one closing notice for that identity,
-  however many of its decisions waited (and one even when nothing was
-  open). An alert page's `blocked_by` still names the closed episode's
-  untold decisions.
-- **Why:** the count is `ingest`'s own pending count: a closing supersedes
-  every earlier decision of its identity, owed or not, so `ingest` will
-  send only the closing. Counting the superseded ones would promise
-  notifications that never go out.
-- **Where:** `ShardView.apply`'s `_owe` in `gregoreo/query/domain/shard_view.py`; the rule
-  it mirrors, where `TimeSeriesStore.__init__` rebuilds `_pending` in
-  `gregoreo/ingest/application/store.py`.
+  delivery fails, the banner counts one closing for that identity,
+  however many alerts it closed (and one even when nothing was
+  open). The page of each alert it closed names that one closing in its
+  `blocked_by`, so three pages can name a decision each while the banner says 1.
+  The page of an alert that had resolved before names nothing.
+- **Why:** a closing supersedes all that is owed of its identity, so only the
+  closing will go out. Counting the superseded ones would promise
+  notifications that never do.
+- **Where:** `Owed.decided` in `gregoreo/facts/domain/owed.py`,
+  `ShardView.owed_decisions` in `gregoreo/query/domain/shard_view.py`.
 
-### `/status` says `delivery_failing` while the journal holds the notification
+### What `ingest` owes is not always what its audit says, in two cases
+
+- **You might expect:** what `query` folds from the audit to be exactly what `ingest` owes
+  (`store.owed`), as both keep it in `Owed`. (`deliver` owes less by design:
+  [owed.md](../gregoreo/facts/docs/owed.md).)
+- **What happens:** of a sound log, two kinds of check break that. (An audit that lost
+  entries is damage, and owes less without a word:
+  [Entries lost from an audit log are noticed by nobody](../gregoreo/facts/docs/gotchas.md#entries-lost-from-an-audit-log-are-noticed-by-nobody).)
+  - One given to a running store with `subscribe` (tests, embedding): `ingest` owes its
+    notifications until a restart. The audit never holds them, as no config names the
+    check, so `query` does not count them and `deliver` does not hand them on.
+  - One that breaks the check contract by deciding otherwise on replay without raising:
+    after a restart the store owes what the replay decided, and the audit holds what was
+    decided live. So `deliver` can hand on an alert that `ingest` does not owe, or leave
+    out one that it does. That is a defect of the check, or a release that changed its
+    decisions without a new `EVALUATION_SEMANTICS`.
+- **Why:** the audit holds what the checks of a config decided, when they decided it. Of
+  the two decisions of the second kind nothing in the log says which was right. Where the
+  decision is recorded in the WAL with its sample, a replay that differs is seen, and
+  the check is quarantined (`DecisionMismatch`). It goes unseen for an alert that a config
+  announced, as that decision is only in the audit.
+- **Where:** `_decided` in `gregoreo/ingest/application/store.py`, `audited` in
+  `gregoreo/facts/domain/owed.py`, `tests/test_owed_in_the_audit.py`.
+
+### `/status` says `delivery_failed` while the journal holds the notification
 
 - **You might expect:** once `deliver` has journaled a notification,
   `ingest` to count it as delivered.
-- **What happens:** `/status` goes on saying `delivery_failing`, and the
-  notification stays pending in `ingest`, while `deliver`'s journal holds
+- **What happens:** `/status` goes on saying `delivery_failed`, and the
+  notification stays owed in `ingest`, while `deliver`'s journal holds
   its line.
 - **Why:** `deliver` reads the audit and reports nothing back: the ingest
   port takes only samples yet, and no CLI is a way in, so no `Delivered` is
@@ -799,11 +824,13 @@ test here, and to the Rust port, which is tested against this version.
   the type gate. An annotation holds no reference.
 - **And:** a method a class in `tests/` overrides is a hook, found by
   inheritance with each base matched by its simple name. A base given by a
-  variable is followed only when the variable carries the class's name
-  (`def _logging(Handler, …): class Logged(Handler)` in
-  `tests/containers/conftest.py`); rename it and the override is unseen,
-  the hook reads as single-use, and the guard asks for a fold a test
-  would break.
+  variable is followed only when the variable carries the class's name, as
+  in `def logging(Handler): class Logged(Handler)`; rename it and the
+  override is unseen, the hook reads as single-use, and the guard asks for
+  a fold a test would break.
+- **And:** the exemption ends with the override. When the last test class
+  that overrides a method goes, a method with one caller is a finding, and
+  the change of a test asks for a fold in the package.
 - **And:** the exemption counts are pinned at the fixpoint, after every
   fold; a fold can still move them (a helper whose callers become one
   closure's turns from "two callers" into a fold of its own).
@@ -998,8 +1025,7 @@ test here, and to the Rust port, which is tested against this version.
   When a test fails on an unclosed socket it never opened, look at the tests
   that ran before it in that worker; `python -X tracemalloc=25` makes the
   warning say where the socket was opened.
-- **Where:** `_clients_closed` in `tests/test_serve_loop.py`, `SseClient` in
-  `tests/test_query_http.py`; ADR
+- **Where:** `SseClient` in `tests/test_query_http.py`; ADR
   [0076](adr/0076-the-gates-run-in-parallel.md).
 
 ### A record file a test leaves open warns of nothing

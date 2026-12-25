@@ -315,15 +315,16 @@ def respond(
         if not all(_PAGE.fullmatch(n) for n in numbers.values()):
             said = "a page is a number from 1, with no sign and no leading zero"
             return _html(wrong_address_page("bad address", said, ASSETS), 400)
-        found = live.check(name)
+        found = live.check_page(name)
         if found is None:
             return _missing(f"check named {name!r}")
         # A number of any length is a page, past the end where no list reaches
         # it: 20 digits or more stand for 10**19 (a list that long holds
         # 5 * 10**20 rows), not int() of them, which refuses past 4300 digits.
         pages = {p: int(n) if len(n) < 20 else 10**19 for p, n in numbers.items()}
-        owed, newest = live.owed_episodes(name), live.newest()
-        page = check_page(found, ASSETS, newest=newest, owed=owed, pages=pages)
+        page = check_page(
+            found.check, ASSETS, unsent=found.unsent, newest=live.newest(), pages=pages
+        )
         if page is None:
             return _missing(f"such page in the lists of check {name!r}")
         return _html(page)
@@ -340,29 +341,22 @@ def respond(
 
     def _episode_page(name: str, key: str, opened: str) -> Reply:
         key, lsn = _group_key(key), _lsn(opened, "opening LSN")
-        # Where an open episode's page listens for newer facts from: the position
-        # taken before its evidence is read, so a fact folded in between is sent
-        # again on the stream (the indicator shows for a fact the page already
-        # holds, a reload too many) and never lost (the page silently stale).
-        _, _, position = live.snapshot(lambda _view: None)
-        episode = live.alert_chart(name, key, lsn)
-        if episode is None:
+        page = live.alert_page(name, key, lsn)
+        if page is None:
             return _missing(f"episode {name}/{key}/{lsn}")
-        # The series' other decisions, for the marble diagram's neighbours (a
-        # flapping series' last OK sample is the closing of the episode before):
-        # from the check's answer, read after the episode's, so it holds them.
-        found = live.check(name)
-        decisions = decisions_of(found, key) if found is not None else {}
-        evidence, chart = episode
+        chart = live.chart(page.evidence)
         return _html(
             episode_page(
-                evidence,
+                page.evidence,
                 chart,
                 ASSETS,
-                decisions=decisions,
+                # For the marble diagram's neighbours: a flapping series' last OK
+                # sample is the closing of the episode before.
+                decisions=decisions_of(page.check, key),
+                unsent=page.unsent,
                 newest=live.newest(),
-                lead=live.lead_in(evidence, chart),
-                stream=event_id(position),
+                lead=live.lead_in(page.evidence, chart),
+                stream=event_id(page.position),
             )
         )
 
@@ -565,14 +559,14 @@ def handler(
 
 class _Server(ThreadingHTTPServer):
     # Daemon threads: a stream ends when `live` stops (serve_query's exit), a
-    # JSON answer when it is written; nothing is left to drain, unlike
-    # `ingest`'s answers to writes (http_ingest.py), so no join.
+    # JSON answer when it is written; nothing is left to drain, unlike the
+    # gateway's answers to writes, so no join.
     daemon_threads = True
     request_queue_size = 64
 
     @override
     def server_bind(self) -> None:
-        # No reverse DNS for server_name (http_ingest.py's _Server says why).
+        # No reverse DNS for server_name (the gateway's GatewayServer says why).
         socketserver.TCPServer.server_bind(self)
 
     @override

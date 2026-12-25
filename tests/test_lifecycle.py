@@ -10,9 +10,9 @@ in the table (ADR 0048). Held here:
   can reach it, refused by the object with nothing changed (state, sink
   lines, the journal's bytes);
 - every edge reached through the public API, asserted by a scripted walk;
-- two equivalence machines, one per lifecycle, driving the real object
-  through its public API against a reference model a few lines long, with
-  the edges a run reached reported by `event()`.
+- an equivalence machine that drives the real journal through its public API
+  against a reference model a few lines long, with the edges a run reached
+  reported by `event()`. The `Deliverer`'s is tests/test_deliverer_machine.py.
 """
 
 import errno
@@ -24,21 +24,21 @@ from collections.abc import Callable, Sequence
 from enum import Enum
 from itertools import product
 from pathlib import Path
-from typing import Any, TypeIs, override
+from typing import override
 from unittest import mock
 
 import pytest
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
+from hypothesis.stateful import RuleBasedStateMachine, invariant
 
 from gregoreo.deliver.adapters.journal.journal import Journal
 from gregoreo.deliver.application.deliverer import AuditDamaged, Deliverer
 from gregoreo.deliver.domain.lifecycle import IllegalTransition, step
-from gregoreo.deliver.domain.owed import AuditedNotification, AuditPosition
 from gregoreo.facts.domain import DropReason, Labels
 from gregoreo.facts.domain.audit import AuditEntry, CheckRemovedEntry, DropCause, TransitionEntry
 from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.owed import AuditedNotification
 from tests.deliver_fakes import (
     JOURNAL_OPEN,
     MemorySink,
@@ -307,135 +307,6 @@ def notifications(draw: st.DrawFn, kinds: Sequence[str] = KINDS) -> AuditEntry:
         lsn, check, "v", group, Alert.State.FIRING, Alert.State.OK, lsn,
         Cause.SERIES_DROPPED, None, drop,
     )  # fmt: skip
-
-
-def _is_notification(entry: AuditEntry) -> TypeIs[AuditedNotification]:
-    return isinstance(entry, TransitionEntry | CheckRemovedEntry)
-
-
-# --- the Deliverer's machine ---------------------------------------------------------
-
-
-class DelivererMachine(RuleBasedStateMachine):
-    """The real Deliverer over the fakes, against a model: state, `after`, the lines."""
-
-    @initialize(
-        held=st.one_of(st.none(), st.tuples(st.integers(0, 6), st.integers(0, 3))),
-        fail_after=st.one_of(st.none(), st.integers(0, 2)),
-        first=st.lists(notifications(), max_size=4),
-    )
-    def start(
-        self, held: tuple[int, int] | None, fail_after: int | None, first: list[AuditEntry]
-    ) -> None:
-        # Writes land at offsets 0, 10, 20, ...; the sink may already hold one of them.
-        held = None if held is None else (held[0] * 10, held[1])
-        self.start_after = self.after = held
-        self.lines: list[tuple[AuditPosition, AuditedNotification]] = (
-            [] if held is None else [(held, removal(0))]
-        )
-        self.sink = MemorySink(self.lines)
-        self.script: list[list[Any]] = []
-        self.source = ScriptedAuditSource(self.script)
-        self.deliverer = Deliverer(self.source, self.sink)
-        self.state = D.RESUMING
-        self.bucket: list[tuple[AuditPosition, AuditEntry]] = []
-        self.offset = 0
-        self.damaged = self.source_raises = False
-        # A sink that fails from the start: its first poll is RESUMING -FAILED-> FAILED.
-        self.sink.fail_after = self.fail_after = fail_after
-        if first:
-            self.audit_write(first)
-
-    def _edge(self, happened: DE, to: D) -> None:
-        event(f"deliverer: {self.state.name} -{happened.name}-> {to.name}")
-        self.state = to
-
-    @rule(entries=st.lists(notifications(), min_size=1, max_size=4))
-    def audit_write(self, entries: list[AuditEntry]) -> None:
-        self.bucket += [((self.offset, i), entry) for i, entry in enumerate(entries)]
-        self.offset += 10
-
-    @precondition(lambda self: not self.damaged)
-    @rule()
-    def damage(self) -> None:
-        self.source.problem_after = self.source.polled + 1
-        self.damaged = True
-
-    @precondition(lambda self: self.fail_after is None)
-    @rule(n=st.integers(0, 2))
-    def sink_fails(self, n: int) -> None:
-        self.sink.fail_after = self.fail_after = n
-
-    @precondition(lambda self: not self.source_raises)
-    @rule()
-    def source_fails(self) -> None:
-        self.source.raises = OSError(errno.EIO, "Input/output error")
-        self.source_raises = True
-
-    @rule()
-    def poll(self) -> None:
-        items, self.bucket = self.bucket, []
-        if self.state in FINAL:
-            event(f"deliverer: refused poll in {self.state.name}")
-            with pytest.raises(IllegalTransition):
-                self.deliverer.poll()
-            return
-        if self.source_raises:
-            # The source raises before it hands out anything: fail-stop.
-            self._edge(DE.FAILED, D.FAILED)
-            with pytest.raises(OSError, match="Input/output error"):
-                self.deliverer.poll()
-            return
-        self.script.append(items)
-        count = 0
-        raised: type[Exception] | None = None
-        for position, entry in items:
-            if not _is_notification(entry) or (self.after is not None and position <= self.after):
-                continue
-            self.lines.append((position, entry))
-            if self.fail_after == 0:
-                self.fail_after, raised = None, OSError
-                break
-            if self.fail_after is not None:
-                self.fail_after -= 1
-            self.after, count = position, count + 1
-        if raised is None:
-            self._edge(DE.POLLED, D.FOLLOWING)
-            if self.damaged:
-                raised = AuditDamaged
-        if raised is not None:
-            self._edge(DE.FAILED, D.FAILED)
-            with pytest.raises(raised):
-                self.deliverer.poll()
-        else:
-            assert self.deliverer.poll() == count
-
-    @rule()
-    def stop(self) -> None:
-        if self.state in FINAL:
-            event(f"deliverer: refused stop in {self.state.name}")
-            with pytest.raises(IllegalTransition):
-                self.deliverer.stop()
-            return
-        self._edge(DE.STOP_ASKED, D.STOPPED)
-        self.deliverer.stop()
-
-    @invariant()
-    def same(self) -> None:
-        assert self.deliverer.state is self.state
-        assert self.sink.lines == self.lines
-        new = [position for position, _ in self.lines[1 if self.start_after else 0 :]]
-        assert new == sorted(set(new))
-        assert self.start_after is None or all(p > self.start_after for p in new)
-
-
-DelivererMachine.TestCase.settings = settings(
-    max_examples=examples(60),
-    stateful_step_count=30,
-    deadline=None,
-    suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
-)
-test_the_deliverer_equals_its_model = DelivererMachine.TestCase
 
 
 # --- the Journal's machine -----------------------------------------------------------

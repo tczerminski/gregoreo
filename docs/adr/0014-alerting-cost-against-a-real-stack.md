@@ -1,8 +1,8 @@
 # 14. Measured against a real VictoriaMetrics + vmalert, stack against stack
 
 - Status: Accepted; amended 2026-12-24: what the profile's samples cost
-  through the ingest port, in counts; amended 2026-12-20: the in-process poll's rows publish
-  outcomes and data-time delay only; amended 2026-12-13: the mixed workload's 3-of-5 rules
+  through the ingest port, in counts, and the stack's gregoreo is `ingest` and `gateway`;
+  amended 2026-12-20: the in-process poll's rows publish outcomes and data-time delay only; amended 2026-12-13: the mixed workload's 3-of-5 rules
   became `threshold` with `Samples(3)` ([0043](0043-one-check-type.md))
 - Date: 2026-12-09
 - Supersedes: the push-vs-poll cost comparison of ADR 0012
@@ -392,3 +392,22 @@ VictoriaMetrics than the `count_gt_over_time` range function was. So
 stack charts and numbers from before and after this change are not
 directly comparable; the numbers in this ADR were all measured before
 it.
+
+## The gateway in the benchmarks (2026-12-24)
+
+HTTP moves out of `ingest` into the `gateway` (ADR [0080](0080-the-gateway.md)). What this ADR
+calls "gregoreo's one process" is then two.
+
+- **`bench stack` starts both and counts both.** `ingest` is `bench/stack_node.py`, which
+  listens on a Unix socket, and the gateway is `python -m gregoreo gateway` itself. CPU and
+  memory are each process' tree, in `ingest_*` and `gateway_*` columns, and the report's totals
+  are their sums, as for VictoriaMetrics + vmalert. Options were counting `ingest` alone (the
+  process that is compared with a TSDB, but then the decoding of the requests, a large part
+  of the CPU, is paid by nobody) or both (this): what is replaced is a whole stack, so a whole stack
+  is counted. Cost: runs from before and after do not compare. A run from before, with its
+  `gregoreo_*` columns, can still be rendered.
+- **`bench.ingest_profile` follows a request through both**, in one process and without the
+  socket: the gateway's decoder and frames, then `ingest`'s. The shares of the table above
+  are of the way before the gateway, and of label rules applied to every sample; now most
+  samples come by id. Like all shares of time they are internal (ADR
+  [0046](0046-measure-what-transfers.md)), so no new table is published.

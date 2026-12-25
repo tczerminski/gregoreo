@@ -17,7 +17,7 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     ErrorValue,
@@ -56,6 +56,7 @@ from tests import restart_tools
 from tests.drawn_types import rule
 from tests.faults import for_each_failure
 from tests.stores import (
+    events_from,
     forge_snapshots,
     locked_reader,
     log_of,
@@ -196,7 +197,7 @@ def test_decisions_made_before_the_failure_are_still_owed_after_restart(path: Pa
     with open_disk_store(path, projections=[BuggyCheck()], notifier=Down()) as store:
         fired = written(store, CPU, timestamp=1, value=1.0)  # OK -> FIRING, not delivered
         poisoned = written(store, CPU, timestamp=2, value=POISON)  # buggy is quarantined
-        assert [t.lsn for t in store.pending] == [fired]
+        assert [t.lsn for t in store.owed] == [fired]
 
     notifier = RecordingNotifier()
     with open_disk_store(path, projections=[BuggyCheck()], notifier=notifier) as store:
@@ -258,7 +259,7 @@ def test_a_notifier_that_ends_the_process_ends_the_round_unanswered() -> None:
     store = _memory_store([Check("cpu_high", CPU, threshold=0.9)], Ending())
     with pytest.raises(Dies):
         store.append(CPU, timestamp=1, value=1.0)  # fires: a round to deliver
-    assert [p.subject for p in store.problems()] == []  # no DeliveryFailing for it
+    assert [p.subject for p in store.problems()] == []  # no DeliveryFailed for it
 
 
 def test_a_projection_that_ends_the_process_in_warm_up_is_not_quarantined() -> None:
@@ -426,7 +427,7 @@ def test_the_frozen_alerts_of_a_quarantined_check_stay_open() -> None:
     assert [
         (t.check, t.to_state if isinstance(t, AlertTransition) else t) for t in notifier.sent
     ] == [("buggy", FIRING)]
-    assert store.pending == ()
+    assert store.owed == ()
 
 
 def test_a_config_without_the_identity_closes_the_quarantine_problem() -> None:
@@ -694,14 +695,13 @@ def _of(medium: MemoryMedium, event_type: type[DomainEvent]) -> list[Any]:
 
 def _state(store: TimeSeriesStore) -> tuple[Any, ...]:
     """What live and recovered must agree on: quarantines, problems, decisions,
-    what is open and how far delivery got."""
+    what is owed and what is open."""
     snapshot = restart_tools.snapshot_now(store)
     return (
         [(quarantined_check(q).identity, q.lsn, q.error) for q in store.quarantined],
         store.problems(),
-        store.pending,
+        store.owed,
         snapshot.open_alerts,
-        snapshot.delivered,
     )
 
 
@@ -838,18 +838,18 @@ def test_an_environmental_error_and_a_crash_before_f_quarantine_as_a_mismatch() 
 def test_a_restart_while_delivery_fails_keeps_the_problem_open(kind: str) -> None:
     medium = MemoryMedium()
     store = _open(kind, medium, [Check("cpu_high", CPU, 0.9)], Down())
-    store.append(CPU, 1, 1.0)  # fires, can't go out: DeliveryFailing
+    store.append(CPU, 1, 1.0)  # fires, can't go out: DeliveryFailed
     for t in range(2, 8):
         store.append(CPU, t, 1.0)
-    [failing] = _of(medium, DeliveryFailing)
+    [failing] = _of(medium, DeliveryFailed)
     store.close()
     medium = medium.crash()
     notifier = Toggle()
     notifier.down = True
     store = _open(kind, medium, [Check("cpu_high", CPU, 0.9)], notifier)
     [problem] = store.problems()
-    assert (problem.id, problem.kind) == (failing.lsn, "delivery_failing")
-    assert len(_of(medium, DeliveryFailing)) == 1  # still down: no second one
+    assert (problem.id, problem.kind) == (failing.lsn, "delivery_failed")
+    assert len(_of(medium, DeliveryFailed)) == 1  # still down: no second one
     notifier.down = False
     store.deliver()
     assert store.problems() == ()
@@ -857,7 +857,7 @@ def test_a_restart_while_delivery_fails_keeps_the_problem_open(kind: str) -> Non
 
 
 def test_a_restart_past_the_failing_fact_s_segment_keeps_the_problem_open() -> None:
-    # Retention deleted the segment of the DeliveryFailing: only the
+    # Retention deleted the segment of the DeliveryFailed: only the
     # snapshot's problems say it is open (snapshot v3).
     medium, now = MemoryMedium(), [1]
     retention = Retention(ttl_ms=5)
@@ -874,17 +874,17 @@ def test_a_restart_past_the_failing_fact_s_segment_keeps_the_problem_open() -> N
         )
 
     store = store_on(medium)
-    store.append(CPU, 1, 1.0)  # DeliveryFailing
+    store.append(CPU, 1, 1.0)  # DeliveryFailed
     failing = store.problems()[0].id
     for t in range(2, 40):
         now[0] = t
         store.append(CPU, t, 1.0)
-    assert _of(medium, DeliveryFailing) == []  # its segment is gone
+    assert _of(medium, DeliveryFailed) == []  # its segment is gone
     store.close()
     medium = medium.crash()
     store = store_on(medium)
-    assert [(p.id, p.kind) for p in store.problems()] == [(failing, "delivery_failing")]
-    assert _of(medium, DeliveryFailing) == []  # and none written again
+    assert [(p.id, p.kind) for p in store.problems()] == [(failing, "delivery_failed")]
+    assert _of(medium, DeliveryFailed) == []  # and none written again
 
 
 def _flaky_on(
@@ -1139,7 +1139,7 @@ def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(k
     store.close()
     [first] = _of(medium, CheckQuarantined)
     assert first.event.failed_lsn == failed
-    owed = [n.lsn for n in store.pending if n.check == "flaky"]
+    owed = [n.lsn for n in store.owed if n.check == "flaky"]
     assert owed
     assert all(early <= lsn < failed for lsn in owed)
 
@@ -1162,7 +1162,7 @@ def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(k
     assert problem.cause.lsn == early
     # The check's decisions from L' on are gone with the state that made
     # them, as a live quarantine's from L on: nothing of [L', L) is owed.
-    assert [n for n in store.pending if n.check == "flaky"] == []
+    assert [n for n in store.owed if n.check == "flaky"] == []
 
     # Run 3, a good environment: replay obeys L', the earliest fact in force,
     # so the check applies nothing from L' on, and writes no fact.
@@ -1223,7 +1223,6 @@ def test_a_quarantine_no_retained_record_reaches_is_obeyed_still() -> None:
         100,
         {},
         (),
-        -1,
         OpenAlerts().snapshot(),
         {},
         ConfigApplied("", (identity,), 0),
@@ -1258,12 +1257,13 @@ def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past: in
     assert files_of(medium) == before
 
 
-@pytest.mark.parametrize("old", [2, 3, 4, 5])
+@pytest.mark.parametrize("old", [2, 3, 4, 5, 6])
 def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old: int) -> None:
     # No legacy formats: a snapshot written before problems were in it (2),
     # before each series' newest sample and the manifest (3), before a
-    # threshold state counted its window's samples (4), or before decisions
-    # were entries of their sample's record (5).
+    # threshold state counted its window's samples (4), before decisions were
+    # entries of their sample's record (5), or before it named what is owed
+    # instead of a position (6).
     medium = MemoryMedium()
     store = _open("rolled", medium, [Check("cpu_high", CPU, 0.9)])
     for t in range(1, 6):
@@ -1275,7 +1275,7 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old: int)
     whole = whole_records(medium, newest)
     index = next(i for i, (_, rtype, _) in enumerate(whole) if rtype == RecordType.SNAPSHOT)
     lsn, rtype, payload = whole[index]
-    assert payload[0] == 6
+    assert payload[0] == 7
     entries[index] = (lsn, rtype, bytes([old]) + payload[1:])
     medium.replace(newest, entries, base_of(newest))
     before = files_of(medium)
@@ -1403,15 +1403,15 @@ class LiveAndRecovered(RuleBasedStateMachine):
     its log holds (the live one goes on). Checks raise in apply, in a bad
     environment or on a value; the notifier fails and recovers; restarts
     change the config; a crash takes back part of a batch. The two agree on
-    the problems, the quarantines, the decisions owed, the alerts open and
-    the delivered position (problems as facts, "Testing").
+    the problems, the quarantines, the decisions owed and the alerts open
+    (problems as facts, "Testing").
 
     The recovered store's notifier is down: its first round then writes
     nothing the live store did not. A live store's delivery problem is open
-    exactly when something is pending after its last round (a round that
+    exactly when something is owed after its last round (a round that
     delivers everything closes it, one that fails opens it), so a recovered
     store's failing round finds it open already, and one with nothing
-    pending finds it closed.
+    owed finds it closed.
     """
 
     def __init__(self) -> None:
@@ -1462,7 +1462,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
 
     @rule(host=st.integers(0, 1))
     def drop(self, host: int) -> None:
-        last = self.store.status_view().durable_lsn
+        last = max(entry.lsn for entry in events_from(log_of(self.store)))
         self.store.drop_series({"host": f"h{host}"}, "gone")
         self.dropped_next.add(last)
 
@@ -1536,10 +1536,10 @@ def test_the_live_and_recovered_machine_reaches_quarantines_and_failing_delivery
     machine.append([POISON, 1.0])
     machine.recovered_agrees()
     kinds = sorted(p.kind for p in machine.store.problems())
-    assert kinds == ["check_quarantined", "check_quarantined", "delivery_failing"]
+    assert kinds == ["check_quarantined", "check_quarantined", "delivery_failed"]
     machine.restart(1)
     machine.recovered_agrees()
-    assert [p.kind for p in machine.store.problems()] == ["delivery_failing"]
+    assert [p.kind for p in machine.store.problems()] == ["delivery_failed"]
     machine.notifier_recovers()
     machine.restart(0)
     machine.recovered_agrees()

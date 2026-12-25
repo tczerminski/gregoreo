@@ -40,14 +40,17 @@ from typing import Any
 
 import pytest
 
-from gregoreo.facts.domain import DeliveryFailing, Labels
-from gregoreo.facts.domain.audit import DeliveryFailingEntry
+from gregoreo.facts.domain import DeliveryFailed, Labels
+from gregoreo.facts.domain.audit import DeliveryFailedEntry
 from gregoreo.query.application.fragments import PAGE_ROWS, delta_fragments
 from gregoreo.query.application.timeline_html import timeline_page
 from gregoreo.query.domain.episodes import group_key
 from tests.audit_entries import DOWN, WEB, config, firing, removed
 from tests.board_tools import Node, as_json, tree
+from tests.explain_store import Switch, hot, shard_config
 from tests.page_tools import arrive_older
+from tests.sent_store import change_version, delivered
+from tests.test_evidence import explored
 from tests.test_fragments import folded, page_of
 from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
@@ -371,15 +374,20 @@ def raw_text(node: Node) -> str:
     return "".join(c if isinstance(c, str) else raw_text(c) for c in node.children)
 
 
-FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30))
+FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
 
 
-def a_delta() -> tuple[str, list[dict[str, Any]], set[str]]:
-    """The page before a delivery failed, the delta that says it did, and the
-    keys of the rows whose words that delta changes (or that are new)."""
-    before = page_of(folded(config(1, "cpu@v1"), firing(2))[0])
-    view, rows = folded(config(1, "cpu@v1"), firing(2), FAILING)
-    fragments = delta_fragments(view, rows)
+def a_delta(tmp: Path) -> tuple[str, list[dict[str, Any]], set[str]]:
+    """The page of an alert that was sent, the delta after its check changed its
+    version and the notifier went down, and the keys of the rows whose words that
+    delta changes (or that are new). A failure alone changes only the banner: an
+    alert nobody was told of is not sent before delivery fails too."""
+    data = delivered(tmp)
+    with explored(data, shard_config(hot(0.8))) as explorer:
+        before = page_of(explorer.view, definition=explorer.definition)
+        change_version(data, Switch())
+        rows = explorer.refresh()
+        fragments = delta_fragments(explorer.view, rows, explorer.definition)
     old = {n.attrs["data-key"]: raw_text(n) for n in tree(before).having("data-key")}
     changed: set[str] = set()
     for section in oob_sections(fragments):
@@ -402,12 +410,15 @@ def keyed(answer: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {element["attrs"]["data-key"]: element for element in answer}
 
 
-def test_a_delta_marks_the_rows_it_changed_once() -> None:
+def test_a_delta_marks_the_rows_it_changed_once(tmp_path: Path) -> None:
     """The banner it opened, the alert now not sent, its check's count: each
     marked `data-changed` after the swap, and unmarked once its moment is
     over, with no timer left."""
-    before, sections, changed = a_delta()
+    before, sections, changed = a_delta(tmp_path)
     assert {key[:2] for key in changed} >= {"p-", "a-", "c-"}, changed
+    shown = (tree(before), *(tree(json_html(section)) for section in sections))
+    said = [n.attrs["data-sent"] for page in shown for n in page.having("data-sent")]
+    assert said == ["yes", "no"]
     steps = [["oob", section] for section in sections]
     steps += [["query", "[data-changed]"], ["advance"], ["query", "[data-changed]"], ["pending"]]
     [answers] = run_page({"body": body_of(before), "reduced": False, "steps": steps})
@@ -417,16 +428,16 @@ def test_a_delta_marks_the_rows_it_changed_once() -> None:
     assert pending == 0
 
 
-def test_nothing_is_marked_on_load() -> None:
-    before, _, _ = a_delta()
+def test_nothing_is_marked_on_load(tmp_path: Path) -> None:
+    before, _, _ = a_delta(tmp_path)
     [answers] = run_page(
         {"body": body_of(before), "steps": [["query", "[data-changed]"], ["pending"]]}
     )
     assert answers == [[], 0]
 
 
-def test_under_reduced_motion_a_delta_marks_nothing() -> None:
-    before, sections, _ = a_delta()
+def test_under_reduced_motion_a_delta_marks_nothing(tmp_path: Path) -> None:
+    before, sections, _ = a_delta(tmp_path)
     steps = [["oob", section] for section in sections]
     steps += [["query", "[data-changed]"], ["pending"]]
     [answers] = run_page({"body": body_of(before), "reduced": True, "steps": steps})
@@ -440,12 +451,12 @@ def transition_names(answer: list[dict[str, Any]]) -> dict[str, str]:
     }
 
 
-def test_every_keyed_row_moves_under_a_name_its_key_gives_it() -> None:
+def test_every_keyed_row_moves_under_a_name_its_key_gives_it(tmp_path: Path) -> None:
     """`match-element` pairs an element with itself only, and a swap replaces
     the rows: a row must carry a view-transition-name from its `data-key`,
     the same before and after a swap, unique on the page, so the browser
     moves it from its old place to its new one."""
-    before, sections, _ = a_delta()
+    before, sections, _ = a_delta(tmp_path)
     steps: list[list[object]] = [["query", "[data-key]"]]
     steps += [["oob", section] for section in sections]
     steps += [["query", "[data-key]"]]
@@ -591,14 +602,12 @@ def test_a_hostile_check_name_is_matched_whole(board: Board) -> None:  # noqa: F
 
 def _deltas() -> dict[str, str]:
     """A delta of each kind the status page's stream sends: the board's
-    sections (a delivery failing), new timeline rows prepended, rows pushed
+    sections (a failed delivery), new timeline rows prepended, rows pushed
     out of the shard timeline deleted by id (with the older pages' list and
     the button), the whole list sent again (a run cut), and a reset."""
-    _, board_sections, _ = a_delta()
-    view, rows = folded(config(1, "cpu@v1"), firing(2), FAILING)
+    view, rows = folded(config(1, "cpu@v1"), firing(2), FAILED)
     shown = delta_fragments(view, rows)
-    assert 'hx-swap-oob="true"' in shown, shown
-    assert board_sections, shown
+    assert oob_sections(shown), shown
     configs = [config(lsn, "cpu@v1") for lsn in range(1, PAGE_ROWS + 3)]
     prepend = delta_fragments(*folded(*configs[:-1]))
     trim = delta_fragments(*folded(*configs))
@@ -652,12 +661,12 @@ def test_showing_the_indicator_changes_nothing_else_on_the_page(board: Board) ->
     assert [(e["attrs"], e["text"]) for e in after] == [(e["attrs"], e["text"]) for e in before]
 
 
-def test_the_status_page_takes_a_named_delta_without_an_indicator() -> None:
+def test_the_status_page_takes_a_named_delta_without_an_indicator(tmp_path: Path) -> None:
     """The status page has no #newer-facts: a delta naming a check changes
     nothing the script looks for there, and raises nothing. Its swappers
     still hand the delta to htmx: the board is patched by it."""
-    before, _, _ = a_delta()
-    steps = [["sse", "delta", _delta_of("cpu"), "10-0"], ["query", "#newer-facts"], ["swaps"]]
+    before, _, _ = a_delta(tmp_path)
+    steps = [["sse", "delta", _delta_of("hot"), "10-0"], ["query", "#newer-facts"], ["swaps"]]
     [answers] = run_page({"body": body_of(before), "steps": steps})
     indicator, swaps = answers
     assert indicator == []

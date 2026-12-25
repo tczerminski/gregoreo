@@ -15,8 +15,10 @@ from typing import Any, cast, override
 
 import pytest
 
-from gregoreo.ingest.adapters.remote_write import http_ingest
+from gregoreo.gateway.adapters.http import http_gateway
+from gregoreo.gateway.application.ingest_stream import IngestStream
 from gregoreo.query.adapters.http import query_http
+from tests.gateway_peers import Connects
 
 
 def _renamed(cls: type) -> list[str]:
@@ -38,7 +40,7 @@ def _renamed(cls: type) -> list[str]:
 # Made with nothing behind them: a handler class reads its closure only when a
 # request comes, never when it is made.
 _HANDLERS = {
-    "ingest": http_ingest.handler(cast(Any, None), 1.0, cast(Any, None)),
+    "gateway": http_gateway.handler(IngestStream(Connects()), 1.0),
     "query": query_http.handler(cast(Any, None), 0.0, 0.0, 1.0),
 }
 

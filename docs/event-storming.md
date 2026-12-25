@@ -12,7 +12,7 @@ commands from `TimeSeriesStore`.
 | 🟦 blue | command: someone asks for something | `append_batch`, `drop_series`, … |
 | 🟪 lilac | policy: "whenever …, then …" | "last firing series gone → resolve" |
 | 🟨 yellow | aggregate: decides, holds the rules | `SeriesRegistry`, a check, `LogWriter` |
-| 🟩 green | read model: what you can ask | `latest`, `pending`, `audit` |
+| 🟩 green | read model: what you can ask | `latest`, `owed`, `audit` |
 | 🧍 pale yellow | actor | Prometheus / vmagent, operator, receiver |
 
 A dashed border means planned, not built yet: escalations, cold storage,
@@ -62,11 +62,11 @@ type, `threshold` (ADR 0043): each series waits out its own debounce, a
 count of its samples or a duration in data time, before it fires or
 resolves.
 
-`ingest` has one thread, and `serve` is its loop (ADR 0072): one request is
-read, decoded, written by one `append_batch` and answered, then one frame of each
-client of the ingest port that has sent one, then the next.
+`ingest` has one thread, and `serve` is its loop (ADR 0072): one frame of each client
+of the ingest port that has sent one is read, written by one `append_batch` and
+acknowledged, then the compaction moves a step, and again.
 When the log fails, it fails stop: the process exits with status 70 at once,
-with no answer to anyone, so recovery from the WAL rebuilds memory that may
+with no acknowledgement to anyone, so recovery from the WAL rebuilds memory that may
 be half applied.
 
 A resent sample (ADR 0033, "Idempotent retries"): the same series, time
@@ -78,12 +78,18 @@ active one) and each series' newest sample (ADR 0042), so a resend of an
 older sample is refused as late (`OutOfOrderSample`), live and after a
 restart alike.
 
-The ingest port, on a Unix domain socket (`--socket`): a client reports samples
-in frames. `PortServer` reads them, and a `Stream`, one per connection, makes each
-frame one `append_batch`, so what follows is the same whichever way a sample came
+The ingest port, on a Unix domain socket (`--socket`), is the only way in: a client
+reports samples in frames. `PortServer` reads them, and a `Stream`, one per connection,
+makes each frame one `append_batch`
 ([port.md](../gregoreo/facts/docs/port.md), ADR 0079). Before it acknowledges a
 frame, the `Stream` tells its client what changed in the open problems and in what
 is owed (section 8).
+
+The gateway (ADR 0080) is a client of that port. Its `IngestStream` settles a request:
+`pack` makes frames of its samples, all by id or all with labels, and each is acknowledged
+before the next is sent. An end, silence or a dropped series leaves the request unsettled,
+and its sender repeats it. Senders reach it over HTTP, with remote write or the text format:
+accepted is 204, refused or blamed 400, unsettled 503.
 
 Scraping clusters (ADR 0034, ADR 0073): before the registry sees a sample, `ScrapingLeaders`
 decides whether it is its cluster's leader's. A non-leader's is dropped and
@@ -113,14 +119,14 @@ decisions there stay audited.
 
 ```mermaid
 flowchart LR
-  scraper([Prometheus / vmagent, alone or a scraping cluster]):::actor --> rw[remote_write]:::command
-  rw --> serve{{"serve: one request at a time, one append_batch each; the log fails → exit 70 at once, no answer"}}:::policy
-  client([HTTP client, text format]):::actor --> serve
-  serve --> append[append_batch]:::command
-  reporter([client of the ingest port]):::actor --> portserver{{"PortServer: one whole frame per client in turn; a client with an unsent acknowledgement is not read; the log fails → exit 70 at once, no acknowledgement"}}:::policy
+  scraper([Prometheus / vmagent, alone or a scraping cluster]):::actor --> gatewayhttp[remote_write or text, to the gateway]:::command
+  client([HTTP client, text format]):::actor --> gatewayhttp
+  reporter([client of the ingest port]):::actor --> portserver{{"serve, PortServer: one whole frame per client in turn; a client with an unsent acknowledgement is not read; the log fails → exit 70 at once, no acknowledgement"}}:::policy
+  gatewayhttp --> gateway{{"IngestStream (gateway): a request → frames, one in flight; all settled → accepted or some refused; an end, silence or a dropped series → unsettled, the sender repeats; a blamed frame → never sent again"}}:::policy
+  gateway --> portserver
   portserver --> stream{{"Stream: each frame one append_batch; samples by id get their labels back; a frame that does not follow the page → the stream ends, nothing written"}}:::policy
-  stream --> append
-  append --> scraping{{"scraping cluster: the leader's sample → accept, replica label removed; no leader, or the leader silent past failover_timeout → elect the sender; another replica's → drop, answer 204"}}:::policy
+  stream --> append[append_batch]:::command
+  append --> scraping{{"scraping cluster: the leader's sample → accept, replica label removed; no leader, or the leader silent past failover_timeout → elect the sender; another replica's → drop, acknowledged as settled"}}:::policy
   scraping --> leaders[ScrapingLeaders]:::aggregate
   leaders --> changed[ScrapingLeaderChanged]:::event
   operator([operator, shard.json scrapers]):::actor --> open[open the store]:::command
@@ -141,7 +147,7 @@ flowchart LR
   recorded --> inert{{"its check quarantined before the sample, or at it but not by a DecisionMismatch (apply raised at it or earlier in the batch) → inert: kept in the WAL, not compared, not audited, to no projection"}}:::policy
   check --> ledger
   check -. raised .-> quarantine{{"a projection that raises is quarantined, the store goes on; a check also gets a CheckQuarantined fact (section 7)"}}:::policy
-  transition --> pending[pending notifications]:::read
+  transition --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
   appended --> latest[latest]:::read
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
@@ -156,9 +162,16 @@ flowchart LR
 
 At least once (ADR 0006). Who was told, how, where and when is a domain
 fact (ADR 0017), so delivery progress lives in the log, not in a file.
+
+Which notifications still have to go out is one machine, `Owed`, by the
+notification's name ([owed.md](../gregoreo/facts/docs/owed.md), ADR 0082). `ingest`
+feeds it with the WAL's facts, `query` and `deliver` with the audit's. A delivery
+enters by two commands of the store only, `report_delivered` and
+`report_delivery_failed`; the round is a loop that calls them.
+
 `deliver` exists, minimal (ADR 0065): its `Deliverer` follows `audit.log`
-read-only, through its `AuditSource` port, and whenever an alert
-transition or a check removal is audited, hands it to its
+read-only, through its `AuditSource` port, folds each poll into `Owed`, and
+hands what is still owed to its
 `NotificationSink` port, today the `Journal` (one synced line each),
 resuming after the journal's last line. It reports nothing back yet.
 Planned: delivery moves to `deliver` alone, which reports `Delivered`
@@ -177,12 +190,20 @@ paged, and who was on call at any past LSN, is a fold over the log.
 
 ```mermaid
 flowchart LR
-  pending[pending notifications]:::read --> deliver[deliver]:::command
+  owed[Owed: decided, neither delivered nor superseded]:::aggregate --> deliver[deliver: a round]:::command
+  decided[AlertTransition · CheckRemoved]:::event --> owed
+  decided --> supersede{{"a check's closing → supersedes all that is owed of that check in that version"}}:::policy
+  supersede --> owed
+  quarantined[CheckQuarantined]:::event --> supersedealerts{{"a check's quarantine → supersedes the alerts owed of it from its failed LSN on; a closing stays"}}:::policy
+  supersedealerts --> owed
+  delivered --> owed
   deliver --> notifier[notifier]:::aggregate
   notifier --> receiver([receiver: pager, chat, webhook]):::actor
-  notifier --> delivered[Delivered]:::event
+  notifier -- sent --> reportdelivered[report_delivered]:::command
+  reportdelivered --> delivered[Delivered, by name]:::event
   delivered --> open[OpenAlerts]:::aggregate
-  notifier -. failed .-> retry{{"not delivered → stays pending, sent again next round; the first failed round also writes DeliveryFailing (section 7)"}}:::policy
+  notifier -. failed .-> reportfailed[report_delivery_failed]:::command
+  reportfailed --> retry{{"not delivered → stays owed, sent again next round; while no delivery problem is open, also writes DeliveryFailed (section 8)"}}:::policy
   retry --> deliver
   delivered --> escalate{{"escalation check over delivery facts: no ack within N wall-clock ticks → escalate"}}:::planned
   ticks[WallClockTicked, reported by deliver]:::planned --> escalate
@@ -193,8 +214,9 @@ flowchart LR
   schedule -.-> policy[escalation policy: levels, timeouts; acknowledge, resolve]:::planned
   escalated -.-> policy
   policy -.-> adapters
-  audited[TransitionEntry · CheckRemovedEntry in audit.log]:::event --> follow[Deliverer.poll, through AuditSource]:::command
-  follow --> journalit{{"whenever an alert transition or a check removal is audited, journal it (after the journal's last audit position)"}}:::policy
+  audited[TransitionEntry · CheckRemovedEntry · DeliveredEntry · CheckQuarantinedEntry in audit.log]:::event --> follow[Deliverer.poll, through AuditSource]:::command
+  follow --> auditowed[Owed, folded from the audit]:::aggregate
+  auditowed --> journalit{{"whenever a poll is folded → journal what is still owed after the journal's last audit position"}}:::policy
   journalit --> journal[Journal: one synced line per notification]:::read
   journal --> reader([reader of the journal: the end-to-end test, an operator]):::actor
   journal -.-> reported[Delivered, reported through the ingest port over UDS]:::planned
@@ -221,8 +243,8 @@ flowchart LR
   gone --> removed[CheckRemoved]:::event
   applied --> came{{"new identity → warm up on the retained log, announce what fires"}}:::policy
   came --> announce[AlertTransition, cause = config]:::event
-  removed --> pending[pending notifications]:::read
-  announce --> pending
+  removed --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
+  announce --> owed
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
@@ -247,7 +269,7 @@ flowchart LR
   last --> transition[AlertTransition, cause = series_dropped]:::event
   dropped --> ends{{"each dropped series not in OK ends its lifecycle: derived at the drop, audited, never recorded"}}:::policy
   ends --> closing[SeriesPhaseChanged, cause = series_dropped]:::event
-  transition --> pending[pending notifications]:::read
+  transition --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
@@ -299,7 +321,7 @@ After a roll, the oldest closed segment that is still a `.seg` (never the
 newest closed one: with the active segment it is the hot tail, which
 checks warm up from) is rewritten as a `.col`. A child process builds it;
 only `ingest`'s one thread changes the medium. The `Compactor`, a state
-machine, takes one `step()` between two requests, and at least twice a
+machine, takes one `step()` between two frames, and at least twice a
 second without any (ADR 0072). The order on the medium is the invariant: the
 `.col` complete and synced, then the fact, then the `.seg`'s delete.
 
@@ -311,11 +333,11 @@ still a fact in the one log.
 
 ```mermaid
 flowchart LR
-  roll[roll]:::command --> next{{"Compactor.step, between two requests: an older .seg than the newest closed one → compact it, oldest first, one at a time"}}:::policy
+  roll[roll]:::command --> next{{"Compactor.step, between two frames: an older .seg than the newest closed one → compact it, oldest first, one at a time"}}:::policy
   next --> child[child process: read the .seg by path, build the .col, expand it back and compare byte for byte]:::command
   child -. failed, died, timed out .-> retry{{"WARNING naming the segment and the backlog; same segment again after 60 s; the .seg stays"}}:::policy
   child --> begin[compaction_begin: an empty .col beside the .seg]:::command
-  begin --> slices[compaction_write: slices of at most 256 KiB between requests, every record synced]:::command
+  begin --> slices[compaction_write: slices of at most 256 KiB between frames, every record synced]:::command
   slices --> commit[compaction_commit: seal = the .col's hash equals the builder's]:::command
   commit -. hashes differ .-> abort[compaction_abort: the .col deleted, the .seg kept]:::command
   commit --> compacted[SegmentCompacted]:::event
@@ -343,7 +365,7 @@ Every domain event except raw data outlives retention in `audit.log`:
 decisions with what decided them (the sample's labels and value, or the
 drop's reason and note), config changes, removed checks, drops, forced
 deletions, compactions (`SegmentCompacted`), deliveries, scraping leader changes with the sample that caused each
-(its stored labels and value), scrapers' configs, problem facts (a quarantine, delivery failing and
+(its stored labels and value), scrapers' configs, problem facts (a quarantine, delivery failed and
 restored), and every
 event added later (`Escalated`, once it
 exists, is in by default). The store writes it after the WAL, synced,
@@ -366,7 +388,7 @@ Its progress comes back to `ingest` as a fact, and retention waits for it.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · ScrapingLeaderChanged · ScrapersConfigApplied · CheckQuarantined · DeliveryFailing · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
+  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · ScrapingLeaderChanged · ScrapersConfigApplied · CheckQuarantined · DeliveryFailed · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
   escalated[Escalated]:::planned --> keep
   decided[SeriesPhaseChanged · AlertChanged, recorded in the WAL: a PhaseEntry, audit kind 13, and the alert's TransitionEntry, at the sample's LSN]:::event --> keep
   keep --> auditlog[LogWriter: audit.log]:::aggregate
@@ -390,29 +412,30 @@ flowchart LR
 
 When gregoreo cannot do its job, that is a fact in the log, not a log line.
 Only transitions are facts. `Problems` is a projection of them (live and on
-replay, and part of the snapshot, version 3), `/status` is its read model, and
-the audit keeps them past retention. A client of the ingest port is told the same
-view in its stream, before each acknowledgement that follows a change (ADR 0079).
+replay, and part of the snapshot), `StatusView` is its read model, and
+the audit keeps them past retention. A client of the ingest port is told that
+view in its stream, before each acknowledgement that follows a change (ADR 0079). The
+gateway makes `/status` of it, "unknown" when `ingest` does not answer.
 
 ```mermaid
 flowchart LR
   check[check] -. apply raised, store live .-> quarantined[CheckQuarantined]:::event
   check -. decided other than its record, DecisionMismatch .-> quarantined
   quarantined --> held{{"its open alerts stay open and firing, quarantined: nothing closes them"}}:::policy
-  notifier[notifier] -. round ends failed, none open .-> failing[DeliveryFailing]:::event
-  notifier --> restored[DeliveryRestored]:::event
-  restored --> okround{{"round ends without a failure, a problem open → restored, even with nothing pending"}}:::policy
+  reportfailed[report_delivery_failed] -. of something owed, none open .-> failing[DeliveryFailed]:::event
+  reportdelivered[report_delivered] --> restored[DeliveryRestored]:::event
+  restored --> okround{{"any delivery accepted, or a start that owes nothing, a problem open → restored"}}:::policy
   quarantined --> problems[Problems]:::aggregate
   failing --> problems
   restored --> problems
   config[ConfigApplied] --> closeq{{"identity no longer listed → its quarantine closes"}}:::policy
   closeq --> problems
-  problems --> snapshot[snapshot v3]:::read
-  problems --> view[StatusView, built by the store for each request and each frame]:::read
-  view --> status[GET /status: 200 ok, 503 degraded]:::read
-  monitor([monitor outside gregoreo]):::actor --> status
-  view --> told[ProblemOpen · ProblemClosed · Owed: what changed since this client was last told]:::read
+  problems --> snapshot[snapshot]:::read
+  problems --> view[StatusView, built by the store for each frame]:::read
+  view --> told[ProblemOpen · ProblemClosed · Owed.Summary: what changed since this client was last told]:::read
   told --> reporter([client of the ingest port]):::actor
+  told --> gatewaystatus[GET /status of the gateway: 200 ok, 503 degraded or unknown]:::read
+  monitor([monitor outside gregoreo]):::actor --> gatewaystatus
   quarantined --> audit[audit kinds 9, 10, 11]:::read
   failing --> audit
   restored --> audit
@@ -498,10 +521,10 @@ the files `ingest` writes, into read models; nothing here becomes a fact.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailing · DeliveryRestored · ScrapingLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted]:::event --> auditlog[audit.log, written by ingest]:::aggregate
+  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailed · DeliveryRestored · ScrapingLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted]:::event --> auditlog[audit.log, written by ingest]:::aggregate
   auditlog --> follower[AuditFollower: whole writes, by offset, read-only]:::read
   second{{"second look: damage believed when seen again at the same place, then problem; an OSError never (a doubt, retried every poll)"}}:::policy --> follower
-  follower --> view[ShardView: checks live, quarantined, dead; episodes; deliveries; notifications owed; Problems; timeline]:::read
+  follower --> view[ShardView: checks live, quarantined, dead; episodes; deliveries; Owed; Problems; timeline]:::read
   view --> explorer[Explorer: the view, plus definitions from a matching config]:::read
   wal[WAL: segments + catalog]:::aggregate --> logf[LogFollower: active segment and catalog, by offset, read-only]:::read
   logf --> cache[SeriesCache: hot tail in memory, older segments in an LRU]:::read

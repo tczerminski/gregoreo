@@ -44,7 +44,7 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DropReason,
     RetentionForced,
@@ -62,7 +62,7 @@ from gregoreo.facts.domain.audit import (
     ConfigEntry,
     DecidingSample,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     DropCause,
     OperatorDropEntry,
@@ -161,8 +161,8 @@ def _check_quarantined(audited: Audited, event: CheckQuarantined) -> CheckQuaran
     return CheckQuarantinedEntry(audited.lsn, event)
 
 
-def _delivery_failing(audited: Audited, event: DeliveryFailing) -> DeliveryFailingEntry:
-    return DeliveryFailingEntry(audited.lsn, event)
+def _delivery_failed(audited: Audited, event: DeliveryFailed) -> DeliveryFailedEntry:
+    return DeliveryFailedEntry(audited.lsn, event)
 
 
 def _delivery_restored(audited: Audited, event: DeliveryRestored) -> DeliveryRestoredEntry:
@@ -234,7 +234,7 @@ AUDITED: Mapping[type, _Encoder] = _from_rows(
     _row(ScrapingLeaderChanged, _scraping_leader),
     _row(ScrapersConfigApplied, _scrapers_config),
     _row(CheckQuarantined, _check_quarantined),
-    _row(DeliveryFailing, _delivery_failing),
+    _row(DeliveryFailed, _delivery_failed),
     _row(DeliveryRestored, _delivery_restored),
 )
 

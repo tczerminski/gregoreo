@@ -6,9 +6,10 @@ out here from the layouts of the page (gregoreo/facts/docs/port.md), never from 
 gregoreo sends.
 """
 
+import cProfile
 import json
 import shutil
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,43 @@ def test_every_sample_is_written_and_every_share_is_found(tmp_path: Path) -> Non
     # The decode contains its parts, so its share is at least theirs.
     assert shares["decode_write_request"] >= shares["protobuf"]
     assert not list(tmp_path.iterdir())  # the data directory is gone
+
+
+@pytest.fixture
+def profilers_off(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Whatever a failed profile leaves on is off after the test: a process has one
+    profiler at a time, and the other tests here need it."""
+    made: list[cProfile.Profile] = []
+    real = cProfile.Profile
+
+    def kept() -> cProfile.Profile:
+        made.append(real())
+        return made[-1]
+
+    monkeypatch.setattr(cProfile, "Profile", kept)
+    yield
+    for profiler in made:
+        profiler.disable()
+
+
+@pytest.mark.usefixtures("profilers_off")
+def test_a_sample_not_written_fails_the_profile(tmp_path: Path) -> None:
+    # It would cost less than one that is, and the shares would say so of the write. The
+    # first scrape again, after the second: its samples are older than their series' newest.
+    first, second = ingest_profile.bodies(series=5, scrapes=2, per_request=5)
+    with pytest.raises(RuntimeError, match="not written"):
+        ingest_profile.profile([second, first], tmp_path)
+
+
+@pytest.mark.usefixtures("profilers_off")
+def test_a_profile_that_failed_is_in_the_way_of_no_other(tmp_path: Path) -> None:
+    # A process has one profiler at a time: left on, it would fail the next profile with
+    # an error that says nothing of the sample refused before.
+    first, second = ingest_profile.bodies(series=5, scrapes=2, per_request=5)
+    with pytest.raises(RuntimeError, match="not written"):
+        ingest_profile.profile([second, first], tmp_path)
+    _, _, written = ingest_profile.profile([first, second], tmp_path)
+    assert written == 10
 
 
 def test_main_prints_the_table_and_the_shares(

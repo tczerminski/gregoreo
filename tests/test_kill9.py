@@ -1,17 +1,17 @@
 """`kill -9` a real `ingest` at seeded random moments; every restart must recover.
 
-docs/adr/0039, "Four test levels", level 3. One sender POSTs batches, one at a
-time, while the process rolls tiny segments (`segment_size` 1024) and runs
-retention after each roll (a TTL of 2 s, so segments are deleted while the test
-runs). At a random moment the process is killed with SIGKILL, and started
-again: recovery must succeed (it binds and answers), and the log must keep the
-acknowledgement rule:
+docs/adr/0039, "Four test levels", level 3. One sender POSTs batches, one at a time, to
+a gateway that lives through every kill, while `ingest` rolls tiny segments
+(`segment_size` 1024) and runs retention after each roll (a TTL of 2 s, so segments are
+deleted while the test runs). At a random moment `ingest` is killed with SIGKILL, and
+started again: recovery must succeed (it binds, and answers the gateway), and the log
+must keep the acknowledgement rule:
 
 - every batch that got a 204 is present, unless retention may have deleted
   it: then it is stamped before the TTL, and the missing ones are a prefix;
 - nothing that was never sent appears;
-- the one batch in flight at the kill, whose answer was lost, may be
-  present or absent.
+- the one batch in flight at the kill, which got a 503, may be present or
+  absent.
 
 What a kill cannot test: it drops the process, not the page cache, so data
 written but not synced survives it. The power cut is the system-call sweep's
@@ -23,7 +23,7 @@ bound) mid-recovery. Each phase sends to series of its own (`h{phase}-{h}`),
 so older ones age out and retention drops them.
 
 Segment compaction runs as in production: a child builds each closed
-segment's `.col`, `ingest` appends it between requests and commits it
+segment's `.col`, `ingest` appends it between frames and commits it
 (docs/adr/0040). With 1 KiB segments every few batches roll, so kills land
 mid-build, mid-slice, mid-commit and among `.col` files retention deletes;
 recovery must accept every one of those states. The kills in COL_KILLS wait
@@ -52,8 +52,8 @@ from gregoreo.facts.domain import CheckQuarantined, SampleAppended, SeriesDefine
 from gregoreo.facts.domain.checks import SeriesPhase, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.phases import Window
 from tests.background import in_background
-from tests.ingest_process import IngestProcess
-from tests.kill_rule import CHECK, check, recovered, sent_batches, write_config
+from tests.ingest_process import Gateway, IngestProcess
+from tests.kill_rule import ANSWER_S, CHECK, check, recovered, sent_batches, write_config
 from tests.stores import disk_events, holds
 
 KILLS = 20
@@ -120,7 +120,7 @@ def _until_a_new_col(data: Path, process: IngestProcess, before: set[str]) -> No
 
 
 @pytest.mark.process
-def test_kill9_at_random_points_recovers(tmp_path: Path) -> None:
+def test_kill9_at_random_points_recovers(tmp_path: Path, gateway: Gateway) -> None:
     config = tmp_path / "config"
     write_config(config)
     data = tmp_path / "data"
@@ -150,19 +150,20 @@ def test_kill9_at_random_points_recovers(tmp_path: Path) -> None:
             # a start took last (about 0.1 s here), capped at 80 ms so one
             # slow start doesn't push them all past the bind: they are the
             # ones meant to land mid-recovery, and may or may not.
-            process = IngestProcess(config, data, wait=False)
+            process = IngestProcess(config, data, gateway.path, wait=False)
             if kill == min(STARTUP_KILLS):
-                assert process.url is None, "bound before an immediate kill"
+                assert process.address is None, "bound before an immediate kill"
             else:
                 time.sleep(rng.uniform(0.0, min(startup, 0.08)))
-            unbound_kills += process.url is None
+            unbound_kills += process.address is None
             process.kill9()
         else:
             began = time.monotonic()
-            process = IngestProcess(config, data)  # recovery succeeded: it bound
+            process = IngestProcess(config, data, gateway.path)  # recovery succeeded: it bound
             startup = time.monotonic() - began
             stop = threading.Event()
-            sending = in_background(sent_batches, process, kill, len(out["sent"]), stop, out)
+            first = len(out["sent"])
+            sending = in_background(sent_batches, gateway, process, kill, first, stop, out)
             try:
                 time.sleep(rng.uniform(0.05, 0.6))
                 if kill in COL_KILLS:
@@ -174,16 +175,15 @@ def test_kill9_at_random_points_recovers(tmp_path: Path) -> None:
                     # TTL and gone before its child opens it (56 builds in a
                     # row, in 30 s, on 6 CPUs under 12 busy loops).
                     stop.set()
-                    sending.result(10)
+                    sending.result(ANSWER_S + 5)
                     _until_a_new_col(data, process, cols_before)
                     stop.clear()
-                    sending = in_background(
-                        sent_batches, process, kill, len(out["sent"]), stop, out
-                    )
+                    first = len(out["sent"])
+                    sending = in_background(sent_batches, gateway, process, kill, first, stop, out)
                 process.kill9()
             finally:
                 stop.set()
-            sending.result(10)  # raises what the sender raised
+            sending.result(ANSWER_S + 5)  # raises what the sender raised
 
         cols = set(_cols(data))
         kills_with_new_col += bool(cols - cols_before)
@@ -194,16 +194,16 @@ def test_kill9_at_random_points_recovers(tmp_path: Path) -> None:
         decisions_whole(kill, data, out)
         deleted_any = deleted_any or bool(out["acked"] - found.keys())
 
-    final = IngestProcess(config, data)
+    final = IngestProcess(config, data, gateway.path)
     try:
-        # 503: the check fired and its alerts are pending, Refusing can't
-        # send them. Asked of /status, not of the log: the DeliveryFailing
+        # 503: the check fired and its alerts are owed, Refusing can't
+        # send them. Asked of /status, not of the log: the DeliveryFailed
         # fact is written once, when the outage starts, and the TTL deletes
         # its segment long before the last kill; the state carries on in
         # every snapshot since.
-        code, body = final.status()
+        code, body = gateway.status()
         assert code == 503
-        assert [p["kind"] for p in body["problems"]] == ["delivery_failing"]
+        assert [p["kind"] for p in body["problems"]] == ["delivery_failed"]
     finally:
         exit_code = final.terminate()
     assert exit_code == 0

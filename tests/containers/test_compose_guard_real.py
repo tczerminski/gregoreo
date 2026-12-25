@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 pytestmark = pytest.mark.containers
 
 
-def _compose() -> None:
+def needs_compose() -> None:
     """Skips without `docker compose`; GREGOREO_IT_REQUIRE_RUNTIME=1 fails instead."""
     found = shutil.which("docker") is not None and (
         subprocess.run(
@@ -29,7 +29,7 @@ def _compose() -> None:
         == 0
     )
     if not found:
-        reason = "no `docker compose` to start the dev service with"
+        reason = "no `docker compose`"
         if os.environ.get("GREGOREO_IT_REQUIRE_RUNTIME") == "1":
             pytest.fail(f"GREGOREO_IT_REQUIRE_RUNTIME=1, but {reason}")
         pytest.skip(reason)
@@ -38,7 +38,7 @@ def _compose() -> None:
 def test_the_dev_service_refuses_a_mount_under_work_and_leaves_it_as_it_was(
     tmp_path: Path,
 ) -> None:
-    _compose()
+    needs_compose()
     host = tmp_path / "kept"
     host.mkdir()
     (host / "file").write_text("kept")

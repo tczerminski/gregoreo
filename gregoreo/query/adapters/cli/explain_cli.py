@@ -236,10 +236,17 @@ def episode(answer: EvidenceAnswer) -> str:
 
 def delivery_line(row: EpisodeDelivery) -> str:
     """One delivery: when, to whom, for which decision, and its repeats."""
-    reference = f" (ref {row['reference']})" if row["reference"] else ""
+    # Only the fields the receipt has.
+    fields = (
+        ("{}", row["recipient"]),
+        ("via {}", row["channel"]),
+        ("to {}", row["target"]),
+        ("(ref {})", row["reference"]),
+    )
+    receiver = " ".join(words.format(field) for words, field in fields if field) or "nobody"
     line = (
         f"  LSN {row['lsn']}  {_time(row['at'], row['clock'])}"
-        f"  {row['recipient']} via {row['channel']} to {row['target']}{reference}"
+        f"  {receiver}"
         f" for the decision at LSN {row['decision_lsn']} ({row['state']})"
     )
     if row["also_at"]:

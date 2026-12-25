@@ -296,7 +296,7 @@ FOR_THE_COMPACTOR: dict[str, Callable[[TimeSeriesStore], object]] = {
 # What is owed is worked out by a start that may write. An empty answer would say
 # that nothing is, when a notification may be.
 OF_WHAT_IS_OWED: dict[str, Callable[[TimeSeriesStore], object]] = {
-    "pending": lambda store: store.pending,
+    "owed": lambda store: store.owed,
     "status_view": lambda store: store.status_view(),
     "snapshot": lambda store: store.snapshot(0),
 }
@@ -305,6 +305,8 @@ WRITES: dict[str, Callable[[TimeSeriesStore], object]] = {
     "append": lambda store: store.append(HOSTS[0], 50, 1.0),
     "append_batch": lambda store: store.append_batch([(HOSTS[0], 50, 1.0)]),
     "deliver": lambda store: store.deliver(),
+    "report_delivered": lambda store: store.report_delivered([]),
+    "report_delivery_failed": lambda store: store.report_delivery_failed([]),
     "drop_series": lambda store: store.drop_series(HOSTS[0], "why"),
     "subscribe": lambda store: store.subscribe(Check("late", CPU, 50.0)),
     "compaction_begin": lambda store: store.compaction_begin(0),
@@ -471,7 +473,7 @@ def _scrapers(medium: MemoryMedium) -> Due:
 def _owed(medium: MemoryMedium) -> Due:
     with _store(medium, down()) as store:
         _append(store, 21)  # over the threshold: 121
-        assert store.pending
+        assert store.owed
     return Due(medium, (_hot(),))
 
 

@@ -19,7 +19,7 @@ from gregoreo.facts.domain.audit import (
     CheckRemovedEntry,
     ConfigEntry,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
     PhaseEntry,
@@ -102,7 +102,7 @@ def _lsns(
         | ScrapingLeaderEntry
         | ScrapersConfigEntry
         | CheckQuarantinedEntry
-        | DeliveryFailingEntry
+        | DeliveryFailedEntry
         | DeliveryRestoredEntry
     ],
 ) -> list[int]:

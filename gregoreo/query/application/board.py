@@ -19,7 +19,6 @@ from gregoreo.query.application.evidence import (
     CheckAnswer,
     OpenAlert,
     ShardAnswer,
-    blocked_by,
     check_of,
     quarantined_since,
     shard,
@@ -37,7 +36,7 @@ class BoardAlert(OpenAlert):
     """An open alert as its row shows it (`board_alerts`)."""
 
     threshold: float | None
-    notified: bool
+    sent: bool
     quarantined: bool
 
 
@@ -50,7 +49,7 @@ class CheckRow(TypedDict):
     axis: tuple[int, int]
     state: str
     open: int
-    notified: int
+    sent: int
 
 
 class BoardModel(TypedDict):
@@ -79,15 +78,14 @@ def threshold_of(definition: Check.Definition | None) -> float | None:
 
 def board_alerts(view: ShardView, answer: ShardAnswer, definition: Definition) -> list[BoardAlert]:
     """Each open alert, as the answer has it, with what its row shows: its
-    identity's threshold (None when not recorded), whether its decisions
-    were delivered (`notified`: no decision waits behind a delivery problem,
-    evidence.py's `blocked_by`), and whether a quarantine holds it
+    identity's threshold (None when not recorded), whether it was
+    sent (`ShardView.unsent` has none of its decisions, the rule
+    every page says it by), and whether a quarantine holds it
     (`quarantined`, evidence.py's `quarantined_since`). The same derivations as its
     alert page's, so a row and its page never disagree.
 
     The cost: both are derived per open alert on every board delta (a walk of
-    the episode's facts and deliveries, and one timeline lookup for the
-    failing delivery), not kept per LSN. Options were caching them by the
+    the episode's facts), not kept per LSN. Options were caching them by the
     view's LSN (one more cache to invalidate exactly when a decision, a
     delivery or a problem moves them, and an equivalence test of its own)
     or deriving them (this): the board shows its open alerts, a few dozen
@@ -100,7 +98,7 @@ def board_alerts(view: ShardView, answer: ShardAnswer, definition: Definition) -
             {
                 **alert,
                 "threshold": threshold_of(definition(alert["identity"])),
-                "notified": blocked_by(view, episode) is None,
+                "sent": not view.unsent(episode),
                 "quarantined": quarantined_since(episode) is not None,
             }
         )
@@ -114,7 +112,7 @@ def check_rows(
     drawn as its strip on the axis every row shares, row_strips.py's
     `shared_axis`), its state (the strip's last segment: quarantined while
     quarantined, dead when no config runs it, firing with an open alert,
-    else ok), its open alerts and how many of them were notified."""
+    else ok), its open alerts and how many of them were sent."""
     summaries = view.checks()
     answers = {name: check_of(view, summary, definition) for name, summary in summaries.items()}
     axis = shared_axis(list(answers.values()))
@@ -130,7 +128,7 @@ def check_rows(
                 "axis": axis,
                 "state": history_spans(answer)[0][-1].kind,
                 "open": len(mine),
-                "notified": sum(1 for a in mine if a["notified"]),
+                "sent": sum(1 for a in mine if a["sent"]),
             }
         )
     return rows
@@ -171,7 +169,7 @@ def board_model(
         and the live trim and an older page would each have to know of it, or
         a duplicate id) or a link to the stream's fragment (no page: no style,
         no way back)."""
-        if problem.kind == "delivery_failing":
+        if problem.kind == "delivery_failed":
             [(_, index)] = view.timeline_positions(problem.since_lsn + 1, 1)
             return timeline_place(problem.since_lsn, listed_from(view), ""), index
         name = problem.subject.rpartition("@")[0]

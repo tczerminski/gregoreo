@@ -18,13 +18,13 @@ from typing import Any
 
 import pytest
 
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
     Block,
     EndCode,
     LabelledSamples,
     LabelledSeries,
-    Owed,
     RefusalCode,
     Samples,
     StreamEnded,
@@ -101,7 +101,7 @@ def test_how_the_bytes_arrive_changes_nothing(path: Path) -> None:
     stream = OPENING + b"".join(_three_frames(a, b))
     whole = _served(path, medium, [stream])
     answer, _, written = whole
-    assert [type(frame) for frame in frames_of(answer)] == [Owed, *[Acknowledged] * 3]
+    assert [type(frame) for frame in frames_of(answer)] == [Owed.Summary, *[Acknowledged] * 3]
     assert up_to(frames_of(answer)) == [3, 6, 6]
     assert written[2:] == [
         *((host, 2, 1.0) for host in ("a", "b", "new")),

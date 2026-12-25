@@ -6,7 +6,7 @@ This adapter adds each entry's audit position: the offset of its write
 (`last_offsets`) and its index within that write.
 """
 
-from gregoreo.deliver.domain.owed import AuditPosition
+from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 

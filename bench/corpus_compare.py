@@ -3,8 +3,8 @@
 The question (docs/adr/0041-codec-corpus.md): how
 many bytes a sample gregoreo's `.col` codec (ADR 0040) needs on real
 samples, compared with VictoriaMetrics on exactly the same samples. This
-module is gregoreo's half: the corpus goes in through the production ingest
-path, and the `.col` files are built by the production builder.
+module is gregoreo's half: the corpus goes in through the gateway's decoder and
+the store, and the `.col` files are built by the production builder.
 
 The replay, per swept target of samples per series per segment:
 
@@ -13,20 +13,23 @@ The replay, per swept target of samples per series per segment:
    samples as old as the collection).
 2. `requests` turns it into remote write 1.0 bodies, one scrape (one
    timestamp) per body, in time order.
-3. `measure_gregoreo` serves a fresh gregoreo in this process on a
+3. `measure_gregoreo` opens a fresh store in this process on a
    `DiskMedium` in a work directory, with `segment_size_for(target)` and no
-   checks, POSTs every body to `/api/v1/write`, and shuts it down. Then it
+   checks, decodes every body as the gateway does, writes it as one batch, and
+   closes the store. Then it
    builds a `.col` with `compacted.build_from_path` for every segment on
    disk, the last (active) one included, and sums what they hold.
 
-Why in-process and not `python -m gregoreo serve` in a subprocess: the store,
-the HTTP server and the builder are the same code either way,
-and in-process needs no port wait, no config directory and no process to
-reap. What the process adds (signals, the exit codes, the compactor's child)
-has its own end-to-end test and is not what is measured. The Compactor is
-off (`compactor=None`): the hot-tail rule keeps the newest closed segment a
-`.seg`, and the question here is the codec, so every segment is built here,
-once, after the run, by the same function the Compactor's child calls.
+Why straight to the store and not through a `gateway` and an `ingest`: the
+question is the bytes of the `.col` files, and the store and the builder are the
+same code either way. HTTP and the ingest port carry the samples and do not change
+them, and both have end-to-end tests of their own. The bodies are decoded
+all the same, so that both databases read the very same bytes. A batch is a whole
+body; the port would cut one with long labels in two, which moves a segment's
+end by a few samples and no more. No Compactor runs: the hot-tail rule keeps the
+newest closed segment a `.seg`, and the question here is the codec, so every
+segment is built here, once, after the run, by the same function the Compactor's
+child calls.
 
 Why gregoreo must hold every corpus sample (the run fails otherwise): the
 denominator (ADR 0041) is the corpus' sample count on both sides. A sample
@@ -37,8 +40,7 @@ refused rather than reported.
 
 bench/ never imports tests/ (bench/remote_write_client.py gives the reason:
 a test helper changed for a test would silently change what the benchmark
-does). The serving pattern here is therefore a copy of
-tests/containers/conftest.py's `Gregoreo`, cut down to what a replay needs.
+does).
 """
 
 import json
@@ -46,7 +48,6 @@ import math
 import re
 import shutil
 import tempfile
-import threading
 import time
 import urllib.error
 import urllib.parse
@@ -57,23 +58,24 @@ from datetime import UTC, datetime
 from heapq import merge
 from itertools import repeat
 from pathlib import Path
-from typing import Any, NoReturn, Protocol
+from typing import Any, Protocol
 
 from bench.corpus import Corpus, bits_of, corpus_digest, read_corpus, value_of
 from bench.corpus_anonymize import WALL_CLOCK_SECONDS
 from bench.corpus_collect import PodmanOrDockerRuntime, series_key
 from bench.images import VICTORIA_METRICS_IMAGE
-from bench.remote_write_client import HEADERS, encode_write_request
+from bench.remote_write_client import HEADERS, encode_write_request, received_headers
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType, decode_segment_header
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, parse_records
+from gregoreo.gateway.adapters.http.http_gateway import decode_write_request
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.ingest import open_store
-from gregoreo.ingest.adapters.remote_write.http_ingest import WRITE_PATH, IngestServer, serve
-from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.delivery import Refusing
+from gregoreo.ingest.domain.label_rules import normalize_labels
 
 _MINUTE_MS = 60_000
 _DAY_MS = 86_400_000
@@ -314,7 +316,7 @@ def gregoreo_row(target: int, segment_size: int, per_segment: list[SegmentTotals
 
 
 def _replay(corpus: Corpus, segment_size: int, data: Path) -> None:
-    """Serve a fresh gregoreo on `data`, POST every request to it, and shut it down."""
+    """Write every request to a fresh store on `data`, each as one batch, and close it."""
     # The TTL is the corpus' span twice over plus a day: nothing in the
     # shifted window may be dropped as expired (a dropped sample fails the
     # run), and retention must delete no segment while the replay runs.
@@ -325,48 +327,19 @@ def _replay(corpus: Corpus, segment_size: int, data: Path) -> None:
     first = min(s.timestamps[0] for s in corpus.series)
     last = max(s.timestamps[-1] for s in corpus.series)
     config = Config(Retention(ttl_ms=2 * (last - first) + _DAY_MS), segment_size, ())
-    failed = threading.Event()
-    started = threading.Event()
-    servers: list[IngestServer] = []
-
-    def ready(server: IngestServer) -> None:
-        servers.append(server)
-        started.set()
-
-    def fail_stop() -> NoReturn:
-        failed.set()
-        raise SystemExit(70)  # ends serve's thread, not the benchmark
-
-    with DiskMedium(data, base_of) as medium:
-        store = open_store(medium, config, Refusing())
-        # serve owns the store from here and closes it when it returns.
-        thread = threading.Thread(
-            target=serve,
-            args=(store,),
-            kwargs={"port": 0, "ready": ready, "fail_stop": fail_stop, "compactor": None},
-            daemon=True,
-        )
-        thread.start()
-        if not started.wait(10):
-            raise AssertionError("gregoreo did not start")
-        server = servers[0]
-        url = f"http://127.0.0.1:{server.server_address[1]}{WRITE_PATH}"
-        try:
-            for body in requests(corpus):
-                request = urllib.request.Request(url, data=body, headers=HEADERS, method="POST")
-                # A refusal (4xx) or an outage (5xx) raises HTTPError: a
-                # sample gregoreo did not take is a finding, not something
-                # to retry around.
-                with urllib.request.urlopen(request, timeout=60) as answer:
-                    if answer.status != 204:
-                        raise AssertionError(f"gregoreo answered {answer.status}")
-        finally:
-            server.stop()
-            thread.join(60)
-        if thread.is_alive():
-            raise AssertionError("serve did not return")
-        if failed.is_set():
-            raise AssertionError("gregoreo failed (fail-stop)")
+    headers = received_headers()
+    with (
+        DiskMedium(data, base_of) as medium,
+        open_store(medium, config, Refusing()) as store,
+    ):
+        for body in requests(corpus):
+            samples, not_read = decode_write_request(headers, body)
+            result = store.append_batch(
+                (normalize_labels(labels), t, value) for labels, t, value in samples
+            )
+            # A sample gregoreo did not take is a finding, not something to go on without.
+            if not_read or result.rejected:
+                raise AssertionError(f"gregoreo refused: {(*not_read, *result.rejected)[0]}")
 
 
 def _measure(target: int, segment_size: int, wal: Path) -> GregoreoRow:

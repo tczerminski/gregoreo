@@ -2,7 +2,9 @@
 
 - Status: Accepted; amended 2026-12-20: the decoder reads seven fields;
   amended 2026-12-22: the writer is crash-only; "Writer thread" and that
-  amendment superseded 2026-12-22 by [0072](0072-ingest-has-one-thread.md)
+  amendment superseded 2026-12-22 by [0072](0072-ingest-has-one-thread.md);
+  amended 2026-12-24 by [0080](0080-the-gateway.md): the gateway's answers;
+  amended 2026-12-25: they are the only ones, as `ingest` has no HTTP
 - Date: 2026-12-11
 - Refines: [0015](0015-http-ingestion-prometheus-text.md) (which rejected
   remote write over its two libraries; this keeps zero runtime dependencies
@@ -97,7 +99,11 @@ and `gregoreo/infrastructure/remote_write.py`. The endpoint is in
   below).
 - **Content-Length:** required, on both endpoints. Without it the end of
   the body is unknown (a chunked body, or one that runs to the close), and
-  reading none would answer 204 for samples never read.
+  reading none would answer 204 for samples never read. Two headers with
+  different values are refused (the options were taking the first, or
+  this): a proxy on the way may have read the other one, and a body cut
+  short may still parse, as a sample nobody sent. The same value twice is
+  taken.
 - **The query string** is read for one thing: `get_vm_proto_version` on a
   request with an empty body is vmagent's probe (below). A request with a
   body is a write whatever its query says: it is decoded, and written or
@@ -112,7 +118,7 @@ checks have run, as for the text endpoint (ADR 0015).
 | Every sample written, or a duplicate of one already written (with or without a Content-Type: none is 1.0) | 204 | — |
 | A body that is only a zstd skippable frame: it holds no content, so it is an empty `WriteRequest`, as an empty snappy block is | 204 | —; nothing written |
 | Some series or samples refused: out of order, a conflicting value at the same time, a native histogram, a label name sent twice, no `__name__`, a label the log can't encode. Every valid sample is written first. | 400 | one line per reason, as on the text endpoint (indices below) |
-| The body can't be decoded (bad snappy, bad protobuf, a damaged or cut-short zstd frame, one that needs a dictionary or a window over `MAX_DECOMPRESSED`, or bytes or a second frame after it), no `Content-Encoding`, or a `Content-Length` that is missing or not a size | 400 | the reason |
+| The body can't be decoded (bad snappy, bad protobuf, a damaged or cut-short zstd frame, one that needs a dictionary or a window over `MAX_DECOMPRESSED`, or bytes or a second frame after it), no `Content-Encoding`, or a `Content-Length` that is missing, not a size, or given with two different values | 400 | the reason |
 | Remote write 2.0 (another `proto=`), a `Content-Type` other than `application/x-protobuf` (an absent or empty one is not refused: both are read as 1.0), a `Content-Encoding` other than snappy and zstd | 415 | the reason, naming the header as sent |
 | `Content-Length` over `MAX_BODY` (32 MiB) | 413 | the reason; the body is not read |
 | The snappy preamble or the zstd frame header declares more than `MAX_DECOMPRESSED` (64 MiB) | 413 | the reason; nothing is allocated |
@@ -121,9 +127,9 @@ checks have run, as for the text endpoint (ADR 0015).
 | The writer's queue is full, the log failed, the server is stopping, or a test hook holds the request (`before_submit`, `after_write`) | 503 | the reason ("When 503 is answered", below) |
 
 The text endpoint (`/api/v1/import/prometheus`, ADR 0015) reads its body
-the same way: `Content-Length` missing or not a size is a 400, over
-`MAX_BODY` a 413 with the body unread. Without that bound the writer's
-queue (`MAX_QUEUE` requests) would bound nothing.
+the same way: `Content-Length` missing, not a size or given with two
+different values is a 400, over `MAX_BODY` a 413 with the body unread.
+Without that bound the writer's queue (`MAX_QUEUE` requests) would bound nothing.
 
 **What the indices in a 400 count.**
 
@@ -413,9 +419,10 @@ immutable `Labels`, and a test pins that.
 **A vanished client** (one that disconnects while it waits for the writer):
 its batch is still written, and failing to send its answer happens on its
 own HTTP thread, so it stops neither the writer nor anyone else's request.
-A client gone (a reset, a broken pipe, the request timeout) is one log line,
+A client gone (a reset, a broken pipe) is one log line,
 not a traceback: it happens every day and is not gregoreo's error. Any other
-error in a handler keeps the traceback.
+error in a handler keeps the traceback. (Corrected 2026-12-24: a client that
+went silent leaves no line. `http.server` catches the request timeout itself.)
 
 ## What the real senders do
 
@@ -550,3 +557,37 @@ changes, besides the two sections marked above:
 
 The status codes for what a request holds (204, 400, 413, 415), the
 decoders, the idempotent retries and what the real senders do are unchanged.
+
+## Amended 2026-12-24: the gateway's answers
+
+The gateway (ADR [0080](0080-the-gateway.md)) takes remote write and the text format at the
+same paths and settles the samples with `ingest`. `ingest`'s own HTTP is unchanged beside it,
+until it goes. The rows of the table about a body that cannot be read (400, 413, 415), an
+empty one and vmagent's probe hold for the gateway word for word. What differs:
+
+| Case | Status | Body |
+|---|---|---|
+| Every sample settled, none refused | 204 | — |
+| Every sample settled, some refused, or a line or a histogram not read | 400 | one line per reason |
+| Some samples not settled: no `ingest`, its stream ended, no acknowledgement of a frame within 10 seconds, or a series dropped while its id was in use | 503 | the reason, and nothing about what is known to be refused |
+| A frame of the request made `ingest` end the stream (a bug in the gateway) | 400 | what `ingest` said, and that the rest was not sent |
+
+- **A write can be answered 503 now.** `ingest` drops the connection when its log fails, and
+  the gateway is still there to say so. The sender sends again, as after a dropped
+  connection, and what was written is a duplicate. Not so a text line without a timestamp:
+  sent again it has a new time, and is a second sample.
+- **A 503 outweighs a 400.** With a 400 the sender would drop the samples nobody has judged.
+- **Labels are refused per sample** (`sample {i}`), not per series, as `ingest` judges them
+  with each sample. `series {i}` is left for native histograms. A series with bad labels and
+  no samples is not refused.
+- **A client gone is one log line only if it closed its connection.** One that went silent is
+  dropped after `REQUEST_TIMEOUT` with no line, in the gateway as in `ingest`.
+- **A request to an unknown path** is read before its 404, as it is before a 415. Unread, a
+  large one would reach its sender as a broken connection, to be sent again and again.
+
+## Amended 2026-12-25: the gateway's answers are the only ones
+
+`ingest`'s own HTTP is gone. The decoders, their limits and the retries of this ADR are the
+gateway's (`gregoreo/gateway/adapters/http/`), and a sender hears what the section above says.
+"What the real senders do" holds for the gateway: the container tests run Prometheus and
+vmagent against it.

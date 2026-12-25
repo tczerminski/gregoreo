@@ -36,8 +36,6 @@ from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType, decode_record
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.ingest.adapters.remote_write.http_ingest import TextParser, answer, to_samples
-from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.ports import EventLog
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
@@ -191,21 +189,15 @@ def test_a_sample_with_one_of_the_two_labels_is_rejected() -> None:
         ]
         assert result.lsns[2] is not None
         assert _leaders(s) == {}
-        status, body = answer(result, [])
-    assert status == 400
-    assert body.decode().splitlines() == [
-        "sample 0: replica label without a cluster label",
-        "sample 1: cluster label without a replica label",
-    ]
 
 
-def test_a_non_leader_s_sample_is_answered_as_accepted() -> None:
+def test_a_non_leader_s_sample_is_no_refusal() -> None:
     with _open(MemoryMedium()) as s:
         s.append(_sent("eu", "a"), 1, 1.0)
         result = s.append_batch([(_sent("eu", "b"), 2, 1.0)])
     assert result.not_leader == (0,)
     assert result.lsns == (None,)
-    assert answer(result, []) == (204, b"")
+    assert result.rejected == ()
 
 
 def test_a_check_decides_on_the_series_labels_not_on_the_sent_ones() -> None:
@@ -748,24 +740,7 @@ def test_the_first_snapshot_is_known_only_once_recovered() -> None:
         LogWriter(MemoryMedium()).first_snapshot()
 
 
-# --- an empty replica label (docs/adr/0037) -------------------------------------
-
-
-def test_an_empty_replica_label_is_dropped_before_scraping_leaders() -> None:
-    # `__replica__=""` is no label (ADR 0037): both decoders drop it, so the
-    # scraping leaders see a lone cluster label, refused as it always was, with its message.
-    line = 'cpu{gregoreo_cluster="eu",__replica__=""} 1 1'
-    from_text, errors = TextParser().parse(line, now_ms=0)
-    assert errors == []
-    pairs = (("__name__", "cpu"), ("gregoreo_cluster", "eu"), ("__replica__", ""))
-    from_rw, errors = to_samples([TimeSeries(pairs, ((1, 1.0),), 0)])
-    assert errors == []
-    assert from_text == from_rw == [({**CPU, "gregoreo_cluster": "eu"}, 1, 1.0)]
-    with _open(MemoryMedium()) as s:
-        result = s.append_batch(from_text)
-        assert [type(e) for _, e in result.rejected] == [MissingReplicaLabel]
-        assert _leaders(s) == {}
-        assert answer(result, []) == (400, b"sample 0: cluster label without a replica label\n")
+# --- an empty replica label (docs/adr/0037; as sent: tests/test_refusal_answers.py) ----------
 
 
 def test_an_empty_scraper_label_from_the_api_is_refused_before_scraping_leaders() -> None:

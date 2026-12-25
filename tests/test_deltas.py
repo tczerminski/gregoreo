@@ -8,14 +8,14 @@ from collections.abc import Sequence
 
 import pytest
 
-from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
+from gregoreo.facts.domain import DeliveryFailed, DeliveryRestored
 from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
     PhaseEntry,
@@ -49,7 +49,7 @@ from tests.board_tools import one, tree
 from tests.page_tools import apply_swaps, every_kind, shown
 from tests.test_fragments import folded, page_of, sections_in
 
-FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30))
+FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
 DEFINITIONS = {"cpu@v1": Check("cpu", {"__name__": "cpu"}, 0.9).definition()}
 
 
@@ -88,7 +88,7 @@ def rows_after(
         | ScrapingLeaderEntry
         | ScrapersConfigEntry
         | CheckQuarantinedEntry
-        | DeliveryFailingEntry
+        | DeliveryFailedEntry
         | DeliveryRestoredEntry,
     ]
 ]:
@@ -104,7 +104,7 @@ def rows_after(
 
 # One test per _TOUCHES row: the sections it must re-send, the ones it may
 # (no more), and the patched page fresh. On the status board an alert's row
-# says whether it was notified, its check's row how many were, and the
+# says whether it was sent, its check's row how many were, and the
 # delivery banner how many were not: a delivery problem moves all three, and
 # a decision taken while one is open moves the banner.
 
@@ -135,15 +135,15 @@ ALERTS_AND_BANNERS = frozenset({"open-alerts", "checks", "problems", "problem-co
             id="config-ending-a-quarantine",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), FAILING),
+            (config(1, "cpu@v1"), firing(2), FAILED),
             {"lsn", "problems", "problem-count", "+timeline-rows", "open-alerts", "checks"},
-            id="delivery-failing",
+            id="delivery-failed",
         ),
         pytest.param(
             (
                 config(1, "cpu@v1"),
                 firing(2),
-                FAILING,
+                FAILED,
                 DeliveryRestoredEntry(4, DeliveryRestored(40)),
             ),
             {"lsn", "problems", "problem-count", "+timeline-rows", "open-alerts", "checks"},
@@ -168,18 +168,18 @@ def test_each_kind_re_sends_what_it_changes_and_no_timeline_it_does_not(
 
 
 def test_a_failing_delivery_shows_as_a_banner_and_in_the_header() -> None:
-    page, _, _ = patched(config(1, "cpu@v1"), firing(2), FAILING)
+    page, _, _ = patched(config(1, "cpu@v1"), firing(2), FAILED)
     found = tree(page)
     [banner] = found.by_id("problems").having("data-problem")
-    assert banner.attrs["data-problem"] == "delivery_failing"
+    assert banner.attrs["data-problem"] == "delivery_failed"
     assert banner.attrs["data-owed"] == "1"
     assert "1" in found.by_id("problem-count").text()
 
 
-def test_a_delivered_alert_is_notified_on_its_row() -> None:
+def test_a_delivered_alert_is_sent_on_its_row() -> None:
     page, _, _ = patched(config(1, "cpu@v1"), firing(2), delivered(3, delivery(2)))
-    [row] = tree(page).by_id("open-alerts").having("data-notified")
-    assert row.attrs["data-notified"] == "yes"
+    [row] = tree(page).by_id("open-alerts").having("data-sent")
+    assert row.attrs["data-sent"] == "yes"
     assert "✓" in row.text()
 
 
@@ -192,7 +192,7 @@ def test_rows_of_one_delta_are_prepended_newest_first() -> None:
 
 
 def test_an_open_alert_held_by_a_quarantine_shows_firing_and_quarantined_on_its_row() -> None:
-    rows = tree(page_of(every_kind())).by_id("open-alerts").having("data-notified")
+    rows = tree(page_of(every_kind())).by_id("open-alerts").having("data-sent")
     by_check = {
         a.attrs["href"].split("/")[2]: row
         for row in rows
@@ -276,7 +276,7 @@ def test_an_alerts_card_compares_its_value_with_its_recorded_threshold() -> None
     view, _ = folded(config(1, "cpu@v1"), firing(2), delivered(3, delivery(2)))
 
     def row_text(page: str) -> str:
-        [row] = tree(page).by_id("open-alerts").having("data-notified")
+        [row] = tree(page).by_id("open-alerts").having("data-sent")
         return row.text()
 
     assert "0.97 > 0.9" in row_text(page_of(view, definition=DEFINITIONS.get))

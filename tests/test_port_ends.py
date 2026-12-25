@@ -23,11 +23,11 @@ from hypothesis import event, given
 from hypothesis import strategies as st
 
 from gregoreo.facts.domain.checks import SeriesPhaseChanged
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
     Block,
     EndCode,
-    Owed,
     Samples,
     StreamEnded,
 )
@@ -82,7 +82,11 @@ def test_a_half_closed_stream_is_settled_acknowledged_and_closed(path: Path) -> 
         loop.settle()
         answer, ended = received(client)
         # The part of a frame is dropped without a word.
-        assert [type(frame) for frame in frames_of(answer)] == [Owed, Acknowledged, Acknowledged]
+        assert [type(frame) for frame in frames_of(answer)] == [
+            Owed.Summary,
+            Acknowledged,
+            Acknowledged,
+        ]
         assert (up_to(frames_of(answer)), ended) == ([1, 2], True)
         assert written(store) == [("a", 1, 1.0), ("a", 2, 1.0)]
         assert loop.connections == 0
@@ -166,7 +170,7 @@ def test_the_last_word_waits_for_a_client_whose_send_failed(path: Path, code: in
             pushed(client, loop)
         answer, ended = received(client)
         owed, *acks, last = frames_of(answer)
-        assert isinstance(owed, Owed)
+        assert isinstance(owed, Owed.Summary)
         assert [ack.up_to for ack in acks if isinstance(ack, Acknowledged)] == [1, 2]
         assert len(acks) == 2
         assert isinstance(last, StreamEnded)
@@ -316,7 +320,7 @@ def test_an_accept_that_fails_ends_nothing(path: Path) -> None:
 def test_what_the_store_raises_leaves_the_server_and_nobody_is_told(
     path: Path, error: Exception
 ) -> None:
-    # It ends the process (http_ingest.log_failure_exits). An OSError of the log
+    # It ends the process (serving.log_failure_exits). An OSError of the log
     # must not pass for one of a socket, which costs its own connection only.
     with port_store() as store, Loop(store, path) as loop:
         client = loop.raw(OPENING + encode(labelled(1, "a")))
@@ -334,7 +338,7 @@ def test_a_stopped_ingest_ends_its_streams_without_a_word(path: Path) -> None:
         loop.settle()
         loop.server.close()
         answer, ended = received(client)
-        assert ([type(f) for f in frames_of(answer)], ended) == ([Owed, Acknowledged], True)
+        assert ([type(f) for f in frames_of(answer)], ended) == ([Owed.Summary, Acknowledged], True)
 
 
 def test_a_stop_does_not_wait_for_a_client_that_does_not_read(path: Path) -> None:
@@ -503,7 +507,7 @@ def test_a_damaged_stream_ends_and_the_process_lives(
                 loop.settle()
             client.shutdown(socket.SHUT_WR)
         answer, ended = heard(loop, client)
-        told = [frame for frame in frames_of(answer) if not isinstance(frame, Owed)]
+        told = [frame for frame in frames_of(answer) if not isinstance(frame, Owed.Summary)]
         acks = [frame for frame in told if isinstance(frame, Acknowledged)]
         # Acknowledgements, then STREAM_ENDED or nothing.
         for last in told[len(acks) :]:

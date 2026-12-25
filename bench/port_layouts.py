@@ -19,7 +19,7 @@ import cramjam
 from bench.remote_write_client import encode_write_request
 from gregoreo.facts.domain.port import Block, LabelledSamples, LabelledSeries, Samples
 from gregoreo.facts.infrastructure.port_codec import encode
-from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 
 SERIES = 2_000
 TIME = 1_800_000_000_000

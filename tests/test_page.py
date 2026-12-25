@@ -435,13 +435,32 @@ def test_a_hot_alert_page_charts_through_the_cache(tmp_path: Path) -> None:
     with live_of(data) as live:
         live.tick()
         assert opened is not None
-        charted = live.alert_chart("hot", KEY_A, opened)
-        assert charted is not None
-        evidence, chart = charted
+        evidence = live.alert("hot", KEY_A, opened)
+        assert evidence is not None
+        chart = live.chart(evidence)
         assert chart == live.series("hot", KEY_A, opened)
-        assert evidence == live.alert("hot", KEY_A, opened)
-        assert live.alert_chart("hot", KEY_A, opened + 1) is None
+        assert live.alert("hot", KEY_A, opened + 1) is None
+        assert live.series("hot", KEY_A, opened + 1) is None
     assert [point[1] for point in chart["points"]] == [0.95, 0.97]
+
+
+def test_a_chart_has_the_lsn_of_the_evidence_it_was_placed_by(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    with (
+        open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store,
+        live_of(data) as live,
+    ):
+        opened = store.append(A, 1_000, 0.95)
+        assert opened is not None
+        live.tick()
+        evidence = live.alert("hot", KEY_A, opened)
+        assert evidence is not None
+        resolved = store.append(A, 2_000, 0.1)
+        assert resolved is not None
+        live.tick()
+        # The view moved on. The answer is still of the evidence it is asked for.
+        assert live.shard()["lsn"] >= resolved > evidence["lsn"]
+        assert live.chart(evidence)["lsn"] == evidence["lsn"]
 
 
 def test_only_scripts_and_stylesheets_are_served_from_the_directory(tmp_path: Path) -> None:
@@ -558,9 +577,8 @@ def test_an_open_alerts_chart_ends_at_the_logs_newest_sample_as_the_page_draws_i
     with live_of(data) as live:
         live.tick()
         page = answered(live, "GET", f"/alerts/hot/{KEY_A}/{opened}").body.decode()
-        charted = live.alert_chart("hot", KEY_A, opened)
-    assert charted is not None
-    _, chart = charted
+        chart = live.series("hot", KEY_A, opened)
+    assert chart is not None
     # Its own facts reach 1_000 (the opening): 5 minutes past is far short of b.
     assert newest > 1_000 + 5 * 60_000
     start, end = chart_window_drawn(page)

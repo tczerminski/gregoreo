@@ -1,7 +1,8 @@
 import hashlib
+import itertools
 import struct
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import IntEnum
 
 from gregoreo.facts.domain import (
@@ -9,7 +10,7 @@ from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
     Delivery,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     DropReason,
@@ -17,6 +18,7 @@ from gregoreo.facts.domain import (
     Labels,
     LabelTooLong,
     QuarantineCause,
+    Receipt,
     Recorded,
     RetentionForced,
     Sample,
@@ -31,9 +33,9 @@ from gregoreo.facts.domain import (
     TooLargeForTheLog,
     TooManyLabels,
 )
-from gregoreo.facts.domain.checks import Alert
 from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure import decision_codec
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
@@ -48,19 +50,16 @@ from gregoreo.facts.infrastructure.wire import (
 
 class RecordType(IntEnum):
     # 0 and 1 were records of a single sample and a single definition, before
-    # group commit; 2 was a delivery position alone, before deliveries became
-    # domain facts. No log written with them exists, so they are not read.
+    # group commit; 2 was how far delivery got, before deliveries became
+    # domain facts, and 4 a delivery round that ended in it, before each
+    # notification was named (docs/adr/0082). No log written with them exists,
+    # so they are not read. A number is never given a second meaning: an old
+    # record is then refused by its type, not misread as another layout.
     #
     # Domain events, one or many: a batch of samples and the definitions of
     # their new series, under one CRC and one sync (docs/adr/0013). A single
     # append is a batch of one, so there is one write path.
     EVENTS = 3
-    # A delivery round: what went out, to whom, how, where and when, and how
-    # far delivery got (docs/adr/0017; the position alone was docs/adr/0009).
-    # In the same log, not a file of its own (we had a cursor file first):
-    # one durability mechanism, and delivery in the same trace as the
-    # decisions it delivers.
-    DELIVERED = 4
     # Series definitions with the LSN of the WAL record each came from. Only
     # in the series catalog, never in a segment (docs/adr/0025).
     DEFINITIONS = 5
@@ -111,7 +110,7 @@ class RecordType(IntEnum):
     # dispatch inside the payload every reader repeats) or a record type
     # each (this, as every other fact has).
     CHECK_QUARANTINED = 18
-    DELIVERY_FAILING = 19
+    DELIVERY_FAILED = 19
     DELIVERY_RESTORED = 20
     # A closed segment now lives as a compacted `.col` file (segment
     # compaction, docs/adr/0040):
@@ -146,6 +145,11 @@ class RecordType(IntEnum):
     # has, and the physical hash of every record before it. A `.col` without
     # it is unfinished (as a catalog generation without CATALOG_END).
     COL_END = 27
+    # Which notifications went out, each by its name: to whom, how, where and
+    # when (docs/adr/0017, docs/adr/0082). In the same log, not a file of its
+    # own (we had a cursor file first): one durability mechanism, and delivery
+    # in the same trace as the decisions it delivers.
+    DELIVERED = 28
 
 
 # Inside an EVENTS payload, entries follow each other: TYPE u8, then the entry.
@@ -168,16 +172,16 @@ _SAMPLE = struct.Struct("<QQd")
 # u8 lengths cap names and values at 255 bytes; Prometheus has no such
 # limit, so u16 may turn out to be the honest choice (an open question).
 _DEFINITION = struct.Struct("<QB")
-# DELIVERED payload: UP_TO|COUNT, then COUNT deliveries.
-# UP_TO: the highest LSN up to which every transition went out; -1 for none
-# (nothing yet, or a leading part of a round that needed several records).
-_DELIVERED = struct.Struct("<qI")
-# One delivery: CHECK, VERSION, then KIND|LSN|STATE|AT, then for KIND 0 the
-# GROUP (labels), then RECIPIENT, CHANNEL, TARGET, REFERENCE. KIND 0: a
-# decision about one alert (docs/adr/0028), STATE OK or FIRING; 1: a removed
-# check's closing (docs/adr/0026), no group and STATE OK. A kind byte rather
-# than an empty group meaning "all": the empty group is a real one (a check
-# without independent_by), and a flag says what it means where it is read.
+# DELIVERED payload: COUNT u32, then COUNT deliveries.
+#
+# One delivery: ABOUT|LAST|STATE|LSN|AT, then CHECK, VERSION, for ABOUT 0 the
+# GROUP (labels), then RECEIPT_COUNT u16 and as many receipts, each RECIPIENT,
+# CHANNEL, TARGET, REFERENCE. ABOUT 0: a decision about one alert
+# (docs/adr/0028), STATE OK or FIRING; 1: a removed check's closing
+# (docs/adr/0026), no group and STATE OK. An ABOUT byte rather than an empty
+# group meaning "all": the empty group is a real one (a check without
+# independent_by), and a flag says what it means where it is read. LAST: 0 on
+# a leading part of a delivery cut by its receipts, else 1 (pack_delivered).
 # Strings are u16 length + UTF-8: a target can be a URL, longer than the u8
 # that caps label names. A delivery is written once per notification, not
 # per sample, so its size matters little.
@@ -186,13 +190,16 @@ _DELIVERED = struct.Struct("<qI")
 # LSN, which the log has (a sample, a config, a drop), so storing it here
 # would be a second copy that could disagree. Not derived anywhere yet; if a
 # reader needs it, it reads the record at that LSN.
-_DELIVERY = struct.Struct("<BqBq")
+_DELIVERY = struct.Struct("<BBBQq")
+# The first LSN refused in a delivery. A snapshot keeps an open alert's LSN as an
+# i64: a delivery naming a higher one would be taken, and then no segment would roll.
+_LSN_END = 2**63
 _ALERT, _CHECK_REMOVED = 0, 1
 _U16 = struct.Struct("<H")
 _U32 = struct.Struct("<I")
 # CONFIG_APPLIED payload: SHA, then AT|COUNT, then COUNT identities; strings
 # u16 length + UTF-8, as in deliveries. One record, not split like a
-# delivery round: it is written once per start, and the 64 KiB cap still
+# Delivered: it is written once per start, and the 64 KiB cap still
 # holds some 2,000 checks of typical names (bench: 1,000 at 23 bytes each).
 # A config past that is refused when the store starts; splitting would
 # need a "complete" marker so a torn half never reads as the whole set.
@@ -231,14 +238,14 @@ _U64 = struct.Struct("<Q")
 # decoder knows the shape of what follows before it reads a string.
 _QUARANTINE_HEAD = struct.Struct("<qQB")
 _CAUSE = struct.Struct("<QdQ")
-# DELIVERY_FAILING payload: AT i64 | LSN u64 | KIND u8, then CHECK, VERSION,
-# for KIND 0 the GROUP (encode_labels), then the error. KIND as in a
+# DELIVERY_FAILED payload: AT i64 | LSN u64 | KIND u8, then CHECK, VERSION,
+# for KIND 0 the GROUP (encode_labels), then the error. KIND as ABOUT in a
 # delivery (_ALERT, _CHECK_REMOVED): 0 a notification about one alert, 1 a
-# removed check's closing, which has no group (DeliveryFailing.group None).
+# removed check's closing, which has no group (DeliveryFailed.group None).
 # A kind byte rather than an empty group meaning "none", for the reason a
-# delivery has one: the empty group is a real one (a check without
+# delivery has ABOUT: the empty group is a real one (a check without
 # independent_by).
-_FAILING_HEAD = struct.Struct("<qQB")
+_FAILED_HEAD = struct.Struct("<qQB")
 # DELIVERY_RESTORED payload: AT i64, nothing else (_AT).
 #
 # Explicit codes, as for states, not DropReason's order or values: renaming
@@ -409,46 +416,142 @@ def event_lsns(
         offset += len(encoded.data)
 
 
-def pack_delivered(event: Delivered) -> list[tuple[bytes, Delivered]]:
-    """A delivery round as DELIVERED payloads: one, or several if it doesn't fit one.
-
-    Each record is to be synced before the next, as with samples. Only the
-    last carries the position; the ones before carry -1. A crash between
-    them leaves the position where it was, so the round is delivered again:
-    at least once, never a position ahead of the facts. Raises ValueError,
-    before anything is written, for a delivery too big for any record.
-    """
-    entries = [_encode_delivery(d) for d in event.deliveries]
-    limit = MAX_PAYLOAD_SIZE - _DELIVERED.size
-    chunks: list[list[int]] = [[]]
-    size = 0
-    for index, entry in enumerate(entries):
-        if len(entry) > limit:
-            raise ValueError("WAL - one delivery exceeds a record")
-        if size + len(entry) > limit:
-            chunks.append([])
-            size = 0
-        chunks[-1].append(index)
-        size += len(entry)
-    out = []
-    for number, chunk in enumerate(chunks):
-        up_to = event.up_to if number == len(chunks) - 1 else -1
-        payload = _DELIVERED.pack(up_to, len(chunk)) + b"".join(entries[i] for i in chunk)
-        out.append((payload, Delivered(up_to, tuple(event.deliveries[i] for i in chunk))))
-    return out
+def _encode_receipt(receipt: Receipt) -> bytes:
+    fields = (receipt.recipient, receipt.channel, receipt.target, receipt.reference)
+    return b"".join(encode_str(field) for field in fields)
 
 
-def encode_delivered(event: Delivered) -> bytes:
-    """A whole round as one DELIVERED payload, unsplit: what the audit keeps of a
-    part `pack_delivered` wrote (docs/adr/0031). No size limit: the caller cuts."""
-    return _DELIVERED.pack(event.up_to, len(event.deliveries)) + b"".join(
-        _encode_delivery(d) for d in event.deliveries
+def _encode_delivery(delivery: Delivery) -> bytes:
+    name = delivery.name
+    if name.lsn >= _LSN_END:
+        raise ValueError(f"delivery can't be encoded: LSN {name.lsn}")
+    try:
+        head = _DELIVERY.pack(
+            _ALERT if name.group is not None else _CHECK_REMOVED,
+            delivery.last,
+            _STATE_CODE[delivery.state],
+            name.lsn,
+            delivery.at,
+        )
+        receipt_count = _U16.pack(len(delivery.receipts))
+    except struct.error as error:
+        raise ValueError(f"delivery can't be encoded: {error}") from None
+    return b"".join(
+        (
+            head,
+            encode_str(name.check),
+            encode_str(name.version),
+            b"" if name.group is None else encode_labels(name.group),
+            receipt_count,
+            *(_encode_receipt(receipt) for receipt in delivery.receipts),
+        )
     )
 
 
+def pack_delivered(event: Delivered) -> list[tuple[bytes, Delivered]]:
+    """A `Delivered` as DELIVERED payloads, each with what it holds: one, or several if it
+    doesn't fit one.
+
+    Each record is filled with whole deliveries and is to be synced before the next, as
+    with samples. A crash between them leaves the deliveries of the first records in the
+    log, and those are delivered: each is named, so none depends on a later record.
+
+    A delivery over a record is cut by its receipts, into parts that repeat its name,
+    state and time. Only the final part has `last`, and only that part delivers the
+    notification. Options were refusing it (a notification that went out could never be
+    recorded, and would be sent again at every start), dropping receipts (the log would
+    not say who was told) or this. Cost: after a crash between two parts the notification
+    is sent again to those the first part names, which at least once allows.
+
+    ValueError, before anything is written, for a delivery whose name leaves no room in a
+    record for its largest receipt: no cut makes it fit.
+    """
+    limit = MAX_PAYLOAD_SIZE - _U32.size
+
+    def _parts(whole: Delivery) -> Iterator[Delivery]:
+        room = limit - len(_encode_delivery(replace(whole, receipts=())))
+        sizes = [len(_encode_receipt(receipt)) for receipt in whole.receipts]
+        if room < max(sizes, default=0):
+            raise ValueError("WAL - one delivery exceeds a record, however it is cut")
+        start, free = 0, room
+        for index, size in enumerate(sizes):
+            if size > free:
+                yield replace(whole, receipts=whole.receipts[start:index], last=False)
+                start, free = index, room
+            free -= size
+        yield replace(whole, receipts=whole.receipts[start:])
+
+    records: list[list[tuple[bytes, Delivery]]] = [[]]
+    free = limit
+    for part in [part for whole in event.deliveries for part in _parts(whole)]:
+        entry = _encode_delivery(part)
+        if len(entry) > free:
+            records.append([])
+            free = limit
+        records[-1].append((entry, part))
+        free -= len(entry)
+    return [
+        (
+            _U32.pack(len(record)) + b"".join(entry for entry, _ in record),
+            Delivered(tuple(part for _, part in record)),
+        )
+        for record in records
+    ]
+
+
+def encode_delivered(event: Delivered) -> bytes:
+    """A whole `Delivered` as one DELIVERED payload, unsplit: what the audit keeps of a
+    part `pack_delivered` wrote (docs/adr/0031). No size limit: the caller cuts."""
+    return _U32.pack(len(event.deliveries)) + b"".join(map(_encode_delivery, event.deliveries))
+
+
 def decode_delivered(payload: bytes) -> Delivered:
-    """The round `encode_delivered` (or a DELIVERED record) holds; WALCorrupted otherwise."""
-    return _decode_delivered(payload)
+    """The event `encode_delivered` (or a DELIVERED record) holds; WALCorrupted otherwise."""
+    if len(payload) < _U32.size:
+        raise WALCorrupted("truncated delivered record")
+    (count,) = _U32.unpack_from(payload)
+    pos, deliveries = _U32.size, []
+    for _ in range(count):
+        if pos + _DELIVERY.size > len(payload):
+            raise WALCorrupted("truncated delivery")
+        about, last, code, lsn, at = _DELIVERY.unpack_from(payload, pos)
+        if about not in (_ALERT, _CHECK_REMOVED):
+            raise WALCorrupted(f"unknown delivery ABOUT {about}")
+        if last > 1:
+            raise WALCorrupted(f"bad delivery flag LAST {last}")
+        if lsn >= _LSN_END:
+            raise WALCorrupted(f"a delivery of LSN {lsn}, which no log reaches")
+        # An alert is OK or FIRING by its type: a stored 1 has no code here.
+        if code not in _CODE_STATE:
+            raise WALCorrupted(f"unknown check state {code}")
+        check, pos = decode_str(payload, pos + _DELIVERY.size)
+        version, pos = decode_str(payload, pos)
+        group = None
+        if about == _ALERT:
+            group, pos = decode_labels(payload, pos)
+        if pos + _U16.size > len(payload):
+            raise WALCorrupted("truncated delivery")
+        (receipt_count,) = _U16.unpack_from(payload, pos)
+        pos += _U16.size
+        fields = []
+        for _ in range(4 * receipt_count):
+            field, pos = decode_str(payload, pos)
+            fields.append(field)
+        try:
+            deliveries.append(
+                Delivery(
+                    NotificationName(check, version, group, lsn),
+                    _CODE_STATE[code],
+                    at,
+                    tuple(Receipt(*four) for four in itertools.batched(fields, 4, strict=True)),
+                    last == 1,
+                )
+            )
+        except ValueError as error:  # a closing not OK, a receipt's field over its bound
+            raise WALCorrupted(f"delivery not as we write them: {error}") from None
+    if pos != len(payload):
+        raise WALCorrupted("trailing bytes in delivered record")
+    return Delivered(tuple(deliveries))
 
 
 def decode_config(payload: bytes) -> ConfigApplied:
@@ -561,7 +664,7 @@ def pack_fact[
         SeriesDropped,
         ScrapersConfigApplied,
         CheckQuarantined,
-        DeliveryFailing,
+        DeliveryFailed,
         DeliveryRestored,
         SegmentCompacted,
     )
@@ -571,8 +674,8 @@ def pack_fact[
         return [(RecordType.SEGMENT_COMPACTED, encode_segment_compacted(event), event)]
     if isinstance(event, CheckQuarantined):
         return [(RecordType.CHECK_QUARANTINED, encode_check_quarantined(event), event)]
-    if isinstance(event, DeliveryFailing):
-        return [(RecordType.DELIVERY_FAILING, encode_delivery_failing(event), event)]
+    if isinstance(event, DeliveryFailed):
+        return [(RecordType.DELIVERY_FAILED, encode_delivery_failed(event), event)]
     if isinstance(event, DeliveryRestored):
         return [(RecordType.DELIVERY_RESTORED, encode_delivery_restored(event), event)]
     if isinstance(event, ScrapersConfigApplied):
@@ -674,13 +777,13 @@ def decode_quarantine_at(lsn: int, payload: bytes) -> CheckQuarantined:
     return event
 
 
-def encode_delivery_failing(event: DeliveryFailing) -> bytes:
-    """A DELIVERY_FAILING payload; ValueError, before anything is written, if it can't be one."""
+def encode_delivery_failed(event: DeliveryFailed) -> bytes:
+    """A DELIVERY_FAILED payload; ValueError, before anything is written, if it can't be one."""
     kind = _CHECK_REMOVED if event.group is None else _ALERT
     try:
-        head = _FAILING_HEAD.pack(event.at, event.lsn, kind)
+        head = _FAILED_HEAD.pack(event.at, event.lsn, kind)
     except struct.error as error:
-        raise ValueError(f"delivery failing can't be encoded: {error}") from None
+        raise ValueError(f"delivery failed can't be encoded: {error}") from None
     payload = b"".join(
         (
             head,
@@ -690,28 +793,28 @@ def encode_delivery_failing(event: DeliveryFailing) -> bytes:
             _encode_error(event.error),
         )
     )
-    return _whole(payload, "delivery failing")
+    return _whole(payload, "delivery failed")
 
 
-def decode_delivery_failing(payload: bytes) -> DeliveryFailing:
-    """The fact `encode_delivery_failing` wrote; WALCorrupted otherwise."""
-    if len(payload) < _FAILING_HEAD.size:
-        raise WALCorrupted("truncated delivery failing record")
-    at, lsn, kind = _FAILING_HEAD.unpack_from(payload)
+def decode_delivery_failed(payload: bytes) -> DeliveryFailed:
+    """The fact `encode_delivery_failed` wrote; WALCorrupted otherwise."""
+    if len(payload) < _FAILED_HEAD.size:
+        raise WALCorrupted("truncated delivery failed record")
+    at, lsn, kind = _FAILED_HEAD.unpack_from(payload)
     if kind not in (_ALERT, _CHECK_REMOVED):
-        raise WALCorrupted(f"bad delivery failing kind {kind}")
-    check, pos = decode_str(payload, _FAILING_HEAD.size)
+        raise WALCorrupted(f"bad delivery failed kind {kind}")
+    check, pos = decode_str(payload, _FAILED_HEAD.size)
     version, pos = decode_str(payload, pos)
     group = None
     if kind == _ALERT:
         group, pos = decode_labels(payload, pos)
     error, pos = _decode_error(payload, pos)
     if pos != len(payload):
-        raise WALCorrupted("trailing bytes in delivery failing record")
+        raise WALCorrupted("trailing bytes in delivery failed record")
     try:
-        return DeliveryFailing(check, version, group, lsn, ErrorValue(*error), at)
+        return DeliveryFailed(check, version, group, lsn, ErrorValue(*error), at)
     except ValueError as reason:
-        raise WALCorrupted(f"delivery failing record not as we write them: {reason}") from None
+        raise WALCorrupted(f"delivery failed record not as we write them: {reason}") from None
 
 
 def encode_delivery_restored(event: DeliveryRestored) -> bytes:
@@ -885,77 +988,10 @@ def decode_series_dropped(payload: bytes) -> SeriesDropped:
         raise WALCorrupted(f"drop record not as we write them: {error}") from None
 
 
-def _encode_delivery(d: Delivery) -> bytes:
-    return b"".join(
-        (
-            encode_str(d.check),
-            encode_str(d.version),
-            _DELIVERY.pack(
-                _ALERT if d.group is not None else _CHECK_REMOVED,
-                d.lsn,
-                _STATE_CODE[d.state],
-                d.at,
-            ),
-            b"" if d.group is None else encode_labels(d.group),
-            encode_str(d.recipient),
-            encode_str(d.channel),
-            encode_str(d.target),
-            encode_str(d.reference),
-        )
-    )
-
-
-def _decode_delivered(payload: bytes) -> Delivered:
-    if len(payload) < _DELIVERED.size:
-        raise WALCorrupted("bad delivered record")
-    up_to, count = _DELIVERED.unpack_from(payload)
-    pos, deliveries = _DELIVERED.size, []
-    for _ in range(count):
-        check, pos = decode_str(payload, pos)
-        version, pos = decode_str(payload, pos)
-        if pos + _DELIVERY.size > len(payload):
-            raise WALCorrupted("truncated delivery")
-        kind, lsn, code, at = _DELIVERY.unpack_from(payload, pos)
-        pos += _DELIVERY.size
-        if code not in _CODE_STATE:
-            raise WALCorrupted(f"unknown check state {code}")
-        state = _CODE_STATE[code]
-        if kind not in (_ALERT, _CHECK_REMOVED):
-            raise WALCorrupted(f"unknown delivery kind {kind}")
-        # What we write and nothing else: a closing is OK. (An alert is OK or
-        # FIRING by its type; a stored 1, once pending, has no code above.)
-        if kind == _CHECK_REMOVED and state is not Alert.State.OK:
-            raise WALCorrupted(f"delivery of kind {kind} in state {state.name}")
-        group = None
-        if kind == _ALERT:
-            group, pos = decode_labels(payload, pos)
-        recipient, pos = decode_str(payload, pos)
-        channel, pos = decode_str(payload, pos)
-        target, pos = decode_str(payload, pos)
-        reference, pos = decode_str(payload, pos)
-        deliveries.append(
-            Delivery(
-                check,
-                version,
-                group,
-                lsn,
-                state,
-                recipient,
-                channel,
-                target,
-                reference,
-                at,
-            )
-        )
-    if pos != len(payload):
-        raise WALCorrupted("trailing bytes in delivered record")
-    return Delivered(up_to, tuple(deliveries))
-
-
 def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[DomainEvent]]:
     match rtype:
         case RecordType.DELIVERED:
-            yield Recorded(lsn, _decode_delivered(payload))
+            yield Recorded(lsn, decode_delivered(payload))
         case RecordType.CONFIG_APPLIED:
             yield Recorded(lsn, _decode_config(payload))
         case RecordType.RETENTION_FORCED:
@@ -968,8 +1004,8 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
             yield Recorded(lsn, decode_scrapers_config_applied(payload))
         case RecordType.CHECK_QUARANTINED:
             yield Recorded(lsn, decode_quarantine_at(lsn, payload))
-        case RecordType.DELIVERY_FAILING:
-            yield Recorded(lsn, decode_delivery_failing(payload))
+        case RecordType.DELIVERY_FAILED:
+            yield Recorded(lsn, decode_delivery_failed(payload))
         case RecordType.DELIVERY_RESTORED:
             yield Recorded(lsn, decode_delivery_restored(payload))
         case RecordType.EVENTS:

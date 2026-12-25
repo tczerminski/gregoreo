@@ -12,9 +12,11 @@ run in well under a second wherever node is.
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +85,71 @@ def test_a_port_written_is_the_browsers_websocket_url(tmp_path: Path) -> None:
     assert wait_for_port(tmp_path, script, 10_000) == {
         "url": "ws://127.0.0.1:9222/devtools/browser/x"
     }
+
+
+FAKE = """#!{python}
+import os, signal, sys
+[profile] = [a.partition("=")[2] for a in sys.argv if a.startswith("--user-data-dir=")]
+held = os.path.join(profile, "Default")
+os.mkdir(held)
+open(os.path.join(held, "Cookies"), "w").close()
+os.chmod(held, 0o500)
+{then}
+"""
+"""A Chrome whose profile cannot be removed as it is: a directory in it refuses to lose
+its file. What it does `then` is the test's."""
+
+
+def lay_out(tmp_path: Path, then: str) -> tuple[str, list[Path]]:
+    """The whole harness run with FAKE as its Chrome: its stderr, and the profiles it left."""
+    fake = tmp_path / "chrome"
+    fake.write_text(FAKE.format(python=sys.executable, then=then))
+    fake.chmod(0o755)
+    done = subprocess.run(
+        ["node", str(HARNESS)],
+        input=json.dumps({"chrome": str(fake)}),
+        env={**os.environ, "TMPDIR": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert done.returncode == 1, done.stderr
+    left = [*tmp_path.glob("gregoreo-layout-*")]
+    for profile in left:
+        (profile / "Default").chmod(0o700)  # else pytest could not remove it either
+    return done.stderr, left
+
+
+def test_a_profile_that_cannot_be_removed_does_not_hide_why_the_harness_failed(
+    tmp_path: Path,
+) -> None:
+    error, left = lay_out(tmp_path, "sys.exit(3)")
+    assert "Chrome exited before it opened its DevTools port (exit code 3)" in error, error
+    [profile] = left
+    assert str(profile) in error, error  # what was left behind is said too
+
+
+def test_the_profile_is_removed_once_chrome_and_its_children_are_gone(tmp_path: Path) -> None:
+    """Chrome's children outlive its kill for a moment, and still use the profile. Here one
+    writes to it once Chrome is dead, and only then lets go of it. The port it says is nobody's, so the harness
+    fails while Chrome runs."""
+    then = """
+gone, alive = os.pipe()
+if os.fork() == 0:
+    os.close(alive)
+    os.read(gone, 1)
+    for n in range(3_000):
+        open(os.path.join(profile, str(n)), "w").close()
+    os.chmod(held, 0o700)
+    os._exit(0)
+with open(os.path.join(profile, "DevToolsActivePort"), "w") as port:
+    port.write("1\\n/devtools/browser/x")
+signal.pause()
+"""
+    error, left = lay_out(tmp_path, then)
+    assert error
+    assert left == [], error
 
 
 def test_the_first_launchs_wait_says_what_was_measured() -> None:

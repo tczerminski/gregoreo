@@ -357,8 +357,8 @@ class Check:
                 #
                 # The order closings are emitted in here is not the order
                 # they go out in: the store sorts every decision by (LSN,
-                # closings first, identity, group) before delivery (delivery_order
-                # in ingest/application/delivery.py), as it must for decisions of
+                # closings first, identity, group) before delivery (NotificationName.order
+                # in facts/domain/delivery.py), as it must for decisions of
                 # several checks at one LSN anyway. Options were emitting by
                 # group here too (a second order to keep in step with the
                 # store's) or leaving delivery order to the one place that
@@ -503,7 +503,7 @@ class Check:
         """Track exactly the series of `data`, in the states it holds.
 
         `labels` gives each series' labels (the registry, rebuilt first). The
-        outbox is left alone: pending decisions are the store's to restore.
+        outbox is left alone: decisions still owed are the store's to restore.
         All or nothing: a bad `data` leaves the check as it was.
         """
         try:

@@ -31,7 +31,7 @@ to htmx's swap, and `hx-swap="none"` stops only the main swap: htmx still
 runs every `hx-swap-oob` element in it. A delta is the status page's: its
 trim deletes `<li id="f-<lsn>-<index>">` rows the status page's shard timeline
 pushed out, and the alert page's episode timeline uses the same ids, so an
-open alert page lost a fact row (a delivery failing, the who-knows card's
+open alert page lost a fact row (a failed delivery, the who-knows card's
 evidence) once 50 newer facts arrived. An `hx-trigger="sse:<event>"`
 element gets the message as an event (`htmx:sseMessage`, the same detail)
 and nothing is swapped (static/sse.js, `registerSSE`). There is no browser
@@ -48,8 +48,8 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from gregoreo.facts.domain import DeliveryFailing
-from gregoreo.facts.domain.audit import DeliveryFailingEntry
+from gregoreo.facts.domain import DeliveryFailed
+from gregoreo.facts.domain.audit import DeliveryFailedEntry
 from gregoreo.facts.domain.checks.base import Alert
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.domain.episodes import group_key
@@ -175,7 +175,7 @@ def _named(fragments: str) -> list[str]:
 
 
 CPU = config(1, "cpu@v1")
-FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30))
+FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
 
 
 def test_a_delta_names_the_check_of_each_fact_it_carries() -> None:
@@ -226,14 +226,24 @@ def test_a_delta_names_the_episode_of_each_fact_of_one_episode() -> None:
         ((CPU, firing(2, group=DB)), [("cpu", DB_KEY)]),
         ((CPU, firing(2), config(3), removed(3)), [("cpu", None)]),
         ((CPU, firing(2), quarantined(4, failed_lsn=3)), [("cpu", None)]),
-        ((CPU, firing(2), FAILING), [("cpu", WEB_KEY)]),
+        ((CPU, firing(2), FAILED), [("cpu", WEB_KEY)]),
         ((CPU, firing(2), delivered(3, delivery(2))), [("cpu", WEB_KEY)]),
         (
             (CPU, firing(2), firing(3, group=DB), delivered(4, delivery(3, group=DB), delivery(2))),
             [("cpu", DB_KEY), ("cpu", WEB_KEY)],
         ),
         (
-            (CPU, firing(2), delivered(3, delivery(2), delivery(2, recipient="bob"))),
+            (CPU, firing(2), delivered(3, delivery(2, to=("alice", "bob")))),
+            [("cpu", WEB_KEY)],
+        ),
+        (
+            # An alert fired and resolved while delivery failed: one round tells of both.
+            (
+                CPU,
+                firing(2),
+                resolved_entry(3),
+                delivered(4, delivery(2), delivery(3, state=Alert.State.OK)),
+            ),
             [("cpu", WEB_KEY)],
         ),
         ((CPU, firing(2), config(3), removed(3), delivered(4, removed_closing)), [("cpu", None)]),

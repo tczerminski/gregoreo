@@ -8,13 +8,15 @@ text, so the branch coverage does not lean on the fuzz test (docs/adr/0024).
 
 import math
 import struct
+from dataclasses import astuple
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from gregoreo.ingest.adapters.remote_write import snappy
-from gregoreo.ingest.adapters.remote_write.remote_write import ProtobufError, TimeSeries, decode
+from gregoreo.gateway.adapters.http import remote_write as codec
+from gregoreo.gateway.adapters.http import snappy
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from tests.rw_reference import decode_write_request, encode_write_request
 
 _LABELS = st.lists(st.tuples(st.text(max_size=20), st.text(max_size=20)), max_size=5)
@@ -65,31 +67,33 @@ _UNKNOWN = (
 
 @given(st.lists(_SERIES, max_size=4))
 def test_matches_the_official_protobuf_decoder(series: list[TimeSeries]) -> None:
-    assert decode(encode_write_request(series, snappy=False)) == series
+    decoded = codec.decode(encode_write_request(series, snappy=False))
+    assert [*map(astuple, decoded)] == [*map(astuple, series)]
 
 
 def test_reference_encoder_snappy_body_decodes_after_decompress() -> None:
     series = [TimeSeries((("__name__", "up"),), ((1_700_000_000_000, 1.0),), 0)]
     body = encode_write_request(series)
-    assert decode(snappy.decompress(body, limit=1024)) == series
+    [decoded] = codec.decode(snappy.decompress(body, limit=1024))
+    assert astuple(decoded) == astuple(series[0])
 
 
 def test_an_empty_request_has_no_series() -> None:
-    assert decode(b"") == []
+    assert codec.decode(b"") == []
 
 
 def test_an_absent_field_reads_as_its_default() -> None:
     # proto3 leaves out zero values on the wire: timestamp 0, value 0.0, "" labels
-    assert decode(_ld(1, _ld(1, b""))) == [TimeSeries((("", ""),), (), 0)]
+    assert codec.decode(_ld(1, _ld(1, b""))) == [codec.TimeSeries((("", ""),), (), 0)]
     sample = _ld(1, _ld(2, b""))
-    assert decode(sample) == [TimeSeries((), ((0, 0.0),), 0)]
+    assert codec.decode(sample) == [codec.TimeSeries((), ((0, 0.0),), 0)]
 
 
 def test_keeps_the_stale_marker_nan_bits_and_infinities() -> None:
     # Prometheus marks a stale series with one particular NaN; the bits matter.
     stale = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))[0]
     data = _ld(1, b"".join(_ld(2, _field(1, 1, _double(v))) for v in (stale, math.inf, -math.inf)))
-    (series,) = decode(data)
+    (series,) = codec.decode(data)
     assert struct.pack("<d", series.samples[0][1]) == struct.pack("<Q", 0x7FF0000000000002)
     assert series.samples[1][1] == math.inf
     assert series.samples[2][1] == -math.inf
@@ -114,16 +118,16 @@ def test_skips_unknown_fields_of_every_wire_type() -> None:
         + _UNKNOWN,
     )
     # metadata = 3 on the request itself is skipped like any other unknown field
-    expected = [TimeSeries((("a", "b"),), ((7, 2.5),), 1)]
-    assert decode(plain) == expected
-    assert decode(_UNKNOWN + wrapped + _ld(3, b"metadata") + _UNKNOWN) == expected
+    expected = [codec.TimeSeries((("a", "b"),), ((7, 2.5),), 1)]
+    assert codec.decode(plain) == expected
+    assert codec.decode(_UNKNOWN + wrapped + _ld(3, b"metadata") + _UNKNOWN) == expected
 
 
 def test_accepts_fields_in_any_order() -> None:
     sample = _field(2, 0, _varint(7)) + _field(1, 1, _double(2.5))  # timestamp before value
     label = _ld(2, b"b") + _ld(1, b"a")  # value before name
     data = _ld(1, _ld(2, sample) + _ld(1, label))  # samples before labels
-    assert decode(data) == [TimeSeries((("a", "b"),), ((7, 2.5),), 0)]
+    assert codec.decode(data) == [codec.TimeSeries((("a", "b"),), ((7, 2.5),), 0)]
 
 
 _LABEL = _ld(1, b"a") + _ld(2, b"b")
@@ -166,22 +170,24 @@ def test_matches_the_official_parser_on_hand_built_bytes(data: bytes) -> None:
     # The generated test above only feeds what the official encoder writes:
     # canonical order, no unknown fields, no repeats. These are bytes it
     # never writes but any parser must read, given to both.
-    assert decode(data) == decode_write_request(data)
+    assert [*map(astuple, codec.decode(data))] == [*map(astuple, decode_write_request(data))]
 
 
 def test_a_singular_field_sent_twice_is_the_last_one() -> None:
     # protobuf's rule for a non-repeated scalar seen twice: the last wins.
     label = _ld(1, b"x") + _ld(2, b"y") + _ld(1, b"a") + _ld(2, b"b")
     sample = _field(1, 1, _double(1.0)) + _field(2, 0, _varint(3)) + _SAMPLE
-    assert decode(_ld(1, _ld(1, label) + _ld(2, sample))) == [
-        TimeSeries((("a", "b"),), ((7, 2.5),), 0)
+    assert codec.decode(_ld(1, _ld(1, label) + _ld(2, sample))) == [
+        codec.TimeSeries((("a", "b"),), ((7, 2.5),), 0)
     ]
 
 
 def test_a_varint_may_carry_bits_past_64_which_are_dropped() -> None:
     # the 10th byte holds one useful bit; protobuf's uint64 drops the rest
     all_ones = b"\xff" * 9 + b"\x7f"
-    assert decode(_ld(1, _ld(2, _field(2, 0, all_ones)))) == [TimeSeries((), ((-1, 0.0),), 0)]
+    assert codec.decode(_ld(1, _ld(2, _field(2, 0, all_ones)))) == [
+        codec.TimeSeries((), ((-1, 0.0),), 0)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -198,63 +204,63 @@ def test_a_varint_may_carry_bits_past_64_which_are_dropped() -> None:
     ],
 )
 def test_refuses_the_wrong_wire_type_for_a_known_field(data: bytes, text: str) -> None:
-    with pytest.raises(ProtobufError, match=text):
-        decode(data)
+    with pytest.raises(codec.ProtobufError, match=text):
+        codec.decode(data)
 
 
 def test_refuses_a_truncated_varint() -> None:
-    with pytest.raises(ProtobufError, match="varint is truncated"):
-        decode(b"\x80")  # the tag itself
-    with pytest.raises(ProtobufError, match="varint is truncated"):
-        decode(_ld(1, _ld(2, _field(2, 0, b"\x80"))))  # a value, deep inside
+    with pytest.raises(codec.ProtobufError, match="varint is truncated"):
+        codec.decode(b"\x80")  # the tag itself
+    with pytest.raises(codec.ProtobufError, match="varint is truncated"):
+        codec.decode(_ld(1, _ld(2, _field(2, 0, b"\x80"))))  # a value, deep inside
 
 
 def test_refuses_a_varint_over_10_bytes() -> None:
-    with pytest.raises(ProtobufError, match="varint is longer than 10 bytes"):
-        decode(_field(15, 0, b"\x80" * 10 + b"\x01"))
+    with pytest.raises(codec.ProtobufError, match="varint is longer than 10 bytes"):
+        codec.decode(_field(15, 0, b"\x80" * 10 + b"\x01"))
 
 
 def test_refuses_a_length_past_the_end() -> None:
-    with pytest.raises(ProtobufError, match="runs past the end of its message"):
-        decode(_field(1, 2, _varint(5) + b"ab"))
+    with pytest.raises(codec.ProtobufError, match="runs past the end of its message"):
+        codec.decode(_field(1, 2, _varint(5) + b"ab"))
     # and a nested one, past the end of its own message though not of the request
-    with pytest.raises(ProtobufError, match="runs past the end of its message"):
-        decode(_ld(1, _field(1, 2, _varint(9))) + b"123456789")
+    with pytest.raises(codec.ProtobufError, match="runs past the end of its message"):
+        codec.decode(_ld(1, _field(1, 2, _varint(9))) + b"123456789")
 
 
 def test_refuses_a_huge_length_without_allocating() -> None:
-    with pytest.raises(ProtobufError, match="runs past the end of its message"):
-        decode(_field(1, 2, _varint(2**63)))
+    with pytest.raises(codec.ProtobufError, match="runs past the end of its message"):
+        codec.decode(_field(1, 2, _varint(2**63)))
 
 
 @pytest.mark.parametrize("wire_type", [1, 5])
 def test_refuses_a_truncated_fixed_width_unknown_field(wire_type: int) -> None:
-    with pytest.raises(ProtobufError, match="runs past the end of its message"):
-        decode(_field(15, wire_type, b"123"))
+    with pytest.raises(codec.ProtobufError, match="runs past the end of its message"):
+        codec.decode(_field(15, wire_type, b"123"))
 
 
 def test_refuses_a_truncated_double() -> None:
-    with pytest.raises(ProtobufError, match="runs past the end of its message"):
-        decode(_ld(1, _ld(2, _field(1, 1, b"1234567"))))
+    with pytest.raises(codec.ProtobufError, match="runs past the end of its message"):
+        codec.decode(_ld(1, _ld(2, _field(1, 1, b"1234567"))))
 
 
 def test_refuses_a_non_utf8_label() -> None:
-    with pytest.raises(ProtobufError, match="label is not valid UTF-8"):
-        decode(_ld(1, _ld(1, _ld(1, b"\xff\xfe"))))
-    with pytest.raises(ProtobufError, match="label is not valid UTF-8"):
-        decode(_ld(1, _ld(1, _ld(2, b"\xc3\x28"))))
+    with pytest.raises(codec.ProtobufError, match="label is not valid UTF-8"):
+        codec.decode(_ld(1, _ld(1, _ld(1, b"\xff\xfe"))))
+    with pytest.raises(codec.ProtobufError, match="label is not valid UTF-8"):
+        codec.decode(_ld(1, _ld(1, _ld(2, b"\xc3\x28"))))
 
 
 @pytest.mark.parametrize("wire_type", [3, 4])
 def test_refuses_the_group_wire_types(wire_type: int) -> None:
-    with pytest.raises(ProtobufError, match="group wire types are not supported"):
-        decode(_field(15, wire_type, b""))
+    with pytest.raises(codec.ProtobufError, match="group wire types are not supported"):
+        codec.decode(_field(15, wire_type, b""))
 
 
 @pytest.mark.parametrize("wire_type", [6, 7])
 def test_refuses_wire_types_that_do_not_exist(wire_type: int) -> None:
-    with pytest.raises(ProtobufError, match=f"wire type {wire_type} does not exist"):
-        decode(_field(15, wire_type, b""))
+    with pytest.raises(codec.ProtobufError, match=f"wire type {wire_type} does not exist"):
+        codec.decode(_field(15, wire_type, b""))
 
 
 @pytest.mark.parametrize(
@@ -267,10 +273,10 @@ def test_refuses_wire_types_that_do_not_exist(wire_type: int) -> None:
     ],
 )
 def test_refuses_field_number_0_at_every_level(data: bytes) -> None:
-    with pytest.raises(ProtobufError, match="field number 0 is invalid"):
-        decode(data)
+    with pytest.raises(codec.ProtobufError, match="field number 0 is invalid"):
+        codec.decode(data)
 
 
 def test_refuses_zero_padding_instead_of_reading_it_as_an_empty_request() -> None:
-    with pytest.raises(ProtobufError, match="field number 0 is invalid"):
-        decode(b"\x00")
+    with pytest.raises(codec.ProtobufError, match="field number 0 is invalid"):
+        codec.decode(b"\x00")

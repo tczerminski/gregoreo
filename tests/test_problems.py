@@ -1,6 +1,6 @@
 """The Problems projection: the open problems, opened and closed by facts only.
 
-docs/adr/0038. A problem opens on a CheckQuarantined or a DeliveryFailing, and
+docs/adr/0038. A problem opens on a CheckQuarantined or a DeliveryFailed, and
 closes on a DeliveryRestored or on a ConfigApplied that no longer lists the
 quarantined identity. Nothing else moves it.
 """
@@ -9,7 +9,7 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     ErrorValue,
@@ -23,6 +23,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.problems import Problem, Problems
+from tests.audit_entries import delivery
 
 BOOM = ErrorValue("ZeroDivisionError", "float division by zero")
 DOWN = ErrorValue("RuntimeError", "notifier is down")
@@ -38,8 +39,8 @@ def _quarantined(
     return CheckQuarantined(identity, failed_lsn, cause, error, 1_000)
 
 
-def _failing() -> DeliveryFailing:
-    return DeliveryFailing("hot", "abc", Labels.of({}), 9, DOWN, 2_000)
+def _failed() -> DeliveryFailed:
+    return DeliveryFailed("hot", "abc", Labels.of({}), 9, DOWN, 2_000)
 
 
 def _feed(problems: Problems, *entries: tuple[int, DomainEvent]) -> Problems:
@@ -53,22 +54,22 @@ def test_a_quarantine_opens_a_problem_named_by_its_fact() -> None:
     assert problems.open() == (Problem(11, "check_quarantined", "hot@abc", 11, 1_000, BOOM, CAUSE),)
 
 
-def test_delivery_failing_opens_a_problem_about_the_notifier() -> None:
-    problems = _feed(Problems(), (12, _failing()))
-    assert problems.open() == (Problem(12, "delivery_failing", "notifier", 12, 2_000, DOWN, None),)
-    assert problems.delivery_failing()
+def test_delivery_failed_opens_a_problem_about_the_notifier() -> None:
+    problems = _feed(Problems(), (12, _failed()))
+    assert problems.open() == (Problem(12, "delivery_failed", "notifier", 12, 2_000, DOWN, None),)
+    assert problems.delivery_failed()
 
 
 def test_delivery_restored_closes_the_delivery_problem_only() -> None:
-    problems = _feed(Problems(), (11, _quarantined()), (12, _failing()), (13, DeliveryRestored(3)))
+    problems = _feed(Problems(), (11, _quarantined()), (12, _failed()), (13, DeliveryRestored(3)))
     assert [p.kind for p in problems.open()] == ["check_quarantined"]
-    assert not problems.delivery_failing()
+    assert not problems.delivery_failed()
 
 
 def test_open_problems_are_sorted_by_since() -> None:
     problems = _feed(
         Problems(),
-        (12, _failing()),
+        (12, _failed()),
         (11, _quarantined("b@1")),  # an LSN below the first: order by LSN, not arrival
         (14, _quarantined("a@1", None)),
     )
@@ -84,7 +85,7 @@ def test_a_config_without_the_identity_closes_its_quarantine() -> None:
         Problems(),
         (11, _quarantined("gone@1")),
         (12, _quarantined("kept@1")),
-        (13, _failing()),
+        (13, _failed()),
         (14, ConfigApplied("", ("kept@1", "new@1"), 5)),
     )
     # The delivery problem is not about a check: a config leaves it open.
@@ -93,13 +94,13 @@ def test_a_config_without_the_identity_closes_its_quarantine() -> None:
 
 def test_a_second_fact_for_an_open_problem_keeps_the_first() -> None:
     # The store never writes one (a quarantined check is out of dispatch, a
-    # failing delivery writes no second Failing); the first says since when.
+    # failing delivery writes no second DeliveryFailed); the first says since when.
     problems = _feed(
         Problems(),
         (11, _quarantined()),
-        (12, _failing()),
+        (12, _failed()),
         (13, _quarantined()),
-        (14, _failing()),
+        (14, _failed()),
     )
     assert [p.id for p in problems.open()] == [11, 12]
 
@@ -115,22 +116,22 @@ def test_other_events_change_nothing() -> None:
         Problems(),
         (1, SeriesDefined(series, Labels.of({"__name__": "cpu"}))),
         (2, SampleAppended(series, Sample(1, 1.0))),
-        (3, Delivered(2, ())),
+        (3, Delivered((delivery(2),))),
         (4, RetentionForced(0, 1, "max_disk_bytes", 5)),
     )
     assert problems.open() == ()
 
 
 def test_state_and_restore_round_trip() -> None:
-    problems = _feed(Problems(), (12, _failing()), (11, _quarantined()))
+    problems = _feed(Problems(), (12, _failed()), (11, _quarantined()))
     # Its state is the opening facts, as recorded, in LSN order: what a
     # snapshot holds, and what recovery's pre-pass reads a quarantine's
     # failed LSN from (a Problem does not carry it).
-    assert problems.state() == (Recorded(11, _quarantined()), Recorded(12, _failing()))
+    assert problems.state() == (Recorded(11, _quarantined()), Recorded(12, _failed()))
     restored = Problems()
     restored.restore(problems.state())
     assert restored.open() == problems.open()
-    assert restored.delivery_failing()
+    assert restored.delivery_failed()
     assert restored.failed_lsn("hot@abc") == 10
     assert restored.failed_lsn("other@1") is None
     # Replacing, not merging: what a restored projection held before is gone.
@@ -140,7 +141,7 @@ def test_state_and_restore_round_trip() -> None:
 
 
 def test_failed_lsn_is_the_open_quarantine_s() -> None:
-    problems = _feed(Problems(), (11, _quarantined("a@1")), (12, _failing()))
+    problems = _feed(Problems(), (11, _quarantined("a@1")), (12, _failed()))
     assert problems.failed_lsn("a@1") == 10
     assert problems.failed_lsn("notifier") is None  # the delivery problem is not a quarantine
     _feed(problems, (13, ConfigApplied("", (), 5)))

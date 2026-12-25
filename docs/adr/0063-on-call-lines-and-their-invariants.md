@@ -2,7 +2,9 @@
 
 - Status: Accepted (direction; not implemented yet); amended 2026-12-23 by
   [0076](0076-the-gates-run-in-parallel.md): the planned tests hold 100%
-  branch coverage without the fuzz tests, which run beside them
+  branch coverage without the fuzz tests, which run beside them;
+  amended 2026-12-25 by [0038](0038-problems-are-facts.md):
+  `DeliveryFailing` is now `DeliveryFailed`
 - Date: 2026-12-18
 - Amends: [0059](0059-notification-adapters-on-call-and-escalations.md)
   (what a schedule is, what an acknowledgement ends, which schedule

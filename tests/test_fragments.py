@@ -13,14 +13,14 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored, SampleAppended
+from gregoreo.facts.domain import DeliveryFailed, DeliveryRestored, SampleAppended
 from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
     PhaseEntry,
@@ -42,7 +42,7 @@ from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.chart import ChartAnswer
 from gregoreo.query.application.evidence import Definitions, check, evidence, shard, timeline
 from gregoreo.query.application.fact_text import GLYPHS, Row, glyph, words
-from gregoreo.query.application.facts import DeliveryFailingRow, fact
+from gregoreo.query.application.facts import DeliveryFailedRow, fact
 from gregoreo.query.application.fragments import (
     PAGE_ROWS,
     delta_fragments,
@@ -128,7 +128,7 @@ def test_the_status_page_renders_every_section_from_a_fixture_view() -> None:
     ):
         assert f'id="{ident}"' in page, ident
     found = tree(page)
-    assert len(found.by_id("open-alerts").having("data-notified")) == 2
+    assert len(found.by_id("open-alerts").having("data-sent")) == 2
     assert [b.attrs["data-problem"] for b in found.by_id("problems").having("data-problem")] == [
         "check_quarantined"
     ]
@@ -166,7 +166,7 @@ def test_every_fact_kind_has_its_words_glyph_and_title() -> None:
 def test_sections_say_none_when_empty_and_render_from_an_empty_view() -> None:
     page = page_of(ShardView())
     found = tree(page)
-    assert found.by_id("open-alerts").having("data-notified") == []
+    assert found.by_id("open-alerts").having("data-sent") == []
     assert found.by_id("problems").having("data-problem") == []
     assert found.by_id("timeline-rows").tagged("li") == []
     assert found.by_id("timeline-older").tagged("li") == []
@@ -237,19 +237,21 @@ def test_every_page_renders_from_a_real_store(tmp_path: Path) -> None:
         pages: list[str] = []
         for address in episodes:
             found = evidence(view, *address, explorer.definition)
+            episode = view.episode(*address)
             assert found is not None
-            pages.append(episode_page(found, CHART))
+            assert episode is not None
+            pages.append(episode_page(found, CHART, unsent=view.unsent(episode)))
         checks: list[str] = []
         for name in ("hot", "nanny"):
             answer = check(view, name, explorer.definition)
             assert answer is not None
-            html = check_page(answer)
+            html = check_page(answer, unsent=not_sent(view, name))
             assert html is not None
             checks.append(html)
     banners = tree(page).by_id("problems").having("data-problem")
     assert sorted(b.attrs["data-problem"] for b in banners) == [
         "check_quarantined",
-        "delivery_failing",
+        "delivery_failed",
     ]
     for html in [page, *pages, *checks]:
         assert_html_whole(html)
@@ -264,8 +266,6 @@ def test_every_page_renders_from_a_real_store(tmp_path: Path) -> None:
     assert any(
         b.attrs["data-badge"] == "quarantined" for li in above for b in li.having("data-badge")
     )
-    knows = [n for p in pages for n in tree(p).having("data-card", "who-knows")]
-    assert any("not sent" in n.text() for n in knows)  # waits behind the failing delivery
     assert all('class="chart' in p and re.search(r'class="strip\b', p) for p in pages)
     assert all(re.search(r'class="strip\b', c) for c in checks)
 
@@ -287,7 +287,7 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path: 
         "end": 400_000,
         "note": None,
     }
-    html = episode_page(found, chart)
+    html = episode_page(found, chart, unsent=())
     for svg in [n for n in tree(html).tagged("svg") if "chart" in n.classes()]:
         groups = [g.classes() for g in svg.tagged("g")]
         assert sum("threshold" in c for c in groups) == 2
@@ -319,7 +319,7 @@ def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_n
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
     assert found is not None
     assert found["closed"] is not None
-    html = episode_page(found, CHART)
+    html = episode_page(found, CHART, unsent=())
     page = tree(html)
     [h1] = page.tagged("h1")
     assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["closed"]
@@ -344,7 +344,7 @@ def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_nam
     """Without a legend, a PENDING segment says what it is itself: its title
     names its state."""
     found = fixture_evidence(("ok", "pending", 100), ("pending", "firing", 200))
-    page = tree(episode_page(found, CHART))
+    page = tree(episode_page(found, CHART, unsent=[found["opened"]["lsn"]]))
     assert page.having("data-legend") == []
     pending = 0
     for strip in strips(page.by_id("strip")):
@@ -437,6 +437,11 @@ def hostile_store(data: Path, text: str) -> None:
         store.append(B, 3_000, 0.97)
 
 
+def not_sent(view: ShardView, check: str) -> set[tuple[str, int]]:
+    """`check`'s episodes not sent, as its page is given them."""
+    return {(e.group_key, e.opening_lsn) for e in view.episodes(check) if view.unsent(e)}
+
+
 def all_pages(data: Path) -> list[str]:
     with explored(data, shard_config(hot())) as explorer:
         view = explorer.view
@@ -444,14 +449,14 @@ def all_pages(data: Path) -> list[str]:
         for name in view.checks():
             answer = check(view, name, explorer.definition)
             assert answer is not None
-            html = check_page(answer)
+            html = check_page(answer, unsent=not_sent(view, name))
             assert html is not None
             out.append(html)
             for e in view.episodes(name):
                 found = evidence(view, name, e.group_key, e.opening_lsn, explorer.definition)
                 assert found is not None
                 chart: ChartAnswer = {**CHART, "series": found["group"], "note": HOSTILE}
-                out.append(episode_page(found, chart))
+                out.append(episode_page(found, chart, unsent=view.unsent(e)))
     return out
 
 
@@ -512,7 +517,7 @@ _FIXED = {
     *("firing", "quarantine", "ended", "caught_up", "audit_problem", "series_problem"),
     *("poller_failure", "data", "sample", "check_quarantined", "quarantined", "x"),
     *("audit_doubt", "series_doubt"),
-    *("delivery_failing", "wall", "notification", "position", "offset", "index"),
+    *("delivery_failed", "wall", "notification", "position", "offset", "index"),
 }
 
 
@@ -525,14 +530,14 @@ def test_every_key_of_the_reader_fixture_is_a_fixed_text() -> None:
 
 
 def test_every_fixed_text_of_the_failing_fixture_is_a_fixed_text() -> None:
-    """The draws that once failed, pinned: `text="delivery_failing"` was the
+    """The draws that once failed, pinned: `text="delivery_failed"` was the
     fixture's own kind, so the fragment's shape changed with the text (a
-    delivery_failing row is drawn as one, with its icon), not an escaping
+    delivery_failed row is drawn as one, with its icon), not an escaping
     fault; `text="index"` renamed a key of its `position` in `_plain` (a
     KeyError in the title). As with `audit_doubt`, an `@example` would
     bypass the filter, so the pin is this: the failing fixture's kind, its
     clock and its keys are excluded from the texts."""
-    assert {"delivery_failing", "wall", "notification"} <= _FIXED
+    assert {"delivery_failed", "wall", "notification"} <= _FIXED
     assert {"position", "offset", "index"} <= _FIXED
 
 
@@ -578,8 +583,8 @@ def test_any_text_in_a_fragment_stays_in_its_place(text: str) -> None:
         "ended": None,
     }
     reader: Reader = {**READER, "audit_problem": text}
-    failing: DeliveryFailingRow = {
-        "kind": "delivery_failing",
+    failing: DeliveryFailedRow = {
+        "kind": "delivery_failed",
         "lsn": 3,
         "at": 4,
         "clock": "wall",
@@ -641,7 +646,7 @@ def _placed(
         | ScrapingLeaderEntry
         | ScrapersConfigEntry
         | CheckQuarantinedEntry
-        | DeliveryFailingEntry
+        | DeliveryFailedEntry
         | DeliveryRestoredEntry,
         tuple[int, int],
     ]
@@ -658,11 +663,11 @@ def test_a_restored_delivery_changes_only_the_problems_and_the_timeline() -> Non
     view, rows = folded(
         config(1, "cpu@v1"),
         firing(2),
-        DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30)),
+        DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30)),
         DeliveryRestoredEntry(4, DeliveryRestored(40)),
     )
-    # The alert it blocked is notified now: its row (✓) and its check's count
-    # (1 of 1 notified) change with the banner.
+    # The alert it blocked is sent now: its row (✓) and its check's count
+    # (1 of 1 sent) change with the banner.
     sent = sections_in(delta_fragments(view, rows))
     assert {"lsn", "problems", "problem-count", "+timeline-rows", "open-alerts", "checks"} <= sent
 
@@ -671,7 +676,7 @@ def test_a_decision_changes_the_alerts_and_checks_and_no_timeline_row() -> None:
     view, rows = folded(config(1, "cpu@v1"), firing(2))
     sent = sections_in(delta_fragments(view, rows))
     # The banners may come with it (a decision while a delivery fails is one
-    # more not notified); no timeline row does.
+    # more not sent); no timeline row does.
     assert (
         {"lsn", "open-alerts", "checks"}
         <= sent

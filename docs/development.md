@@ -52,7 +52,7 @@ as above, on every push to `master` and on pull requests (ADR 0052).
 | Suite | In the container (`gates`, `dev`) | CI |
 | --- | --- | --- |
 | The gates: `pytest` over the suite without the fuzzer, then over the fuzzer (ADR 0076), `ruff` (its rule families: ADR 0071), `mypy` (ADR 0068), `vulture` (ADR 0069) | yes, `gates` | `test` job, same image |
-| `-m process`, the end-to-end test of `ingest`, `query` and `deliver` included | yes, `dev` | `test` job, same image |
+| `-m process`, the end-to-end test of `ingest`, `query` and `deliver` and the gateway before `ingest` included | yes, `dev` | `test` job, same image |
 | The deep profile | yes, `dev` | nightly, `deep`, same image |
 | `-m timelapse`, in the final review of a branch | yes, `dev` | nightly, `timelapse`, same image |
 | `-m js` | no: the image has no node and no Chrome | `js` job, runner's CPython |
@@ -222,12 +222,13 @@ or harness, or the corpora
 Four more markers are left out of the plain run too:
 
 - `process` starts and kills real `python -m gregoreo` processes:
-  `ingest`, `query` and `deliver` (about 30 s):
+  `ingest`, `query`, `deliver` and `gateway`:
   `uv run pytest -m process --no-cov`. CI runs it, in the gates' image.
-  Its end-to-end test (`tests/test_end_to_end.py`) runs all three on one
-  host: samples enter `ingest` by remote write, `query` shows the alert,
+  Its end-to-end test (`tests/test_end_to_end.py`) runs all four on one
+  host: samples enter the `gateway` by remote write, `query` shows the alert,
   and `deliver`'s journal is read back, also after a restart and after a
-  torn last line.
+  torn last line. `tests/test_gateway_process.py` runs the gateway before an
+  `ingest` that is killed and stopped.
 - `js` runs the status page's script (`gregoreo/query/adapters/http/static/shard.js`)
   in node, through `tests/js/shard_harness.js`: the stale older page rule
   against the Python one, and the listeners each request leaves (about
@@ -302,7 +303,8 @@ Poll above runs in gregoreo's own process, so it models *when* a poller
 looks (outcomes and data-time delay), not what polling costs. For cost, `stack` runs the
 real competitor: VictoriaMetrics and vmalert as native processes (pinned,
 checksum-verified binaries, downloaded to `bench/.tools/` on first use),
-against gregoreo as its own process. Both are fed the same scrapes the way
+against gregoreo's two: `ingest` and the `gateway` that takes its HTTP.
+Every figure covers both processes of either stack. Both are fed the same scrapes the way
 production feeds them: Prometheus remote write (snappy, at most 2,000
 samples per request, one request at a time) to `/api/v1/write`:
 
@@ -351,8 +353,9 @@ read, so a run prints the same JSON on any machine.
 
 ### The same samples by remote write and by the port
 
-Where `ingest`'s CPU goes on a remote write (ADR
-[0014](adr/0014-alerting-cost-against-a-real-stack.md), "Where ingest's CPU goes"),
+Where the CPU of the `gateway` and `ingest` goes on a remote write (ADR
+[0014](adr/0014-alerting-cost-against-a-real-stack.md), "Where ingest's CPU goes", and its
+amendment "The gateway in the benchmarks"),
 then what the same samples cost through the ingest port (ADR
 [0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md), "Measured through the
 port"):

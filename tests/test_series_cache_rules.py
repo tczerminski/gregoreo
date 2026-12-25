@@ -50,6 +50,7 @@ from gregoreo.query.application.series_feed import (
     Rolled,
 )
 from gregoreo.query.application.single_flight import Flights
+from tests.audit_entries import delivery
 from tests.background import in_background
 from tests.test_broad_handlers import Dies
 
@@ -255,7 +256,7 @@ def test_retention_drops_a_segment_and_says_so() -> None:
 def test_events_that_change_no_series_change_nothing() -> None:
     script, cache = _scripted()
     before = _points(cache, "a")
-    script.queued = [Recorded(160, Delivered(5, ()))]
+    script.queued = [Recorded(160, Delivered((delivery(5),)))]
     cache.poll()
     assert _points(cache, "a") == before
 

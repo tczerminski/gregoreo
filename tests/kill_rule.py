@@ -9,8 +9,12 @@ is the third. The rule:
 - every batch that got a 204 is present, unless retention may have deleted
   it: then it is stamped before the TTL, and the missing ones are a prefix;
 - nothing that was never sent appears;
-- the one batch in flight at the kill, whose answer was lost, may be
-  present or absent.
+- the one batch in flight at the kill, which got a 503, may be present or
+  absent.
+
+The sender writes to a gateway, which is not killed: it says 503 for the batch
+whose acknowledgement `ingest` died with, where a sender of `ingest`'s own would
+have heard nothing. A 503 before the kill, and no answer at all, are faults.
 
 The store runs with a retention TTL of TTL_MS and one threshold check that
 fires on every host (write_config).
@@ -24,15 +28,19 @@ from typing import Any
 
 from gregoreo.facts.domain import SeriesId
 from gregoreo.facts.domain.events import SampleAppended, SeriesDefined
-from tests.ingest_process import IngestProcess, series
+from tests.ingest_process import Gateway, IngestProcess, series
 from tests.stores import disk_events
 
 TTL_MS = 2000
+# Seconds the sender waits for an answer. Longer than the 10 s the gateway gives `ingest`:
+# silence is the gateway's fault. Who waits for the sender waits longer still, so that its
+# own error is the one raised.
+ANSWER_S = 15
 HOSTS = 4
 # Fires on every host from batch 1 on (batch n's value is n), and each
 # phase brings new hosts, so every run between kills writes new alert
-# transitions. With ingest's Refusing notifier they stay pending: the kills
-# land among transition audits, DeliveryFailing facts and check-state
+# transitions. With ingest's Refusing notifier they stay owed: the kills
+# land among transition audits, DeliveryFailed facts and check-state
 # snapshots at rolls, not only among samples. Options were no check (what
 # the runs had: none of those records was ever cut) or one that also
 # resolves (the values only grow, so a threshold can't, and a second check
@@ -54,14 +62,19 @@ def hosts(phase: int) -> set[str]:
 
 
 def sent_batches(
-    process: IngestProcess, phase: int, first: int, stop: threading.Event, out: dict[str, Any]
+    gateway: Gateway,
+    process: IngestProcess,
+    phase: int,
+    first: int,
+    stop: threading.Event,
+    out: dict[str, Any],
 ) -> None:
-    """Send batch after batch until stopped or the process is gone.
+    """Send batch after batch to `gateway` until stopped or `process` is killed.
 
     Batch n holds one sample per host of the phase, all with value n and one
     timestamp (wall time, so retention judges them as it would real data;
     each batch's later than the last, as one series' samples must be).
-    Anything but a lost answer (an assertion, a bug here) is raised: run it
+    Anything else (an assertion, a bug here) is raised: run it
     `in_background` and ask its future for the result, since a bare thread's
     exception would only be printed.
     """
@@ -71,9 +84,8 @@ def sent_batches(
         out["last_timestamp"] = timestamp
         batch = [series({"__name__": "load", "host": h}, timestamp, n) for h in hosts(phase)]
         out["sent"][n] = (timestamp, phase)
-        try:
-            code = process.write(batch, timeout=5)
-        except OSError:  # killed while the batch was in flight: the answer is lost
+        code = gateway.write(batch, timeout=ANSWER_S)
+        if code == 503 and process.killed:  # nobody knows whether it is written
             out["lost"].add(n)
             return
         assert code == 204, f"batch {n}: {code}"

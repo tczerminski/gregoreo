@@ -12,7 +12,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.problems import Problem
+
+# The most bytes a BODY may have. It bounds the buffer of a connection, and how
+# long one client's frame keeps `ingest` from the others. Here, not in the codec: a
+# client's domain cuts its facts into frames by it.
+MAX_LENGTH = 262_144
 
 
 class EndCode(IntEnum):
@@ -148,15 +154,15 @@ class ProblemClosed:
     fact: int
 
 
-@dataclass(frozen=True, slots=True)
-class Owed:
-    """OWED: how many notifications are decided and not yet delivered, and the
-    oldest one's fact (0 when there is none)."""
-
-    count: int
-    oldest: int
-
-
+# OWED carries an `Owed.Summary`, and has no class of its own here: the count and the
+# oldest fact are the machine's to say, and a frame called `Owed` would be a second thing
+# of that name.
 type Frame = (
-    Samples | LabelledSamples | Acknowledged | StreamEnded | ProblemOpen | ProblemClosed | Owed
+    Samples
+    | LabelledSamples
+    | Acknowledged
+    | StreamEnded
+    | ProblemOpen
+    | ProblemClosed
+    | Owed.Summary
 )

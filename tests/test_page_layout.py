@@ -1238,7 +1238,9 @@ def _alert_pages(board: Board, tmp_path: Path) -> list[tuple[EvidenceAnswer, str
         "beyond_retention": False,
         "note": None,
     }
-    return [(a["evidence"], a["html"]) for a in board.alerts] + [(two, episode_page(two, chart))]
+    return [(a["evidence"], a["html"]) for a in board.alerts] + [
+        (two, episode_page(two, chart, unsent=()))
+    ]
 
 
 def test_an_alert_page_sets_its_episode_timeline_beside_the_checks_definition(

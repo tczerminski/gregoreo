@@ -474,7 +474,7 @@ def test_a_quarantined_checks_alert_is_firing_its_marker_beside_the_checks_name(
     item says `firing` alone, the check's own badge in the page's h1
     saying `quarantined`."""
     status = tree(board.status_html)
-    rows = status.by_id("open-alerts").having("data-notified")
+    rows = status.by_id("open-alerts").having("data-sent")
     _, check_html = board.checks["nanny"]
     check_page = tree(check_html)
     items = check_page.by_id("episodes").having("data-episode")
@@ -536,9 +536,8 @@ def test_an_ended_quarantines_crumb_carries_no_marker(tmp_path: Path) -> None:
         _caught_up(live)
         [episode], _, _ = live.snapshot(lambda view: list(view.episodes("nanny")))
         assert episode.closed_by == "removed", episode.closed_by
-        charted = live.alert_chart("nanny", episode.group_key, episode.opening_lsn)
-        assert charted is not None
-        evidence, _ = charted
+        evidence = live.alert("nanny", episode.group_key, episode.opening_lsn)
+        assert evidence is not None
         html = _get(live, alert_href("nanny", episode.group_key, episode.opening_lsn))
     held = evidence["quarantined_since"]
     assert held is not None, held
@@ -644,7 +643,7 @@ def test_each_seam_says_a_state_of_its_own_axis(board: Board, closings: Closings
                 take(path, "alert", said(card))
             take(path, "marker", said(check_crumb(page, url.split("/")[2])))
         if url == "/":
-            for row in page.by_id("open-alerts").having("data-notified"):
+            for row in page.by_id("open-alerts").having("data-sent"):
                 take(path, "alert", [row.attrs["data-state"], *said(cell(row, "state"))])
                 take(path, "marker", said(cell(row, "name")))
     assert stray == [], sorted(set((s, v) for _, s, v in stray))
@@ -670,7 +669,7 @@ def test_every_state_value_has_its_glossary_entry(value: str | Any) -> None:
     """A word shown is a term: some entry's bold term names it with its
     exact code spelling, as a code span (`` `quarantined` ``). A term that
     merely contains the word does not count: `all_firing` is an operator,
-    `store.pending` the notifications owed, a closed segment a file."""
+    `store.owed` the notifications owed, a closed segment a file."""
     assert any(value in spans for spans in glossary_terms()), value
 
 

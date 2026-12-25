@@ -32,7 +32,7 @@ class OpenAlerts:
 
     One entry per alert (docs/adr/0028): a group of `independent_by` values,
     the empty group for a check without it. Decided means a decision the
-    store kept, delivered or still pending. Fed by the kept decisions of
+    store kept, delivered or still owed. Fed by the kept decisions of
     applied identities (live and replayed alike: a check added with
     subscribe is known to receivers only through what was delivered), by
     every Delivered, and by every check-level closing (`close`). The store
@@ -84,9 +84,10 @@ class OpenAlerts:
 
     def delivered(self, d: Delivery) -> None:
         """What receivers were told about one alert (not a closing: see `close`)."""
-        if d.group is None:
+        name = d.name
+        if name.group is None:
             raise ValueError("a closing is recorded by close(), not delivered()")
-        self._put(f"{d.check}@{d.version}", d.group, _Decided(d.lsn, d.state))
+        self._put(name.identity, name.group, _Decided(name.lsn, d.state))
 
     def close(self, identity: str, lsn: int) -> None:
         """The identity was closed at `lsn`: everything decided up to it is closed."""

@@ -26,16 +26,16 @@ from gregoreo.query.application.svg import esc
 # The newest page of rows in #timeline-rows, the older pages a
 # reader asks for in #timeline-older, and the button for the next one.
 
-RUN_KINDS = frozenset({"delivery_failing", "delivery_restored"})
+RUN_KINDS = frozenset({"delivery_failed", "delivery_restored"})
 TIMELINE_RUN = 4
-"""Rows of a failing/restored run collapsed into one: two pairs or more. One
+"""Rows of a failed/restored run collapsed into one: two pairs or more. One
 pair reads as two plain rows; past that, a flapping notifier fills the
 timeline with the same two lines."""
 
 
 def blocks(kinds: Sequence[str]) -> list[tuple[int, int]]:
     """[start, end) of each block of a list of rows, by their kinds: a run of
-    TIMELINE_RUN or more rows alternating delivery failing and restored is one
+    TIMELINE_RUN or more rows alternating delivery failed and restored is one
     block (collapsed); any other row is a block of its own."""
     out: list[tuple[int, int]] = []
     i = 0
@@ -67,11 +67,11 @@ def timeline_rows(page: TimelineAnswer) -> str:
     def _run(rows: Sequence[FactRow]) -> str:
         """A collapsed run, newest first: one line saying how many times delivery
         failed and was restored, from when to when, opening to every row."""
-        failing = sum(1 for row in rows if row["kind"] == "delivery_failing")
+        failing = sum(1 for row in rows if row["kind"] == "delivery_failed")
         first, last = rows[-1], rows[0]
         return (
             '<li class="run"><details><summary>'
-            f'<div class="what">{icon("bell-off", "problem")}delivery failing ↔ restored'
+            f'<div class="what">{icon("bell-off", "problem")}delivery failed ↔ restored'
             f" <b>×{failing}</b></div>"
             f'<div class="span">{time_html(first["at"], first["clock"])}'
             f" – {time_html(last['at'], last['clock'])}</div></summary>"

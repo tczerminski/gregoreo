@@ -143,20 +143,25 @@ ext4 ([ADR 0058](docs/adr/0058-ext4-is-the-recommended-filesystem.md)),
 recommended for gregoreo's write pattern: many small synced appends and no
 parallel writes. Nothing checks it. On macOS or
 any other system, `python -m gregoreo` refuses to start, with one line naming
-the container to run it in; with [Docker](https://docs.docker.com/get-docker/),
-replace the last line below with
+the command that runs it in containers; with [Docker](https://docs.docker.com/get-docker/),
+replace the last two lines below with
 
 ```sh
-docker compose --profile dev run --rm -p 8428:8428 dev uv run python -m gregoreo ingest --config config --data data --host 0.0.0.0
+docker compose up
 ```
 
-It runs on a copy of the checkout, so `data` lasts as long as the container.
-How to run the tests there, and which suites need CI:
+It runs `ingest`, `gateway`, `query` and `deliver`, a container each
+([ADR 0081](docs/adr/0081-compose-runs-a-container-per-process.md)). They read `config`,
+so make it first, as below: where it is missing, compose makes an empty one, and `ingest`
+runs with no checks and does not say so. They keep their data in volumes, which outlive the containers. A command that the sections
+below run on `--data data` runs there as
+`docker compose run --rm --no-deps query explain cpu_high --data /data`.
+How to run the tests in a container, and which suites need CI:
 [docs/development.md](docs/development.md).
 
 ```sh
 git clone https://github.com/tczerminski/gregoreo.git && cd gregoreo
-mkdir -p config/checks data
+mkdir -p config/checks data run
 cat > config/shard.json <<'JSON'
 {
   "retention": "15d"
@@ -172,11 +177,14 @@ cat > config/checks/cpu_high.json <<'JSON'
   "threshold": 0.9
 }
 JSON
-uv run python -m gregoreo ingest --config config --data data
+uv run python -m gregoreo ingest --config config --data data --socket run/port
+uv run python -m gregoreo gateway --socket run/port   # in a second terminal
 ```
 
-It prints `gregoreo listening on 127.0.0.1:8428`. In a second terminal,
-send one sample above the threshold and ask for the status:
+`ingest` writes the log and runs the checks. It listens on the Unix socket `run/port`
+only. `gateway` takes the HTTP of the senders and prints
+`gregoreo listening on 127.0.0.1:8428`. In a third terminal, send one sample above the
+threshold and ask for the status:
 
 ```sh
 curl --data-binary "cpu{host=\"a\"} 0.95 $(date +%s)000" http://127.0.0.1:8428/api/v1/import/prometheus
@@ -185,10 +193,10 @@ curl http://127.0.0.1:8428/status
 
 The check fired. `ingest` has no notifier yet, on purpose: the sample is
 in the log, the decision in `data/audit.log` with that sample, and the
-notification stays owed. `/status` answers 503 with `delivery_failing` and
-an `impact` of `1 notification pending, oldest from LSN …`. Nothing is
-marked delivered to nobody. The first terminal shows a WARNING, "notifier
-failed; 1 transition(s) stay pending", with a traceback: that is the
+notification stays owed. `/status` answers 503 with `delivery_failed` and
+an `impact` of `1 notification owed, oldest from LSN …`. Nothing is
+marked delivered to nobody. The terminal of `ingest` shows a WARNING, "notifier
+failed; 1 notification(s) stay owed", with a traceback: that is the
 refused delivery, as expected.
 
 To feed it real metrics, point Prometheus at it with remote write:
@@ -215,8 +223,8 @@ uv run python -m gregoreo explain cpu_high --data data
 ```
 
 ```
-check cpu_high (live), audit read to LSN 398
-e3b0c44298fc1c14  {}  opened at LSN 275 by sample, open
+check cpu_high (live), audit read to LSN 390
+e3b0c44298fc1c14  {}  opened at LSN 267 by sample, open
 ```
 
 Each line is an alert (an *episode*): its group's key, its group, what
@@ -227,30 +235,30 @@ uv run python -m gregoreo explain cpu_high --data data --config config --group e
 ```
 
 ```
-alert cpu_high{}, opened at LSN 275, open
+alert cpu_high{}, opened at LSN 267, open
 identity    cpu_high@8b615c7d2c33f3ed
 group key   e3b0c44298fc1c14
-audit       read to LSN 398
-opened      LSN 275, data time 2026-12-14T13:36:22.000Z, by sample cpu{host="a"} = 0.95
+audit       read to LSN 390
+opened      LSN 267, data time 2026-12-25T03:30:08.000Z, by sample cpu{host="a"} = 0.95
             under cpu_high@8b615c7d2c33f3ed: {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 closed      not yet
-blocked     decisions at LSN 275 wait behind the failing delivery (derived from the fact at LSN 398)
+blocked     decisions at LSN 267 wait behind the failing delivery (derived from the fact at LSN 390)
 definitions
   cpu_high@8b615c7d2c33f3ed  {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 facts
-  LSN 275  transition (cause)  data time 2026-12-14T13:36:22.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1797255382000}] drop=null
-  LSN 398  delivery_failing (cause)  wall time 2026-12-14T13:36:22.162Z  notification={"identity": "cpu_high@8b615c7d2c33f3ed", "group": {}, "lsn": 275} error="NotifierUnavailable: no notifier is configured"
+  LSN 267  transition (cause)  data time 2026-12-25T03:30:08.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1798169408000}] drop=null
+  LSN 390  delivery_failed (cause)  wall time 2026-12-25T03:30:08.724Z  notification={"identity": "cpu_high@8b615c7d2c33f3ed", "group": {}, "lsn": 267} error="NotifierUnavailable: no notifier is configured"
 deliveries  none
 pending     recorded from the next release
 ```
 
 Every line is a fact from the audit, with its LSN, or a claim derived
-from one that names it ("blocked … derived from the fact at LSN 398").
+from one that names it ("blocked … derived from the fact at LSN 390").
 `--json` prints the same answer as JSON. The same answers, live in a
 browser, as a status board: the shard's problems first with how many
-alerts they left unnotified, each check's state and history, and per
-alert why it fired, who knows, a chart of the series that decided, and
-the series phase machine sample by sample:
+notifications are owed, each check's state and history, and per alert
+whether it was sent or not sent, why it fired, who knows, a chart of the
+series that decided, and the series phase machine sample by sample:
 
 ```sh
 uv run python -m gregoreo query --data data --config config   # http://127.0.0.1:9091
@@ -263,11 +271,11 @@ answer, built once from the facts, which is the shape a planned MCP server
 will give agents ([ADR 0045](docs/adr/0045-query-process-and-explain.md);
 [docs/features.md](docs/features.md#the-shard-explorer-query-and-explain)).
 
-### Three processes on one host
+### Four processes on one host
 
-`ingest` writes, `query` answers and `deliver` hands notifications on, each
-its own process over the same data directory; the two readers open it
-read-only, without a lock, beside `ingest`. In a third terminal:
+`gateway` takes samples and reports them to `ingest`, which writes; `query`
+answers and `deliver` hands notifications on, over the same data directory. The
+two readers open it read-only, without a lock, beside `ingest`. In another terminal:
 
 ```sh
 uv run python -m gregoreo deliver --data data --journal journal.jsonl
@@ -276,7 +284,7 @@ uv run python -m gregoreo deliver --data data --journal journal.jsonl
 It appends one JSON line per alert transition and check removal in the
 audit to `journal.jsonl`, and resumes after its last complete line when restarted
 ([gregoreo/deliver/README.md](gregoreo/deliver/README.md)). The end-to-end
-path, held by the `-m process` tests: a sample enters `ingest` by remote
+path, held by the `-m process` tests: a sample enters the `gateway` by remote
 write, its check decides in the write path, `query` shows the alert with
 the LSN it opened at, and `deliver`'s journal holds the notification with
 that same LSN.
@@ -291,6 +299,7 @@ rebuilt.
 | Role | Does | Today |
 |---|---|---|
 | `ingest` | writes, runs the checks; the only WAL writer, recording the events other processes report | a command (it also delivers today) |
+| `gateway` | takes HTTP from the senders and reports their samples to `ingest` through its port | a command, the only HTTP way in ([ADR 0080](docs/adr/0080-the-gateway.md)) |
 | `verify` | reads every retained segment and checks it, read-only, beside `ingest` | a command |
 | `compact` | rewrites closed segments as `.col` | runs in a child of `ingest`; its own process is planned |
 | `query` | the shard explorer: explains alerts from the audit, with charts, as a page, an API and a live stream; later dashboards and the Prometheus query API, from its own read-optimized indexes | a command, read-only beside `ingest` ([ADR 0045](docs/adr/0045-query-process-and-explain.md)); PromQL planned |
@@ -310,12 +319,14 @@ per process, each with its own README
 ([ADR 0065](docs/adr/0065-one-directory-per-process.md)):
 [facts](gregoreo/facts/README.md) (the language they share),
 [ingest](gregoreo/ingest/README.md), [query](gregoreo/query/README.md),
-[compact](gregoreo/compact/README.md), [deliver](gregoreo/deliver/README.md) and the read-only tool
+[compact](gregoreo/compact/README.md), [deliver](gregoreo/deliver/README.md),
+[gateway](gregoreo/gateway/README.md) and the read-only tool
 [verify](gregoreo/verify/README.md).
 
 ```mermaid
 flowchart LR
-  scrapers([Prometheus / vmagent]):::actor -->|remote write| append[append_batch]:::command
+  scrapers([Prometheus / vmagent]):::actor -->|remote write| gateway[gateway]:::command
+  gateway -->|frames, on a Unix socket| append[append_batch]:::command
   subgraph ingest [ingest: writes + alerting, strict SLA]
     append --> wal[WAL: segments + catalog]:::aggregate
     wal --> checks{{"checks judge every sample in the write path"}}:::policy
@@ -364,9 +375,10 @@ Each line in detail in [docs/features.md](docs/features.md).
   ([ADR 0003](docs/adr/0003-sync-every-record-and-torn-tail-recovery.md),
   [0013](docs/adr/0013-group-commit-one-record-per-batch.md)).
 - **Remote write ingestion** from Prometheus and vmagent, decoded by hand
-  with the standard library, plus the Prometheus text format
-  ([ADR 0033](docs/adr/0033-remote-write-ingestion.md)).
-- **The ingest port**, with `--socket`: a stream of samples over a Unix domain
+  with the standard library, plus the Prometheus text format, in a process of
+  its own, the `gateway` ([ADR 0033](docs/adr/0033-remote-write-ingestion.md),
+  [0080](docs/adr/0080-the-gateway.md)).
+- **The ingest port**, the only way into `ingest`: a stream of samples over a Unix domain
   socket, by series id after the first time, acknowledged once durable
   ([protocol](gregoreo/facts/docs/port.md),
   [ADR 0079](docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md)).

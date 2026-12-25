@@ -217,7 +217,7 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
     assert (firing.state, resolved.state) == (Alert.State.FIRING, Alert.State.OK)
     # The resolve was decided by p1's sample, after p1 took over.
     [_, takeover] = [r for r in contents.events if isinstance(r.event, ScrapingLeaderChanged)]
-    assert resolved.lsn > takeover.lsn
+    assert resolved.name.lsn > takeover.lsn
     _checks_of_the_log(gregoreo, contents)
 
 

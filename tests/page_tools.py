@@ -13,8 +13,7 @@ from pathlib import Path
 from typing import Any, override
 
 from gregoreo.facts.domain import (
-    Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     RetentionForced,
     ScrapersConfigApplied,
@@ -22,8 +21,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.audit import (
     AuditEntry,
-    DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
     RetentionEntry,
@@ -259,9 +257,9 @@ EVERY_KIND: tuple[AuditEntry, ...] = (
     SegmentCompactedEntry(8, SegmentCompacted(0, 100, bytes(range(32)), 4096)),
     resolved(9),
     firing(10),
-    DeliveryFailingEntry(11, DeliveryFailing("cpu", "v1", WEB, 10, DOWN, 110)),
+    DeliveryFailedEntry(11, DeliveryFailed("cpu", "v1", WEB, 10, DOWN, 110)),
     DeliveryRestoredEntry(12, DeliveryRestored(120)),
-    DeliveredEntry(13, Delivered(12)),
+    delivered(13),
     firing(14, check="mem", version="m1"),
     quarantined(15, identity="mem@m1"),
     config(16, "cpu@v2", "mem@m1"),

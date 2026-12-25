@@ -237,7 +237,7 @@ events an operator of this version reads:
 | a decision (`AlertChanged`) | `decision` |
 | a delivery (`Delivered`), an acknowledgement (planned) | `delivery` |
 
-Problems (`CheckQuarantined`, `DeliveryFailing`, `DeliveryRestored`),
+Problems (`CheckQuarantined`, `DeliveryFailed`, `DeliveryRestored`),
 `ConfigApplied` and the phase facts (`SeriesPhaseChanged`) have a defined
 time (Section 5.2) and are valid inputs of a later operator; this version
 registers no operator over them (Appendix A.11).
@@ -328,7 +328,7 @@ Each event has one time and one clock, taken from its content:
 | decision (`SeriesPhaseChanged`, `AlertChanged`) | Section 5.6 | the clock of the deciding check's stream |
 | delivery (`Delivered`) | each delivery's `at` | `wall` |
 | acknowledgement (planned) | its `at` | `wall` |
-| problem (`CheckQuarantined`, `DeliveryFailing`, `DeliveryRestored`) | its `at` | `wall` |
+| problem (`CheckQuarantined`, `DeliveryFailed`, `DeliveryRestored`) | its `at` | `wall` |
 | `ConfigApplied`, `SeriesDropped` | its `at` | `wall` |
 
 The time of a fact with an `at` is wall time. It is never the time of

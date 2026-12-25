@@ -18,7 +18,7 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     DropReason,
@@ -41,7 +41,7 @@ from gregoreo.facts.domain.audit import (
     ConfigEntry,
     DecidingSample,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     DropCause,
     OperatorDropEntry,
@@ -94,10 +94,11 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import audit_entries as ae
 from tests import restart_tools
+from tests.audit_entries import delivered, delivery
 from tests.faults import for_each_failure
 from tests.stores import definitions, events_from, forget, log_of, whole_records
 from tests.test_drop_series import host, store_on
-from tests.test_event_log import FAILING, QUARANTINED, RESTORED
+from tests.test_event_log import FAILED, QUARANTINED, RESTORED
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -420,9 +421,9 @@ def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once() -> None:
         # uncrashed run's entries up to the log's end, no more, no fewer.
         # What the restart itself writes comes after it, and is exactly the
         # facts it wrote to its WAL past the end: at most one, delivery's
-        # transition. A DeliveryFailing if the crash took back the run's own
+        # transition. A DeliveryFailed if the crash took back the run's own
         # (its notifier is down, something is owed); a DeliveryRestored if
-        # the crash took back the run's Restored and nothing is pending.
+        # the crash took back the run's Restored and nothing is owed.
         config, end = _config_in_force(m), _wal_end(m)
         with store_on(m, Clock(1_000), config(), restart_tools.down()) as s:
             audit = list(s.audit())
@@ -432,14 +433,14 @@ def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once() -> None:
         assert len(tail) <= 1
         assert tail == [
             (
-                DeliveryFailingEntry(r.lsn, r.event)
-                if isinstance(r.event, DeliveryFailing)
+                DeliveryFailedEntry(r.lsn, r.event)
+                if isinstance(r.event, DeliveryFailed)
                 else DeliveryRestoredEntry(r.lsn, r.event)
             )
             for r in written
-            if isinstance(r.event, (DeliveryFailing, DeliveryRestored))
+            if isinstance(r.event, (DeliveryFailed, DeliveryRestored))
         ]
-        assert all(isinstance(r.event, (DeliveryFailing, DeliveryRestored)) for r in written)
+        assert all(isinstance(r.event, (DeliveryFailed, DeliveryRestored)) for r in written)
 
     assert for_each_failure(_scenario, check, deletes=True) > 50
 
@@ -449,12 +450,12 @@ def _owed_closing(m: MemoryMedium) -> None:
     deletes the drop's segment, and nothing audited after the drop.
 
     Down from the start, so delivery's problem opens at the FIRING's round,
-    before the drop: had it opened at the drop's round, its DeliveryFailing
+    before the drop: had it opened at the drop's round, its DeliveryFailed
     would be audited after the drop, and the audit would not end at it."""
     clock, notifier = Clock(1), restart_tools.Notifier()
     notifier.down = True
     with store_on(m, clock, [_hot()], notifier, segment_size=64, retention=_SHORT) as s:
-        s.append(host("a"), 1, 99.0)  # FIRING, owed: DeliveryFailing
+        s.append(host("a"), 1, 99.0)  # FIRING, owed: DeliveryFailed
         s.append(host("b"), 1, 10.0)
         s.drop_series({"host": "a"}, "decommissioned")  # its closing owed too
         for t in range(2, 40):
@@ -489,7 +490,7 @@ def test_a_drop_closing_owed_past_its_segment_restarts() -> None:
     first = _restart_owed(m)
     drop = next(e for e in first if isinstance(e, OperatorDropEntry))
     # Nothing audited after it but the deletions' facts. The restart writes
-    # no DeliveryFailing of its own though its notifier is down: the old
+    # no DeliveryFailed of its own though its notifier is down: the old
     # one's segment is gone, but the snapshot's problems say delivery's
     # problem is open.
     after = [e for e in first if drop.lsn < e.lsn < end]
@@ -581,7 +582,7 @@ def test_a_write_too_big_for_a_record_spans_several_and_reads_whole() -> None:
     assert closing.drop is not None
     assert closing.drop.note == _LONG_NOTE
     # The header, the config's write, the trigger's write, its round's
-    # (the notifier is down: DeliveryFailing), then the drop's write: the
+    # (the notifier is down: DeliveryFailed), then the drop's write: the
     # drop, its series' phase closing (out of FIRING, docs/adr/0049) and its
     # alert's closing, each with the note, in four records.
     assert len(_audit_records(m)) == 1 + 1 + 1 + 1 + 4
@@ -659,7 +660,7 @@ def test_a_write_deciding_many_alerts_adds_one_audit_record() -> None:
         before = len(_audit_records(m))
         s.append_batch([(h, 1_000, 99.0) for h in hosts])
         # The write's, then its round's: the round is a write of its own, and
-        # the notifier being down, it writes a DeliveryFailing.
+        # the notifier being down, it writes a DeliveryFailed.
         assert len(_audit_records(m)) == before + 2
         assert len(_of(s, TransitionEntry)) == 50
         before = len(_audit_records(m))
@@ -772,7 +773,7 @@ def _last_entry(
     | ScrapingLeaderEntry
     | ScrapersConfigEntry
     | CheckQuarantinedEntry
-    | DeliveryFailingEntry
+    | DeliveryFailedEntry
     | DeliveryRestoredEntry
 ):
     """The last entry of the audit's last write."""
@@ -1134,9 +1135,9 @@ def test_an_audited_closing_needs_its_drop_and_an_operator_drop_its_labels() -> 
 
 
 def test_a_delivery_round_reads_as_it_was_written() -> None:
-    delivered = Delivered(3, ())
-    [record] = write_records([DeliveredEntry(9, delivered)])
-    assert decode_write(record[1:]) == [DeliveredEntry(9, delivered)]
+    round_ = delivered(9, delivery(3), delivery(4, group=None, state=OK), delivery(5, to=()))
+    [record] = write_records([round_])
+    assert decode_write(record[1:]) == [round_]
 
 
 def _closing_body() -> bytearray:
@@ -1363,14 +1364,14 @@ def test_problem_audit_kinds_are_the_ones_the_plan_fixes() -> None:
     # Stored codes: changing one would change what an existing audit means.
     assert (
         AuditKind.CHECK_QUARANTINED,
-        AuditKind.DELIVERY_FAILING,
+        AuditKind.DELIVERY_FAILED,
         AuditKind.DELIVERY_RESTORED,
     ) == (9, 10, 11)
 
 
 _PROBLEMS = [
     *((q, CheckQuarantinedEntry) for q in QUARANTINED),
-    *((f, DeliveryFailingEntry) for f in FAILING),
+    *((f, DeliveryFailedEntry) for f in FAILED),
     *((r, DeliveryRestoredEntry) for r in RESTORED),
 ]
 
@@ -1409,11 +1410,11 @@ def test_a_quarantine_audit_entry_keeps_its_cause_nan_bit_for_bit() -> None:
             encode_body(CheckQuarantinedEntry(0, QUARANTINED[1])) + b"x",
             "trailing bytes in quarantine",
         ),
-        (AuditKind.DELIVERY_FAILING, b"\x00" * 3, "truncated delivery failing"),
+        (AuditKind.DELIVERY_FAILED, b"\x00" * 3, "truncated delivery failed"),
         (
-            AuditKind.DELIVERY_FAILING,
-            encode_body(DeliveryFailingEntry(0, FAILING[1])) + b"x",
-            "trailing bytes in delivery failing",
+            AuditKind.DELIVERY_FAILED,
+            encode_body(DeliveryFailedEntry(0, FAILED[1])) + b"x",
+            "trailing bytes in delivery failed",
         ),
         (AuditKind.DELIVERY_RESTORED, b"\x00" * 3, "truncated delivery restored"),
         (AuditKind.DELIVERY_RESTORED, b"\x00" * 9, "trailing bytes in delivery restored"),
@@ -1433,10 +1434,10 @@ def test_a_log_holding_problem_facts_recovers_with_their_audit_entries() -> None
     list(log.recover()[1])
     log.finish_recovery()
     # A quarantine failed at LSN 0, below its own (refused otherwise).
-    facts = [QUARANTINED[2], FAILING[0], RESTORED[0]]
+    facts = [QUARANTINED[2], FAILED[0], RESTORED[0]]
     recorded: list[Recorded[DomainEvent]] = [
         *log.append(QUARANTINED[2]),
-        *log.append(FAILING[0]),
+        *log.append(FAILED[0]),
         *log.append(RESTORED[0]),
     ]
     log.audit([Audited(r.lsn, r.event) for r in recorded])
@@ -1446,7 +1447,7 @@ def test_a_log_holding_problem_facts_recovers_with_their_audit_entries() -> None
     try:
         _, events = again.recover()
         assert [r.event for r in events] == facts
-        problems = CheckQuarantinedEntry | DeliveryFailingEntry | DeliveryRestoredEntry
+        problems = CheckQuarantinedEntry | DeliveryFailedEntry | DeliveryRestoredEntry
         assert [(e.lsn, e.fact) if isinstance(e, problems) else e for e in again.read_audit()] == [
             (r.lsn, r.event) for r in recorded
         ]

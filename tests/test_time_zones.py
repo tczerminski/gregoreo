@@ -73,8 +73,8 @@ import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.facts.domain import DeliveryFailing
-from gregoreo.facts.domain.audit import DeliveryFailingEntry
+from gregoreo.facts.domain import DeliveryFailed
+from gregoreo.facts.domain.audit import DeliveryFailedEntry
 from gregoreo.query.adapters.http.query_http import ASSETS
 from gregoreo.query.adapters.http.static_files import DIRECTORY, FILES
 from gregoreo.query.application.alert_page import (
@@ -227,16 +227,16 @@ def test_every_moment_on_every_page_says_its_utc_time_and_the_zone(board: Board)
     assert seen > len(board.pages()), seen
 
 
-FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30))
+FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
 
 
 def test_every_delta_says_its_moments_as_the_page_does() -> None:
     """The stream's deltas are the page's own markup: the board's sections
-    (a delivery failing, the open alert's since) and new timeline rows."""
+    (a failed delivery, the open alert's since) and new timeline rows."""
     seen = 0
     for entries in (
         (config(1, "cpu@v1"), firing(2)),
-        (config(1, "cpu@v1"), firing(2), FAILING),
+        (config(1, "cpu@v1"), firing(2), FAILED),
     ):
         fragments = delta_fragments(*folded(*entries))
         seen += assert_moments_say_utc(tree(fragments), entries[-1])

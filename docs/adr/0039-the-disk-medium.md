@@ -2,7 +2,9 @@
 
 - Status: Accepted; the macOS sync and CI removed, Linux only (0052);
   amended 2026-12-17: `cut_tail` refuses a poisoned handle too; amended
-  2026-12-22 by [0072](0072-ingest-has-one-thread.md): no writer to drain
+  2026-12-22 by [0072](0072-ingest-has-one-thread.md): no writer to drain;
+  amended 2026-12-25 by [0038](0038-problems-are-facts.md):
+  `DeliveryFailing` is now `DeliveryFailed`
 - Date: 2026-12-12
 - Refines: [0023](0023-core-first-over-a-storage-medium.md) (the disk
   medium it promised, and the crash model it is tested against),

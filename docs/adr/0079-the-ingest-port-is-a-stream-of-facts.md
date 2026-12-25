@@ -1,6 +1,8 @@
 # 79. The ingest port is a stream of reported facts
 
-- Status: Accepted; the kinds DELIVERED and DELIVERY_FAILED are planned
+- Status: Accepted; the kinds DELIVERED and DELIVERY_FAILED are planned; amended
+  2026-12-24 by [0080](0080-the-gateway.md): the order a gateway keeps, and what it looks
+  labels up by; amended 2026-12-25: HTTP is gone from `ingest`, and the port is the only way in
 - Date: 2026-12-24
 - Amends: [0037](0037-labels-normalized-at-ingest.md) (where the label rules
   live), [0044](0044-the-check-language-and-the-config-compiler.md)
@@ -319,3 +321,16 @@ by `append_batch`, byte for byte. `tests/test_port_connection.py` takes each ste
 connection's life. `tests/test_port_ends.py` ends streams in every way, a death before any
 acknowledgement among them, and reports again what was not settled.
 `tests/test_port_process.py` does it with a real `ingest` that is killed.
+
+## Amended 2026-12-25: the port is the only way in
+
+HTTP is gone from `ingest`; the gateway takes it (ADR [0080](0080-the-gateway.md)). In this
+record that changes:
+
+- `--socket` is required, and `ingest` has no `--host` and no `--port`. A default path was the
+  option. It would let a sender's setup from before start an `ingest` that nobody reaches,
+  without a word.
+- A round of the loop is one frame per client and one step of the compaction. The loop is in
+  `gregoreo/ingest/adapters/port/serving.py`, beside `PortServer`, and takes it by its own
+  type: `IngestPort` is gone.
+- "Two ways in, for now" no longer holds: no slow HTTP sender holds up the port's clients.

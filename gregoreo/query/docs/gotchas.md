@@ -395,7 +395,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   page's: its trim carries `<li hx-swap-oob="delete" id="f-<lsn>-<index>">` for
   the rows the shard timeline pushed out, and an alert page's episode
   timeline uses the same `f-<lsn>-<index>` ids, so an open alert's page lost a
-  fact row (a delivery failing, the who knows card's evidence) once 50
+  fact row (a failed delivery, the who knows card's evidence) once 50
   newer facts arrived. The page only listens: an element with
   `hx-trigger="sse:delta"` and no request attribute (`hx-get` and the
   like) gets the message as events (`sse:delta`, then `htmx:sseMessage`,
@@ -433,7 +433,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 
 - **You might expect:** every audit entry on the status page.
 - **What happens:** it lists facts that belong to no one check or alert (scraping facts,
-  delivery failing and restored, drops, retention, compaction, a config
+  delivery failed and restored, drops, retention, compaction, a config
   that changes no check). A transition or a quarantine is on its check's
   page and card. The list holds the newest 50; "older" loads the next 50
   below. When new rows push rows out of the live 50, the loaded older pages
@@ -447,6 +447,27 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   and a page left open for days must not grow without bound.
 - **Where:** `gregoreo/query/application/fragments.py` (`PAGE_ROWS`,
   `delta_fragments`'s `_timeline_delta`, `timeline_page`), `gregoreo/query/adapters/http/static/shard.js`.
+
+### An alert can read "not sent ✗" while nothing is wrong with delivery
+
+- **You might expect:** "not sent ✗" only under a "delivery failed" banner.
+- **What happens:** an alert reads so from its decision until a `Delivered`
+  names it. With no problem open that is the moment before its delivery is
+  recorded, or a shard where nothing delivers: whoever would report a failure
+  is not running. The evidence's `blocked_by` is null then.
+- **And for good:** an alert that a quarantine superseded before it was delivered
+  reads so though the banner counts nothing owed. It is owed no more, and nobody
+  was told of it.
+- **But:** a marble diagram keeps `●` for an opening that a closing superseded, though
+  no `Delivered` names it: the closing says all a receiver still needs. `●` says
+  that the alert went firing.
+- **Why:** an episode is not sent when a decision of it is owed or its latest one has
+  no whole `Delivered`, on every page alike. `blocked_by` only says why a decision
+  waits, and with no open problem there is no fact to name.
+- **Where:** `ShardView.unsent` in
+  `gregoreo/query/domain/shard_view.py`, `blocked_by` in
+  `gregoreo/query/application/evidence.py`, ADR
+  [0045](../../../docs/adr/0045-query-process-and-explain.md) ("Notifications owed").
 
 ### A firing duration moves only when a sample arrives
 

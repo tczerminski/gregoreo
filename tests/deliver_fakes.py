@@ -25,8 +25,8 @@ import builtins
 import errno
 from typing import IO, Any
 
+from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
-from gregoreo.deliver.domain.owed import AuditedNotification, AuditPosition
 from gregoreo.facts.domain import DeliveryRestored, Labels
 from gregoreo.facts.domain.audit import (
     AuditEntry,
@@ -36,6 +36,7 @@ from gregoreo.facts.domain.audit import (
     TransitionEntry,
 )
 from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.owed import AuditedNotification
 
 SCRIPTED_PROBLEM = "audit.log damaged (scripted)"
 
@@ -158,6 +159,7 @@ class _HalfWriting:
 
 # --- entries, as the audit holds them -------------------------------------------
 
+VERSION = "943957419da6c4e1"
 TEMP_A = Labels.of({"__name__": "temp", "host": "a"})
 NO_GROUP = Labels.of({})
 
@@ -176,7 +178,7 @@ def transition(
     return TransitionEntry(
         lsn,
         check,
-        "943957419da6c4e1",
+        VERSION,
         group,
         other,
         to,
@@ -188,7 +190,7 @@ def transition(
 
 
 def removal(lsn: int, check: str = "hot") -> CheckRemovedEntry:
-    return CheckRemovedEntry(lsn, check, "943957419da6c4e1")
+    return CheckRemovedEntry(lsn, check, VERSION)
 
 
 def unowed(lsn: int) -> DeliveryRestoredEntry:

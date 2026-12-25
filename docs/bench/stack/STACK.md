@@ -29,6 +29,7 @@ Preset `stack full`, gregoreo `505f47d`, VictoriaMetrics v1.158.0, Python 3.14.4
 - **vmalert defaults.** VictoriaMetrics hides samples newer than `-search.latencyOffset` (30 s) and vmalert queries `-rule.evalDelay` (30 s) in the past, to avoid incomplete data; `latency offset 1 s` sets both to 1 s.
 - **One machine, loopback only.** A real deployment puts a network, and often more hops (vmselect, a load balancer), between vmalert and the data.
 - **gregoreo's endpoint** answers after the checks have run (one request at a time); VictoriaMetrics answers once the samples are buffered.
+- **gregoreo was one process at `9d3b8aa`.** Since then its HTTP can have a process of its own, `gateway`, and `bench stack` runs that one beside `ingest` and counts both, as it counts VictoriaMetrics and vmalert. Until a run on master replaces this report, its figures say nothing about the two.
 
 ## Charts
 

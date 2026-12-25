@@ -33,6 +33,7 @@ from gregoreo.facts.domain.checks import (
     Samples,
     SeriesPhase,
 )
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE
@@ -162,7 +163,7 @@ def _removed_while_down() -> tuple[MemoryMedium, int, tuple[Notification, ...]]:
     with open_memory_store(m, [cpu_high()], RecordingNotifier(down=True)) as s:
         fired = s.append(CPU, 1, 1.0)
     with open_memory_store(m, [], RecordingNotifier(down=True)) as s:
-        owed = s.pending
+        owed = s.owed
     assert fired is not None
     return m, fired, owed
 
@@ -192,7 +193,7 @@ def test_a_historical_closing_is_the_same_whatever_is_configured_now() -> None:
         m, _, live = _removed_while_down()
         [closing] = [t for t in live if isinstance(t, CheckRemoved)]
         with open_memory_store(m, now, RecordingNotifier(down=True)) as s:
-            replayed = [t for t in s.pending if isinstance(t, CheckRemoved)]
+            replayed = [t for t in s.owed if isinstance(t, CheckRemoved)]
         assert replayed[0] == closing, now
 
 
@@ -250,23 +251,8 @@ def test_a_closing_is_recorded_as_a_delivery_with_no_group() -> None:
     removed = configs(m)[-1].lsn
     *_, last = [r.event for r in events(m) if isinstance(r.event, Delivered)]
     # Deduplicated by (check, version, no group, lsn), like an alert's decision.
-    assert last == Delivered(
-        removed,
-        (
-            Delivery(
-                "cpu_high",
-                cpu_high().version,
-                None,
-                removed,
-                OK,
-                "alice",
-                "slack",
-                "#oncall",
-                "",
-                7,
-            ),
-        ),
-    )
+    name = NotificationName("cpu_high", cpu_high().version, None, removed)
+    assert last == Delivered((Delivery(name, OK, 7, (Receipt("alice", "slack", "#oncall"),)),))
 
 
 def test_config_applied_records_the_sha() -> None:
@@ -480,7 +466,8 @@ def test_a_closing_is_refused_as_a_delivery_and_changes_nothing() -> None:
     # delivery with no alert named.
     alerts = OpenAlerts()
     alerts.record(_decided("a", "1", "x", OK, FIRING, 10))
-    closing = Delivery("a", "1", None, 20, OK, "oncall", "log", "ops", "ref", 0)
+    receipt = Receipt("oncall", "log", "ops", "ref")
+    closing = Delivery(NotificationName("a", "1", None, 20), OK, 0, (receipt,))
     with pytest.raises(ValueError, match="close"):
         alerts.delivered(closing)
     assert alerts.open_for("a@1") == [(Labels.of({"host": "x"}), FIRING)]

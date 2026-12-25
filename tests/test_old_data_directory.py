@@ -101,7 +101,8 @@ def test_the_audit_header_carries_its_format_version() -> None:
     # own: what a reader of the audit alone refuses an unknown format by.
     from gregoreo.facts.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
 
-    assert AUDIT_FORMAT_VERSION >= 1
+    # 2 since a `Delivered` names each notification: an entry of 1 has another layout.
+    assert AUDIT_FORMAT_VERSION == 2
     assert (
         encode_audit_header(restart_tools.LOG_A)
         == struct.pack("<B", AUDIT_FORMAT_VERSION) + restart_tools.LOG_A
@@ -120,9 +121,9 @@ def test_the_audit_header_carries_its_format_version() -> None:
 def test_an_audit_of_an_unknown_format_version_is_refused() -> None:
     from gregoreo.facts.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
 
-    # Below, just above and at the top of the byte: only the one version
+    # Below, the one before, just above and at the top of the byte: only the one version
     # this code writes is read, an older number as much as a newer one.
-    unknown = (0, AUDIT_FORMAT_VERSION + 1, 255)
+    unknown = (0, 1, AUDIT_FORMAT_VERSION + 1, 255)
     for version in unknown:
         with pytest.raises(WALCorrupted, match=f"unknown audit format version {version}$"):
             decode_audit_header(

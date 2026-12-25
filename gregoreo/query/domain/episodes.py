@@ -9,8 +9,15 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Literal
 
-from gregoreo.facts.domain.audit import AuditEntry, DeliveredEntry, TransitionEntry
+from gregoreo.facts.domain.audit import (
+    AuditEntry,
+    CheckRemovedEntry,
+    DeliveredEntry,
+    TransitionEntry,
+)
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.owed import name_of
 
 type ClosedBy = Literal["sample", "drop", "removed"]
 
@@ -95,8 +102,9 @@ class Episode:
     opened it, or the one a version change continued it under (the change is
     a row in `facts`). `facts`: its transitions, the removal that closed or
     continued it, and the evidence of it (see gregoreo/query/domain/shard_view.py), in
-    audit order. `deliveries`: each Delivery of its decisions, one per entry
-    (see `ShardView.apply`'s `_deliver`). `positions` and `delivery_positions`, parallel
+    audit order. `deliveries`: each Delivery of its decisions, one receipt
+    per entry, or none in the entry of a delivery to nobody (see
+    `ShardView.apply`'s `_deliver`). `positions` and `delivery_positions`, parallel
     to them, say where each is in audit.log.
     """
 
@@ -124,6 +132,16 @@ class Episode:
     def closed_by(self) -> ClosedBy | None:
         return None if self.closing is None else self.closing[1]
 
+    @property
+    def notifications(self) -> list[NotificationName]:
+        """The names of its decisions' notifications, in audit order: at least the
+        opening's. A removal and the announcement after it share one LSN."""
+        return [
+            name_of(fact)
+            for fact in self.facts
+            if isinstance(fact, TransitionEntry | CheckRemovedEntry)
+        ]
+
 
 @dataclass(slots=True)
 class EpisodeRecord:
@@ -138,7 +156,8 @@ class EpisodeRecord:
     # and cleared together (a version change reopens it).
     closing: tuple[int, ClosedBy] | None = None
     facts: list[Held[AuditEntry]] = field(default_factory=list)
-    # Each holds its round's entry with one delivery (`ShardView.apply`'s `_deliver`).
+    # Each holds its round's entry with one delivery to one receiver
+    # (`ShardView.apply`'s `_deliver`).
     deliveries: list[Held[DeliveredEntry]] = field(default_factory=list)
 
     @property

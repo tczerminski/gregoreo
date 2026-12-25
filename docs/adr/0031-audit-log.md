@@ -7,7 +7,10 @@
   amended 2026-12-16: the audit has a format number; amended 2026-12-18
   by [0067](0067-facts-form-a-causal-dag.md): an entry holds its fact's
   cause as references plus a readable copy, one hop, of each cited fact
-  the audit does not hold (samples, wall-clock ticks)
+  the audit does not hold (samples, wall-clock ticks);
+  amended 2026-12-25 by [0038](0038-problems-are-facts.md):
+  `DeliveryFailing` is now `DeliveryFailed`;
+  amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md): format 2
 - Date: 2026-12-11
 - Refines: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (a second stateful file, derived from the WAL and never deleted),
@@ -401,3 +404,10 @@ audit is scanned (smaller, but a reader of the audit alone would still
 report damage). The number also serves the hash-linked chunks above,
 which change the format again. Cost: one byte per audit, and every
 position in it (an evidence row's `offset`) one byte further on.
+
+## Amendment (2026-12-25): format 2
+
+The body of a `Delivered` names its notifications and has no position (ADR
+[0082](0082-delivered-names-its-notifications.md)), so `AUDIT_FORMAT_VERSION` is 2. An audit of
+format 1 is refused by its number, by a start, by `verify` and by a follower. The body is the
+WAL's payload, as before, so there is still one codec for both.

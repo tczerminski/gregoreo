@@ -23,7 +23,7 @@ once; read with the config that defines that very version. The head of the
 answer and its first fact:
 
     {
-      "lsn": 644,
+      "lsn": 631,
       "check": "hot",
       "version": "fd981b52d3db3b2d",
       "identity": "hot@fd981b52d3db3b2d",
@@ -31,7 +31,7 @@ answer and its first fact:
       "facts": [
         {
           "kind": "transition",
-          "lsn": 271,
+          "lsn": 263,
           "at": 1765000000000,
           "clock": "data",
           "role": "cause",
@@ -56,8 +56,8 @@ the fact to this episode:
 
 - `"cause"`: because of this alert. It names it (its transitions, its
   removal, the config of its version change, a quarantine of its identity,
-  a DeliveryFailing naming one of its decisions) or ends a problem that
-  named it (the DeliveryRestored after that DeliveryFailing).
+  a DeliveryFailed naming one of its decisions) or ends a problem that
+  named it (the DeliveryRestored after that DeliveryFailed).
 - `"context"`: because it happened while the alert was open. A scraping leader
   change joins every open episode of the shard; it is often why an alert
   closed, but it is about none of them.
@@ -84,13 +84,14 @@ from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.status_json import ProblemRow, problem_object
 from gregoreo.query.application.facts import (
+    NOBODY,
     Change,
     CheckQuarantinedRow,
     CheckRemovedRow,
     Clock,
     ConfigAppliedRow,
     DeliveredRow,
-    DeliveryFailingRow,
+    DeliveryFailedRow,
     DeliveryRestoredRow,
     Difference,
     DropObject,
@@ -182,7 +183,8 @@ class BlockedBy(TypedDict):
 
 
 class EpisodeDelivery(TypedDict):
-    """A delivery of one of an episode's decisions (`evidence`'s `_delivery`)."""
+    """What one receiver was told of one of an episode's decisions (`evidence`'s
+    `_delivery`); of a delivery to nobody, one row with no receiver (`NOBODY`)."""
 
     lsn: int
     at: int
@@ -237,7 +239,7 @@ type EpisodeFact = (
     | ScrapingLeaderChangedRow
     | ScrapersConfigAppliedRow
     | CheckQuarantinedRow
-    | DeliveryFailingRow
+    | DeliveryFailedRow
     | DeliveryRestoredRow
 )
 """A row among an episode's facts: a config there is an EpisodeConfigRow."""
@@ -343,9 +345,10 @@ def evidence(
         return None
 
     def _delivery(entry: DeliveredEntry, position: Position) -> EpisodeDelivery:
-        # The fold holds each delivery in an entry of its own round
+        # The fold holds each receipt in an entry of its own round
         # (`ShardView.apply`'s `_deliver`).
         [delivery] = entry.delivered.deliveries
+        [receipt] = delivery.receipts or (NOBODY,)
         return {
             "lsn": entry.lsn,
             "at": delivery.at,
@@ -354,13 +357,13 @@ def evidence(
             # At least once: where each round that sent it again is ("paged
             # twice"), read back from the file like any position.
             "also_at": [{"offset": offset, "index": index} for offset, index in position.also_at],
-            "decision_lsn": delivery.lsn,
-            "identity": identity_of(delivery.check, delivery.version),
+            "decision_lsn": delivery.name.lsn,
+            "identity": delivery.name.identity,
             "state": delivery.state.value,
-            "recipient": delivery.recipient,
-            "channel": delivery.channel,
-            "target": delivery.target,
-            "reference": delivery.reference,
+            "recipient": receipt.recipient,
+            "channel": receipt.channel,
+            "target": receipt.target,
+            "reference": receipt.reference,
         }
 
     def _identities() -> list[str]:
@@ -522,7 +525,7 @@ def _closed(episode: Episode) -> Closed | None:
     if episode.closed_by is None:
         return None
     # The closing fact: the transition or removal at the closing LSN. Not
-    # simply the last fact: a closed episode still takes the DeliveryFailing
+    # simply the last fact: a closed episode still takes the DeliveryFailed
     # that names its closing decision, and the DeliveryRestored after it.
     # Searched from the end, where it is; a removal and a transition never
     # share a closing LSN (a version change at a removal's LSN reopens it).
@@ -582,47 +585,33 @@ def quarantined_since(episode: Episode) -> QuarantinedSince | None:
 
 
 def blocked_by(view: ShardView, episode: Episode) -> BlockedBy | None:
-    """Derived: the episode's decisions that wait behind the open delivery problem.
+    """Derived: the episode's decisions that wait behind the open delivery problem:
+    all of its that are owed while the problem is open.
 
-    Delivery is in LSN order and stops at the first failure (ADR 0006), so
-    while the problem is open every notification from the failing one's LSN
-    on is still owed: a decision of this episode at or after it with no
-    delivery recorded is blocked. Below it, it went out, possibly to nobody
-    (a round that sends to nobody records no Delivery), so "no delivery" alone
-    would be no evidence. The failing notification may be another alert's:
-    the claim then names a fact this episode does not hold, which is why it
-    names it.
+    What is owed is the view's to say (`Owed`), not this claim's: "no delivery" alone
+    would be no evidence, as a closing or a quarantine may have superseded the
+    decision. One from before the failing notification waits too: whoever sends says
+    which one failed, and it need not be the oldest. The failing notification may be
+    another alert's: the claim then names a fact this episode does not hold, which is
+    why it names it.
 
-    `fact` is the DeliveryFailing's LSN, which is also the problem's id
+    None while no problem is open, whatever is owed: this says why a decision waits,
+    and `ShardView.owed_decisions` that it does.
+
+    `fact` is the DeliveryFailed's LSN, which is also the problem's id
     (Problem.id is its opening fact's LSN), so one key names both. Options
     were a `problem` key beside it (always equal to `fact`: two keys a reader
     must check agree) or one.
-
-    What it can't tell: after the failure, a round may send the failing one
-    and stop at a later one without a new fact (only the start of a failure
-    is one); a decision sent to nobody in such a round still reads as
-    blocked here. `Delivered.up_to` would tell, and the fold doesn't fold
-    it, for the same reason `/status`'s impact (quarantined alerts, pending
-    counts) is not reproduced in these answers: those are the store's numbers now,
-    computed from its pending queue, which no fact the view keeps holds.
     """
-    # The DeliveryFailing that opened the open delivery problem, as the view
+    # The DeliveryFailed that opened the open delivery problem, as the view
     # holds it (its LSN is the problem's id); None while delivery works.
     entry = view.outage()
     if entry is None:
         return None
-    from_lsn = entry.fact.lsn
-    delivered = {(d.version, d.lsn) for e in episode.deliveries for d in e.delivered.deliveries}
-    owed = [
-        decision.lsn
-        for decision in episode.facts
-        if isinstance(decision, TransitionEntry | CheckRemovedEntry)
-        and decision.lsn >= from_lsn
-        and (decision.version, decision.lsn) not in delivered
-    ]
+    owed = view.owed_decisions(episode)
     if not owed:
         return None
-    return {"derived": True, "fact": entry.lsn, "decisions": sorted(set(owed))}
+    return {"derived": True, "fact": entry.lsn, "decisions": owed}
 
 
 # A check, the shard, the timeline.
@@ -683,12 +672,11 @@ def shard(view: ShardView) -> ShardAnswer:
     def _problem(problem: Problem) -> ProblemRow:
         """A problem as `/status` shows it, by `/status`'s own serializer (status_json):
         one problem, one shape, `cause` included. Without `impact` and `remedy`,
-        which `/status` appends: those are computed from the store's state now
-        (quarantined alerts, pending notifications), which the fold does not hold
-        (see `blocked_by`); the fact, and the alerts it blocks or holds, are what the
-        audit can show. Options were deriving them from the audit (a second
-        reading of the store's pending queue, which a restart filters and a live
-        store does not: two answers for one problem) or leaving them out (this)."""
+        which `/status` appends: a sentence each, made for an operator from the
+        store's state. Options were repeating them (an answer whose facts and
+        LSNs say the same already would hold its numbers twice, once in words)
+        or leaving them out (this): the count of what is owed is the view's
+        (`ShardView.owed`), on the status page's banner."""
         return problem_object(problem)
 
     sections: Sections = {"live": [], "quarantined": [], "dead": []}

@@ -34,7 +34,7 @@ from gregoreo.facts.domain.delivery import Delivered
 from gregoreo.facts.domain.events import (
     CheckQuarantined,
     ConfigApplied,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     ScrapersConfigApplied,
     ScrapingLeaderChanged,
@@ -230,7 +230,7 @@ class State:
                         | ScrapingLeaderChanged()
                         | ScrapersConfigApplied()
                         | CheckQuarantined()
-                        | DeliveryFailing()
+                        | DeliveryFailed()
                         | DeliveryRestored()
                         | SeriesPhaseChanged()
                         | AlertChanged()

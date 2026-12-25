@@ -1,7 +1,7 @@
 """The open problems of a store: a projection fed by the problem facts.
 
 docs/adr/0038. A problem is opened by a fact in the log (CheckQuarantined,
-DeliveryFailing) and closed by one (DeliveryRestored, or the ConfigApplied that
+DeliveryFailed) and closed by one (DeliveryRestored, or the ConfigApplied that
 drops a quarantined identity), live and on replay alike, so a restarted store
 has the problems the log says it has. Nothing here reads a clock or decides
 anything: `/status` and the audit are views of what these facts say.
@@ -14,13 +14,14 @@ from typing import Literal
 from gregoreo.facts.domain.events import (
     CheckQuarantined,
     ConfigApplied,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     ErrorValue,
     QuarantineCause,
     Recorded,
     holds,
 )
+from gregoreo.facts.domain.owed import Owed
 
 # "unknown" is made by the port's decoder only, for a problem of a kind a newer
 # `ingest` names and this client does not (gregoreo/facts/docs/port.md,
@@ -29,7 +30,7 @@ from gregoreo.facts.domain.events import (
 # go on saying that all is well), a type of its own for a problem read from the
 # port (two shapes of one thing), or this. Cost: a third value in the type, which
 # readers of a store's own problems never meet and need no case for.
-type ProblemKind = Literal["check_quarantined", "delivery_failing", "unknown"]
+type ProblemKind = Literal["check_quarantined", "delivery_failed", "unknown"]
 
 # The subject of the delivery problem: there is one notifier per store.
 NOTIFIER = "notifier"
@@ -58,34 +59,25 @@ class Problem:
 
 @dataclass(frozen=True, slots=True)
 class StatusView:
-    """What `GET /status` shows and a client of the ingest port is told, as the
-    store had it at one moment: the open problems and the numbers their impact
-    is computed from.
+    """What a client of the ingest port is told, and the gateway's `GET /status`
+    shows, as the store had it at one moment: the open problems and the numbers
+    their impact is computed from.
 
-    Built by the store (TimeSeriesStore.status_view) for each request or frame,
-    between two writes, so it is never stale and needs no word on how old it is.
-    Immutable: `quarantined_alerts` is a read-only mapping. Here, in the
-    domain, and not in ingest/adapters/remote_write/status.py next to its
-    rendering: the store builds it, and the application layer imports nothing
-    from adapters.
-
-    `durable_lsn`: the LSN of the newest durable record the store has applied
-    (an event, or a restored snapshot's segment start), -1 for an empty log.
+    Built by the store (TimeSeriesStore.status_view) for each frame, between
+    two writes, so it is never stale and needs no word on how old it is.
+    Immutable: `quarantined_alerts` is a read-only mapping.
 
     `quarantined_alerts`: per quarantined identity, its alerts still open
-    (fired, and never closed: the check is blind). `pending`: notifications not yet
-    accepted by the notifier, `oldest_pending_lsn` the first one's LSN (None
-    when none are pending).
+    (fired, and never closed: the check is blind). `owed`: how many notifications
+    are still to go out, and the oldest one's LSN.
     """
 
-    durable_lsn: int
     problems: tuple[Problem, ...]
     quarantined_alerts: Mapping[str, int]
-    pending: int
-    oldest_pending_lsn: int | None
+    owed: Owed.Summary
 
 
-type Opening = Recorded[CheckQuarantined] | Recorded[DeliveryFailing]
+type Opening = Recorded[CheckQuarantined] | Recorded[DeliveryFailed]
 
 
 class Problems:
@@ -119,7 +111,7 @@ class Problems:
     def apply(self, entry: Recorded) -> None:
         # A fact for a problem already open keeps the first: the store never
         # writes one (a quarantined check is out of dispatch, a failing
-        # delivery writes no second Failing), and the first says since when.
+        # delivery writes no second DeliveryFailed), and the first says since when.
         # Options were replacing it (a problem whose `since` moves while it
         # is open) or refusing it (raising here stops the store: Problems is
         # built in, like the registry, so its errors are fatal); refusing a
@@ -132,10 +124,10 @@ class Problems:
             earliest = self._earliest.get(identity)
             if earliest is None or entry.event.failed_lsn < earliest.event.failed_lsn:
                 self._earliest[identity] = entry
-        elif holds(entry, DeliveryFailing):
-            self._open.setdefault(("delivery_failing", NOTIFIER), entry)
+        elif holds(entry, DeliveryFailed):
+            self._open.setdefault(("delivery_failed", NOTIFIER), entry)
         elif isinstance(entry.event, DeliveryRestored):
-            self._open.pop(("delivery_failing", NOTIFIER), None)
+            self._open.pop(("delivery_failed", NOTIFIER), None)
         elif isinstance(entry.event, ConfigApplied):
             # The quarantine of an identity the config no longer runs is
             # over: the check is gone. Its quarantined alerts are closed by
@@ -173,15 +165,15 @@ class Problems:
                     stop.cause,
                 )
             return Problem(
-                entry.lsn, "delivery_failing", NOTIFIER, entry.lsn, event.at, event.error, None
+                entry.lsn, "delivery_failed", NOTIFIER, entry.lsn, event.at, event.error, None
             )
 
         openings = sorted(self._open.values(), key=lambda entry: entry.lsn)
         return tuple(_problem(entry) for entry in openings)
 
-    def delivery_failing(self) -> bool:
-        """Whether the delivery problem is open: what decides a round's fact."""
-        return ("delivery_failing", NOTIFIER) in self._open
+    def delivery_failed(self) -> bool:
+        """Whether the delivery problem is open: what decides if a delivery fact is written."""
+        return ("delivery_failed", NOTIFIER) in self._open
 
     def failed_lsn(self, identity: str) -> int | None:
         """The failed LSN in force for the identity's open quarantine, the earliest of

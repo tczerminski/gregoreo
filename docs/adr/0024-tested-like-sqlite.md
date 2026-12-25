@@ -7,7 +7,9 @@
   tried and dropped; amended 2026-12-22 by
   [0072](0072-ingest-has-one-thread.md): no test hooks in `ingest`;
   amended 2026-12-23 by [0076](0076-the-gates-run-in-parallel.md): the
-  fuzzer's file runs beside the suite, with no coverage
+  fuzzer's file runs beside the suite, with no coverage;
+  amended 2026-12-25 by [0038](0038-problems-are-facts.md):
+  `DeliveryFailing` is now `DeliveryFailed`
 - Date: 2026-12-10
 
 ## Context

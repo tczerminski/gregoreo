@@ -19,7 +19,7 @@ import pytest
 from gregoreo import ingest
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     ErrorValue,
@@ -35,6 +35,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import Check, Notification
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
     BadFrame,
@@ -43,7 +44,6 @@ from gregoreo.facts.domain.port import (
     Frame,
     LabelledSamples,
     LabelledSeries,
-    Owed,
     ProblemClosed,
     ProblemOpen,
     RefusalCode,
@@ -70,7 +70,7 @@ DISK = {"__name__": "disk"}
 SCRAPERS = ScrapersConfig()  # gregoreo_cluster, __replica__, 30 s
 AT = 1_796_997_731_000  # the wall clock of every store here, ms
 POISON = 666.0
-NOTHING_OWED = Owed(0, 0)
+NOTHING_OWED = Owed.Summary(0, 0)
 NO_FACTS = Samples(())
 
 type Pairs = Sequence[tuple[str, str]]
@@ -155,7 +155,7 @@ def _take(stream: Stream, frame: Samples | LabelledSamples) -> tuple[list[Frame]
     and the only one of its kind. Each has bytes: the codec refuses what the page does."""
     *news, last = stream.take(frame)
     assert isinstance(last, Acknowledged)
-    assert all(isinstance(f, ProblemOpen | ProblemClosed | Owed) for f in news)
+    assert all(isinstance(f, ProblemOpen | ProblemClosed | Owed.Summary) for f in news)
     for told in (*news, last):
         encode(told)
     return news, last
@@ -911,10 +911,10 @@ def _quarantine(store: TimeSeriesStore, open_alerts: int, name: str = "buggy") -
 
 
 def _outage(store: TimeSeriesStore) -> ProblemOpen:
-    """PROBLEM_OPEN of the log's newest DeliveryFailing."""
-    lsn, fact = _events(store, DeliveryFailing)[-1]
+    """PROBLEM_OPEN of the log's newest DeliveryFailed."""
+    lsn, fact = _events(store, DeliveryFailed)[-1]
     return ProblemOpen(
-        Problem(lsn, "delivery_failing", "notifier", lsn, fact.at, fact.error, None), 0
+        Problem(lsn, "delivery_failed", "notifier", lsn, fact.at, fact.error, None), 0
     )
 
 
@@ -932,7 +932,7 @@ def _lsn(store: TimeSeriesStore, labels: Mapping[str, str], time: int) -> int:
 def _same(news: list[Frame], *expected: Frame) -> None:
     """Each frame once: the open problems, then the closed ones, then what is owed. The
     order of several open ones, or of several closed ones, is left open."""
-    kinds = [ProblemOpen, ProblemClosed, Owed]
+    kinds = [ProblemOpen, ProblemClosed, Owed.Summary]
     assert [type(frame) for frame in news] == sorted(map(type, expected), key=kinds.index)
     assert sorted(map(repr, news)) == sorted(map(repr, expected))
 
@@ -978,7 +978,7 @@ def test_a_new_stream_is_told_every_open_problem_also_after_a_restart() -> None:
         outbox.down = True
         stream.take(_labelled((_host("b"), (2, 99.0)), (_host("a"), (2, 1.0), (3, POISON))))
         # Decided and not delivered: b's two alerts open, a's two resolved.
-        owed = Owed(4, _lsn(store, _host("b"), 2))
+        owed = Owed.Summary(4, _lsn(store, _host("b"), 2))
         state: list[Frame] = [
             _outage(store),
             _quarantine(store, 1),
@@ -1001,11 +1001,11 @@ def test_a_delivery_problem_opens_grows_and_closes() -> None:
         outbox.down = True
         news = _news(stream, _labelled((a, (2, 1.0))))
         oldest = _lsn(store, a, 2)
-        _same(news, _outage(store), Owed(1, oldest))
+        _same(news, _outage(store), Owed.Summary(1, oldest))
         # One more owed: the problem is the same, and is not told again.
-        assert _news(stream, _labelled((b, (2, 99.0)))) == [Owed(2, oldest)]
+        assert _news(stream, _labelled((b, (2, 99.0)))) == [Owed.Summary(2, oldest)]
         assert _news(stream, _labelled((b, (3, 99.0)))) == []
-        [(opened, _)] = _events(store, DeliveryFailing)
+        [(opened, _)] = _events(store, DeliveryFailed)
         outbox.down = False
         news = _news(stream, _labelled((b, (4, 99.0))))
         assert len(_events(store, DeliveryRestored)) == 1
@@ -1032,7 +1032,7 @@ def test_what_changed_between_two_frames_is_told_with_the_next_one_also_an_empty
         idle, busy = Stream(store), Stream(store)
         assert _news(idle) == [NOTHING_OWED]
         first = _news(busy, _labelled((_host("a"), (1, 99.0))))
-        owed = Owed(1, _lsn(store, _host("a"), 1))
+        owed = Owed.Summary(1, _lsn(store, _host("a"), 1))
         _same(first, _outage(store), owed)
         # Each is told on its own: what one was told says nothing of the other.
         _same(_news(idle, LabelledSamples(())), _outage(store), owed)
@@ -1051,7 +1051,7 @@ def test_a_problem_that_opened_and_closed_in_between_is_not_mentioned() -> None:
         store.deliver()
         assert len(_events(store, DeliveryRestored)) == 1
         assert _news(idle) == []
-        [(opened, _)] = _events(store, DeliveryFailing)
+        [(opened, _)] = _events(store, DeliveryFailed)
         _same(_news(busy), ProblemClosed(opened), NOTHING_OWED)
 
 
@@ -1060,14 +1060,14 @@ def test_a_problem_that_closed_and_opened_again_is_another_problem() -> None:
     with _open(projections=[Buggy()], notifier=outbox) as store:
         idle, busy = Stream(store), Stream(store)
         busy.take(_labelled((_host("a"), (1, 99.0))))
-        first, owed = _outage(store), Owed(1, _lsn(store, _host("a"), 1))
+        first, owed = _outage(store), Owed.Summary(1, _lsn(store, _host("a"), 1))
         _same(_news(idle), first, owed)
         outbox.down = False
         store.deliver()
         outbox.down = True
         busy.take(_labelled((_host("a"), (2, 1.0))))
         # As many owed as before, and another one the oldest.
-        now_owed = Owed(1, _lsn(store, _host("a"), 2))
+        now_owed = Owed.Summary(1, _lsn(store, _host("a"), 2))
         assert _outage(store) != first
         _same(_news(idle), ProblemClosed(first.problem.id), _outage(store), now_owed)
 
@@ -1080,7 +1080,7 @@ def test_the_alerts_a_quarantine_holds_open_are_told_again_when_their_count_chan
         store.subscribe(Buggy())
         stream = Stream(store)
         news = _news(stream, _labelled((_host("a"), (1, 99.0), (2, POISON))))
-        owed = Owed(1, _lsn(store, _host("a"), 1))
+        owed = Owed.Summary(1, _lsn(store, _host("a"), 1))
         _same(news, _quarantine(store, 0), _outage(store), owed)
         outage = _outage(store).problem.id
         outbox.down = False
@@ -1129,7 +1129,7 @@ def test_an_idle_frame_costs_the_same_however_much_is_owed() -> None:
             stream = Stream(store)
             fired = _labelled(*((_host(f"h{i}"), (1, 99.0)) for i in range(owed)))
             news = _news(stream, fired)
-            _same(news, _outage(store), Owed(owed, _lsn(store, _host("h0"), 1)))
+            _same(news, _outage(store), Owed.Summary(owed, _lsn(store, _host("h0"), 1)))
             answer, peak = traced_peak(lambda: stream.take(NO_FACTS))
             assert answer == [Acknowledged(owed, (), ())]
             return peak
@@ -1164,14 +1164,14 @@ def test_an_idle_frame_costs_the_same_however_many_alerts_a_quarantined_check_cl
 def test_the_status_of_a_healthy_store() -> None:
     with _open(projections=[Buggy()]) as store:
         store.append(_host("a"), 1, 99.0)
-        assert _status(store) == ([], {}, 0, None)
+        assert _status(store) == ([], {}, Owed.Summary(0, 0))
 
 
-def _status(store: TimeSeriesStore) -> tuple[list[Problem], dict[str, int], int, int | None]:
+def _status(store: TimeSeriesStore) -> tuple[list[Problem], dict[str, int], Owed.Summary]:
     """All of `status_view` that a stream reads."""
     view = store.status_view()
     alerts = dict(view.quarantined_alerts)
-    return list(view.problems), alerts, view.pending, view.oldest_pending_lsn
+    return list(view.problems), alerts, view.owed
 
 
 def test_the_status_holds_each_open_problem_oldest_first_and_what_is_owed() -> None:
@@ -1189,13 +1189,13 @@ def test_the_status_holds_each_open_problem_oldest_first_and_what_is_owed() -> N
         assert problems == sorted(problems, key=lambda p: p.id)
         alerts = {q.problem.subject: 2 for q in quarantines}
         # Three alerts opened and one closed, by each of two checks.
-        expected = problems, alerts, 8, _lsn(store, _host("a"), 1)
+        expected = problems, alerts, Owed.Summary(8, _lsn(store, _host("a"), 1))
         assert _status(store) == expected
     with _open(medium.crash(), checks(), Outbox(down=True)) as store:
         assert _status(store) == expected
         store.close()
     with _open(medium.crash(), checks(), Outbox()) as store:
-        assert _status(store) == (problems[1:], alerts, 0, None)
+        assert _status(store) == (problems[1:], alerts, Owed.Summary(0, 0))
 
 
 def _knows(store: TimeSeriesStore, labels: Mapping[int, Labels | None]) -> None:

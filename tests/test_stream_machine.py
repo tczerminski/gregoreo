@@ -24,7 +24,7 @@ from gregoreo import ingest
 from gregoreo.facts.domain import (
     CheckQuarantined,
     Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     Labels,
     SampleAppended,
@@ -35,13 +35,14 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Check, Notification, SeriesPhase, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.delivery import NotificationName
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
     BadFrame,
     Block,
     LabelledSamples,
     LabelledSeries,
-    Owed,
     ProblemClosed,
     ProblemOpen,
     RefusalCode,
@@ -149,8 +150,9 @@ class Told:
         self._quarantined: set[str] = set()
         # Per check, its firing series and the group each belongs to.
         self._firing: dict[str, dict[int, str]] = {i: {} for i in identities}
-        self._decided: list[int] = []  # LSN of each alert's opening or closing
-        self._delivered = -1
+        # The name of each alert's opening or closing, in order; then those delivered.
+        self._decided: list[NotificationName] = []
+        self._delivered: set[NotificationName] = set()
         self.live: dict[Labels, SeriesId] = {}  # series defined and not dropped
         # `live` as the last batch left it, before the retention its write may have run:
         # what an acknowledgement names.
@@ -166,7 +168,9 @@ class Told:
         else:
             now.pop(series_id, None)
         if before != (group in now.values()):
-            self._decided.append(lsn)
+            check, _, version = identity.rpartition("@")
+            of = Labels.of({"host": group})
+            self._decided.append(NotificationName(check, version, of, lsn))
 
     def fact(self, lsn: int, fact: Any, cause: int | None) -> None:
         match fact:
@@ -191,16 +195,16 @@ class Told:
                 )
                 if (fact.series_id in self._firing[identity]) != firing:
                     self._move(identity, cause, fact.series_id, group, firing=firing)
-            case Delivered(up_to):
-                self._delivered = up_to
+            case Delivered(deliveries):
+                self._delivered.update(d.name for d in deliveries)
             case CheckQuarantined(identity, _, at_sample, error, at):
                 self._quarantined.add(identity)
                 held = len(set(self._firing[identity].values()))
                 problem = Problem(lsn, "check_quarantined", identity, lsn, at, error, at_sample)
                 self.problems[lsn] = ProblemOpen(problem, held)
-            case DeliveryFailing(error=error, at=at):
+            case DeliveryFailed(error=error, at=at):
                 self._failing = lsn
-                problem = Problem(lsn, "delivery_failing", "notifier", lsn, at, error, None)
+                problem = Problem(lsn, "delivery_failed", "notifier", lsn, at, error, None)
                 self.problems[lsn] = ProblemOpen(problem, 0)
             case DeliveryRestored():
                 assert self._failing is not None
@@ -209,9 +213,9 @@ class Told:
                 pass  # no other fact changes what a client is told
 
     @property
-    def owed(self) -> Owed:
-        waiting = [lsn for lsn in self._decided if lsn > self._delivered]
-        return Owed(len(waiting), min(waiting, default=0))
+    def owed(self) -> Owed.Summary:
+        waiting = [name.lsn for name in self._decided if name not in self._delivered]
+        return Owed.Summary(len(waiting), min(waiting, default=0))
 
 
 @dataclass
@@ -223,12 +227,12 @@ class Client:
     known: dict[Pairs, tuple[int, int]] = field(default_factory=dict)
     replicas: dict[str, int] = field(default_factory=dict)  # sender -> its number
     problems: dict[int, ProblemOpen] = field(default_factory=dict)
-    owed: Owed | None = None
+    owed: Owed.Summary | None = None
 
     def hear(self, answer: Sequence[Any]) -> Acknowledged:
         """Take the frames of one answer; each must change what the client knew."""
         *news, ack = answer
-        kinds = [ProblemOpen, ProblemClosed, Owed]
+        kinds = [ProblemOpen, ProblemClosed, Owed.Summary]
         ranks = [kinds.index(type(frame)) for frame in news]
         assert ranks == sorted(ranks), "a problem that opens, one that closes, what is owed"
         for frame in news:
@@ -239,10 +243,10 @@ class Client:
                 case ProblemClosed(fact):
                     del self.problems[fact]
                 case _:
-                    assert isinstance(frame, Owed)
+                    assert isinstance(frame, Owed.Summary)
                     assert self.owed != frame, "told twice"
                     self.owed = frame
-        assert sum(isinstance(frame, Owed) for frame in news) <= 1
+        assert sum(isinstance(frame, Owed.Summary) for frame in news) <= 1
         assert isinstance(ack, Acknowledged)
         return ack
 

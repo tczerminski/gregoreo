@@ -12,18 +12,70 @@ today. The log has to record it when it happens.
 """
 
 from dataclasses import dataclass
+from typing import Self
 
 from gregoreo.facts.domain.checks.base import Alert, CheckRemoved, Notification
+from gregoreo.facts.domain.events import ErrorValue
 from gregoreo.facts.domain.labels import Labels
+
+_FIELD_LIMIT = 1_024  # a receipt's field, in bytes of UTF-8 (`Receipt`)
+
+
+@dataclass(frozen=True, slots=True)
+class NotificationName:
+    """What tells one notification from every other: which check, in which version,
+    decided about which group, at which fact.
+
+    A sample moves a group's alert at most once per check, a drop closes a group at most
+    once, and a config either closes a version of a check or announces it. So no two
+    notifications share a name. The state and the time follow from the name: they are what
+    the notification says, not part of what it is called.
+
+    `group` is None for a removed check's closing, which is about every group. It is never
+    the empty `Labels`: that is the one group of a check that groups by nothing.
+    """
+
+    check: str
+    version: str  # which definition of the check decided (Check.version)
+    group: Labels | None
+    lsn: int
+
+    @classmethod
+    def of(cls, notification: Notification) -> Self:
+        group = None if isinstance(notification, CheckRemoved) else notification.group
+        return cls(notification.check, notification.version, group, notification.lsn)
+
+    @property
+    def identity(self) -> str:
+        """The check that decided it, `check@version` (docs/adr/0026)."""
+        return f"{self.check}@{self.version}"
+
+    @property
+    def order(self) -> tuple[int, bool, str, tuple[tuple[str, str], ...]]:
+        """What to sort by before sending: the LSN; at one LSN closings first; then
+        `check@version`, then the group.
+
+        A total order on what a notification is, not on how it was drained: checks are
+        drained in another order live than on a replay, and the notifications of one LSN
+        would go out in another order too. Closings first, as a changed check's old
+        version has to be closed before the new one fires: a receiver that groups by the
+        check's name could close the new alert otherwise.
+        """
+        pairs = () if self.group is None else self.group.pairs
+        return (self.lsn, self.group is not None, self.identity, pairs)
 
 
 @dataclass(frozen=True, slots=True)
 class Receipt:
-    """What a notifier reports for one notification it sent.
+    """What a notifier reports for one message it sent.
 
     The notifier knows how and where it sent it. Until routing and on-call
     schedules are part of gregoreo, it also decides whom; it reports all of
     it here.
+
+    ValueError for a field over 1,024 bytes of UTF-8. The ingest port has that bound
+    (gregoreo/facts/docs/port.md, DELIVERED). It is here so that a fact can hold no
+    receipt the port could not have carried, whoever reported it.
     """
 
     recipient: str  # to whom: a person, a team, a rotation
@@ -31,65 +83,77 @@ class Receipt:
     target: str  # where: a channel name, a URL, a phone number
     reference: str = ""  # the receiving system's ID, if it gives one (for a later ack)
 
+    def __post_init__(self) -> None:
+        for field in (self.recipient, self.channel, self.target, self.reference):
+            if (size := len(field.encode())) > _FIELD_LIMIT:
+                raise ValueError(f"a receipt's field of {size} bytes, over {_FIELD_LIMIT}")
+
 
 @dataclass(frozen=True, slots=True)
 class Delivery:
-    """One notification that went out: which decision, to whom, how, where, when."""
+    """One notification that went out: which one, and who was told, how and where.
 
-    # What: (check, version, group, lsn) identifies the alert's decision (see
-    # AlertTransition), and the state it reached is kept too, so the fact
-    # reads on its own. A removed check's closing (CheckRemoved) has no
-    # group: None, and OK as the state, for every alert of the identity.
-    # Not the causing series: a delivery is about the alert, and the
-    # decision it delivered is in the log (rebuilt by replay) with its cause.
-    check: str
-    version: str  # which definition of the check decided (Check.version)
-    group: Labels | None
-    lsn: int
+    No receipts: nobody was to be told of it. It is delivered all the same, and the fact
+    says so.
+
+    `last` is False only for a leading part of a delivery whose receipts do not fit one
+    record. The log cuts it into parts, each with the same name, state and time and some
+    of the receipts. The notification is delivered once the last part is durable; a
+    leading part alone, after a crash, only says who was told by then.
+    """
+
+    name: NotificationName
+    # The state the alert reached: it follows from the name, and is kept so that the fact
+    # reads on its own. OK for a closing, which closes every alert of its check.
+    # Not the causing series: a delivery is about the alert, and the decision it
+    # delivered is in the log (rebuilt by replay) with its cause.
     state: Alert.State
-    recipient: str
-    channel: str
-    target: str
-    reference: str
-    # Wall clock, ms since the epoch: when the notifier accepted it. The
-    # only wall-clock time in a domain event so far. That is fine: this
-    # records a fact, it isn't a decision a replay makes again (checks keep
-    # deciding in data time, docs/adr/0005).
+    # Wall clock, ms since the epoch: when the notifier accepted it. That is fine: this
+    # records a fact, it isn't a decision a replay makes again (checks keep deciding in
+    # data time, docs/adr/0005).
     at: int
+    receipts: tuple[Receipt, ...]
+    last: bool = True
+
+    def __post_init__(self) -> None:
+        if self.name.group is None and self.state is not Alert.State.OK:
+            raise ValueError(f"a closing in state {self.state.name}, not OK")
 
     @classmethod
-    def of(cls, notification: Notification, receipt: Receipt, at: int) -> Delivery:
-        # A removal closes every group of its identity: it names none, and
-        # tells of each as OK.
-        return cls(
-            notification.check,
-            notification.version,
-            None if isinstance(notification, CheckRemoved) else notification.group,
-            notification.lsn,
-            Alert.State.OK if isinstance(notification, CheckRemoved) else notification.to_state,
-            receipt.recipient,
-            receipt.channel,
-            receipt.target,
-            receipt.reference,
-            at,
-        )
+    def of(cls, notification: Notification, at: int, receipts: tuple[Receipt, ...]) -> Self:
+        # A removal closes every alert of its check, so it tells of each as OK.
+        state = Alert.State.OK if isinstance(notification, CheckRemoved) else notification.to_state
+        return cls(NotificationName.of(notification), state, at, receipts)
 
 
 @dataclass(frozen=True, slots=True)
 class Delivered:
-    """Notifications that went out in one delivery round, and how far delivery got.
-
-    `deliveries` are the facts, possibly several per notification (one per
-    recipient) or none at all (one nobody is to be told about).
-    `up_to` is the position: every notification with an LSN up to it went
-    out. -1 means "no position in this record", for the leading parts of a
-    round too big for one record. On restart the highest position wins.
+    """Notifications that went out, each by its name (docs/adr/0082).
 
     At least once still holds (docs/adr/0006). A crash between notifying
-    and this record being durable means notifying again. So one
-    notification may be recorded twice; deduplicate by
-    (check, version, group, lsn, recipient, channel, target).
+    and this record being durable means notifying again. So a receiver may be told
+    twice; it deduplicates by the notification's name. The log has the name once,
+    unless a crash cut its delivery into parts: then the leading parts, and later the
+    whole delivery again.
     """
 
-    up_to: int
-    deliveries: tuple[Delivery, ...] = ()
+    deliveries: tuple[Delivery, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ReportedDelivery:
+    """What a sender reports to `ingest`: this notification went out. It has no state:
+    `ingest` knows the state from what it owes, and no reporter can get it wrong."""
+
+    name: NotificationName
+    at: int  # wall clock, as Delivery.at
+    receipts: tuple[Receipt, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ReportedFailure:
+    """What a sender reports to `ingest`: sending this notification failed."""
+
+    name: NotificationName
+    at: int  # wall clock
+    error: ErrorValue

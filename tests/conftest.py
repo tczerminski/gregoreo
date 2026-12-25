@@ -12,6 +12,7 @@ import pytest
 # (`examples`) and test them (tests/test_hypothesis_profiles.py).
 from tests.drawn_types import check_drawn_types
 from tests.hypothesis_profiles import load
+from tests.ingest_process import Gateway
 
 load()
 
@@ -86,6 +87,13 @@ def _files_closed() -> Iterator[None]:
         time.sleep(0.01)
         left = {file: path for file, path in opened().items() if file in left}
     assert not left, f"{len(left)} files left open, the first {next(iter(left.values()))}"
+
+
+@pytest.fixture
+def gateway() -> Iterator[Gateway]:
+    """A gateway process that outlives each `ingest` a test starts at its path."""
+    with Gateway() as process:
+        yield process
 
 
 # What the last tests left in reference cycles is collected while a test can

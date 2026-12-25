@@ -12,7 +12,7 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     Recorded,
@@ -116,7 +116,7 @@ class Log(ReadableLog, Protocol):
             SeriesDropped,
             ScrapersConfigApplied,
             CheckQuarantined,
-            DeliveryFailing,
+            DeliveryFailed,
             DeliveryRestored,
             SegmentCompacted,
         )
@@ -226,9 +226,11 @@ class EventLog[Encoded](Log, Protocol):
     into whatever the log stores, or raises ValueError if they can't be
     stored; `append_encoded` writes a batch of those and yields, as each part
     becomes durable, the LSN of every event. `append` writes a fact the
-    store records on its own and returns it as recorded: a delivery round
-    as one Delivered, or several if the round doesn't fit one record (all
-    but the last then carry no position, -1); a ConfigApplied as one, or
+    store records on its own and returns it as recorded: a Delivered as one,
+    or several if it doesn't fit one record, each naming some of the
+    notifications (a delivery too big for a record is cut by its receipts,
+    Delivery.last), and one no cut makes fit is ValueError before anything is
+    written; a ConfigApplied as one, or
     ValueError before anything is written if it doesn't fit; a
     RetentionForced as one, or ValueError before anything is written unless
     it names exactly the oldest closed segment in `manifest()` (which it
@@ -237,7 +239,7 @@ class EventLog[Encoded](Log, Protocol):
     SeriesDropped of some of the series, in ID order (docs/adr/0030), and a
     note too big to leave room for a single series in any record is
     ValueError before anything is written; a ScrapersConfigApplied as one; a
-    CheckQuarantined, DeliveryFailing or DeliveryRestored as one, or
+    CheckQuarantined, DeliveryFailed or DeliveryRestored as one, or
     ValueError before anything is written if it doesn't fit one record; a
     SegmentCompacted as one, or ValueError before anything is written if it
     names no closed segment of the manifest, or one compacted already, or

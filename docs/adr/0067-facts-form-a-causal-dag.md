@@ -3,7 +3,8 @@
 - Status: Accepted (direction; each fact kind implements it when it is added or
   changed); amended 2026-12-24 by
   [0079](0079-the-ingest-port-is-a-stream-of-facts.md): the port exists, and
-  "reported" is the one word for what comes through it
+  "reported" is the one word for what comes through it; amended 2026-12-25 by
+  [0082](0082-delivered-names-its-notifications.md): the delivery facts carry no cause yet
 - Date: 2026-12-18
 - Amends: [0045](0045-query-process-and-explain.md) (the answers' `"role"`
   field becomes `"relation"`, its values `"about"` and `"during"`; a
@@ -416,3 +417,16 @@ from the audit and never stored (ADR 0018).
 - Cost if wrong: if a kind turns out to need alternative causes at once,
   this ADR is superseded for it; the signature table would then gain a
   second tuple, and every answer would have to show both.
+
+## Amended 2026-12-25: the delivery facts carry no cause yet
+
+`Delivered` now names each notification, and the LSN in that name is the fact that decided it
+(ADR [0082](0082-delivered-names-its-notifications.md)). That is the reference section 8 means,
+but as payload: it has no signature and no role. The causes of `Delivered`, `DeliveryFailed` and
+`DeliveryRestored` wait until config announcements and drop closings are entries of their own.
+Until then the LSN of a config or of a drop stands for each notification it decided, and a role
+that requires a decision would find a config there.
+
+`DeliveryRestored` is caused by the `Delivered` before it, but it is an append of its own, not
+part of that record. A crash between the two leaves the problem open until the next delivery, or
+until a start that owes nothing.

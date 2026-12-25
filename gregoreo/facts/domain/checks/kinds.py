@@ -26,7 +26,7 @@ class Cause(Enum):
 
 
 # Explicit codes, not the enum's order or values, as for an alert's state
-# (STATE_CODE, checks/base.py): a stored pending notification must keep its
+# (STATE_CODE, checks/base.py): a stored notification must keep its
 # meaning when a member is renamed or reordered.
 CAUSE_CODE = {Cause.SAMPLE: 0, Cause.CONFIG: 1, Cause.SERIES_DROPPED: 2}
 CODE_CAUSE = {code: cause for cause, code in CAUSE_CODE.items()}

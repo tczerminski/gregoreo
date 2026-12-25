@@ -18,10 +18,10 @@ orders payloads by LSN too, but the codec checks on its own.
 Whatever stores the payloads (one record each, with its own CRC) owns
 detecting damage inside one; this owns the whole.
 
-Body: LSN|DELIVERED, CONFIG, CHECKS, LAST_TIMESTAMPS (each with its series'
-newest sample, if held), OPEN_ALERTS, PENDING, SCRAPERS_CONFIG, SCRAPING_LEADERS,
+Body: LSN, CONFIG, CHECKS, LAST_TIMESTAMPS (each with its series'
+newest sample, if held), OPEN_ALERTS, OWED, SCRAPERS_CONFIG, SCRAPING_LEADERS,
 PROBLEMS, MANIFEST. Every collection is a u32 count and its items, written
-sorted (pending: in decision order; the manifest: oldest segment first), and
+sorted (owed: in the order of sending; the manifest: oldest segment first), and
 the decoder refuses anything unsorted or duplicated, so decoding is exact:
 what decodes encodes back to the same payloads.
 """
@@ -36,7 +36,7 @@ from typing import Any
 from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
-    DeliveryFailing,
+    DeliveryFailed,
     Labels,
     Recorded,
     Sample,
@@ -52,16 +52,17 @@ from gregoreo.facts.domain.checks.base import (
     Notification,
 )
 from gregoreo.facts.domain.checks.kinds import CAUSE_CODE, CODE_CAUSE
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.problems import Opening
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
-    decode_delivery_failing,
+    decode_delivery_failed,
     decode_quarantine_at,
     decode_scrapers_config,
     encode_check_quarantined,
-    encode_delivery_failing,
+    encode_delivery_failed,
     encode_scrapers_config,
 )
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
@@ -76,7 +77,9 @@ from gregoreo.facts.infrastructure.wire import (
 # (docs/adr/0038), 4 since the newest samples and the manifest
 # (docs/adr/0042), 5 since a series state holds COUNT, the samples in its
 # running window (checks/series_phase_machine.py), 6 since a check's decisions are
-# entries of their sample's EVENTS record (decision_codec.py). Those two
+# entries of their sample's EVENTS record (decision_codec.py), 7 since a
+# Delivered names its notifications: record type 28, here no position after the
+# LSN, and what is owed in the order of sending (docs/adr/0082). 5 and 6
 # change no section of this codec: a check's state is bytes its own codec
 # writes inside the check section. Why bump on every format change, these two
 # included: an older snapshot is then refused by its number, plainly.
@@ -90,9 +93,8 @@ from gregoreo.facts.infrastructure.wire import (
 # second number for one job. No reader of an older version is kept (no
 # legacy formats, the project's rule); nothing is deployed, so no log with
 # one is meant to exist.
-_VERSION = 6
+_VERSION = 7
 _HEAD = struct.Struct("<BQI")  # VERSION|BODY_LENGTH|BODY_CRC32
-_POSITIONS = struct.Struct("<qq")  # LSN|DELIVERED
 _COUNT = struct.Struct("<I")
 _FLAG = struct.Struct("<B")
 _AT = struct.Struct("<q")
@@ -127,7 +129,7 @@ _ALERT = struct.Struct("<BBBqQQBd")
 # PROBLEMS: COUNT, then per open problem, ascending by LSN: LSN u64 (of the
 # fact that opened it) | RTYPE u8 | LENGTH u32, then the fact's payload as
 # its record holds it. RTYPE is the record's type (CHECK_QUARANTINED or
-# DELIVERY_FAILING): one vocabulary and one layout for a fact, in a record
+# DELIVERY_FAILED): one vocabulary and one layout for a fact, in a record
 # or a snapshot. Options were a layout of the problem's own (a second
 # encoding of the same fact, to keep in step with the first) or this.
 _PROBLEM = struct.Struct("<QBI")
@@ -174,12 +176,12 @@ def encode(snapshot: Snapshot) -> list[bytes]:
                     f"newest sample at LSN {lsn} not below its snapshot's {snapshot.lsn}"
                 )
 
-    def _encode_problem(event: CheckQuarantined | DeliveryFailing) -> tuple[int, bytes]:
+    def _encode_problem(event: CheckQuarantined | DeliveryFailed) -> tuple[int, bytes]:
         match event:
             case CheckQuarantined():
                 return RecordType.CHECK_QUARANTINED, encode_check_quarantined(event)
-            case DeliveryFailing():
-                return RecordType.DELIVERY_FAILING, encode_delivery_failing(event)
+            case DeliveryFailed():
+                return RecordType.DELIVERY_FAILED, encode_delivery_failed(event)
         raise ValueError(f"not a fact that opens a problem: {event!r}")
 
     def _encode_config() -> bytes:
@@ -229,7 +231,7 @@ def encode(snapshot: Snapshot) -> list[bytes]:
         raise ValueError(f"not a notification: {n!r}")
 
     def _encode_body() -> bytes:
-        parts = [_POSITIONS.pack(snapshot.lsn, snapshot.delivered), _encode_config()]
+        parts = [_I64.pack(snapshot.lsn), _encode_config()]
         parts.append(_COUNT.pack(len(snapshot.checks)))
         for identity, state in sorted(snapshot.checks.items()):
             parts += [encode_str(identity), _COUNT.pack(len(state)), state]
@@ -251,8 +253,9 @@ def encode(snapshot: Snapshot) -> list[bytes]:
         parts.append(_COUNT.pack(len(snapshot.open_alerts.closed)))
         for identity, lsn in snapshot.open_alerts.closed:
             parts += [encode_str(identity), _I64.pack(lsn)]
-        parts.append(_COUNT.pack(len(snapshot.pending)))
-        parts += (_encode_notification(n) for n in snapshot.pending)
+        parts.append(_COUNT.pack(len(snapshot.owed)))
+        parts += (_encode_notification(n) for n in snapshot.owed)
+        _check_owed(snapshot.owed, snapshot.lsn)
         parts += [
             encode_scrapers_config(snapshot.scrapers_config),
             _COUNT.pack(len(snapshot.scraping_leaders)),
@@ -345,11 +348,11 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
         # no value is 0.0, and a value is never NaN (a NaN sample is no sample,
         # it decides nothing: Check.apply).
         if has_value > 1:
-            raise WALCorrupted("bad value flag in a pending alert")
+            raise WALCorrupted("bad value flag in an owed alert")
         if not has_value and r.data[r.pos - len(_ZERO) : r.pos] != _ZERO:  # VALUE ends _ALERT
-            raise WALCorrupted("a value where a pending alert has none")
+            raise WALCorrupted("a value where an owed alert has none")
         if has_value and math.isnan(value):
-            raise WALCorrupted("NaN value in a pending alert")
+            raise WALCorrupted("NaN value in an owed alert")
         labels = r.labels()
         try:
             return AlertTransition(
@@ -366,21 +369,21 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
                 _cause(cause_code),
             )
         except ValueError:
-            raise WALCorrupted("a pending alert that is not as we write them") from None
+            raise WALCorrupted("an owed alert that is not as we write them") from None
 
-    def _decode_problem() -> Recorded[CheckQuarantined] | Recorded[DeliveryFailing]:
+    def _decode_problem() -> Recorded[CheckQuarantined] | Recorded[DeliveryFailed]:
         lsn, rtype, length = r.unpack(_PROBLEM)
         payload = r.raw(length)
         match rtype:
             case RecordType.CHECK_QUARANTINED:
                 return Recorded(lsn, decode_quarantine_at(lsn, payload))
-            case RecordType.DELIVERY_FAILING:
-                return Recorded(lsn, decode_delivery_failing(payload))
+            case RecordType.DELIVERY_FAILED:
+                return Recorded(lsn, decode_delivery_failed(payload))
             case _:
                 raise WALCorrupted(f"unknown problem record type {rtype} in a snapshot")
 
     # The body, in the order `encode` wrote it.
-    lsn, delivered = r.unpack(_POSITIONS)
+    (lsn,) = r.unpack(_I64)
     config = _decode_config()
 
     checks = r.items(lambda: (r.string(), r.raw(r.unpack(_COUNT)[0])))
@@ -403,8 +406,8 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     def decided() -> tuple[str, Labels, int, Alert.State]:
         identity, group = r.string(), r.labels()
         at, code = r.unpack(_DECIDED)
-        # An alert is OK or FIRING by its type: a stored 1, once pending,
-        # has no code and is refused by _state as any unknown one.
+        # An alert is OK or FIRING by its type: a stored 1 has no code and is
+        # refused by _state as any unknown one.
         return identity, group, at, _state(code)
 
     decided_entries = r.items(decided)
@@ -412,7 +415,11 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     closed = r.items(lambda: (r.string(), r.unpack(_I64)[0]))
     _strictly_ascending([identity for identity, _ in closed], "closings")
 
-    pending = r.items(_decode_notification)
+    owed = tuple(r.items(_decode_notification))
+    try:
+        _check_owed(owed, lsn)
+    except ValueError as error:
+        raise WALCorrupted(str(error)) from None
 
     scrapers_config, r.pos = decode_scrapers_config(r.data, r.pos)
     leaders = r.items(lambda: (r.string(), (r.string(), r.unpack(_LAST_SEEN)[0])))
@@ -447,8 +454,7 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     snapshot = Snapshot(
         lsn,
         dict(checks),
-        tuple(pending),
-        delivered,
+        owed,
         OpenAlertsState(tuple(decided_entries), tuple(closed)),
         {SeriesId(series_id): timestamp for series_id, timestamp, _ in timestamps},
         config,
@@ -461,6 +467,21 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     if r.pos != len(stream):
         raise WALCorrupted("trailing bytes in snapshot")
     return snapshot
+
+
+def _check_owed(owed: Sequence[Notification], lsn: int) -> None:
+    """ValueError unless `owed` is what a snapshot at `lsn` can owe: decided before it, from
+    LSN 0 on, each notification once, in the order they are sent in.
+
+    One order, so that one state has one encoding, and a start can feed it to `Owed` as it
+    stands. The encoder and the decoder both ask, so that what encodes decodes."""
+    orders = [NotificationName.of(n).order for n in owed]
+    if any(a >= b for a, b in itertools.pairwise(orders)):
+        raise ValueError("notifications owed in a snapshot not sorted or not unique")
+    if owed and owed[0].lsn < 0:
+        raise ValueError(f"a notification owed from LSN {owed[0].lsn}, below 0")
+    if owed and owed[-1].lsn >= lsn:
+        raise ValueError(f"a notification owed from LSN {owed[-1].lsn}, its snapshot at {lsn}")
 
 
 def seg_manifest_entry(

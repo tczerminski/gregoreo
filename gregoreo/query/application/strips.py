@@ -13,7 +13,7 @@ spans.
   held it,
   "removed" after a removal closed it;
 - events: the decisions (with their inputs), the deliveries (with how
-  often each went out), delivery failing and restored, quarantines, and
+  often each went out), delivery failed and restored, quarantines, and
   scraping leader changes (muted: context, not cause).
 
 Where a fact lands on a data-time axis. A transition carries data time; a
@@ -56,7 +56,7 @@ from gregoreo.query.application.evidence import (
     EvidenceAnswer,
     QuarantinedSince,
 )
-from gregoreo.query.application.fact_text import Row
+from gregoreo.query.application.fact_text import Row, receiver_words
 from gregoreo.query.application.facts import FailureObject, InputSample, LabelsObject
 from gregoreo.query.application.page_parts import ICONS, KIND_ICONS, STATE_ICONS
 from gregoreo.query.application.svg import (
@@ -467,8 +467,8 @@ def events(
             elif row["kind"] == "check_quarantined":
                 what = f"quarantined {row['identity']}: {row['error']}"
                 out.append((t, KIND_ICONS[row["kind"]], YELLOW, _fact_title(row, what), row))
-            elif row["kind"] == "delivery_failing":
-                what = f"delivery failing: {row['error']}"
+            elif row["kind"] == "delivery_failed":
+                what = f"delivery failed: {row['error']}"
                 out.append((t, KIND_ICONS[row["kind"]], PROBLEM, _fact_title(row, what), row))
             elif row["kind"] == "delivery_restored":
                 said = _fact_title(row, "delivery restored")
@@ -479,9 +479,11 @@ def events(
         for delivery in evidence["deliveries"]:
             t = decisions.get(delivery["decision_lsn"], evidence["opened"]["at"])
             times = 1 + len(delivery["also_at"])
+            receiver = receiver_words(delivery)
+            if delivery["reference"]:
+                receiver.append(f"(ref {delivery['reference']})")
             what = (
-                f"delivered {delivery['state']} to {delivery['recipient']}"
-                f" via {delivery['channel']} {delivery['target']} (ref {delivery['reference']}),"
+                f"delivered {delivery['state']} {' '.join(receiver)},"
                 f" decision LSN {delivery['decision_lsn']}"
                 + (f", sent {times} times" if times > 1 else "")
             )

@@ -11,14 +11,20 @@ with the kind, in the same change.
 """
 
 from gregoreo.facts.domain.status_json import iso_time
-from gregoreo.query.application.evidence import DeliveryRow, EpisodeConfigRow, Opened
+from gregoreo.query.application.evidence import (
+    DeliveryRow,
+    EpisodeConfigRow,
+    EpisodeDelivery,
+    Opened,
+)
 from gregoreo.query.application.facts import (
     CheckQuarantinedRow,
     ConfigAppliedRow,
     DeliveredRow,
-    DeliveryFailingRow,
+    DeliveryFailedRow,
     FactRow,
     LabelsObject,
+    RoundDelivery,
     ScrapersConfigAppliedRow,
     TransitionRow,
 )
@@ -39,7 +45,7 @@ GLYPHS: dict[str, tuple[str, str]] = {
     "scraping_leader_changed": ("⇄", "muted"),
     "scrapers_config_applied": ("⇄", "muted"),
     "check_quarantined": ("◐", "st-quarantined"),
-    "delivery_failing": ("⚠", "problem"),
+    "delivery_failed": ("⚠", "problem"),
     "delivery_restored": ("↺", "plain"),
     "delivery": ("✉", "plain"),
 }
@@ -68,6 +74,21 @@ def series_text(labels: LabelsObject) -> str:
     name = labels.get("__name__", "")
     rest = ",".join(f'{key}="{value}"' for key, value in labels.items() if key != "__name__")
     return f"{name}{{{rest}}}"
+
+
+def receiver_words(row: RoundDelivery | EpisodeDelivery) -> list[str]:
+    """Whom the delivery told, by the fields its receipt has: a sender may name nobody
+    but a webhook, and a word for a field left empty would read as a hole ("to  via").
+    "to" leads to whom, or with nobody and no channel named, to where. The reference is
+    not in it, as each caller has its own place for that; a receipt that has nothing
+    else gives no words, and one that has not even that is to nobody (facts.py,
+    `NOBODY`)."""
+    said = [f"to {row['recipient']}"] if row["recipient"] else []
+    if row["channel"]:
+        said.append(f"via {row['channel']}")
+    if row["target"]:
+        said.append(row["target"] if said else f"to {row['target']}")
+    return said if said or row["reference"] else ["to nobody"]
 
 
 def parts(row: Row) -> list[str]:
@@ -117,22 +138,21 @@ def parts(row: Row) -> list[str]:
                 parts = _then(parts, ";", [change["note"]])
         return parts
 
+    def _told(row: RoundDelivery | DeliveryRow) -> str:
+        """Who was told of which decision, or that nobody was."""
+        said = " ".join([row["state"], row["identity"], *receiver_words(row)])
+        reference = f", ref {row['reference']}" if row["reference"] else ""
+        return f"{said} (decision LSN {row['decision_lsn']}{reference})"
+
     def _delivered(row: DeliveredRow) -> list[str]:
-        said = [
-            f"{d['state']} {d['identity']} to {d['recipient']} via {d['channel']}"
-            f" {d['target']} (decision LSN {d['decision_lsn']}, ref {d['reference']})"
-            for d in row["deliveries"]
-        ]
+        said = [_told(d) for d in row["deliveries"]]
         listed = [part + ";" for part in said[:-1]] + said[-1:]
-        return [f"delivered up to LSN {row['up_to']}:", *(listed or ["to nobody"])]
+        return ["delivered:", *(listed or ["nothing"])]
 
     def _delivery(row: DeliveryRow) -> str:
         """One delivery of an episode (evidence.py's `deliveries`, given the kind
         "delivery" by the page): where it went, and how often."""
-        text = (
-            f"{row['state']} {row['identity']} to {row['recipient']} via {row['channel']}"
-            f" {row['target']} (decision LSN {row['decision_lsn']}, ref {row['reference']})"
-        )
+        text = _told(row)
         if row["also_at"]:
             text += f", sent {1 + len(row['also_at'])} times"
         return text
@@ -144,10 +164,10 @@ def parts(row: Row) -> list[str]:
             parts = _then(parts, ";", [f"on {series_text(failure['labels'])} = {failure['value']}"])
         return parts
 
-    def _failing(row: DeliveryFailingRow) -> list[str]:
+    def _failed(row: DeliveryFailedRow) -> list[str]:
         notification = row["notification"]
         return [
-            f"delivery failing at {notification['identity']} decision LSN {notification['lsn']}:",
+            f"delivery failed at {notification['identity']} decision LSN {notification['lsn']}:",
             str(row["error"]),
         ]
 
@@ -190,8 +210,8 @@ def parts(row: Row) -> list[str]:
                 return _scrapers_config(row)
             case "check_quarantined":
                 return _quarantined(row)
-            case "delivery_failing":
-                return _failing(row)
+            case "delivery_failed":
+                return _failed(row)
             case "delivery_restored":
                 return "delivery restored"
             case "delivery":  # pragma: no branch (every kind is a case)

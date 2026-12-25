@@ -24,7 +24,7 @@ from gregoreo.facts.domain.delivery import Delivered
 from gregoreo.facts.domain.events import (
     CheckQuarantined,
     ConfigApplied,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     DropReason,
@@ -317,16 +317,16 @@ class CheckQuarantinedEntry:
 
 
 @dataclass(frozen=True, slots=True)
-class DeliveryFailingEntry:
+class DeliveryFailedEntry:
     """Delivery got stuck behind a notification the notifier raised on."""
 
     lsn: int
-    fact: DeliveryFailing
+    fact: DeliveryFailed
 
 
 @dataclass(frozen=True, slots=True)
 class DeliveryRestoredEntry:
-    """Delivery works again: the problem `DeliveryFailingEntry` opened is closed."""
+    """Delivery works again: the problem `DeliveryFailedEntry` opened is closed."""
 
     lsn: int
     fact: DeliveryRestored
@@ -345,6 +345,6 @@ type AuditEntry = (
     | ScrapingLeaderEntry
     | ScrapersConfigEntry
     | CheckQuarantinedEntry
-    | DeliveryFailingEntry
+    | DeliveryFailedEntry
     | DeliveryRestoredEntry
 )

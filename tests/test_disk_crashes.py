@@ -25,6 +25,7 @@ import pytest
 from gregoreo import ingest
 from gregoreo.facts.domain import Labels, SampleAppended, SeriesDefined, SeriesDropped
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.port import LabelledSamples, LabelledSeries
 from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.segments import base_of
@@ -33,7 +34,9 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.disk_faults import ALLOCATING, CachingOps, Unsynced, for_each_syscall_failure
 from tests.explain_store import Receipts
-from tests.serving import Exited, post_body, start_serving
+from tests.port_client import StreamOver
+from tests.serving import Exited
+from tests.serving_port import serving_port
 from tests.stores import log_of, open_test_store, with_log
 from tests.test_retention import Clock
 
@@ -399,36 +402,30 @@ def test_enospc_fails_the_store_and_recovers(tmp_path: Path, *, partly: bool) ->
 
 
 def _through_ingest(journal: Journal, ops: CachingOps) -> BaseException | None:
-    """Batches 1.. as requests, as a sender's; what ended `serve`, if the log failed.
+    """Batches 1.. as frames of a client of the port; what ended `serve`, if the log failed.
     `journal.opened` is the calls made opening the store."""
     journal.reset()
     clock = Clock(1)
     with DiskMedium(ops.root, base_of, ops=ops) as m:
         store = _store(m, clock, Retention(ttl_ms=_TTL))
         journal.opened = len(ops.calls)
-        server, serving = start_serving(store)
-        url = f"http://127.0.0.1:{server.server_address[1]}"
-        for t in range(1, _LAST + 1):
-            clock.now = t
-            journal.start(("batch", t))
-            try:
-                assert post_body(url, _text(_batch(t))) == (204, "")
-            except OSError:  # no answer: the process is gone
-                server.server_close()
-                return serving.exception(10)
-            journal.done()
-        server.stop()
-        serving.result(10)
+        with serving_port(store) as served:
+            client = served.client()
+            for t in range(1, _LAST + 1):
+                clock.now = t
+                journal.start(("batch", t))
+                try:
+                    assert client.report(_frame(_batch(t))).refused == ()
+                except StreamOver:  # not acknowledged: the process is gone
+                    return served.death()
+                journal.done()
         return None
 
 
-def _text(batch: list[tuple[dict[str, str], int, float]]) -> str:
-    """The batch in the text format of http_ingest.PATH."""
-    lines = []
-    for labels, timestamp, value in batch:
-        pairs = ",".join(f'{k}="{v}"' for k, v in labels.items() if k != "__name__")
-        lines.append(f"{labels['__name__']}{{{pairs}}} {value} {timestamp}\n")
-    return "".join(lines)
+def _frame(batch: list[tuple[dict[str, str], int, float]]) -> LabelledSamples:
+    return LabelledSamples(
+        tuple(LabelledSeries(tuple(labels.items()), ((t, value),)) for labels, t, value in batch)
+    )
 
 
 @pytest.mark.parametrize(
@@ -439,7 +436,7 @@ def _text(batch: list[tuple[dict[str, str], int, float]]) -> str:
 def test_a_log_failure_fail_stops_ingest_and_recovers(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, call: str, *, partly: bool
 ) -> None:
-    # Fail-stop is the serve loop's, not the store's (http_ingest.py): the
+    # Fail-stop is the serve loop's, not the store's (port/serving.py): the
     # store raises and would take the next batch, e.g. after a refused write,
     # where nothing is wrong with the file, or after a failed sync of the
     # audit log, whose poisoned handle refuses only its own appends. Its
@@ -795,7 +792,7 @@ def _deciding_state(root: Path) -> tuple[Any, ...]:
                 [c.snapshot() for c in checks if c.name not in {n for n, _, _ in quarantined}],
                 quarantined,
                 list(s.audit()),
-                s.pending,
+                s.owed,
             )
     finally:
         m.close()
@@ -1006,7 +1003,7 @@ def _sweep_history(root: Path, ops: FileOps) -> None:
     """Two runs of the store (a restart between), each appending _SWEEP_VALUES
     one by one and dropping b once, the notifier up. Raises what the store
     raises, and makes no call after it: fail-stop is the serve loop's,
-    which ends the process at a log failure (http_ingest.py). A close after a
+    which ends the process at a log failure (port/serving.py). A close after a
     failure is allowed to fail too, and says nothing more."""
     t = 0
     for _ in range(2):

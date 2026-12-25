@@ -6,7 +6,8 @@
   amended 2026-12-12 by [0042](0042-local-recovery.md) (every deletion is
   a fact; live equals restart covers resends at the hot tail's boundary;
   a start never rolls); amended 2026-12-23 by [0074](0074-shard-not-tenant.md)
-  (the words: a TTL per shard, `shard.json`)
+  (the words: a TTL per shard, `shard.json`); amended 2026-12-25 by
+  [0072](0072-ingest-has-one-thread.md) (`durable_lsn` is gone)
 - Date: 2026-12-10
 - Refines: [0019](0019-retention-wal-truth-within-retention-history-to-plugins.md)
   (the window it speaks of, made concrete; plugins are still to come)
@@ -187,6 +188,8 @@ found by the compaction time-lapse:
   after a roll with no write since, the two differed. Now the roll advances
   `durable_lsn` to the snapshot's LSN (it is synced) and tells the writer at
   once (`on_durable`), whose next view would otherwise be the first to show it.
+  Amended 2026-12-25: `durable_lsn` is gone, with `ingest`'s `/status` (ADR
+  [0072](0072-ingest-has-one-thread.md)), and so is this advance.
 
 What stays: segment files are still deleted only at a roll, so an idle
 tenant's old segments stay on disk until its next write (docs/gotchas.md).

@@ -110,7 +110,7 @@ def test_a_batch_with_decisions_is_one_record_and_one_sync(
         Check("held", {"__name__": "cpu"}, 0.5, debounce=Samples(2)),
     ][:checks]
     path = tmp_path / str(checks)
-    # The notifier is down from the first decision on: its one DeliveryFailing
+    # The notifier is down from the first decision on: its one DeliveryFailed
     # is written before the batch measured, and no round after it writes.
     with open_disk_store(path, projections=hot, notifier=restart_tools.down()) as store:
         store.append(CPU_A, 0, 0.9)
@@ -267,8 +267,12 @@ def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path: Path) -
         (result.lsns[2], FIRING),
     ]
     delivered = [r.event for r in events(path) if isinstance(r.event, Delivered)]
-    assert (lsn := result.lsns[2]) is not None
-    assert delivered == [Delivered(lsn)]
+    # One round, so one fact: both alerts by name, told to nobody.
+    [told] = delivered
+    assert [(one.name.lsn, one.state, one.receipts) for one in told.deliveries] == [
+        (result.lsns[0], FIRING, ()),
+        (result.lsns[2], FIRING, ()),
+    ]
 
 
 def _memory_store() -> TimeSeriesStore:

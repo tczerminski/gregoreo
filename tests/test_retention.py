@@ -90,7 +90,7 @@ class Recorder:
         self.events.append(entry.event)
 
 
-_LSN_FIELDS = {"lsn", "up_to", "failed_lsn"}
+_LSN_FIELDS = {"lsn", "failed_lsn"}
 
 
 def _placed(value: object, place: dict[int, int]) -> object:
@@ -186,7 +186,7 @@ def test_retention_does_not_change_any_decision(seed: int) -> None:
         place: dict[int, int] = {}
         for i, (lsn, _) in enumerate(kept):
             place.setdefault(lsn, i)
-        # Facts name LSNs too (a delivery's up_to, each delivery's record):
+        # Facts name LSNs too (each delivery's name, a quarantine's failed LSN):
         # as places, so they compare across the two logs.
         streams.append([_placed(e, place) for _, e in kept])
         lsns.append([place[n.lsn] for n in notifier.sent])
@@ -627,7 +627,7 @@ def test_a_quiet_shard_s_closing_is_delivered_before_the_rolling_call_returns() 
             (Alert.State.FIRING, Cause.SAMPLE),
             (Alert.State.OK, Cause.SERIES_DROPPED),
         ]
-        assert s.pending == ()
+        assert s.owed == ()
 
 
 def test_a_firing_series_past_the_ttl_closes_its_alert_with_the_drop_as_cause() -> None:
@@ -733,7 +733,10 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing() 
 
     clock = Clock()
 
+    notifier = restart_tools.Notifier()
+
     def scenario(m: MemoryMedium) -> None:
+        nonlocal notifier
         clock.now = 1000
         notifier = restart_tools.Notifier(fail_on=(2,))  # the closing waits a round
         with _store(m, clock, Retention(ttl_ms=100), hot(), notifier, segment_size=64) as s:
@@ -747,11 +750,9 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing() 
         with _store(m, Clock(1201), None, hot(), restart_tools.down(), segment_size=64) as s:
             records = list(log_of(s).replay(0))
             # No check is removed here: every notification owed is a transition.
-            assert all(isinstance(n, AlertTransition) for n in s.pending)
-            owed = {
-                (n.to_state, n.cause, n.lsn) for n in s.pending if isinstance(n, AlertTransition)
-            }
-            delivered = restart_tools.snapshot_now(s).delivered
+            assert all(isinstance(n, AlertTransition) for n in s.owed)
+            owed = {(n.to_state, n.cause, n.lsn) for n in s.owed if isinstance(n, AlertTransition)}
+            sent = {(n.to_state, n.cause, n.lsn) for n in notifier.sent}
             alive = {labels for _, labels, _ in s.latest(CPU)}
         fired = [
             r.lsn
@@ -764,12 +765,12 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing() 
             (Alert.State.OK, Cause.SERIES_DROPPED),
         }
         for lsn in fired:
-            assert lsn <= delivered or (Alert.State.FIRING, Cause.SAMPLE, lsn) in owed
+            assert (Alert.State.FIRING, Cause.SAMPLE, lsn) in sent | owed
         for drop in drops:
             assert drop.event.reason is DropReason.TTL
             assert drop.event.series_ids == (SeriesId(1),)
             assert Labels.of(_host("a")) not in alive
-            assert drop.lsn <= delivered or (Alert.State.OK, Cause.SERIES_DROPPED, drop.lsn) in owed
+            assert (Alert.State.OK, Cause.SERIES_DROPPED, drop.lsn) in sent | owed
         if not drops and fired:
             assert Labels.of(_host("a")) in alive
 
@@ -920,7 +921,7 @@ def test_every_failure_around_retention_recovers_without_losing_or_inventing() -
     reference = restart_tools.Notifier(fail_on=(2,))
     appended: list[tuple[int, int]] = []
     store = _forced_run(MemoryMedium(), appended, Clock(), limit, reference)
-    decided = {restart_tools.key(n) for n in (*reference.sent, *store.pending)}
+    decided = {restart_tools.key(n) for n in (*reference.sent, *store.owed)}
     # The scenario exercises both: deletions the disk limit forced, and
     # deletions of segments past the TTL alone.
     forced = [f for f in _forced(store) if f.reason == "max_disk_bytes"]
@@ -929,16 +930,17 @@ def test_every_failure_around_retention_recovers_without_losing_or_inventing() -
     assert any(not any(f.start <= lsn < f.end for f in forced) for lsn in gone)
     returned: list[tuple[int, int]] = []
     clock = Clock()
+    notifier = restart_tools.Notifier()
     # What the scenario's store dispatched: a RetentionForced is dispatched
     # once durable, before its delete. The log alone can't say: a record
     # goes when its own segment is deleted later.
     recorder = Recorder()
 
     def scenario(m: MemoryMedium) -> None:
+        nonlocal notifier
         recorder.events.clear()
-        _forced_run(
-            m, returned, clock, limit, restart_tools.Notifier(fail_on=(2,)), recorder
-        ).close()
+        notifier = restart_tools.Notifier(fail_on=(2,))
+        _forced_run(m, returned, clock, limit, notifier, recorder).close()
 
     def check(m: MemoryMedium) -> None:
         now = Clock(clock.now)
@@ -955,8 +957,7 @@ def test_every_failure_around_retention_recovers_without_losing_or_inventing() -
                 if isinstance(r.event, SampleAppended)
             }
             logged = [r.event for r in records if isinstance(r.event, RetentionForced)]
-            owed = {restart_tools.key(n) for n in s.pending}
-            delivered = restart_tools.snapshot_now(s).delivered
+            owed = {restart_tools.key(n) for n in s.owed}
         forced = [e for e in (*recorder.events, *seen.events) if isinstance(e, RetentionForced)]
         assert set(logged) <= set(forced)
         # (1) every deletion's fact is true of the log: its range is gone,
@@ -972,11 +973,13 @@ def test_every_failure_around_retention_recovers_without_losing_or_inventing() -
         assert set(samples.values()) <= set(range(1, len(_values()) + 1))
         assert owed <= decided
         # (4) every decision of a durable sample (returned, or still in the
-        # log) is delivered or owed.
+        # log) went out or is owed. What went out is asked of the notifier: its
+        # Delivered may be gone with its segment.
+        sent = {restart_tools.key(n) for n in notifier.sent}
         durable = set(samples) | {lsn for _, lsn in returned}
         for k in decided:
             if k[3] in durable:
-                assert k[3] <= delivered or k in owed, k
+                assert k in sent | owed, k
 
     assert for_each_failure(scenario, check, deletes=True) > 40
 
@@ -1211,8 +1214,8 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         subject, reference = self.stores
         sent = [[restart_tools.plain(n) for n in notifier.sent] for notifier in self.notifiers]
         assert sent[0] == sent[1]
-        assert [restart_tools.plain(n) for n in subject.pending] == [
-            restart_tools.plain(n) for n in reference.pending
+        assert [restart_tools.plain(n) for n in subject.owed] == [
+            restart_tools.plain(n) for n in reference.owed
         ]
         assert restart_tools.checked(subject, self.given[0]) == restart_tools.checked(
             reference, self.given[1]

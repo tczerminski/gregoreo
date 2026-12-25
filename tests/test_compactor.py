@@ -1,4 +1,4 @@
-"""The Compactor: a closed segment built in a child, written between requests.
+"""The Compactor: a closed segment built in a child, written between frames.
 
 docs/adr/0040, "Who builds, who writes, who commits". The store's steps
 (begin, write, commit) are tests/test_compaction_store.py's; here the
@@ -71,8 +71,9 @@ from gregoreo.ingest.infrastructure.build_child import encode
 from gregoreo.verify import verify_log
 from tests.background import in_background
 from tests.drawn_types import rule
-from tests.ingest_process import ROOT, write
-from tests.serving import post_body, serving_store
+from tests.ingest_process import ROOT, Gateway, IngestProcess, series
+from tests.port_client import labelled
+from tests.serving_port import serving_port
 from tests.stores import (
     compact_inline,
     disk_events,
@@ -287,7 +288,7 @@ def _no_children() -> bool:
 
 def test_the_defaults() -> None:
     # The values compactor.py argues for: ten minutes for a build, a minute before a
-    # retry, 256 KiB of `.col` per gap between requests.
+    # retry, 256 KiB of `.col` per gap between frames.
     values = (compactor.TIMEOUT_S, compactor.RETRY_AFTER_S, compactor.SLICE_BYTES)
     assert values == (600.0, 60.0, 256 << 10)
 
@@ -1422,9 +1423,9 @@ def test_disk_compactor_reads_the_segment_files_of_its_directory(
     store.close()
 
 
-def test_a_build_larger_than_the_pipe_completes_while_requests_are_served(tmp_path: Path) -> None:
-    # Through HTTP, with the real child: its output, more than a pipe holds,
-    # is read as it comes, between requests.
+def test_a_build_larger_than_the_pipe_completes_while_frames_are_served(tmp_path: Path) -> None:
+    # Through the port, with the real child: its output, more than a pipe holds,
+    # is read as it comes, between frames.
     path, log_id, start = _segment(tmp_path, series=6000)
     assert len(encode(build_from_path(path, log_id, start))) > 2 * PIPE_BUFFER
     store = _disk(tmp_path)
@@ -1439,16 +1440,18 @@ def test_a_build_larger_than_the_pipe_completes_while_requests_are_served(tmp_pa
     vars(job)["close"] = closing
     col = compacted_name(start).removeprefix("wal/")
     served = 0
-    with serving_store(store, compactor=job) as (url, _, _):
+    with serving_port(store, compactor=job) as serving:
+        client = serving.client()
 
-        def compacted_after_a_request() -> bool:
+        def compacted_after_a_frame() -> bool:
             nonlocal served
             served += 1
-            assert post_body(url, f"during {served} {1000 + served}\n") == (204, "")
+            during = labelled(1000 + served, "during", value=served)
+            assert client.report(during).refused == ()
             names = _wal(tmp_path)
             return col in names and Path(path).name not in names
 
-        _until(compacted_after_a_request, "the .col")
+        _until(compacted_after_a_frame, "the .col")
         assert closes == []
     assert closes == [True]  # serve closed it as it returned
     assert _no_children()
@@ -1546,21 +1549,20 @@ def test_time_lapse_through_the_compactor_long() -> None:
     assert lapse.compactions > 100
 
 
-# --- the real child, over HTTP -----------------------------------------------------------
+# --- the real child, in a real process ---------------------------------------------------
 
 
 @pytest.mark.process
-def test_serve_writes_col_files(tmp_path: Path) -> None:
+def test_serve_writes_col_files(tmp_path: Path, gateway: Gateway) -> None:
     # `python -m gregoreo ingest` with tiny segments: `.col` files appear
     # (the real child builds them, by path) while batches flow.
-    from tests.ingest_process import IngestProcess, series
     from tests.kill_rule import write_config
 
     config = tmp_path / "config"
     write_config(config)
     data = tmp_path / "data"
     data.mkdir()
-    process = IngestProcess(config, data)
+    process = IngestProcess(config, data, gateway.path)
     try:
         n = timestamp = 0
 
@@ -1572,8 +1574,7 @@ def test_serve_writes_col_files(tmp_path: Path) -> None:
             # all the same, since the config's TTL is two seconds.
             timestamp = max(int(time.time() * 1000), timestamp + 1)
             batch = [series({"__name__": "load", "host": "h"}, timestamp, n)]
-            assert process.url is not None
-            assert write(process.url, batch) == 204
+            assert gateway.write(batch) == 204
             return any(name.endswith(".col") for name in os.listdir(data / "wal"))
 
         _until(compacted_any, "a .col")

@@ -25,8 +25,9 @@ from typing import NoReturn, override
 import pytest
 
 from gregoreo.__main__ import main
-from gregoreo.facts.domain import Recorded
+from gregoreo.facts.domain import DeliveryFailed, Recorded
 from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.port import LabelledSamples, LabelledSeries
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
@@ -34,15 +35,16 @@ from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted, parse_records
 from gregoreo.ingest import open_store
+from gregoreo.ingest.adapters.port.port_server import PortServer
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention, load_config
 from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.verify import LogKeptMoving
 from tests.background import in_background
-from tests.ingest_process import IngestProcess, line_said, run_ingest, series, status, write
-from tests.port_client import PortClient, labelled, socket_directory
+from tests.ingest_process import ROOT, Gateway, IngestProcess, line_said, run_ingest, series
+from tests.port_client import NO_FACTS, PortClient, labelled, socket_directory
 from tests.small_logs import without_record
-from tests.stores import log_of, open_disk_store
+from tests.stores import disk_events, log_of, open_disk_store
 
 CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
 
@@ -61,6 +63,19 @@ def data(tmp_path: Path) -> Path:
     directory = tmp_path / "data"
     directory.mkdir()
     return directory
+
+
+@pytest.fixture
+def short() -> Iterator[Path]:
+    """A directory for sockets, whose path leaves room for a name."""
+    with socket_directory() as directory:
+        yield directory
+
+
+@pytest.fixture(autouse=True)
+def _elsewhere(short: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test in a directory of its own, with room for the name of a socket."""
+    monkeypatch.chdir(short)
 
 
 def tree(path: Path) -> list[tuple[str, int, int]]:
@@ -84,8 +99,45 @@ def refused(capsys: pytest.CaptureFixture[str], argv: list[str], code: int = 2) 
     return err
 
 
-def ingest_argv(config: Path, data: Path) -> list[str]:
-    return ["ingest", "--config", str(config), "--data", str(data), "--port", "0"]
+def ingest_argv(config: Path, data: Path, path: Path = Path("port")) -> list[str]:
+    """`ingest` on `path`; by default in the directory each test is in (`_elsewhere`)."""
+    return ["ingest", "--config", str(config), "--data", str(data), "--socket", str(path)]
+
+
+# --- The command line: the port's socket is the only way in ----------------------
+
+
+@pytest.mark.parametrize(
+    ("given", "named"),
+    [
+        ([], "--socket"),
+        (["--socket", "port", "--port", "0"], "--port"),
+        (["--socket", "port", "--host", "127.0.0.1"], "--host"),
+    ],
+    ids=["no socket", "a port", "a host"],
+)
+def test_ingest_listens_on_a_socket_and_nothing_else(
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    config: Path,
+    data: Path,
+    short: Path,
+    given: list[str],
+    named: str,
+) -> None:
+    # Not a default path, nor an option taken and ignored: a sender still pointed at the
+    # HTTP `ingest` had would find nobody there, and `ingest` would not have said why.
+    before = tree(tmp_path)
+    argv = ["ingest", "--config", str(config), "--data", str(data), *given]
+    with pytest.raises(SystemExit) as ended:
+        # Told to stop as it installs its handlers, should it start all the same.
+        main(argv, on_signal=lambda number, handler: handler(number, None))
+    assert ended.value.code == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert [line.partition(":")[0] for line in err.splitlines()].count("usage") == 1
+    assert named in err.splitlines()[-1]  # the one line that says what is wrong
+    assert (tree(tmp_path), tree(short)) == (before, [])
 
 
 # --- Refusals before binding: one line naming the path, exit 2, nothing created --
@@ -221,7 +273,7 @@ def test_ingest_is_the_command_serve_was(
 ) -> None:
     """The same arguments that `serve` took reach the process, and an unusable one
     is refused as before: exit 2, one line naming the path."""
-    err = refused(capsys, ["ingest", "--config", str(config), "--data", str(data / "missing")])
+    err = refused(capsys, ingest_argv(config, data / "missing"))
     assert str(data / "missing") in err
 
 
@@ -779,58 +831,20 @@ def test_verify_of_an_unreadable_segment_exits_2(
     assert str(path) in err
 
 
-def test_a_port_in_use_exits_2(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path
-) -> None:
-    with socket.socket() as taken:
-        taken.bind(("127.0.0.1", 0))
-        taken.listen()
-        port = taken.getsockname()[1]
-        argv = [*ingest_argv(config, data)[:-1], str(port)]
-        err = refused(capsys, argv)
-    assert err.startswith(f"cannot listen on 127.0.0.1:{port}: ")
-    with DiskMedium(data, base_of):  # serve closed the store, main the medium
-        pass
-
-
-def test_http_is_served_on_loopback_port_8428_unless_told_otherwise(
-    monkeypatch: pytest.MonkeyPatch, config: Path, data: Path
-) -> None:
-    # The address the README has senders and scrapers' configs write to. Not bound
-    # here: another test, or another program, may hold the port.
-    class Served(Exception):
-        pass
-
-    def serve(store: TimeSeriesStore, host: str, port: int, *_: object, **_options: object) -> None:
-        store.close()
-        raise Served(host, port)
-
-    monkeypatch.setattr("gregoreo.__main__.serve", serve)
-    with pytest.raises(Served) as served:
-        main(["ingest", "--config", str(config), "--data", str(data)])
-    assert served.value.args == ("127.0.0.1", 8428)
-
-
 def test_an_os_error_after_binding_is_not_a_usage_error(
     monkeypatch: pytest.MonkeyPatch, config: Path, data: Path
 ) -> None:
-    """Only a failed bind is "cannot listen"; once bound, an OSError is a bug."""
-
-    class Bound:
-        server_address = ("127.0.0.1", 1)
-
-        def stop(self) -> None:
-            pass
+    """Only a socket that cannot be had is "cannot listen"; once served, an OSError is a bug."""
 
     def serve(
         store: TimeSeriesStore,
-        _host: str,
-        _port: int,
-        ready: Callable[[Bound], object],
+        port_server: PortServer,
+        ready: Callable[[Callable[[], None]], object],
         **_options: object,  # the compactor, say
     ) -> NoReturn:
+        port_server.close()
         store.close()
-        ready(Bound())
+        ready(lambda: None)
         raise OSError(errno.EBADF, "Bad file descriptor")
 
     monkeypatch.setattr("gregoreo.__main__.serve", serve)
@@ -841,18 +855,11 @@ def test_an_os_error_after_binding_is_not_a_usage_error(
 # --- The port's socket ----------------------------------------------------------
 
 
-@pytest.fixture
-def short() -> Iterator[Path]:
-    """A directory for sockets, whose path leaves room for a name."""
-    with socket_directory() as directory:
-        yield directory
-
-
 def _cannot_listen(capsys: pytest.CaptureFixture[str], config: Path, data: Path, path: Path) -> str:
     """Why `ingest` refuses to listen at `path`. Nothing is written, not to the log either:
     the medium's lock file, which any opened data directory has, is all there may be."""
     before = tree(data)
-    err = refused(capsys, [*ingest_argv(config, data), "--socket", str(path)])
+    err = refused(capsys, ingest_argv(config, data, path))
     start = f"cannot listen on {path}: "
     assert start in err
     assert [entry for entry in tree(data) if entry not in before and "wal/" in entry[0]] == []
@@ -868,7 +875,7 @@ def _started(config: Path, data: Path, path: Path, then: Callable[[], None]) -> 
             then()
             handler(number, None)
 
-    return main([*ingest_argv(config, data), "--socket", str(path)], on_signal=on_signal)
+    return main(ingest_argv(config, data, path), on_signal=on_signal)
 
 
 def _file(path: Path) -> None:
@@ -1009,7 +1016,7 @@ def test_an_empty_socket_path_is_refused(
     capsys: pytest.CaptureFixture[str], config: Path, data: Path
 ) -> None:
     # `--socket "$PORT"` with PORT not set: it must not start as if none were asked for.
-    err = refused(capsys, [*ingest_argv(config, data), "--socket", ""])
+    err = refused(capsys, [*ingest_argv(config, data)[:-1], ""])
     assert err.startswith("cannot listen on ")
 
 
@@ -1021,7 +1028,7 @@ def test_a_data_directory_in_use_is_refused_before_the_socket_is_touched(
         stale.bind(str(path))
     inode = path.stat().st_ino
     with DiskMedium(data, base_of):
-        refused(capsys, [*ingest_argv(config, data), "--socket", str(path)])
+        refused(capsys, ingest_argv(config, data, path))
     assert path.stat().st_ino == inode
 
 
@@ -1034,7 +1041,7 @@ def test_a_log_that_is_refused_leaves_no_open_socket(
 ) -> None:
     monkeypatch.setattr("gregoreo.__main__.open_store", _raises(WALCorrupted("bad CRC")))
     path = short / "port"
-    refused(capsys, [*ingest_argv(config, data), "--socket", str(path)], 65)
+    refused(capsys, ingest_argv(config, data, path), 65)
     if path.exists():
         with socket.socket(socket.AF_UNIX) as late, pytest.raises(ConnectionRefusedError):
             late.connect(str(path))
@@ -1045,9 +1052,7 @@ def test_a_client_of_the_socket_is_answered_and_its_sample_is_in_the_log(
 ) -> None:
     # An answer, not a connection: the kernel completes one for a socket nobody serves.
     signals, now = Signals(), int(time.time() * 1000)
-    serving = in_background(
-        main, [*ingest_argv(config, data), "--socket", str(short / "port")], on_signal=signals
-    )
+    serving = in_background(main, ingest_argv(config, data), on_signal=signals)
     assert signals.installed.wait(10), "ingest did not bind within 10 s"
     try:
         with PortClient.connected(short / "port", timeout=10) as client:
@@ -1061,16 +1066,6 @@ def test_a_client_of_the_socket_is_answered_and_its_sample_is_in_the_log(
     ):
         [(_, _, sample)] = store.read_series({}, now, now + 1)
         assert (sample.timestamp, sample.value) == (now, 1.0)
-
-
-def test_without_a_socket_only_http_is_served(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path
-) -> None:
-    def on_signal(number: int, handler: Callable[[int, object], object]) -> None:
-        handler(number, None)
-
-    assert main(ingest_argv(config, data), on_signal=on_signal) == 0
-    assert capsys.readouterr().err.startswith("gregoreo listening on 127.0.0.1:")
 
 
 # --- Ingest, in this process --------------------------------------------------
@@ -1091,29 +1086,31 @@ class Signals:
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
 def test_sigterm_closes_store_and_medium_and_returns_0(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path, number: signal.Signals
+    capsys: pytest.CaptureFixture[str],
+    config: Path,
+    data: Path,
+    short: Path,
+    number: signal.Signals,
 ) -> None:
-    signals = Signals()
-    result: list[int] = []
-    thread = threading.Thread(
-        target=lambda: result.append(main(ingest_argv(config, data), on_signal=signals)),
-        daemon=True,
-    )
-    thread.start()
+    signals, path = Signals(), short / "port"
+    argv = ingest_argv(config, data, path)
+    serving = in_background(main, argv, on_signal=signals)
     assert signals.installed.wait(10), "ingest did not bind within 10 s"
     assert set(signals.handlers) == {signal.SIGTERM, signal.SIGINT}
     err = line_said(lambda: capsys.readouterr().err)
-    assert err.startswith("gregoreo listening on 127.0.0.1:")
-    assert err.count("\n") == 1
-    url = "http://" + err.removeprefix("gregoreo listening on ").strip()
+    assert err == f"gregoreo listening on {path}\n"
 
     now = int(time.time() * 1000)
-    assert write(url, [series({"__name__": "temp", "host": "a"}, now, 0.95)]) == 204
-    assert status(url)[0] == 503  # the alert can't go out: Refusing
+    with PortClient.connected(path, timeout=10) as client:
+        labels = (("__name__", "temp"), ("host", "a"))
+        hot = LabelledSamples((LabelledSeries(labels, ((now, 0.95),)),))
+        assert client.report(hot).refused == ()
+        # The alert can't go out: Refusing. Told before the next acknowledgement at the latest.
+        client.report(NO_FACTS)
+        assert [p.problem.kind for p in client.problems.values()] == ["delivery_failed"]
 
     signals.handlers[number](number, None)
-    thread.join(10)
-    assert result == [0]
+    assert serving.result(10) == 0
     # The store and the medium are closed: the directory is free, and holds the sample.
     with (
         DiskMedium(data, base_of) as medium,
@@ -1138,10 +1135,14 @@ def test_ingest_says_it_listens_once_its_signal_handlers_are_there(
     serving = in_background(main, ingest_argv(config, data), on_signal=on_signal)
     assert serving.result(10) == 0
     assert said_before == ["", ""]
-    assert capsys.readouterr().err.startswith("gregoreo listening on 127.0.0.1:")
+    assert capsys.readouterr().err == "gregoreo listening on port\n"
 
 
-def test_ingest_compacts_what_the_last_run_left(config: Path, data: Path) -> None:
+def test_ingest_compacts_what_the_last_run_left(
+    config: Path, data: Path, short: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Where a child finds gregoreo, as this process did: the build is one.
+    monkeypatch.chdir(ROOT)
     # No request comes: the closed segments of the run before are enough.
     (config / "shard.json").write_text(json.dumps({"segment_size": 1024}))
     with (
@@ -1153,7 +1154,8 @@ def test_ingest_compacts_what_the_last_run_left(config: Path, data: Path) -> Non
             store.append_batch([({"__name__": "temp", "host": "a"}, now + t, 0.5)])
         assert store.compactable() is not None
     signals = Signals()
-    serving = in_background(main, ingest_argv(config, data), on_signal=signals)
+    argv = ingest_argv(config, data, short / "port")
+    serving = in_background(main, argv, on_signal=signals)
     assert signals.installed.wait(10), "ingest did not bind within 10 s"
     deadline = time.monotonic() + 30  # only ever reached when the test fails
     while not list((data / "wal").glob("*.col")):
@@ -1167,25 +1169,26 @@ def test_ingest_compacts_what_the_last_run_left(config: Path, data: Path) -> Non
 
 
 @pytest.mark.process
-def test_ingest_end_to_end(config: Path, data: Path) -> None:
-    """Write, kill -9, restart: /status agrees, and every 204'd sample is in the log."""
+def test_ingest_end_to_end(config: Path, data: Path, gateway: Gateway) -> None:
+    """Write, kill -9, restart: /status agrees with what it was and with the log, and every
+    204'd sample is in the log."""
     now = int(time.time() * 1000)
     sent = [({"__name__": "temp", "host": f"h{i}"}, now + i, 0.5 + i / 10) for i in range(6)]
-    first = IngestProcess(config, data)
+    first = IngestProcess(config, data, gateway.path)
     try:
         for labels, timestamp, value in sent:
-            assert first.write([series(labels, timestamp, value)]) == 204
-        code, before = first.status()
+            assert gateway.write([series(labels, timestamp, value)]) == 204
+        code, before = gateway.status()
     finally:
         first.kill9()
     # h4 (0.9) is not above the threshold, h5 (1.0) is: one alert, which
     # Refusing never delivers.
     assert code == 503
-    assert [p["kind"] for p in before["problems"]] == ["delivery_failing"]
+    assert [p["kind"] for p in before["problems"]] == ["delivery_failed"]
 
-    second = IngestProcess(config, data)
+    second = IngestProcess(config, data, gateway.path)
     try:
-        code, after = second.status()
+        code, after = gateway.status()
         assert code == 503
         assert after == before
     finally:
@@ -1201,18 +1204,21 @@ def test_ingest_end_to_end(config: Path, data: Path) -> None:
             (dict(labels.pairs)["host"], s.timestamp, s.value) for _, labels, s in store.latest({})
         }
         assert found == {(labels["host"], timestamp, value) for labels, timestamp, value in sent}
-        assert len(store.pending) == 1
-        assert store.status_view().durable_lsn == after["durable_lsn"]
+        assert len(store.owed) == 1
+    [failing] = [r.lsn for r in disk_events(data) if isinstance(r.event, DeliveryFailed)]
+    assert after["problems"][0]["since"]["lsn"] == failing
 
 
 @pytest.mark.process
-def test_second_ingest_on_the_same_data_exits_2(tmp_path: Path, config: Path, data: Path) -> None:
-    first = IngestProcess(config, data)
+def test_second_ingest_on_the_same_data_exits_2(
+    tmp_path: Path, config: Path, data: Path, gateway: Gateway
+) -> None:
+    first = IngestProcess(config, data, gateway.path)
     try:
         before = tree(tmp_path)
-        second = run_ingest(config, data)
+        second = run_ingest(config, data, gateway.path)
         assert tree(tmp_path) == before
-        assert first.status()[0] == 200  # the first one serves on
+        assert gateway.status()[0] == 200  # the first one serves on
     finally:
         exit_code = first.terminate()
     assert (second.returncode, second.stdout, second.stderr) == (
@@ -1226,7 +1232,7 @@ def test_second_ingest_on_the_same_data_exits_2(tmp_path: Path, config: Path, da
 @pytest.mark.process
 def test_bad_data_directory_exits_2_in_a_real_process(tmp_path: Path, config: Path) -> None:
     before = tree(tmp_path)
-    result = run_ingest(config, tmp_path / "nowhere")
+    result = run_ingest(config, tmp_path / "nowhere", tmp_path / "port")
     assert result.returncode == 2
     assert result.stderr.count("\n") == 1
     assert str(tmp_path / "nowhere") in result.stderr

@@ -33,13 +33,14 @@ from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
     Delivery,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
     DropReason,
     ErrorValue,
     Labels,
     QuarantineCause,
+    Receipt,
     Recorded,
     RetentionForced,
     Sample,
@@ -59,7 +60,7 @@ from gregoreo.facts.domain.audit import (
     ConfigEntry,
     DecidingSample,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     DropCause,
     OperatorDropEntry,
@@ -80,15 +81,19 @@ from gregoreo.facts.domain.checks import (
     CheckRemoved,
     Duration,
     MalformedState,
+    Notification,
     Samples,
     SeriesPhaseChanged,
     SeriesState,
 )
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.facts.domain.status_json import series_text
 from gregoreo.facts.infrastructure import compacted, port_codec, snapshot_codec
 from gregoreo.facts.infrastructure.audit_codec import (
     AuditKind,
@@ -137,12 +142,13 @@ from gregoreo.facts.infrastructure.compacted import (
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     SegmentHeader,
+    decode_delivered,
     decode_record,
     decode_segment_header,
     encode_check_quarantined,
     encode_config,
     encode_delivered,
-    encode_delivery_failing,
+    encode_delivery_failed,
     encode_delivery_restored,
     encode_events,
     encode_retention_forced,
@@ -161,22 +167,26 @@ from gregoreo.facts.infrastructure.wal import (
     encode_record,
     parse_records,
 )
-from gregoreo.ingest.adapters.remote_write.http_ingest import Refused, TextParser
-from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request as decode_request
-from gregoreo.ingest.adapters.remote_write.remote_write import ProtobufError, TimeSeries
-from gregoreo.ingest.adapters.remote_write.remote_write import decode as decode_write_request
-from gregoreo.ingest.adapters.remote_write.snappy import SnappyError, decompress
-from gregoreo.ingest.adapters.remote_write.status import series_text
+from gregoreo.gateway.adapters.http import http_gateway, snappy, text_format
+from gregoreo.gateway.adapters.http import remote_write as codec
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
+from gregoreo.gateway.domain.packing import ReportedSample
+from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.domain.label_rules import normalize_labels
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.cli.explain_cli import parse_group
 from gregoreo.query.adapters.http.query_http import Stream, respond
 from gregoreo.query.application.live_shard import LiveShard, event_id, parse_event_id
 from gregoreo.query.domain.episodes import group_key
+from tests import gateway_serving
+from tests.delivered_bytes import delivery_bytes, payload_of, text
 from tests.explain_store import WALL, A, Receipts, hot
+from tests.gateway_peers import Served
 from tests.hypothesis_profiles import examples
+from tests.port_client import socket_directory
+from tests.port_serving import port_store
 from tests.rw_reference import encode_write_request
-from tests.stores import holds, open_disk_store
+from tests.stores import events_from, holds, log_of, open_disk_store
 from tests.test_compacted import (
     DECIDED_STEPS,
     LOG,
@@ -217,8 +227,8 @@ def _encode(events: Sequence[DomainEvent]) -> bytes:
         return encode_scrapers_config_applied(events[0])
     if len(events) == 1 and isinstance(events[0], CheckQuarantined):
         return encode_check_quarantined(events[0])
-    if len(events) == 1 and isinstance(events[0], DeliveryFailing):
-        return encode_delivery_failing(events[0])
+    if len(events) == 1 and isinstance(events[0], DeliveryFailed):
+        return encode_delivery_failed(events[0])
     if len(events) == 1 and isinstance(events[0], DeliveryRestored):
         return encode_delivery_restored(events[0])
     entries = (
@@ -529,22 +539,16 @@ _INT64 = st.integers(-(2**63), 2**63 - 1)
 _GROUP = st.dictionaries(st.sampled_from(["a", "b", "é"]), _WORD, max_size=3).map(Labels.of)
 
 
+# A receipt's field, sometimes at the bound (1,024 bytes of UTF-8) or one byte over it.
+_FIELD = _WORD | st.sampled_from(["x" * 1_024, "é" * 512])
+_RECEIPTS = st.lists(st.builds(Receipt, _FIELD, _FIELD, _WORD, _WORD), max_size=3).map(tuple)
+
+
 def _deliveries_of(
     group: st.SearchStrategy[Labels | None], states: st.SearchStrategy[Alert.State]
 ) -> st.SearchStrategy[Delivery]:
-    return st.builds(
-        Delivery,
-        _WORD,
-        _WORD,
-        group,
-        st.integers(-1, 2**63 - 1),
-        states,
-        _WORD,
-        _WORD,
-        _WORD,
-        _WORD,
-        _INT64,
-    )
+    name = st.builds(NotificationName, _WORD, _WORD, group, st.integers(0, 2**63 - 1))
+    return st.builds(Delivery, name, states, _INT64, _RECEIPTS, st.booleans())
 
 
 # What the encoder writes: an alert's delivery (a group, OK or FIRING), or a
@@ -554,49 +558,95 @@ _DELIVERIES = _deliveries_of(_GROUP, st.sampled_from([_OK, _FIRING])) | _deliver
 )
 
 
-@given(st.lists(_DELIVERIES, max_size=4), st.integers(-1, 2**63 - 1))
-def test_a_valid_delivered_record_round_trips(deliveries: list[Delivery], up_to: int) -> None:
-    event = Delivered(up_to, tuple(deliveries))
+@given(st.lists(_DELIVERIES, min_size=1, max_size=4))
+def test_a_valid_delivered_record_round_trips(deliveries: list[Delivery]) -> None:
+    event = Delivered(tuple(deliveries))
     [recorded] = decode_record(_LSN, RecordType.DELIVERED, _encode([event]))
     assert recorded.event == event
 
 
 @st.composite
 def _delivered_payload(draw: st.DrawFn) -> bytes:
-    """Bytes shaped like a DELIVERED payload: mostly well-formed, sometimes damaged.
-
-    Well-formed deliveries (alerts and closings, as the encoder writes them),
-    so the decoder's valid path is reached often; then, now and then, one
-    delivery's KIND or STATE byte set to a value around the valid ones (a
-    closing with a group, a pending alert, an unknown kind or state), a
-    count that disagrees, a byte flipped or the payload cut.
-    """
-    head = struct.Struct("<qI")  # UP_TO|COUNT, then the deliveries
-    entries = []
-    for delivery in draw(st.lists(_DELIVERIES, max_size=3)):
-        raw = bytearray(encode_delivered(Delivered(0, (delivery,)))[head.size :])
-        # CHECK and VERSION, each LENGTH u16 and UTF-8.
-        fixed = 2 + len(delivery.check.encode()) + 2 + len(delivery.version.encode())
-        if draw(st.integers(0, 9)) == 0:  # KIND|LSN|STATE|AT: kind at 0, state at 9
-            raw[fixed + draw(st.sampled_from([0, 9]))] = draw(st.integers(0, 3))
-        entries.append(bytes(raw))
+    """Bytes shaped like a DELIVERED payload (tests/delivered_bytes.py, the layout):
+    whole deliveries, of which one may be spoilt where the decoder has a rule of its own
+    (an ABOUT, a LAST or a STATE with no meaning or that contradicts the group, a count
+    of receipts that is one off, a field over its bound or cut inside a character), and a
+    payload whose count disagrees, with a byte flipped, cut or added."""
+    deliveries = draw(st.lists(_DELIVERIES, min_size=1, max_size=3))
+    entries = [delivery_bytes(one) for one in deliveries]
     count = len(entries)
-    if draw(st.integers(0, 9)) == 0:
-        count = draw(st.integers(0, 4))
-    data = bytearray(head.pack(draw(st.integers(-1, 2**63 - 1)), count) + b"".join(entries))
-    match draw(st.integers(0, 9)):
-        case 0 if data:
-            data[draw(st.integers(0, len(data) - 1))] ^= draw(st.integers(1, 255))
-        case 1:
-            del data[draw(st.integers(0, len(data))) :]
-        case _:
-            pass  # left whole
+    at = draw(st.integers(0, len(entries) - 1))
+    one = deliveries[at]
+    hostile = [
+        "none",
+        "none",
+        "about",
+        "last",
+        "state",
+        "lsn",
+        "one receipt over",
+        "one receipt under",
+    ]
+    how = draw(st.sampled_from([*hostile, "over the bound", "cut character", "count", "bytes"]))
+    event(f"a DELIVERED payload spoilt: {how}")
+    match how:
+        case "about":
+            entries[at] = delivery_bytes(one, about=draw(st.sampled_from([0, 1, 2, 255])))
+        case "last":
+            entries[at] = delivery_bytes(one, last=draw(st.sampled_from([2, 255])))
+        case "state":  # 2 is FIRING, which a closing never is
+            entries[at] = delivery_bytes(one, state=draw(st.sampled_from([0, 1, 2, 3])))
+        case "lsn":  # an i64 wherever else the log keeps one
+            lsn = draw(st.sampled_from([2**63 - 1, 2**63, 2**64 - 1]))
+            name = dataclasses.replace(one.name, lsn=lsn)
+            entries[at] = delivery_bytes(dataclasses.replace(one, name=name))
+        case "one receipt over":
+            entries[at] = delivery_bytes(one, receipt_count=len(one.receipts) + 1)
+        case "one receipt under":
+            entries[at] = delivery_bytes(one, receipt_count=max(0, len(one.receipts) - 1))
+        case "over the bound" | "cut character":
+            bad = b"x" * 1_025 if how == "over the bound" else "é".encode()[:1]
+            fields = [bad, b"", b"", b""]
+            told = b"".join(map(text, draw(st.permutations(fields))))
+            entries[at] = delivery_bytes(one, receipt_count=1, receipts=told)
+        case "count":
+            count = draw(st.sampled_from([0, count - 1, count + 1, 2**32 - 1]))
+        case _:  # nothing, or the bytes below
+            pass
+    data = bytearray(payload_of(entries, count=count))
+    if how == "bytes":
+        match draw(st.sampled_from(["flip", "cut", "append"])):
+            case "flip":
+                data[draw(st.integers(0, len(data) - 1))] ^= draw(st.integers(1, 255))
+            case "cut":
+                del data[draw(st.integers(0, len(data) - 1)) :]
+            case _:
+                data += draw(st.binary(min_size=1, max_size=3))
     return bytes(data)
 
 
 @given(_delivered_payload())
 def test_delivered_shaped_payload_decodes_exactly_or_is_corruption(payload: bytes) -> None:
     _decodes_exactly_or_refuses(payload, RecordType.DELIVERED)
+    with contextlib.suppress(WALCorrupted):
+        told = decode_delivered(payload)
+        assert all(one.name.lsn < 2**63 for one in told.deliveries)
+
+
+@given(_U64, _delivered_payload())
+def test_a_delivered_in_the_audit_decodes_exactly_or_is_corruption(
+    lsn: int, payload: bytes
+) -> None:
+    # The audit's entry of a round holds the same bytes, after SOURCE_LSN|KIND|LENGTH.
+    stream = struct.pack("<QBI", lsn, AuditKind.DELIVERED, len(payload)) + payload
+    try:
+        entries = decode_write(stream)
+    except WALCorrupted:
+        return
+    [entry] = entries
+    assert isinstance(entry, DeliveredEntry)
+    assert entry.lsn == lsn
+    assert encode_write(entries) == stream
 
 
 @st.composite
@@ -825,12 +875,12 @@ def test_a_valid_check_quarantined_record_round_trips(
 
 
 @given(st.text(max_size=6), st.text(max_size=6), st.none() | _PROBLEM_LABELS, _U64, _ERRORS, _I64)
-def test_a_valid_delivery_failing_record_round_trips(
+def test_a_valid_delivery_failed_record_round_trips(
     check: str, version: str, group: Labels | None, lsn: int, error: ErrorValue, at: int
 ) -> None:
-    event = DeliveryFailing(check, version, group, lsn, error, at)
-    payload = encode_delivery_failing(event)
-    assert [r.event for r in decode_record(_LSN, RecordType.DELIVERY_FAILING, payload)] == [event]
+    event = DeliveryFailed(check, version, group, lsn, error, at)
+    payload = encode_delivery_failed(event)
+    assert [r.event for r in decode_record(_LSN, RecordType.DELIVERY_FAILED, payload)] == [event]
 
 
 @given(_I64)
@@ -925,8 +975,8 @@ def test_check_quarantined_shaped_payload_decodes_exactly_or_is_corruption(paylo
 
 
 @st.composite
-def _failing_payload(draw: st.DrawFn) -> bytes:
-    """Bytes shaped like a DELIVERY_FAILING payload: AT|LSN|KIND, CHECK, VERSION, the
+def _failed_payload(draw: st.DrawFn) -> bytes:
+    """Bytes shaped like a DELIVERY_FAILED payload: AT|LSN|KIND, CHECK, VERSION, the
     GROUP for KIND 0, then the error.
 
     A kind past 1, with or without a group after it, so a decoder reading
@@ -941,9 +991,9 @@ def _failing_payload(draw: st.DrawFn) -> bytes:
     return _cut_or_tail(draw, data + _raw_error(draw))
 
 
-@given(_failing_payload())
-def test_delivery_failing_shaped_payload_decodes_exactly_or_is_corruption(payload: bytes) -> None:
-    _decodes_exactly_or_refuses(payload, RecordType.DELIVERY_FAILING)
+@given(_failed_payload())
+def test_delivery_failed_shaped_payload_decodes_exactly_or_is_corruption(payload: bytes) -> None:
+    _decodes_exactly_or_refuses(payload, RecordType.DELIVERY_FAILED)
 
 
 # --- decisions in an EVENTS record --------------------------------------------
@@ -1522,7 +1572,7 @@ _REMOVALS = st.builds(CheckRemoved, _TEXT, _TEXT, _I64)
 @st.composite
 def _problems(
     draw: st.DrawFn, below: int
-) -> tuple[Recorded[CheckQuarantined] | Recorded[DeliveryFailing], ...]:
+) -> tuple[Recorded[CheckQuarantined] | Recorded[DeliveryFailed], ...]:
     """Open problems as a snapshot at LSN `below` holds them: one per kind and
     subject (quarantines of distinct identities, at most one failing
     delivery), each opened by a fact below the snapshot, a quarantine's
@@ -1557,12 +1607,12 @@ def _problems(
         )
         return CheckQuarantined(identity, failed_lsn, cause, draw(_ERRORS), draw(_I64))
 
-    problems: list[Recorded[CheckQuarantined] | Recorded[DeliveryFailing]] = []
+    problems: list[Recorded[CheckQuarantined] | Recorded[DeliveryFailed]] = []
     for lsn, identity in zip(lsns, kinds, strict=True):
         if identity is None:
             group = draw(st.none() | _PROBLEM_LABELS)
             check, version = draw(_TEXT), draw(_TEXT)
-            failing = DeliveryFailing(check, version, group, draw(_U64), draw(_ERRORS), draw(_I64))
+            failing = DeliveryFailed(check, version, group, draw(_U64), draw(_ERRORS), draw(_I64))
             problems.append(Recorded(lsn, failing))
         else:
             problems.append(Recorded(lsn, quarantine(identity, draw(st.integers(0, lsn - 1)))))
@@ -1663,6 +1713,18 @@ def _float_of(bits: int) -> float:
 
 
 @st.composite
+def _owed(draw: st.DrawFn, below: int) -> tuple[Notification, ...]:
+    """What a snapshot at LSN `below` owes: decided before it, in the order it is sent."""
+    if below < 1:
+        return ()
+    lsns = st.integers(0, below - 1) | st.integers(max(0, below - 3), below - 1)
+    drawn = draw(st.lists(st.tuples(_ALERTS | _REMOVALS, lsns), max_size=4))
+    owed = [dataclasses.replace(one, lsn=lsn) for one, lsn in drawn]
+    by_order = {NotificationName.of(one).order: one for one in owed}
+    return tuple(by_order[order] for order in sorted(by_order))
+
+
+@st.composite
 def _snapshots(draw: st.DrawFn) -> Snapshot:
     identities = draw(_IDENTITIES)
     decided_keys = draw(
@@ -1678,8 +1740,7 @@ def _snapshots(draw: st.DrawFn) -> Snapshot:
     return Snapshot(
         lsn,
         {i: draw(st.binary(max_size=12)) for i in identities},
-        tuple(draw(st.lists(_ALERTS | _REMOVALS, max_size=3))),
-        draw(_I64),
+        draw(_owed(lsn)),
         OpenAlertsState(decided, tuple(sorted(closed))),
         last_timestamps,
         config,
@@ -1732,7 +1793,6 @@ _BOTH_FORMS = (
         4096,
         {},
         (),
-        -1,
         OpenAlertsState((), ()),
         {SeriesId(3): 100},
         None,
@@ -1846,6 +1906,59 @@ def test_damaged_snapshot_decodes_exactly_or_is_corruption(
     else:
         raw += data.draw(st.binary(min_size=1, max_size=4), label="extra")
     _decodes_exactly_or_is_corruption([bytes(raw)] if raw else [])
+
+
+def _empty_but(*owed: Notification) -> Snapshot:
+    return Snapshot(2**62, {}, owed, OpenAlertsState((), ()), {}, None)
+
+
+@st.composite
+def _owed_section(draw: st.DrawFn) -> tuple[int, bytes]:
+    """A snapshot's LSN, and the bytes of what it owes as a decoder may meet them: whole
+    notifications near that LSN, in any order, one maybe twice, their count maybe wrong,
+    then maybe a byte flipped or the section cut."""
+    lsn = draw(st.integers(1, 6))
+    drawn = draw(st.lists(st.tuples(_ALERTS | _REMOVALS, st.integers(0, lsn)), max_size=3))
+    owed = [dataclasses.replace(one, lsn=at) for one, at in drawn]
+    if owed and draw(st.integers(0, 4)) == 0:
+        owed.append(draw(st.sampled_from(owed)))
+    if draw(st.booleans()):
+        owed.sort(key=lambda one: NotificationName.of(one).order)
+    # One notification's bytes: what an otherwise empty snapshot has between its count of
+    # owed ones and the four sections after them.
+    head, tail = _HEAD.size + 8 + 1 + 4 * 5, 1 + 4 * 3
+    encoded = [b"".join(snapshot_codec.encode(_empty_but(one)))[head:-tail] for one in owed]
+    count = draw(st.just(len(owed)) | st.sampled_from([len(owed) + 1, 2**32 - 1]))
+    data = bytearray(struct.pack("<I", count) + b"".join(encoded))
+    match draw(st.integers(0, 9)):
+        case 0:
+            data[draw(st.integers(0, len(data) - 1))] ^= draw(st.integers(1, 255))
+        case 1:
+            del data[draw(st.integers(0, len(data) - 1)) :]
+        case 2 | 3 | 4 if owed and isinstance(owed[-1], CheckRemoved):  # its LSN is its last field
+            data[-8:] = struct.pack("<Q", draw(st.sampled_from([2**63, 2**64 - 1])))
+        case _:
+            pass  # left whole
+    return lsn, bytes(data)
+
+
+@given(_owed_section())
+def test_any_owed_section_decodes_exactly_or_is_corruption(section: tuple[int, bytes]) -> None:
+    lsn, owed = section
+    # No config, checks, times, decided or closed alerts before it; no scrapers' config,
+    # leaders, problems or manifest after it.
+    body = struct.pack("<qB", lsn, 0) + bytes(4 * 4) + owed + bytes(1 + 4 * 3)
+    raw = _HEAD.pack(7, len(body), zlib.crc32(body)) + body
+    try:
+        snapshot = snapshot_codec.decode([raw])
+    except WALCorrupted:
+        event("an owed section refused")
+        return
+    event(f"an owed section of {len(snapshot.owed)}")
+    assert snapshot_codec.encode(snapshot) == [raw]
+    orders = [NotificationName.of(one).order for one in snapshot.owed]
+    assert orders == sorted(set(orders))
+    assert all(0 <= one.lsn < lsn for one in snapshot.owed)
 
 
 # --- segment headers, the catalog header, a segment's frame (docs/adr/0027) ---
@@ -2013,7 +2126,11 @@ _AUDIT_ENTRIES = st.one_of(
             st.integers(1, 2**40),
         ).map(lambda t: SegmentCompacted(t[0], t[0] + t[1], t[2], t[3])),
     ),
-    st.builds(DeliveredEntry, _U64, st.builds(Delivered, _I64)),
+    st.builds(
+        DeliveredEntry,
+        _U64,
+        st.lists(_DELIVERIES, min_size=1, max_size=2).map(lambda told: Delivered(tuple(told))),
+    ),
     st.builds(
         ScrapingLeaderEntry,
         _U64,
@@ -2041,10 +2158,10 @@ _AUDIT_ENTRIES = st.one_of(
         ),
     ),
     st.builds(
-        DeliveryFailingEntry,
+        DeliveryFailedEntry,
         _U64,
         st.builds(
-            DeliveryFailing,
+            DeliveryFailed,
             st.text(max_size=6),
             st.text(max_size=6),
             st.none() | _PROBLEM_LABELS,
@@ -2311,12 +2428,12 @@ def test_any_audit_header_decodes_exactly_or_is_corruption(payload: bytes, rtype
     assert (rtype, encode_audit_header(log_id)) == (RecordType.AUDIT_HEADER, payload)
 
 
-@given(st.binary(max_size=64), st.integers(0, 4096))
+@given(block=st.binary(max_size=64), limit=st.integers(0, 4096))
 def test_any_snappy_block_decodes_or_is_refused(block: bytes, limit: int) -> None:
     # Nothing but bytes within the limit or a SnappyError: the body is the network's.
     try:
-        out = decompress(block, limit)
-    except SnappyError:
+        out = snappy.decompress(block, limit)
+    except snappy.SnappyError:
         return
     assert len(out) <= limit
 
@@ -2331,17 +2448,17 @@ _WRITE_SERIES = st.builds(
 )
 
 
-@given(st.binary(max_size=256))
+@given(data=st.binary(max_size=256))
 def test_any_write_request_decodes_or_is_refused(data: bytes) -> None:
     # A list of series or a ProtobufError: the body is the network's.
     try:
-        series = decode_write_request(data)
-    except ProtobufError:
+        series = codec.decode(data)
+    except codec.ProtobufError:
         return
     assert isinstance(series, list)
 
 
-@given(st.lists(_WRITE_SERIES, max_size=3), st.data())
+@given(series=st.lists(_WRITE_SERIES, max_size=3), data=st.data())
 def test_a_damaged_write_request_decodes_or_is_refused(
     series: list[TimeSeries], data: st.DataObject
 ) -> None:
@@ -2351,8 +2468,8 @@ def test_a_damaged_write_request_decodes_or_is_refused(
         for _ in range(data.draw(st.integers(1, 3))):
             body[data.draw(st.integers(0, len(body) - 1))] = data.draw(st.integers(0, 255))
         del body[data.draw(st.integers(0, len(body))) :]
-    with contextlib.suppress(ProtobufError):
-        decode_write_request(bytes(body))
+    with contextlib.suppress(codec.ProtobufError):
+        codec.decode(bytes(body))
 
 
 def _decodes_or_is_refused_as_encoded(body: bytes, encoding: str) -> None:
@@ -2362,8 +2479,8 @@ def _decodes_or_is_refused_as_encoded(body: bytes, encoding: str) -> None:
     headers["Content-Encoding"] = encoding
     status = None
     try:
-        decode_request(headers, body)
-    except Refused as refused:
+        http_gateway.decode_write_request(headers, body)
+    except http_gateway.Refused as refused:
         status = refused.status
     # 4xx only: a 5xx would be retried by the sender for ever (ADR 0033).
     assert status in (None, 400, 413)
@@ -2409,10 +2526,8 @@ def test_a_scraping_leader_entry_keeps_any_value_bit_for_bit(
     assert struct.pack("<d", back.sample.value) == struct.pack("<d", value)
 
 
-# The text parser (docs/adr/0024: every decoder is fuzzed). Its line errors
-# are its own error list; `parse` itself never raises, and what it returns
-# obeys the one label rule (ADR 0037). Built lines mix valid and damaged
-# pieces so the strategy reaches the label-pair loop, not only the first check.
+# The text format's lines (docs/adr/0024: every decoder is fuzzed). They mix valid and
+# damaged pieces so the strategy reaches the label-pair loop, not only the first check.
 _TEXT_NAME = st.sampled_from(["m", "__name__", "a", "b", "", "9x", "a-b", "é"])
 _TEXT_VALUE = st.sampled_from(["", "1", "x", '\\"', "\\n", "\\", "a b", "}", "{", ","])
 _TEXT_PAIR = st.builds(lambda n, v: f'{n}="{v}"', _TEXT_NAME, _TEXT_VALUE) | st.sampled_from(
@@ -2434,42 +2549,169 @@ _TEXT_LINE = st.builds(
     _TEXT_NUMBER,
     st.sampled_from(["", "", "1000", "-5", "1.5", "z"]),
 ) | st.sampled_from(["", "# c", "   "])
-_TEXT_BODY = st.lists(_TEXT_LINE, max_size=6).map("\n".join) | st.text(max_size=80)
+# The text format as the gateway reads it (docs/adr/0080): bytes, not text. Beside the
+# lines above, what Python takes for a blank or a number and Prometheus does not, and
+# bytes that are no UTF-8.
+_GATEWAY_LINE = st.one_of(
+    _TEXT_LINE.map(str.encode),
+    st.builds(
+        lambda head, blank, value, end: f"{head}{blank}{value}{end}".encode(),
+        _TEXT_HEAD,
+        st.sampled_from([" ", "\t", "\xa0", "\u2028", "\r", "\v", ""]),
+        st.sampled_from(["1", "1_0", "٣", "-nan", "1e400", "nan", "1 5", "1 -5", "1 " + "9" * 19]),
+        st.sampled_from(["", " ", "\r", "\x85", "\f"]),
+    ),
+    st.binary(max_size=20).map(lambda raw: raw.replace(b"\n", b"")),
+    st.binary(max_size=8).map(lambda raw: b'm{a="' + raw.replace(b"\n", b"") + b'"} 1 5'),
+    st.binary(max_size=8).map(lambda raw: b"#" + raw.replace(b"\n", b"")),
+)
 
 
-def _same(
-    parsed: tuple[list[tuple[dict[str, str], int, float]], list[str]],
-) -> tuple[list[tuple[dict[str, str], int, str]], list[str]]:
-    # repr, as NaN != NaN: a parse of `NaN` twice is the same, not unequal.
-    samples, errors = parsed
-    return [(dict(lb), ts, repr(v)) for lb, ts, v in samples], errors
+def _numbered(errors: list[str]) -> list[tuple[int, str]]:
+    """The number and the reason of each refused line, which is one line itself and can
+    be sent."""
+    found = []
+    for error in errors:
+        assert "\n" not in error
+        error.encode()
+        match = re.fullmatch(r"line ([1-9][0-9]*): (.+)", error, re.DOTALL)
+        assert match, error
+        found.append((int(match[1]), match[2]))
+    return found
 
 
-def _check_text_samples(samples: list[tuple[dict[str, str], int, float]]) -> None:
-    for labels, _, _ in samples:
-        assert "__name__" in labels
-        assert all(labels.values())  # no empty value
-        assert normalize_labels(labels.items()) == labels  # already normalized
+def _bits(samples: list[ReportedSample]) -> list[tuple[object, int, bytes]]:
+    return [(labels, at, struct.pack("<d", value)) for labels, at, value in samples]
 
 
-@settings(deadline=None, max_examples=200)
-@given(_TEXT_BODY, st.integers(0, 2**63 - 1))
-def test_the_text_parser_never_raises_and_returns_normalized_labels(body: str, now_ms: int) -> None:
-    samples, errors = TextParser().parse(body, now_ms)
-    _check_text_samples(samples)
-    assert all(e.startswith("line ") for e in errors)
-    # A second parser with a cold cache agrees with the first.
-    assert _same(TextParser().parse(body, now_ms)) == _same((samples, errors))
+@settings(deadline=None, max_examples=examples(300))
+@given(lines=st.lists(_GATEWAY_LINE, max_size=6), cut=st.integers(0, 6))
+def test_the_gateway_reads_each_line_of_a_text_by_itself(lines: list[bytes], cut: int) -> None:
+    whole, errors = text_format.parse(b"\n".join(lines), 42)
+    refused = _numbered(errors)
+    assert [number for number, _ in refused] == sorted({number for number, _ in refused})
+    for labels, at, _ in whole:
+        assert 0 <= at < 2**63
+        for name, value in labels:
+            assert f"{name}{value}".encode().decode() == name + value
+    # A line means the same wherever it stands: the text in two parts gives the same
+    # samples, and the same refusals under later numbers.
+    cut = min(cut, len(lines))
+    first, first_errors = text_format.parse(b"\n".join(lines[:cut]), 42)
+    rest, rest_errors = text_format.parse(b"\n".join(lines[cut:]), 42)
+    assert _bits(whole) == _bits(first + rest)
+    assert refused == [
+        *_numbered(first_errors),
+        *((number + cut, reason) for number, reason in _numbered(rest_errors)),
+    ]
+    event(f"samples {min(len(whole), 2)}, refused {min(len(refused), 2)}")
 
 
-@settings(deadline=None, max_examples=200)
-@given(_TEXT_BODY, st.integers(0, 2**63 - 1))
-def test_the_text_parser_gives_the_same_with_a_warm_cache(body: str, now_ms: int) -> None:
-    parser = TextParser()
-    first = parser.parse(body, now_ms)
-    assert _same(parser.parse(body, now_ms)) == _same(first)  # the second parse hits the cache
-    # A cache too small to hold anything (the other branch) agrees as well.
-    assert _same(TextParser(max_cached=0).parse(body, now_ms)) == _same(first)
+# A label value holds anything but what the format escapes, which is escaped here.
+_ANY_LABELS = st.lists(
+    st.tuples(st.from_regex(r"[A-Za-z_][A-Za-z0-9_]{0,4}", fullmatch=True), st.text(max_size=8)),
+    max_size=4,
+).map(tuple)
+_BLANK = st.text(" \t", max_size=2)
+
+
+@given(
+    pairs=_ANY_LABELS,
+    at=st.integers(0, 2**63 - 1),
+    value=st.floats(allow_nan=False),
+    blanks=st.tuples(*[_BLANK] * 8),
+)
+def test_the_gateway_reads_back_any_sample_written_as_text(
+    pairs: tuple[tuple[str, str], ...], at: int, value: float, blanks: tuple[str, ...]
+) -> None:
+    def quoted(text: str) -> str:
+        return text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+    a, b, c, d, e, f, g, h = blanks
+    inside = ",".join(f'{b}{name}{c}={d}"{quoted(text)}"{e}' for name, text in pairs)
+    line = f"{a}m{f}{{{inside}{b}}}{g}{value!r} {h}{at}{a}"
+    assert text_format.parse(line.encode(), 42) == ([((("__name__", "m"), *pairs), at, value)], [])
+
+
+# The whole path of a request: HTTP, the decoding, the port, the store. Good requests,
+# then damaged ones. The oracle for the good ones is a store that takes the same samples
+# by `append_batch`, less those whose labels name no series.
+_PATH_LABELS = st.lists(
+    st.tuples(st.sampled_from(["__name__", "host", "job"]), st.sampled_from(["a", "b", ""])),
+    max_size=3,
+).map(tuple) | st.sampled_from([(("__name__", "cpu"), ("host", h)) for h in "ab"])
+_PATH_SAMPLES = st.lists(
+    st.tuples(_PATH_LABELS, st.integers(0, 6), st.sampled_from([0.0, 1.0, -2.5])), max_size=5
+)
+
+
+type _PathRequest = tuple[str, dict[str, str], bytes, list[ReportedSample]]
+
+
+@st.composite
+def _path_request(draw: st.DrawFn) -> _PathRequest:
+    """Target, headers, body, and the samples in it."""
+    samples = draw(_PATH_SAMPLES)
+    form = draw(st.sampled_from(["text", "snappy", "zstd"]))
+    if form == "text":
+        target, headers = gateway_serving.TEXT, {}
+        body = "\n".join(
+            "{" + ",".join(f'{name}="{text}"' for name, text in labels) + f"}} {value} {at}"
+            for labels, at, value in samples
+        ).encode()
+    else:
+        target = gateway_serving.WRITE
+        headers = gateway_serving.SNAPPY if form == "snappy" else gateway_serving.ZSTD
+        series = [TimeSeries(labels, ((at, value),), 0) for labels, at, value in samples]
+        body = encode_write_request(series, snappy=form == "snappy")
+        if form == "zstd":
+            body = zstandard.ZstdCompressor().compress(body)
+    return target, headers, body, samples
+
+
+def _settled_by_a_batch(store: TimeSeriesStore, samples: list[ReportedSample]) -> int:
+    """Write `samples` to `store` as `ingest` should: 204, or 400 if any is refused."""
+    refused, good = False, []
+    for labels, at, value in samples:
+        try:
+            good.append((normalize_labels(labels), at, value))
+        except ValueError:
+            refused = True
+    return 400 if store.append_batch(good).rejected or refused else 204
+
+
+@settings(deadline=None, max_examples=examples(100))
+@given(
+    good=st.lists(_path_request(), max_size=4),
+    hurt=st.lists(_path_request(), max_size=3),
+    data=st.data(),
+)
+def test_any_request_to_the_gateway_is_answered_and_a_good_one_written(
+    good: list[_PathRequest], hurt: list[_PathRequest], data: st.DataObject
+) -> None:
+    with (
+        socket_directory() as directory,
+        Served(directory / "port") as ingest,
+        gateway_serving.Front(ingest.gateway) as front,
+        port_store() as oracle,
+    ):
+        for target, headers, body, samples in good:
+            status = front.ask("POST", target, body, headers).status
+            assert status == _settled_by_a_batch(oracle, samples)
+            assert _logged(ingest.store) == _logged(oracle)
+            event(f"good: {status}")
+        for target, headers, body, _ in hurt:
+            status = front.ask("POST", target, _damaged(body, data.draw), headers).status
+            # Never a 5xx: the sender would repeat it for ever. What it writes, if it still
+            # decodes, no oracle knows.
+            assert status in (204, 400, 413)
+            event(f"damaged: {status}")
+        assert front.text("after 1 1\n") == (204, "")
+        assert front.ask("GET", "/health").status == 200
+
+
+def _logged(store: TimeSeriesStore) -> list[DomainEvent]:
+    return [recorded.event for recorded in events_from(log_of(store))]
 
 
 # The column codec (segment compaction): arbitrary bytes, and damaged real
@@ -3505,7 +3747,7 @@ def _port_problems(draw: st.DrawFn) -> port.ProblemOpen:
     fact = draw(_PORT_U64)
     problem = Problem(
         id=fact,
-        kind=draw(st.sampled_from(["check_quarantined", "delivery_failing"])),
+        kind=draw(st.sampled_from(["check_quarantined", "delivery_failed"])),
         subject=draw(_PORT_TEXT),
         since_lsn=fact,
         since_at=draw(_PORT_TIME),
@@ -3532,7 +3774,7 @@ _PORT_FRAMES: st.SearchStrategy[port.Frame] = st.one_of(
     st.builds(port.StreamEnded, st.integers(0, 2**16 - 1), _PORT_REFUSAL_TEXT),
     _port_problems(),
     st.builds(port.ProblemClosed, _PORT_U64),
-    st.builds(port.Owed, _PORT_U64, _PORT_U64),
+    st.builds(Owed.Summary, _PORT_U64, _PORT_U64),
 )
 
 

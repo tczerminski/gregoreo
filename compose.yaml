@@ -1,3 +1,9 @@
+# gregoreo on one host, a container per process (ADR 0081), to try it out:
+#   docker compose up       with the config in ./config (README.md, "Quick start")
+# Make ./config first. Where it is missing, compose makes an empty one, and `ingest`
+# runs with the defaults and no checks, without a word: it cannot tell an empty
+# directory from one that was never there.
+#
 # Development tooling, in a Linux container (ADR 0052), since gregoreo runs on
 # Linux only:
 #   docker compose --profile dev run --rm gates             the gates of AGENTS.md
@@ -9,6 +15,27 @@
 # for all (`name: gregoreo`: one cache, but two worktrees would race to tag
 # one image, each running the other's build) or one per worktree. Decided: one
 # per worktree. Cost: each worktree fills its own uv cache once.
+
+x-gregoreo: &gregoreo
+  # One image for the four, so after an `up` they do not differ in version. Only
+  # `ingest` builds it.
+  # Options: `build` on each with no `image` (an image per service: `docker compose run
+  # query` would build a new `query` beside an old `ingest`), `build` on each with this
+  # name (four builds at once that write one tag, which a builder may refuse), or one
+  # build (this). The others depend on `ingest`, so that starting any of them builds a
+  # changed tree first and never runs the image built before it. Cost: `ingest` is
+  # started with them, and made anew after a change, by `docker compose run` too, while
+  # the others keep the old image until the next `up`. With `--no-deps` `ingest` stays
+  # as it is, and the image is the one last built.
+  image: ${COMPOSE_PROJECT_NAME}-runtime
+  pull_policy: never
+  # An init as PID 1. The kernel ignores a SIGTERM to PID 1 that has no handler for it,
+  # and gregoreo installs its handlers only once it serves: without an init a stop
+  # during a recovery would wait for the SIGKILL.
+  init: true
+  # No `restart`: compose cannot tell an exit that a restart helps (70) from one that
+  # it does not (2, 65, features.md, "Running `ingest`"), and a corrupted log would be
+  # tried for ever. Cost: after a 70 it is `docker compose up` again, by hand.
 
 x-dev: &dev
   profiles: [dev]
@@ -109,5 +136,53 @@ services:
     <<: *dev
     command: [bash]
 
+  ingest:
+    <<: *gregoreo
+    build:
+      context: .
+      target: runtime
+    # As for `dev` above: on every run, cached when nothing changed.
+    pull_policy: build
+    command: [ingest, --config, /config, --data, /data, --socket, /run/gregoreo/port]
+    volumes:
+      - ./config:/config:ro
+      - data:/data
+      - port:/run/gregoreo
+
+  # The HTTP of the senders. Published on the host's loopback only, here and for
+  # `query`: neither has authentication. The socket's directory is read-only: a connect
+  # needs no more, and the gateway can then neither remove nor replace the socket.
+  gateway:
+    <<: *gregoreo
+    depends_on: [ingest]
+    command: [gateway, --socket, /run/gregoreo/port, --host, 0.0.0.0]
+    volumes:
+      - port:/run/gregoreo:ro
+    ports:
+      - 127.0.0.1:8428:8428
+
+  # The two readers mount the data read-only: what the code holds, that only `ingest`
+  # writes it, the kernel holds here too. They need nothing written yet.
+  query:
+    <<: *gregoreo
+    depends_on: [ingest]
+    command: [query, --config, /config, --data, /data, --host, 0.0.0.0]
+    volumes:
+      - ./config:/config:ro
+      - data:/data:ro
+    ports:
+      - 127.0.0.1:9091:9091
+
+  deliver:
+    <<: *gregoreo
+    depends_on: [ingest]
+    command: [deliver, --data, /data, --journal, /journal/journal.jsonl]
+    volumes:
+      - data:/data:ro
+      - journal:/journal
+
 volumes:
+  data:
+  port:
+  journal:
   uv-cache:

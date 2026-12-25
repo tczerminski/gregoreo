@@ -64,8 +64,8 @@ class ProtobufError(ValueError):
 
 @dataclass(frozen=True)
 class TimeSeries:
-    # Labels as sent, in order: sorting or de-duplicating is the caller's
-    # decision (and a refusal there needs the original order to explain).
+    # Labels as sent, in order: what makes a series of them is for `ingest` to
+    # judge, and the gateway's table of ids is keyed by them (docs/adr/0080).
     labels: tuple[tuple[str, str], ...]
     samples: tuple[tuple[int, float], ...]  # (timestamp in ms, value)
     histograms: int  # native histograms seen, not decoded

@@ -1,6 +1,8 @@
 # 66. Names in the code are the glossary's terms
 
-- Status: Accepted
+- Status: Accepted;
+  amended 2026-12-25 by [0038](0038-problems-are-facts.md):
+  `DeliveryFailing` is now `DeliveryFailed`
 - Date: 2026-12-18
 - Amends: [0064](0064-a-check-has-no-type-and-a-removed-check-is-removed.md)
   (its rename list: "`ThresholdState` becomes `CheckState`" is superseded
@@ -88,7 +90,7 @@ drifted apart:
   `Journal.Tail`); a function used by one function only is a closure
   inside it, not a module-level helper. A function shared by several, or
   a domain function an outer layer calls across the layer boundary
-  (`owed`), stays at module level. Reviewers flag violations in new or
+  (`audited`), stays at module level. Reviewers flag violations in new or
   touched code; existing code elsewhere is not rewritten in passing.
 - **A glossary header's code name is the identifier**, from now on:
   "Series phase (`SeriesPhase`)" names the class a reader can search

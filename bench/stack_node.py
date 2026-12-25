@@ -1,12 +1,14 @@
-"""gregoreo as its own process, for `python -m bench stack`.
+"""`ingest` as its own process, for `python -m bench stack`: it listens at `--socket`.
 
 gregoreo replaces a TSDB and a rule engine at once, so the benchmark compares
-this whole process with VictoriaMetrics + vmalert. Both get their samples the
-same way: the harness POSTs every scrape as remote write to `/api/v1/write`
-(or, with `--protocol text`, as Prometheus' text format to
-`/api/v1/import/prometheus`), here (gregoreo.ingest.adapters.remote_write.http_ingest) and
-at VictoriaMetrics alike. Decoding snappy and protobuf in Python is part of
+all of it with VictoriaMetrics + vmalert: this process, which writes the log and
+runs the checks, and the `gateway` that bench/stack.py starts beside it, which
+takes the HTTP and decodes it. Decoding snappy and protobuf in Python is part of
 what gregoreo costs, so it is measured, not skipped.
+
+Why not `python -m gregoreo ingest` itself: the checks come from the workload and
+not from a config directory, and the notifier records when each alert fired. The
+`gateway` has neither, so it is the real one.
 
 `--scraping-cluster` keeps one replica's samples per scraping cluster, with the
 default scrapers' config (`ScrapersConfig()`: cluster label `gregoreo_cluster`,
@@ -22,6 +24,8 @@ import argparse
 import json
 import signal
 import time
+from collections.abc import Callable
+from pathlib import Path
 
 from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.workload import Workload
@@ -31,7 +35,8 @@ from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest import open_store
-from gregoreo.ingest.adapters.remote_write.http_ingest import IngestServer, serve
+from gregoreo.ingest.adapters.port.port_server import PortServer, listen
+from gregoreo.ingest.adapters.port.serving import serve
 from gregoreo.ingest.application.config import (
     DEFAULT_SEGMENT_SIZE,
     DEFAULT_TTL_MS,
@@ -88,7 +93,7 @@ def main() -> None:
     p.add_argument("--duration", type=int, required=True, help="workload scrapes")
     p.add_argument("--scrape", type=int, required=True, help="seconds between scrapes")
     p.add_argument("--seed", type=int, required=True)
-    p.add_argument("--port", type=int, required=True)
+    p.add_argument("--socket", required=True, help="the ingest port's path")
     p.add_argument("--wal", required=True)
     p.add_argument("--out", required=True)
     p.add_argument(
@@ -104,8 +109,8 @@ def main() -> None:
     rules = make_rules(workload, args.k) if args.k else []
     notifier = _Fired()
 
-    def ready(server: IngestServer) -> None:
-        signal.signal(signal.SIGTERM, lambda _number, _frame: server.stop())
+    def stops_on_sigterm(stop: Callable[[], None]) -> None:
+        signal.signal(signal.SIGTERM, lambda _number, _frame: stop())
 
     try:
         # The one write path, as `ingest` runs it: LogWriter on a DiskMedium in
@@ -127,8 +132,13 @@ def main() -> None:
         )
         with DiskMedium(args.wal, base_of) as medium:
             store = open_store(medium, config, notifier)
-            # serve closes the store when it returns, and the compactor's child.
-            serve(store, port=args.port, ready=ready, compactor=disk_compactor(store, args.wal))
+            # serve closes the store when it returns, the port and the compactor's child.
+            serve(
+                store,
+                port_server=PortServer(store, listen(Path(args.socket))),
+                ready=stops_on_sigterm,
+                compactor=disk_compactor(store, args.wal),
+            )
     finally:
         with open(args.out, "w") as f:
             json.dump(notifier.fired, f)

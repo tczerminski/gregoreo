@@ -1,6 +1,8 @@
 # 68. Types are checked at the strictest level, and warnings are errors
 
-- Status: Accepted
+- Status: Accepted;
+  amended 2026-12-25 by [0038](0038-problems-are-facts.md):
+  `DeliveryFailing` is now `DeliveryFailed`
 - Date: 2026-12-19
 - Builds on: [0022](0022-python-prototype-correctness-first-rust-later.md) (the Python reference
   is written for a human reader), [0024](0024-tested-like-sqlite.md)

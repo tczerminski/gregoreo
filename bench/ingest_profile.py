@@ -1,22 +1,25 @@
-"""Where `ingest`'s CPU goes on a remote write, and what the same samples cost by the port.
+"""Where gregoreo's CPU goes on a remote write, and what the same samples cost by the port.
 
 `python -m bench.ingest_profile [--series N] [--scrapes S] [--per-request P] [--top K]
 [--per-frame F [F ...]]`
 
-First a cProfile of decode and append.
+First a cProfile of the way of a request, from its body to the log.
 
 Encodes S scrapes of N series (4 labels each, one float sample per series
 per scrape) as remote write 1.0 bodies of P series each, snappy compressed,
 as Prometheus sends them (bench/remote_write_client.py). Then, under
-cProfile, does what `ingest`'s handler does with each body, minus HTTP:
-`decode_write_request` (snappy, the protobuf decoded by hand, the labels
-normalized) and `append_batch` on a store over a `DiskMedium` in a
+cProfile, does what the two processes do with each body, minus HTTP and
+the socket. The gateway decodes it (`decode_write_request`: snappy, the
+protobuf by hand) and settles its samples, which makes them frames of the
+port: with labels in the first scrape, by id after it. `ingest` decodes a
+frame and hands it to the store (`append_batch`), over a `DiskMedium` in a
 temporary directory, with no checks.
 
 Prints the wall time, the top K functions by their own time, and the share
 of the profiled time spent under each of: `decode_write_request` whole,
-`snappy.decompress`, `remote_write.decode` (the protobuf),
-`to_samples` (label normalization) and `append_batch`.
+`snappy.decompress`, `remote_write.decode` (the protobuf), `encode` and
+`decode_reported` (a frame's bytes, on either side of the socket),
+`Stream.take` whole, `normalize_labels` and `append_batch`.
 
 Why cProfile, and its caveat: it is in the standard library and names
 every Python function, which a sampling profiler from outside (py-spy)
@@ -26,10 +29,13 @@ exactly that) looks heavier than it is: the shares are a map of where
 the calls go, not a stopwatch. The wall time printed is under the
 profiler too.
 
-Why no HTTP and no checks: the question is how ingest's CPU splits between
-reading the bytes and storing them; the HTTP server's share is the same
-whatever the decoder does, and alerting's cost is measured on its own by
-the stack run (its K=0 rows; ADR 0014).
+Why both processes in one: the question is how the CPU splits between
+reading the bytes and storing them, and one profile adds up; the sockets'
+share is small calls of the kernel. Options were the decode and
+`append_batch` alone (the profile of ADR 0014: nobody runs that any more) or
+the way samples go now (this). Why no HTTP and no checks: the HTTP server's
+share is the same whatever the decoder does, and alerting's cost is measured
+on its own by the stack run (its K=0 rows; ADR 0014).
 
 Then the same samples through the ingest port, in counts (`through_port`): one client
 on a Unix socket, which reports the first scrape with labels and the others by the ids
@@ -56,14 +62,14 @@ import socket
 import sys
 import tempfile
 import time
+from collections import deque
 from collections.abc import Buffer, Iterator, Sequence
 from contextlib import contextmanager, suppress
-from email.message import Message
 from pathlib import Path
 from typing import Any, override
 
 from bench.ingest_syncs import SegmentOps
-from bench.remote_write_client import HEADERS, encode_write_request
+from bench.remote_write_client import encode_write_request, received_headers
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.port import (
@@ -74,12 +80,21 @@ from gregoreo.facts.domain.port import (
     Samples,
 )
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.facts.infrastructure.port_codec import OPENING, decode, encode, head
+from gregoreo.facts.infrastructure.port_codec import (
+    OPENING,
+    decode,
+    decode_reported,
+    decode_told,
+    encode,
+    head,
+)
 from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.gateway.adapters.http.http_gateway import decode_write_request
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
+from gregoreo.gateway.application.ingest_stream import Accepted, IngestStream
+from gregoreo.gateway.application.ports import Connection, FromIngest
 from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.port.port_server import PortServer
-from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request
-from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application.config import (
     DEFAULT_SEGMENT_SIZE,
     DEFAULT_TTL_MS,
@@ -88,6 +103,7 @@ from gregoreo.ingest.application.config import (
 )
 from gregoreo.ingest.application.delivery import Notifier
 from gregoreo.ingest.application.store import TimeSeriesStore
+from gregoreo.ingest.application.stream import Stream
 
 EPOCH = 1_800_000_000_000  # an ordinary wall time in ms, as the other benches use
 SCRAPE = 10_000  # 10 s between scrapes
@@ -96,10 +112,13 @@ SCRAPE = 10_000  # 10 s between scrapes
 # Matched by the file's name and the function's, not by line, so an edit
 # elsewhere in the file does not lose them.
 SHARES = (
-    ("decode_write_request", "http_ingest.py", "decode_write_request"),
+    ("decode_write_request", "http_gateway.py", "decode_write_request"),
     ("snappy", "snappy.py", "decompress"),
     ("protobuf", "remote_write.py", "decode"),
-    ("labels", "http_ingest.py", "to_samples"),
+    ("frames encoded", "port_codec.py", "encode"),
+    ("frames decoded", "port_codec.py", "decode_reported"),
+    ("take", "stream.py", "take"),
+    ("labels", "label_rules.py", "normalize_labels"),
     ("append_batch", "store.py", "append_batch"),
 )
 
@@ -134,14 +153,6 @@ def bodies(series: int, scrapes: int, per_request: int) -> list[bytes]:
     return out
 
 
-def headers() -> Message:
-    """The request headers as `ingest`'s handler gets them."""
-    message = Message()
-    for name, value in HEADERS.items():
-        message[name] = value
-    return message
-
-
 class _Nobody(Notifier):
     """The notifier: no checks run, so nothing is ever delivered."""
 
@@ -171,21 +182,53 @@ def _opened(
             store.close()
 
 
+class _Direct(Connection):
+    """The gateway's connection to an `ingest` in this same process: each frame becomes its
+    bytes and is decoded again, as over the socket, and `Stream` takes it at once."""
+
+    def __init__(self, store: TimeSeriesStore) -> None:
+        self._stream = Stream(store)
+        self._told: deque[bytes] = deque()
+
+    @override
+    def send(self, frame: Samples | LabelledSamples) -> bool:
+        sent = encode(frame)
+        reported = decode_reported(head(sent[:8]), sent[8:])
+        self._told.extend(map(encode, self._stream.take(reported)))
+        return True
+
+    @override
+    def receive(self) -> FromIngest | None:
+        told = self._told.popleft()
+        return decode_told(head(told[:8], from_ingest=True), told[8:])
+
+    @override
+    def over(self) -> bool:
+        return False
+
+    @override
+    def close(self) -> None:
+        pass
+
+
 def profile(
     requests: Sequence[bytes], scratch: Path | None = None
 ) -> tuple[pstats.Stats, float, int]:
-    """Decodes and appends every body under cProfile; (stats, wall seconds, samples written)."""
-    message = headers()
+    """Takes every body to the log under cProfile; (stats, wall seconds, samples written)."""
+    headers = received_headers()
     profiler = cProfile.Profile()
     written = 0
     with _opened(scratch, len(requests)) as store:
+        stream = IngestStream(lambda: _Direct(store))
         t0 = time.perf_counter()
-        profiler.enable()
-        for body in requests:
-            samples, _ = decode_write_request(message, body)
-            result = store.append_batch(samples)
-            written += sum(lsn is not None for lsn in result.lsns)
-        profiler.disable()
+        with profiler:  # off again after an error too: a process has one at a time
+            for body in requests:
+                samples, _ = decode_write_request(headers, body)
+                outcome = stream.settle(samples)
+                if outcome != Accepted():
+                    # It would cost less than a sample that is written.
+                    raise RuntimeError(f"not written: {outcome}")
+                written += len(samples)
         wall = time.perf_counter() - t0
     return pstats.Stats(profiler), wall, written
 
@@ -332,11 +375,12 @@ def shares(stats: pstats.Stats) -> dict[str, float]:
     """Each of `SHARES`' functions' cumulative time, as a fraction of all profiled time.
 
     Cumulative: the function and everything it calls, so `decode_write_request`
-    includes `snappy` and `protobuf`, and the shares do not add up to 1.
+    includes `snappy` and `protobuf`, `take` includes `labels` and `append_batch`,
+    and the shares do not add up to 1.
     The total is the sum of every function's own time, which is the whole
     profiled time with nothing counted twice. cProfile's attribution is not
-    exact: `decode_write_request` and `append_batch`, which never call each
-    other, summed to 103% in the run ADR 0014 records, so read a share to
+    exact: the decode and the append, which never called each
+    other, summed to 103% in the first run ADR 0014 records, so read a share to
     within a few percent.
     """
     # total_tt and stats are pstats.Stats' own attributes, left out of its stubs.

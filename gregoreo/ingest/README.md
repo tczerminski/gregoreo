@@ -1,7 +1,7 @@
 # ingest
 
 The write side (ADR 0032, ADR 0065): the only process that writes the WAL.
-It takes samples in over HTTP and through the ingest port, runs every check on them in the write path,
+It takes samples in through the ingest port, runs every check on them in the write path,
 and acknowledges a write only once it and its decisions are synced. One
 shard per process, one `ingest` per data directory.
 
@@ -21,18 +21,14 @@ shard per process, one `ingest` per data directory.
 - `infrastructure/`: the log's writer (`log_writer.py`, `LogWriter`),
   with the `.col` it has open (`compaction.py`, `Compaction`) and the series
   catalog as it changes it (`catalog_writer.py`, `CatalogWriter`); segment
-  compaction, a step between two requests (`compactor.py`), and the child
+  compaction, a step between two frames (`compactor.py`), and the child
   process that builds each `.col` and frames it on standard output
   (`build_child.py`; the build itself is in `gregoreo/facts`).
-- `adapters/remote_write/`: the one loop, on the one thread, that serves
-  a request at a time and fails stop on a log failure (`http_ingest.py`,
-  `serve`):
-  Prometheus remote write at `/api/v1/write`, decoded by hand
-  (`remote_write.py`, `snappy.py`), the text import at
-  `/api/v1/import/prometheus`, and `GET /status` (`status.py`).
-- `adapters/port/`: the ingest port on a Unix domain socket (`port_server.py`).
-  `listen` makes the socket, `PortServer` turns the bytes of each connection into
-  frames for its `Stream`, inside the same loop.
+- `adapters/port/`: the ingest port on a Unix domain socket (`port_server.py`),
+  and the one loop, on the one thread (`serving.py`). `listen` makes the socket,
+  `PortServer` turns the bytes of each connection into frames for its `Stream`.
+  `serve` gives each client its turn, then moves the compaction a step, and fails
+  stop on a log failure.
 - `__init__.py`: the composition roots, `open_store` and
   `open_memory_store`, and the builder both go through, `open_store_over`.
 - `docs/`: the gotchas about admission, configuration, delivery inside
@@ -49,7 +45,7 @@ It writes the shard's log in `--data` through `LogWriter`
 [0075](../../docs/adr/0075-a-log-reader-and-a-log-writer.md)): the WAL's segments, the series
 catalog, a snapshot at each segment's start, and `audit.log`, written
 after each WAL write and before the write is acknowledged. It reads its
-config from `--config`. With `--socket` it makes a socket file, which holds nothing
+config from `--config`. At `--socket` it makes a socket file, which holds nothing
 and stays after a stop. Every other process reads what it writes, read-only.
 
 `ingest` does not know the `.col` format (ADR 0065), with four
@@ -63,13 +59,17 @@ so it needs the codec as long as `ingest` does either. Two more are in
 
 ## Ports and adapters
 
-- In: HTTP (remote write and the text import), and with `--socket` the ingest
-  port on a Unix domain socket, whose protocol is
+- In: the ingest port on a Unix domain socket, the only way in. Its protocol is
   [port.md](../facts/docs/port.md) (why it is so: ADR
-  [0079](../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md)). It takes samples. Planned: the other processes
-  report their facts through it, and it becomes the only way in.
+  [0079](../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md)). It takes samples,
+  which the [gateway](../gateway/README.md) reports for the senders that speak HTTP.
+  Planned: the other processes report their facts through it.
+- Inside, for delivery: `report_delivered` and `report_delivery_failed` of the store, the
+  only way a delivery enters the log (ADR
+  [0082](../../docs/adr/0082-delivered-names-its-notifications.md)). The delivery round
+  calls them.
 - Out: the `Notifier` port. `ingest` runs with `Refusing`, so every alert
-  stays owed and `/status` shows `delivery_failing` (ADR 0039).
+  stays owed and the gateway's `/status` shows `delivery_failed` (ADR 0039).
 - Inside: the store's log port, `EventLog[Encoded]`
   (`application/ports.py`), which `LogWriter` implements; the encoding is
   the log's own, bound once when the store is made. Given a log that can
@@ -80,36 +80,33 @@ so it needs the codec as long as `ingest` does either. Two more are in
 
 An acknowledged write is never lost: it is synced, with its decisions,
 before the answer. Checks decide before the acknowledgement, so a heavy read
-elsewhere can never delay an alert. One request does hold up the next, and
-`/health` with it: `ingest` has one thread
-([ADR 0072](../../docs/adr/0072-ingest-has-one-thread.md), and what that means
-for a probe in the [gotchas](docs/gotchas.md#one-client-holds-up-everyone)).
-A client of the port holds up nobody: a round of the loop takes one frame at most
+elsewhere can never delay an alert. `ingest` has one thread
+([ADR 0072](../../docs/adr/0072-ingest-has-one-thread.md)), and a slow or silent
+client holds up nobody: a round of the loop takes one frame at most
 from each, never waits for the rest of one, and does not read a client that leaves
 its acknowledgements unread. The port serves 64 clients at once and closes one more
 at once, so that a client that leaks connections cannot take the descriptors the log
 needs for its files. Bytes that do not follow the protocol, or a client that
 goes away, end that client's stream only.
-A log failure is fail-stop (exit 70 with no answer and no acknowledgement, the supervisor restarts it
+A log failure is fail-stop (exit 70 with no acknowledgement, the supervisor restarts it
 and recovery replays the log); a corrupted log
 exits 65 and is never repaired by a restart. One refusal must not be restarted at
 all: at `segment N, the active one, is gone from the medium`, put the file back
 in `wal/` first, as the next start would accept the log without it
-([ADR 0078](../../docs/adr/0078-a-log-that-lost-data-is-refused.md)). The exit codes and output:
+([ADR 0078](../../docs/adr/0078-a-log-that-lost-data-is-refused.md)).
+A SIGTERM during a start, before the handlers are installed, ends the process with the
+signal (-15, or 143 from a shell) and not with 0. Nothing is lost: the next start recovers
+as after a kill. The exit codes and output:
 [Running `ingest`](../../docs/features.md#running-ingest).
 
 ## Running and testing
 
 ```sh
-uv run python -m gregoreo ingest --config config --data data
-```
-
-With the ingest port too:
-
-```sh
 mkdir -p run
 uv run python -m gregoreo ingest --config config --data data --socket run/ingest.sock
 ```
+
+Samples come by the [gateway](../gateway/README.md) on the same socket.
 
 The path is 107 bytes at most, and its directory must exist and be writable by
 `ingest`'s user only. The socket is mode

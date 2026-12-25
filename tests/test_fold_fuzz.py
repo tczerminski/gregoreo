@@ -6,26 +6,28 @@ announcements, a drop with its closings, quarantines, delivery rounds, an
 outage and its end, leader changes) with hostile shapes mixed in: a removal
 at a config's LSN that closes nothing, the same config written again with a
 removal of an identity no config lists, a version change of a firing alert,
-a second DeliveryFailing inside an outage, a Delivered of no deliveries.
+a second DeliveryFailed inside an outage, a notification delivered twice.
 Each write first passes AuditScanner (one definition of a valid audit: a
 generator that writes an invalid one fails here, not silently), then is
 folded by a plain ShardView. After every write, every answer builder runs
 over the fold: the shard, each check, each episode's summary, evidence,
 blocked_by and quarantined_since, and every timeline page. None raises,
-and the open outage is the open delivery problem's.
+the open outage is the open delivery problem's, and what is owed is what `Owed` makes of
+the same entries.
 
 This is the proof that what the fold builds is all the answers need: a
 refusal in an answer builder of a shape no accepted audit gives is dead
 code. `event()` counts the rare arms, so a run says it reached them.
 """
 
+import dataclasses
 from dataclasses import dataclass, field
 
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
 from gregoreo.facts.domain import (
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     Labels,
     SeriesId,
@@ -34,7 +36,8 @@ from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckRemovedEntry,
     DecidingSample,
-    DeliveryFailingEntry,
+    DeliveredEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
     PhaseEntry,
@@ -43,9 +46,12 @@ from gregoreo.facts.domain.audit import (
 )
 from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
+from gregoreo.facts.domain.delivery import NotificationName
+from gregoreo.facts.domain.owed import Owed, audited
 from gregoreo.facts.infrastructure.audit_codec import write_records
 from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
 from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.query.application.board import board_alerts
 from gregoreo.query.application.evidence import (
     blocked_by,
     check,
@@ -61,10 +67,13 @@ from tests.audit_entries import (
     DOWN,
     WEB,
     config,
+    decided_in,
     delivered,
     delivery,
     firing,
     leader,
+    name_of,
+    owed_episodes,
     phase,
     quarantined,
     resolved,
@@ -86,7 +95,7 @@ KINDS = [
     "drop",
     "ttl_drop",
     "quarantine",
-    "failing",
+    "failed",
     "restored",
     "delivered",
     "leader",
@@ -210,48 +219,72 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
             name = data.draw(st.sampled_from(sorted(audit.live)))
             failed = data.draw(st.integers(0, lsn - 1))
             return [quarantined(lsn, f"{name}@{audit.live[name]}", failed_lsn=failed)]
-        case "failing":
+        case "failed":
             if not audit.decisions:
                 return []
             if audit.outage:
-                event("a second DeliveryFailing inside an outage")
+                event("a second DeliveryFailed inside an outage")
             name, version, named, at, _ = data.draw(st.sampled_from(audit.decisions))
             audit.outage = True
-            fact = DeliveryFailing(name, version, named, at, DOWN, 90 + lsn)
-            return [DeliveryFailingEntry(lsn, fact)]
+            fact = DeliveryFailed(name, version, named, at, DOWN, 90 + lsn)
+            return [DeliveryFailedEntry(lsn, fact)]
         case "restored":
             if not audit.outage:
                 return []
             audit.outage = False
             return [DeliveryRestoredEntry(lsn, DeliveryRestored(90 + lsn))]
         case "delivered":
-            told = (
-                data.draw(st.lists(st.sampled_from(audit.decisions), max_size=3))
-                if audit.decisions
-                else []
-            )
-            if not told:
-                event("a Delivered of no deliveries")
-            return [
-                delivered(
-                    lsn,
-                    *(delivery(at, n, v, group=g, state=state) for n, v, g, at, state in told),
-                )
-            ]
+            if not audit.decisions:
+                return []
+            # With no regard to what is owed: a name may come twice, also in one fact.
+            told = data.draw(st.lists(st.sampled_from(audit.decisions), min_size=1, max_size=3))
+            if len(set(told)) < len(told):
+                event("a notification twice in one Delivered")
+            deliveries = []
+            for name, version, named, at, state in told:
+                to = data.draw(st.sampled_from([(), ("alice",), ("alice", "bob")]))
+                if not to:
+                    event("a delivery to nobody")
+                one = delivery(at, name, version, group=named, to=to, state=state)
+                part = data.draw(st.booleans())
+                if part:
+                    event("a leading part of a delivery")
+                deliveries.append(dataclasses.replace(one, last=not part))
+            return [delivered(lsn, *deliveries)]
         case _:
             return [leader(lsn)]
 
 
-def _answers(view: ShardView) -> None:
+def _answers(view: ShardView, owed: Owed[None], whole: set[NotificationName]) -> None:
     """Every answer builder over `view`, and the open outage against the open
-    problems: the view holds it twice (the problem, and the DeliveryFailing
-    `outage` answers with), so after every write the two must agree."""
-    failing = [p for p in view.problems() if p.kind == "delivery_failing"]
+    problems: the view holds it twice (the problem, and the DeliveryFailed
+    `outage` answers with), so after every write the two must agree.
+    `owed`: the same entries folded by `audited` alone. The view owes as much, and an
+    episode waits exactly for those of its decisions that are owed. `whole`: the names
+    delivered whole. An open alert is sent if nothing of it is owed and its latest decision
+    is one of them."""
+    failing = [p for p in view.problems() if p.kind == "delivery_failed"]
     outage = view.outage()
     assert (outage is None) == (not failing)
     if outage is not None:
         assert [p.id for p in failing] == [outage.lsn]
-    shard(view)
+    alerts = board_alerts(view, shard(view), _no_definition)
+    kinds = TransitionEntry | CheckRemovedEntry
+    latest = [
+        name_of(next(fact for fact in reversed(episode.facts) if isinstance(fact, kinds)))
+        for episode in view.open_alerts()
+    ]
+    waiting = {name for name, _ in owed}
+    sent = [
+        name in whole and not decided_in(episode) & waiting
+        for name, episode in zip(latest, view.open_alerts(), strict=True)
+    ]
+    assert [alert["sent"] for alert in alerts] == sent
+    assert view.owed() == len(waiting)
+    if any(name not in whole and name not in waiting for name in latest):
+        event("an open alert superseded and not delivered")
+    if waiting and outage is None:
+        event("something owed and no outage")
     before = None
     while True:
         page = timeline(view, before, 5)
@@ -262,8 +295,18 @@ def _answers(view: ShardView) -> None:
         for episode in view.episodes(name):
             episode_summary(episode)
             quarantined_since(episode)
-            if blocked_by(view, episode) is not None:
+            here = decided_in(episode) & waiting
+            address = (episode.group_key, episode.opening_lsn)
+            assert (address in owed_episodes(view, name)) == bool(here)
+            blocked = blocked_by(view, episode)
+            if outage is None or not here:
+                assert blocked is None
+            else:
                 event("an episode blocked by an open delivery problem")
+                lsns = sorted({decision.lsn for decision in here})
+                assert blocked == {"derived": True, "fact": outage.lsn, "decisions": lsns}
+                if lsns[0] < outage.fact.lsn:
+                    event("a decision from before the failing one is blocked")
             if episode.closed_by is not None:
                 event(f"an episode closed by {episode.closed_by}")
             found = evidence(view, name, episode.group_key, episode.opening_lsn, _no_definition)
@@ -278,6 +321,8 @@ def test_every_accepted_audit_folds_into_answers_that_are_all_made(
     audit = Audit()
     scanner = AuditScanner()
     view = ShardView()
+    owed = Owed[None]()
+    whole: set[NotificationName] = set()
     for offset, kind in enumerate(kinds):
         entries = _write(audit, kind, data)
         if not entries:
@@ -286,4 +331,7 @@ def test_every_accepted_audit_folds_into_answers_that_are_all_made(
             scanner.feed(audit.lsn, RecordType.AUDIT, payload)
         for entry in entries:
             view.apply(entry, offset)
-        _answers(view)
+            audited(owed, entry, lambda _: None)
+            if isinstance(entry, DeliveredEntry):
+                whole |= {one.name for one in entry.delivered.deliveries if one.last}
+        _answers(view, owed, whole)

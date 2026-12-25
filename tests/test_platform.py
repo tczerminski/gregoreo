@@ -66,10 +66,11 @@ def _populated(data: Path) -> None:
 
 def _commands(config: Path, data: Path) -> dict[str, list[str]]:
     return {
-        "ingest": ["ingest", "--config", str(config), "--data", str(data), "--port", "0"],
+        "ingest": ["ingest", "--config", str(config), "--data", str(data), "--socket", "s"],
         "verify": ["verify", "--data", str(data), "--config", str(config)],
         "explain": ["explain", "hot", "--data", str(data), "--config", str(config)],
         "query": ["query", "--data", str(data), "--config", str(config), "--port", "0"],
+        "gateway": ["gateway", "--socket", str(data / "port"), "--port", "0"],
     }
 
 
@@ -117,7 +118,7 @@ def _run(argv: list[str]) -> int | None:
 
 @pytest.mark.parametrize("platform", OTHER_PLATFORMS)
 @pytest.mark.parametrize("layout", [_empty, _populated], ids=["empty", "populated"])
-@pytest.mark.parametrize("command", ["ingest", "verify", "explain", "query"])
+@pytest.mark.parametrize("command", ["ingest", "verify", "explain", "query", "gateway"])
 def test_every_command_refuses_another_platform_and_changes_nothing(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -142,7 +143,7 @@ def test_every_command_refuses_another_platform_and_changes_nothing(
     assert err.count("\n") == 1, err
     assert err.endswith("\n"), err
     assert "Linux" in err, err
-    assert "docker compose" in err, err
+    assert "docker compose up" in err, err
     # A refusal changes nothing: the data directory is byte for byte as it
     # was, the config too, and no catalog appeared (before the check existed,
     # a start on macOS left a 0-byte series.*.catalog behind).

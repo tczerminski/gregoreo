@@ -140,9 +140,8 @@ place, then `problem`, sticky. → `facts/infrastructure/audit_follower.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Audit format version (`AUDIT_FORMAT_VERSION`).** The number the
-audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 1 today: the
-format with phase entries (kind 13) and an alert transition after its
-sample's phase change. An unknown number, or a header of the log id
+audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 2 today: the
+format whose `Delivered` names its notifications. An unknown number, or a header of the log id
 alone, is refused by number, never as damage: by a start, `gregoreo
 verify` and the *audit follower*. → [ADR 0031](adr/0031-audit-log.md),
 [`audit_codec.py`](../gregoreo/facts/infrastructure/audit_codec.py)
@@ -169,7 +168,7 @@ compared as pairs. Stable, because the audit is only appended to and a
 write is handed out only once it is whole. Each *journal* line carries
 one (`audit_offset`, `audit_index`), and `deliver` resumes after the last.
 `ShardView.position` is the same pair on the read side.
-→ [`deliver/domain/owed.py`](../gregoreo/deliver/domain/owed.py), [ADR 0065](adr/0065-one-directory-per-process.md)
+→ [`deliver/domain/audit_position.py`](../gregoreo/deliver/domain/audit_position.py), [ADR 0065](adr/0065-one-directory-per-process.md)
 
 **Audit source (`AuditSource`).** `deliver`'s inbound port: the audit's
 entries as whole writes arrive, each with its *audit position*, and a
@@ -182,7 +181,7 @@ same follower, without positions (it counts them in `ShardView`).
 audit holds it: a `TransitionEntry` or a `CheckRemovedEntry`. What
 `deliver` hands to its *notification sink*. Not `Notification`, the facts'
 `AlertTransition | CheckRemoved` that the store hands its *notifier*.
-→ [`deliver/domain/owed.py`](../gregoreo/deliver/domain/owed.py)
+→ [`facts/domain/owed.py`](../gregoreo/facts/domain/owed.py)
 
 **Audit scanner (`AuditScanner`).** The one definition of a valid
 `audit.log`: reads its records in file order into whole writes' entries
@@ -239,6 +238,11 @@ analyzer's data-aware level, a process that only reads the logs.
 do not follow its page. They end the *stream*, with a code that says why, and
 nothing of the frame is written. Not a *refusal*, which is about one fact.
 → [`port.md`](../gregoreo/facts/docs/port.md)
+
+**Blamed (`ingest_stream.Blamed`).** Of a request at the *gateway*: one of its *frames*
+made `ingest` end the *stream* as a *bad frame*, and would again, so the request must not
+be repeated. The one end of a stream that does not leave a request *unsettled*.
+→ [ADR 0080](adr/0080-the-gateway.md)
 
 **Block (of a `.col`, `COL_BLOCK`).** One series' samples, at most `MAX_BLOCK_SAMPLES`, as
 two columns (timestamps, values) encoded by the column codec. Blocks are
@@ -511,7 +515,7 @@ and the `.seg` stays. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **`Compactor`.** What drives compaction in `ingest`: a finite state machine
 (`Compactor.State`: `IDLE`, `BUILDING`, `WRITING`) that the *serve loop*
-moves by `step()` between two requests. It asks the store for a
+moves by `step()` between two frames. It asks the store for a
 `compactable` segment, starts a *build child* for it, and has the store
 write the slices and commit. Enforces `TIMEOUT_S` and `RETRY_AFTER_S`. A
 job is *given up* (`Compactor.Event.GIVEN_UP`) when its build cannot start,
@@ -519,11 +523,11 @@ fails or runs past its timeout, or when it is cancelled: a WARNING says
 which, and when the next try comes. Not the builder.
 → [compaction.md](../gregoreo/compact/docs/compaction.md), [ADR 0040](adr/0040-compacted-segments.md), [ADR 0072](adr/0072-ingest-has-one-thread.md), [`compactor.py`](../gregoreo/ingest/infrastructure/compactor.py)
 
-**Composition root (`gregoreo/__main__.py`, `gregoreo/deliver/compose.py`).**
+**Composition root (`gregoreo/__main__.py`, `gregoreo/deliver/compose.py`, `gregoreo/gateway/compose.py`).**
 The one module of a process that builds its adapters and hands them to
 its core through the ports; the only modules that import a process's
 adapters. `__main__.py` wires `ingest`, `query`, `verify` and `explain`,
-and calls `deliver`'s own, `compose.run`. Not a port and not an adapter.
+and calls the `compose.run` of `deliver` and of `gateway`. Not a port and not an adapter.
 → [ADR 0065](adr/0065-one-directory-per-process.md)
 
 **Config compiler, analyzer (planned).** The library that checks a config
@@ -740,7 +744,8 @@ sink*, today the *journal*. Minimal: it reports no `Delivered` yet, as the
 notifier. → [gregoreo/deliver](../gregoreo/deliver/README.md), [ADR 0065](adr/0065-one-directory-per-process.md)
 
 **Deliverer (`Deliverer`).** `deliver`'s use case: each `poll` reads its
-*audit source* once and hands what is *owed* after its last position to
+*audit source* once, folds all of it into `Owed`, and hands what is *owed*
+after its last position to
 its *notification sink*, in order, resuming from the sink's
 `last_position()`. Fail-stop: a sink error propagates at once.
 → [`deliver/application/deliverer.py`](../gregoreo/deliver/application/deliverer.py)
@@ -752,29 +757,36 @@ the last two are final. Its events are `Deliverer.Event` (`POLLED`,
 `STOP_ASKED`, `FAILED`) and its table `Deliverer.TRANSITIONS`.
 → [gregoreo/deliver/docs/lifecycle.md](../gregoreo/deliver/docs/lifecycle.md)
 
-**`Delivered`.** The domain fact a delivery round writes: each notification
-sent, to whom, how, where and when, and the LSN up to which everything
-went out. A restart resumes delivery after it.
-→ [ADR 0017](adr/0017-delivered-is-a-domain-event.md)
+**`Delivered`.** The domain fact that notifications went out: a `Delivery` for
+each. A restart owes what was decided and no `Delivered` names.
+→ [ADR 0017](adr/0017-delivered-is-a-domain-event.md), [ADR 0082](adr/0082-delivered-names-its-notifications.md)
 
-**Delivery.** Handing pending notifications to the notifier, in LSN order,
-in rounds (after each batch, and at start). A failing notifier stops the
+**Delivery (`Delivery`).** One notification told, as a `Delivered` holds it: the
+*notification name*, the state it told of, when, and 0..n *receipts* (none: told
+to nobody). A delivery too big for a record is cut by its receipts into parts, and
+only the final one (`last`) delivers the notification.
+→ [`delivery.py`](../gregoreo/facts/domain/delivery.py)
+
+**Delivery round.** Handing what is *owed* to the notifier, in LSN order,
+after each batch and at start, then reporting to the store what went out and
+what failed (*reported delivery*). A failing notifier stops the
 round and never fails ingestion. Planned: delivery in the `deliver`
 process alone, so that wall-clock timers stay out of `ingest`; today
 `deliver` only journals (see *deliver*) and reports no `Delivered`.
 → [ADR 0006](adr/0006-at-least-once-delivery.md)
 
-**Delivery problem (`DeliveryFailing`, `DeliveryRestored`).** Facts written
-when delivery starts failing (the first failed round after a good one) and
-when it works again; only the transitions, not every failed round. Shown
-at `/status`. → [ADR 0038](adr/0038-problems-are-facts.md)
+**Delivery problem (`DeliveryFailed`, `DeliveryRestored`).** Facts written
+when a delivery of something *owed* fails and no such problem is open, and
+when any delivery is accepted while one is (or a start owes nothing); only the
+transitions, not every failure. Shown at `/status`.
+→ [ADR 0038](adr/0038-problems-are-facts.md)
 
 **Derived claim.** A claim in an evidence answer computed from facts
 rather than read from one: an object with `"derived": true` and `"fact"`,
 the LSN of the fact it rests on, so a reader can check it. Two exist:
 `quarantined_since` (a quarantine of the episode's identity: nothing evaluates
-it from the failed LSN on) and `blocked_by` (its decisions owed behind an
-open delivery problem). → `query/application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+it from the failed LSN on) and `blocked_by` (why its decisions that are *owed*
+wait: an open delivery problem; null without one). → `query/application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Diagnostic (planned).** One finding of the config analyzer: a stable
 code (for example `GRG0102`), a severity (error, warning, info), a
@@ -823,11 +835,6 @@ once it has had no sample within the TTL. It leaves the registry, every
 check and every read at the drop's LSN; alerts it held open close with
 cause `series_dropped`. Its samples stay in their segments until those are
 deleted. Its ID is never reused. → [ADR 0030](adr/0030-dropping-series.md)
-
-**Durable LSN (`durable_lsn`).** The LSN of the newest synced record the
-store has applied, shown at `/status`.
-→ [ADR 0038](adr/0038-problems-are-facts.md),
-[`problems.py`](../gregoreo/facts/domain/problems.py)
 
 **Episode (`Episode`).** One alert of a check, (check name, group), from
 the firing that opens it to the transition or removal that closes it
@@ -883,8 +890,7 @@ with exactly the answer's keys; its facts are *fact rows*.
 [ADR 0068](adr/0068-types-are-checked-at-the-strictest-level.md)
 
 **Evidence line (`alert_cards._evidence`).** The last line of an alert page's
-card that states a fact (why, status once closed, who knows when
-someone was told or a failing delivery holds the decisions): `LSN n`, the
+card that states a fact (why, status once closed, who knows): `LSN n`, the
 fact's LSN, linked to its row in the episode timeline; a delivery, which
 has no row there, to the time strip; a fact older than the episode to the
 status page's shard timeline. The same in every card.
@@ -966,8 +972,8 @@ the medium exactly as found. The log takes writes only after it.
 → [ADR 0024](adr/0024-tested-like-sqlite.md), [ADR 0040](adr/0040-compacted-segments.md), "Recovery"
 
 **Flapping run (`timeline_html.blocks`, `TIMELINE_RUN`).** On the shard timeline, four
-or more rows alternating `delivery_failing` and `delivery_restored`,
-collapsed into one line (`delivery failing ↔ restored ×N`, N the failures,
+or more rows alternating `delivery_failed` and `delivery_restored`,
+collapsed into one line (`delivery failed ↔ restored ×N`, N the failures,
 from when to when) that opens to every one of its facts. On a check's
 page, three or more closed episodes of one series next to each other
 in the newest-first list are collapsed the same way (`pages.EPISODE_RUN`), saying how long each lasted (`each 15s`). A delta that would group the live timeline
@@ -1002,6 +1008,12 @@ physical hash and every snapshot against the replay: what every start did
 before local recovery. Kept as the tests' oracle (`open_full_read_store`)
 and as `gregoreo verify`'s read. Not an oracle for how a plain projection
 warms up. Its opposite is a *local start*. → [ADR 0042](adr/0042-local-recovery.md)
+
+**Gateway (`gregoreo/gateway/`, `IngestStream`, `GatewayServer`).** The process that stands between the
+senders of samples and `ingest`: a client of the *ingest port* that makes *frames* of a
+request, settles them on its one *stream* and turns the answers into one *outcome*, an HTTP
+status. The only way in for HTTP. It writes no file.
+→ [gregoreo/gateway/README.md](../gregoreo/gateway/README.md), [ADR 0080](adr/0080-the-gateway.md)
 
 **Group commit.** Writing a whole batch (a scrape, a remote-write request)
 as one WAL record with one sync; a batch over 64 KiB is cut into several
@@ -1071,13 +1083,12 @@ whose own `apply` raised a class of that name would count as a
 mismatch. → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
 [`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
 
-**Ingest port (`PortServer`, `listen`; `IngestPort` to the loop).** `ingest`'s
-one inbound port, on a Unix domain socket (`--socket`): clients report facts,
+**Ingest port (`PortServer`, `listen`).** `ingest`'s
+one inbound port and the only way in, on a Unix domain socket (`--socket`): clients report facts,
 which `ingest` writes to the WAL or refuses. A connection is a *stream* of
 *frames*, and each frame becomes a batch for the store. It takes samples today.
 Planned: the other kinds (deliveries, check definitions, wall-clock ticks, TTL
-drops), each validated its own way, and HTTP leaving `ingest` for a gateway, a
-client of the port. Until then remote write and the text import go beside it.
+drops), each validated its own way. Its client for the senders' HTTP is the *gateway*.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [`port_server.py`](../gregoreo/ingest/adapters/port/port_server.py),
 [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
@@ -1086,7 +1097,7 @@ client of the port. Until then remote write and the text import go beside it.
 **Ingest (`python -m gregoreo ingest`; code name `_ingest` in `__main__.py`).** The process that ingests, writes,
 runs checks, delivers and compacts, for one shard. The *write* side of
 ADR 0032; the query process is the other. Called `serve` before 2026-12-13
-(ADR 0032's amendment); the HTTP function `http_ingest.serve` keeps its name.
+(ADR 0032's amendment); `serve` is still the name of its loop (*serve loop*).
 Its memory is meant to be O(series + checks) with no samples: check
 states, the registry, routing and each series' newest sample. The hot
 tail's samples it holds today serve one thing, the duplicate check of a
@@ -1169,8 +1180,8 @@ corruption. → [ADR 0030](adr/0030-dropping-series.md)
 
 **Live equals restart.** The rule that whatever the running store answers
 is what a store restarted at that moment would answer, because the WAL is
-the only truth: `latest`, `read_series`, check states, problems, pending,
-the durable LSN and whether a resend is a duplicate or late. Why a start
+the only truth: `latest`, `read_series`, check states, problems, `owed`
+and whether a resend is a duplicate or late. Why a start
 never rolls. Tested at every checkpoint of the time-lapse tests and at
 every step of `LocalEqualsFullRead`.
 → [ADR 0029](adr/0029-retention-ttl-per-tenant.md), amendment
@@ -1335,6 +1346,15 @@ which writes its own WAL, and never writes another node's log. Not a
 *scraper replica*, which is a member of a *scraping cluster*.
 → [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-22-the-single-writer-is-a-permanent-invariant)
 
+**Not sent (`ShardView.unsent`).** What `query` says of an *episode* when a
+decision of it is *owed*, or when its latest one has no whole `Delivered`: a
+quarantine takes an alert off what is owed, and nobody was told of it. *Sent*
+otherwise, whether delivery fails or not. An earlier decision that a closing
+superseded does not count. `ShardView.unsent` answers with the LSNs of the
+decisions, which a marble diagram marks `✗`; a page says "not sent ✗", and the
+status page "sent ✓" of an open alert that is, and "n of m sent" of a check's.
+→ [`query/domain/shard_view.py`](../gregoreo/query/domain/shard_view.py), [ADR 0045](adr/0045-query-process-and-explain.md)
+
 **Notification (`Notification`).** What the store hands the notifier: an
 `AlertTransition` or a `CheckRemoved`. Not the delivery itself, which is
 recorded as `Delivered`. → [`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
@@ -1346,6 +1366,14 @@ Each lives in `gregoreo/deliver/adapters/<name>/`, is an optional extra
 and is imported only when the config names it. Not the *notification*,
 which is what it sends. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 
+**Notification name (`NotificationName`).** What tells one *notification*
+from every other: the check, its version, the group and the LSN of the fact
+that decided it. The group is None for a removed check's closing, never the
+empty group, which is a real one. The state and the time are what the
+notification says, not part of its name. `order` sorts names for sending: by
+LSN, closings first, then by identity and group.
+→ [`delivery.py`](../gregoreo/facts/domain/delivery.py)
+
 **Notification sink (`NotificationSink`).** `deliver`'s outbound port:
 `notify` hands on one *audited notification* at its *audit position* and
 raises when it could not; `last_position()` says where the sink's held
@@ -1354,7 +1382,7 @@ notifications end. Implemented by the *journal*. Not the *notifier*.
 
 **Notifier (`Notifier`).** `ingest`'s outbound port for *delivery*: the
 store hands it a *notification* and gets receipts back. Today `Refusing`,
-so every decision stays *pending*. Not `deliver`'s *notification sink*,
+so every decision stays *owed*. Not `deliver`'s *notification sink*,
 which is fed from the audit and returns nothing.
 → [`ingest/application/delivery.py`](../gregoreo/ingest/application/delivery.py)
 
@@ -1378,25 +1406,30 @@ order too: it can no longer be told from a late one.
 → [ADR 0033](adr/0033-remote-write-ingestion.md),
 [`ingest/domain/registry.py`](../gregoreo/ingest/domain/registry.py)
 
-**Outage (`ShardView.outage`).** The `DeliveryFailing` that opened the
+**Outage (`ShardView.outage`).** The `DeliveryFailed` that opened the
 open *delivery problem*, as `query`'s view holds it; None while delivery
-works. A second `DeliveryFailing` inside one outage leaves it the first's,
+works. A second `DeliveryFailed` inside one outage leaves it the first's,
 as the problem stays the first's: the problem's id, and what `blocked_by`
 names as `fact`, is that first one's LSN. `DeliveryRestored` ends it.
 → `query/domain/shard_view.py`, [ADR 0038](adr/0038-problems-are-facts.md)
 
-**Owed (`ShardView.owed`, `owed_episodes`).** A notification owed: one
-at or after a failing delivery's LSN that no delivery has acknowledged,
-in an open or a closed episode, counted by `ingest`'s rule: a removed
-identity's single closing notice supersedes its earlier decisions. The
-view keeps them as it folds (cleared by `DeliveryRestored`); the failing
-delivery's banner counts them (`N notifications owed`, `data-owed`), a
-check page's episode one tells of says "not sent ✗". It equals `ingest`'s
-own pending count, not the sum of the episodes' `blocked_by`.
-`deliver`'s `owed` is its own case of the word: the *audited
-notifications* of a poll after the *journal*'s last *audit position*. `port.Owed`
-tells a client of the *ingest port* `ingest`'s own count, and the oldest one's LSN.
-→ `query/domain/shard_view.py`, [`deliver/domain/owed.py`](../gregoreo/deliver/domain/owed.py), [ADR 0045](adr/0045-query-process-and-explain.md)
+**Owed (`Owed`).** A *notification* is owed from the moment it is decided until
+it is delivered or superseded. A closing supersedes all that is owed of its
+identity when it is decided, earlier closings included. A quarantine supersedes
+the alerts owed of its identity from the failed LSN on, that LSN included, and
+no closing. `Owed` is the machine that holds what is owed, by *notification
+name* in the order of arrival; it forgets what is delivered or superseded, and
+refuses a delivery of what it does not hold (`NotOwed`). `Owed.Summary` is the count and
+the LSN of the oldest one's fact: what OWED tells a client of the *ingest port*.
+`audited` applies the audit's entries to it. `ingest` keeps what it owes in it
+(`store.owed`, in the order of sending, and `Snapshot.owed`, so a restart still
+owes them). `query` folds it from the audit, and `deliver` from the entries after its
+*notification sink*'s last position.
+In `query` it is the count of the failing delivery's banner (`ShardView.owed`;
+`N notifications owed`, `data-owed`), and an episode with a decision owed
+(`ShardView.owed_decisions`) is *not sent*. `deliver` takes what its sink holds as delivered, so it owes less
+than the audit does.
+→ [`facts/domain/owed.py`](../gregoreo/facts/domain/owed.py), [gregoreo/facts/docs/owed.md](../gregoreo/facts/docs/owed.md), [ADR 0082](adr/0082-delivered-names-its-notifications.md)
 
 **On-call schedule (planned).** Who is on call when: layers, each a
 rotation of people with its hand-off times, combined into the final
@@ -1428,6 +1461,11 @@ evidence it contributes to an explanation. → [ADR 0044](adr/0044-the-check-lan
 of what a definition may name: each operator with its version and its
 status, `planned` or `implemented`. An operator enters the language only
 through it. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 17
+
+**Outcome (`ingest_stream.Outcome`).** What became of a request at the *gateway*, one of
+four: `Accepted` (every sample *settled*, none refused), `SomeRefused` (every sample
+settled, these refused, each named by its index in the request), *unsettled* or *blamed*.
+→ [ADR 0080](adr/0080-the-gateway.md)
 
 **Override (planned).** "This person instead, from then until then",
 laid on top of an *on-call schedule*. A fact in the WAL, never an edit of
@@ -1470,10 +1508,8 @@ itself (`aria-current="page"`) and its one h1. "status" is lowercase, as
 the rest of the path is. Its markup is ARIA's breadcrumb navigation
 (`nav aria-label="breadcrumb"`). → `query/application/page_parts.py`
 
-**Pending (`store.pending`).** Notifications decided but not yet accepted by
-the notifier, in LSN order. Kept in every snapshot, so a restart still owes
-them. Not the pending series state of a check (a series waiting out its
-`debounce`). → [ADR 0006](adr/0006-at-least-once-delivery.md)
+**Pending.** A *series phase* only: a series waiting out its `debounce`. A
+notification still to go out is *owed*.
 
 **Phase edge (`PhaseEdge`).** The name of one allowed move of a series in
 the series phase machine: `PENDING_ENTERED`, `PENDING_CANCELLED`, `FIRED`,
@@ -1529,8 +1565,9 @@ anchored though the segment before it is gone or not read.
 
 **Problem banner (`fragments.problems_section`).** The status page's first
 section, under its path: one banner per open problem, with its impact
-counted from the rows the page lists below it (`data-not-notified`: open alerts a failing
-delivery left not notified; `data-quarantined`: alerts a quarantine holds),
+(`data-owed`: how many notifications are *owed* while delivery fails;
+`data-quarantined`: the open alerts a quarantine holds, counted from the rows
+the page lists below it),
 its age with its clock, its error, and a link that lands on its fact. A
 log the reader can't read is a banner too (`fragments.log_banner`,
 `data-problem="log_unreadable"`), after them, carried by the `reader`
@@ -1539,9 +1576,10 @@ event.
 
 **Problem (`/status`).** Something that keeps gregoreo from doing its job,
 recorded as a fact: a quarantined check (`check_quarantined`) or a
-delivery that keeps failing (`delivery_failing`). `/status` answers 503
+delivery that keeps failing (`delivery_failed`). `/status` answers 503
 while one is open. A client of the *ingest port* reads one of a kind it does not
-know as `unknown`: still a problem. Not a log line. → [ADR 0038](adr/0038-problems-are-facts.md)
+know as `unknown`: still a problem. The *gateway*'s `/status` says `"unknown"` in place of
+`"ok"` or `"degraded"` when `ingest` does not answer. Not a log line. → [ADR 0038](adr/0038-problems-are-facts.md)
 
 **Projection (`Projection`).** A view derived from the log, such as a check's
 state: feeding it the log from the start always rebuilds the same state,
@@ -1618,6 +1656,11 @@ seeded with the LSN and type) and a payload of at most 64 KiB. Every file of a s
 `.col`, catalog, audit) is a sequence of records.
 → [ADR 0002](adr/0002-wal-record-format.md)
 
+**Receipt (`Receipt`).** What a *notifier* returns for one message it sent: the
+recipient, the channel, the target and the receiving system's reference. Each is at
+most 1,024 bytes. A *delivery* holds 0..n of them.
+→ [`delivery.py`](../gregoreo/facts/domain/delivery.py)
+
 **Recorded cause (`Recorded.cause`).** For a recorded *decision*: the LSN
 of the sample that decided it; None for every other entry. The decision
 itself holds no LSN, so the place and the cause's place live on the
@@ -1639,7 +1682,7 @@ log cannot hold is
 **Rejected (`BatchResult.rejected`, `Admitted.rejected`).** The refused samples of
 one batch as *admission* leaves them: each sample's index in the batch, from 0, and
 the error. Only the name of that list: the act is "refuse", and a sample is
-"refused". HTTP makes the lines of a 400 of it, the *ingest port* a *refusal* each.
+"refused". The *ingest port* makes a *refusal* of each.
 A sample whose labels fail *label normalization*, or sent by the id of a dropped
 series, is refused before there is a batch, so it is never in this list.
 → [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
@@ -1664,10 +1707,10 @@ decision's `cause` key (`sample`, `config`, `series_dropped`,
 **Remote write (`remote_write.decode`, `WRITE_PATH`).** Prometheus' protocol
 for pushing samples: a protobuf `WriteRequest` in one snappy block (or, as
 vmagent may send it, one zstd frame) POSTed to `/api/v1/write`, version
-1.0. One of the two ways samples enter `ingest`, beside the Prometheus text
-format; Prometheus and vmagent send it unchanged. Decoded by hand, with the
+1.0. One of the two ways samples enter the *gateway* over HTTP, beside the
+*text format*; Prometheus and vmagent send it unchanged. Decoded by hand, with the
 standard library only.
-→ [`ingest/adapters/remote_write/`](../gregoreo/ingest/adapters/remote_write/),
+→ [`gateway/adapters/http/`](../gregoreo/gateway/adapters/http/),
 [ADR 0033](adr/0033-remote-write-ingestion.md)
 
 **Replay (marble diagram, `static/chart.js`).** On an alert's page, the
@@ -1700,6 +1743,13 @@ the hour, the same for both databases and recorded in the report; a window
 that would cross a UTC month's start moves back before it. Not the
 anonymization's shift, which moved the committed corpora to a fixed epoch
 once. → [ADR 0041](adr/0041-codec-corpus.md)
+
+**Reported delivery (`ReportedDelivery`, `ReportedFailure`).** What a sender tells the
+store of one *notification*: that it went out, with the *receipts*, or that sending it
+failed. `report_delivered` and `report_delivery_failed` take them, write the facts and
+return the places of those that name nothing *owed*. It names no state: `ingest` has
+it. Today only `ingest`'s own *delivery round* reports.
+→ [`delivery.py`](../gregoreo/facts/domain/delivery.py), [ADR 0082](adr/0082-delivered-names-its-notifications.md)
 
 **Reported fact.** A *fact* a client reports through the *ingest port*, as against
 one `ingest` derives while it applies another. `ingest` writes it or refuses it (a
@@ -1855,7 +1905,8 @@ is always `.seg`; older segments become `.col`.
 
 **Settled (`Acknowledged.up_to`).** Of a reported fact: durable in the WAL, or
 needing no write, or *refused*. It never has to be sent again. What is settled of
-a *stream* is always a prefix of it.
+a *stream* is always a prefix of it. A request at the *gateway* is settled when all its
+samples are (*unsettled*).
 → [`port.md`](../gregoreo/facts/docs/port.md)
 
 **Severity (of a check, planned).** What a check's alert does beyond
@@ -1947,12 +1998,12 @@ check's snapshot section holds per series, in its own 23-byte codec
 (`SeriesState.encode`, `SeriesState.decode`).
 → [`checks/series_state.py`](../gregoreo/facts/domain/checks/series_state.py)
 
-**Serve loop (`serve`, `IngestServer`).** The whole of `ingest` once it has
-started, on its one thread: one request, read, written, checked and
-answered, then one step of the *Compactor*, and again. A signal ends it
-after the request in hand; a log failure ends the process there
+**Serve loop (`serve`).** The whole of `ingest` once it has
+started, on its one thread: one *frame* of each client that has sent one, read,
+written, checked and acknowledged, then one step of the *Compactor*, and again.
+A signal ends it after the round in hand; a log failure ends the process there
 (*fail-stop*).
-→ [ADR 0072](adr/0072-ingest-has-one-thread.md), [`http_ingest.py`](../gregoreo/ingest/adapters/remote_write/http_ingest.py)
+→ [ADR 0072](adr/0072-ingest-has-one-thread.md), [`serving.py`](../gregoreo/ingest/adapters/port/serving.py)
 
 **Shard.** One WAL and its one writer, `ingest`: the unit that orders
 facts. It has one config, one TTL and one clock: a data directory and the
@@ -1975,7 +2026,7 @@ tick*; a sample moves neither. Its rise (time advance) is how an operator
 learns that time passed with no data. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 5.3
 
 **Shard timeline.** The status page's list of facts that belong to no one
-check or alert: scraping leader changes, delivery failing and restored, drops,
+check or alert: scraping leader changes, delivery failed and restored, drops,
 retention, compaction, and configs that change no check. A check's facts
 are on its own page; an episode's in its *episode timeline*. The newest
 page of it is on the status page; `/timeline?before=LSN`, its own page,
@@ -2032,13 +2083,13 @@ the chain hash. Not `expand`, which rebuilds every record.
 without decoding a block"
 
 **Slice (compaction).** One step's share of a `.col`'s records (at most
-256 KiB), appended between two requests, so none waits behind a whole
+256 KiB), appended between two frames, so none waits behind a whole
 segment's writes. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **Snapshot.** The store's derived state, written at the start of every
-segment: check states, pending notifications, the delivery position, each
+segment: check states, the notifications *owed*, each
 series' newest time and newest sample, the last config, the scraping leaders, open
-problems, and the manifest of closed segments (codec version 4).
+problems, and the manifest of closed segments (codec version 7).
 `TimeSeriesStore.snapshot(lsn)` takes one, for a roll to write. A restart
 restores checks from the newest one and replays the hot tail; no other
 sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
@@ -2064,6 +2115,11 @@ aggregate: when the shard's data time minus the series' last sample
 exceeds it. A parameter each check states, not an implicit lookback; the
 drop is processed as shard time advances, so it replays the same, and the
 evidence names it. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
+
+**State of `ingest` (`StateOfIngest`; `Known`, `Unknown`).** What the *gateway* can say of
+`ingest` when asked: its open *problems* and what is *owed*, as told up to the
+*acknowledgement* of a frame sent for the question, or the reason why it is not known. Not
+kept from an earlier frame. → [ADR 0080](adr/0080-the-gateway.md)
 
 **Status board.** What the explorer's pages are: each answers one question
 at first glance (the status page: is anything wrong, and does anyone know?;
@@ -2105,9 +2161,11 @@ samples to rebuild the segment. → [ADR 0040](adr/0040-compacted-segments.md)
 **Stream (of the port, `Stream`; `port.StreamEnded` ends one).** The facts of one
 connection to the *ingest port*, in the order sent. It ends with the
 connection and is never resumed; *series ids* and replica numbers told in it
-hold until it ends. No order holds between two streams.
+hold until it ends. No order holds between two streams. The *gateway*'s side of one is
+`IngestStream.Stream`.
 → [`port.md`](../gregoreo/facts/docs/port.md),
-[`ingest/application/stream.py`](../gregoreo/ingest/application/stream.py)
+[`ingest/application/stream.py`](../gregoreo/ingest/application/stream.py),
+[`ingest_stream.py`](../gregoreo/gateway/application/ingest_stream.py)
 
 **Stretched plot (`svg_parts.stretched`, `svg_parts.share`).** The inner SVG
 of a chart or a time strip: the layout's viewBox drawn across the whole
@@ -2118,6 +2176,11 @@ its x a share (%) of the width (an icon's plus an offset in px, so its
 centre stays on its fact). A wider screen draws the picture wider, never
 taller. → `query/application/svg_parts.py`,
 [gotcha](../gregoreo/query/docs/gotchas.md#an-svg-with-a-viewbox-scales-its-text-with-the-screen)
+
+**Table of ids (`IngestStream.Stream.ids`, `MAX_KNOWN`).** The *gateway*'s map from a series'
+labels, as the sender gave them, to the *series id* and replica number `ingest` told. One
+series spelled in two ways has two entries. It ends with the *stream*, holds at most
+`MAX_KNOWN` entries and is cleared when full. → [ADR 0080](adr/0080-the-gateway.md)
 
 **Tentative decision.** A *decision* a check's *scratchpad* returns for a sample
 not yet durable, so it can be written in the same record as its sample.
@@ -2141,6 +2204,12 @@ which gregoreo itself runs through. →
 [ADR 0070](adr/0070-tests-use-public-api-only.md),
 [ADR 0069](adr/0069-dead-code-is-a-gate.md),
 [ADR 0024](adr/0024-tested-like-sqlite.md)
+
+**Text format (`text_format.parse`).** Prometheus' lines of
+`name{label="value"} value [timestamp]`, POSTed to `/api/v1/import/prometheus`. The
+*gateway* reads it as Prometheus does, but for the differences ADR 0080 lists, and refuses a
+bad line by its number.
+→ [ADR 0080](adr/0080-the-gateway.md), [ADR 0015](adr/0015-http-ingestion-prometheus-text.md)
 
 **Tier, tiered retention (planned).** A tier is one resolution of
 aggregates (for example 5 min or 1 h) that `downsample` writes and `query`
@@ -2225,6 +2294,11 @@ local start opened but didn't read (older than the hot tail). Its first
 reader (`read_series`, `replay` below the hot tail) recovers it strictly
 and checks its frames, CRCs and header; its physical hash and chain are
 `verify`'s. Retention deletes one unread. → [ADR 0042](adr/0042-local-recovery.md)
+
+**Unsettled (`ingest_stream.Unsettled`).** Of a request at the *gateway*: some of its samples
+may not be written, as the *stream* ended or was silent before all were *settled*, or a
+series in use was dropped. The sender sends the whole request again, which writes nothing
+twice. Not *refused*, and not *blamed*. → [ADR 0080](adr/0080-the-gateway.md)
 
 **Verify (`gregoreo verify`, `verify_log`, `VerifyReport`).** The full check
 a local start skips: `python -m gregoreo verify --data DIR [--config DIR]`

@@ -2,7 +2,8 @@
 
 - Status: Accepted; amended 2026-12-24 by
   [0079](0079-the-ingest-port-is-a-stream-of-facts.md): the ingest port is a
-  second listener in the same loop
+  second listener in the same loop; amended 2026-12-25 by
+  [0080](0080-the-gateway.md): HTTP is gone, and the loop lives with the port
 - Date: 2026-12-22
 - Supersedes: "Writer thread" and "Amended 2026-12-22: the writer is
   crash-only" in [0033](0033-remote-write-ingestion.md)
@@ -111,6 +112,8 @@ Between steps 2 and 3 it takes one frame of each client of the port that has sen
 one, and never waits for the rest of a frame. The loop did not move: `serve` takes the
 port as a parameter with a type of its own (`IngestPort`), and HTTP is to leave
 `ingest`, so moving the loop now would mean moving it twice.
+
+Amended 2026-12-25: HTTP is gone, and the loop moved (see the end).
 
 ### A log failure
 
@@ -297,3 +300,25 @@ of ours reaches.
   must give the same decisions (`tests/test_batch_cuts.py`).
 
 Slow ingestion in Python does not change it.
+
+## Amended 2026-12-25: the loop without HTTP
+
+The gateway (ADR [0080](0080-the-gateway.md)) takes HTTP, and `ingest` has none. The one
+thread and its reasons stand. What changed:
+
+- **Where the loop lives:** `serve` in `gregoreo/ingest/adapters/port/serving.py`, beside
+  `PortServer`, with `exit_process` and `log_failure_exits`. The options were a module of
+  the process's own, outside the adapters, which would need a type of its own for the port,
+  as only composition roots import an adapter, and would have one caller, or this. The cost
+  is the same as before: an adapter holds the process's loop. A second thing that `ingest`
+  listens on would change it.
+- **A round** is one frame of each client that has sent one, then one step of the
+  compaction. A frame is one `append_batch`.
+- **One request holds up everyone, `/health` is silent, and the memory of a request near
+  the limits** are now the gateway's. A slow or silent client of the port holds up nobody.
+- **A log failure** still ends the process at once. The gateway sees its stream end and
+  answers its sender 503, so the sender hears that instead of a dropped connection.
+- **An error while decoding** a frame ends that client's stream with a code.
+- **The stop** finishes the round in hand, then closes the port, the compactor and the
+  store.
+- **`durable_lsn`** went with `/status`. The port does not tell it, so nothing read it.

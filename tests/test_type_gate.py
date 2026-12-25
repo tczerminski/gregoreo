@@ -99,7 +99,7 @@ IGNORES = [
     # A value of the wrong type, passed on purpose: the run-time refusal of
     # what the annotations already rule out is what the test checks.
     "tests/test_audit_log.py: encode_entry(Audited(0, Escalated()))  # type: ignore[arg-type]",
-    "tests/test_composition.py: Refusing().notify(Delivered(0))  # type: ignore[arg-type]",
+    "tests/test_composition.py: Refusing().notify(Delivered(()))  # type: ignore[arg-type]",
     "tests/test_composition.py: open_store(medium, _config(), None)  # type: ignore[arg-type]",
     'tests/test_corpus.py: CorpusSeries((("a", 1),), (1,), (0,)),  # type: ignore[arg-type]  # not a string',
     'tests/test_corpus.py: CorpusSeries((("a", "b"),), (1,), (1.0,)),  # type: ignore[arg-type]  # a float is not bits',
@@ -138,13 +138,10 @@ IGNORES = [
     "tests/test_store_over_a_reader.py: return reader  # type: ignore[return-value]",
     # Stand-ins a type cannot describe.
     # A subclass of a class made at run time.
-    "tests/containers/conftest.py: class Logged(Handler):  # type: ignore[misc]",
     # psutil's Process, whose tuples can't be built.
     "tests/test_stack.py: process: psutil.Process = tree  # type: ignore[assignment]",
     # Nothing behind an HTTP handler's factory: the class reads what it is
     # given only when a request comes, and the test makes none.
-    'tests/test_stdlib_overrides.py: "ingest": http_ingest.handler(cast(Any, None), 1.0, cast(Any, None)),',
-    'tests/test_stdlib_overrides.py: "ingest": http_ingest.handler(cast(Any, None), 1.0, cast(Any, None)),',
     'tests/test_stdlib_overrides.py: "query": query_http.handler(cast(Any, None), 0.0, 0.0, 1.0),',
 ]
 
@@ -172,9 +169,8 @@ PRAGMAS = [
     "gregoreo/facts/infrastructure/column_codec.py: if not isinstance(exponent, int):  # pragma: no cover (finite: refused above)",
     "gregoreo/facts/infrastructure/log_reader.py: if reader is None:  # pragma: no cover (`starts` holds the active segment at least)",
     "gregoreo/facts/infrastructure/wal.py: if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)",
-    "gregoreo/ingest/adapters/remote_write/http_ingest.py: def exit_process() -> NoReturn:  # pragma: no cover (it would end the test run)",
+    "gregoreo/ingest/adapters/port/serving.py: def exit_process() -> NoReturn:  # pragma: no cover (it would end the test run)",
     "gregoreo/ingest/application/store.py: ):  # pragma: no branch (the fourteen kinds are every event)",
-    "gregoreo/ingest/application/store.py: case None:  # pragma: no branch (a fact of either kind, or none)",
     "gregoreo/ingest/domain/registry.py: case None:  # pragma: no branch (the two shapes and None are every case)",
     "gregoreo/ingest/infrastructure/build_child.py: def main(argv: Sequence[str]) -> int:  # pragma: no cover (runs in the child only)",
     'gregoreo/ingest/infrastructure/build_child.py: if __name__ == "__main__":  # pragma: no cover (runs in the child only)',
@@ -381,9 +377,10 @@ def noqas(sources: dict[str, str]) -> list[str]:
 ANYS = [
     # signal.signal's handler type is typeshed's private `_HANDLER`: the
     # frame argument is passed through, never read.
+    "gregoreo/__main__.py: def ready(where: str, on_signal: Callable[[int, Any], object], stop: Callable[[], None]) -> None:",
     "gregoreo/__main__.py: on_signal: Callable[[int, Any], object] = signal.signal,",
-    "gregoreo/__main__.py: server: HTTPServer, on_signal: Callable[[int, Any], object], stop: Callable[[], None]",
     "gregoreo/deliver/compose.py: def run(data: Path, journal: Path, on_signal: Callable[[int, Any], object]) -> int:",
+    "gregoreo/gateway/compose.py: def run(socket: Path, host: str, port: int, on_signal: Callable[[int, Any], object]) -> int:",
     # struct.unpack's own return type: the layout, not the checker, says
     # what each field is.
     "gregoreo/facts/infrastructure/audit_codec.py: def _unpack(layout: struct.Struct, body: bytes, pos: int) -> tuple[Any, ...]:",
@@ -447,7 +444,7 @@ NOQAS = [
     "gregoreo/facts/domain/events.py: except Exception:  # noqa: BLE001 (a fallback name)",
     "gregoreo/facts/domain/events.py: except Exception:  # noqa: BLE001 (a fallback text)",
     "gregoreo/facts/infrastructure/medium.py: except BaseException as failure:  # noqa: BLE001 (raised once the others are closed)",
-    "gregoreo/ingest/adapters/remote_write/http_ingest.py: except Exception as error:  # noqa: BLE001 (a failed log: exits)",
+    "gregoreo/ingest/adapters/port/serving.py: except Exception as error:  # noqa: BLE001 (a failed log: exits)",
     "gregoreo/ingest/application/deciding.py: except Exception as error:  # noqa: BLE001 (the store quarantines the check)",
     "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (ends the round, tried again)",
     "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",

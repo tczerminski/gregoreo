@@ -86,7 +86,7 @@ Real node_exporter data went from about 25 bytes per sample in the WAL to
 [0040](adr/0040-compacted-segments.md), "Measurements").
 
 `ingest` builds each `.col` in a child process, so its one thread never
-does the CPU work; it appends the `.col` in slices between requests, then
+does the CPU work; it appends the `.col` in slices between frames, then
 commits it with a `SegmentCompacted` fact (synced and audited) and deletes
 the `.seg`. A crash at any point leaves one form recovery accepts. The
 newest closed segment and the active one, the hot tail, stay plain WAL:
@@ -143,28 +143,31 @@ same request in zstd) is read too.
 (`name{label="v"} value [timestamp_ms]`), the path and format
 VictoriaMetrics accepts (ADR [0015](adr/0015-http-ingestion-prometheus-text.md)).
 
-`ingest` has one thread and serves one request at a time (ADR
-[0072](adr/0072-ingest-has-one-thread.md)): each is one `append_batch` call,
-answered after the checks have run. Others wait in the listen backlog.
+Both are the `gateway`'s, a process of its own, which reports the samples to `ingest`
+through the ingest port (ADR [0080](adr/0080-the-gateway.md)). So slow senders and large
+bodies do not hold up the process that writes the log. The gateway has one thread and
+serves one request at a time: it is answered once `ingest` has written its samples and run
+the checks. Others wait in the listen backlog.
 
 | Answer | When |
 |---|---|
 | 204 | written (or accepted as already written: a resent request is a duplicate, so a sender's retry is idempotent) |
-| 400 | some samples were refused; the body lists them, and the rest is written |
+| 400 | some samples or lines were refused; the body lists them, and the rest is written |
+| 503 | some samples may not be written: there is no `ingest`, it stopped or did not answer within 10 seconds, or retention dropped a series that the request reports |
 | 413 | the body is over 32 MiB, or it declares more than 64 MiB once decompressed |
 | 415 | remote write 2.0 |
 
-No answer, a dropped connection, means resend: the log failed and the process
-exits, the body ended before its `Content-Length`, or the client was silent
-for 5 s.
+A 503 means resend, and no sample with a timestamp is written twice. A text line without
+one gets a new time, and is a second sample. No answer, a dropped connection, means resend
+too: the body ended before its `Content-Length`, or the client was silent for 5 s.
 
 Limits and refusals:
 
 - One request holds up every other, `/health` included, for as long as it
   takes to arrive and be written. What a probe must allow for:
-  [gotchas](../gregoreo/ingest/docs/gotchas.md#health-does-not-answer-while-a-request-is-served).
-- Both endpoints need a `Content-Length` and refuse a body over 32 MiB
-  (413).
+  [gotchas](../gregoreo/gateway/docs/gotchas.md#health-does-not-answer-while-a-request-is-served).
+- Both endpoints need a `Content-Length`, refuse two that differ (400) and a body
+  over 32 MiB (413).
 - Remote write 2.0 gets 415. Prometheus 3.17 does not fall back on it but
   drops the batches, so a Prometheus set to 2.0 must be set back to 1.0
   (ADR 0033, "What the real senders do").
@@ -172,14 +175,19 @@ Limits and refusals:
 - Both endpoints turn labels into a series by one rule: an empty value is
   no label, a label name sent twice or no `__name__` is refused (ADR
   [0037](adr/0037-labels-normalized-at-ingest.md)).
+- **The text format is read as Prometheus reads it**, but for a short list of differences.
+  `1_0`, `-nan`, `1e400`, a timestamp with a sign or bytes that are not UTF-8 are a refused
+  line. The other lines are written. ADR 0080 lists where the gateway differs from Prometheus.
+- **`/health`** says whether `ingest` can be written to.
 
-See `gregoreo.ingest.adapters.remote_write.http_ingest.serve`.
+How to run it, and what to expect when `ingest` is slow or down:
+[gregoreo/gateway/README.md](../gregoreo/gateway/README.md).
 
 ### The ingest port
 
-With `--socket PATH`, `ingest` also takes samples on a Unix domain socket, beside
-HTTP and in the same loop. A client opens a connection and sends frames of samples,
-the first time with a series' labels, then by the id it was told. It does not wait
+`ingest` takes samples on a Unix domain socket, made at `--socket PATH`, and in no other
+way. The gateway is a client of it, and any process of the same user can be. A client
+opens a connection and sends frames of samples, the first time with a series' labels, then by the id it was told. It does not wait
 for one frame to be acknowledged before it sends the next. An acknowledgement says
 up to which sample everything is settled: synced to the log with the checks'
 decisions, or refused, with a code per refused sample. Before it, the client is told
@@ -201,7 +209,7 @@ Reports of deliveries through the port are planned.
 
 ### Pointing Prometheus and vmagent at gregoreo
 
-`python -m gregoreo ingest` listens on port 8428, VictoriaMetrics' port. In
+`python -m gregoreo gateway` listens on port 8428, VictoriaMetrics' port. In
 Prometheus:
 
 ```yaml
@@ -356,23 +364,26 @@ Decisions are derived data and are not written to the log, but their
 delivery is: replay derives them again, and the audit log keeps each one
 with the sample that caused it. Recording decisions as WAL events is
 planned ([ADR 0031's amendment](adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)).
-Alert decisions wait in `store.pending`, in LSN order, until
+Alert decisions wait in `store.owed`, in LSN order, until
 the notifier accepts them. The notifier returns a `Receipt` for each
 notification it sent: to whom, how (channel), where (target) and the
 receiving system's reference. After each round the store appends a
-`Delivered` domain event: every delivery (which alert decision, to whom,
-how, where, when) and the LSN up to which everything went out. On restart
-the highest position says where delivery resumes. Projections that are not
+`Delivered` domain event: each notification that went out, by its name (check,
+version, group, LSN), with the time and a receipt for each receiver, none if it
+went to nobody. A restart owes every decision that no `Delivered` names, except
+those superseded: by a later closing of the check, or by its quarantine, which
+takes its alerts from the LSN it failed at on. Projections that are not
 Observers see `Delivered` like any event, so escalations and alert history
 can be built as projections (ADR
 [0006](adr/0006-at-least-once-delivery.md),
-[0017](adr/0017-delivered-is-a-domain-event.md)).
+[0017](adr/0017-delivered-is-a-domain-event.md),
+[0082](adr/0082-delivered-names-its-notifications.md)).
 
 If the process dies after a sample is durable but before its decision was
 delivered, the restart rebuilds the decision from the log and delivers it.
 A failing notifier is logged and never fails `append()`; the backlog goes
-out on the next append or on `store.deliver()`. Delivery only passes an LSN
-once every decision at that LSN was delivered, so a notification can arrive
+out on the next append or on `store.deliver()`. A notification leaves
+`store.owed` only once the record that names it is synced, so it can arrive
 twice but is never lost: consumers deduplicate by
 `(check, version, group, lsn)`. A log without any `Delivered` record has
 delivered nothing yet, so everything in it is owed. A check warming up from
@@ -394,7 +405,7 @@ quarantines the check at the LSN the fact names, so even an environmental
 error (out of memory, say) that does not repeat leaves the same state. The
 check's open alerts stay open, quarantined, since nothing closes them; they close
 when a config drops the check. A notifier that keeps failing is a fact too
-(`DeliveryFailing`, then `DeliveryRestored`), and delivery still never
+(`DeliveryFailed`, then `DeliveryRestored`), and delivery still never
 skips. Errors in the series registry stay fatal: they mean the log itself
 is inconsistent (ADR [0007](adr/0007-quarantine.md)).
 
@@ -480,7 +491,7 @@ large". The tokens `NaN`, `Infinity` and
 ### Running `ingest`
 
 ```sh
-mkdir -p config/checks data
+mkdir -p config/checks data run
 cat > config/shard.json <<'JSON'
 {
   "retention": "15d"
@@ -496,7 +507,7 @@ cat > config/checks/cpu_high.json <<'JSON'
   "threshold": 0.9
 }
 JSON
-uv run python -m gregoreo ingest --config config --data data   # [--host 127.0.0.1] [--port 8428] [--socket PATH]
+uv run python -m gregoreo ingest --config config --data data --socket run/port
 ```
 
 - **Two directories.** `--config` is the config repo above. `--data` is
@@ -505,12 +516,13 @@ uv run python -m gregoreo ingest --config config --data data   # [--host 127.0.0
   exist; nothing is created for a typo. Other files in `--data` are ignored
   and never deleted. One `ingest` per data directory: a second one is
   refused (an `flock` on the directory, no lock file).
-- **The ingest port.** `--socket PATH` serves it on a Unix socket made at PATH, of
+- **The ingest port.** It is served on a Unix socket made at `--socket`, of
   107 bytes at most, in a directory that exists. The file stays after a stop, and
   the next start replaces it. A socket another process listens on, a symlink, or
-  anything else than a socket is refused.
-- **Output.** One line on stderr once bound, `gregoreo listening on
-  HOST:PORT` (`--port 0` picks a free port and names it), plus a WARNING
+  anything else than a socket is refused. HTTP is the
+  [gateway](../gregoreo/gateway/README.md#running-it)'s, which connects there.
+- **Output.** One line on stderr once it serves, `gregoreo listening on
+  PATH`, plus a WARNING
   with its traceback when delivery starts failing (with no notifier, at
   the first decision), and one when a compaction fails (it names
   the segment and the backlog behind it). From its first compaction on,
@@ -518,7 +530,8 @@ uv run python -m gregoreo ingest --config config --data data   # [--host 127.0.0
   with `ingest`.
 - **No notifier yet, on purpose.** `ingest` runs with a notifier that
   refuses every delivery. Alerts are decided and written to the audit with
-  their deciding samples, and stay pending; `/status` answers 503 with `delivery_failing`.
+  their deciding samples, and stay owed; the gateway's `/status`
+  answers 503 with `delivery_failed`.
   Nothing is marked delivered to nobody, so once a real notifier exists,
   everything still owed goes out (ADR 0039).
 
@@ -526,19 +539,19 @@ Exit codes:
 
 | Code | Meaning |
 |---|---|
-| 0 | after SIGTERM or SIGINT: the request in hand is finished, the log closes |
-| 2 | it can't start with what it was given: a usage error, a missing or invalid `--config`, a missing, unreadable or unwritable `--data`, a data directory in use, a port in use, a `--socket` that cannot be used; one line on stderr. Nothing is created, with two exceptions. A port in use is found last: the log is open by then, and its first files stay. And the file of `--socket` is made before the log is opened, so it stays whenever the start is refused after it, with 65 and 70 too |
+| 0 | after SIGTERM or SIGINT: the frame in hand is finished, the log closes |
+| 2 | it can't start with what it was given: a usage error, a missing or invalid `--config`, a missing, unreadable or unwritable `--data`, a data directory in use, a `--socket` that cannot be used; one line on stderr. Nothing is created, with one exception: the file of `--socket` is made before the log is opened, so it stays whenever the start is refused after it, with 65 and 70 too |
 | 70 | after a log failure (fail-stop; a supervisor restarts it and recovery replays the log), also when the log can't be opened for a disk error such as ENOSPC |
 | 65 | `EX_DATAERR`: the log is corrupted. A restart can't fix it, so tell the supervisor not to restart on 65 (systemd: `RestartPreventExitStatus=65`) and look at the data directory (ADR [0039](adr/0039-the-disk-medium.md)). A log that lost acknowledged data is refused with it too (ADR [0078](adr/0078-a-log-that-lost-data-is-refused.md)). At `segment N, the active one, is gone from the medium`, put the file back in `wal/` before any restart: the next start would accept the log without it |
 | 1 | anything else, with a traceback |
 
 ### `GET /status`
 
-Next to `/health` (is the process up), it says whether gregoreo is doing its
-job: 200 with no open problem, 503 with at least one (a quarantined check,
-a delivery that keeps failing; ADR [0038](adr/0038-problems-are-facts.md)).
-It is read from the store between two writes, so it is never old:
-`durable_lsn` is the newest record written and applied. Delivery rounds run
+The gateway answers it. Next to `/health` (can `ingest` be written to), it says whether
+gregoreo is doing its job: 200 with no open problem, 503 with at least one (a quarantined
+check, a delivery that keeps failing; ADR [0038](adr/0038-problems-are-facts.md)), and 503
+with `"unknown"` when `ingest` does not answer. `ingest` is asked at each request, so the
+answer is never old. Delivery rounds run
 only within a write (a batch) and at start, so after the notifier recovers,
 an idle store keeps answering 503 until the next write: a known behaviour
 (ADR 0038).
@@ -546,7 +559,6 @@ an idle store keeps answering 503 until the next write: a known behaviour
 ```json
 {
   "status": "degraded",
-  "durable_lsn": 918273,
   "problems": [
     {
       "id": 917005,
@@ -647,7 +659,9 @@ there is no authentication.
   page past the last, a malformed page number) is a page with the way
   back, not JSON. A page per alert, as of the LSN it was
   rendered at: its cards (why it opened, its status, who knows, each
-  ending with the LSN of the fact it states), a chart in data time with
+  ending with the LSN of the fact it states), "not sent ✗" when a decision of it is
+  owed or its latest was never delivered whole (as on the status page and its
+  check's), a chart in data time with
   each decision's word at its dot (`fired`, `closed`) and each decision's
   time on a tick of its time axis (close times share one), dated where
   the day changes, a dot and a label at the point pointed at (or picked
@@ -710,12 +724,14 @@ uv run python -m gregoreo deliver --data data --journal journal.jsonl
 ```
 
 `deliver` follows `audit.log` in `--data` read-only, without a lock, as
-`query` does, and appends each alert transition and check removal to the
-journal, one compact JSON line each, synced line by line. It polls every
+`query` does, and appends each notification owed (an alert's transition or a
+removed check's closing) to the
+journal, one compact JSON line each, synced line by line. One that was
+superseded or delivered by the time it is read is left out. It polls every
 200 ms and resumes after the journal's last complete line, so a restart
 neither repeats nor skips a notification (a torn last line is journaled
 again). It reports no `Delivered` to `ingest` yet, so `ingest`'s own
-delivery keeps refusing and `/status` keeps saying `delivery_failing`. The
+delivery keeps refusing and `/status` keeps saying `delivery_failed`. The
 journal's lines and the resume rule:
 [gregoreo/deliver/docs/journal.md](../gregoreo/deliver/docs/journal.md).
 
@@ -780,19 +796,21 @@ each with its own README:
 ```
 gregoreo/
 ├── facts/             # the shared language: events, the checks, the log's formats and its one reading
-├── ingest/            # the write path: TimeSeriesStore, SeriesRegistry, the log's writer, the serve loop, remote write, the ingest port
+├── ingest/            # the write path: TimeSeriesStore, SeriesRegistry, the log's writer, the serve loop, the ingest port
 ├── query/             # the shard explorer: ShardView, Explorer, SeriesCache, LiveShard, the page, explain
 ├── compact/           # the planned compaction process (compaction runs inside ingest today)
 ├── deliver/           # follows the audit, journals each notification; compose.py wires it
+├── gateway/           # takes HTTP (remote write, text), reports to ingest through its port: IngestStream; compose.py wires it
 ├── verify/            # the read-only full check of a log, a tool, not a process
 ├── __init__.py        # a docstring; imports nothing from gregoreo
-└── __main__.py        # python -m gregoreo ingest | verify | explain | query | deliver
+└── __main__.py        # python -m gregoreo ingest | verify | explain | query | deliver | gateway
 bench/                 # benchmarks, not part of the package
 docs/bench/            # the latest master's benchmark charts, committed by CI; recovery's measured runs
 ```
 
 [facts](../gregoreo/facts/README.md), [ingest](../gregoreo/ingest/README.md),
 [query](../gregoreo/query/README.md), [compact](../gregoreo/compact/README.md),
-[deliver](../gregoreo/deliver/README.md), [verify](../gregoreo/verify/README.md).
+[deliver](../gregoreo/deliver/README.md), [gateway](../gregoreo/gateway/README.md),
+[verify](../gregoreo/verify/README.md).
 
 How to test, benchmark and develop it: [docs/development.md](development.md).

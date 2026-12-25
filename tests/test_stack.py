@@ -24,8 +24,9 @@ from bench.stack import (
 )
 from bench.workload import Anomaly, Workload
 from gregoreo.facts.domain.checks import Check, Duration, Samples
-from gregoreo.ingest.adapters.remote_write import http_ingest
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.domain.label_rules import normalize_labels
+from tests.port_client import socket_directory
 from tests.unclosed_answers import left_open, server_answering
 
 
@@ -141,11 +142,17 @@ def test_gregoreo_node_scales_every_rule_of_the_mixed_set() -> None:
     assert len([scaled(r, 10_000) for r in make_rules(workload, 100)]) == 100
 
 
+@pytest.fixture
+def path() -> Iterator[Path]:
+    with socket_directory() as directory:
+        yield directory / "port"
+
+
 def test_gregoreo_node_serves_with_the_compactor_as_production_does(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # "Performance = total footprint": the stack benchmark compares the whole
-    # gregoreo process with VictoriaMetrics + vmalert, so its node must run
+    # "Performance = total footprint": the stack benchmark compares all of
+    # gregoreo with VictoriaMetrics + vmalert, so its node must run
     # what `python -m gregoreo ingest` runs, compaction included (ADR 0014,
     # "Compacted segments"). Without it the node never compacts, and the
     # disk column measures a store nobody ships.
@@ -158,6 +165,7 @@ def test_gregoreo_node_serves_with_the_compactor_as_production_does(
 
     def serve(store: TimeSeriesStore, **options: Any) -> None:
         served.update(options)
+        options["port_server"].close()
         store.close()
 
     monkeypatch.setattr(stack_node, "serve", serve)
@@ -168,7 +176,7 @@ def test_gregoreo_node_serves_with_the_compactor_as_production_does(
         [
             "stack_node",
             *("--n", "10", "--k", "0", "--duration", "3", "--scrape", "10"),
-            *("--seed", "1", "--port", "0"),
+            *("--seed", "1", "--socket", str(path)),
             *("--wal", str(tmp_path / "data"), "--out", str(tmp_path / "fired.json")),
         ],
     )
@@ -181,7 +189,7 @@ def test_gregoreo_node_serves_with_the_compactor_as_production_does(
 
 
 def test_the_stack_node_keeps_one_replica_of_a_scraping_cluster_when_asked(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, path: Path
 ) -> None:
     from bench import stack_node
 
@@ -194,6 +202,7 @@ def test_the_stack_node_keeps_one_replica_of_a_scraping_cluster_when_asked(
         )
         assert result.rejected == ()
         dropped.append(result.not_leader)
+        options["port_server"].close()
         store.close()
         options["compactor"].close()
 
@@ -202,7 +211,7 @@ def test_the_stack_node_keeps_one_replica_of_a_scraping_cluster_when_asked(
     argv = [
         "stack_node",
         *("--n", "10", "--k", "0", "--duration", "3", "--scrape", "10"),
-        *("--seed", "1", "--port", "0", "--scraping-cluster"),
+        *("--seed", "1", "--socket", str(path), "--scraping-cluster"),
         *("--ttl-ms", str(10**15)),  # so a sample of 1970 is not past it
         *("--wal", str(tmp_path / "data"), "--out", str(tmp_path / "fired.json")),
     ]
@@ -276,7 +285,7 @@ def test_the_meter_counts_a_process_and_its_children() -> None:
 
 def test_bench_encoder_matches_the_reference_byte_for_byte() -> None:
     from bench import remote_write_client
-    from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
+    from gregoreo.gateway.adapters.http.remote_write import TimeSeries
     from tests import rw_reference
 
     series = [
@@ -325,17 +334,16 @@ class _Recorder:
 
 
 class _Proc:
-    """subprocess.Popen without a process: keeps its args, is always running until stopped."""
+    """subprocess.Popen without a process: keeps its args, is always running until stopped.
+    Its pid is its place among those started, so that they can be told apart."""
 
     started: ClassVar[list[list[str]]] = []
 
     def __init__(self, args: Iterable[object], **_: object) -> None:
-        import os
-
         self.args = [str(a) for a in args]
-        self.pid = os.getpid()
         self._stopped = False
         _Proc.started.append(self.args)
+        self.pid = len(_Proc.started)
 
     def poll(self) -> int | None:
         return 0 if self._stopped else None
@@ -351,8 +359,10 @@ class _Proc:
 
 
 class _Meter:
+    measured: ClassVar[list[dict[str, int]]] = []
+
     def __init__(self, procs: Mapping[str, int]) -> None:
-        pass
+        _Meter.measured.append(dict(procs))
 
     def start(self) -> None:
         pass
@@ -368,6 +378,7 @@ def recorder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Recor
 
     rec = _Recorder()
     _Proc.started = []
+    _Meter.measured = []
     monkeypatch.setattr(stack, "free_port", lambda: rec.port)
     monkeypatch.setattr(stack, "wait_healthy", lambda _url: None)
     monkeypatch.setattr(stack, "binary", lambda name: tmp_path / name)
@@ -393,13 +404,14 @@ def _run_both(tmp_path: Path, workload: Workload, ticks: int, **cfg: Any) -> Non
             stack.run_gregoreo(config, workload, d, ticks)
 
 
-def _decoded(request: tuple[str, Message, bytes]) -> http_ingest.Samples:
-    from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request
+def _decoded(request: tuple[str, Message, bytes]) -> list[tuple[dict[str, str], int, float]]:
+    from gregoreo.gateway.adapters.http.http_gateway import decode_write_request
 
     _, headers, body = request
     samples, errors = decode_write_request(headers, body)
     assert errors == []
-    return samples
+    # The rules `ingest` has for labels: a name sent twice is refused, not lost in a dict.
+    return [(normalize_labels(labels), at, value) for labels, at, value in samples]
 
 
 def test_stack_drives_both_through_api_v1_write(recorder: _Recorder, tmp_path: Path) -> None:
@@ -435,9 +447,30 @@ def test_stack_drives_both_through_api_v1_write(recorder: _Recorder, tmp_path: P
                 {"__name__": "bench_value", **workload.labels[i]} for i in range(2500)
             ]
 
-    vm_args, node_args = _Proc.started
+    vm_args, node_args, gateway_args = _Proc.started
+    # The gateway takes the requests, for the `ingest` that listens on its socket, and
+    # what is measured of gregoreo is both, each under its own name.
+    [socket] = [a.removeprefix("--socket=") for a in node_args if a.startswith("--socket=")]
+    assert gateway_args[1:] == [
+        *("-m", "gregoreo", "gateway"),
+        *("--socket", socket, "--port", str(recorder.port)),
+    ]
+    assert _Meter.measured == [{"vm": 1}, {"ingest": 2, "gateway": 3}]
     assert not any(a.startswith(("-dedup", "-relabelConfig")) for a in vm_args)
     assert "--scraping-cluster" not in node_args
+
+
+@pytest.mark.usefixtures("recorder")
+@pytest.mark.parametrize(
+    ("name", "module"), [("ingest", "bench.stack_node"), ("gateway", "gregoreo")]
+)
+def test_a_process_gone_after_the_last_scrape_fails_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, module: str
+) -> None:
+    # Every request was answered, so nothing else says that the figures miss a process.
+    monkeypatch.setattr(_Proc, "poll", lambda proc: 1 if module in proc.args else None)
+    with pytest.raises(RuntimeError, match=f"{name} exited early"):
+        _run_both(tmp_path, Workload.generate("mixed", 5, 30, 7), ticks=1)
 
 
 def test_scraping_cluster_run_sends_two_replicas(recorder: _Recorder, tmp_path: Path) -> None:
@@ -457,7 +490,7 @@ def test_scraping_cluster_run_sends_two_replicas(recorder: _Recorder, tmp_path: 
     assert len(replicas["r0"]) == 2 * 3 * 100
     assert sorted(replicas["r0"], key=repr) == sorted(replicas["r1"], key=repr)
 
-    vm_args, node_args = _Proc.started
+    vm_args, node_args, _ = _Proc.started
     # VictoriaMetrics has no leader: a scraping cluster there is the replica
     # label dropped on ingestion and the two copies deduplicated per scrape interval.
     assert f"-dedup.minScrapeInterval={stack.SCRAPE_S}s" in vm_args
@@ -496,7 +529,7 @@ def test_small_segments_and_ttl_reach_gregoreo_only(tmp_path: Path) -> None:
     workload = Workload.generate("mixed", 5, 30, 7)
     _run_both(tmp_path, workload, ticks=1, segment_size=65536, ttl_ms=60_000)
 
-    vm_args, node_args = _Proc.started
+    vm_args, node_args, _ = _Proc.started
     assert "--segment-size=65536" in node_args
     assert "--ttl-ms=60000" in node_args
     assert not any(a.startswith(("--segment-size", "--ttl-ms")) for a in vm_args)

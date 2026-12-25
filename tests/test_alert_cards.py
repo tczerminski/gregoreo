@@ -88,7 +88,7 @@ def test_an_episode_closed_on_the_wall_clock_says_no_duration(tmp_path: Path) ->
         assert found is not None
     assert found["closed"] is not None, found["closed"]
     assert found["closed"]["clock"] == "wall", found["closed"]
-    page = tree(episode_page(found, CHART))
+    page = tree(episode_page(found, CHART, unsent=()))
     _status_says_no_duration(page, "a drop")
     [closing] = _card(page, "status").tagged("time")
     assert closing.attrs.get("data-clock") == "wall", closing.attrs
@@ -108,7 +108,7 @@ def test_an_episode_closed_by_a_removal_says_no_duration(tmp_path: Path) -> None
         assert found is not None
     assert found["closed"] is not None, found["closed"]
     assert found["closed"]["at"] is None, found["closed"]
-    _status_says_no_duration(tree(episode_page(found, CHART)), "a removal")
+    _status_says_no_duration(tree(episode_page(found, CHART, unsent=())), "a removal")
 
 
 def test_a_version_changed_twice_says_from_and_until_in_order(tmp_path: Path) -> None:
@@ -134,7 +134,7 @@ def test_a_version_changed_twice_says_from_and_until_in_order(tmp_path: Path) ->
     assert len(changes) == 2, [f["kind"] for f in found["facts"]]
     first, second = (c["lsn"] for c in changes)
     identities = [hot().version, hot(0.8).version, hot(0.85).version]
-    page = tree(episode_page(found, CHART))
+    page = tree(episode_page(found, CHART, unsent=()))
     said = {}
     for item in page.by_id("definitions").having("data-identity"):
         version = item.attrs["data-identity"].split("@")[1]

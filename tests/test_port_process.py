@@ -10,8 +10,7 @@ import http.client
 import json
 import random
 import socket
-import subprocess
-import sys
+import struct
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -26,11 +25,12 @@ from gregoreo.facts.domain.port import (
     RefusalCode,
     Samples,
 )
-from gregoreo.ingest.adapters.remote_write.http_ingest import WRITE_PATH
-from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
+from gregoreo.gateway.adapters.http.http_gateway import WRITE_PATH
+from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.ingest.application.config import load_config
-from tests.ingest_process import ROOT, IngestProcess
+from tests.ingest_process import GREGOREO, Gateway, IngestProcess, run_ingest
 from tests.port_client import PortClient, Reporter, StreamOver, labelled, socket_directory
+from tests.proc import other_sockets, sockets, until
 from tests.rw_reference import encode_write_request
 from tests.stores import disk_events
 from tests.test_end_to_end import (
@@ -44,7 +44,7 @@ from tests.test_end_to_end import (
     transition,
     wait_for_lines,
 )
-from tests.test_one_thread import BROKEN
+from tests.test_one_thread import BROKEN, BROKEN_INGEST
 
 pytestmark = pytest.mark.process
 
@@ -69,14 +69,6 @@ def _data(tmp_path: Path, name: str = "data") -> Path:
     return directory
 
 
-def _command(path: Path) -> list[str]:
-    return [sys.executable, "-m", "gregoreo", "ingest", "--socket", str(path)]
-
-
-def _ingest(config: Path, data: Path, path: Path) -> IngestProcess:
-    return IngestProcess(config, data, command=_command(path))
-
-
 def _now() -> int:
     """A minute ago, ms: a sample older than the retention is refused, and a refused
     one is acknowledged with nothing written."""
@@ -93,7 +85,7 @@ def test_a_sample_sent_to_the_port_is_journaled_by_deliver(
 ) -> None:
     [check] = load_config(config).checks
     data, journal = _data(tmp_path), tmp_path / "journal.jsonl"
-    ingest = _ingest(config, data, path)
+    ingest = IngestProcess(config, data, path)
     deliver = start_deliver(data, journal)
     try:
         t = _now()
@@ -119,7 +111,7 @@ def test_a_killed_ingest_starts_again_on_its_socket_and_a_resend_repeats_nothing
     data = _data(tmp_path)
     t = _now()
     frames = [labelled(t + n, "a", value=float(n)) for n in range(200)]
-    first = _ingest(config, data, path)
+    first = IngestProcess(config, data, path)
     second = None
     try:
         with PortClient.connected(path) as client:
@@ -130,7 +122,7 @@ def test_a_killed_ingest_starts_again_on_its_socket_and_a_resend_repeats_nothing
             first.kill9()  # with frames in flight, some written and not acknowledged
             told = client.settled + len(client.rest())
         assert path.is_socket()
-        second = _ingest(config, data, path)
+        second = IngestProcess(config, data, path)
         with PortClient.connected(path) as client:
             for frame in frames[20:]:
                 assert client.report(frame).refused == ()
@@ -141,13 +133,14 @@ def test_a_killed_ingest_starts_again_on_its_socket_and_a_resend_repeats_nothing
     assert _values(data) == [float(n) for n in range(200)]
 
 
-def test_http_and_the_port_write_the_same_series_and_kills_repeat_and_lose_nothing(
-    tmp_path: Path, config: Path, path: Path
+def test_the_gateway_and_another_client_write_the_same_series_and_kills_repeat_and_lose_nothing(
+    tmp_path: Path, config: Path, gateway: Gateway
 ) -> None:
-    # Two senders of the same samples, as while senders move from HTTP to the port. A seed
-    # chooses how much each has in flight and how many of the port's answers are read before
-    # each kill. How far `ingest` got with the rest is its own affair, so the log is held to
-    # what is true wherever a kill lands.
+    # Two senders of the same samples: one over HTTP to the gateway, which lives through the
+    # kills, and one that is a client of the port itself. A seed chooses how much each has in
+    # flight and how many of the port's answers are read before each kill. How far `ingest`
+    # got with the rest is its own affair, so the log is held to what is true wherever a kill
+    # lands.
     (config / "shard.json").write_text(json.dumps({"segment_size": 4096}))
     data, start, chosen = _data(tmp_path), _now(), random.Random(79)
     hosts, kills, last = [f"h{n}" for n in range(5)], 12, 200
@@ -178,12 +171,9 @@ def test_http_and_the_port_write_the_same_series_and_kills_repeat_and_lose_nothi
             assert ids.setdefault(host, series) == series
         port_next = steps.stop
 
-    def requested(ingest: IngestProcess, steps: range) -> http.client.HTTPConnection:
+    def requested(steps: range) -> http.client.HTTPConnection:
         """A request sent, its answer not waited for."""
-        assert ingest.url is not None
-        connection = http.client.HTTPConnection(
-            ingest.url.removeprefix("http://"), timeout=DEADLINE
-        )
+        connection = http.client.HTTPConnection(gateway.listening(), timeout=DEADLINE)
         samples = tuple((start + step, value(step)) for step in steps)
         body = encode_write_request(
             [TimeSeries(tuple({**SERIES, "host": h}.items()), samples, 0) for h in hosts]
@@ -191,22 +181,22 @@ def test_http_and_the_port_write_the_same_series_and_kills_repeat_and_lose_nothi
         connection.request("POST", WRITE_PATH, body, {"Content-Encoding": "snappy"})
         return connection
 
-    def answered(connection: http.client.HTTPConnection, steps: range) -> None:
-        """Its answer, if one came: a 400 says that some were written before."""
+    def answered(connection: http.client.HTTPConnection, steps: range, *, dying: bool) -> None:
+        """Its answer: a 400 says that some were written before, a 503, which only a kill
+        brings, that nobody knows."""
         nonlocal http_next
-        with (
-            contextlib.closing(connection),
-            contextlib.suppress(OSError, http.client.HTTPException),
-        ):
-            assert connection.getresponse().status in (204, 400)
+        with contextlib.closing(connection):
+            status = connection.getresponse().status
+        assert status in ((204, 400, 503) if dying else (204, 400))
+        if status != 503:
             http_next = steps.stop
 
     def life(turns: int, *, killed_at_the_end: bool) -> int:
         """`ingest` from its start: `turns` with both ways in at once. Its exit code, or
         how many of the last turn's frames no answer was read for."""
-        ingest = _ingest(config, data, path)
+        ingest = IngestProcess(config, data, gateway.path)
         try:
-            with PortClient.connected(path) as client:
+            with PortClient.connected(gateway.path) as client:
                 for turn in range(turns):
                     sent: list[range] = []
                     for _ in range(chosen.randint(1, 4)):
@@ -217,7 +207,7 @@ def test_http_and_the_port_write_the_same_series_and_kills_repeat_and_lose_nothi
                         client.send(by_labels(steps) if fresh else by_id(steps))
                         sent.append(steps)
                     more = range(http_next, http_next + chosen.randint(1, 6))
-                    connection = requested(ingest, more)
+                    connection = requested(more)
                     dying = killed_at_the_end and turn == turns - 1
                     read = chosen.randrange(len(sent)) if dying else len(sent)
                     for steps in sent[:read]:
@@ -227,7 +217,7 @@ def test_http_and_the_port_write_the_same_series_and_kills_repeat_and_lose_nothi
                         for steps in sent[read:]:  # what it still said before it died
                             with contextlib.suppress(StreamOver):
                                 acknowledged(client, steps)
-                    answered(connection, more)
+                    answered(connection, more, dying=dying)
                     if dying:
                         return len(sent) - read
                 return ingest.terminate()
@@ -256,6 +246,29 @@ def test_http_and_the_port_write_the_same_series_and_kills_repeat_and_lose_nothi
     assert max(int(p.stem) for p in (data / "wal").glob("*.seg")) > 0, "the log never rolled"
 
 
+def test_ingest_holds_no_socket_but_the_port_s(tmp_path: Path, config: Path) -> None:
+    # Asked as it takes samples and compacts, not only once it has started: a socket may be
+    # opened late. The gateway has one of TCP, which the same question must find.
+    (config / "shard.json").write_text(json.dumps({"segment_size": 1024}))
+    data, t = _data(tmp_path), _now()
+    with Gateway() as gateway:
+        assert gateway.listening()
+        ingest = IngestProcess(config, data, gateway.path)
+        try:
+            with PortClient.connected(gateway.path) as client:
+                for n in range(100):
+                    assert client.report(labelled(t + n, "a", value=float(n))).refused == ()
+                    assert other_sockets(ingest.proc.pid) == set()
+                until(lambda: list((data / "wal").glob("*.col")), "a segment compacted")
+                assert other_sockets(ingest.proc.pid) == set()
+                assert sockets(ingest.proc.pid) == 2  # the listener, and this client
+            assert other_sockets(gateway.proc.pid) != set()
+            assert ingest.address == str(gateway.path)
+            assert ingest.terminate() == 0
+        finally:
+            killed(ingest)
+
+
 def test_a_flood_of_connections_leaves_the_log_its_descriptors(
     tmp_path: Path, config: Path, path: Path
 ) -> None:
@@ -263,15 +276,20 @@ def test_a_flood_of_connections_leaves_the_log_its_descriptors(
     # reports: the log goes on to its next segments, each a file more to open.
     (config / "shard.json").write_text(json.dumps({"segment_size": 1024}))
     data, t = _data(tmp_path), _now()
-    limited = ["sh", "-c", 'ulimit -n 128 && exec "$@"', "sh", *_command(path)]
-    ingest = IngestProcess(config, data, command=limited)
+    limited = ["sh", "-c", 'ulimit -n 128 && exec "$@"', "sh", *GREGOREO, "ingest"]
+    ingest = IngestProcess(config, data, path, command=limited)
     flood: list[socket.socket] = []
+    wait = struct.pack("ll", int(DEADLINE), 0)  # a timeval: seconds, microseconds
     try:
         with PortClient.connected(path) as client:
             assert client.report(labelled(t, "a")).refused == ()
             for _ in range(200):
                 flood.append(socket.socket(socket.AF_UNIX))
-                flood[-1].settimeout(DEADLINE)
+                # These connects come faster than `ingest` accepts, so its backlog (128) fills.
+                # The kernel's own timeout waits for room then, and an `ingest` that never
+                # makes any fails the test. `settimeout` makes the socket non-blocking, and
+                # such a connect fails at once (EAGAIN).
+                flood[-1].setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, wait)
                 flood[-1].connect(str(path))
             for n in range(1, 200):
                 assert client.report(labelled(t + n, "a", value=float(n))).refused == ()
@@ -292,20 +310,10 @@ def test_a_flood_of_connections_leaves_the_log_its_descriptors(
 def test_a_second_ingest_exits_2_and_the_first_keeps_its_socket(
     tmp_path: Path, config: Path, path: Path, other: str
 ) -> None:
-    first = _ingest(config, _data(tmp_path), path)
+    first = IngestProcess(config, _data(tmp_path), path)
     try:
         with PortClient.connected(path) as client:
-            second = subprocess.run(
-                [
-                    *(*_command(path), "--config", str(config)),
-                    *("--data", str(_data(tmp_path, other)), "--port", "0"),
-                ],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-                timeout=DEADLINE,
-                check=False,
-            )
+            second = run_ingest(config, _data(tmp_path, other), path)
             assert (second.returncode, second.stderr.count("\n")) == (2, 1), second.stderr
             assert "in use" in second.stderr
             assert client.report(labelled(_now(), "a")).refused == ()
@@ -316,43 +324,12 @@ def test_a_second_ingest_exits_2_and_the_first_keeps_its_socket(
         killed(first)
 
 
-BROKEN_INGEST = """
-import argparse, signal, sys
-from pathlib import Path
-from gregoreo.__main__ import disk_compactor, ready
-from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.segments import base_of
-from gregoreo.ingest import open_store
-from gregoreo.ingest.adapters.port import port_server
-from gregoreo.ingest.adapters.remote_write.http_ingest import serve
-from gregoreo.ingest.application.config import load_config
-from gregoreo.ingest.application.delivery import Refusing
-from tests.test_one_thread import BrokenDisk
-
-parser = argparse.ArgumentParser()
-for name in ("--config", "--data", "--port", "--socket"):
-    parser.add_argument(name)
-args = parser.parse_args()
-with DiskMedium(args.data, base_of, ops=BrokenDisk()) as medium:
-    listener = port_server.listen(Path(args.socket))
-    store = open_store(medium, load_config(args.config), Refusing())
-    serve(
-        store,
-        port=0,
-        ready=lambda server: ready(server, signal.signal, server.stop),
-        compactor=disk_compactor(store, args.data),
-        port_server=port_server.PortServer(store, listener),
-    )
-"""
-
-
 def test_a_sync_that_fails_exits_70_and_its_frame_is_not_acknowledged(
     tmp_path: Path, config: Path, path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     broken, data = tmp_path / "broken", _data(tmp_path)
     monkeypatch.setenv(BROKEN, str(broken))
-    command = [sys.executable, "-c", BROKEN_INGEST, "--socket", str(path)]
-    ingest = IngestProcess(config, data, command=command)
+    ingest = IngestProcess(config, data, path, command=BROKEN_INGEST)
     try:
         with PortClient.connected(path) as client:
             t = _now()

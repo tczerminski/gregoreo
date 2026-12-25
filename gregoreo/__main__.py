@@ -1,32 +1,31 @@
-"""`python -m gregoreo ingest --config <dir> --data <dir> [--host 127.0.0.1] [--port 8428]
-[--socket <path>]`,
+"""`python -m gregoreo ingest --config <dir> --data <dir> --socket <path>`,
 `python -m gregoreo verify --data <dir> [--config <dir>]`,
 `python -m gregoreo explain <check> --data <dir> [...]`,
-`python -m gregoreo query --data <dir> [--config <dir>] [--host 127.0.0.1] [--port 9091]` and
-`python -m gregoreo deliver --data <dir> --journal <file>`.
+`python -m gregoreo query --data <dir> [--config <dir>] [--host 127.0.0.1] [--port 9091]`,
+`python -m gregoreo deliver --data <dir> --journal <file>` and
+`python -m gregoreo gateway --socket <path> [--host 127.0.0.1] [--port 8428]`.
 
 The process's composition (docs/adr/0039, "`python -m gregoreo ingest`"): the
 shard's config from `--config` (`load_config`), its log on a `DiskMedium` in
 `--data`, the store over both (`open_store`) with the `Refusing`
-notifier, the loop that serves HTTP (`serve`), the ingest port on a Unix domain
-socket with `--socket` (`PortServer`), and the segment compaction beside them
-(`disk_compactor`: a child process builds, the loop writes between requests;
-docs/adr/0040). One shard per process.
+notifier, the ingest port on the Unix domain socket at `--socket` (`PortServer`),
+the segment compaction beside it (`disk_compactor`: a child process builds, the loop
+writes between frames; docs/adr/0040), and the loop that runs both (`serve`). One shard
+per process. HTTP is the `gateway`'s (docs/adr/0080).
 
 Exit codes:
-- 0 after SIGTERM or SIGINT: the server stops, the store and then the
-  medium close.
+- 0 after SIGTERM or SIGINT: the loop ends, the port, the store and then
+  the medium close.
 - 2 when `ingest` can't start with what it was given:
   argparse's code for usage errors, which this is too (a path that doesn't
   work: missing, not a directory, not ours to read or write, a read-only
   file system, a file where `wal/` should be, data inside the config; a
-  `--socket` that is taken, too long or something else than a socket; an HTTP
-  port in use). One line on stderr naming the path or the port. Nothing is
-  created, with two exceptions. The HTTP port is bound last: the log is open by
-  then, and its first files stay. And the socket is made before the log is opened,
-  so its file stays whenever the start is refused after it, with 65 and 70 too.
+  `--socket` that is taken, too long or something else than a socket). One line
+  on stderr naming the path. Nothing is created, with one exception: the socket
+  is made before the log is opened, so its file stays whenever the start is refused
+  after it, with 65 and 70 too.
 - 70 (EX_SOFTWARE) after a log failure: fail-stop
-  (http_ingest.exit_process), so the supervisor restarts the process and
+  (serving.exit_process), so the supervisor restarts the process and
   recovery replays the log. The same for any other system call that fails
   while the medium or the store opens (ENOSPC, EIO), with one line on
   stderr.
@@ -39,11 +38,11 @@ Exit codes:
   back first.
 - 1, with Python's traceback, for anything else.
 
-Its own output is one line on stderr once bound, `gregoreo listening on
-HOST:PORT`, which says the port when `--port 0` asked for any. Warnings
+Its own output is one line on stderr once it serves, `gregoreo listening on
+PATH`, the path as `--socket` gave it. Warnings
 come from `logging`, which with no handler configured prints them to
-stderr: a notifier that fails prints "notifier failed; N transition(s)
-stay pending" with its traceback, and `ingest` has no notifier yet
+stderr: a notifier that fails prints "notifier failed; N notification(s)
+stay owed" with its traceback, and `ingest` has no notifier yet
 (`Refusing`), so its first decision prints one.
 
 `verify` reads the whole retained log in `--data` as a full-read start
@@ -103,7 +102,8 @@ read-only and without a lock, as `explain` and `verify` read: it starts
 whether `ingest` runs or not, and before `ingest` ever wrote. `--config`
 gives definitions, as for `explain`; `--cache-bytes` bounds the decoded
 cold segments the series cache keeps (256 MiB by default). It prints
-`gregoreo listening on HOST:PORT` once bound, as `ingest` does. Exit codes:
+`gregoreo listening on HOST:PORT` once bound, which says the port when `--port 0`
+asked for any. Exit codes:
 - 0 after SIGTERM or SIGINT.
 - 2 for unusable arguments: a `--data` missing or not a directory, a bad
   `--config`, a negative `--cache-bytes`, a port that can't be had.
@@ -114,10 +114,11 @@ says why it stopped following in `/api/shard`'s `reader`.
 
 `deliver --data DIR --journal FILE` journals the notifications in the
 audit in `--data` (read-only) into FILE; its wiring and exit codes are its
-composition root's, gregoreo/deliver/compose.py.
+composition root's, gregoreo/deliver/compose.py. `gateway --socket PATH` takes HTTP and
+reports to the `ingest` at PATH; its root is gregoreo/gateway/compose.py.
 
 Every command, on a platform other than Linux (ADR 0052), exits 2 before it
-opens anything, with one line on stderr naming the container to run it in.
+opens anything, with one line on stderr naming the command that runs it in containers.
 """
 
 import argparse
@@ -139,9 +140,10 @@ from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMediu
 from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.gateway import compose as gateway_compose
 from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.port.port_server import PortServer, listen
-from gregoreo.ingest.adapters.remote_write.http_ingest import IngestServer, serve
+from gregoreo.ingest.adapters.port.serving import serve
 from gregoreo.ingest.application.config import Config, load_config
 from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
@@ -157,7 +159,7 @@ from gregoreo.query.domain.episodes import Episode
 from gregoreo.verify import LogKeptMoving, verify_log
 
 EXIT_USAGE = 2
-EXIT_LOG_FAILURE = 70  # http_ingest.exit_process's code
+EXIT_LOG_FAILURE = 70  # serving.exit_process's code
 EXIT_CORRUPTED = 65  # sysexits.h EX_DATAERR: the input data was incorrect
 EXIT_TEMPFAIL = 75  # sysexits.h EX_TEMPFAIL: a temporary failure, try again later
 
@@ -279,8 +281,8 @@ def main(
     # gregoreo/. Code 2, as for other unusable starting conditions.
     if sys.platform != "linux":
         print(
-            "gregoreo supports Linux only (ADR 0052); run it in its container: "
-            "docker compose --profile dev run --rm dev uv run python -m gregoreo ...",
+            "gregoreo supports Linux only (ADR 0052); run it in its containers: "
+            "docker compose up (README.md, Quick start)",
             file=sys.stderr,
         )
         return 2
@@ -294,14 +296,10 @@ def main(
 
     parser = argparse.ArgumentParser(prog="python -m gregoreo")
     commands = parser.add_subparsers(dest="command", required=True)
-    run = commands.add_parser("ingest", help="ingest remote write and run the checks")
+    run = commands.add_parser("ingest", help="write the log and run the checks")
     run.add_argument("--config", required=True, help="the shard's config directory")
     run.add_argument("--data", required=True, help="the data directory; must exist")
-    run.add_argument("--host", default="127.0.0.1")
-    run.add_argument(
-        "--port", type=int, default=8428, help="the TCP port of HTTP, 0 for any free one"
-    )
-    run.add_argument("--socket", help="also serve the ingest port, on a Unix socket made here")
+    run.add_argument("--socket", required=True, help="serve the ingest port on a Unix socket here")
     check = commands.add_parser("verify", help="read the whole log and check it, read-only")
     check.add_argument("--data", required=True, help="the data directory")
     check.add_argument("--config", help="the shard's config: its checks' sections are checked")
@@ -328,9 +326,15 @@ def main(
     deliver = commands.add_parser("deliver", help="journal the audit's notifications")
     deliver.add_argument("--data", required=True, help="the data directory, read-only")
     deliver.add_argument("--journal", required=True, help="the journal file, appended to")
+    gateway = commands.add_parser("gateway", help="take HTTP and report to ingest by its port")
+    gateway.add_argument("--socket", required=True, help="the Unix socket ingest listens on")
+    gateway.add_argument("--host", default="127.0.0.1")
+    gateway.add_argument("--port", type=int, default=8428, help="0 for any free port")
     args = parser.parse_args(argv)
     if args.command == "deliver":
         return compose.run(Path(args.data), Path(args.journal), on_signal)
+    if args.command == "gateway":
+        return gateway_compose.run(Path(args.socket), args.host, args.port, on_signal)
 
     # The commands, each a closure over `args`; the dispatch follows them.
     def _verify() -> str:
@@ -459,7 +463,10 @@ def main(
                         target=server.shutdown, name="gregoreo-stop", daemon=True
                     ).start()
 
-                ready(server, on_signal, stop)
+                # !s: typeshed allows a bytes host; an AF_INET server's is a str, as
+                # the servers' own server_bind reads it.
+                host, port = server.server_address[:2]
+                ready(f"{host!s}:{port}", on_signal, stop)
 
             try:
                 serve_query(live, args.host, args.port, on_bound)
@@ -471,7 +478,7 @@ def main(
                 ) from None
 
     def _ingest() -> None:
-        config_dir, data, host, port = Path(args.config), Path(args.data), args.host, args.port
+        config_dir, data = Path(args.config), Path(args.data)
         # Data never lands in the config (ADR 0026: the config is a reviewed
         # repo). Resolved, so a symlink or a "config/../config/data" can't hide
         # it; checked before anything is opened. Options were refusing only an
@@ -496,12 +503,10 @@ def main(
             # opens, and a refused start leaves the log as it was. A client that
             # connects while the store recovers waits in the backlog. Whatever the
             # reason, 2: it is the path that cannot be used, not the log.
-            listener = None
-            if args.socket is not None:
-                try:
-                    listener = opened.enter_context(listen(Path(args.socket)))
-                except OSError as error:
-                    raise _Refused(f"cannot listen on {args.socket}: {_reason(error)}") from None
+            try:
+                listener = opened.enter_context(listen(Path(args.socket)))
+            except OSError as error:
+                raise _Refused(f"cannot listen on {args.socket}: {_reason(error)}") from None
             try:
                 store = open_store(medium, config, Refusing())
             except OSError as error:
@@ -526,32 +531,16 @@ def main(
                 raise _Refused(line, EXIT_CORRUPTED) from None
             # `serve` owns the store and the port from here and closes them when it
             # returns; the medium (this `with`) closes after them, releasing the directory.
-            bound = False
-
-            def on_bound(server: IngestServer) -> None:
-                nonlocal bound
-                bound = True
-                ready(server, on_signal, server.stop)
-
+            #
             # Segment compaction (compactor.py): a child process builds each
             # closed segment's `.col` from its file in `data`, and the loop
-            # appends it between requests.
-            try:
-                serve(
-                    store,
-                    host,
-                    port,
-                    ready=on_bound,
-                    compactor=disk_compactor(store, data_root),
-                    port_server=None if listener is None else PortServer(store, listener),
-                )
-            except OSError as error:
-                if bound:
-                    raise
-                # The port is taken, or the host isn't this machine's: a usage
-                # error like a bad path (2). After binding, an OSError is a bug
-                # and keeps its traceback.
-                raise _Refused(f"cannot listen on {host}:{port}: {_reason(error)}") from None
+            # appends it between frames.
+            serve(
+                store,
+                PortServer(store, listener),
+                lambda stop: ready(args.socket, on_signal, stop),
+                compactor=disk_compactor(store, data_root),
+            )
 
     try:
         if args.command == "verify":
@@ -578,10 +567,9 @@ _USAGE = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.EPERM, errn
 
 # Public, not a closure in `main`: tests/lazyfs/driver.py, the crash harness,
 # calls it too, so the store it drives stops on signals as the real process does.
-def ready(
-    server: HTTPServer, on_signal: Callable[[int, Any], object], stop: Callable[[], None]
-) -> None:
-    """Bound: from now on call `stop` on SIGTERM and SIGINT, and say where it listens.
+def ready(where: str, on_signal: Callable[[int, Any], object], stop: Callable[[], None]) -> None:
+    """Bound: from now on call `stop` on SIGTERM and SIGINT, and say that it listens on
+    `where`, a socket's path or HOST:PORT.
 
     The handlers are installed here, once there is a server to stop, and
     not before: until then the defaults apply (SIGTERM ends the process,
@@ -602,10 +590,7 @@ def ready(
 
     for number in (signal.SIGTERM, signal.SIGINT):
         on_signal(number, handle)
-    # !s: typeshed allows a bytes host; an AF_INET server's is a str, as
-    # the servers' own server_bind reads it.
-    host, port = server.server_address[:2]
-    print(f"gregoreo listening on {host!s}:{port}", file=sys.stderr, flush=True)
+    print(f"gregoreo listening on {where}", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":

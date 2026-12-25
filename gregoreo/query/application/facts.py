@@ -37,7 +37,7 @@ from gregoreo.facts.domain.audit import (
     ConfigEntry,
     DecidingSample,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     DropCause,
     OperatorDropEntry,
@@ -50,7 +50,7 @@ from gregoreo.facts.domain.audit import (
     TTLDropEntry,
 )
 from gregoreo.facts.domain.checks.base import Cause
-from gregoreo.facts.domain.delivery import Delivery
+from gregoreo.facts.domain.delivery import Delivery, Receipt
 from gregoreo.facts.domain.events import QuarantineCause
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import error_text, number
@@ -61,6 +61,11 @@ type LabelsObject = dict[str, str]
 
 type Number = float | str
 """A value as a row shows it: a JSON number, or "NaN", "+Inf", "-Inf" (`number`)."""
+
+NOBODY = Receipt("", "", "")
+"""The receipt a delivery to nobody is shown with. Options were no row (the
+notification would read as never sent), a row without these keys (a key that
+is sometimes there) or a row with them empty (this)."""
 
 type Clock = Literal["data", "wall"]
 """Which clock a row's `at` is in (the module docstring)."""
@@ -107,7 +112,8 @@ class FailureObject(TypedDict):
 
 
 class RoundDelivery(TypedDict):
-    """One Delivery inside a `delivered` row."""
+    """What one receiver was told, inside a `delivered` row. A delivery to nobody is one
+    row too, its recipient, channel, target and reference empty (`NOBODY`)."""
 
     decision_lsn: int
     identity: str
@@ -128,8 +134,8 @@ class ScrapersConfigObject(TypedDict):
     failover_timeout_ms: int
 
 
-class FailingNotification(TypedDict):
-    """The notification a `delivery_failing` row names."""
+class FailedNotification(TypedDict):
+    """The notification a `delivery_failed` row names."""
 
     identity: str
     group: LabelsObject | None
@@ -228,7 +234,6 @@ class SegmentCompactedRow(FactHead):
 @final
 class DeliveredRow(FactHead):
     kind: Literal["delivered"]
-    up_to: int
     deliveries: list[RoundDelivery]
 
 
@@ -257,9 +262,9 @@ class CheckQuarantinedRow(FactHead):
 
 
 @final
-class DeliveryFailingRow(FactHead):
-    kind: Literal["delivery_failing"]
-    notification: FailingNotification
+class DeliveryFailedRow(FactHead):
+    kind: Literal["delivery_failed"]
+    notification: FailedNotification
     error: str
 
 
@@ -280,7 +285,7 @@ type FactRow = (
     | ScrapingLeaderChangedRow
     | ScrapersConfigAppliedRow
     | CheckQuarantinedRow
-    | DeliveryFailingRow
+    | DeliveryFailedRow
     | DeliveryRestoredRow
 )
 """An audit entry as a row: one type per kind, told apart by `kind`."""
@@ -363,19 +368,23 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
             "position": position_object(position),
         }
 
-    def _delivered_row(delivery: Delivery) -> RoundDelivery:
+    def _delivered_rows(delivery: Delivery) -> list[RoundDelivery]:
         """One Delivery inside a `delivered` fact (a check's or the timeline's)."""
-        return {
-            "decision_lsn": delivery.lsn,
-            "identity": identity(delivery.check, delivery.version),
-            "group": None if delivery.group is None else labels_object(delivery.group),
-            "state": delivery.state.value,
-            "recipient": delivery.recipient,
-            "channel": delivery.channel,
-            "target": delivery.target,
-            "reference": delivery.reference,
-            "at": delivery.at,
-        }
+        name = delivery.name
+        return [
+            {
+                "decision_lsn": name.lsn,
+                "identity": name.identity,
+                "group": None if name.group is None else labels_object(name.group),
+                "state": delivery.state.value,
+                "recipient": receipt.recipient,
+                "channel": receipt.channel,
+                "target": receipt.target,
+                "reference": receipt.reference,
+                "at": delivery.at,
+            }
+            for receipt in delivery.receipts or (NOBODY,)
+        ]
 
     match entry:
         case TransitionEntry():
@@ -439,8 +448,9 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
             return {
                 "kind": "delivered",
                 **_head(None, None),
-                "up_to": round_.up_to,
-                "deliveries": [_delivered_row(delivery) for delivery in round_.deliveries],
+                "deliveries": [
+                    row for delivery in round_.deliveries for row in _delivered_rows(delivery)
+                ],
             }
         case ScrapingLeaderEntry(change=change):
             return {
@@ -476,9 +486,9 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
                 "failure": failure_object(quarantined.cause),
                 "error": error_text(quarantined.error),
             }
-        case DeliveryFailingEntry(fact=failing):
+        case DeliveryFailedEntry(fact=failing):
             return {
-                "kind": "delivery_failing",
+                "kind": "delivery_failed",
                 **_head(failing.at, "wall"),
                 "notification": {
                     "identity": identity(failing.check, failing.version),

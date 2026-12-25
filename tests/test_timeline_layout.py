@@ -27,7 +27,7 @@ from typing import Any
 
 import pytest
 
-from gregoreo.facts.domain import DeliveryFailing, SeriesDropped
+from gregoreo.facts.domain import DeliveryFailed, SeriesDropped
 from gregoreo.query import open_live_shard
 from gregoreo.query.application.page_parts import PAGE_ROWS
 from tests.explain_store import WALL, A, Switch, hot
@@ -68,7 +68,7 @@ def laid_out(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
         facts = [
             r.lsn
             for r in log_of(store).replay(0)
-            if isinstance(r.event, SeriesDropped | DeliveryFailing)
+            if isinstance(r.event, SeriesDropped | DeliveryFailed)
         ]
     assert len(facts) == DROPS + 1
     newest_page = f"/timeline?before={facts[-1] + 1}"

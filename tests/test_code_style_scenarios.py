@@ -869,10 +869,10 @@ def test_the_exemptions_are_counted() -> None:
     why, _, _ = classify(package(), package("tests"))
     assert why == {
         "decorated": 4,
-        "overridden by a test class": 5,
+        "overridden by a test class": 3,
         "loose": 3,
         "module or class level": 14,
-        "two callers": 114,
+        "two callers": 122,
     }, dict(why)
 
 

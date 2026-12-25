@@ -4,7 +4,7 @@ glance, and every picture tells the truth about the model.
 - the status page: is anything wrong, and does anyone know? Problem banners
   first, with their impact counted from the same rows the page lists; a
   checks table whose badges are the checks' states; open alerts with
-  notified ✓ or ✗;
+  sent ✓ or not sent ✗;
 - a check page: how is this check behaving? Its header badge is its state,
   one row per series, closed episodes resolved (never a green OK), runs of
   them collapsed with every one still reachable;
@@ -34,8 +34,8 @@ from typing import Any, TypedDict, override
 
 import pytest
 
-from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
-from gregoreo.facts.domain.audit import AuditEntry, DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain import DeliveryFailed, DeliveryRestored
+from gregoreo.facts.domain.audit import AuditEntry, DeliveryFailedEntry, DeliveryRestoredEntry
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.problems import StatusView
@@ -49,7 +49,16 @@ from gregoreo.query.application.explorer import ConfiguredChecks
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.application.live_shard import LiveShard, Reader
 from gregoreo.query.application.page_parts import alert_href, check_href
-from tests.audit_entries import DOWN, WEB, config, firing, quarantined, resolved
+from tests.audit_entries import (
+    DOWN,
+    WEB,
+    config,
+    delivered,
+    delivery,
+    firing,
+    quarantined,
+    resolved,
+)
 from tests.board_store import (
     FLAPS,
     MINUTE_SPEC,
@@ -136,9 +145,9 @@ class Board:
         for name, (answer, _) in self.checks.items():
             for episode in answer["episodes"]:
                 lsn = episode["opened"]["lsn"]
-                drawn = live.alert_chart(name, episode["group_key"], lsn)
-                assert drawn is not None, (name, lsn)  # the check's own episode
-                evidence, chart = drawn
+                evidence = live.alert(name, episode["group_key"], lsn)
+                assert evidence is not None, (name, lsn)  # the check's own episode
+                chart = live.chart(evidence)
                 href = alert_href(name, episode["group_key"], lsn)
                 html = _get(live, href)
                 self.by_path[href] = html
@@ -410,7 +419,7 @@ def test_every_banner_text_meets_aa_contrast(board: Board) -> None:
         raise AssertionError(f"no rule gives {names}")
 
     banners = tree(board.status_html).having("data-problem")
-    assert {b.attrs["data-problem"] for b in banners} >= {"delivery_failing", "check_quarantined"}
+    assert {b.attrs["data-problem"] for b in banners} >= {"delivery_failed", "check_quarantined"}
     checked = 0
     for banner in banners:
         for node in [banner, *banner.walk()]:
@@ -435,19 +444,19 @@ def test_every_banner_text_meets_aa_contrast(board: Board) -> None:
 
 def test_each_open_alert_row_says_sent_or_not_sent_as_its_evidence_does(board: Board) -> None:
     page = tree(board.status_html)
-    rows = page.by_id("open-alerts").having("data-notified")
+    rows = page.by_id("open-alerts").having("data-sent")
     assert len(rows) == len(board.shard["open_alerts"])
     expected = [
         "no" if blocked(evidence_of(board, a)) else "yes" for a in board.shard["open_alerts"]
     ]
-    assert sorted(r.attrs["data-notified"] for r in rows) == sorted(expected)
-    crosses = [r for r in rows if r.attrs["data-notified"] == "no"]
+    assert sorted(r.attrs["data-sent"] for r in rows) == sorted(expected)
+    crosses = [r for r in rows if r.attrs["data-sent"] == "no"]
     # hot, warm, slow and nanny on b, on the script label and on the long
-    # label: nanny's three are FROZEN as well, and still not notified.
+    # label: nanny's three are FROZEN as well, and still not sent.
     assert len(crosses) == expected.count("no") == 12
     for row in rows:
         shown_text = row.text()
-        if row.attrs["data-notified"] == "no":
+        if row.attrs["data-sent"] == "no":
             assert "✗" in shown_text, shown_text
             assert "✓" not in shown_text, shown_text
         else:
@@ -457,7 +466,7 @@ def test_each_open_alert_row_says_sent_or_not_sent_as_its_evidence_does(board: B
 
 OWED = re.compile(r"\b(\d+) notifications? owed\b")
 """The delivery banner's impact: the notifications owed (decisions no one was
-told of), as ingest's `/status` counts them pending."""
+told of), as ingest's `/status` counts them."""
 
 
 TARGET = 24
@@ -504,29 +513,29 @@ def _version_change_page(tmp_path: Path) -> str:
         "points": [(1_000, 0.95), (2_000, 0.5)],
         "beyond_retention": False,
     }
-    return episode_page(found, chart)
+    return episode_page(found, chart, unsent=())
 
 
 def test_the_delivery_banner_counts_the_notifications_owed_as_ingest_does(board: Board) -> None:
     """The banner counted the open alerts not notified: an alert that fired and
     resolved with nobody told dropped out of the count, and the board said
-    "0 not notified" while ingest said "2 notifications pending". It counts
+    "0 not notified" while ingest owed two. It counts
     what is owed (`data-owed`, "N notifications owed"), equal to ingest's
-    pending count, and to the decisions that wait in every episode's
+    own count, and to the decisions that wait in every episode's
     evidence, open or closed."""
     assert board.status is not None
-    pending = board.status.pending
+    owed = board.status.owed.count
     waiting = sum(
         len(a["evidence"]["blocked_by"]["decisions"])
         for a in board.alerts
         if a["evidence"]["blocked_by"] is not None
     )
-    assert waiting == pending > 12, (waiting, pending)
-    banner = one(tree(board.status_html).having("data-problem", "delivery_failing"), "banners")
-    assert int(attr(banner, "data-owed")) == pending
+    assert waiting == owed > 12, (waiting, owed)
+    banner = one(tree(board.status_html).having("data-problem", "delivery_failed"), "banners")
+    assert int(attr(banner, "data-owed")) == owed
     said = OWED.search(banner.text())
     assert said, banner.text()
-    assert int(said[1]) == pending, banner.text()
+    assert int(said[1]) == owed, banner.text()
 
 
 KNOWN_TOTALS = {
@@ -542,9 +551,9 @@ stores whose owed count ingest knows."""
 
 
 @pytest.mark.parametrize("name", list(KNOWN_TOTALS))
-def test_the_owed_count_is_ingests_pending_count(tmp_path: Path, name: str) -> None:
+def test_the_owed_count_is_ingests_owed_count(tmp_path: Path, name: str) -> None:
     """Known totals: the board's owed count, from the audit alone, equals what
-    ingest's own status view holds pending for the same writes."""
+    ingest's own status view holds owed for the same writes."""
     from tests.board_store import Pager
     from tests.explain_store import A, hot, shard_config
     from tests.stores import open_disk_store
@@ -557,17 +566,17 @@ def test_the_owed_count_is_ingests_pending_count(tmp_path: Path, name: str) -> N
         for i, value in enumerate(values):
             pager.up = i < up
             store.append(A, 1_000 * (i + 1), value)
-        pending = store.status_view().pending
-    assert pending >= 1
+        owed = store.status_view().owed.count
+    assert owed >= 1
     with open_live_shard(data, shard_config(hot())) as live:
         for _ in range(100):
             live.tick()
         html = _get(live, "/")
-    banner = one(tree(html).having("data-problem", "delivery_failing"), "delivery banners")
-    assert int(attr(banner, "data-owed")) == pending, (name, banner.text())
+    banner = one(tree(html).having("data-problem", "delivery_failed"), "delivery banners")
+    assert int(attr(banner, "data-owed")) == owed, (name, banner.text())
     said = OWED.search(banner.text())
     assert said, banner.text()
-    assert int(said[1]) == pending, banner.text()
+    assert int(said[1]) == owed, banner.text()
 
 
 class _Calls(Receipts):
@@ -599,7 +608,7 @@ def _banner_owed(data: Path, config: ConfiguredChecks) -> int:
         for _ in range(100):
             live.tick()
         html = _get(live, "/")
-    banner = one(tree(html).having("data-problem", "delivery_failing"), "delivery banners")
+    banner = one(tree(html).having("data-problem", "delivery_failed"), "delivery banners")
     said = OWED.search(banner.text())
     assert said, banner.text()
     assert int(said[1]) == int(attr(banner, "data-owed")), banner.text()
@@ -615,13 +624,13 @@ REMOVALS = {
     "two-open-removed": ([("a", 0.95), ("b", 0.95)], "warm"),
 }
 """A check's identity removed by a restart while the pager is down: ingest
-drops the identity's earlier pending decisions and owes one closing notice
+drops the identity's earlier owed decisions and owes one closing notice
 for it, whatever was open."""
 
 
 @pytest.mark.parametrize("name", list(REMOVALS))
 def test_a_check_removed_during_an_outage_owes_what_ingest_owes(tmp_path: Path, name: str) -> None:
-    """The owed count after a removal is ingest's pending count: the closing
+    """The owed count after a removal is ingest's own count: the closing
     notice supersedes every earlier decision of its identity, owed or not.
     The expected number is ingest's own status view, never the board's."""
     samples, then = REMOVALS[name]
@@ -633,22 +642,22 @@ def test_a_check_removed_during_an_outage_owes_what_ingest_owes(tmp_path: Path, 
     checks = [hot(0.99)] if then == "hot@0.99" else [warm()]
     with open_disk_store(data, checks, _Calls(()), _wall()) as store:
         store.append(A, 10_000, 0.1)
-        pending = store.status_view().pending
-    assert pending >= 1
-    assert _banner_owed(data, shard_config(hot(), *checks)) == pending, name
+        owed = store.status_view().owed.count
+    assert owed >= 1
+    assert _banner_owed(data, shard_config(hot(), *checks)) == owed, name
 
 
 def test_two_decisions_at_one_lsn_owe_only_the_one_not_told(tmp_path: Path) -> None:
     """hot and warm fire on one sample: two decisions at one LSN. The round
     tells the first and fails on the second, and writes its Delivered before
-    its DeliveryFailing; the owing that starts at that LSN must leave out the
-    decision already told. Ingest holds one pending."""
+    its DeliveryFailed; the owing that starts at that LSN must leave out the
+    decision already told. Ingest owes one."""
     data = tmp_path / "data"
     with open_disk_store(data, [hot(), warm()], _Calls({1}), _wall()) as store:
         store.append(A, 1_000, 0.95)
-        pending = store.status_view().pending
-    assert pending == 1
-    assert _banner_owed(data, shard_config(hot(), warm())) == pending
+        owed = store.status_view().owed.count
+    assert owed == 1
+    assert _banner_owed(data, shard_config(hot(), warm())) == owed
 
 
 def test_a_version_back_and_forth_in_one_outage_owes_what_ingest_owes(tmp_path: Path) -> None:
@@ -663,9 +672,9 @@ def test_a_version_back_and_forth_in_one_outage_owes_what_ingest_owes(tmp_path: 
         store.append(A, 2_000, 0.5)
     with open_disk_store(data, [hot()], _Calls(()), _wall()) as store:
         store.append(A, 3_000, 0.95)
-        pending = store.status_view().pending
-    assert pending >= 2
-    assert _banner_owed(data, shard_config(hot(), hot(0.8))) == pending
+        owed = store.status_view().owed.count
+    assert owed >= 2
+    assert _banner_owed(data, shard_config(hot(), hot(0.8))) == owed
 
 
 def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_sent(
@@ -680,7 +689,7 @@ def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_s
     notifier = _Calls({1})
     with open_disk_store(data, [hot(), warm()], notifier, _wall()) as store:
         store.append(A, 1_000, 0.95)
-        assert store.status_view().pending == 1
+        assert store.status_view().owed.count == 1
     [told] = notifier.told
     with open_live_shard(data, shard_config(hot(), warm())) as live:
         for _ in range(100):
@@ -689,10 +698,10 @@ def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_s
     for name, page in pages.items():
         [row] = page.having("data-episode")
         if name == told:
-            assert row.attrs.get("data-notified") != "no", name
+            assert row.attrs.get("data-sent") != "no", name
             assert "✗" not in row.text(), name
         else:
-            assert row.attrs.get("data-notified") == "no", name
+            assert row.attrs.get("data-sent") == "no", name
             assert "✗" in row.text(), name
 
 
@@ -708,7 +717,7 @@ def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(
         store.append(A, 1_000, 0.7)
         store.append(B, 1_000, 0.7)
     with open_disk_store(data, [hot(0.99), warm()], _Calls({1}), _wall()) as store:
-        assert store.status_view().pending == 1
+        assert store.status_view().owed.count == 1
     config = shard_config(hot(0.99), warm())
     with open_live_shard(data, config) as live:
         for _ in range(100):
@@ -718,9 +727,8 @@ def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(
         page = tree(_get(live, check_href("warm")))
         told = {}
         for e in answer["episodes"]:
-            charted = live.alert_chart("warm", e["group_key"], e["opened"]["lsn"])
-            assert charted is not None
-            evidence, _ = charted
+            evidence = live.alert("warm", e["group_key"], e["opened"]["lsn"])
+            assert evidence is not None
             told[alert_href("warm", e["group_key"], e["opened"]["lsn"])] = (
                 evidence["blocked_by"] is None
             )
@@ -731,10 +739,10 @@ def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(
     for row in rows:
         [href] = [a.attrs["href"] for a in row.tagged("a")]
         if told[href]:
-            assert row.attrs.get("data-notified") != "no", href
+            assert row.attrs.get("data-sent") != "no", href
             assert "✗" not in row.text(), href
         else:
-            assert row.attrs.get("data-notified") == "no", href
+            assert row.attrs.get("data-sent") == "no", href
             assert "✗" in row.text(), href
 
 
@@ -747,11 +755,11 @@ def test_a_check_pages_episode_row_says_not_sent_while_its_decisions_are_owed(bo
         page = tree(board.checks[alert["check"]][1])
         [row] = page.having("data-episode", str(e["opened"]["lsn"]))
         if e["blocked_by"] is not None:
-            assert row.attrs.get("data-notified") == "no", row.text()
+            assert row.attrs.get("data-sent") == "no", row.text()
             assert "✗" in row.text(), row.text()
             owed_closed += e["closed"] is not None
         else:
-            assert row.attrs.get("data-notified") != "no", row.text()
+            assert row.attrs.get("data-sent") != "no", row.text()
             assert "✗" not in row.text(), row.text()
     assert owed_closed >= 4  # host e's episodes, resolved with the pager down
 
@@ -760,11 +768,11 @@ def test_the_quarantine_banner_counts_the_alerts_it_holds_as_the_rows_do(board: 
     """An alert a quarantine holds is firing, with a quarantined marker
     beside it; the banner counts the rows with the marker."""
     page = tree(board.status_html)
-    rows = page.by_id("open-alerts").having("data-notified")
+    rows = page.by_id("open-alerts").having("data-sent")
     held_rows = [r for r in rows if r.having("data-badge", "quarantined")]
     expected = [a for a in board.shard["open_alerts"] if under_quarantine(evidence_of(board, a))]
-    # nanny's on a (notified before the pager went down) and on b, the script
-    # label and the long label (not notified).
+    # nanny's on a (sent before the pager went down) and on b, the script
+    # label and the long label (not sent).
     assert len(held_rows) == len(expected) == 4
     assert {r.attrs["data-state"] for r in rows} == {"firing"}
     banner = one(page.having("data-problem", "check_quarantined"), "quarantine banners")
@@ -772,7 +780,7 @@ def test_the_quarantine_banner_counts_the_alerts_it_holds_as_the_rows_do(board: 
     assert re.search(r"\b4\b\D*quarantined", banner.text()), banner.text()
 
 
-def test_each_check_row_shows_its_state_its_count_and_who_was_notified(board: Board) -> None:
+def test_each_check_row_shows_its_state_its_count_and_how_many_were_sent(board: Board) -> None:
     page = tree(board.status_html)
     rows = page.by_id("checks").having("data-check")
     assert sorted(r.attrs["data-check"] for r in rows) == sorted(board.checks)
@@ -787,14 +795,14 @@ def test_each_check_row_shows_its_state_its_count_and_who_was_notified(board: Bo
         mine = [a for a in board.shard["open_alerts"] if a["check"] == name]
         if mine:
             told = sum(1 for a in mine if not blocked(evidence_of(board, a)))
-            assert f"{told} of {len(mine)} notified" in row.text(), row.text()
+            assert f"{told} of {len(mine)} sent" in row.text(), row.text()
         strip = one(strips(row), f"strips in {name}'s row")
         assert segment_states(strip)[-1] == state, (name, segment_states(strip))
 
 
 def test_each_open_alert_row_says_its_value_against_its_threshold(board: Board) -> None:
     page = tree(board.status_html)
-    rows = page.by_id("open-alerts").having("data-notified")
+    rows = page.by_id("open-alerts").having("data-sent")
     for alert in board.shard["open_alerts"]:
         href = alert_href(alert["check"], alert["group_key"], alert["opened"]["lsn"])
         row = one(
@@ -1155,7 +1163,7 @@ EVENT_KINDS = {
     "transition",
     "check_removed",
     "check_quarantined",
-    "delivery_failing",
+    "delivery_failed",
     "delivery_restored",
     "scraping_leader_changed",
 }
@@ -1175,7 +1183,7 @@ def fact_symbol(row: Mapping[str, object]) -> str:
 def test_every_event_mark_is_an_icon_at_the_strips_type_size(board: Board) -> None:
     """Each event mark is the sprite's icon, as tall and as wide as the strip's
     text (what ◆ drew at), its symbol the one the facts list and the banners
-    draw for its kind: one mark per thing ("delivery failing" was a
+    draw for its kind: one mark per thing ("delivery failed" was a
     bell-off in the banner and the facts, and ⚠ under the strip)."""
     seen = set()
     for alert in board.alerts:
@@ -1192,7 +1200,7 @@ def test_every_event_mark_is_an_icon_at_the_strips_type_size(board: Board) -> No
             assert drawn == expected, (alert["check"], drawn, expected)
             seen |= drawn
     assert {"bell-off", "mail", "circle-pause"} <= seen, seen
-    banner = one(tree(board.status_html).having("data-problem", "delivery_failing"), "banners")
+    banner = one(tree(board.status_html).having("data-problem", "delivery_failed"), "banners")
     assert [symbol_of(u) for u in banner.tagged("use")][:1] == ["bell-off"]
 
 
@@ -1200,7 +1208,7 @@ KIND_WORDS = {
     "transition": "decision",
     "check_removed": "removed",
     "check_quarantined": "quarantined",
-    "delivery_failing": "delivery failing",
+    "delivery_failed": "delivery failed",
     "delivery_restored": "delivery restored",
     "scraping_leader_changed": "scraping leader",
     "delivery": "delivered",
@@ -1359,7 +1367,7 @@ def test_every_kind_of_event_has_an_icon_that_names_its_fact(board: Board) -> No
         {**wall, "kind": "check_removed", "lsn": decision["lsn"] + 2, "identity": "hot@x"},
         {**wall, "kind": "check_quarantined", "lsn": decision["lsn"] + 3, "identity": "hot@x"}
         | {"error": "E: x", "failure": None},
-        {**wall, "kind": "delivery_failing", "lsn": decision["lsn"] + 4, "error": "down"},
+        {**wall, "kind": "delivery_failed", "lsn": decision["lsn"] + 4, "error": "down"},
         {**wall, "kind": "delivery_restored", "lsn": decision["lsn"] + 5},
         {**wall, "kind": "scraping_leader_changed", "lsn": decision["lsn"] + 6}
         | {"previous": "n1", "leader": "n2"},
@@ -1499,7 +1507,14 @@ def test_the_marble_rows_are_what_the_check_does(board: Board) -> None:
         e = alert["evidence"]
         marble_diagrams(alert)  # one per edge, in order
         diagrams = all_marble_diagrams(alert)
-        owed = set(e["blocked_by"]["decisions"]) if e["blocked_by"] else set()
+        # A diagram shows the decisions of the episodes before and after too.
+        owed = {
+            lsn
+            for near in (other["evidence"] for other in board.alerts)
+            if (near["check"], near["group_key"]) == (e["check"], e["group_key"])
+            and near["blocked_by"] is not None
+            for lsn in near["blocked_by"]["decisions"]
+        }
         samples = board.written[e["group"]["host"]]
         spec = WRITTEN_SPECS[alert["check"]]
         for diagram in diagrams:
@@ -1599,7 +1614,7 @@ def test_the_empty_shard_says_so_without_sentences() -> None:
     page = tree(status_page(page_model(ShardView()), _READER, ""))
     assert sentences(page) == []
     assert page.by_id("problems").having("data-problem") == []
-    assert page.by_id("open-alerts").having("data-notified") == []
+    assert page.by_id("open-alerts").having("data-sent") == []
     assert page.having("data-empty"), "an empty state is marked as one"
 
 
@@ -1675,7 +1690,7 @@ def test_states_problems_deliveries_clocks_and_facts_carry_icons(board: Board) -
     holders = (
         page.having("data-problem")
         + badges(page)
-        + page.having("data-notified")
+        + page.having("data-sent")
         + page.tagged("time")
         + [li for li in page.tagged("li") if li.attrs.get("id", "").startswith("f-")]
     )
@@ -1874,25 +1889,25 @@ def test_nothing_is_fixed_wider_than_a_phone(board: Board) -> None:
 # Live updates: the row, the banner and the counts move together.
 
 
-FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30))
+FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
 RESTORED = DeliveryRestoredEntry(4, DeliveryRestored(40))
 
 
 def board_numbers(html: str) -> dict[str, Any]:
-    """What the page says of cpu: its row's state and notified line, the open
+    """What the page says of cpu: its row's state and its count of alerts sent, the open
     alert's state and ✓/✗, and each banner's count."""
     page = tree(html)
     row = one(page.having("data-check", "cpu"), "rows of cpu")
-    alerts = page.by_id("open-alerts").having("data-notified")
+    alerts = page.by_id("open-alerts").having("data-sent")
     banners = {
         b.attrs["data-problem"]: b.attrs.get("data-owed", b.attrs.get("data-quarantined"))
         for b in page.having("data-problem")
     }
-    notified = re.search(r"(\d+) of (\d+) notified", row.text())
+    sent = re.search(r"(\d+) of (\d+) sent", row.text())
     return {
         "check": row.attrs["data-state"],
-        "notified": notified[0] if notified else None,
-        "alerts": [(a.attrs["data-state"], a.attrs["data-notified"]) for a in alerts],
+        "sent": sent[0] if sent else None,
+        "alerts": [(a.attrs["data-state"], a.attrs["data-sent"]) for a in alerts],
         "banners": banners,
     }
 
@@ -1901,21 +1916,21 @@ def board_numbers(html: str) -> dict[str, Any]:
     ("entries", "expected"),
     [
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), FAILING),
+            (config(1, "cpu@v1"), firing(2), FAILED),
             {
                 "check": "firing",
-                "notified": "0 of 1 notified",
+                "sent": "0 of 1 sent",
                 "alerts": [("firing", "no")],
-                "banners": {"delivery_failing": "1"},
+                "banners": {"delivery_failed": "1"},
             },
             id="a-failing-delivery",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), FAILING, RESTORED),
+            (config(1, "cpu@v1"), firing(2), FAILED, RESTORED),
             {
                 "check": "firing",
-                "notified": "1 of 1 notified",
-                "alerts": [("firing", "yes")],
+                "sent": "0 of 1 sent",
+                "alerts": [("firing", "no")],
                 "banners": {},
             },
             id="restored",
@@ -1924,11 +1939,31 @@ def board_numbers(html: str) -> dict[str, Any]:
             (config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=3)),
             {
                 "check": "quarantined",
-                "notified": "1 of 1 notified",
-                "alerts": [("firing", "yes")],
+                "sent": "0 of 1 sent",
+                "alerts": [("firing", "no")],
                 "banners": {"check_quarantined": "1"},
             },
             id="quarantined",
+        ),
+        pytest.param(
+            (config(1, "cpu@v1"), firing(2)),
+            {
+                "check": "firing",
+                "sent": "0 of 1 sent",
+                "alerts": [("firing", "no")],
+                "banners": {},
+            },
+            id="decided",
+        ),
+        pytest.param(
+            (config(1, "cpu@v1"), firing(2), delivered(3, delivery(2))),
+            {
+                "check": "firing",
+                "sent": "1 of 1 sent",
+                "alerts": [("firing", "yes")],
+                "banners": {},
+            },
+            id="delivered",
         ),
     ],
 )
@@ -1942,12 +1977,12 @@ def test_a_delta_moves_the_row_the_banner_and_the_counts_together(
     assert board_numbers(patched) == expected
 
 
-def test_a_run_of_failing_and_restored_is_collapsed_with_every_fact_reachable() -> None:
+def test_a_run_of_failed_and_restored_is_collapsed_with_every_fact_reachable() -> None:
     pairs = 10
     entries: list[AuditEntry] = [config(1, "cpu@v1"), firing(2)]
     lsn = 3
     for _ in range(pairs):
-        entries.append(DeliveryFailingEntry(lsn, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, lsn)))
+        entries.append(DeliveryFailedEntry(lsn, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, lsn)))
         entries.append(DeliveryRestoredEntry(lsn + 1, DeliveryRestored(lsn + 1)))
         lsn += 2
     view, _ = folded(*entries)
@@ -1965,7 +2000,7 @@ def test_a_run_of_failing_and_restored_is_collapsed_with_every_fact_reachable() 
     summary = one(collapsed[0].tagged("summary"), "summaries")
     text = summary.text()
     assert f"×{pairs}" in text, text
-    assert "failing" in text, text
+    assert "failed" in text, text
     assert "restored" in text, text
 
 
@@ -2032,16 +2067,17 @@ def test_a_failing_delivery_with_no_alert_open_still_counts_what_it_owes() -> No
     """A resolving decision whose delivery failed: the problem is open, its
     alert is closed, and no open alert waits behind it. What is owed is that
     decision: "1 notification owed" (the banner said 0, while ingest held
-    it pending)."""
+    it owed)."""
     view, _ = folded(
         config(1, "cpu@v1"),
         firing(2),
-        resolved(3),
-        DeliveryFailingEntry(4, DeliveryFailing("cpu", "v1", WEB, 3, DOWN, 40)),
+        delivered(3, delivery(2)),
+        resolved(4),
+        DeliveryFailedEntry(5, DeliveryFailed("cpu", "v1", WEB, 4, DOWN, 40)),
     )
     page = tree(page_of(view))
-    banner = one(page.having("data-problem", "delivery_failing"), "delivery banners")
-    assert page.by_id("open-alerts").having("data-notified") == []
+    banner = one(page.having("data-problem", "delivery_failed"), "delivery banners")
+    assert page.by_id("open-alerts").having("data-sent") == []
     assert attr(banner, "data-owed") == "1"
     assert re.search(r"\b1 notification owed\b", banner.text()), banner.text()
 
@@ -2072,8 +2108,8 @@ def test_each_times_icon_is_its_clocks(board: Board) -> None:
 
 def test_a_row_says_sent_or_not_sent_with_one_mark(board: Board) -> None:
     """`sent ✓` beside a check icon read as "✓ ✓": the glyph or the icon, once."""
-    for row in tree(board.status_html).by_id("open-alerts").having("data-notified"):
-        told = row.attrs["data-notified"] == "yes"
+    for row in tree(board.status_html).by_id("open-alerts").having("data-sent"):
+        told = row.attrs["data-sent"] == "yes"
         glyph, symbol = ("✓", "#check") if told else ("✗", "#x")
         marks = row.text().count(glyph) + sum(t.endswith(symbol) for t in use_targets(row))
         assert marks == 1, (row.text(), use_targets(row))
@@ -2194,7 +2230,7 @@ def test_a_gap_right_after_the_first_column_breaks_the_input_line_there(board: B
     known = decisions_of(board.checks["patient"][0], alert["evidence"]["group_key"])
     # The last above, the four below that resolve it; not the one after the gap.
     (t, above), *below = alert["chart"]["points"][-6:-1]
-    found = tree(diagrams(alert["evidence"], [(t - 75_000, above), *below], known))
+    found = tree(diagrams(alert["evidence"], [(t - 75_000, above), *below], known, unsent=()))
     [resolve] = [
         d
         for d in found.tagged("svg")
@@ -2224,7 +2260,7 @@ def test_a_gap_of_exactly_max_gap_keeps_the_input_line_whole(board: Board) -> No
     evidence: EvidenceAnswer = e.copy()
     evidence["definitions"] = {**e["definitions"], identity: exact}
     known = decisions_of(board.checks["patient"][0], e["group_key"])
-    found = tree(diagrams(evidence, alert["chart"]["points"], known))
+    found = tree(diagrams(evidence, alert["chart"]["points"], known, unsent=()))
     [resolve] = [
         d
         for d in found.tagged("svg")
@@ -2297,7 +2333,7 @@ def test_a_short_diagram_with_a_long_spec_is_as_wide_as_its_operator_text(board:
     evidence: EvidenceAnswer = e.copy()
     evidence["definitions"] = {**e["definitions"], identity: longer}
     known = decisions_of(board.checks["slow"][0], e["group_key"])
-    found = tree(diagrams(evidence, alert["chart"]["points"], known))
+    found = tree(diagrams(evidence, alert["chart"]["points"], known, unsent=()))
     wide = [
         d for d in found.tagged("svg") if "marbles" in d.classes() and "data-phone" not in d.attrs
     ]
@@ -2328,7 +2364,7 @@ def test_a_held_series_read_in_doubt_says_on_its_chart_that_it_may_end_short(boa
     alert = board.alert("hot", "a", open_=True)
     note = "the series log could not be read on the last poll (EIO); the chart may end short"
     chart = alert["chart"] | {"note": note}
-    page = tree(episode_page(alert["evidence"], chart, ASSETS))
+    page = tree(episode_page(alert["evidence"], chart, ASSETS, unsent=()))
     drawn = charts(page)
     assert len(drawn) == 2
     for svg in drawn:
@@ -2349,7 +2385,7 @@ def test_a_diagram_that_would_contradict_the_opening_is_not_drawn(board: Board) 
     e = alert["evidence"]
     opening = e["opened"]["inputs"][0]
     chart = alert["chart"] | {"points": [(opening["timestamp"], opening["value"])]}
-    page = tree(episode_page(e, chart, ASSETS))
+    page = tree(episode_page(e, chart, ASSETS, unsent=()))
     assert [n for n in page.tagged("svg") if "marbles" in n.classes()] == []
     assert page.by_id("marbles").having("data-empty")
 
@@ -2491,7 +2527,7 @@ def test_a_series_age_runs_to_the_newest_sample_the_log_holds(board: Board) -> N
         if e["closed"] and e["closed"]["at"] is not None
     ]
     newest = max(edges) + 7_200_000
-    html = check_page(answer, newest=newest)
+    html = check_page(answer, unsent=(), newest=newest)
     assert html is not None
     page = tree(html)
     rows = page.having("data-group")
@@ -2525,7 +2561,7 @@ def test_three_openings_in_eleven_minutes_are_not_flapping(board: Board) -> None
             {**e, "opened": {**e["opened"], "at": last - k * minutes * 30_000}}
             for k, e in enumerate(three)
         ]
-        html = check_page(answer | {"episodes": spread})
+        html = check_page(answer | {"episodes": spread}, unsent=())
         assert html is not None
         row = one(tree(html).having("data-group", key), "rows of host d")
         assert said in row.text(), (minutes, row.text())
@@ -2558,7 +2594,7 @@ def test_no_version_lane_when_no_change_falls_inside_the_window(board: Board) ->
     other = identity.rpartition("@")[0] + "@" + "0" * 16
     two = e | {"definitions": {other: entry, identity: entry}}
     assert not any(row["kind"] == "config_applied" and row.get("change") for row in e["facts"])
-    page = tree(episode_page(two, alert["chart"], ASSETS))
+    page = tree(episode_page(two, alert["chart"], ASSETS, unsent=()))
     assert [g for g in page.tagged("g") if "band" in g.classes()] == []
 
 
@@ -2596,7 +2632,7 @@ def test_a_version_change_inside_the_window_draws_the_lane(tmp_path: Path) -> No
         "points": [(1_000, 0.95), (2_000, 0.5)],
         "beyond_retention": False,
     }
-    page = tree(episode_page(found, chart))
+    page = tree(episode_page(found, chart, unsent=()))
     assert [g for g in page.tagged("g") if "band" in g.classes()]
 
 
@@ -2623,7 +2659,9 @@ def test_a_version_change_at_the_windows_end_is_outside_it(tmp_path: Path) -> No
             "points": [(1_000, 0.95), (2_000, 0.5)],
             "beyond_retention": False,
         }
-        return any("band" in g.classes() for g in tree(episode_page(found, chart)).tagged("g"))
+        return any(
+            "band" in g.classes() for g in tree(episode_page(found, chart, unsent=())).tagged("g")
+        )
 
     assert not lane(t)
     assert lane(t + 1)

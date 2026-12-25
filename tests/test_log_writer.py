@@ -15,7 +15,7 @@ from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
     Delivery,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DropReason,
     Labels,
@@ -29,7 +29,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks import Alert, Check, Notification
-from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.facts.domain.delivery import NotificationName, Receipt
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import snapshot_codec
@@ -159,7 +159,7 @@ def test_the_store_rolls_once_per_batch_after_its_delivery_round() -> None:
                 SeriesDropped,
                 ScrapersConfigApplied,
                 CheckQuarantined,
-                DeliveryFailing,
+                DeliveryFailed,
                 DeliveryRestored,
                 SegmentCompacted,
             )
@@ -193,12 +193,13 @@ def test_the_store_rolls_once_per_batch_after_its_delivery_round() -> None:
 def test_delivered_records_go_to_the_active_segment() -> None:
     m = MemoryMedium()
     log = _recovered(m)
-    delivery = Delivery("hot", "v1", Labels(()), 17, Alert.State.FIRING, "ops", "", "", "", 7)
+    name = NotificationName("hot", "v1", Labels(()), 17)
+    delivery = Delivery(name, Alert.State.FIRING, 7, (Receipt("ops", "", ""),))
     end = log.segments()[-1].end  # after the header and the snapshot
-    written = log.append(Delivered(17, (delivery,)))
-    assert written == [Recorded(end, Delivered(17, (delivery,)))]
+    written = log.append(Delivered((delivery,)))
+    assert written == [Recorded(end, Delivered((delivery,)))]
     log.close()
-    assert [r.event for r in _recovered(m).replay(0)] == [Delivered(17, (delivery,))]
+    assert [r.event for r in _recovered(m).replay(0)] == [Delivered((delivery,))]
 
 
 def test_gap_between_segments_is_corruption() -> None:

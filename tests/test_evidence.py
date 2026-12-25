@@ -25,8 +25,7 @@ from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
 from gregoreo.facts.domain import (
-    Delivered,
-    DeliveryFailing,
+    DeliveryFailed,
     DeliveryRestored,
     DropReason,
     ErrorValue,
@@ -39,7 +38,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.audit import (
     AuditEntry,
     DeliveredEntry,
-    DeliveryFailingEntry,
+    DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
     PhaseEntry,
@@ -55,7 +54,6 @@ from gregoreo.facts.domain.status_json import error_text, number
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.ingest.adapters.remote_write.status import render_status
 from gregoreo.ingest.application.config import Config
 from gregoreo.query import open_explorer
 from gregoreo.query.application import facts
@@ -114,6 +112,7 @@ from tests.explain_store import (
 )
 from tests.hypothesis_profiles import examples
 from tests.page_tools import EVERY_KIND
+from tests.port_serving import gateway_status
 from tests.stores import audit_writes, open_disk_store
 
 CAUSES = ("sample", "config", "series_dropped", "removed")
@@ -939,7 +938,7 @@ def test_an_undelivered_decision_behind_its_own_failure_is_blocked(data: Path) -
         [problem] = explorer.view.problems()
     failing = found["facts"][1]
     assert failing == {
-        "kind": "delivery_failing",
+        "kind": "delivery_failed",
         "lsn": problem.since_lsn,
         "at": WALL,
         "clock": "wall",
@@ -979,7 +978,7 @@ def test_delivery_restored_unblocks_and_shows_what_ended_the_failure(data: Path)
         found = explain(explorer, only_episode(explorer))
     assert [f["kind"] for f in found["facts"]] == [
         "transition",
-        "delivery_failing",
+        "delivery_failed",
         "delivery_restored",
     ]
     restored = found["facts"][2]
@@ -1001,15 +1000,15 @@ def test_a_closed_episode_still_says_what_closed_it_after_later_facts(data: Path
         store.append(B, 2_000, 0.1)
     with explored(data) as explorer:
         found = explain(explorer, only_episode(explorer))
-    assert [f["kind"] for f in found["facts"]][-2:] == ["delivery_failing", "delivery_restored"]
+    assert [f["kind"] for f in found["facts"]][-2:] == ["delivery_failed", "delivery_restored"]
     assert _closed(found)["lsn"] == closed
     assert _closed(found)["inputs"][0]["value"] == 0.1
     assert found["blocked_by"] is None
 
 
 def test_a_decision_delivered_before_the_failure_is_not_blocked(data: Path) -> None:
-    """Delivered to nobody (no Delivery recorded) before delivery started failing:
-    below the failing notification's LSN, so it went out."""
+    """Delivered to nobody before delivery started failing: the notification went out,
+    and the evidence says that it was told to no one."""
     with open_disk_store(data, [hot()], Nobody(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     notifier = Switch(up=False)
@@ -1019,7 +1018,9 @@ def test_a_decision_delivered_before_the_failure_is_not_blocked(data: Path) -> N
         [a] = [e for e in explorer.view.episodes("hot") if e.group == GROUP_A]
         found = explain(explorer, a)
         assert explorer.view.problems()
-    assert found["deliveries"] == []
+    [told] = found["deliveries"]
+    assert told["decision_lsn"] == a.opening_lsn
+    assert [told[k] for k in ("recipient", "channel", "target", "reference")] == [""] * 4
     assert found["blocked_by"] is None
 
 
@@ -1156,7 +1157,7 @@ def test_a_subscribed_checks_delivery_is_a_fact_of_the_check(data: Path) -> None
     assert found is not None
     [row] = found["facts"]
     assert row["kind"] == "delivered"
-    assert row["up_to"] == decided
+    assert "up_to" not in row
     assert row["deliveries"] == [
         {
             "decision_lsn": decided,
@@ -1199,7 +1200,7 @@ def test_the_shard_says_what_burns_and_what_is_broken(data: Path) -> None:
     assert found["problems"] == [
         {
             "id": failing.id,
-            "kind": "delivery_failing",
+            "kind": "delivery_failed",
             "subject": "notifier",
             "since": {"lsn": failing.since_lsn, "at": "2025-12-06T05:46:40Z"},
             "cause": None,
@@ -1222,16 +1223,16 @@ def test_a_quarantine_that_failed_on_no_sample_has_a_null_failure() -> None:
 
 def test_the_shards_problems_are_the_problems_status_shows(data: Path) -> None:
     """One problem, one shape: a real store with a quarantine (its cause a NaN)
-    and a failing notifier, its `/status` rendered from the store itself, and
+    and a failing notifier, the gateway's `/status` of it, and
     the shard answer folded from its audit. Each problem row is `/status`'s,
     key for key, without `impact` and `remedy`, which `/status` computes
     from the store's state now and the audit does not hold."""
     with open_disk_store(data, [hot(), NanBuggy()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         store.append(A, 2_000, math.nan)
-        _, body = render_status(store.status_view())
-    shown = json.loads(body)["problems"]
-    assert [p["kind"] for p in shown] == ["delivery_failing", "check_quarantined"]
+        _, body = gateway_status(store)
+    shown = body["problems"]
+    assert [p["kind"] for p in shown] == ["delivery_failed", "check_quarantined"]
     with explored(data) as explorer:
         found = shard(explorer.view)
     expected = [{k: v for k, v in p.items() if k not in ("impact", "remedy")} for p in shown]
@@ -1271,28 +1272,31 @@ def test_a_quarantined_check_and_its_problem_with_a_nan_cause(data: Path) -> Non
 
 def test_the_timeline_pages_newest_first_with_a_cursor(data: Path) -> None:
     with open_disk_store(data, [hot()], Nobody(), lambda: WALL) as store:
-        store.append(A, 1_000, 0.95)  # a Delivered of nobody: a timeline fact
+        store.append(A, 1_000, 0.95)  # delivered to nobody: its episode's, not the timeline's
         store.drop_series({"host": "a"}, "gone")
+        for again in (2_000, 3_000):
+            store.append(A, again, 0.1)
+            store.drop_series({"host": "a"}, f"gone at {again}")
     with explored(data) as explorer:
         whole = timeline(explorer.view, None, 100)
         first = timeline(explorer.view, None, 1)
         rest = timeline(explorer.view, first["next"], 100)
         assert json.loads(json.dumps(whole, allow_nan=False)) == whole
     kinds = [f["kind"] for f in whole["facts"]]
-    assert kinds == ["delivered", "operator_drop", "delivered"]
+    assert kinds == ["operator_drop"] * 3
     assert first["facts"] == whole["facts"][:1]
     assert rest["facts"] == whole["facts"][1:]
     assert rest["next"] is None  # nothing older
-    drop, delivered = whole["facts"][1], whole["facts"][0]
+    notes = [f["note"] for f in whole["facts"] if f["kind"] == "operator_drop"]
+    assert notes == ["gone at 3000", "gone at 2000", "gone"]
+    drop = whole["facts"][2]
     assert drop["kind"] == "operator_drop"
-    assert delivered["kind"] == "delivered"
     assert {k: drop[k] for k in ("at", "clock", "note", "series")} == {
         "at": WALL,
         "clock": "wall",
         "note": "gone",
         "series": [A],
     }
-    assert delivered["deliveries"] == []
     assert whole["lsn"] == explorer.view.lsn
 
 
@@ -1309,11 +1313,11 @@ def test_every_shard_fact_kind_reads_on_its_own() -> None:
         TTLDropEntry(3, 30, 2, SeriesId(4), SeriesId(9)),
         RetentionEntry(4, RetentionForced(0, 100, "ttl", 40)),
         SegmentCompactedEntry(5, SegmentCompacted(0, 100, bytes(range(32)), 4096)),
-        DeliveredEntry(6, Delivered(5)),
+        delivered(6),
         # As the store writes a restore: after the failure it ends.
         config(7, "cpu@v1"),
         firing(8),
-        DeliveryFailingEntry(9, DeliveryFailing("cpu", "v1", WEB, 8, DOWN, 90)),
+        DeliveryFailedEntry(9, DeliveryFailed("cpu", "v1", WEB, 8, DOWN, 90)),
         DeliveryRestoredEntry(10, DeliveryRestored(100)),
     )
     # Each row's position is where the fold wrote it; the kinds' own fields are
@@ -1363,9 +1367,9 @@ def test_every_shard_fact_kind_reads_on_its_own() -> None:
             "physical_hash": bytes(range(32)).hex(),
             "size": 4096,
         },
-        {"kind": "delivered", "lsn": 6, "at": None, "clock": None, "up_to": 5, "deliveries": []},
+        {"kind": "delivered", "lsn": 6, "at": None, "clock": None, "deliveries": []},
         {
-            "kind": "delivery_failing",
+            "kind": "delivery_failed",
             "lsn": 9,
             "at": 90,
             "clock": "wall",
@@ -1484,10 +1488,10 @@ def test_an_episode_carries_the_transition_that_opened_it() -> None:
 def test_blocked_by_reads_the_failing_fact_the_view_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The view holds the DeliveryFailing of its open delivery problem where
+    # The view holds the DeliveryFailed of its open delivery problem where
     # it placed it; blocked_by reads it there, never looking it up again on
     # the timeline, so no timeline can make it answer otherwise.
-    failing = DeliveryFailingEntry(9, DeliveryFailing("cpu", "v1", WEB, 8, DOWN, 90))
+    failing = DeliveryFailedEntry(9, DeliveryFailed("cpu", "v1", WEB, 8, DOWN, 90))
     view = fold(config(7, "cpu@v1"), firing(8), failing)
     [episode] = view.episodes("cpu")
 
@@ -1498,13 +1502,13 @@ def test_blocked_by_reads_the_failing_fact_the_view_holds(
     assert blocked_by(view, episode) == {"derived": True, "fact": 9, "decisions": [8]}
 
 
-def test_a_second_delivery_failing_inside_an_outage_leaves_it_the_first_s() -> None:
-    # `ingest` writes one DeliveryFailing per outage; were a second one
+def test_a_second_delivery_failed_inside_an_outage_leaves_it_the_first_s() -> None:
+    # `ingest` writes one DeliveryFailed per outage; were a second one
     # written inside it, the outage stays the first's, as the problem does:
     # `fact` names the problem's opening fact, and a decision between the
     # two is still blocked, the outage owing from the first's LSN.
-    first = DeliveryFailingEntry(9, DeliveryFailing("cpu", "v1", WEB, 8, DOWN, 90))
-    second = DeliveryFailingEntry(11, DeliveryFailing("cpu", "v1", WEB, 10, DOWN, 92))
+    first = DeliveryFailedEntry(9, DeliveryFailed("cpu", "v1", WEB, 8, DOWN, 90))
+    second = DeliveryFailedEntry(11, DeliveryFailed("cpu", "v1", WEB, 10, DOWN, 92))
     view = fold(config(7, "cpu@v1"), firing(8), first, resolved(10), second)
     [problem] = view.problems()
     assert view.outage() == first

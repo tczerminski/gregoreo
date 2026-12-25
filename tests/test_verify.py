@@ -26,7 +26,7 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.facts.domain import Delivered, ErrorValue, Labels, SeriesDefined, SeriesId
+from gregoreo.facts.domain import DeliveryRestored, ErrorValue, Labels, SeriesDefined, SeriesId
 from gregoreo.facts.domain.audit import Audited
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import MalformedState
@@ -75,7 +75,7 @@ from tests.stores import (
 )
 from tests.test_local_recovery import Clock, head_payloads, rewrite_head
 
-SIZE = 256
+SIZE = 512
 TTL = 1000
 LOG, OTHER = bytes(16), bytes([7]) * 16
 CPU = {"__name__": "cpu"}
@@ -1323,7 +1323,7 @@ def test_verify_refuses_an_audit_entry_past_the_log() -> None:
     audit = AuditLog(m.open(AUDIT))
     audit.recover(LOG)
     end = b.active + m.size(segment_name(b.active))
-    audit.append([Audited(end + 1, Delivered(-1, ()))])
+    audit.append([Audited(end + 1, DeliveryRestored(7))])
     _refuses(m, b.active, "audit leads the log")
 
 

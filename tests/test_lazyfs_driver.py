@@ -15,10 +15,12 @@ import sys
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
+
+from tests.ingest_process import IngestProcess
 
 DRIVER = Path(__file__).resolve().parent / "lazyfs" / "driver.py"
 
@@ -150,3 +152,18 @@ def test_lazyfs_resolves_the_config_path_to_the_file_the_driver_wrote(
     argument, cwd = _started_with(driver, monkeypatch, work)
     assert (cwd / argument).resolve() == (work / "lazyfs.toml").resolve()
     assert (cwd / argument).is_file()
+
+
+def test_a_503_during_a_slow_clear_is_the_cut_s(driver: ModuleType, tmp_path: Path) -> None:
+    # A clear may outlast the gateway's wait for a stopped `ingest`. The sender takes the
+    # 503 for the cut's only once `killed` says so, and else for a fault of the gateway.
+    sleeps = (sys.executable, "-c", "import time; time.sleep(60)")
+    process = IngestProcess(tmp_path, tmp_path, wait=False, command=sleeps)
+    seen: list[bool] = []
+    lazyfs = SimpleNamespace(clear_cache=lambda: seen.append(process.killed))
+    try:
+        driver.power_cut(process, lazyfs)
+    finally:
+        process.proc.kill()
+        process.proc.wait(10)
+    assert seen == [True]

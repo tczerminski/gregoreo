@@ -23,7 +23,9 @@ from enum import IntEnum
 
 from gregoreo.facts.domain.events import ErrorValue, QuarantineCause
 from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
+    MAX_LENGTH,
     Acknowledged,
     BadFrame,
     Block,
@@ -31,7 +33,6 @@ from gregoreo.facts.domain.port import (
     Frame,
     LabelledSamples,
     LabelledSeries,
-    Owed,
     ProblemClosed,
     ProblemOpen,
     Refusal,
@@ -43,10 +44,6 @@ from gregoreo.facts.domain.problems import Problem, ProblemKind
 
 # MAGIC, VERSION and three zeros: all a client says before its first frame.
 OPENING = b"GREG\x01\0\0\0"
-
-# The most bytes a BODY may have. It bounds the buffer of a connection, and how
-# long one client's frame keeps `ingest` from the others.
-MAX_LENGTH = 262_144
 
 # How much of the refusals' texts is sent: this many bytes of each, on this many
 # refusals of a frame. Without both bounds, a full frame of refused samples would
@@ -69,10 +66,11 @@ class _Kind(IntEnum):
 
 
 _FROM_CLIENT = (_Kind.SAMPLES, _Kind.LABELLED_SAMPLES)
+_FROM_INGEST = tuple(kind for kind in _Kind if kind not in _FROM_CLIENT)
 
 # ABOUT of PROBLEM_OPEN is a place in this tuple. "unknown" is not in it: it is
 # read from any other number, and there is no number to write it as.
-_ABOUT: tuple[ProblemKind, ...] = ("check_quarantined", "delivery_failing")
+_ABOUT: tuple[ProblemKind, ...] = ("check_quarantined", "delivery_failed")
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,7 +249,7 @@ def decode(head: Head, rest: bytes) -> Frame:
         case _Kind.PROBLEM_CLOSED:
             frame = ProblemClosed(*struct.unpack("<Q", body.take(8)))
         case _Kind.OWED:
-            frame = Owed(*struct.unpack("<QQ", body.take(16)))
+            frame = Owed.Summary(*struct.unpack("<QQ", body.take(16)))
         case _:
             raise BadFrame(EndCode.UNKNOWN_KIND, f"kind {head.kind} is unknown")
     if body.left():
@@ -276,6 +274,19 @@ def decode_reported(head: Head, rest: bytes) -> Samples | LabelledSamples:
     ):
         return frame
     raise BadFrame(EndCode.UNKNOWN_KIND, f"kind {head.kind} is not one a client sends")
+
+
+def decode_told(
+    head: Head, rest: bytes
+) -> Acknowledged | StreamEnded | ProblemOpen | ProblemClosed | Owed.Summary | None:
+    """`decode` for a client, which reads what `ingest` tells; None for a kind it has to
+    skip, whatever its body: one this version does not know, or a client's own."""
+    # The `isinstance` is for the type checker, as in `decode_reported`.
+    if head.kind in _FROM_INGEST and not isinstance(
+        frame := decode(head, rest), Samples | LabelledSamples
+    ):
+        return frame
+    return None
 
 
 def encode(frame: Frame) -> bytes:
@@ -360,7 +371,7 @@ def encode(frame: Frame) -> bytes:
                 return _Kind.PROBLEM_OPEN, problem_open(problem, open_alerts)
             case ProblemClosed(fact):
                 return _Kind.PROBLEM_CLOSED, struct.pack("<Q", fact)
-            case _:  # Owed, the one frame left: another would have no such fields
+            case _:  # OWED, the one frame left: another would have no such fields
                 return _Kind.OWED, struct.pack("<QQ", frame.count, frame.oldest)
 
     kind, body = kind_and_body()

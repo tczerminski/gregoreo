@@ -10,6 +10,7 @@ page_parts.py's parts.
 """
 
 import json
+from collections.abc import Collection
 
 from gregoreo.query.application.evidence import (
     DefinitionEntry,
@@ -99,7 +100,7 @@ def _evidence(evidence: EvidenceAnswer, page: str, lsn: int) -> str:
 
     Where it lands: the fact's row in the episode timeline; a delivery,
     which has no row there, on the time strip, where its icon's title names
-    its LSN; a fact older than the episode (a delivery failing before it
+    its LSN; a fact older than the episode (a failed delivery before it
     opened, which its decisions wait behind) on the shard timeline, where a
     fact of no one alert is listed: always on the timeline's own page from
     it down (`/timeline?before=<lsn + 1>`), a permalink. The log below an
@@ -166,28 +167,36 @@ def status(evidence: EvidenceAnswer, page: str, newest: int | None) -> str:
     )
 
 
-def who_knows(evidence: EvidenceAnswer, page: str) -> str:
+def who_knows(evidence: EvidenceAnswer, page: str, unsent: Collection[int]) -> str:
     """Who was told, and when (each delivery, its wall time); or that its
-    decisions were not sent, since the first that waits. Its evidence: the
-    failing delivery's fact it waits behind, else the newest delivery, else
-    none ("nobody" is no fact)."""
+    decisions were not sent, since the first that was not (`unsent`: the LSNs of
+    its alert's decisions that were not), whether delivery fails or not. Its
+    evidence: the failing delivery's fact it waits behind, else the newest
+    delivery, else that first decision."""
 
     def _told(d: DeliveryRow) -> str:
+        # The first two fields the receipt has: a card is narrow, and the title says
+        # them all.
+        reference = f"ref {d['reference']}" if d["reference"] else ""
+        fields = (d["recipient"], d["channel"], d["target"], reference)
+        receiver = " · ".join([esc(field) for field in fields if field][:2]) or "nobody"
         return (
             f'<div class="v" title="{esc(words(d))}">{icon("mail")}'
-            f"{esc(d['recipient'])} · {esc(d['channel'])} {time_html(d['at'], d['clock'])}</div>"
+            f"{receiver} {time_html(d['at'], d['clock'])}</div>"
         )
 
     told = [_told({**d, "kind": "delivery"}) for d in evidence["deliveries"]]
+    rests_on = [d["lsn"] for d in evidence["deliveries"]]
     blocked = evidence["blocked_by"]
-    newest = max((d["lsn"] for d in evidence["deliveries"]), default=None)
-    fact = newest if blocked is None else blocked["fact"]
-    if blocked is not None:
-        first = next(row for row in evidence["facts"] if row["lsn"] in blocked["decisions"])
+    first = next((row for row in evidence["facts"] if row["lsn"] in unsent), None)
+    if first is not None:
         told.append(f'<div class="v no">not sent ✗ {time_html(first["at"], first["clock"])}</div>')
-    body = "".join(told) or f'<div class="v">{icon("bell-off")}nobody</div>'
-    line = "" if fact is None else _evidence(evidence, page, fact)
-    return f'<div class="card" data-card="who-knows"><h2>who knows</h2>{body}{line}</div>'
+        rests_on = rests_on or [first["lsn"]]
+    fact = max(rests_on) if blocked is None else blocked["fact"]
+    return (
+        f'<div class="card" data-card="who-knows"><h2>who knows</h2>{"".join(told)}'
+        f"{_evidence(evidence, page, fact)}</div>"
+    )
 
 
 def episode_timeline(evidence: EvidenceAnswer) -> str:

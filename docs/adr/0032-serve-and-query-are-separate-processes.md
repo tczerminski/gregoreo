@@ -10,7 +10,9 @@
   audit into a journal; the refinement of 2026-12-12 (the read API
   `query` would build on) overtaken by 0045; the amendment of 2026-12-13
   on memory corrected 2026-12-20: the held samples have one user, the
-  duplicate check, and the memory budget rules them out at GiB segments
+  duplicate check, and the memory budget rules them out at GiB segments;
+  amended 2026-12-25 by [0038](0038-problems-are-facts.md):
+  `DeliveryFailing` is now `DeliveryFailed`
 - Date: 2026-12-11
 - Refines: [0020](0020-sharding-kubernetes-native-operator.md) (a shard
   runs two roles), [0022](0022-python-prototype-correctness-first-rust-later.md)

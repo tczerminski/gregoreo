@@ -20,7 +20,11 @@
   `cause` string becomes an object, `signature` and `roles`. Amended
   2026-12-23 by [0076](0076-the-gates-run-in-parallel.md): the fast gate
   in "The pre-PR gate" holds 100% branch coverage without the fuzz file,
-  which runs beside it with no coverage, not in a second full run.
+  which runs beside it with no coverage, not in a second full run. Amended
+  2026-12-25 by [0038](0038-problems-are-facts.md): `DeliveryFailing` is now `DeliveryFailed`.
+  Amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md): what is
+  owed is folded with `ingest`'s own machine, with an outage or without
+  ("Notifications owed").
 - Date: 2026-12-14
 - Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
   query process exists: its first cut explains alerts; PromQL is still
@@ -280,8 +284,8 @@ shape.
   *derived claim*: an object with `"derived": true` and `"fact"`, the LSN
   of the fact it rests on, so a reader can check it. Two exist:
   `quarantined_since` (a quarantine of the identity the episode is held under:
-  nothing evaluates it from the failed LSN on) and `blocked_by` (its
-  decisions owed behind an open delivery problem).
+  nothing evaluates it from the failed LSN on) and `blocked_by` (why its
+  decisions that are owed wait: an open delivery problem).
 - **Two roles** on an episode's facts, from the reason the fold joined
   the fact to the episode: `"cause"` (it names this alert, or ends a
   problem that did) and `"context"` (it happened while the alert was open:
@@ -316,7 +320,7 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
 
 ```json
 {
-  "lsn": 879,
+  "lsn": 864,
   "check": "hot",
   "version": "a7bd412dd97dd2a3",
   "identity": "hot@a7bd412dd97dd2a3",
@@ -351,7 +355,7 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
   },
   "group_key": "a636c0d9d02440df",
   "opened": {
-    "lsn": 271,
+    "lsn": 263,
     "at": 1765000000000,
     "clock": "data",
     "cause": "sample",
@@ -368,7 +372,7 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     ]
   },
   "closed": {
-    "lsn": 757,
+    "lsn": 742,
     "at": 1765000120000,
     "clock": "data",
     "cause": "sample",
@@ -390,7 +394,7 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
   "facts": [
     {
       "kind": "transition",
-      "lsn": 271,
+      "lsn": 263,
       "at": 1765000000000,
       "clock": "data",
       "role": "cause",
@@ -416,12 +420,12 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     },
     {
       "kind": "config_applied",
-      "lsn": 505,
+      "lsn": 492,
       "at": 1765000060000,
       "clock": "wall",
       "role": "cause",
       "position": {
-        "offset": 439,
+        "offset": 434,
         "index": 0
       },
       "sha": "",
@@ -437,12 +441,12 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     },
     {
       "kind": "check_removed",
-      "lsn": 505,
+      "lsn": 492,
       "at": null,
       "clock": null,
       "role": "cause",
       "position": {
-        "offset": 439,
+        "offset": 434,
         "index": 1
       },
       "identity": "hot@fd981b52d3db3b2d",
@@ -450,12 +454,12 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     },
     {
       "kind": "transition",
-      "lsn": 505,
+      "lsn": 492,
       "at": 1765000000000,
       "clock": "data",
       "role": "cause",
       "position": {
-        "offset": 439,
+        "offset": 434,
         "index": 2
       },
       "identity": "hot@a7bd412dd97dd2a3",
@@ -467,12 +471,12 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     },
     {
       "kind": "transition",
-      "lsn": 757,
+      "lsn": 742,
       "at": 1765000120000,
       "clock": "data",
       "role": "cause",
       "position": {
-        "offset": 798,
+        "offset": 791,
         "index": 1
       },
       "identity": "hot@a7bd412dd97dd2a3",
@@ -494,7 +498,7 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
   ],
   "deliveries": [
     {
-      "lsn": 393,
+      "lsn": 385,
       "at": 1765000000000,
       "clock": "wall",
       "position": {
@@ -502,64 +506,64 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 271,
+      "decision_lsn": 263,
       "identity": "hot@fd981b52d3db3b2d",
       "state": "firing",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-271"
+      "reference": "ref-263"
     },
     {
-      "lsn": 558,
+      "lsn": 545,
       "at": 1765000060000,
       "clock": "wall",
       "position": {
-        "offset": 602,
+        "offset": 597,
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 505,
+      "decision_lsn": 492,
       "identity": "hot@fd981b52d3db3b2d",
       "state": "ok",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-505"
+      "reference": "ref-492"
     },
     {
-      "lsn": 558,
+      "lsn": 545,
       "at": 1765000060000,
       "clock": "wall",
       "position": {
-        "offset": 602,
+        "offset": 597,
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 505,
+      "decision_lsn": 492,
       "identity": "hot@a7bd412dd97dd2a3",
       "state": "firing",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-505"
+      "reference": "ref-492"
     },
     {
-      "lsn": 879,
+      "lsn": 864,
       "at": 1765000060000,
       "clock": "wall",
       "position": {
-        "offset": 1010,
+        "offset": 1003,
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 757,
+      "decision_lsn": 742,
       "identity": "hot@a7bd412dd97dd2a3",
       "state": "ok",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-757"
+      "reference": "ref-742"
     }
   ],
   "pending": "recorded from the next release"
@@ -701,7 +705,7 @@ tells the truth about the model.
   has fired so far, and "sent ✓" or "not sent ✗"), and under them, side
   by side where the screen holds both, a checks table (a row per check:
   its state as a badge with its count of open alerts, its history strip,
-  how many of its open alerts were notified) and the shard timeline,
+  how many of its open alerts were sent) and the shard timeline,
   newest first. The open alerts sat in the checks' column, half a
   1440 px screen: a since said with its day took three lines there, a
   short alert five lines tall, beside the timeline's short rows; across
@@ -718,8 +722,8 @@ tells the truth about the model.
   ones first, then closed ones by their closing's LSN, newest first,
   across every series (a closing by a sample is in data time and one by
   a removal in wall time, which do not compare; the log's order does),
-  each with how long it fired, and "not sent ✗" on one whose
-  decision is owed, closed ones included; a closed one is `closed` with its
+  each with how long it fired, and "not sent ✗" on one that was
+  not sent ("Notifications owed"), closed ones included; a closed one is `closed` with its
   cause (`closed · sample`), never a green ok, since ok is a check's state
   and a closed alert is no check; three or more closed of
   one series next to each other are one line, with how long each lasted: a
@@ -799,7 +803,7 @@ tells the truth about the model.
   while the episode is open and "status" once it is closed: the episode's
   state, how long it has fired so far while open, and once closed when it
   closed and how long it lasted; who knows: each delivery with its wall
-  time, or "not sent ✗" since the first decision that waits). Each number
+  time, or "not sent ✗" since the first decision that was not). Each number
   is said once, and each card that states a fact ends with that fact's
   evidence line, `LSN n`, linked to its row. The check's own card went
   (the check is in the path and the title), and so did a since card,
@@ -995,29 +999,43 @@ a claim of absence made from a read known to be incomplete. So a held
 series read in doubt carries its note, and the page shows it.
 
 **Notifications owed.** A failing delivery's banner counts the
-notifications owed: every notification at or after the failing one that
-no delivery has acknowledged, over open and closed episodes alike, as
-`ingest` counts them. It was
+notifications owed, over open and closed episodes alike. It was
 the open alerts not notified, which after an unnotified resolve read
 "0 not notified" while two notifications (the FIRING and the OK) had
 never gone out: the rows on screen were the wrong population. The view
-keeps the set as it folds (`ShardView.owed`): started at the first
-`DeliveryFailing` from the decisions after its LSN not delivered, added
-to by each decision while it fails, a delivery taking its own out, and
-`DeliveryRestored` clearing it. A delta stays O(1) and never scans
-every episode, with two exceptions: the entry that starts an outage
-reads the deliveries once, and a removal costs O(owed). It is `ingest`'s own pending count, held by a
-differential test against `/status`, because it follows `ingest`'s rule
-for what it will send: a removed identity's closing (one notice per
-identity, whatever it closed, even nothing) supersedes every earlier
-decision of that identity, owed or not, so after a check is removed or
-its version changes during an outage only the closing is owed. So it is
-not the sum of the episodes' `blocked_by`, which still names a closed
-episode's untold decisions. A check page's episode a notification owed
-tells of carries "not sent ✗", a closed one too; episodes are told
+folds the audit into `Owed`, the machine that `ingest` keeps what it owes in
+(ADR [0082](0082-delivered-names-its-notifications.md)), so the two count the same,
+whether delivery fails or not. Until 2026-12-25 the view had a rule of its own,
+which owed only while an outage was open and only from the failing notification
+on. The count is not the sum of the episodes' `blocked_by`: one closing tells of
+every alert it closed.
+
+Every place that says "sent ✓" or "not sent ✗" (the open alerts, the checks'
+"N of M sent", a check page's episodes, an alert's card and its marble
+diagrams) says it by one rule (`ShardView.unsent`), of a closed episode too: an
+episode is not sent when a decision of it is owed, or when its latest decision has
+no whole `Delivered`. `blocked_by` only says why
+a decision waits, and is null while no delivery problem is open. Options were:
+
+- from `blocked_by`: an alert reads as sent when nobody was told, as when the
+  process that delivers is stopped and so reports no failure;
+- from what is owed alone: an alert that a quarantine superseded is owed no more,
+  so it would read as sent, and nobody was told of it;
+- from every decision with no `Delivered`: an opening that a closing superseded would
+  keep an alert "not sent" for good, though its closing was delivered;
+- this.
+
+The cost: for a moment, until its delivery is recorded, a fresh alert reads "not
+sent", which is true; and the view keeps the name of each notification delivered.
+
+What a page says of an alert or a check is read from the view in one hold of the lock
+(`LiveShard.alert_page`, `LiveShard.check_page`), with the position its stream starts
+at: a fact folded between two reads would be on half of the page, or on neither the
+page nor its stream. Episodes are told
 apart by group and opening LSN, since two groups' episodes can open at
-one LSN. The cost: one entry per owed notification held while a
-delivery fails, as `ingest` holds them.
+one LSN. A delta costs what `Owed` costs for one fact: O(1), and for a removal or
+a quarantine what is owed of its check. The view holds one entry per
+notification owed, as `ingest` does.
 
 **Durations: FIRING only, on the data clock.** An open alert's row and a
 check page's episode say how long it fired (`firing 4 min so far`,
