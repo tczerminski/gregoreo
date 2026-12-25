@@ -143,7 +143,7 @@ ext4 ([ADR 0058](docs/adr/0058-ext4-is-the-recommended-filesystem.md)),
 recommended for gregoreo's write pattern: many small synced appends and no
 parallel writes. Nothing checks it. On macOS or
 any other system, `python -m gregoreo` refuses to start, with one line naming
-the container to run it in; with [Docker](https://docs.docker.com/get-docker/),
+the command that runs it in containers; with [Docker](https://docs.docker.com/get-docker/),
 replace the last two lines below with
 
 ```sh
@@ -151,8 +151,9 @@ docker compose up
 ```
 
 It runs `ingest`, `gateway`, `query` and `deliver`, a container each
-([ADR 0081](docs/adr/0081-compose-runs-a-container-per-process.md)). They read `config`
-and keep their data in volumes, which outlive the containers. A command that the sections
+([ADR 0081](docs/adr/0081-compose-runs-a-container-per-process.md)). They read `config`,
+so make it first, as below: where it is missing, compose makes an empty one, and `ingest`
+runs with no checks and does not say so. They keep their data in volumes, which outlive the containers. A command that the sections
 below run on `--data data` runs there as
 `docker compose run --rm query explain cpu_high --data /data`.
 How to run the tests in a container, and which suites need CI:
@@ -182,7 +183,8 @@ uv run python -m gregoreo gateway --socket run/port   # in a second terminal
 
 `ingest` writes the log and runs the checks. It listens on the Unix socket `run/port`
 only. `gateway` takes the HTTP of the senders and prints
-`gregoreo listening on 127.0.0.1:8428`. In a third terminal, send one sample above the threshold and ask for the status:
+`gregoreo listening on 127.0.0.1:8428`. In a third terminal, send one sample above the
+threshold and ask for the status:
 
 ```sh
 curl --data-binary "cpu{host=\"a\"} 0.95 $(date +%s)000" http://127.0.0.1:8428/api/v1/import/prometheus

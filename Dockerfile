@@ -13,9 +13,13 @@
 # and each bump goes in its own commit with a gate run, so a CPython change is
 # never mixed with another change. `slim` over `alpine`: musl would make the
 # tests run on a libc that production does not.
-FROM python:3.14.11-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS base
+#
+# An argument, not a stage of its own that both images start from: Podman's builder
+# finds no cached layer above such a stage. Every run then built the image again, `uv
+# sync` included, and compose made `ingest` anew for an image with nothing new in it.
+ARG BASE=python:3.14.11-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
 
-FROM base AS dev
+FROM ${BASE} AS dev
 
 # uv. Options: `pip install uv` (a second resolver step and a wheel download on
 # every build), the install script (curl in the image, unpinned), or copying
@@ -64,7 +68,7 @@ RUN --mount=type=cache,target=/uv-cache,uid=1000,gid=1000 \
 # One image for every process; compose.yaml gives each container its command. The core
 # is the standard library only, so the image is the base and the package: no uv, no
 # virtualenv, nothing to install.
-FROM base AS runtime
+FROM ${BASE} AS runtime
 # One user, not root, for every process: the ingest port's socket has mode 0600, so
 # `gateway` connects only as the user `ingest` runs as. The directories are made here
 # because a new named volume takes the owner of the directory it is mounted on; without

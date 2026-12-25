@@ -1,5 +1,8 @@
 # gregoreo on one host, a container per process (ADR 0081), to try it out:
 #   docker compose up       with the config in ./config (README.md, "Quick start")
+# Make ./config first. Where it is missing, compose makes an empty one, and `ingest`
+# runs with the defaults and no checks, without a word: it cannot tell an empty
+# directory from one that was never there.
 #
 # Development tooling, in a Linux container (ADR 0052), since gregoreo runs on
 # Linux only:
@@ -14,11 +17,16 @@
 # per worktree. Cost: each worktree fills its own uv cache once.
 
 x-gregoreo: &gregoreo
-  build:
-    context: .
-    target: runtime
-  # As for `dev` below: a changed tree is never run from the image built before it.
-  pull_policy: build
+  # One image for the four, so they never differ in version. Only `ingest` builds it.
+  # Options: `build` on each with no `image` (an image per service: `docker compose run
+  # query` would build a new `query` beside an old `ingest`), `build` on each with this
+  # name (four builds at once that write one tag, which a builder may refuse), or one
+  # build (this). The others depend on `ingest`, so that starting any of them builds a
+  # changed tree first and never runs the image built before it. Cost: `ingest` is
+  # started with them, and made anew after a change. With `--no-deps` the image is the
+  # one last built.
+  image: ${COMPOSE_PROJECT_NAME}-runtime
+  pull_policy: never
   # An init as PID 1. The kernel ignores a SIGTERM to PID 1 that has no handler for it,
   # and gregoreo installs its handlers only once it serves: without an init a stop
   # during a recovery would wait for the SIGKILL.
@@ -128,6 +136,11 @@ services:
 
   ingest:
     <<: *gregoreo
+    build:
+      context: .
+      target: runtime
+    # As for `dev` above: on every run, cached when nothing changed.
+    pull_policy: build
     command: [ingest, --config, /config, --data, /data, --socket, /run/gregoreo/port]
     volumes:
       - ./config:/config:ro
@@ -135,19 +148,22 @@ services:
       - port:/run/gregoreo
 
   # The HTTP of the senders. Published on the host's loopback only, here and for
-  # `query`: neither has authentication.
+  # `query`: neither has authentication. The socket's directory is read-only: a connect
+  # needs no more, and the gateway can then neither remove nor replace the socket.
   gateway:
     <<: *gregoreo
+    depends_on: [ingest]
     command: [gateway, --socket, /run/gregoreo/port, --host, 0.0.0.0]
     volumes:
-      - port:/run/gregoreo
+      - port:/run/gregoreo:ro
     ports:
       - 127.0.0.1:8428:8428
 
   # The two readers mount the data read-only: what the code holds, that only `ingest`
-  # writes it, the kernel holds here too. They start before `ingest` ever wrote.
+  # writes it, the kernel holds here too. They need nothing written yet.
   query:
     <<: *gregoreo
+    depends_on: [ingest]
     command: [query, --config, /config, --data, /data, --host, 0.0.0.0]
     volumes:
       - ./config:/config:ro
@@ -157,6 +173,7 @@ services:
 
   deliver:
     <<: *gregoreo
+    depends_on: [ingest]
     command: [deliver, --data, /data, --journal, /journal/journal.jsonl]
     volumes:
       - data:/data:ro

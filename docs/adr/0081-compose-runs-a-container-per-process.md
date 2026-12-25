@@ -32,21 +32,35 @@ Until now compose held development services only.
 of the `Dockerfile`: the pinned Python image, the package, and nothing else, as the core is
 the standard library only. It is for trying gregoreo on one host, not for production.
 
-- **The socket is on a volume** (`port`) that `ingest` and `gateway` share. Every process
+- **One service, `ingest`, builds the image, and all four run it by one name**, a name per
+  compose project. The others depend on `ingest`, so starting any of them, also by
+  `docker compose run`, builds a changed tree first. A `build` on each service with no name
+  makes four images, and a command run after a change then has another version than the
+  running `ingest`. A `build` on each with one name has four builds write one tag at once.
+  The cost: `ingest` is started with whichever service is asked for, and made anew when the
+  tree has changed. `--no-deps` avoids that and runs the image built last.
+- **The socket is on a volume** (`port`) that `ingest` and `gateway` share, read-only for
+  `gateway`: it can connect, and cannot remove or replace the socket. Every process
   runs as the same user, not root, as the socket's mode lets only that user connect.
 - **The data is on a volume** (`data`), which only `ingest` mounts writable. For `query` and
   `deliver` the kernel now holds what the code promises. The journal has a volume of its own.
 - **The config is `./config`**, a bind mount, as it is a directory a person edits.
 - **Published on the host's loopback only:** 8428 of the gateway and 9091 of `query`. Neither
   has authentication. `ingest` and `deliver` publish nothing.
-- **No order of starting.** `gateway` finds `ingest` when it is there, and the readers start
-  before `ingest` ever wrote.
+- **No process needs an order.** `ingest` starts first because it builds the image. Nothing
+  waits for it to be ready: `gateway` finds it when it is there, and the readers need nothing
+  written yet.
 - **No `restart`.** Compose cannot restart on 70 and leave 65 alone, and a corrupted log would
   be tried for ever. The cost: after a log failure someone starts it again.
 
 ## Consequences
 
 - The first try off Linux is one command, and the data outlives the containers.
+- **Without `./config` there are no checks, and nobody says so.** Compose makes an empty
+  directory for a missing one, and `ingest` runs with the defaults. Started by hand, it refuses
+  a missing directory for that very reason, but it cannot tell an empty one from one that was
+  never there. The README and `compose.yaml` say to make it first. A refusal of a config with
+  neither `shard.json` nor `checks/` would hold it, and is a change of `ingest` of its own.
 - The services have no profile, so a bare `docker compose up` means gregoreo. The gates keep
   the profile `dev`.
 - Not decided here: a tag for a published image, traffic for a demo, and a health check.
