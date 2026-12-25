@@ -19,14 +19,14 @@ Every 200 ms, on one thread, it does one of two things:
 ## What it holds
 
 Ports and adapters: the domain says where in the audit a notification is,
-which go out together and how a machine steps, the application is the
+how much a report holds and how a machine steps, the application is the
 use case and the three ports it owns, and the adapters implement them. Only
 the composition root, `compose.py`, imports the adapters.
 
 ```mermaid
 flowchart LR
   subgraph core["gregoreo/deliver (core)"]
-    D["domain: AuditPosition, portion(), step()"]
+    D["domain: AuditPosition, size_of(), step()"]
     A["application: Deliverer<br/>(Deliverer.State)"]
     PS(["port AuditSource"])
     PN(["port NotificationSink"])
@@ -48,7 +48,7 @@ flowchart LR
 ```
 
 - `domain/`: where a notification is in the audit (`audit_position.py`,
-  `AuditPosition`), which go out together (`portion.py`) and the one `step` both
+  `AuditPosition`), the bytes a portion takes in its report (`portion.py`) and the one `step` both
   machines take (`lifecycle.py`, `IllegalTransition`).
 - `application/`: the use case (`deliverer.py`, `Deliverer`,
   `AuditDamaged`) and its ports (`ports.py`, `AuditSource`,
@@ -88,7 +88,8 @@ poll reads that it is owed no more: a closing or a quarantine superseded it,
 or a `Delivered` names it
 ([gotchas](docs/gotchas.md#a-deliver-that-was-down-journals-less-than-one-that-ran)).
 A long backlog goes out at 100 a poll.
-Between polls `deliver` keeps what is owed and the portion in flight.
+Between polls `deliver` keeps what is owed and the portion in flight. A start reads the whole
+audit, in pieces of 100 writes: its time grows with the audit, its memory does not.
 
 **Delivery is at least once.** What was sent and not acknowledged is told again by the next
 start: one portion, 100 notifications at most. While `ingest` is away nothing new is decided, and
@@ -101,7 +102,8 @@ seconds. Then check that `--socket` is the path that `ingest` listens on, and th
 write to it. The socket has mode 0600, so `deliver` has to run as the user of `ingest`.
 
 **What `ingest` refuses is done with until the next start.** Code 13 says that it is not owed any
-more. Code 12 says that no record can hold the delivery, so it stays owed, and each start tells it again
+more. Code 12 says that no record can hold the delivery, so it stays owed, and each start
+tells it again. One whose report fits no frame is treated the same, and no frame is sent
 ([gotcha](docs/gotchas.md#a-refused-notification-is-told-again-at-each-start)).
 
 **What ends it.** `deliver` is fail-stop: each of these ends the process, and the next
@@ -143,7 +145,7 @@ Exit codes:
 | 0 | SIGTERM or SIGINT, once the poll in progress is done and a portion in flight was reported once more | STOPPED |
 | 2 | an unusable `--data` (missing, not a directory, not ours to read) or journal path (its directory missing, a directory, no permission), or a `--socket` that is over 107 bytes or no socket, before the first poll | never built |
 | 65 | damage in the audit, once all before it is told and acknowledged | FAILED |
-| 70 | the journal failed while running (a write or a sync) | FAILED |
+| 70 | the journal failed while running (a write, a sync, receipts no report can hold) | FAILED |
 | 70 | `ingest` blamed a frame (codes 2 to 4) | FAILED |
 | 70 | any other error opening `--data` (EIO), as for `query` | never built |
 

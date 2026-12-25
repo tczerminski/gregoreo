@@ -25,7 +25,8 @@ Exit codes, one line on stderr for each but 0:
   something else than a socket.
 - 65 when audit.log can't be followed (damage), after all before it is told and
   reported: restarting can't repair it.
-- 70 when the journal fails while running (a write or a sync): fail-stop,
+- 70 when the journal fails while running (a write, a sync, receipts that no report can
+  hold): fail-stop,
   after a report of what went out and of the failure, and the next start goes on from the
   oldest owed. When `ingest` ends the stream because of a frame, which is a bug. Also for any
   other OSError opening `--data` (EIO), as for `query`.
@@ -157,4 +158,9 @@ def run(data: Path, journal: Path, socket: Path, on_signal: Callable[[int, Any],
             return refused(f"socket {socket}: {error}", EXIT_SOFTWARE)
         except OSError as error:
             return refused(f"journal {journal}: {reason(error)}", EXIT_SOFTWARE)
+        except ValueError as error:
+            # Receipts that no report can hold: a failed send, as a journal that fails is.
+            # Cost: an audit whose facts contradict each other, which `Owed` refuses with a
+            # ValueError too, is told in the same words.
+            return refused(f"journal {journal}: {error}", EXIT_SOFTWARE)
         return 0

@@ -54,6 +54,7 @@ class NotificationSink(Protocol):
         """Hand on `notification`, read at `position`: a receipt for each message sent, at
         most 16. Raise when it could not be sent.
 
+        More than 16 are a failed send.
         A sink cuts the fields of a receipt to their limit itself. A receipt that cannot be
         made is a failed send, although the notification went out.
         """

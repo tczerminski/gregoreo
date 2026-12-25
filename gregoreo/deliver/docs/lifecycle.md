@@ -34,6 +34,9 @@ stateDiagram-v2
 One poll may take several edges. With `ingest` there, a poll that hands something on goes
 `POLLED`, `TOLD`, `ACKNOWLEDGED`, and ends in `FOLLOWING`.
 
+A notification whose report fits no frame is told and never in flight, so that poll stays in
+`FOLLOWING`.
+
 A refused notification is acknowledged like any other: it is done with until the next
 start. A stop in `REPORTING` reports the portion once more. Whether that is acknowledged or
 not, `STOPPED` follows, and what is unreported is told again by the next start.

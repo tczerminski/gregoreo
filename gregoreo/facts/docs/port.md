@@ -248,8 +248,14 @@ The state the alert reached is not sent. `ingest` knows it from what it owes
 and writes it into the fact.
 
 RECIPIENT, CHANNEL, TARGET and REFERENCE are at most 1,024 bytes each, CHECK and
-CHECK_VERSION at most 255, and RECEIPT_COUNT at most 16; more is code 4. So every
-delivery fits a frame. `ingest` does not start with a check of a longer name.
+CHECK_VERSION at most 255, and RECEIPT_COUNT at most 16; more is code 4. `ingest`
+does not start with a check of a longer name.
+
+GROUP has no bound of its own, so a delivery may fit no frame. A check has one label in
+GROUP for each that it groups by, empty where the series has none, and an alert that a new config
+finds firing is in the audit alone, where no record of the log bounds it. Such a delivery cannot be
+reported, and `ingest` would refuse it with code 12 if it could. The client sends no frame for it
+and goes on with the next; the notification stays owed. The same goes for a DELIVERY_FAILED.
 
 A sink shortens the fields of its receipt to that limit itself, before it returns the
 receipt. A receipt is evidence of who was told. A field that is cut still says so, while a report

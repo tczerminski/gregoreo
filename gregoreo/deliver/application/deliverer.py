@@ -16,7 +16,8 @@ notification that was reported is in the audit as `Delivered`, whatever the
 sink holds or can say. Options were the sink's own last position (it skips what
 was superseded or failed before it, a sink like a chat cannot be asked, and a
 lost journal would tell everything again), a cursor file (a second truth beside
-the log, ADR 0018) or this. Cost: a start folds the whole audit.
+the log, ADR 0018) or this. Cost: a start folds the whole audit, in time linear in its size and
+with only what is owed in memory.
 
 Why send first and report after: a report says that a notification went out. Options
 were asking `ingest` before each send (with `ingest` dead, the last alerts it decided,
@@ -43,7 +44,12 @@ from types import MappingProxyType
 from gregoreo.deliver.application.ports import AuditSource, NotificationSink, Reports
 from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.deliver.domain.lifecycle import step
-from gregoreo.deliver.domain.portion import MOST_RECEIPTS_BYTES, portion, size_of
+from gregoreo.deliver.domain.portion import (
+    MOST_RECEIPTS,
+    MOST_RECEIPTS_BYTES,
+    size_of,
+    size_of_failure,
+)
 from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.domain.delivery import ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.events import ErrorValue
@@ -58,10 +64,7 @@ from gregoreo.facts.domain.port import MAX_LENGTH, ReportedDelivered, ReportedDe
 # change it: a sink that sends so slowly that 100 take minutes.
 PORTION = 100
 
-# The bytes that names may take in a DELIVERED frame, after its COUNT, if the last one is to
-# have room for the most receipts there can be. What a send gives is known only after it, and
-# a frame too large then could never be reported.
-_ROOM = MAX_LENGTH - 4 - MOST_RECEIPTS_BYTES
+_FRAME = MAX_LENGTH - 4  # the bytes for facts in a frame, after its COUNT
 
 
 class AuditDamaged(Exception):
@@ -141,10 +144,10 @@ class Deliverer:
         def fold(position: AuditPosition, entry: AuditEntry) -> None:
             audited(self._owed, entry, lambda told: (position, told))
 
-        def report() -> bool:
-            """One try to have `ingest` settle what is in flight; whether it did."""
+        def report() -> None:
+            """One try to have `ingest` settle what is in flight."""
             if not self._reports.settle(self._in_flight):
-                return False
+                return
             # Accepted or refused, it is done with in this run. `ingest` refuses what is not
             # owed (13) and what no record can hold (12). Options were telling a refused one
             # again (for ever, as a refusal is permanent), ending `deliver` (one such alert
@@ -155,40 +158,49 @@ class Deliverer:
                 with suppress(NotOwed):
                     self._owed.delivered(one.name)
             self._state = step(Deliverer.TRANSITIONS, self._state, Deliverer.Event.ACKNOWLEDGED)
-            return True
 
         def tell() -> int:
             """Hand the next portion to the sink, in order, and report it; how many went out."""
             went_out: list[ReportedDelivery] = []
+            taken = 0  # the bytes of what went out, in its report
+            failed: tuple[ReportedFailure, Exception] | None = None
 
-            def reported() -> bool:
-                """Report what went out; whether `ingest` has heard of all of it."""
-                if not went_out:
-                    return True
-                self._in_flight = ReportedDelivered(tuple(went_out))
-                self._state = step(Deliverer.TRANSITIONS, self._state, Deliverer.Event.TOLD)
-                return report()
-
-            names = portion(self._owed, PORTION, _ROOM)
-            room = _ROOM
-            # A portion is a start of what is owed. A copy: the report changes what is owed.
-            for name, (position, notification) in [*islice(self._owed, len(names))]:
-                if size_of(name) > room:  # the receipts of those before it took the room
+            # Send: the oldest owed, until the report might not hold one more. What a send gives
+            # is known only after it, so each needs room for the most receipts. The first goes
+            # out whatever its size. Options were keeping back one that may not fit (all that is
+            # owed after it would wait for ever) or passing over it (nobody would be told).
+            for name, (position, notification) in islice(self._owed, PORTION):
+                if went_out and taken + size_of(name) + MOST_RECEIPTS_BYTES > _FRAME:
                     break
                 try:
                     receipts = tuple(self._sink.notify(notification, position))
-                except Exception as error:
-                    failure = ReportedFailure(name, self._clock(), ErrorValue.of(error))
-                    # What went out first: `ingest` closes the delivery problem at any
-                    # delivery it accepts, so the failure has to be the last word. If the
-                    # first is not acknowledged there is no second try: each may take the
-                    # connection's whole deadline, and the process is about to end.
-                    if reported():
-                        self._reports.settle(ReportedDeliveryFailed((failure,)))
-                    raise
+                    if len(receipts) > MOST_RECEIPTS:
+                        raise ValueError(f"{len(receipts)} receipts, over {MOST_RECEIPTS}")
+                except Exception as error:  # noqa: BLE001 (raised below, once it is reported)
+                    failed = ReportedFailure(name, self._clock(), ErrorValue.of(error)), error
+                    break
                 went_out.append(ReportedDelivery(name, self._clock(), receipts))
-                room -= size_of(name, receipts)
-            reported()
+                taken += size_of(name, receipts)
+
+            # Report what went out.
+            if taken > _FRAME:
+                # The first alone, with a name that no record of `ingest` holds either. There is
+                # no frame to send, and `ingest` would refuse it (12), so it is as a refused one.
+                self._owed.delivered(went_out[0].name)
+            elif went_out:
+                self._in_flight = ReportedDelivered(tuple(went_out))
+                self._state = step(Deliverer.TRANSITIONS, self._state, Deliverer.Event.TOLD)
+                report()
+
+            # Then the failure: `ingest` closes the delivery problem at any delivery it accepts,
+            # so this has to be the last word. If what went out is not acknowledged there is no
+            # second try: each may take the whole deadline, and the process is about to end. Nor is there one
+            # for a name that fits no frame: the sink's error is what has to come out.
+            if failed is not None:
+                failure, cause = failed
+                if self._state is Deliverer.State.FOLLOWING and size_of_failure(failure) <= _FRAME:
+                    self._reports.settle(ReportedDeliveryFailed((failure,)))
+                raise cause
             return len(went_out)
 
         # Stepped first, kept until the audit is read: a final state refuses
@@ -205,7 +217,9 @@ class Deliverer:
             # The whole poll first: a closing, a quarantine or a `Delivered` later in
             # it may take a notification off what is owed. Options were handing on
             # entry by entry (a start would tell every notification there ever was)
-            # or this. What went out is not taken back, and is still reported.
+            # or this. What went out is not taken back, and is still reported. Each entry is
+            # folded as it comes and not kept: the audit is never deleted, and a start reads
+            # all of it.
             for position, entry in self._source.poll():
                 fold(position, entry)
             self._state = polled

@@ -171,7 +171,7 @@ one (`audit_offset`, `audit_index`), as evidence; no start goes on from it.
 → [`deliver/domain/audit_position.py`](../gregoreo/deliver/domain/audit_position.py), [ADR 0065](adr/0065-one-directory-per-process.md)
 
 **Audit source (`AuditSource`).** `deliver`'s inbound port: the audit's
-entries as whole writes arrive, each with its *audit position*, and a
+entries as whole writes arrive, read piece by piece, each with its *audit position*, and a
 `problem` once damage is believed. Implemented by `FollowedAudit` over the
 *audit follower*. `query`'s explorer has a port of the same name over the
 same follower, without positions (it counts them in `ShardView`).
@@ -1552,11 +1552,11 @@ plot and off the dot, saying its series
 sample its transition, cause and LSN (the marker's `data-decision`).
 → [ADR 0045](adr/0045-query-process-and-explain.md), "The chart's point readout"
 
-**Portion (`portion`).** The *notifications* `deliver` hands on together and reports in one
+**Portion (`Deliverer.poll`, `PORTION`).** The *notifications* `deliver` hands on together and reports in one
 *frame*: the oldest *owed* first, at most 100, and no more than fit the frame with their
-*receipts*. Nothing further goes out until `ingest` has acknowledged it, so it is what a crash can
+*receipts*. The first goes out whatever its size. Nothing further goes out until `ingest` has acknowledged it, so it is what a crash can
 tell twice.
-→ [`deliver/domain/portion.py`](../gregoreo/deliver/domain/portion.py), [ADR 0083](adr/0083-deliver-goes-on-from-what-is-owed.md)
+→ [`deliver/application/deliverer.py`](../gregoreo/deliver/application/deliverer.py), [ADR 0083](adr/0083-deliver-goes-on-from-what-is-owed.md)
 
 **Predecessor check (`_predecessor`).** The first replayed segment's
 `PREV_HASH` must equal the chain hash its own snapshot's manifest lists
@@ -1757,8 +1757,8 @@ reports them, through its port `Reports` (`PortReports`); `ingest` sends nothing
 → [`delivery.py`](../gregoreo/facts/domain/delivery.py), [ADR 0082](adr/0082-delivered-names-its-notifications.md)
 
 **Reports (`Reports`, `PortReports`).** `deliver`'s outbound port to `ingest`: `settle` reports
-one *frame* of *reported deliveries* or failures in one try, and answers with its *refusals*, or
-None when its fate is not known. Implemented by `PortReports`, a *stream* on the *ingest port*.
+one *frame* of *reported deliveries* or failures in one try, and says whether `ingest` has
+*settled* it, whatever it refused. Implemented by `PortReports`, a *stream* on the *ingest port*.
 → [`deliver/application/ports.py`](../gregoreo/deliver/application/ports.py), [ADR 0083](adr/0083-deliver-goes-on-from-what-is-owed.md)
 
 **Reported fact.** A *fact* a client reports through the *ingest port*, as against

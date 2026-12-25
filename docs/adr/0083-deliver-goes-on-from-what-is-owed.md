@@ -53,7 +53,11 @@ The lifecycle is in [lifecycle.md](../../gregoreo/deliver/docs/lifecycle.md).
   same reason: a `Delivered` would say of a notification that it went out when it did not.
 - **What the audit says is owed (this).**
 
-Cost: a start reads the whole audit, as `query` does. A shard that ran for long without `deliver`
+Cost: a start reads the whole audit, as `query` does. The time is linear in its size: 6.3 s for
+200,000 deliveries (55 MiB) in one internal run. The memory is not: the audit is read in pieces of
+100 writes, each folded before the next, so what is held is what is owed and one piece. Read at once,
+that audit took 581 MiB, and in pieces 22.6 MiB. Nothing is told before the last piece, and an audit that
+cannot be read to its end tells nothing. A shard that ran for long without `deliver`
 tells its whole backlog at the first start. What would change it: a fact that says "delivered to
 nobody", written on an operator's word.
 
@@ -75,9 +79,19 @@ restart of `deliver` tells the same portion again.
 - **At most 100 and one frame (this).** One sync in `ingest` for a portion. The journal still
   syncs each line. Cost: up to 100 are told twice after a crash.
 
-How many receipts a sink returns is known only after the send. So a portion leaves room for the most
-receipts one notification can have, 65,664 bytes, and ends early when the receipts of those before
-have taken the room.
+How many receipts a sink returns is known only after the send. So a portion takes one more only
+if there is room for it with the most receipts it can have, 65,664 bytes.
+
+**A name can be larger than that room, or than a frame.** A group has every label that the check
+groups by, and an alert that a new config finds firing is in the audit alone, so no record bounds
+it: 780 labels of 254 bytes leave no room for the most receipts, 30,000 short ones fill a frame.
+
+- **Tell nothing until it fits.** It never does, and all that is owed after it waits for ever, without
+  a word.
+- **Pass over it.** Nobody would hear of that alert.
+- **The first of a portion goes out whatever its size (this).** It is reported if its report, with
+  the receipts it really has, fits a frame. If not, no frame is sent, and it is done with for this run, as
+  one that `ingest` refuses with 12 is.
 
 ### What `ingest` refuses is done with, for this run
 
@@ -96,12 +110,13 @@ Cost: a notification refused with 12 stays owed in `ingest`, so each start tells
 - **Go on with the next one.** The order at the receiver would have a hole, and a journal whose
   sync failed is not to be written to.
 - **Try again in place.** The use case would need a policy for it: how often, how long.
-- **Report and end (this).** What went out before is reported first. Then the failure is reported, which
+- **Report and end (this).** More than 16 receipts, or one over its limit, are a failed send too:
+  no report could hold them. What went out before is reported first. Then the failure is reported, which
   opens the delivery problem that `/status` shows. Then `deliver` exits with 70, whether `ingest`
   acknowledged or not. The order matters: any accepted delivery closes the problem, so the
   failure is the last word.
 
-If the first frame is not acknowledged, the failure is not tried. Each frame has 10 s, so a sink
+If the first frame is not acknowledged, the failure is not tried, nor if it fits no frame. Each frame has 10 s, so a sink
 that failed ends the process after 20 s at most. Cost: with `ingest` away the failure is no
 problem on `/status`; what is owed for 60 seconds is a 503 all the same (ADR 0038).
 

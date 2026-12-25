@@ -1,18 +1,18 @@
-"""Which notifications go out together, before `deliver` reports them in one frame.
+"""What a portion may take in the one frame that reports it: the bytes of a delivery and of a
+failure, and the most receipts there can be.
 
-How many bytes one takes there is gregoreo/facts/docs/port.md's: "DELIVERED". Why there are
+`Deliverer` counts them while it tells a portion, before a frame exists. How many bytes one
+takes is gregoreo/facts/docs/port.md's: "DELIVERED", "DELIVERY_FAILED". Why there are
 portions: docs/adr/0083.
 """
 
 from collections.abc import Sequence
-from itertools import islice
 
-from gregoreo.facts.domain.delivery import NotificationName, Receipt
-from gregoreo.facts.domain.owed import Owed
+from gregoreo.facts.domain.delivery import NotificationName, Receipt, ReportedFailure
 
-# The most bytes the receipts of one notification take: 16 of them, of four fields, each a
-# LENGTH and at most 1,024 bytes.
-MOST_RECEIPTS_BYTES = 16 * 4 * (2 + 1_024)
+MOST_RECEIPTS = 16
+# Each has four fields, a LENGTH and at most 1,024 bytes.
+MOST_RECEIPTS_BYTES = MOST_RECEIPTS * 4 * (2 + 1_024)
 
 
 def size_of(name: NotificationName, receipts: Sequence[Receipt] = ()) -> int:
@@ -30,19 +30,8 @@ def size_of(name: NotificationName, receipts: Sequence[Receipt] = ()) -> int:
     return size
 
 
-def portion[Told](owed: Owed[Told], most: int, room: int) -> list[NotificationName]:
-    """The names to hand on together: the oldest owed first, at most `most`, and as many as
-    fit into `room` bytes with no receipts yet.
-
-    The first that does not fit ends the portion, though a smaller one after it might fit.
-    Options were filling the room with whatever fits (fewer frames, but a later alert would
-    go out before an earlier one, and a receiver would hear of the end of an alert before
-    its start) or this. Cost: a frame part empty.
-    """
-    names = []
-    for name, _ in islice(owed, most):
-        room -= size_of(name)
-        if room < 0:
-            break
-        names.append(name)
-    return names
+def size_of_failure(failure: ReportedFailure) -> int:
+    """Bytes of one fact in a DELIVERY_FAILED frame."""
+    # As a delivery's, but the LENGTHs of two texts stand where RECEIPT_COUNT was: 4 bytes too.
+    error = failure.error
+    return size_of(failure.name) + len(error.type.encode()) + len(error.message.encode())

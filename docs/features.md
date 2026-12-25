@@ -754,7 +754,7 @@ Exit codes, with one line on stderr for each but 0:
 | 0 | after SIGTERM or SIGINT, once the poll in progress is done and what is unacknowledged was reported once more |
 | 2 | unusable arguments: a `--data` that is missing, not a directory or not ours to read, a journal that can't be opened (its directory missing, a directory, no permission), a `--socket` that is over 107 bytes or no socket, a missing argument; the journal is opened last, so a refused start creates no journal |
 | 65 | `audit.log` can't be followed (damage): what came before it was journaled and reported, and a restart can't repair it |
-| 70 | the journal failed while running (a write or a sync): fail-stop, and the next start goes on from the oldest owed; or `ingest` ended the stream because of a frame, which is a bug; also any other error opening `--data` (EIO), as for `query` |
+| 70 | the journal failed while running (a write, a sync, receipts no report can hold): fail-stop, and the next start goes on from the oldest owed; or `ingest` ended the stream because of a frame, which is a bug; also any other error opening `--data` (EIO), as for `query` |
 
 ### As a library
 

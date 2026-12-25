@@ -72,7 +72,8 @@ in the root [gotchas](../../../docs/gotchas.md).
 
 - **You might expect:** a notification that went out to be told once.
 - **What happens:** if its name is so large that no record holds the delivery (a group of about
-  60 KiB), `ingest` refuses the report with code 12 and still owes it. `deliver` lets it go, and
+  60 KiB), `ingest` refuses the report with code 12 and still owes it. If it fits no frame (some
+  260 KB), it is not even reported. `deliver` lets it go, and
   the next start tells it once more. `/status` is 503 once it has been the oldest owed for
   60 seconds, and stays so.
 - **Why:** nothing in the log says that it went out. Telling it again in the same run would go on
