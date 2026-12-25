@@ -34,8 +34,8 @@ from enum import Enum
 from types import MappingProxyType
 
 from gregoreo.deliver.application.ports import AuditSource, NotificationSink
+from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.deliver.domain.lifecycle import step
-from gregoreo.deliver.domain.owed import AuditPosition
 from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.domain.owed import AuditedNotification, Owed, audited
 

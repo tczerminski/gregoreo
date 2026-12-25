@@ -56,7 +56,7 @@ in the root [gotchas](../../../docs/gotchas.md).
   a new data directory gets a new journal.
 - **Where:** `Journal.__init__` in
   `gregoreo/deliver/adapters/journal/journal.py`, `AuditPosition` in
-  `gregoreo/deliver/domain/owed.py`, ADR
+  `gregoreo/deliver/domain/audit_position.py`, ADR
   [0065](../../../docs/adr/0065-one-directory-per-process.md).
 
 ### A `deliver` that was down journals less than one that ran

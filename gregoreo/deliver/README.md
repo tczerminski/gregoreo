@@ -36,7 +36,7 @@ flowchart LR
   M --> J
 ```
 
-- `domain/`: where a notification is in the audit (`owed.py`,
+- `domain/`: where a notification is in the audit (`audit_position.py`,
   `AuditPosition`) and the one `step` both
   machines take (`lifecycle.py`, `IllegalTransition`).
 - `application/`: the use case (`deliverer.py`, `Deliverer`,

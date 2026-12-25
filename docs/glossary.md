@@ -168,7 +168,7 @@ compared as pairs. Stable, because the audit is only appended to and a
 write is handed out only once it is whole. Each *journal* line carries
 one (`audit_offset`, `audit_index`), and `deliver` resumes after the last.
 `ShardView.position` is the same pair on the read side.
-→ [`deliver/domain/owed.py`](../gregoreo/deliver/domain/owed.py), [ADR 0065](adr/0065-one-directory-per-process.md)
+→ [`deliver/domain/audit_position.py`](../gregoreo/deliver/domain/audit_position.py), [ADR 0065](adr/0065-one-directory-per-process.md)
 
 **Audit source (`AuditSource`).** `deliver`'s inbound port: the audit's
 entries as whole writes arrive, each with its *audit position*, and a
