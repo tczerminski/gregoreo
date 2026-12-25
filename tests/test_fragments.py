@@ -128,7 +128,7 @@ def test_the_status_page_renders_every_section_from_a_fixture_view() -> None:
     ):
         assert f'id="{ident}"' in page, ident
     found = tree(page)
-    assert len(found.by_id("open-alerts").having("data-notified")) == 2
+    assert len(found.by_id("open-alerts").having("data-sent")) == 2
     assert [b.attrs["data-problem"] for b in found.by_id("problems").having("data-problem")] == [
         "check_quarantined"
     ]
@@ -166,7 +166,7 @@ def test_every_fact_kind_has_its_words_glyph_and_title() -> None:
 def test_sections_say_none_when_empty_and_render_from_an_empty_view() -> None:
     page = page_of(ShardView())
     found = tree(page)
-    assert found.by_id("open-alerts").having("data-notified") == []
+    assert found.by_id("open-alerts").having("data-sent") == []
     assert found.by_id("problems").having("data-problem") == []
     assert found.by_id("timeline-rows").tagged("li") == []
     assert found.by_id("timeline-older").tagged("li") == []
@@ -666,8 +666,8 @@ def test_a_restored_delivery_changes_only_the_problems_and_the_timeline() -> Non
         DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30)),
         DeliveryRestoredEntry(4, DeliveryRestored(40)),
     )
-    # The alert it blocked is notified now: its row (✓) and its check's count
-    # (1 of 1 notified) change with the banner.
+    # The alert it blocked is sent now: its row (✓) and its check's count
+    # (1 of 1 sent) change with the banner.
     sent = sections_in(delta_fragments(view, rows))
     assert {"lsn", "problems", "problem-count", "+timeline-rows", "open-alerts", "checks"} <= sent
 
@@ -676,7 +676,7 @@ def test_a_decision_changes_the_alerts_and_checks_and_no_timeline_row() -> None:
     view, rows = folded(config(1, "cpu@v1"), firing(2))
     sent = sections_in(delta_fragments(view, rows))
     # The banners may come with it (a decision while a delivery fails is one
-    # more not notified); no timeline row does.
+    # more not sent); no timeline row does.
     assert (
         {"lsn", "open-alerts", "checks"}
         <= sent

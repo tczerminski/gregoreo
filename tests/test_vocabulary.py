@@ -474,7 +474,7 @@ def test_a_quarantined_checks_alert_is_firing_its_marker_beside_the_checks_name(
     item says `firing` alone, the check's own badge in the page's h1
     saying `quarantined`."""
     status = tree(board.status_html)
-    rows = status.by_id("open-alerts").having("data-notified")
+    rows = status.by_id("open-alerts").having("data-sent")
     _, check_html = board.checks["nanny"]
     check_page = tree(check_html)
     items = check_page.by_id("episodes").having("data-episode")
@@ -643,7 +643,7 @@ def test_each_seam_says_a_state_of_its_own_axis(board: Board, closings: Closings
                 take(path, "alert", said(card))
             take(path, "marker", said(check_crumb(page, url.split("/")[2])))
         if url == "/":
-            for row in page.by_id("open-alerts").having("data-notified"):
+            for row in page.by_id("open-alerts").having("data-sent"):
                 take(path, "alert", [row.attrs["data-state"], *said(cell(row, "state"))])
                 take(path, "marker", said(cell(row, "name")))
     assert stray == [], sorted(set((s, v) for _, s, v in stray))

@@ -5,7 +5,7 @@ An episode is not sent when a decision of it is owed, or when its latest one has
 alert off what is owed, and nobody was told of it.
 
 Five places do: the status page's row of an open alert and its count of a check's alerts
-notified, a check's page beside each episode, and on an alert's page the card of who knows
+sent, a check's page beside each episode, and on an alert's page the card of who knows
 and the notify row of the marble diagram. They agree on an episode whether delivery ever
 failed or not. The diagram marks decisions: ✗ is one that is owed, or the latest of its
 episode with no delivery. An opening superseded by its closing keeps its ●.
@@ -101,13 +101,13 @@ def _said(data: Path, capsys: pytest.CaptureFixture[str]) -> Said:
         return [a.attrs["href"] for a in node.tagged("a")] == [href]
 
     row = None
-    alerts = one(status.having("id", "open-alerts"), "open alerts").having("data-notified")
+    alerts = one(status.having("id", "open-alerts"), "open alerts").having("data-sent")
     for mine in filter(links_here, alerts):
         told = one([n for n in mine.having("class") if "told" in n.classes()], "told")
-        row = mine.attrs["data-notified"], told.text().strip()
+        row = mine.attrs["data-sent"], told.text().strip()
     episode = one([*filter(links_here, check.having("data-episode"))], "the episode's row")
     marks = [n.text().strip() for n in episode.having("class") if "told" in n.classes()]
-    assert (episode.attrs.get("data-notified") == "no") == bool(marks)
+    assert (episode.attrs.get("data-sent") == "no") == bool(marks)
     knows = one(alert.having("data-card", "who-knows"), "who knows")
     card = [" ".join(n.text().split()) for n in knows.having("class") if "v" in n.classes()]
     wide = [svg for svg in alert.having("data-edge") if "data-phone" not in svg.attrs]
@@ -129,7 +129,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
         on_its_way,
         Said(
             NOT_SENT,
-            "hot 1 firing 0 of 1 notified",
+            "hot 1 firing 0 of 1 sent",
             "not sent ✗",
             ["not sent ✗ 00:00:01 UTC data"],
             ["✗"],
@@ -140,7 +140,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
         failed,
         Said(
             NOT_SENT,
-            "hot 1 firing 0 of 1 notified",
+            "hot 1 firing 0 of 1 sent",
             "not sent ✗",
             ["not sent ✗ 00:00:01 UTC data"],
             ["✗"],
@@ -153,13 +153,13 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
     ),
     "delivered": (
         delivered,
-        Said(SENT, "hot 1 firing 1 of 1 notified", None, [ALICE], ["●"], ["deliveries"]),
+        Said(SENT, "hot 1 firing 1 of 1 sent", None, [ALICE], ["●"], ["deliveries"]),
     ),
     "delivered to nobody": (
         to_nobody,
         Said(
             SENT,
-            "hot 1 firing 1 of 1 notified",
+            "hot 1 firing 1 of 1 sent",
             None,
             ["nobody 05:46:40 UTC wall"],
             ["●"],
@@ -187,7 +187,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
         one_of_two_on_its_way,
         Said(
             NOT_SENT,
-            "hot 2 firing 1 of 2 notified",
+            "hot 2 firing 1 of 2 sent",
             "not sent ✗",
             ["not sent ✗ 00:00:02 UTC data"],
             ["✗"],
@@ -197,7 +197,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
     # a's, which was told. An LSN alone does not say whose notification waits.
     "delivered, another of its LSN owed": (
         one_of_two_of_one_lsn_failed,
-        Said(SENT, "hot 2 firing 1 of 2 notified", None, [ALICE], ["●"], ["deliveries"]),
+        Said(SENT, "hot 2 firing 1 of 2 sent", None, [ALICE], ["●"], ["deliveries"]),
     ),
     # A diagram begins at the last sample below the threshold: here, the resolving of the
     # episode before, which waits too.
@@ -205,7 +205,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
         failed_twice,
         Said(
             NOT_SENT,
-            "hot 1 firing 0 of 1 notified",
+            "hot 1 firing 0 of 1 sent",
             "not sent ✗",
             ["not sent ✗ 00:00:03 UTC data"],
             ["✗", "✗"],
@@ -262,7 +262,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
         superseded_by_a_quarantine,
         Said(
             NOT_SENT,
-            "hot quarantined 0 of 1 notified",
+            "hot quarantined 0 of 1 sent",
             "not sent ✗",
             ["not sent ✗ 00:00:01 UTC data"],
             ["✗"],
@@ -271,7 +271,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
     ),
     "delivered, then quarantined": (
         delivered_then_quarantined,
-        Said(SENT, "hot quarantined 1 of 1 notified", None, [ALICE], ["●"], ["deliveries"]),
+        Said(SENT, "hot quarantined 1 of 1 sent", None, [ALICE], ["●"], ["deliveries"]),
     ),
     "opening delivered, resolving superseded by a quarantine": (
         resolving_superseded_by_a_quarantine,
@@ -289,7 +289,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
         two_superseded_by_a_quarantine,
         Said(
             NOT_SENT,
-            "hot quarantined 0 of 1 notified",
+            "hot quarantined 0 of 1 sent",
             "not sent ✗",
             ["not sent ✗ 00:00:03 UTC data"],
             ["✗", "✗"],
@@ -305,7 +305,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
         continued_and_failed,
         Said(
             NOT_SENT,
-            "hot 1 firing 0 of 1 notified",
+            "hot 1 firing 0 of 1 sent",
             "not sent ✗",
             ["not sent ✗ 05:46:40 UTC wall"],
             ["●"],
@@ -321,7 +321,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
         delivered_then_its_change_failed,
         Said(
             NOT_SENT,
-            "hot 1 firing 0 of 1 notified",
+            "hot 1 firing 0 of 1 sent",
             "not sent ✗",
             [ALICE, "not sent ✗ 05:46:40 UTC wall"],
             ["●"],
@@ -336,7 +336,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
         continued_and_its_closing_owed,
         Said(
             NOT_SENT,
-            "hot 1 firing 0 of 1 notified",
+            "hot 1 firing 0 of 1 sent",
             "not sent ✗",
             [ALICE, ALICE, "not sent ✗ 05:46:40 UTC wall"],
             ["●"],
@@ -348,7 +348,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
         continued_and_delivered,
         Said(
             SENT,
-            "hot 1 firing 1 of 1 notified",
+            "hot 1 firing 1 of 1 sent",
             None,
             [ALICE, ALICE, ALICE],
             ["●"],
@@ -359,7 +359,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
         told_in_part,
         Said(
             NOT_SENT,
-            "hot 1 firing 0 of 1 notified",
+            "hot 1 firing 0 of 1 sent",
             "not sent ✗",
             [ALICE, "not sent ✗ 00:00:01 UTC data"],
             ["✗"],
@@ -371,7 +371,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
         told_in_part_then_quarantined,
         Said(
             NOT_SENT,
-            "hot quarantined 0 of 1 notified",
+            "hot quarantined 0 of 1 sent",
             "not sent ✗",
             [ALICE, "not sent ✗ 00:00:01 UTC data"],
             ["✗"],
@@ -381,7 +381,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
     # To the receiver it had told already: one row on the page, which is the part's.
     "delivered in part, then whole": (
         told_in_part_then_whole,
-        Said(SENT, "hot 1 firing 1 of 1 notified", None, [ALICE], ["●"], ["deliveries"]),
+        Said(SENT, "hot 1 firing 1 of 1 sent", None, [ALICE], ["●"], ["deliveries"]),
     ),
 }
 
@@ -473,4 +473,4 @@ def test_one_closing_is_of_every_episode_it_closed(
         live.tick()
         page = tree(answered(live, "GET", check_href("hot")).body.decode())
     assert len(page.having("data-episode")) == 2
-    assert [n.attrs["data-notified"] for n in page.having("data-notified")] == marks
+    assert [n.attrs["data-sent"] for n in page.having("data-sent")] == marks

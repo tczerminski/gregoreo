@@ -417,7 +417,7 @@ def test_a_delta_marks_the_rows_it_changed_once(tmp_path: Path) -> None:
     before, sections, changed = a_delta(tmp_path)
     assert {key[:2] for key in changed} >= {"p-", "a-", "c-"}, changed
     shown = (tree(before), *(tree(json_html(section)) for section in sections))
-    said = [n.attrs["data-notified"] for page in shown for n in page.having("data-notified")]
+    said = [n.attrs["data-sent"] for page in shown for n in page.having("data-sent")]
     assert said == ["yes", "no"]
     steps = [["oob", section] for section in sections]
     steps += [["query", "[data-changed]"], ["advance"], ["query", "[data-changed]"], ["pending"]]

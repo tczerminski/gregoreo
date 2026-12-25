@@ -4,7 +4,7 @@ glance, and every picture tells the truth about the model.
 - the status page: is anything wrong, and does anyone know? Problem banners
   first, with their impact counted from the same rows the page lists; a
   checks table whose badges are the checks' states; open alerts with
-  notified ✓ or ✗;
+  sent ✓ or not sent ✗;
 - a check page: how is this check behaving? Its header badge is its state,
   one row per series, closed episodes resolved (never a green OK), runs of
   them collapsed with every one still reachable;
@@ -444,19 +444,19 @@ def test_every_banner_text_meets_aa_contrast(board: Board) -> None:
 
 def test_each_open_alert_row_says_sent_or_not_sent_as_its_evidence_does(board: Board) -> None:
     page = tree(board.status_html)
-    rows = page.by_id("open-alerts").having("data-notified")
+    rows = page.by_id("open-alerts").having("data-sent")
     assert len(rows) == len(board.shard["open_alerts"])
     expected = [
         "no" if blocked(evidence_of(board, a)) else "yes" for a in board.shard["open_alerts"]
     ]
-    assert sorted(r.attrs["data-notified"] for r in rows) == sorted(expected)
-    crosses = [r for r in rows if r.attrs["data-notified"] == "no"]
+    assert sorted(r.attrs["data-sent"] for r in rows) == sorted(expected)
+    crosses = [r for r in rows if r.attrs["data-sent"] == "no"]
     # hot, warm, slow and nanny on b, on the script label and on the long
-    # label: nanny's three are FROZEN as well, and still not notified.
+    # label: nanny's three are FROZEN as well, and still not sent.
     assert len(crosses) == expected.count("no") == 12
     for row in rows:
         shown_text = row.text()
-        if row.attrs["data-notified"] == "no":
+        if row.attrs["data-sent"] == "no":
             assert "✗" in shown_text, shown_text
             assert "✓" not in shown_text, shown_text
         else:
@@ -698,10 +698,10 @@ def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_s
     for name, page in pages.items():
         [row] = page.having("data-episode")
         if name == told:
-            assert row.attrs.get("data-notified") != "no", name
+            assert row.attrs.get("data-sent") != "no", name
             assert "✗" not in row.text(), name
         else:
-            assert row.attrs.get("data-notified") == "no", name
+            assert row.attrs.get("data-sent") == "no", name
             assert "✗" in row.text(), name
 
 
@@ -739,10 +739,10 @@ def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(
     for row in rows:
         [href] = [a.attrs["href"] for a in row.tagged("a")]
         if told[href]:
-            assert row.attrs.get("data-notified") != "no", href
+            assert row.attrs.get("data-sent") != "no", href
             assert "✗" not in row.text(), href
         else:
-            assert row.attrs.get("data-notified") == "no", href
+            assert row.attrs.get("data-sent") == "no", href
             assert "✗" in row.text(), href
 
 
@@ -755,11 +755,11 @@ def test_a_check_pages_episode_row_says_not_sent_while_its_decisions_are_owed(bo
         page = tree(board.checks[alert["check"]][1])
         [row] = page.having("data-episode", str(e["opened"]["lsn"]))
         if e["blocked_by"] is not None:
-            assert row.attrs.get("data-notified") == "no", row.text()
+            assert row.attrs.get("data-sent") == "no", row.text()
             assert "✗" in row.text(), row.text()
             owed_closed += e["closed"] is not None
         else:
-            assert row.attrs.get("data-notified") != "no", row.text()
+            assert row.attrs.get("data-sent") != "no", row.text()
             assert "✗" not in row.text(), row.text()
     assert owed_closed >= 4  # host e's episodes, resolved with the pager down
 
@@ -768,11 +768,11 @@ def test_the_quarantine_banner_counts_the_alerts_it_holds_as_the_rows_do(board: 
     """An alert a quarantine holds is firing, with a quarantined marker
     beside it; the banner counts the rows with the marker."""
     page = tree(board.status_html)
-    rows = page.by_id("open-alerts").having("data-notified")
+    rows = page.by_id("open-alerts").having("data-sent")
     held_rows = [r for r in rows if r.having("data-badge", "quarantined")]
     expected = [a for a in board.shard["open_alerts"] if under_quarantine(evidence_of(board, a))]
-    # nanny's on a (notified before the pager went down) and on b, the script
-    # label and the long label (not notified).
+    # nanny's on a (sent before the pager went down) and on b, the script
+    # label and the long label (not sent).
     assert len(held_rows) == len(expected) == 4
     assert {r.attrs["data-state"] for r in rows} == {"firing"}
     banner = one(page.having("data-problem", "check_quarantined"), "quarantine banners")
@@ -780,7 +780,7 @@ def test_the_quarantine_banner_counts_the_alerts_it_holds_as_the_rows_do(board: 
     assert re.search(r"\b4\b\D*quarantined", banner.text()), banner.text()
 
 
-def test_each_check_row_shows_its_state_its_count_and_who_was_notified(board: Board) -> None:
+def test_each_check_row_shows_its_state_its_count_and_how_many_were_sent(board: Board) -> None:
     page = tree(board.status_html)
     rows = page.by_id("checks").having("data-check")
     assert sorted(r.attrs["data-check"] for r in rows) == sorted(board.checks)
@@ -795,14 +795,14 @@ def test_each_check_row_shows_its_state_its_count_and_who_was_notified(board: Bo
         mine = [a for a in board.shard["open_alerts"] if a["check"] == name]
         if mine:
             told = sum(1 for a in mine if not blocked(evidence_of(board, a)))
-            assert f"{told} of {len(mine)} notified" in row.text(), row.text()
+            assert f"{told} of {len(mine)} sent" in row.text(), row.text()
         strip = one(strips(row), f"strips in {name}'s row")
         assert segment_states(strip)[-1] == state, (name, segment_states(strip))
 
 
 def test_each_open_alert_row_says_its_value_against_its_threshold(board: Board) -> None:
     page = tree(board.status_html)
-    rows = page.by_id("open-alerts").having("data-notified")
+    rows = page.by_id("open-alerts").having("data-sent")
     for alert in board.shard["open_alerts"]:
         href = alert_href(alert["check"], alert["group_key"], alert["opened"]["lsn"])
         row = one(
@@ -1614,7 +1614,7 @@ def test_the_empty_shard_says_so_without_sentences() -> None:
     page = tree(status_page(page_model(ShardView()), _READER, ""))
     assert sentences(page) == []
     assert page.by_id("problems").having("data-problem") == []
-    assert page.by_id("open-alerts").having("data-notified") == []
+    assert page.by_id("open-alerts").having("data-sent") == []
     assert page.having("data-empty"), "an empty state is marked as one"
 
 
@@ -1690,7 +1690,7 @@ def test_states_problems_deliveries_clocks_and_facts_carry_icons(board: Board) -
     holders = (
         page.having("data-problem")
         + badges(page)
-        + page.having("data-notified")
+        + page.having("data-sent")
         + page.tagged("time")
         + [li for li in page.tagged("li") if li.attrs.get("id", "").startswith("f-")]
     )
@@ -1894,20 +1894,20 @@ RESTORED = DeliveryRestoredEntry(4, DeliveryRestored(40))
 
 
 def board_numbers(html: str) -> dict[str, Any]:
-    """What the page says of cpu: its row's state and notified line, the open
+    """What the page says of cpu: its row's state and its count of alerts sent, the open
     alert's state and ✓/✗, and each banner's count."""
     page = tree(html)
     row = one(page.having("data-check", "cpu"), "rows of cpu")
-    alerts = page.by_id("open-alerts").having("data-notified")
+    alerts = page.by_id("open-alerts").having("data-sent")
     banners = {
         b.attrs["data-problem"]: b.attrs.get("data-owed", b.attrs.get("data-quarantined"))
         for b in page.having("data-problem")
     }
-    notified = re.search(r"(\d+) of (\d+) notified", row.text())
+    sent = re.search(r"(\d+) of (\d+) sent", row.text())
     return {
         "check": row.attrs["data-state"],
-        "notified": notified[0] if notified else None,
-        "alerts": [(a.attrs["data-state"], a.attrs["data-notified"]) for a in alerts],
+        "sent": sent[0] if sent else None,
+        "alerts": [(a.attrs["data-state"], a.attrs["data-sent"]) for a in alerts],
         "banners": banners,
     }
 
@@ -1919,7 +1919,7 @@ def board_numbers(html: str) -> dict[str, Any]:
             (config(1, "cpu@v1"), firing(2), FAILED),
             {
                 "check": "firing",
-                "notified": "0 of 1 notified",
+                "sent": "0 of 1 sent",
                 "alerts": [("firing", "no")],
                 "banners": {"delivery_failed": "1"},
             },
@@ -1929,7 +1929,7 @@ def board_numbers(html: str) -> dict[str, Any]:
             (config(1, "cpu@v1"), firing(2), FAILED, RESTORED),
             {
                 "check": "firing",
-                "notified": "0 of 1 notified",
+                "sent": "0 of 1 sent",
                 "alerts": [("firing", "no")],
                 "banners": {},
             },
@@ -1939,7 +1939,7 @@ def board_numbers(html: str) -> dict[str, Any]:
             (config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=3)),
             {
                 "check": "quarantined",
-                "notified": "0 of 1 notified",
+                "sent": "0 of 1 sent",
                 "alerts": [("firing", "no")],
                 "banners": {"check_quarantined": "1"},
             },
@@ -1949,7 +1949,7 @@ def board_numbers(html: str) -> dict[str, Any]:
             (config(1, "cpu@v1"), firing(2)),
             {
                 "check": "firing",
-                "notified": "0 of 1 notified",
+                "sent": "0 of 1 sent",
                 "alerts": [("firing", "no")],
                 "banners": {},
             },
@@ -1959,7 +1959,7 @@ def board_numbers(html: str) -> dict[str, Any]:
             (config(1, "cpu@v1"), firing(2), delivered(3, delivery(2))),
             {
                 "check": "firing",
-                "notified": "1 of 1 notified",
+                "sent": "1 of 1 sent",
                 "alerts": [("firing", "yes")],
                 "banners": {},
             },
@@ -2077,7 +2077,7 @@ def test_a_failing_delivery_with_no_alert_open_still_counts_what_it_owes() -> No
     )
     page = tree(page_of(view))
     banner = one(page.having("data-problem", "delivery_failed"), "delivery banners")
-    assert page.by_id("open-alerts").having("data-notified") == []
+    assert page.by_id("open-alerts").having("data-sent") == []
     assert attr(banner, "data-owed") == "1"
     assert re.search(r"\b1 notification owed\b", banner.text()), banner.text()
 
@@ -2108,8 +2108,8 @@ def test_each_times_icon_is_its_clocks(board: Board) -> None:
 
 def test_a_row_says_sent_or_not_sent_with_one_mark(board: Board) -> None:
     """`sent ✓` beside a check icon read as "✓ ✓": the glyph or the icon, once."""
-    for row in tree(board.status_html).by_id("open-alerts").having("data-notified"):
-        told = row.attrs["data-notified"] == "yes"
+    for row in tree(board.status_html).by_id("open-alerts").having("data-sent"):
+        told = row.attrs["data-sent"] == "yes"
         glyph, symbol = ("✓", "#check") if told else ("✗", "#x")
         marks = row.text().count(glyph) + sum(t.endswith(symbol) for t in use_targets(row))
         assert marks == 1, (row.text(), use_targets(row))

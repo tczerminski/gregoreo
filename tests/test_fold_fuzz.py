@@ -279,7 +279,7 @@ def _answers(view: ShardView, owed: Owed[None], whole: set[NotificationName]) ->
         name in whole and not decided_in(episode) & waiting
         for name, episode in zip(latest, view.open_alerts(), strict=True)
     ]
-    assert [alert["notified"] for alert in alerts] == sent
+    assert [alert["sent"] for alert in alerts] == sent
     assert view.owed() == len(waiting)
     if any(name not in whole and name not in waiting for name in latest):
         event("an open alert superseded and not delivered")

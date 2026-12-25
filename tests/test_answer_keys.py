@@ -174,10 +174,10 @@ PARTS = {
     "BoardAlert": _part(
         "query.application.board",
         "BoardAlert",
-        "check group_key group identity opened closed threshold notified quarantined",
+        "check group_key group identity opened closed threshold sent quarantined",
     ),
     "CheckRow": _part(
-        "query.application.board", "CheckRow", "name section answer axis state open notified"
+        "query.application.board", "CheckRow", "name section answer axis state open sent"
     ),
     "BoardModel": _part(
         "query.application.board", "BoardModel", "lsn shard alerts problems owed newest checks"
