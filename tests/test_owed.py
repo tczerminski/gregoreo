@@ -3,9 +3,10 @@
 One pure machine for every process that has to know it. A notification is known by its
 name (`NotificationName`): the check, its version, the group and the LSN of the fact that
 decided it. Here the machine is asked by hand, with the expected values written out: what
-is owed after each fact, what a closing supersedes, what is refused and that a refusal
-changes nothing, and what a reader of the audit makes of each kind of entry (`audited`).
-Random histories against a model are tests/test_owed_machine.py's.
+is owed after each fact, what a closing and a quarantine supersede, what is refused and
+that a refusal changes nothing, and what a reader of the audit makes of each kind of entry
+(`audited`). Random histories against a model are tests/test_owed_machine.py's; that a real
+store owes the same is tests/test_owed_of_a_quarantine.py's.
 
 Every question goes through the public API: the pairs `Owed` yields, its length, its
 summary, and what it does next.
@@ -24,6 +25,7 @@ import pytest
 from gregoreo.facts.domain import Labels, SeriesId
 from gregoreo.facts.domain.audit import (
     AuditEntry,
+    CheckQuarantinedEntry,
     CheckRemovedEntry,
     DeliveredEntry,
     TransitionEntry,
@@ -31,7 +33,17 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Cause, CheckRemoved
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.owed import NotOwed, Owed, audited
-from tests.audit_entries import config, delivered, delivery, firing, fold, phase, removed, resolved
+from tests.audit_entries import (
+    config,
+    delivered,
+    delivery,
+    firing,
+    fold,
+    phase,
+    quarantined,
+    removed,
+    resolved,
+)
 from tests.page_tools import EVERY_KIND
 from tests.traced_memory import traced_peak
 
@@ -53,7 +65,7 @@ def owing(*names: NotificationName) -> Owed[str]:
     """An `Owed` that was told of `names`, in this order; each notification is its name's text."""
     owed = Owed[str]()
     for name in names:
-        owed.decide(name, str(name))
+        owed.decided(name, str(name))
     return owed
 
 
@@ -133,22 +145,22 @@ def test_nothing_is_owed_at_first() -> None:
 
 def test_an_alert_that_fired_and_resolved_is_owed_twice_until_each_is_delivered() -> None:
     owed = Owed[str]()
-    owed.decide(cpu(10), "fired")
-    owed.decide(cpu(20), "resolved")
+    owed.decided(cpu(10), "fired")
+    owed.decided(cpu(20), "resolved")
     assert list(owed) == [(cpu(10), "fired"), (cpu(20), "resolved")]
     assert (len(owed), owed.summary()) == (2, Owed.Summary(2, 10))
-    assert owed.deliver(cpu(10)) == "fired"
+    assert owed.delivered(cpu(10)) == "fired"
     assert list(owed) == [(cpu(20), "resolved")]
     assert (len(owed), owed.summary()) == (1, Owed.Summary(1, 20))
-    assert owed.deliver(cpu(20)) == "resolved"
+    assert owed.delivered(cpu(20)) == "resolved"
     assert (list(owed), len(owed), owed.summary()) == ([], 0, Owed.Summary(0, 0))
 
 
 def test_the_oldest_stays_while_a_newer_one_is_delivered() -> None:
     owed = owing(cpu(10), cpu(20), cpu(30))
-    owed.deliver(cpu(20))
+    owed.delivered(cpu(20))
     assert owed.summary() == Owed.Summary(2, 10)
-    owed.deliver(cpu(10))
+    owed.delivered(cpu(10))
     assert owed.summary() == Owed.Summary(1, 30)
 
 
@@ -168,7 +180,7 @@ def test_three_checks_that_decided_at_one_lsn_are_delivered_in_any_order(
     assert owed.summary() == Owed.Summary(3, 30)
     for left, check in zip((2, 1, 0), order, strict=True):
         name = NotificationName(check, "v1", A, 30)
-        assert owed.deliver(name) == str(name)
+        assert owed.delivered(name) == str(name)
         decided.remove(name)
         assert names(owed) == decided
         assert owed.summary() == Owed.Summary(left, 30 if left else 0)
@@ -179,23 +191,23 @@ def test_three_checks_that_decided_at_one_lsn_are_delivered_in_any_order(
 
 def test_a_closing_supersedes_all_that_was_owed_of_its_identity() -> None:
     owed = owing(closing(5), cpu(10), cpu(20, B))
-    owed.decide(closing(40), "closed")
+    owed.decided(closing(40), "closed")
     assert list(owed) == [(closing(40), "closed")]
     assert owed.summary() == Owed.Summary(1, 40)
     # Announced again, the identity starts afresh; closed again, one closing is enough.
-    owed.decide(cpu(50), "announced")
+    owed.decided(cpu(50), "announced")
     assert owed.summary() == Owed.Summary(2, 40)
-    owed.decide(closing(60), "closed again")
+    owed.decided(closing(60), "closed again")
     assert list(owed) == [(closing(60), "closed again")]
     assert owed.summary() == Owed.Summary(1, 60)
-    assert owed.deliver(closing(60)) == "closed again"
+    assert owed.delivered(closing(60)) == "closed again"
     assert owed.summary() == Owed.Summary(0, 0)
 
 
 def test_a_closing_leaves_other_checks_and_other_versions_owed() -> None:
     kept = [cpu(10, A, "a2"), NotificationName("mem", "a1", A, 10), closing(15, "cpu", "a3")]
     owed = owing(cpu(9), *kept)
-    owed.decide(closing(40), "closed")
+    owed.decided(closing(40), "closed")
     assert names(owed) == [*kept, closing(40)]
     assert owed.summary() == Owed.Summary(4, 10)
 
@@ -214,8 +226,8 @@ def test_a_closing_supersedes_what_came_before_it_at_its_own_lsn() -> None:
 def test_a_closing_with_nothing_to_supersede_is_owed() -> None:
     # A receiver may hold an alert that was delivered long ago.
     owed = owing(cpu(10))
-    owed.deliver(cpu(10))
-    owed.decide(closing(40), "closed")
+    owed.delivered(cpu(10))
+    owed.decided(closing(40), "closed")
     assert list(owed) == [(closing(40), "closed")]
 
 
@@ -223,11 +235,87 @@ def test_the_empty_group_is_an_alert_and_no_closing() -> None:
     owed = owing(cpu(10), cpu(20, EMPTY))
     assert names(owed) == [cpu(10), cpu(20, EMPTY)]
     with pytest.raises(NotOwed):
-        owed.deliver(closing(20))
-    owed.decide(closing(40), "closed")
+        owed.delivered(closing(20))
+    owed.decided(closing(40), "closed")
     with pytest.raises(NotOwed):
-        owed.deliver(cpu(40, EMPTY))
+        owed.delivered(cpu(40, EMPTY))
     assert names(owed) == [closing(40)]
+
+
+# --- what a quarantine supersedes ---------------------------------------------------------
+
+
+def test_a_quarantine_supersedes_the_alerts_of_its_identity_from_its_failed_lsn_on() -> None:
+    owed = owing(cpu(10), cpu(19), cpu(20), cpu(20, B), cpu(21, EMPTY))
+    owed.quarantined("cpu", "a1", 20)  # that LSN included, the one below not
+    assert names(owed) == [cpu(10), cpu(19)]
+    assert owed.summary() == Owed.Summary(2, 10)
+    with pytest.raises(NotOwed):
+        owed.delivered(cpu(20))
+
+
+def test_a_second_quarantine_with_a_lower_failed_lsn_takes_the_rest_from_there() -> None:
+    # A replay can fail earlier than the check failed live. One that fails later finds
+    # nothing more.
+    owed = owing(cpu(10), cpu(20), cpu(30))
+    owed.quarantined("cpu", "a1", 30)
+    assert names(owed) == [cpu(10), cpu(20)]
+    owed.quarantined("cpu", "a1", 40)
+    assert names(owed) == [cpu(10), cpu(20)]
+    owed.quarantined("cpu", "a1", 11)
+    assert names(owed) == [cpu(10)]
+    owed.quarantined("cpu", "a1", 0)
+    assert owed.summary() == Owed.Summary(0, 0)
+
+
+def test_a_quarantine_leaves_other_checks_and_other_versions_owed() -> None:
+    kept = [cpu(20, A, "a2"), NotificationName("mem", "a1", A, 20)]
+    owed = owing(cpu(20), *kept)
+    owed.quarantined("cpu", "a1", 0)
+    assert names(owed) == kept
+
+
+def test_a_quarantine_leaves_a_closing_owed() -> None:
+    # A check that comes back after its removal warms up over samples from before it, and
+    # can fail at one of them. Its removal was no decision of the check: the receiver must
+    # still hear that its alerts are closed.
+    owed = owing(cpu(20), closing(40), cpu(50))
+    owed.quarantined("cpu", "a1", 20)
+    assert names(owed) == [closing(40)]
+    owed.quarantined("cpu", "a1", 40)
+    assert names(owed) == [closing(40)]
+
+
+def test_a_closing_decided_after_a_quarantine_is_owed_and_supersedes_what_was_left() -> None:
+    owed = owing(cpu(10), cpu(20))
+    owed.quarantined("cpu", "a1", 20)
+    owed.decided(closing(40), "closed")
+    assert list(owed) == [(closing(40), "closed")]
+    # Announced again, at an LSN past the failed one: the quarantine was of what was owed then.
+    owed.decided(cpu(50), "announced")
+    assert owed.summary() == Owed.Summary(2, 40)
+
+
+@pytest.mark.parametrize("failed_lsn", [0, 15, 20, 21, 1_000])
+@pytest.mark.parametrize("identity", [("mem", "b1"), ("net", "d1"), ("cpu", "a2"), ("disk", "c1")])
+def test_a_quarantine_of_an_identity_that_owes_no_alert_changes_nothing(
+    identity: tuple[str, str], failed_lsn: int
+) -> None:
+    owed = _some_history()
+    owed.quarantined(*identity, failed_lsn)
+    assert _all_it_says(owed) == _all_it_says(_some_history())
+
+
+@pytest.mark.parametrize("failed_lsn", [10, 20, 1_000])
+def test_a_quarantine_does_not_move_the_newest_lsn(failed_lsn: int) -> None:
+    # Not down, though what was decided last is owed no more, and not up to the failed
+    # LSN: the quarantine is learnt of after other decisions, or before them.
+    owed = owing(cpu(10), cpu(20))
+    owed.quarantined("cpu", "a1", failed_lsn)
+    with pytest.raises(ValueError, match="below LSN 20"):
+        owed.decided(cpu(19, B), "late")
+    owed.decided(NotificationName("mem", "a1", A, 20), "the same fact, another check")
+    assert owed.delivered(NotificationName("mem", "a1", A, 20)) == "the same fact, another check"
 
 
 # --- refusals: each changes nothing --------------------------------------------------------
@@ -235,11 +323,11 @@ def test_the_empty_group_is_an_alert_and_no_closing() -> None:
 
 def _some_history() -> Owed[str]:
     """Owed: cpu at 10, the closing of disk at 20, cpu at 20; the newest decided is at 20.
-    Settled: mem at 10 was delivered, disk at 15 superseded."""
+    Of the others, mem at 10 was delivered and disk at 15 superseded."""
     owed = owing(cpu(10), NotificationName("mem", "b1", A, 10))
-    owed.deliver(NotificationName("mem", "b1", A, 10))
+    owed.delivered(NotificationName("mem", "b1", A, 10))
     for name in (NotificationName("disk", "c1", A, 15), closing(20, "disk", "c1"), cpu(20)):
-        owed.decide(name, str(name))
+        owed.decided(name, str(name))
     return owed
 
 
@@ -252,14 +340,14 @@ def _all_it_says(owed: Owed[str]) -> list[object]:
     said: list[object] = [list(owed), len(owed), owed.summary()]
     for name in (NotificationName("net", "d1", A, 19), NotificationName("net", "d1", A, 20)):
         try:
-            owed.decide(name, "later")
+            owed.decided(name, "later")
         except ValueError:
             said.append(f"{name} refused")
         said.append(list(owed))
     for name in (closing(30, "disk", "c1"), closing(30)):
-        owed.decide(name, "closed later")
+        owed.decided(name, "closed later")
         said.append(list(owed))
-    said += [owed.deliver(name) for name in names(owed)]
+    said += [owed.delivered(name) for name in names(owed)]
     return [*said, len(owed), owed.summary()]
 
 
@@ -285,7 +373,7 @@ def _all_it_says(owed: Owed[str]) -> list[object]:
 def test_a_delivery_of_what_is_not_owed_is_refused(name: NotificationName) -> None:
     owed = _some_history()
     with pytest.raises(NotOwed) as refused:
-        owed.deliver(name)
+        owed.delivered(name)
     assert isinstance(refused.value, ValueError)  # as every refusal of the machine
     assert f"{name} is not owed" in str(refused.value)
     assert _all_it_says(owed) == _all_it_says(_some_history())
@@ -316,33 +404,33 @@ def test_a_delivery_of_what_is_not_owed_is_refused(name: NotificationName) -> No
 def test_a_decision_out_of_its_place_is_refused(name: NotificationName, why: str) -> None:
     owed = _some_history()
     with pytest.raises(ValueError, match=why) as refused:
-        owed.decide(name, "refused")
+        owed.decided(name, "refused")
     assert str(name) in str(refused.value)
     assert _all_it_says(owed) == _all_it_says(_some_history())
 
 
 def test_the_newest_decided_is_known_when_nothing_is_owed() -> None:
     owed = owing(cpu(20))
-    owed.deliver(cpu(20))
+    owed.delivered(cpu(20))
     with pytest.raises(ValueError, match="below"):
-        owed.decide(cpu(19), "late")
-    owed.decide(cpu(20, B), "the same fact, another group")
+        owed.decided(cpu(19), "late")
+    owed.decided(cpu(20, B), "the same fact, another group")
     assert owed.summary() == Owed.Summary(1, 20)
 
 
-def test_a_settled_name_decided_again_is_owed_again() -> None:
-    # What is settled is forgotten, so this is no refusal. No log does it: a fact is
+def test_a_delivered_name_decided_again_is_owed_again() -> None:
+    # What was delivered is forgotten, so this is no refusal. No log does it: a fact is
     # applied once, and no two notifications share a name.
     owed = owing(cpu(20))
-    owed.deliver(cpu(20))
-    owed.decide(cpu(20), "again")
+    owed.delivered(cpu(20))
+    owed.decided(cpu(20), "again")
     assert list(owed) == [(cpu(20), "again")]
 
 
 # --- the machine's table --------------------------------------------------------------------
 
 
-def test_a_notification_is_decided_once_and_settled_once() -> None:
+def test_a_notification_is_decided_once_then_delivered_or_superseded_once() -> None:
     state, event = Owed.State, Owed.Event
     assert dict(Owed.TRANSITIONS) == {
         (None, event.DECIDED): state.OWED,
@@ -421,7 +509,11 @@ def test_the_audit_folded_entry_by_entry() -> None:
             [disk],
         ),
     ]
-    assert len(steps) == 9
+    _fold_equals(steps)
+
+
+def _fold_equals(steps: list[tuple[AuditEntry, list[NotificationName]]]) -> None:
+    """`audited` over the entries of `steps`: after each, its names are owed."""
     fold(*(entry for entry, _ in steps))  # refuses an audit no store could have written
     owed = Owed[str]()
     for entry, expected in steps:
@@ -437,24 +529,62 @@ def test_a_resolved_alert_in_the_audit_is_owed_as_one_that_fired() -> None:
     assert owed.summary() == Owed.Summary(2, 10)
 
 
-def test_a_delivered_that_names_no_notification_settles_none() -> None:
+def test_a_quarantine_in_the_audit_supersedes_from_its_failed_lsn_not_from_its_own() -> None:
+    # A name may hold "@", a version never does.
+    eu = [NotificationName("cpu@eu", "a1", A, lsn) for lsn in (10, 20, 30)]
+    mem = NotificationName("mem", "a1", A, 30)
+    _fold_equals(
+        [
+            (firing(10, "cpu@eu", "a1", A), eu[:1]),
+            (resolved(20, "cpu@eu", "a1", A), eu[:2]),
+            (firing(30, "cpu@eu", "a1", A), eu),
+            (firing(30, "mem", "a1", A), [*eu, mem]),
+            (quarantined(31, "cpu@eu@a1", 20), [eu[0], mem]),
+            (quarantined(32, "cpu@eu@a1", 10, sampled=False), [mem]),
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("entry", "why"),
+    [
+        (firing(19, "cpu", "a1", A), "below"),
+        (removed(19, "cpu", "a1"), "below"),
+        (resolved(20, "cpu", "a1", A), "already owed"),
+        (removed(20, "disk", "c1"), "already owed"),
+    ],
+    ids=["an alert out of order", "a closing out of order", "an alert twice", "a closing twice"],
+)
+def test_a_decision_of_the_audit_out_of_its_place_is_refused(entry: AuditEntry, why: str) -> None:
+    # Unlike a delivery of what is not owed. Passed over, an audit out of order would be
+    # folded with a notification missing and nobody told.
+    owed = _some_history()
+    with pytest.raises(ValueError, match=why) as refused:
+        audited(owed, entry, str)
+    assert not isinstance(refused.value, NotOwed)
+    assert _all_it_says(owed) == _all_it_says(_some_history())
+
+
+def test_a_delivered_that_names_no_notification_leaves_all_owed() -> None:
     owed = owing(cpu(10))
     audited(owed, delivered(11, up_to=10), str)
     assert names(owed) == [cpu(10)]
 
 
-# Every kind of entry but the three that move what is owed. PhaseEntry is no row of
+# Every kind of entry but the four that move what is owed. PhaseEntry is no row of
 # EVERY_KIND, which is about the rows of a page.
 _PASSED_OVER: dict[type, AuditEntry] = {
     type(entry): entry
     for entry in (*EVERY_KIND, phase(20))
-    if not isinstance(entry, TransitionEntry | CheckRemovedEntry | DeliveredEntry)
+    if not isinstance(
+        entry, TransitionEntry | CheckRemovedEntry | DeliveredEntry | CheckQuarantinedEntry
+    )
 }
 
 
 def test_every_other_kind_of_entry_is_asked_about() -> None:
-    three = {TransitionEntry, CheckRemovedEntry, DeliveredEntry}
-    assert _PASSED_OVER.keys() == set(get_args(AuditEntry.__value__)) - three
+    four = {TransitionEntry, CheckRemovedEntry, DeliveredEntry, CheckQuarantinedEntry}
+    assert _PASSED_OVER.keys() == set(get_args(AuditEntry.__value__)) - four
 
 
 @pytest.mark.parametrize("entry", [*_PASSED_OVER.values()], ids=lambda entry: type(entry).__name__)
@@ -476,12 +606,12 @@ def _by_group(name: Callable[[str, Labels | None, int], NotificationName], n: in
     owed = Owed[int]()
     decided = [name("cpu", Labels.of({"host": f"{i}"}), i // 3) for i in range(n)]
     for i, one in enumerate(decided):
-        owed.decide(one, i)
+        owed.decided(one, i)
         owed.summary()
     for i in range(n // 2):
-        assert owed.deliver(decided[i]) == i
+        assert owed.delivered(decided[i]) == i
         owed.summary()
-        assert owed.deliver(decided[-1 - i]) == n - 1 - i
+        assert owed.delivered(decided[-1 - i]) == n - 1 - i
         owed.summary()
     assert len(owed) == 0
 
@@ -490,15 +620,26 @@ def _by_closing(name: Callable[[str, Labels | None, int], NotificationName], n: 
     """`n` alerts of `n // 2` checks fire; then each check is closed."""
     owed = Owed[int]()
     for i in range(n):
-        owed.decide(name(f"check {i // 2}", Labels.of({"host": f"{i}"}), i), i)
+        owed.decided(name(f"check {i // 2}", Labels.of({"host": f"{i}"}), i), i)
     for i in range(n // 2):
-        owed.decide(name(f"check {i}", None, n), i)
+        owed.decided(name(f"check {i}", None, n), i)
         owed.summary()
     assert len(owed) == n // 2
 
 
-@pytest.mark.parametrize("history", [_by_group, _by_closing])
-def test_ten_thousand_notifications_are_settled_with_no_scan_of_what_is_owed(
+def _by_quarantine(name: Callable[[str, Labels | None, int], NotificationName], n: int) -> None:
+    """`n` alerts of `n // 2` checks fire; then each check is quarantined at its second."""
+    owed = Owed[int]()
+    for i in range(n):
+        owed.decided(name(f"check {i // 2}", Labels.of({"host": f"{i}"}), i), i)
+    for i in range(n // 2):
+        owed.quarantined(f"check {i}", "a1", 2 * i + 1)
+        owed.summary()
+    assert len(owed) == n // 2
+
+
+@pytest.mark.parametrize("history", [_by_group, _by_closing, _by_quarantine])
+def test_ten_thousand_notifications_leave_with_no_scan_of_what_is_owed(
     history: Callable[[Callable[[str, Labels | None, int], NotificationName], int], None],
 ) -> None:
     # Counted: every read of a name (a hash and a comparison read its fields) and every
@@ -546,9 +687,9 @@ def test_the_oldest_is_found_at_once_after_a_backlog_was_delivered() -> None:
     owed, small = Owed[int](), owing(cpu(0))
     backlog = [cpu(i) for i in range(10_001)]
     for name in backlog:
-        owed.decide(name, name.lsn)
+        owed.decided(name, name.lsn)
     for name in backlog[:-1]:
-        owed.deliver(name)
+        owed.delivered(name)
 
     def fastest(summary: Callable[[], Owed.Summary]) -> float:
         def once() -> float:
@@ -563,7 +704,7 @@ def test_the_oldest_is_found_at_once_after_a_backlog_was_delivered() -> None:
     assert fastest(owed.summary) < 3 * fastest(small.summary)
 
 
-def test_what_is_settled_is_forgotten() -> None:
+def test_what_was_delivered_or_superseded_is_forgotten() -> None:
     # 20,000 notifications of 10,000 checks, half of them superseded and half delivered,
     # never more than two owed. Remembered, their names alone would take over 1 MB.
     owed = Owed[int]()
@@ -571,9 +712,9 @@ def test_what_is_settled_is_forgotten() -> None:
     def life() -> None:
         for i in range(10_000):
             check = f"check {i}"
-            owed.decide(NotificationName(check, "a1", A, 2 * i), i)
-            owed.decide(closing(2 * i + 1, check), i)
-            assert owed.deliver(closing(2 * i + 1, check)) == i
+            owed.decided(NotificationName(check, "a1", A, 2 * i), i)
+            owed.decided(closing(2 * i + 1, check), i)
+            assert owed.delivered(closing(2 * i + 1, check)) == i
 
     _, peak = traced_peak(life)
     assert len(owed) == 0
