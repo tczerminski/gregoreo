@@ -1,3 +1,6 @@
+# gregoreo on one host, a container per process (ADR 0081), to try it out:
+#   docker compose up       with the config in ./config (README.md, "Quick start")
+#
 # Development tooling, in a Linux container (ADR 0052), since gregoreo runs on
 # Linux only:
 #   docker compose --profile dev run --rm gates             the gates of AGENTS.md
@@ -9,6 +12,20 @@
 # for all (`name: gregoreo`: one cache, but two worktrees would race to tag
 # one image, each running the other's build) or one per worktree. Decided: one
 # per worktree. Cost: each worktree fills its own uv cache once.
+
+x-gregoreo: &gregoreo
+  build:
+    context: .
+    target: runtime
+  # As for `dev` below: a changed tree is never run from the image built before it.
+  pull_policy: build
+  # An init as PID 1. The kernel ignores a SIGTERM to PID 1 that has no handler for it,
+  # and gregoreo installs its handlers only once it serves: without an init a stop
+  # during a recovery would wait for the SIGKILL.
+  init: true
+  # No `restart`: compose cannot tell an exit that a restart helps (70) from one that
+  # it does not (2, 65, features.md, "Running `ingest`"), and a corrupted log would be
+  # tried for ever. Cost: after a 70 it is `docker compose up` again, by hand.
 
 x-dev: &dev
   profiles: [dev]
@@ -109,5 +126,44 @@ services:
     <<: *dev
     command: [bash]
 
+  ingest:
+    <<: *gregoreo
+    command: [ingest, --config, /config, --data, /data, --socket, /run/gregoreo/port]
+    volumes:
+      - ./config:/config:ro
+      - data:/data
+      - port:/run/gregoreo
+
+  # The HTTP of the senders. Published on the host's loopback only, here and for
+  # `query`: neither has authentication.
+  gateway:
+    <<: *gregoreo
+    command: [gateway, --socket, /run/gregoreo/port, --host, 0.0.0.0]
+    volumes:
+      - port:/run/gregoreo
+    ports:
+      - 127.0.0.1:8428:8428
+
+  # The two readers mount the data read-only: what the code holds, that only `ingest`
+  # writes it, the kernel holds here too. They start before `ingest` ever wrote.
+  query:
+    <<: *gregoreo
+    command: [query, --config, /config, --data, /data, --host, 0.0.0.0]
+    volumes:
+      - ./config:/config:ro
+      - data:/data:ro
+    ports:
+      - 127.0.0.1:9091:9091
+
+  deliver:
+    <<: *gregoreo
+    command: [deliver, --data, /data, --journal, /journal/journal.jsonl]
+    volumes:
+      - data:/data:ro
+      - journal:/journal
+
 volumes:
+  data:
+  port:
+  journal:
   uv-cache:

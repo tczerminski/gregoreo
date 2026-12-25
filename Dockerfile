@@ -1,5 +1,5 @@
-# gregoreo supports Linux only (ADR 0052), so the gates run in this image.
-# Only the `dev` stage exists so far; a runtime stage joins it later.
+# Two images on one base: `dev`, which the gates run in, as gregoreo supports Linux
+# only (ADR 0052), and `runtime`, one image for every process (ADR 0081).
 
 # Base. Options: a floating `python:3` (a new minor can arrive unannounced),
 # the floating `python:3.14-slim` (a patch release arrives on any rebuild), a
@@ -13,7 +13,9 @@
 # and each bump goes in its own commit with a gate run, so a CPython change is
 # never mixed with another change. `slim` over `alpine`: musl would make the
 # tests run on a libc that production does not.
-FROM python:3.14.11-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS dev
+FROM python:3.14.11-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS base
+
+FROM base AS dev
 
 # uv. Options: `pip install uv` (a second resolver step and a wheel download on
 # every build), the install script (curl in the image, unpinned), or copying
@@ -58,3 +60,20 @@ WORKDIR /work
 COPY --chown=dev:dev pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/uv-cache,uid=1000,gid=1000 \
     uv sync --locked --no-install-project
+
+# One image for every process; compose.yaml gives each container its command. The core
+# is the standard library only, so the image is the base and the package: no uv, no
+# virtualenv, nothing to install.
+FROM base AS runtime
+# One user, not root, for every process: the ingest port's socket has mode 0600, so
+# `gateway` connects only as the user `ingest` runs as. The directories are made here
+# because a new named volume takes the owner of the directory it is mounted on; without
+# them it would be root's, and `ingest` could not write.
+RUN useradd --create-home --uid 1000 gregoreo \
+    && mkdir /data /journal /run/gregoreo \
+    && chown gregoreo:gregoreo /data /journal /run/gregoreo
+WORKDIR /app
+COPY gregoreo gregoreo
+USER gregoreo
+ENV PYTHONDONTWRITEBYTECODE=1
+ENTRYPOINT ["python", "-m", "gregoreo"]
