@@ -19,7 +19,7 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, run_state_machine_as_test
 
 from gregoreo.facts.domain.owed import Owed
-from gregoreo.gateway.domain.owed_watch import OwedWatch
+from gregoreo.facts.domain.owed_watch import OwedWatch
 from tests.drawn_types import rule
 from tests.hypothesis_profiles import examples
 
