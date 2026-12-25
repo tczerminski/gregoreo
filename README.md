@@ -155,7 +155,7 @@ It runs `ingest`, `gateway`, `query` and `deliver`, a container each
 so make it first, as below: where it is missing, compose makes an empty one, and `ingest`
 runs with no checks and does not say so. They keep their data in volumes, which outlive the containers. A command that the sections
 below run on `--data data` runs there as
-`docker compose run --rm query explain cpu_high --data /data`.
+`docker compose run --rm --no-deps query explain cpu_high --data /data`.
 How to run the tests in a container, and which suites need CI:
 [docs/development.md](docs/development.md).
 

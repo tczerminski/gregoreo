@@ -17,14 +17,16 @@
 # per worktree. Cost: each worktree fills its own uv cache once.
 
 x-gregoreo: &gregoreo
-  # One image for the four, so they never differ in version. Only `ingest` builds it.
+  # One image for the four, so after an `up` they do not differ in version. Only
+  # `ingest` builds it.
   # Options: `build` on each with no `image` (an image per service: `docker compose run
   # query` would build a new `query` beside an old `ingest`), `build` on each with this
   # name (four builds at once that write one tag, which a builder may refuse), or one
   # build (this). The others depend on `ingest`, so that starting any of them builds a
   # changed tree first and never runs the image built before it. Cost: `ingest` is
-  # started with them, and made anew after a change. With `--no-deps` the image is the
-  # one last built.
+  # started with them, and made anew after a change, by `docker compose run` too, while
+  # the others keep the old image until the next `up`. With `--no-deps` `ingest` stays
+  # as it is, and the image is the one last built.
   image: ${COMPOSE_PROJECT_NAME}-runtime
   pull_policy: never
   # An init as PID 1. The kernel ignores a SIGTERM to PID 1 that has no handler for it,

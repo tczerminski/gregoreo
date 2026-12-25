@@ -38,7 +38,11 @@ the standard library only. It is for trying gregoreo on one host, not for produc
   makes four images, and a command run after a change then has another version than the
   running `ingest`. A `build` on each with one name has four builds write one tag at once.
   The cost: `ingest` is started with whichever service is asked for, and made anew when the
-  tree has changed. `--no-deps` avoids that and runs the image built last.
+  tree has changed. So `docker compose run query explain ...`, which only reads, starts an
+  `ingest` that a person had stopped, or that had refused to start (2, 65), and after a
+  change replaces a running one, while the others keep the old image until the next `up`.
+  With `--no-deps` it leaves `ingest` as it is and runs the image built last, so the
+  README's command has it.
 - **The socket is on a volume** (`port`) that `ingest` and `gateway` share, read-only for
   `gateway`: it can connect, and cannot remove or replace the socket. Every process
   runs as the same user, not root, as the socket's mode lets only that user connect.
