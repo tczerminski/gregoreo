@@ -430,9 +430,9 @@ def test_the_card_of_who_knows_rests_on_the_failure_what_is_owed_waits_behind(
 
 
 @pytest.mark.parametrize("render", [episode_page, diagrams])
-def test_a_page_is_not_made_without_what_is_owed(render: Callable[..., str]) -> None:
-    """Left out, it would read as nothing owed: a page that says "sent" of what was not."""
-    assert signature(render).parameters["owed"].default is Parameter.empty
+def test_a_page_is_not_made_without_what_was_not_sent(render: Callable[..., str]) -> None:
+    """Left out, it would read as all sent: a page that says "sent" of what was not."""
+    assert signature(render).parameters["unsent"].default is Parameter.empty
 
 
 @pytest.mark.parametrize(("notifier", "marks"), [(Switch(), ["no", "no"]), (Receipts(), [])])

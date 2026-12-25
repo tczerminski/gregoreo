@@ -1239,7 +1239,7 @@ def _alert_pages(board: Board, tmp_path: Path) -> list[tuple[EvidenceAnswer, str
         "note": None,
     }
     return [(a["evidence"], a["html"]) for a in board.alerts] + [
-        (two, episode_page(two, chart, owed=()))
+        (two, episode_page(two, chart, unsent=()))
     ]
 
 
