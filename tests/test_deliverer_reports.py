@@ -397,12 +397,20 @@ def test_a_receipt_that_cannot_be_made_is_a_failed_send() -> None:
     assert world.state() is D.FAILED
 
 
-def test_receipts_no_frame_can_hold_end_deliver() -> None:
-    world = World(transition(1))
-    world.sink.receipts = [RECEIPT] * 17
+def test_more_receipts_than_a_report_can_have_are_a_failed_send() -> None:
+    world = World(transition(1), transition(2), transition(3))
+
+    def sending() -> None:
+        world.sink.receipts = [RECEIPT] * (17 if world.told == [1] else 16)
+
+    world.sink.sending = sending
     with pytest.raises(ValueError, match="17 receipts"):
         world.deliverer.poll()
-    assert (world.told, world.state()) == ([1], D.FAILED)
+    assert (world.told, world.reported) == ([1, 2], [[1], [2]])
+    failed = world.reports.frames[-1]
+    assert isinstance(failed, ReportedDeliveryFailed)
+    assert failed.failures[0].error.type == "ValueError"
+    assert world.state() is D.FAILED
 
 
 def test_the_end_of_the_process_in_the_middle_of_a_send_is_no_failed_send() -> None:

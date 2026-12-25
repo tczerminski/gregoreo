@@ -9,15 +9,18 @@ import errno
 import os
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import NoReturn
+from typing import NoReturn, override
 
 import pytest
 
 from gregoreo.__main__ import main
+from gregoreo.deliver.adapters.journal.journal import Journal
 from gregoreo.deliver.application.deliverer import Deliverer
+from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.facts.domain import Delivered, Receipt
+from gregoreo.facts.domain.owed import AuditedNotification
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
@@ -190,6 +193,44 @@ def test_a_journal_that_fails_is_reported_before_the_exit(
     assert err == f"journal {journal}: Input/output error\n"
     assert frame[4] == 3  # KIND: DELIVERY_FAILED
     assert b"[Errno 5] Input/output error" in frame
+
+
+@pytest.mark.parametrize(
+    ("receipts", "why"),
+    [
+        (lambda: [Receipt("a", "b", "c")] * 17, "17 receipts"),
+        (lambda: [Receipt("a", "b", "c" * 1_025)], "1025 bytes"),
+    ],
+    ids=["too many", "too long"],
+)
+def test_receipts_no_report_can_hold_are_a_failure_and_exit_70(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config: Path,
+    data: Path,
+    port: Path,
+    receipts: Callable[[], list[Receipt]],
+    why: str,
+) -> None:
+    class Boasting(Journal):
+        @override
+        def notify(
+            self, notification: AuditedNotification, position: AuditPosition
+        ) -> Sequence[Receipt]:
+            super().notify(notification, position)
+            return receipts()
+
+    written(config, data)
+    journal = tmp_path / "journal.jsonl"
+    monkeypatch.setattr("gregoreo.deliver.compose.Journal", Boasting)
+    with AnsweringPort(port, Said(NEWS, ack(1))) as peer:
+        monkeypatch.setattr("gregoreo.deliver.compose.connect", peer.connect)
+        err = refused(capsys, data, journal, port, 70)
+        [(_, frame)] = peer.frames
+    assert err.startswith(f"journal {journal}: ")
+    assert why in err
+    assert (frame[4], why.encode() in frame) == (3, True)  # KIND: DELIVERY_FAILED
 
 
 def test_damage_exits_65_after_what_came_before_it_was_told_and_reported(
