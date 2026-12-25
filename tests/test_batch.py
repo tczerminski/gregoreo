@@ -267,8 +267,12 @@ def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path: Path) -
         (result.lsns[2], FIRING),
     ]
     delivered = [r.event for r in events(path) if isinstance(r.event, Delivered)]
-    assert (lsn := result.lsns[2]) is not None
-    assert delivered == [Delivered(lsn)]
+    # One round, so one fact: both alerts by name, told to nobody.
+    [told] = delivered
+    assert [(one.name.lsn, one.state, one.receipts) for one in told.deliveries] == [
+        (result.lsns[0], FIRING, ()),
+        (result.lsns[2], FIRING, ()),
+    ]
 
 
 def _memory_store() -> TimeSeriesStore:

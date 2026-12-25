@@ -219,7 +219,7 @@ def _answers(store: TimeSeriesStore, state: State) -> Answers:
     return (
         store.latest({}),
         store.read_series({}, 0, 2**62),
-        store.pending,
+        store.owed,
         _decisions(store, state.scenario.resends, oldest),
         restart_tools.held(store, oldest),
     )

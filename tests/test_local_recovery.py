@@ -959,7 +959,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
             store.read_series({}, -(2**62), 2**62),
             restart_tools.snapshot_now(store).checks,
             store.problems(),
-            store.pending,
+            store.owed,
         )
 
     def _live_answers(self, store: TimeSeriesStore) -> tuple[Any, ...]:
@@ -1049,7 +1049,7 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
             store.latest({}),
             restart_tools.snapshot_now(store).checks,
             store.problems(),
-            store.pending,
+            store.owed,
         )
 
     @override

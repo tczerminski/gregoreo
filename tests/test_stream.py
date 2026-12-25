@@ -1164,14 +1164,14 @@ def test_an_idle_frame_costs_the_same_however_many_alerts_a_quarantined_check_cl
 def test_the_status_of_a_healthy_store() -> None:
     with _open(projections=[Buggy()]) as store:
         store.append(_host("a"), 1, 99.0)
-        assert _status(store) == ([], {}, 0, None)
+        assert _status(store) == ([], {}, Owed.Summary(0, 0))
 
 
-def _status(store: TimeSeriesStore) -> tuple[list[Problem], dict[str, int], int, int | None]:
+def _status(store: TimeSeriesStore) -> tuple[list[Problem], dict[str, int], Owed.Summary]:
     """All of `status_view` that a stream reads."""
     view = store.status_view()
     alerts = dict(view.quarantined_alerts)
-    return list(view.problems), alerts, view.pending, view.oldest_pending_lsn
+    return list(view.problems), alerts, view.owed
 
 
 def test_the_status_holds_each_open_problem_oldest_first_and_what_is_owed() -> None:
@@ -1189,13 +1189,13 @@ def test_the_status_holds_each_open_problem_oldest_first_and_what_is_owed() -> N
         assert problems == sorted(problems, key=lambda p: p.id)
         alerts = {q.problem.subject: 2 for q in quarantines}
         # Three alerts opened and one closed, by each of two checks.
-        expected = problems, alerts, 8, _lsn(store, _host("a"), 1)
+        expected = problems, alerts, Owed.Summary(8, _lsn(store, _host("a"), 1))
         assert _status(store) == expected
     with _open(medium.crash(), checks(), Outbox(down=True)) as store:
         assert _status(store) == expected
         store.close()
     with _open(medium.crash(), checks(), Outbox()) as store:
-        assert _status(store) == (problems[1:], alerts, 0, None)
+        assert _status(store) == (problems[1:], alerts, Owed.Summary(0, 0))
 
 
 def _knows(store: TimeSeriesStore, labels: Mapping[int, Labels | None]) -> None:

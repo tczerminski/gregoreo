@@ -354,7 +354,7 @@ def run(seed: int, cuts: int, gateway: Gateway) -> int:
                 )
             if cut == cuts:
                 final = IngestProcess(config, data, gateway.path, command=command)
-                # 503: the check fired and its alerts are pending (Refusing);
+                # 503: the check fired and its alerts are owed (Refusing);
                 # from /status, as tests/test_kill9.py, since the TTL deletes
                 # the segment of the one DeliveryFailed fact.
                 code, body = gateway.status()

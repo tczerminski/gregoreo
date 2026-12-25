@@ -235,8 +235,8 @@ def test_an_undelivered_firing_then_a_drop_delivers_both_in_order() -> None:
     with store_on(m, Clock(), hot(), restart_tools.down()) as s:
         s.append(host("a"), 1, 99.0)
         s.drop_series({"host": "a"}, "")
-        assert all(isinstance(n, AlertTransition) for n in s.pending)  # no check removed
-        owed = [(n.to_state, n.cause) for n in s.pending if isinstance(n, AlertTransition)]
+        assert all(isinstance(n, AlertTransition) for n in s.owed)  # no check removed
+        owed = [(n.to_state, n.cause) for n in s.owed if isinstance(n, AlertTransition)]
         assert owed == [(FIRING, Cause.SAMPLE), (OK, Cause.SERIES_DROPPED)]
     for log in (LogWriter, FullReplay):
         notifier = restart_tools.Notifier()
@@ -274,7 +274,7 @@ def test_a_drop_for_a_warming_up_check_sends_nothing() -> None:
         hot = Check("hot", CPU, 50.0)
         s.subscribe(hot)
         assert list(hot.states()) == [SeriesId(2)]
-        assert s.pending == ()
+        assert s.owed == ()
         s.append(host("b"), 2, 10.0)  # its route is there, a's is gone
     assert notifier.sent == []
     with store_on(m.crash(), Clock(), [Check("hot", CPU, 50.0)], notifier):
@@ -436,7 +436,10 @@ def test_every_failure_around_a_drop_recovers_without_losing_or_inventing() -> N
     # at all (no record: a is alive, its FIRING owed or delivered) or whole
     # (a gone, the closing owed or delivered); never the catalog alone,
     # which recovery would refuse.
+    notifier = restart_tools.Notifier()
+
     def scenario(m: MemoryMedium) -> None:
+        nonlocal notifier
         notifier = restart_tools.Notifier(fail_on=(2,))  # the closing waits a round
         with store_on(m, Clock(5), [Check("hot", CPU, 50.0)], notifier, segment_size=64) as s:
             s.append(host("a"), 1, 99.0)
@@ -447,11 +450,10 @@ def test_every_failure_around_a_drop_recovers_without_losing_or_inventing() -> N
     def check(m: MemoryMedium) -> None:
         with store_on(m, Clock(5), [Check("hot", CPU, 50.0)], restart_tools.down()) as s:
             records = list(log_of(s).replay(0))
-            assert all(isinstance(n, AlertTransition) for n in s.pending)  # no check removed
-            owed = {
-                (n.to_state, n.cause, n.lsn) for n in s.pending if isinstance(n, AlertTransition)
-            }
-            delivered, hosts = restart_tools.snapshot_now(s).delivered, _hosts(s)
+            assert all(isinstance(n, AlertTransition) for n in s.owed)  # no check removed
+            owed = {(n.to_state, n.cause, n.lsn) for n in s.owed if isinstance(n, AlertTransition)}
+            sent = {(n.to_state, n.cause, n.lsn) for n in notifier.sent}
+            hosts = _hosts(s)
         fired = [
             r.lsn
             for r in records
@@ -465,11 +467,11 @@ def test_every_failure_around_a_drop_recovers_without_losing_or_inventing() -> N
         }
         # Nothing lost: each decision of a durable record went out or is owed.
         for lsn in fired:
-            assert lsn <= delivered or (FIRING, Cause.SAMPLE, lsn) in owed
+            assert (FIRING, Cause.SAMPLE, lsn) in sent | owed
         if drops:
             [drop] = drops
             assert "a" not in hosts
-            assert drop <= delivered or (OK, Cause.SERIES_DROPPED, drop) in owed
+            assert (OK, Cause.SERIES_DROPPED, drop) in sent | owed
         else:
             assert not fired or "a" in hosts
 

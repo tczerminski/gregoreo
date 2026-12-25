@@ -35,6 +35,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Check, Notification, SeriesPhase, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
@@ -149,8 +150,9 @@ class Told:
         self._quarantined: set[str] = set()
         # Per check, its firing series and the group each belongs to.
         self._firing: dict[str, dict[int, str]] = {i: {} for i in identities}
-        self._decided: list[int] = []  # LSN of each alert's opening or closing
-        self._delivered = -1
+        # The name of each alert's opening or closing, in order; then those delivered.
+        self._decided: list[NotificationName] = []
+        self._delivered: set[NotificationName] = set()
         self.live: dict[Labels, SeriesId] = {}  # series defined and not dropped
         # `live` as the last batch left it, before the retention its write may have run:
         # what an acknowledgement names.
@@ -166,7 +168,9 @@ class Told:
         else:
             now.pop(series_id, None)
         if before != (group in now.values()):
-            self._decided.append(lsn)
+            check, _, version = identity.rpartition("@")
+            of = Labels.of({"host": group})
+            self._decided.append(NotificationName(check, version, of, lsn))
 
     def fact(self, lsn: int, fact: Any, cause: int | None) -> None:
         match fact:
@@ -191,8 +195,8 @@ class Told:
                 )
                 if (fact.series_id in self._firing[identity]) != firing:
                     self._move(identity, cause, fact.series_id, group, firing=firing)
-            case Delivered(up_to):
-                self._delivered = up_to
+            case Delivered(deliveries):
+                self._delivered.update(d.name for d in deliveries)
             case CheckQuarantined(identity, _, at_sample, error, at):
                 self._quarantined.add(identity)
                 held = len(set(self._firing[identity].values()))
@@ -210,7 +214,7 @@ class Told:
 
     @property
     def owed(self) -> Owed.Summary:
-        waiting = [lsn for lsn in self._decided if lsn > self._delivered]
+        waiting = [name.lsn for name in self._decided if name not in self._delivered]
         return Owed.Summary(len(waiting), min(waiting, default=0))
 
 

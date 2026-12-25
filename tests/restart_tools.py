@@ -126,7 +126,7 @@ def key(n: Notification | Delivery) -> tuple[Any, ...]:
     if isinstance(n, CheckRemoved):
         return (n.check, n.version, None, n.lsn, Alert.State.OK)
     if isinstance(n, Delivery):
-        return (n.check, n.version, n.group, n.lsn, n.state)
+        return (n.name.check, n.name.version, n.name.group, n.name.lsn, n.state)
     return (n.check, n.version, n.group, n.lsn, n.to_state)
 
 
@@ -151,13 +151,13 @@ def state(store: TimeSeriesStore, checks: list[Any], *, lsns: bool = True) -> tu
     if lsns:
         return (
             [c.states() for c in checks],
-            [plain(n) for n in store.pending],
+            [plain(n) for n in store.owed],
             alerts,
             snapshot.last_timestamps,
         )
     return (
         [c.states() for c in checks],
-        [without_lsn(n) for n in store.pending],
+        [without_lsn(n) for n in store.owed],
         [(i, group, state) for i, group, _, state in alerts.decided],
         [i for i, _ in alerts.closed],
         snapshot.last_timestamps,

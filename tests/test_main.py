@@ -1204,7 +1204,7 @@ def test_ingest_end_to_end(config: Path, data: Path, gateway: Gateway) -> None:
             (dict(labels.pairs)["host"], s.timestamp, s.value) for _, labels, s in store.latest({})
         }
         assert found == {(labels["host"], timestamp, value) for labels, timestamp, value in sent}
-        assert len(store.pending) == 1
+        assert len(store.owed) == 1
     [failing] = [r.lsn for r in disk_events(data) if isinstance(r.event, DeliveryFailed)]
     assert after["problems"][0]["since"]["lsn"] == failing
 

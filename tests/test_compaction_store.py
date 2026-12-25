@@ -1054,7 +1054,7 @@ class TimeLapse:
         finally:
             for n, r in zip(self.notifiers, rate, strict=True):
                 n.rate = r
-        assert not self.stores[0].pending
+        assert not self.stores[0].owed
 
     def reopen(self) -> None:
         """Close both and open them again: nothing observable changes."""
@@ -1079,7 +1079,7 @@ class TimeLapse:
     def _observed(self, store: TimeSeriesStore) -> tuple[Any, ...]:
         window = (self.clock() - self.ttl // 2, self.clock() - self.ttl // 4)
         return (
-            [restart_tools.plain(n) for n in store.pending],
+            [restart_tools.plain(n) for n in store.owed],
             list(store.audit()),
             store.status_view(),
             # Whole: what a restart answers, the live store answers too
@@ -1231,7 +1231,7 @@ class TimeLapse:
         """
         subject = self.stores[0]
         for store in self.stores:
-            list(store.pending)
+            list(store.owed)
         for store in self.stores:
             store.status_view()
         assert not any(s.compaction_write(start, []) for s in self.stores for start in self.seen)
@@ -1256,8 +1256,8 @@ class TimeLapse:
         assert [restart_tools.plain(n) for n in sent[0]] == [
             restart_tools.plain(n) for n in sent[1]
         ]
-        assert [restart_tools.plain(n) for n in subject.pending] == [
-            restart_tools.plain(n) for n in twin.pending
+        assert [restart_tools.plain(n) for n in subject.owed] == [
+            restart_tools.plain(n) for n in twin.owed
         ]
         assert medium_tools.files(self.media[0])[AUDIT] == medium_tools.files(self.media[1])[AUDIT]
         assert subject.status_view() == twin.status_view()
@@ -1606,16 +1606,16 @@ def test_stores_compared_in_a_child_meet_the_same_calls(monkeypatch: pytest.Monk
 
         return opened
 
-    # `pending` is a property, which no store can have of its own.
+    # `owed` is a property, which no store can have of its own.
     notes: dict[TimeSeriesStore, Callable[[str], None]] = {}
-    real = TimeSeriesStore.pending
+    real = TimeSeriesStore.owed
 
-    def pending(store: TimeSeriesStore) -> Any:
+    def owed(store: TimeSeriesStore) -> Any:
         if store in notes:
-            notes[store]("pending")
+            notes[store]("owed")
         return real.__get__(store)
 
-    monkeypatch.setattr(TimeSeriesStore, "pending", property(pending))
+    monkeypatch.setattr(TimeSeriesStore, "owed", property(owed))
     # The reopened copies and the full-read oracles come from other openers.
     for which in ("open_test_configured_store", "open_keeping_store"):
         monkeypatch.setitem(globals(), which, live(which, globals()[which]))
@@ -1643,7 +1643,7 @@ def test_stores_compared_in_a_child_meet_the_same_calls(monkeypatch: pytest.Monk
     assert [call for call in beside if call[0] != "check"] == alone
     # The first call of an hour's compare, and of a restart's.
     first = [after[1] for call, after in itertools.pairwise(beside) if call[0] == "check"]
-    assert first == ["pending"] * 6
+    assert first == ["owed"] * 6
 
 
 @st.composite

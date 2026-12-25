@@ -37,7 +37,7 @@ def _owes(store: TimeSeriesStore) -> list[NotificationName]:
     of_the_audit = Owed[AuditedNotification]()
     for entry in store.audit():
         audited(of_the_audit, entry, lambda told: told)
-    names = [NotificationName.of(notification) for notification in store.pending]
+    names = [NotificationName.of(notification) for notification in store.owed]
     assert [name for name, _ in of_the_audit] == names
     return names
 

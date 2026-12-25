@@ -792,7 +792,7 @@ def _deciding_state(root: Path) -> tuple[Any, ...]:
                 [c.snapshot() for c in checks if c.name not in {n for n, _, _ in quarantined}],
                 quarantined,
                 list(s.audit()),
-                s.pending,
+                s.owed,
             )
     finally:
         m.close()

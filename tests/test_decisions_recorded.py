@@ -711,7 +711,7 @@ def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert() -> None:
             (NanBuggy().identity, a2)
         ]
         audit = list(s.audit())
-        pending = s.pending
+        owed = s.owed
     inert = [e for e in _log(m) if _is_decision(e) and e.cause == b2]
     assert [(type(e.event), e.event.check) for e in inert] == [
         (SeriesPhaseChanged, "nanny"),
@@ -721,7 +721,7 @@ def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert() -> None:
     assert not [e for e in live.decisions if e.cause is not None and e.cause > a2]
     assert not [
         n
-        for n in pending
+        for n in owed
         if isinstance(n, AlertTransition) and n.check == "nanny" and n.to_state is ALERT_OK
     ]
     stream = _audit_stream(m)
@@ -731,7 +731,7 @@ def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert() -> None:
         assert [(quarantined_check(q).identity, q.lsn) for q in s.quarantined] == [
             (NanBuggy().identity, a2)
         ]
-        assert s.pending == pending
+        assert s.owed == owed
     assert _audit_stream(after) == stream
     assert again.decisions == live.decisions
 
@@ -796,7 +796,7 @@ def test_a_live_mismatch_at_a_batch_s_last_sample_quarantines_at_that_write() ->
         assert [(q.lsn, q.error) for q in s.quarantined] == [(a, _forgotten(1))]
         [fact] = [e for e in _log(m) if holds(e, CheckQuarantined)]
         assert notifier.sent == []
-        assert s.pending == ()
+        assert s.owed == ()
     assert not [e for e in _log(m) if holds(e, Delivered) and e.lsn < fact.lsn]
     assert fact.event.failed_lsn == a
     assert fact.event.error == _forgotten(1)
@@ -851,7 +851,7 @@ def test_an_alert_change_without_its_phase_change_is_refused_with_its_sample() -
         assert "an alert change not after its phase change" in str(error)
         assert s.quarantined == ()
         assert two.snapshot() == before
-        assert s.pending == ()
+        assert s.owed == ()
     assert [type(e.event) for e in _log(m)] == [ConfigApplied]
 
 
@@ -1252,13 +1252,13 @@ def test_live_equals_restart(seed: int) -> None:
     with _open(m, live, restart_tools.down()) as s:
         for batch in seeded_batches(seed, 12):
             s.append_batch(batch)
-        pending = s.pending
+        owed = s.owed
     assert any(_is_decision(e) for e in _log(m))
     stream = _audit_stream(m)
     restarted = fresh_checks()
     m = m.crash()
     with _open(m, restarted, restart_tools.down()) as s:
-        assert s.pending == pending
+        assert s.owed == owed
         assert [c.snapshot() for c in restarted] == [c.snapshot() for c in live]
     assert _audit_stream(m) == stream
 
@@ -1799,7 +1799,7 @@ def test_time_lapse_windows_across_batches_a_version_change_and_compaction() -> 
         compacted = []
         while (start := compact_inline(s)) is not None:
             compacted.append(start)
-        pending = s.pending
+        owed = s.owed
     assert len(compacted) >= 2
     times: dict[int | None, int] = {
         e.lsn: e.event.sample.timestamp for e in _log(m) if isinstance(e.event, SampleAppended)
@@ -1825,7 +1825,7 @@ def test_time_lapse_windows_across_batches_a_version_change_and_compaction() -> 
     m = m.crash()
     restarted = [_timed(60.0)]
     with _open(m, restarted, restart_tools.down(), segment_size=600) as s:
-        assert s.pending == pending
+        assert s.owed == owed
         assert s.quarantined == ()
     assert [c.snapshot() for c in restarted] == [c.snapshot() for c in live]
     assert _audit_stream(m) == stream
@@ -1848,8 +1848,8 @@ def _state(path: Path) -> tuple[Any, ...]:
     checks = _disk_checks()
     with open_disk_store(path, checks, restart_tools.down(), Clock(1_000)) as s:
         audit = list(s.audit())
-        pending = s.pending
-    return disk_events(_copied(path)), [c.snapshot() for c in checks], audit, pending
+        owed = s.owed
+    return disk_events(_copied(path)), [c.snapshot() for c in checks], audit, owed
 
 
 def _copied(path: Path) -> Path:

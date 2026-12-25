@@ -93,7 +93,7 @@ def test_a_threshold_respelled_at_every_restart_is_one_check_over_days(tmp_path:
             t += MINUTE
         # A restart in the middle of the firing hour, with nothing owed.
         store.deliver()
-        assert store.pending == ()
+        assert store.owed == ()
         end = log_of(store).segments()[-1].end
         store.close()
         medium = medium.crash()

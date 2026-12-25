@@ -911,7 +911,7 @@ def assert_audit_agrees_with_the_wal(contents: WALContents) -> None:
         assert bits(decision.sample.value) == bits(value)
         assert decision.timestamp == timestamp
     delivered = {
-        (d.check, d.lsn, d.state)
+        (d.name.check, d.name.lsn, d.state)
         for r in contents.events
         if isinstance(r.event, Delivered)
         for d in r.event.deliveries

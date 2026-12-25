@@ -129,9 +129,8 @@ def test_the_snapshot_holds_every_part_of_the_state(store: TimeSeriesStore) -> N
     a, b = Labels.of({"host": "a"}), Labels.of({"host": "b"})
     assert taken.lsn == 12_345
     assert list(taken.checks) == [hot.identity, held.identity]
-    assert taken.pending == store.pending
-    assert len(taken.pending) == 1
-    assert taken.delivered == -1
+    assert taken.owed == store.owed
+    assert len(taken.owed) == 1
     assert {(i, g, s) for i, g, _, s in taken.open_alerts.decided} == {
         (hot.identity, a, Alert.State.FIRING)
     }
@@ -150,14 +149,14 @@ def test_the_snapshot_holds_every_part_of_the_state(store: TimeSeriesStore) -> N
     }
 
 
-def test_the_snapshot_s_delivered_is_the_last_decision_that_went_out(m: MemoryMedium) -> None:
+def test_the_snapshot_owes_nothing_once_the_last_decision_went_out(m: MemoryMedium) -> None:
     with open_test_store(m, _checks(), notifier := restart_tools.Notifier()) as store:
         fired = written(store, A, 1, 0.95)
         written(store, A, 2, 0.95)  # decides nothing, so nothing goes out
         [sent] = notifier.sent
         assert sent.lsn == fired
         taken = store.snapshot(0)
-    assert (taken.pending, taken.delivered) == ((), fired)
+    assert taken.owed == ()
     [(_, _, lsn, state)] = taken.open_alerts.decided
     assert (lsn, state) == (fired, Alert.State.FIRING)
 
@@ -233,7 +232,7 @@ def test_a_delivery_older_than_the_snapshot_s_ok_does_not_reopen_the_alert(
         fired, resolved = written(store, A, 1, 0.95), written(store, A, 2, 0.5)
     with open_test_store(m, [check()], restart_tools.down(), segment_size=32) as store:
         store.deliver()  # rolls: the segment is full
-        assert [n.lsn for n in store.pending] == [fired, resolved]
+        assert [n.lsn for n in store.owed] == [fired, resolved]
         start = log_of(store).segments()[-1].start
     # The first notification goes out, no later one does.
     notifier = restart_tools.Notifier(fail_on=(2, 3))
@@ -243,18 +242,18 @@ def test_a_delivery_older_than_the_snapshot_s_ok_does_not_reopen_the_alert(
         live = store.status_view().quarantined_alerts
     [delivered] = [r for r in memory_events(copied(m)) if holds(r, Delivered)]
     assert delivered.lsn > start > resolved
-    assert [d.lsn for d in delivered.event.deliveries] == [fired]
+    assert [d.name.lsn for d in delivered.event.deliveries] == [fired]
     with open_test_store(m, [check()], restart_tools.down()) as store:
-        assert [n.lsn for n in store.pending] == [resolved]
+        assert [n.lsn for n in store.owed] == [resolved]
         assert store.status_view().quarantined_alerts == live == {check().identity: 0}
 
 
 def test_taking_a_snapshot_changes_nothing(m: MemoryMedium, store: TimeSeriesStore) -> None:
     before = medium_tools.files(m)
-    owed, status = store.pending, store.status_view()
+    owed, status = store.owed, store.status_view()
     first, again = store.snapshot(0), store.snapshot(0)
     assert first == again
-    assert (store.pending, store.status_view()) == (owed, status)
+    assert (store.owed, store.status_view()) == (owed, status)
     assert medium_tools.files(m) == before
 
 

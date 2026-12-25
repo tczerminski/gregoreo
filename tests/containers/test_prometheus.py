@@ -214,11 +214,11 @@ def test_a_check_fires_from_prometheus_samples(
         {"ConfigApplied": 1, "SeriesPhaseChanged": 2, "AlertChanged": 2, "Delivered": 2},
     )
     [firing, resolved] = [d for e in contents.of(Delivered) for d in e.deliveries]
-    assert (firing.check, firing.state) == ("hot", Alert.State.FIRING)
-    assert (resolved.check, resolved.state) == ("hot", Alert.State.OK)
+    assert (firing.name.check, firing.state) == ("hot", Alert.State.FIRING)
+    assert (resolved.name.check, resolved.state) == ("hot", Alert.State.OK)
     # Each decided by a sample in the WAL, of the gauge, at the value that crossed.
-    assert contents.sample_at[firing.lsn][2] == 5.0
-    assert contents.sample_at[resolved.lsn][2] == 0.0
+    assert contents.sample_at[firing.name.lsn][2] == 5.0
+    assert contents.sample_at[resolved.name.lsn][2] == 0.0
 
 
 def test_prometheus_v2_message_gets_415(

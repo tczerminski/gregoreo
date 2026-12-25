@@ -19,6 +19,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, CheckRemoved, Notification
 from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -72,12 +73,6 @@ def records(path: Path) -> list[Any]:
     return disk_events(path)
 
 
-def delivered_up_to(path: Path) -> int | None:
-    """The position the Delivered records in the log give (the highest), if any."""
-    marks = [r.event.up_to for r in records(path) if isinstance(r.event, Delivered)]
-    return max(marks) if marks and max(marks) >= 0 else None
-
-
 def deliveries(path: Path) -> list[Delivery]:
     return [d for r in records(path) if isinstance(r.event, Delivered) for d in r.event.deliveries]
 
@@ -101,7 +96,7 @@ def test_delivered_transition_is_not_sent_again_after_restart(path: Path) -> Non
         lsn = store.append(CPU, timestamp=1, value=1.0)
         assert lsn is not None
     assert [t.lsn for t in first.transitions] == [lsn]
-    assert delivered_up_to(path) == lsn
+    assert [d.name.lsn for d in deliveries(path)] == [lsn]
 
     second = FlakyNotifier()
     with open_disk_store(path, projections=[cpu_high()], notifier=second):
@@ -128,7 +123,7 @@ def test_a_failing_notifier_logs_one_warning_per_outage(caplog: pytest.LogCaptur
     failed = [r for r in caplog.records if r.getMessage().startswith("notifier failed")]
     assert [r.levelname for r in failed] == ["WARNING", "DEBUG", "DEBUG", "WARNING", "DEBUG"]
     assert all(r.exc_info is not None for r in failed)
-    assert failed[0].getMessage() == "notifier failed; 1 transition(s) stay pending"
+    assert failed[0].getMessage() == "notifier failed; 1 notification(s) stay owed"
 
 
 def test_a_restart_into_an_open_outage_logs_one_warning(caplog: pytest.LogCaptureFixture) -> None:
@@ -158,7 +153,7 @@ def test_failing_notifier_does_not_fail_append_and_delivery_is_retried(
         with caplog.at_level(logging.WARNING):
             fired = store.append(CPU, timestamp=1, value=1.0)  # must not raise
         assert notifier.transitions == []
-        assert [t.lsn for t in store.pending] == [fired]
+        assert [t.lsn for t in store.owed] == [fired]
         assert "notifier is down" in caplog.text
 
         notifier.down = False
@@ -173,7 +168,9 @@ def test_failing_notifier_does_not_fail_append_and_delivery_is_retried(
         assert [t.lsn for t in notifier.transitions] == [fired, resolved]
 
 
-def test_delivery_position_waits_until_every_transition_of_an_lsn_is_delivered(path: Path) -> None:
+def test_a_notification_that_went_out_beside_a_failed_one_is_not_sent_again(path: Path) -> None:
+    # Both are of one LSN. With a position the log could not say that the first went out:
+    # it was sent again at the next start.
     def checks() -> list[Check]:
         return [
             Check("cpu_high", CPU, threshold=0.9),
@@ -184,20 +181,18 @@ def test_delivery_position_waits_until_every_transition_of_an_lsn_is_delivered(p
     with open_disk_store(path, projections=checks(), notifier=notifier) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
         assert lsn is not None
+        assert [(n.check, n.lsn) for n in store.owed] == [("cpu_very_high", lsn)]
     assert [t.check for t in notifier.transitions] == ["cpu_high"]
-    assert delivered_up_to(path) is None  # cpu_very_high at this LSN is still owed
-    # ...but cpu_high's notification did go out, and that fact is in the log.
-    assert [(d.check, d.lsn) for d in deliveries(path)] == [("cpu_high", lsn)]
+    assert [(d.name.check, d.name.lsn) for d in deliveries(path)] == [("cpu_high", lsn)]
 
     retry = FlakyNotifier()
     with open_disk_store(path, projections=checks(), notifier=retry):
         pass
-    # At least once: cpu_high is delivered again, cpu_very_high for the first time.
-    assert [(t.check, t.lsn) for t in retry.transitions] == [
+    assert [(t.check, t.lsn) for t in retry.transitions] == [("cpu_very_high", lsn)]
+    assert [(d.name.check, d.name.lsn) for d in deliveries(path)] == [
         ("cpu_high", lsn),
         ("cpu_very_high", lsn),
     ]
-    assert delivered_up_to(path) == lsn
 
 
 def test_a_notifier_that_never_worked_loses_nothing_across_restarts(path: Path) -> None:
@@ -255,55 +250,45 @@ def test_delivered_records_what_to_whom_how_where_and_when(path: Path) -> None:
     with open_disk_store(path, [cpu_high()], TwoWays(), clock=lambda: 1_700_000_000_123) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
         assert lsn is not None
-    series = Labels(())  # the check's one alert: no independent_by, the empty group
-    version = cpu_high().version
+    # One notification, one delivery: its two receipts say who was told.
     assert deliveries(path) == [
         Delivery(
-            "cpu_high",
-            version,
-            series,
-            lsn,
+            # The check's one alert: no independent_by, so the empty group.
+            NotificationName("cpu_high", cpu_high().version, Labels(()), lsn),
             FIRING,
-            "alice",
-            "slack",
-            "#oncall",
-            "msg-1",
             1_700_000_000_123,
-        ),
-        Delivery(
-            "cpu_high",
-            version,
-            series,
-            lsn,
-            FIRING,
-            "bob",
-            "pager",
-            "+48 600 000 000",
-            "",
-            1_700_000_000_123,
-        ),
+            (
+                Receipt("alice", "slack", "#oncall", "msg-1"),
+                Receipt("bob", "pager", "+48 600 000 000"),
+            ),
+        )
     ]
-    assert delivered_up_to(path) == lsn
 
 
-def test_sent_to_nobody_still_moves_the_position(path: Path) -> None:
-    class Nobody(Notifier):
-        @override
-        def notify(self, notification: Notification) -> list[Receipt]:
-            return []
+class Nobody(Notifier):
+    """Has nobody to tell: a notification it takes went out to no one."""
 
-    with open_disk_store(path, [cpu_high()], Nobody()) as store:
+    @override
+    def notify(self, notification: Notification) -> list[Receipt]:
+        return []
+
+
+def test_a_notification_sent_to_nobody_is_delivered_with_no_receipts(path: Path) -> None:
+    with open_disk_store(path, [cpu_high()], Nobody(), clock=lambda: 7) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
         assert lsn is not None
-    assert deliveries(path) == []
-    assert delivered_up_to(path) == lsn
+        assert store.owed == ()
+    name = NotificationName("cpu_high", cpu_high().version, Labels(()), lsn)
+    assert deliveries(path) == [Delivery(name, FIRING, 7, ())]
+    again = FlakyNotifier()
+    with open_disk_store(path, [cpu_high()], again):
+        pass
+    assert again.transitions == []
 
 
-def test_a_round_too_big_for_one_record_is_split_and_only_the_last_part_moves_it(
-    path: Path,
-) -> None:
-    # 2,000 alerts (one per host) fire in one batch: about 70 bytes per
-    # delivery, so the round needs more than one 64 KiB record.
+def test_a_round_too_big_for_one_record_names_each_notification_once(path: Path) -> None:
+    # 2,000 alerts (one per host) fire in one batch, each delivery about 90 bytes: the
+    # round needs more than one 64 KiB record.
     def per_host() -> Check:
         return Check("cpu_high", CPU, threshold=0.9, independent_by=["host"])
 
@@ -313,9 +298,8 @@ def test_a_round_too_big_for_one_record_is_split_and_only_the_last_part_moves_it
         )
     parts = [r.event for r in records(path) if isinstance(r.event, Delivered)]
     assert len(parts) > 1
-    assert [p.up_to for p in parts[:-1]] == [-1] * (len(parts) - 1)
-    assert parts[-1].up_to == result.lsns[-1]
-    assert len(deliveries(path)) == 2000
+    assert [d.name.lsn for d in deliveries(path)] == list(result.lsns)
+    assert all(d.last for d in deliveries(path))
 
     again = FlakyNotifier()
     with open_disk_store(path, [per_host()], again):
@@ -329,12 +313,10 @@ def _memory_store(
     return open_memory_store(medium, projections, notifier)
 
 
-def test_a_round_with_no_receipts_and_no_progress_writes_nothing() -> None:
-    # Two checks fire on one sample. The first goes out to nobody (no
-    # receipts), the second fails: the position can't pass their shared LSN
-    # and nothing went out to anyone, so the round leaves no Delivered; its
-    # failure is a fact (problems as facts), the only record it leaves.
-    class SilentThenDown(Notifier):
+def test_a_delivery_to_nobody_is_a_fact_also_beside_a_failure_of_its_lsn() -> None:
+    # Two checks fire on one sample. The first goes out to nobody, the second fails: the
+    # first is delivered all the same, by its name, and only the second stays owed.
+    class NobodyThenDown(Nobody):
         def __init__(self) -> None:
             self.calls = 0
 
@@ -343,19 +325,24 @@ def test_a_round_with_no_receipts_and_no_progress_writes_nothing() -> None:
             self.calls += 1
             if self.calls > 1:
                 raise RuntimeError("notifier is down")
-            return []
+            return super().notify(notification)
 
     medium = MemoryMedium()
     checks = [cpu_high(), Check("cpu_very_high", CPU, threshold=0.95)]
-    store = _memory_store(medium, checks, SilentThenDown())
+    store = _memory_store(medium, checks, NobodyThenDown())
     fired = store.append(CPU, timestamp=1, value=1.0)
     assert fired is not None
-    assert [t.lsn for t in store.pending] == [fired]
+    assert [(t.check, t.lsn) for t in store.owed] == [("cpu_very_high", fired)]
     medium = medium.crash()
     [segment] = [n for n in medium.names() if n.startswith("wal/")]
     # After the segment's header, snapshot and snapshot end:
     rtypes = [rtype for _, rtype, _ in medium.open(segment).recover()][3:]
-    assert rtypes == [RecordType.CONFIG_APPLIED, RecordType.EVENTS, RecordType.DELIVERY_FAILED]
+    assert rtypes == [
+        RecordType.CONFIG_APPLIED,
+        RecordType.EVENTS,
+        RecordType.DELIVERED,
+        RecordType.DELIVERY_FAILED,
+    ]
 
 
 def test_delivery_rounds_go_to_plain_projections_not_to_observers() -> None:
@@ -440,7 +427,7 @@ def test_a_round_that_sends_then_fails_writes_delivered_then_failed() -> None:
     assert [type(r.event) for r in records] == [Delivered, DeliveryFailed]
     assert records[0].lsn < records[1].lsn
     sent, failed = records[0].event, records[1].event
-    assert [d.check for d in sent.deliveries] == ["cpu_high"]
+    assert [d.name.check for d in sent.deliveries] == ["cpu_high"]
     # Named by its full identity: check, version, group and LSN.
     assert (failed.check, failed.version, failed.group, failed.lsn) == (
         "cpu_very_high",
@@ -463,13 +450,13 @@ def test_a_healthy_round_with_no_problem_writes_no_fact() -> None:
     medium = MemoryMedium()
     store = _store_on(medium, [cpu_high()], FlakyNotifier())
     store.append(CPU, timestamp=1, value=1.0)
-    store.deliver()  # nothing pending, nothing open: nothing at all
+    store.deliver()  # nothing owed, nothing open: nothing at all
     assert [type(f) for f in _problem_facts(medium)] == [Delivered]
 
 
-def test_restored_is_written_by_a_round_with_nothing_pending() -> None:
+def test_restored_is_written_by_a_round_with_nothing_owed() -> None:
     # A check added at runtime owes nothing across a restart (its decisions
-    # are not replayed), so pending empties without anything being sent:
+    # are not replayed), so nothing is owed any more, and nothing was sent:
     # the problem must still close.
     medium = MemoryMedium()
     store = _store_on(medium, (), FlakyNotifier(down=True))
@@ -480,20 +467,20 @@ def test_restored_is_written_by_a_round_with_nothing_pending() -> None:
     medium = medium.crash()
     notifier = FlakyNotifier()
     store = _store_on(medium, (), notifier)
-    assert (store.pending, notifier.calls) == ((), 0)
+    assert (store.owed, notifier.calls) == ((), 0)
     assert store.problems() == ()
     assert [type(f) for f in _problem_facts(medium)] == [DeliveryFailed, DeliveryRestored]
 
 
 def test_a_failing_closing_names_no_group() -> None:
     # A removed check's closing (CheckRemoved) is about every alert of it,
-    # so the fact's group is None, as in Delivery.group.
+    # so the fact's group is None, as in its name.
     medium = MemoryMedium()
     store = _store_on(medium, [cpu_high()], FlakyNotifier())
     store.append(CPU, timestamp=1, value=1.0)  # FIRING, delivered
     medium = medium.crash()
     store = _store_on(medium, (), FlakyNotifier(down=True))  # the check goes
-    [closing] = store.pending
+    [closing] = store.owed
     assert isinstance(closing, CheckRemoved)
     [failed] = [f for f in _problem_facts(medium) if isinstance(f, DeliveryFailed)]
     assert (failed.check, failed.version, failed.group, failed.lsn) == (
@@ -590,5 +577,5 @@ def test_a_crash_appending_a_delivery_fact_stops_the_store() -> None:
     # (header, snapshot, end): 6. Then the config, two samples,
     # DeliveryFailed, Delivered, DeliveryRestored: 6, plus the series'
     # catalog entry and the audit's 5 appends, one after each write that
-    # had something to audit.
+    # had something to audit (a Delivered and the DeliveryRestored after it are one).
     assert for_each_failure(_failing_scenario, check) == 6 + 6 + 1 + 5

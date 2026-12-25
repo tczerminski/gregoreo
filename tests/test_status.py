@@ -17,6 +17,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import Check, Notification
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.problems import StatusView
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -67,21 +68,22 @@ def _sample(instance: str, timestamp: int, value: float) -> tuple[dict[str, str]
 def test_an_empty_store_s_view() -> None:
     # What the port tells a client, and no more: where the log stands is not in it.
     view = _store(MemoryMedium(), [], Notifier()).status_view()
-    assert view == StatusView((), MappingProxyType({}), 0, None)
+    assert view == StatusView((), MappingProxyType({}), Owed.Summary(0, 0))
 
 
-def test_the_view_counts_quarantined_alerts_and_pending() -> None:
+def test_the_view_counts_quarantined_alerts_and_what_is_owed() -> None:
     notifier, check = Notifier(), BuggyCheck()
     store = _store(MemoryMedium(), [check], notifier)
     store.append_batch([_sample("a", 1, 1.0), _sample("b", 1, 1.0), _sample("c", 1, 0.1)])
     notifier.down = True
     result = store.append_batch([_sample("c", 2, 1.0)])  # fires, not delivered
     [owed] = result.lsns
+    assert owed is not None
     store.append_batch([_sample("a", 3, POISON)])
     view = store.status_view()
     assert [p.kind for p in view.problems] == ["delivery_failed", "check_quarantined"]
-    # a, b and c: a and b delivered, c pending; all three quarantined.
+    # a, b and c: a and b delivered, c owed; all three quarantined.
     assert dict(view.quarantined_alerts) == {check.identity: 3}
-    assert (view.pending, view.oldest_pending_lsn) == (1, owed)
+    assert view.owed == Owed.Summary(1, owed)
     with pytest.raises(TypeError):
         view.quarantined_alerts[check.identity] = 0  # type: ignore[index]  # read-only at run time too

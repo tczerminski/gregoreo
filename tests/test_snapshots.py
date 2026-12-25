@@ -22,6 +22,7 @@ from bench.memlog import MemoryEventLog
 from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
+    DeliveryRestored,
     DropReason,
     Labels,
     OutOfOrderSample,
@@ -259,7 +260,7 @@ def test_new_segment_begins_with_a_complete_snapshot() -> None:
     assert snapshot.config is not None
     assert snapshot.config.identities == tuple(identities)
     # The notifier is down: what the sample decided is owed, and in the snapshot.
-    assert [(n.check, n.lsn) for n in snapshot.pending] == [("flappy", first), ("hot", first)]
+    assert [(n.check, n.lsn) for n in snapshot.owed] == [("flappy", first), ("hot", first)]
 
 
 def test_a_snapshot_spans_several_records_in_order() -> None:
@@ -482,7 +483,7 @@ def test_out_of_order_guard_survives_deleted_samples() -> None:
         s.append(CPU, 7, 2.0)
 
 
-def test_a_config_announcement_pending_in_a_snapshot_survives() -> None:
+def test_a_config_announcement_owed_in_a_snapshot_survives() -> None:
     # An announcement has no value (no sample decided it); owed, it is in the snapshot.
     m = MemoryMedium()
     with restart_tools.open_restarted_store(m, [], notifier=restart_tools.down()) as s:
@@ -491,25 +492,24 @@ def test_a_config_announcement_pending_in_a_snapshot_survives() -> None:
     with restart_tools.open_restarted_store(
         m, [Check("hot", CPU, 50.0)], restart_tools.down()
     ) as s:
-        [announced] = s.pending
+        [announced] = s.owed
         assert isinstance(announced, AlertTransition)
         assert announced.value is None
         s.append(CPU, 2, 99.0)  # rolls, with the announcement owed
     m = m.crash()
     assert [
         restart_tools.plain(n)
-        for n in medium_tools.snapshot_of(m, medium_tools.segments(m)[-1]).pending
+        for n in medium_tools.snapshot_of(m, medium_tools.segments(m)[-1]).owed
     ] == [restart_tools.plain(announced)]
     with restart_tools.open_restarted_store(
         m, [Check("hot", CPU, 50.0)], restart_tools.down()
     ) as s:
-        assert [restart_tools.plain(n) for n in s.pending] == [restart_tools.plain(announced)]
+        assert [restart_tools.plain(n) for n in s.owed] == [restart_tools.plain(announced)]
 
 
-def test_snapshot_holds_what_went_out_but_the_position_does_not_cover() -> None:
+def test_a_snapshot_owes_only_the_one_that_failed_of_two_of_one_lsn() -> None:
     # Two checks decide at one sample; the first goes out, the second fails.
-    # The position can't pass that LSN, so a restart owes both again, as a
-    # replay of the whole log would; the snapshot must say the same.
+    # The first is delivered by its name, so neither the snapshot nor a restart owes it.
     m = MemoryMedium()
     notifier = Notifier(fail_on=(2,))
     checks = [Check("a", CPU, 50.0), Check("b", CPU, 50.0)]
@@ -525,12 +525,12 @@ def test_snapshot_holds_what_went_out_but_the_position_does_not_cover() -> None:
         vars(log_of(s))["roll"] = rolled
         lsn = s.append(CPU, 1, 99.0)
         assert [n.check for n in notifier.sent] == ["a"]
-        assert [n.check for n in s.pending] == ["b"]
+        assert [n.check for n in s.owed] == ["b"]
         snapshot = taken[-1](0)
-    assert [(n.check, n.lsn) for n in snapshot.pending] == [("a", lsn), ("b", lsn)]
+    assert [(n.check, n.lsn) for n in snapshot.owed] == [("b", lsn)]
     checks = [Check("a", CPU, 50.0), Check("b", CPU, 50.0)]
     with restart_tools.open_restarted_store(m.crash(), checks, restart_tools.down()) as s:
-        assert [(n.check, n.lsn) for n in s.pending] == [("a", lsn), ("b", lsn)]
+        assert [(n.check, n.lsn) for n in s.owed] == [("b", lsn)]
 
 
 def test_a_section_that_is_not_the_check_type_s_is_corruption() -> None:
@@ -627,7 +627,7 @@ def _event_after_the_snapshot(m: MemoryMedium) -> MemoryMedium:
     log = LogWriter(m, 1 << 20)
     list(log.recover()[1])
     log.finish_recovery()
-    log.append(Delivered(-1, ()))  # in the active segment, after its snapshot
+    log.append(DeliveryRestored(0))  # in the active segment, after its snapshot
     log.close()
     return m.crash()
 
@@ -989,7 +989,7 @@ def test_a_snapshot_for_another_lsn_is_never_written() -> None:
     log = LogWriter(m, 1)
     list(log.recover()[1])
     log.finish_recovery()
-    log.append(Delivered(-1, ()))
+    log.append(DeliveryRestored(0))
     with pytest.raises(ValueError, match="snapshot at"):
         log.roll(lambda lsn: empty_snapshot(lsn + 1))
 
@@ -1016,7 +1016,7 @@ def test_every_write_failure_during_rolls_and_snapshots_recovers() -> None:
     # rest is owed, and goes out a round later.
     reference = Notifier(fail_on=(2,))
     store = _run(MemoryMedium(), [], reference)
-    decided = {restart_tools.key(n) for n in (*reference.sent, *store.pending)}
+    decided = {restart_tools.key(n) for n in (*reference.sent, *store.owed)}
     assert len(decided) > 4
     returned: list[int] = []
 
@@ -1043,7 +1043,7 @@ def test_every_write_failure_during_rolls_and_snapshots_recovers() -> None:
                 if isinstance(r.event, Delivered)
                 for d in r.event.deliveries
             }
-            owed = {restart_tools.key(n) for n in subject.pending}
+            owed = {restart_tools.key(n) for n in subject.owed}
             newest = {sid: x.timestamp for sid, _, x in subject.latest({})}
         # (3) nothing lost: every append that returned is there, and every
         # decision of a durable sample is delivered or owed.
@@ -1067,7 +1067,7 @@ def _both(m: MemoryMedium, checks: Callable[[], Sequence[Check]]) -> tuple[Any, 
     for medium, log in ((a, LogWriter), (b, FullReplay)):
         given = checks()
         with restart_tools.open_restarted_store(medium, given, restart_tools.down(), log=log) as s:
-            owed = [restart_tools.plain(n) for n in s.pending]
+            owed = [restart_tools.plain(n) for n in s.owed]
             out.append((owed, restart_tools.checked(s, given)))
     return tuple(out)
 
@@ -1084,18 +1084,18 @@ def test_a_closing_supersedes_owed_decisions_held_in_a_snapshot() -> None:
         fired = s.append(CPU, 1, 99.0)
         s.append(CPU, 2, 99.0)  # rolls: the snapshot holds the owed FIRING
     m = m.crash()
-    assert [n.lsn for n in medium_tools.snapshot_of(m, medium_tools.segments(m)[-1]).pending] == [
+    assert [n.lsn for n in medium_tools.snapshot_of(m, medium_tools.segments(m)[-1]).owed] == [
         fired
     ]
     with restart_tools.open_restarted_store(m, [], restart_tools.down()) as s:
-        [closing] = s.pending
+        [closing] = s.owed
         assert isinstance(closing, CheckRemoved)
     m = m.crash()
     subject, replayed = _both(m, hot)
     assert subject == replayed
-    pending = subject[0]
-    assert [p[0] for p in pending] == ["CheckRemoved", "AlertTransition"]
-    assert fired not in [p[6] for p in pending if p[0] == "AlertTransition"]  # its LSN
+    owed = subject[0]
+    assert [p[0] for p in owed] == ["CheckRemoved", "AlertTransition"]
+    assert fired not in [p[6] for p in owed if p[0] == "AlertTransition"]  # its LSN
 
 
 def test_a_subscribed_check_owes_nothing_across_a_restart() -> None:
@@ -1104,9 +1104,9 @@ def test_a_subscribed_check_owes_nothing_across_a_restart() -> None:
         s.append(CPU, 1, 1.0)
         s.subscribe(Check("hot", CPU, 50.0))
         s.append(CPU, 2, 99.0)  # owed live, and in the snapshot of this roll
-        assert len(s.pending) == 1
+        assert len(s.owed) == 1
     m = m.crash()
-    assert len(medium_tools.snapshot_of(m, medium_tools.segments(m)[-1]).pending) == 1
+    assert len(medium_tools.snapshot_of(m, medium_tools.segments(m)[-1]).owed) == 1
     subject, replayed = _both(m, lambda: [Check("hot", CPU, 50.0)])
     assert subject == replayed
     # Not applied when it decided: nothing owed; configured now, it announces.
@@ -1116,8 +1116,8 @@ def test_a_subscribed_check_owes_nothing_across_a_restart() -> None:
 def test_decisions_at_one_lsn_go_out_in_the_same_order_live_and_replayed() -> None:
     # B is first in projection order but tracks only h1; A tracks both. In
     # the batch, h0 touches A first, so live drains A before B; replay
-    # drains in check order, B before A. Pending is ordered by what a
-    # notification is, (LSN, closings first, identity, group), so both agree.
+    # drains in check order, B before A. What is owed is in the order of
+    # the notifications' names, (LSN, closings first, identity, group), so both agree.
 
     def checks() -> list[Check]:
         return [
@@ -1130,7 +1130,7 @@ def test_decisions_at_one_lsn_go_out_in_the_same_order_live_and_replayed() -> No
         m, checks(), restart_tools.down(), segment_size=1 << 20
     ) as s:
         s.append_batch([({**CPU, "host": "h0"}, 1, 99.0), ({**CPU, "host": "h1"}, 1, 99.0)])
-        live = [restart_tools.plain(n) for n in s.pending]
+        live = [restart_tools.plain(n) for n in s.owed]
     assert [p[1] for p in live] == ["a", "a", "b"]
     subject, replayed = _both(m.crash(), checks)
     assert subject[0] == replayed[0] == live
@@ -1140,7 +1140,7 @@ def test_nothing_is_written_or_rolled_before_recovery_is_read() -> None:
     log = LogWriter(MemoryMedium(), 1)
     _, events = log.recover()
     with pytest.raises(RuntimeError, match="recovered event"):
-        log.append(Delivered(-1, ()))
+        log.append(DeliveryRestored(0))
     with pytest.raises(RuntimeError, match="recovered event"):
         log.roll(empty_snapshot)
     with pytest.raises(RuntimeError, match="finish recovery once"):
@@ -1148,9 +1148,9 @@ def test_nothing_is_written_or_rolled_before_recovery_is_read() -> None:
     list(events)
     # Read, but not yet repaired: the reader may still refuse the log.
     with pytest.raises(RuntimeError, match="recovered event"):
-        log.append(Delivered(-1, ()))
+        log.append(DeliveryRestored(0))
     log.finish_recovery()
-    log.append(Delivered(-1, ()))
+    log.append(DeliveryRestored(0))
 
 
 def test_a_refusal_keeps_the_partial_newest_segment() -> None:
@@ -1600,8 +1600,8 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         subject, reference = self.stores
         sent = [[restart_tools.plain(n) for n in notifier.sent] for notifier in self.notifiers]
         assert sent[0] == sent[1]
-        assert [restart_tools.plain(n) for n in subject.pending] == [
-            restart_tools.plain(n) for n in reference.pending
+        assert [restart_tools.plain(n) for n in subject.owed] == [
+            restart_tools.plain(n) for n in reference.owed
         ]
         assert restart_tools.checked(subject, self.given[0]) == restart_tools.checked(
             reference, self.given[1]

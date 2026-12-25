@@ -91,7 +91,7 @@ def _decided(store: TimeSeriesStore, recorder: _Recorder) -> list[Any]:
     """Every transition decided so far (sent, then owed), each with the sample that caused it."""
     caused_by = {r.lsn: r.event for r in writer_of(store).replay(0)}
     return [
-        (dataclasses.replace(n, lsn=0), caused_by[n.lsn]) for n in (*recorder.sent, *store.pending)
+        (dataclasses.replace(n, lsn=0), caused_by[n.lsn]) for n in (*recorder.sent, *store.owed)
     ]
 
 

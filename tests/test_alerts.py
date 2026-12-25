@@ -35,7 +35,7 @@ from gregoreo.facts.domain.checks import (
     Duration,
 )
 from gregoreo.facts.domain.checks.base import Notification
-from gregoreo.facts.domain.delivery import Delivery
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
@@ -315,7 +315,7 @@ def test_changing_independent_by_is_a_new_identity() -> None:
 # --- delivery ----------------------------------------------------------------------
 
 
-def _key(n: AlertTransition | Delivery) -> tuple[Any, ...]:
+def _key(n: AlertTransition | NotificationName) -> tuple[Any, ...]:
     return (n.check, n.version, n.group, n.lsn)
 
 
@@ -344,10 +344,8 @@ def test_duplicate_after_crash_has_the_same_key() -> None:
             for d in r.event.deliveries
         ]
     assert [_key(n) for n in again.sent] == [_key(n) for n in first.sent]
-    assert (delivered.check, delivered.version, delivered.group, delivered.lsn) == _key(
-        again.sent[0]
-    )
-    assert delivered.group == Labels.of({"host": "a"})
+    assert _key(delivered.name) == _key(again.sent[0])
+    assert delivered.name.group == Labels.of({"host": "a"})
 
 
 def test_a_removed_check_closing_is_delivered_with_no_group() -> None:
@@ -362,7 +360,7 @@ def test_a_removed_check_closing_is_delivered_with_no_group() -> None:
             if isinstance(r.event, Delivered)
             for d in r.event.deliveries
         ]
-    assert [(d.group, d.state) for d in deliveries] == [(Labels(()), FIRING), (None, OK)]
+    assert [(d.name.group, d.state) for d in deliveries] == [(Labels(()), FIRING), (None, OK)]
 
 
 def test_a_subscribed_check_left_open_is_closed_when_not_configured() -> None:
@@ -494,7 +492,7 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed() -> 
     scenario(reference)
     with open_test_store(reference.crash(), [cpu_high()], segment_size=256) as store:
         decided = {
-            (*_key(d), d.state)
+            (*_key(d.name), d.state)
             for r in log_of(store).replay(0)
             if isinstance(r.event, Delivered)
             for d in r.event.deliveries
@@ -511,14 +509,14 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed() -> 
             with_log(TimeSeriesStore(log, [cpu_high()], down), log) as store,
             TimeSeriesStore(FullReplay(b, 256), [cpu_high()], down) as replayed,
         ):
-            assert store.pending == replayed.pending
+            assert store.owed == replayed.owed
             delivered = {
-                (*_key(d), d.state)
+                (*_key(d.name), d.state)
                 for r in log_of(store).replay(0)
                 if isinstance(r.event, Delivered)
                 for d in r.event.deliveries
             }
-            owed = {(*_key(n), n.to_state) for n in store.pending if isinstance(n, AlertTransition)}
+            owed = {(*_key(n), n.to_state) for n in store.owed if isinstance(n, AlertTransition)}
             durable = {r.lsn for r in log_of(store).replay(0)}
         assert owed <= decided
         assert delivered <= decided
