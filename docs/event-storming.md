@@ -216,7 +216,7 @@ flowchart LR
   policy -.-> adapters
   audited[TransitionEntry · CheckRemovedEntry · DeliveredEntry · CheckQuarantinedEntry in audit.log]:::event --> follow[Deliverer.poll, through AuditSource]:::command
   follow --> auditowed[Owed, folded from the audit]:::aggregate
-  auditowed --> journalit{{"nothing in flight → hand on the oldest owed, at most 100 and one frame, the first whatever its size"}}:::policy
+  auditowed --> journalit{{"nothing in flight, the audit read to its end → hand on the oldest owed, at most 100 and one frame, the first whatever its size"}}:::policy
   journalit --> journal[Journal: one synced line per notification]:::read
   journal --> reader([reader of the journal: the end-to-end test, an operator]):::actor
   journalit --> settle[Reports.settle: what went out, or what failed, through the ingest port]:::command

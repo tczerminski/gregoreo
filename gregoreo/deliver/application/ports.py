@@ -26,8 +26,8 @@ from gregoreo.facts.domain.port import ReportedDelivered, ReportedDeliveryFailed
 class AuditSource(Protocol):
     """Inbound: the audit's entries, as whole writes arrive, each with its position.
 
-    `problem` is a read-only property, not a plain attribute: a protocol
-    attribute is read-write, which a follower's computed `problem` cannot be.
+    `problem` and `doubt` are read-only properties, not plain attributes: a protocol
+    attribute is read-write, which what a follower computes cannot be.
     """
 
     @property
@@ -36,11 +36,17 @@ class AuditSource(Protocol):
         Sticky: from then on a poll returns nothing."""
         ...
 
+    @property
+    def doubt(self) -> str | None:
+        """Why the last poll did not read to the end, while the next one may; else None.
+        What it gave is good, but more of the audit stands after it."""
+        ...
+
     def poll(self) -> Iterable[tuple[AuditPosition, AuditEntry]]:
         """The entries of the whole writes appended since the last poll, in order.
 
-        They are read as they are taken, so take them all: `problem` and the next poll are
-        about what comes after the last.
+        They are read as they are taken, so take them all: `problem`, `doubt` and the next poll
+        are about what comes after the last.
         """
         ...
 

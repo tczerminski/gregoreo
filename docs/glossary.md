@@ -171,8 +171,9 @@ one (`audit_offset`, `audit_index`), as evidence; no start goes on from it.
 → [`deliver/domain/audit_position.py`](../gregoreo/deliver/domain/audit_position.py), [ADR 0065](adr/0065-one-directory-per-process.md)
 
 **Audit source (`AuditSource`).** `deliver`'s inbound port: the audit's
-entries as whole writes arrive, read piece by piece, each with its *audit position*, and a
-`problem` once damage is believed. Implemented by `FollowedAudit` over the
+entries as whole writes arrive, read piece by piece, each with its *audit position*, a
+`problem` once damage is believed, and a *doubt* while the last poll did not read to the end: then
+nothing new is told. Implemented by `FollowedAudit` over the
 *audit follower*. `query`'s explorer has a port of the same name over the
 same follower, without positions (it counts them in `ShardView`).
 → [`deliver/application/ports.py`](../gregoreo/deliver/application/ports.py), [ADR 0065](adr/0065-one-directory-per-process.md)

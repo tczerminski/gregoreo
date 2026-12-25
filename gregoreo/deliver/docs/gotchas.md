@@ -55,6 +55,22 @@ in the root [gotchas](../../../docs/gotchas.md).
 - **Where:** `Deliverer.poll` in `gregoreo/deliver/application/deliverer.py`,
   ADR [0082](../../../docs/adr/0082-delivered-names-its-notifications.md).
 
+## The audit
+
+### An audit that cannot be read holds alerts back without a word
+
+- **You might expect:** `deliver` to tell what it could read, or to end with an error.
+- **What happens:** a read fails in the middle of `audit.log` (EIO). `deliver` tells nothing new,
+  still reports what is in flight, and reads on 200 ms later. If the error lasts it waits, with nothing
+  on stderr, and `/status` is 503 once an alert has been owed for 60 seconds. Damage is a doubt at
+  first sight too, so what stands before it goes out one poll later.
+- **Why:** the first part of the audit has alerts whose `Delivered` stands in the part that was
+  not read. Telling those would page people for old alerts. An error of the disk says nothing about the
+  bytes, and the next read may succeed.
+- **What to do:** look at the disk, and at who may read `audit.log`.
+- **Where:** `Deliverer.poll` in `gregoreo/deliver/application/deliverer.py`, ADR
+  [0083](../../../docs/adr/0083-deliver-goes-on-from-what-is-owed.md).
+
 ## Reports to `ingest`
 
 ### A portion is told again at each start while `ingest` is away

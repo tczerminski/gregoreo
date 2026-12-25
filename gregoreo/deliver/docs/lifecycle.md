@@ -9,7 +9,7 @@ and nothing else; `tests/test_lifecycle.py` compares them edge for edge.
 ## `Deliverer.State`
 
 The use case in [deliverer.py](../application/deliverer.py). It starts in
-`RESUMING`, before its first poll, which reads the whole audit. In `FOLLOWING`
+`RESUMING`, until a poll has read the whole audit. In `FOLLOWING`
 nothing is in flight, and a poll hands on the next portion of what is owed. In
 `REPORTING` a portion went out and `ingest` has not acknowledged it: a poll reads
 the audit and reports the portion once more, and nothing further goes out.
@@ -33,6 +33,10 @@ stateDiagram-v2
 
 One poll may take several edges. With `ingest` there, a poll that hands something on goes
 `POLLED`, `TOLD`, `ACKNOWLEDGED`, and ends in `FOLLOWING`.
+
+A poll that could not read the audit to its end (the source has a `doubt`) hands on nothing new.
+In `RESUMING` it takes no edge: the start is over only once the whole audit was read. In
+`FOLLOWING` and `REPORTING` it goes `POLLED`, and in `REPORTING` it still reports what is in flight.
 
 A notification whose report fits no frame is told and never in flight, so that poll stays in
 `FOLLOWING`.

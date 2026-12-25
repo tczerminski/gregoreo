@@ -35,7 +35,7 @@ goes on from the oldest one owed. There is no cursor and no other state on disk.
 
 One poll, every 200 ms, on one thread:
 
-1. Read the audit and fold it into `Owed`.
+1. Read the audit and fold it into `Owed`. If it could not be read to its end, only step 2.
 2. If a portion is in flight, report it once more, and nothing else.
 3. Else take the oldest owed, at most 100 and what fits one frame, hand each to the sink, and
    report them in one DELIVERED frame.
@@ -56,11 +56,28 @@ The lifecycle is in [lifecycle.md](../../gregoreo/deliver/docs/lifecycle.md).
 Cost: a start reads the whole audit, as `query` does. The time is linear in its size: 1.2 s for
 50,000 deliveries (14 MiB) and 4.7 s for 200,000 (57 MiB) in one internal run. The memory is not: the
 audit is read in pieces of 100 writes, each folded before the next, so what is held is what is owed
-and one piece. For both of those audits that was 26 MiB. Read at once, they took 127 and 518 MiB.
+and one piece. For both of those audits that was 26 MiB; a piece
+of larger writes takes more. Read at once, they took 127 and 518 MiB.
 Each piece reads two records again, the header and the last one before it. Nothing is told before the last piece, and an audit that
 cannot be read to its end tells nothing. A shard that ran for long without `deliver`
 tells its whole backlog at the first start. What would change it: a fact that says "delivered to
 nobody", written on an operator's word.
+
+### An audit that cannot be read to its end
+
+A read can fail in the middle of the audit. What was read before is good, but it holds old alerts
+while the `Delivered`s that name them may stand in the rest.
+
+- **Tell what is there.** One failed read at a start tells old alerts again, up to 100 a poll, though
+  nothing is owed.
+- **End at the first error.** A restart, and the whole audit read again, for an error that the next
+  read may not meet.
+- **Wait (this).** While the audit source has a doubt nothing new is told, what is in flight is
+  still reported, and a start is not over. The next poll reads on from where this one stopped.
+
+Damage is a doubt at its first look, so what stands before it goes out one poll later. Cost: while an
+error lasts all alerts wait, and `deliver` does not say so. `/status` is 503 once something has been owed for
+60 seconds; while nothing is owed, nothing waits.
 
 ### Send first, report after
 
@@ -168,6 +185,7 @@ notifications.
 - A stop reports a portion in flight once more. With an `ingest` that is silent, a stop asked
   during a try takes almost 20 s: the rest of that try, and the last one.
 - `deliver` needs `--socket`. It starts without an `ingest`, as the gateway does, and does not say
-  why it waits: a wrong path and a socket it may not write to look like an `ingest` that is away.
+  why it waits: a wrong path and a socket it may not write to look like an `ingest` that is away,
+  and it does not say either that the audit cannot be read.
   `/status` says that something is owed for too long.
 - What `ingest` says is owed (OWED) is not used: the audit says it by name.

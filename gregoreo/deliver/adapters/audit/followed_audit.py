@@ -32,6 +32,10 @@ class FollowedAudit:
     def problem(self) -> str | None:
         return self._follower.problem
 
+    @property
+    def doubt(self) -> str | None:
+        return self._follower.doubt
+
     def poll(self) -> Iterator[tuple[AuditPosition, AuditEntry]]:
         # The index within a write is counted here as `ShardView.apply` counts
         # it (gregoreo/query/domain/shard_view.py): both read `last_offsets`,

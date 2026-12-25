@@ -739,7 +739,8 @@ removed check's closing) to the
 journal, one compact JSON line each, synced line by line. One that was
 superseded or delivered by the time it is read is left out. It polls every
 200 ms, hands on at most 100 notifications at a time, and reports them to `ingest` through
-the socket at `--socket`. Until `ingest` has acknowledged them it hands on nothing more. A restart
+the socket at `--socket`. Until `ingest` has acknowledged them it hands on nothing more, nor
+while `audit.log` cannot be read to its end (EIO): it reads on at the next poll. A restart
 goes on from the oldest one owed: what was acknowledged is not repeated, nothing is
 skipped, and what went out unacknowledged is told again (ADR
 [0083](adr/0083-deliver-goes-on-from-what-is-owed.md)). When the journal fails, `deliver` reports

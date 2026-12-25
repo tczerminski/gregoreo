@@ -134,7 +134,8 @@ class Deliverer:
 
     def poll(self) -> int:
         """Read the audit, then report what is in flight once more, or else hand on the next
-        portion and report that; how many were handed on.
+        portion and report that; how many were handed on. While the source has a
+        doubt nothing new is.
 
         Raises, FAILED from then on: the sink's or the source's error as it is, `Blamed`,
         and `AuditDamaged` for the source's problem, once all before it is told and
@@ -224,12 +225,21 @@ class Deliverer:
             # all of it.
             for position, entry in self._source.poll():
                 fold(position, entry)
-            self._state = polled
+            # In doubt, this may be only the first part of the audit, with old alerts in it
+            # while the `Delivered`s that name them stand further on. Options were telling what
+            # is there (one failed read told old alerts again), ending at the first error (a
+            # restart for one that the next poll does not meet) or waiting until it is read to
+            # its end (this). Cost: while the error lasts alerts wait, and `deliver` does not
+            # say so; `/status` is 503 once one has been owed for 60 s. While nothing is owed,
+            # nothing waits.
+            in_doubt = self._source.doubt is not None
+            if not in_doubt:
+                self._state = polled
             if self._state is Deliverer.State.REPORTING:
                 # One try a poll, and nothing more goes out: with `ingest` away, what a
                 # crash would tell twice stays one portion.
                 report()
-            else:
+            elif not in_doubt:
                 told = tell()
             # Only once nothing before the damage is left to tell or to report.
             if (

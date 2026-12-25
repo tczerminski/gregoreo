@@ -89,16 +89,20 @@ or a `Delivered` names it
 ([gotchas](docs/gotchas.md#a-deliver-that-was-down-journals-less-than-one-that-ran)).
 A long backlog goes out at 100 a poll.
 Between polls `deliver` keeps what is owed and the portion in flight. A start reads the whole
-audit, in pieces of 100 writes: its time grows with the audit, its memory does not.
+audit, in pieces of 100 writes: its time grows with the audit, its memory does
+not, beyond what is owed and one piece. A piece is bounded in writes and not in bytes, so large
+writes make it larger.
 
 **Delivery is at least once.** What was sent and not acknowledged is told again by the next
 start: one portion, 100 notifications at most. While `ingest` is away nothing new is decided, and
 `deliver` sends one portion and then waits, repeating the report. Started again in that time, it
 tells the same portion again.
 
-**It does not say why it waits.** A socket that is not there and one it may not write to look the same as an
-`ingest` that is away: nothing on stderr, and `/status` is 503 once the oldest has been owed for 60
-seconds. Then check that `--socket` is the path that `ingest` listens on, and that `deliver` may
+**It does not say why it waits.** An audit that cannot be read to its end (EIO, no permission) holds
+back every new alert until it can
+([gotcha](docs/gotchas.md#an-audit-that-cannot-be-read-holds-alerts-back-without-a-word)). A socket that is not there and one it may not write to look the same as an
+`ingest` that is away. In each case there is nothing on stderr, and `/status` is 503 once the oldest has been owed for 60
+seconds. Then check that `audit.log` can be read, that `--socket` is the path that `ingest` listens on, and that `deliver` may
 write to it. The socket has mode 0600, so `deliver` has to run as the user of `ingest`.
 
 **What `ingest` refuses is done with until the next start.** Code 13 says that it is not owed any
@@ -157,4 +161,6 @@ are tested over in-memory fakes of the three ports, and each port's contract
 suite runs on the fake and on the real adapter, so a fake cannot drift
 ([docs/development.md](../../docs/development.md)). The process itself, in
 this process: `tests/test_deliver_main.py`; as a real process beside
-`ingest`, `query` and the gateway: `tests/test_end_to_end.py` (`-m process`).
+`ingest`: `tests/test_processes_together.py` and, with both killed at random,
+`tests/test_processes_killed.py`; with `query` and the gateway too: `tests/test_end_to_end.py`
+(all `-m process`).
