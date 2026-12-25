@@ -166,8 +166,8 @@ Limits and refusals:
 - One request holds up every other, `/health` included, for as long as it
   takes to arrive and be written. What a probe must allow for:
   [gotchas](../gregoreo/gateway/docs/gotchas.md#health-does-not-answer-while-a-request-is-served).
-- Both endpoints need a `Content-Length` and refuse a body over 32 MiB
-  (413).
+- Both endpoints need a `Content-Length`, refuse two that differ (400) and a body
+  over 32 MiB (413).
 - Remote write 2.0 gets 415. Prometheus 3.17 does not fall back on it but
   drops the batches, so a Prometheus set to 2.0 must be set back to 1.0
   (ADR 0033, "What the real senders do").

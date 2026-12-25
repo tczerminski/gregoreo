@@ -356,6 +356,13 @@ def handler(stream: IngestStream, request_timeout: float) -> type[BaseHTTPReques
                 """The whole body, read before any answer, unless it is over MAX_BODY.
 
                 Every POST, one to an unknown path too, so all have the same limits."""
+                if len(set(self.headers.get_all("Content-Length", []))) > 1:
+                    # Two readings of where the request ends: a proxy on the way may have
+                    # taken the other one, and a body cut short may still parse, as a
+                    # sample nobody sent. Options were taking the first, as http.server's
+                    # headers do, or this, as RFC 9110 has it. The same length twice has
+                    # one reading, and is taken.
+                    raise Refused(400, "Content-Length is given with two different values")
                 raw = self.headers.get("Content-Length")
                 if raw is None:
                     # Without it the body's end is unknown: a chunked body (which

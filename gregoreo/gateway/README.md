@@ -85,8 +85,9 @@ What becomes of a request, and its HTTP status:
 | `Blamed` | a frame of the request ended the stream, and would again | 400 |
 
 A line or a native histogram that is not read makes a 204 a 400, and leaves a 503 a 503. A
-request that cannot be read at all is 400, 413 (a body over 32 MiB, or over 64 MiB
-decompressed) or 415, and nothing of it is written. The whole table is in
+request that cannot be read at all is 400 (also one with no `Content-Length`, or with two
+that differ: where its body ends is then anyone's guess), 413 (a body over 32 MiB, or over
+64 MiB decompressed) or 415, and nothing of it is written. The whole table is in
 [ADR 0033](../../docs/adr/0033-remote-write-ingestion.md), "The gateway's answers".
 
 ## SLA and failure behaviour
