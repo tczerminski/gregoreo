@@ -245,6 +245,10 @@ chart, no series picked by its matcher, no diagram.
 - **Show it and interpret nothing (chosen).** Cost: once a release raises the number, the pages of
   older alerts have their facts and samples, and no rule.
 
+What a config changed between two definitions of a check is told by the spelling of their values,
+as their identities differ by it: `true` is not `1`, `90` is not `90.0`, and `-0.0` is not `0.0`.
+Compared as Python compares, such a change would be explained by no difference at all.
+
 ## Consequences
 
 - "Which rule decided this alert" is answered from the log alone, on any host that has the data.

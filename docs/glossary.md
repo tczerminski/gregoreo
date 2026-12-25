@@ -765,7 +765,7 @@ lists. Not every definition in the log: one stays there after its check was
 changed or removed. Known by its identity, so it is payload of a fact and never its *cause*.
 → [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
-**Definition of other semantics.** A definition in the log whose *evaluation
+**Definition of other semantics (`OtherSemantics`).** A definition in the log whose *evaluation
 semantics number* is not the one implemented. It is shown as it is stored, with
 a note, and never run or interpreted: no rule, threshold, chart line or diagram
 comes from it (`interpreted` gives None, `why_not_interpreted` the note).

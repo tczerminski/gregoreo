@@ -68,6 +68,7 @@ which a reader must learn to know which rows are about the alert) or two
 roles from the reason for joining (this): a new fact kind picks one of two.
 """
 
+import json
 from collections.abc import Callable, Iterable
 from typing import Literal, TypedDict, final
 
@@ -422,7 +423,7 @@ def evidence(
                 difference = [
                     _differs(key, before.get(key, _ABSENT), after.get(key, _ABSENT))
                     for key in sorted(before.keys() | after.keys())
-                    if before.get(key, _ABSENT) != after.get(key, _ABSENT)
+                    if _spelling(before, key) != _spelling(after, key)
                 ]
             elif before is None and after is None:
                 note = f"definitions before and after: not recorded ({before_id}, {after_id})"
@@ -431,6 +432,15 @@ def evidence(
             else:
                 note = f"definition after: not recorded ({after_id})"
         return {"from": before_id, "to": after_id, "difference": difference, "note": note}
+
+    def _spelling(definition: StoredDefinition, key: str) -> str | None:
+        """The key's value as JSON; None when the definition has no such key (an explicit
+        null is "null"). Compared by it, since two definitions are two identities by
+        their bytes: to Python `true` is 1, 90 is 90.0 and -0.0 is 0.0, and the change
+        would name nothing that differs. Sorted: the order of an object's keys is no
+        difference."""
+        value = definition.get(key, _ABSENT)
+        return None if value is _ABSENT else json.dumps(value, sort_keys=True)
 
     def _differs(key: str, before: object, after: object) -> Difference:
         # Both absent never differ, so at most one side is.

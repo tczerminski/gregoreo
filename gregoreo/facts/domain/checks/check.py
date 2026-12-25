@@ -250,7 +250,9 @@ class Check:
             # asked): a version is computed once per check (`version`).
             "semantics": EVALUATION_SEMANTICS,
             "name": self.name,
-            "matcher": dict(self._matcher),
+            # By label name, as the canonical bytes have them: a set's order follows the
+            # seed of Python's hashes, so each process would print another.
+            "matcher": dict(sorted(self._matcher)),
             # A float (__init__): 1 and 1.0 are one threshold and one JSON.
             "threshold": self.threshold,
             "debounce": _describe(self.debounce),

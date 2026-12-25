@@ -13,46 +13,47 @@ facts and samples, and no rule.
 """
 
 import json
-from typing import cast
 
 from gregoreo.facts.domain.checks import check as check_module
 from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.checks.definition import CheckDefined, check_of
 
-type StoredDefinition = Check.Definition | dict[str, object]
-"""A definition's keys and values: a check's, or of other semantics, whose keys may hold
-anything. `interpreted` tells the two apart."""
+
+class OtherSemantics(dict[str, object]):
+    """A definition of a semantics number that is not implemented here: its keys may hold
+    anything.
+
+    A class of its own, so that which of the two a definition is gets decided once, where the
+    fact is read (`definition_in`), and the type says it from then on. Options were one type
+    for both and a cast once the number was compared (a claim that no checker holds), or
+    this. A dict, so it is JSON as a `Check.Definition` is."""
+
+
+type StoredDefinition = Check.Definition | OtherSemantics
+"""A definition's keys and values: a check's, or one of other semantics."""
 
 
 def definition_in(defined: CheckDefined) -> StoredDefinition:
     """The definition in the fact: with a check file's order of keys (`Check.definition`)
     when it is interpreted here, else its JSON as it is stored, the keys sorted."""
     members: dict[str, object] = json.loads(defined.definition)
-    if why_not_interpreted(members) is not None:
-        return members
+    # Read when it runs, as `check_of` does, so the two never answer with different numbers.
+    if members["semantics"] != check_module.EVALUATION_SEMANTICS:
+        return OtherSemantics(members)
     return check_of(defined.definition).definition()
 
 
 def why_not_interpreted(definition: StoredDefinition) -> str | None:
-    """Why the definition is shown and not interpreted, in words; None when it is interpreted.
-
-    Every definition in the log has its number. One built by hand may leave it out, and is
-    then taken for one of the semantics implemented here."""
-    # Read when it runs, as `check_of` does, so the two never answer with different numbers.
-    implemented = check_module.EVALUATION_SEMANTICS
-    semantics = definition.get("semantics", implemented)
-    if semantics == implemented:
+    """Why the definition is shown and not interpreted, in words; None when it is interpreted."""
+    if not isinstance(definition, OtherSemantics):
         return None
     return (
-        f"the definition is of semantics {semantics}, shown as stored and not interpreted"
-        f" (semantics {implemented} is implemented here)"
+        f"the definition is of semantics {definition['semantics']}, shown as stored and not"
+        f" interpreted (semantics {check_module.EVALUATION_SEMANTICS} is implemented here)"
     )
 
 
 def interpreted(definition: StoredDefinition | None) -> Check.Definition | None:
     """The definition when its keys mean what they mean here; None when they do not, or when
     none is recorded."""
-    if definition is None or why_not_interpreted(definition) is not None:
-        return None
-    # `check_of` took these bytes (`definition_in`), which is what the type says.
-    return cast(Check.Definition, definition)
+    return None if isinstance(definition, OtherSemantics) else definition
