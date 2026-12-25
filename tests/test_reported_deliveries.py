@@ -97,7 +97,7 @@ def sent(name: NotificationName, *receipts: Receipt, at: int = 500) -> ReportedD
 
 
 def refusals(rejected: list[tuple[int, Exception]]) -> list[tuple[int, int]]:
-    """(place, code of the port's table) of what `report_delivered` refused."""
+    """(place, code of the port's table) of the reports a command refused."""
     return [(place, refusal_code(error)) for place, error in rejected]
 
 
@@ -111,7 +111,11 @@ _WIDE = {f"l{i:03}": "v" * 255 for i in range(240)}
 # What a DELIVERED record of 64 KiB has left for the receipts of a wide alert, from the
 # layout (gregoreo/facts/docs/formats.md, "The DELIVERED record"): COUNT, the head, the check,
 # its version, the group's 240 labels and `host`, RECEIPT_COUNT.
-WIDE_ROOM = 65_536 - 4 - 19 - (2 + 3) - (2 + 16) - (4 + 240 * (2 + 4 + 2 + 255) + 2 + 4 + 2 + 1) - 2
+_WIDE_NAME = (2 + 3) + (2 + 16) + (4 + 240 * (2 + 4 + 2 + 255) + 2 + 4 + 2 + 1)
+WIDE_ROOM = 65_536 - 4 - 19 - _WIDE_NAME - 2
+# And what a DELIVERY_FAILED record has left for the texts of the error: AT, LSN and KIND
+# come first, then the name, and each text stands behind its length.
+WIDE_ERROR = 65_536 - (8 + 8 + 1) - _WIDE_NAME - 2 * 2
 
 
 def grouped() -> Check:
@@ -150,6 +154,13 @@ def receipt_of(size: int) -> Receipt:
         left -= len(fields[-1])
     assert left == 0
     return Receipt(*fields)
+
+
+def error_of(size: int) -> ErrorValue:
+    """An error whose two texts are `size` bytes, within 128 and 512 characters."""
+    left = size - 4 * 512
+    wide = (left - 128 + 2) // 3  # characters of four bytes; the rest are of one
+    return ErrorValue("😀" * wide + "x" * (left - 4 * wide), "😀" * 512)
 
 
 def failed(name: NotificationName, at: int = 600, error: ErrorValue = GONE) -> ReportedFailure:
@@ -341,12 +352,36 @@ def test_the_first_failure_of_an_owed_notification_opens_the_problem_and_no_late
         assert names(store) == [b, c]  # a failure settles nothing
 
 
+def test_a_failure_takes_the_room_a_name_leaves_to_the_last_byte(medium: MemoryMedium) -> None:
+    medium = to_announce(medium, wide=["w"], narrow=["a"])
+    with opened(medium, [grouped()]) as store:
+        name = by_host(store)
+        recovered_from_outage(store, name["a"])
+        before, written = files(medium), len(facts(medium))
+        over = failed(name["w"], error=error_of(WIDE_ERROR + 1))
+        for _ in range(2):
+            assert refusals(store.report_delivery_failed([over])) == [(0, 12)]
+        assert (files(medium), store.problems()) == (before, ())
+        fits = failed(name["w"], 601, error_of(WIDE_ERROR))
+        assert refusals(store.report_delivery_failed([over, fits])) == [(0, 12)]
+        w = name["w"]
+        assert facts(medium)[written:] == [
+            DeliveryFailed("cpu", w.version, w.group, w.lsn, error_of(WIDE_ERROR), 601)
+        ]
+        # The problem is open, so nothing would be written of it: it is not too large.
+        before = files(medium)
+        assert store.report_delivery_failed([over]) == []
+        assert files(medium) == before
+        assert names(store) == [w]
+
+
 def test_a_failure_of_what_is_not_owed_opens_nothing(medium: MemoryMedium) -> None:
     with opened(medium) as store:
         a, b = owing(store, "a", "b")
         recovered_from_outage(store, a)
         before = files(medium)
-        assert store.report_delivery_failed([failed(a), failed(firing("c", b.lsn))]) == [0, 1]
+        refused = store.report_delivery_failed([failed(a), failed(firing("c", b.lsn))])
+        assert refusals(refused) == not_owed(0, 1)
         assert store.report_delivery_failed([]) == []
         assert files(medium) == before
         assert store.problems() == ()
@@ -357,7 +392,8 @@ def test_of_several_failures_the_first_owed_one_is_the_fact(medium: MemoryMedium
         a, b, c = owing(store, "a", "b", "c")
         recovered_from_outage(store, a)
         before = len(facts(medium))
-        assert store.report_delivery_failed([failed(a), failed(c, 602), failed(b, 603)]) == [0]
+        refused = store.report_delivery_failed([failed(a), failed(c, 602), failed(b, 603)])
+        assert refusals(refused) == not_owed(0)
         assert facts(medium)[before:] == [
             DeliveryFailed("cpu", c.version, c.group, c.lsn, GONE, 602)
         ]

@@ -222,12 +222,19 @@ class LiveAndRestarted(RuleBasedStateMachine):
                 self._reach("delivered: a closing")
         self._deliver(owed)
 
-    @rule(picks=_PICKS)
-    def report_delivery_failed(self, picks: list[int]) -> None:
+    @rule(picks=_PICKS, recovers=st.booleans())
+    def report_delivery_failed(self, picks: list[int], *, recovers: bool) -> None:
+        # Nearly always the notifier of a step before opened the problem. So half the time
+        # one delivery closes it first, when that leaves something owed.
+        if recovers and self.failing is not None and len(self.owed) > 1:
+            closes = ReportedDelivery(self.owed[0], self.time, ())
+            assert self.store.report_delivered([closes]) == []
+            self._deliver(self.owed[:1])
         named, owed = self._named(picks)
         error = ErrorValue("OSError", "unreachable")
         reports = [ReportedFailure(name, self.time, error) for name in named]
-        assert self.store.report_delivery_failed(reports) == self._refused(named, once=False)
+        refused = refusals(self.store.report_delivery_failed(reports))
+        assert refused == not_owed(*self._refused(named, once=False))
         if named and not owed:
             self._reach("failed: nothing that is owed")
         if owed:

@@ -192,6 +192,28 @@ def test_a_delivery_too_large_for_the_log_ends_neither_ingest_nor_its_stream(
         assert (told_whole(medium), names(store)) == ([name["a"], name["b"]], [name["w"]])
 
 
+def test_a_failure_too_large_for_the_log_ends_neither_ingest_nor_its_stream(
+    path: Path, medium: MemoryMedium
+) -> None:
+    medium = to_announce(medium, wide=["w"], narrow=["a", "b"])
+    with opened(medium, [grouped()]) as store, Loop(store, path) as loop:
+        name = by_host(store)
+        large = framed(DELIVERY_FAILED, body(failed(named(name["w"]), "😀" * 128, "😀" * 512)))
+        client = loop.raw(OPENING + frame_of(name["a"]) + large + failed_frame(name["b"]) + large)
+        loop.settle()
+        answer, ended = received(client)
+        _, one, two, problem, three, four = frames_of(answer)
+        assert (up_to([one, two, three, four]), ended) == ([1, 2, 3, 4], False)
+        assert isinstance(two, Acknowledged)
+        assert [(r.place, r.code) for r in two.refused] == [(1, 12)]
+        assert isinstance(problem, ProblemOpen)
+        assert problem.problem.error.type == "OSError"
+        assert [ack.refused for ack in (one, three, four) if isinstance(ack, Acknowledged)] == [
+            ()
+        ] * 3
+        assert names(store) == [name["b"], name["w"]]
+
+
 @pytest.mark.parametrize("kind", [DELIVERED, DELIVERY_FAILED])
 def test_a_full_frame_of_refusals_is_answered_in_one_frame(
     path: Path, medium: MemoryMedium, kind: int

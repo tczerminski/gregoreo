@@ -19,6 +19,7 @@ from gregoreo.facts.domain import (
     Delivery,
     DeliveryFailed,
     DeliveryRestored,
+    ErrorValue,
     Labels,
     Receipt,
     port,
@@ -526,3 +527,65 @@ def test_a_delivery_too_large_is_refused_again_and_stays_owed_over_a_restart(
             NOTHING_OWED,
             Acknowledged(3, (), ()),
         ]
+
+
+# The same letters, for failures: `W` and `V` have the longest error there can be, `w` is the
+# first of them with a short one. The first that is taken opens the problem, and once it is
+# open nothing more is written, so nothing more is too large.
+FAILURES = [
+    ("W", [12]),
+    ("Wab", [12, 0, 0]),
+    ("aW", [0, 0]),
+    ("aWb", [0, 0, 0]),
+    ("WV", [12, 12]),
+    ("WVaW", [12, 12, 0, 0]),
+    ("WW", [12, 12]),
+    ("Ww", [12, 0]),
+    ("wW", [0, 0]),
+    ("-W", [13, 12]),
+    ("W-", [12, 13]),
+    ("W-a-V", [12, 13, 0, 13, 0]),
+]
+
+
+@pytest.mark.parametrize(("frame", "answers"), FAILURES, ids=[frame for frame, _ in FAILURES])
+def test_a_failure_too_large_for_the_log_leaves_the_next_to_open_the_problem(
+    medium: MemoryMedium, frame: str, answers: list[int]
+) -> None:
+    medium = to_announce(medium, wide=["W", "V"], narrow=["a", "b", "first"])
+    with opened(medium, [grouped()]) as store:
+        name = by_host(store)
+        assert store.report_delivered([sent(name.pop("first"))]) == []
+        longest = ErrorValue("😀" * 128, "😀" * 512)
+        of = {**name, "w": name["W"], "-": firing("nobody", 1)}
+        reports = [
+            failed(of[letter], 600 + at, longest if letter in "WV-" else GONE)
+            for at, letter in enumerate(frame)
+        ]
+        stream = Stream(store)
+        stream.take(NO_FACTS)
+        before, written = files(medium), len(facts(medium))
+        *news, ack = stream.take(failures(*reports))
+        assert refused(ack) == [(p, code) for p, code in enumerate(answers, 1) if code]
+        assert up_to(ack) == len(frame)
+        assert set(names(store)) == set(name.values())  # a failure settles nothing
+        if 0 not in answers:
+            assert (news, store.problems(), files(medium)) == ([], (), before)
+            # Again, on a new stream: the same answer, as nothing changed.
+            assert refused(Stream(store).take(failures(*reports))[-1]) == refused(ack)
+            assert files(medium) == before
+            return
+        first = reports[answers.index(0)]
+        assert news == [outage(medium, first.error, first.at)]
+        [fact] = facts(medium)[written:]
+        assert (fact.check, fact.version, fact.group, fact.lsn) == (
+            first.name.check,
+            first.name.version,
+            first.name.group,
+            first.name.lsn,
+        )
+        # Again: the problem is open now, and only what is not owed is refused.
+        before = files(medium)
+        ack = stream.take(failures(*reports))[-1]
+        assert refused(ack) == not_owed(*(p for p, code in enumerate(answers, 1) if code == 13))
+        assert files(medium) == before
