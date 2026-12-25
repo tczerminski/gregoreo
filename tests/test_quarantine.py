@@ -1010,6 +1010,22 @@ def test_a_check_held_by_the_snapshot_is_restored_then_taken_out_at_its_fact() -
     assert len(_of(medium, CheckQuarantined)) == 1
 
 
+def test_a_quarantine_in_a_warm_up_is_audited_when_subscribe_returns() -> None:
+    # No batch follows that could end the write for it: a shard that goes quiet, or a crash,
+    # would leave a reader of the audit without the quarantine.
+    medium = MemoryMedium()
+    store = _memory_store([], medium=medium)
+    failed = store.append(CPU, 1, 0.5)
+    before = list(store.audit())
+    with _bad_environment():
+        store.subscribe(Flaky())
+    [fact] = _of(medium, CheckQuarantined)
+    [entry] = list(store.audit())[len(before) :]
+    assert isinstance(entry, CheckQuarantinedEntry)
+    assert entry.lsn == fact.lsn
+    assert (fact.event.identity, fact.event.failed_lsn) == (Flaky().identity, failed)
+
+
 def test_a_fact_for_an_unconfigured_identity_is_a_no_op() -> None:
     # A check added with subscribe, quarantined, and a restart whose config
     # does not hold it: no quarantine, and no problem for a check that isn't
