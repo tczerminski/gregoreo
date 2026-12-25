@@ -212,8 +212,9 @@ def test_the_instructions_of_another_thread_are_not_counted() -> None:
 
 @pytest.mark.parametrize("of", [_owing, _long], ids=["owed", "facts of the episode"])
 def test_asking_for_the_oldest_costs_the_same_at_any_number(of: Callable[[int], ShardView]) -> None:
-    # The board asks at each render. The instructions tell a walk in Python, over what is owed
-    # or over the episodes, and the bytes a copy made in C (`list(...)`), which takes none.
+    # The board asks at each render. The instructions tell a walk over what is owed or over the
+    # episodes, and a copy of what is owed. The bytes tell a copy of the index of decisions or
+    # of an episode's facts, which is made in C and takes no more instructions for more of them.
     few, many = of(10), of(1_000)
     assert 0 < _instructions(many.oldest_owed) <= 1.5 * _instructions(few.oldest_owed)
     assert _peak(many.oldest_owed) <= _peak(few.oldest_owed) + 1_024
