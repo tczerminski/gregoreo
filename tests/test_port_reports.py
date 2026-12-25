@@ -174,7 +174,7 @@ def test_a_last_word_that_blames_the_frame_is_raised_with_its_text(
     port: AnsweringPort, reports: PortReports, code: int
 ) -> None:
     port.answers.append(Said(TOLD, ended(code, "what is wrong with it"), ends=True))
-    with pytest.raises(Blamed, match="what is wrong with it"):
+    with pytest.raises(Blamed, match=rf"\b{code}\b.*what is wrong with it"):
         reports.settle(TWO)
     assert port.frames == [(1, TWO_BYTES)]
 

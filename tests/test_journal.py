@@ -332,4 +332,6 @@ def test_a_file_name_that_is_no_text_still_gives_a_receipt(tmp_path: Path) -> No
     with closing(Journal(path)) as journal:
         [receipt] = journal.notify(transition(1), (10, 0))
     assert path.read_bytes() == line_of(transition(1), (10, 0)).encode()
+    # What is no text is seen in it: without a trace it would be the name of another file.
     assert receipt.target.encode().startswith(b"journal-")
+    assert receipt.target != "journal-"

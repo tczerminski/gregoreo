@@ -19,6 +19,7 @@ from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.domain.checks.base import Alert
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.port import Refusal, ReportedDelivered, ReportedDeliveryFailed
+from gregoreo.facts.infrastructure.port_codec import encode
 from tests.deliver_fakes import (
     NO_GROUP,
     RECEIPT,
@@ -32,6 +33,7 @@ from tests.deliver_fakes import (
     removal,
     transition,
 )
+from tests.port_serving import LIMIT
 from tests.test_deliverer import A, B, delivered, quarantined, written
 
 D = Deliverer.State
@@ -216,6 +218,40 @@ def test_no_frame_is_over_the_page_s_limit_whatever_the_receipts(size: int, rece
     assert min(counts[:-1], default=30) >= 2
 
 
+MOST = [Receipt(*["x" * 1_024] * 4)] * 16  # what the largest receipts take: 65,664 bytes
+
+
+def _of(size: int) -> Labels:
+    """A group with which a notification of "hot" takes `size` bytes in a frame: ABOUT and
+    FACT, CHECK, VERSION, COUNT, four labels, AT and RECEIPT_COUNT."""
+    rest = size - 9 - (2 + 3) - (2 + len(VERSION)) - 4 - 4 * (2 + 2 + 2) - 12
+    values = [rest // 4] * 3 + [rest - 3 * (rest // 4)]
+    return Labels.of({f"l{n}": "x" * value for n, value in enumerate(values)})
+
+
+@pytest.mark.parametrize(("over", "frames"), [(0, [[1, 2]]), (1, [[1], [2]])], ids=["fits", "over"])
+def test_two_fill_a_frame_to_its_last_byte_with_the_most_receipts(
+    over: int, frames: list[list[int]]
+) -> None:
+    second = LIMIT - 4 - 2 * 65_664 - 30_000 + over
+    world = World(transition(1, group=_of(30_000)), transition(2, group=_of(second)))
+    world.sink.receipts = MOST
+    world.polls(3)
+    assert world.reported == frames
+    if not over:
+        assert len(encode(world.reports.frames[0])) == 8 + LIMIT
+
+
+def test_one_that_waits_for_the_next_frame_is_not_overtaken_by_a_smaller_one() -> None:
+    # The receipts of the first leave no room for the second, but would for the third.
+    sizes = {1: 100_000, 2: 50_000, 3: 200}
+    world = World(*(transition(lsn, group=_of(size)) for lsn, size in sizes.items()))
+    world.sink.receipts = MOST
+    assert world.polls(3) == [1, 2, 0]
+    assert world.told == [1, 2, 3]
+    assert world.reported == [[1], [2, 3]]
+
+
 # --- a name that no frame can hold ----------------------------------------------------------
 
 
@@ -321,6 +357,21 @@ def test_receipts_no_frame_can_hold_end_deliver() -> None:
     with pytest.raises(ValueError, match="17 receipts"):
         world.deliverer.poll()
     assert (world.told, world.state()) == ([1], D.FAILED)
+
+
+def test_the_end_of_the_process_in_the_middle_of_a_send_is_no_failed_send() -> None:
+    # SystemExit and the like say nothing about the sink. So nobody is told of a failure, and
+    # nothing holds up the end.
+    world = World(transition(1))
+
+    def sending() -> None:
+        raise SystemExit(3)
+
+    world.sink.sending = sending
+    with pytest.raises(SystemExit):
+        world.deliverer.poll()
+    assert (world.told, world.reports.frames) == ([], [])
+    assert world.state() is D.FOLLOWING
 
 
 # --- a frame that `ingest` blames -----------------------------------------------------------

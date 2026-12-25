@@ -246,6 +246,27 @@ def test_deliver_polls_again_until_a_stop_arrives(
     assert_journaled(journal, config, fired, *resolved)
 
 
+def test_a_stop_asked_in_the_wait_is_followed_by_one_last_poll(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: Path, data: Path, port: Path
+) -> None:
+    fired = appended(config, data, (T, 0.95))
+    handlers: dict[int, Callable[[int, object], object]] = {}
+    resolved: list[int] = []
+
+    def wait(self: threading.Event, _timeout: float) -> bool:
+        assert not resolved, "a wait after the stop"
+        resolved.extend(appended(config, data, (T + 15_000, 0.5)))
+        handlers[signal.SIGTERM](signal.SIGTERM, None)
+        return self.is_set()
+
+    monkeypatch.setattr(threading.Event, "wait", wait)
+    journal = tmp_path / "journal.jsonl"
+    with AnsweringPort(port, Said(NEWS, ack(1)), Said(ack(2))) as peer:
+        monkeypatch.setattr("gregoreo.deliver.compose.connect", peer.connect)
+        assert main(arguments(data, journal, port), on_signal=handlers.__setitem__) == 0
+    assert_journaled(journal, config, *fired, *resolved)
+
+
 def test_a_file_this_writer_did_not_write_is_appended_to(
     tmp_path: Path, config: Path, data: Path, port: Path
 ) -> None:
