@@ -46,6 +46,7 @@ START = 1_796_990_400_000
 TTL = 3 * HOUR
 THRESHOLD = 0.9
 PORTION = 100  # the most notifications in a frame (docs/adr/0083)
+PIECE = 100  # the writes of the audit that `deliver` reads at once
 GONE = "gone"  # the host that fires, and is never heard of again
 
 type Line = tuple[str, str, str, int | None]  # host, the states from and to, the time
@@ -245,18 +246,27 @@ def _lapse(
     assert lines == expected
     assert (ingest.store.owed, ingest.store.problems()) == ((), ())
 
-    # Nothing is left for a start of either. A `deliver` reads the audit once.
+    # Nothing is left for a start of either.
     ingest.again()
     assert (ingest.store.owed, ingest.store.problems()) == ((), ())
+    # A `deliver` reads the audit once, in pieces. For each piece after the first it reads two
+    # records again, to see that the file is the same one: the header, and the last record of
+    # the piece before. Each write here is one record.
+    writes = audit_writes(ingest.data)
     size = (ingest.data / AUDIT).stat().st_size
+    starts = [*writes, size]
+    ends = range(PIECE, len(writes) + 1, PIECE)  # a piece that is full has one after it
+    assert ends, "the audit is one piece"
+    again = sum(starts[0] + starts[end] - starts[end - 1] for end in ends)
     deliver = start()
     assert deliver.poll() == 0
-    assert deliver.ops.audit_read == size
+    at_start = deliver.ops.audit_read
+    assert size <= at_start <= size + again
     assert deliver.poll() == 0
-    each_poll = deliver.ops.audit_read - size
+    each_poll = deliver.ops.audit_read - at_start
     assert each_poll < 1 << 17  # two records at most, however long the audit
     assert len(_lines(journal)) == total
-    entries = [entry for write in audit_writes(ingest.data).values() for entry in write]
+    entries = [entry for write in writes.values() for entry in write]
     delivered = Counter(
         (one.name.lsn, one.name.check, one.name.group)
         for entry in entries
@@ -269,7 +279,9 @@ def _lapse(
         f"\n{total} notifications, {forgotten} of them older than the log:"
         f" {len(portions) * 1_000 / total:.1f} frames and {2_000 * len(portions) / total:.1f}"
         f" syncs of ingest for 1,000; a start reads the audit once, {size:,} B or"
-        f" {size / total:.0f} B a notification, and a poll with nothing new {each_poll:,} B"
+        f" {size / total:.0f} B a notification, and {at_start - size:,} B again for"
+        f" {len(ends)} further pieces (at most {again:,} B); a poll with nothing new"
+        f" {each_poll:,} B"
     )
     assert forgotten > total // 3
 
