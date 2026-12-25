@@ -25,6 +25,7 @@ import pytest
 
 from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
@@ -349,6 +350,9 @@ def test_a_client_behind_the_view_gets_its_delta_first(tmp_path: Path) -> None:
         tick_at(live, clocks, 0)
         old = live.position
         alert(store, B)
+        tick_at(live, clocks, 1)
+        # With nothing overdue there is no event to wait for its delta.
+        assert live.overdue_at(old, -1) == (0, None)
         tick_at(live, clocks, 60)
         # An event at `old` would hold a board its page's facts do not lead to.
         assert live.overdue_at(old, -1) == (-1, None)
@@ -762,3 +766,36 @@ def test_an_overdue_event_and_its_position_are_of_one_moment(tmp_path: Path) -> 
         ticker.join(10)
         assert overtaken == [False]
         assert live.position > at
+
+
+def test_a_client_that_looks_while_the_watch_is_told_waits_for_the_tick(tmp_path: Path) -> None:
+    """The word and its count are two values: a client that saw the one without the other would
+    be sent one crossing twice. The bounded wait can only miss a fault, as above."""
+    answered = threading.Event()
+    overtaken: list[bool] = []
+    answers: list[tuple[int, Event | None]] = []
+
+    with owing(tmp_path / "data") as (store, live, clocks):
+        alert(store, A)
+        tick_at(live, clocks, 0)
+        at = live.position
+        told = clocks.watch.told
+
+        def look() -> None:
+            answers.append(live.overdue_at(at, -1))
+            answered.set()
+
+        client = threading.Thread(target=look, daemon=True)
+
+        def looked_at_while_told(summary: Owed.Summary) -> bool:
+            client.start()
+            overtaken.append(answered.wait(0.05))
+            return told(summary)
+
+        vars(clocks.watch)["told"] = looked_at_while_told
+        tick_at(live, clocks, 60)
+        client.join(10)
+        assert overtaken == [False]
+        [(seen, event)] = answers
+        assert (seen, event and event.kind) == (1, "overdue")
+        assert live.overdue_at(at, seen) == (1, None)
