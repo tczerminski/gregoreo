@@ -67,6 +67,7 @@ The ceilings:
   `ingest` changes it), listed by name: 600 each;
 - the machine that says what is owed, and the one that says for how long the
   oldest has been, listed by name: 600 each;
+- `board_watch.py`, that second machine as `query` keeps it for its board: 600;
 - every module of `deliver`'s hexagon (ADR 0065), listed by name: 600 each;
 - every module of the gateway's hexagon, listed by name: 600 each.
 """
@@ -119,6 +120,8 @@ NEW_MODULES = [
     "gregoreo/facts/domain/owed.py",
     # For how long the oldest has been owed, one machine for the gateway and `query`.
     "gregoreo/facts/domain/owed_watch.py",
+    # That machine as `query` keeps it for its board.
+    "gregoreo/query/application/board_watch.py",
     # deliver's hexagon (ADR 0065).
     "gregoreo/deliver/domain/audit_position.py",
     "gregoreo/deliver/domain/lifecycle.py",
