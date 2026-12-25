@@ -47,19 +47,24 @@ of the oldest one, and `waited_seconds`. An answer with something overdue:
 }
 ```
 
-`deliver` reports nothing yet (its [README](../deliver/README.md)), so today that is the answer
-from 60 seconds after the first alert on, though its journal has the notification.
+While `deliver` runs ([its README](../deliver/README.md)), a notification is owed for well under a
+second as a rule, so an answer like this one says that it does not run, or that it cannot send or report.
 
 #### When something is overdue
 
-1. **Is `deliver` running?** If not, start it. Nothing is lost: what is owed stays owed.
+1. **Is `deliver` running,** with the `--socket` that `ingest` listens on? If not, start it.
+   Nothing is lost: what is owed stays owed. If it ends again, its last line on stderr says why.
 2. **Were very many decided at one LSN,** for example by a drop of thousands of hosts? Then
    `count` falls, and the 503 passes when the last of them is out.
 3. **`deliver` runs, and `oldest_lsn` stays the same:** that one notification cannot go out, though
-   others may. The fact with that LSN in the audit names its check. Remove or change the
-   check in the config and restart `ingest`: the closing of the old version supersedes all that
-   is owed of it, and goes out in its place ([owed.md](../facts/docs/owed.md)). A changed check
-   that fires announces its alert again, as a new notification.
+   others may. Look up the fact with that LSN in the audit. It names the check, unless one sample
+   made several checks decide: they share the LSN, and the one that is stuck is among them. If the
+   entry was lost from the audit, nothing there names it, and `deliver` does not know of it either.
+   Remove the check from the config and restart `ingest`: the closing of the old version
+   supersedes all that is owed of it, and goes out in its place
+   ([owed.md](../facts/docs/owed.md)). A change of the check does the same, and one that then
+   fires announces its alert again, as a new notification. But if the name is too large for a
+   record, a change that keeps the grouping gets stuck again: group by fewer labels.
 
 Exit codes: 0 after SIGTERM or SIGINT, once the request in hand is answered; 2 for unusable
 arguments or an address it cannot have, with one line on stderr; 1 with a traceback for
