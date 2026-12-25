@@ -4,17 +4,18 @@ and its stream re-renders it when an entry can move the board.
 
 Why a module of its own: the derivations (an alert's threshold, whether
 it was told, whether a quarantine holds it; a check's row and its strip's
-axis) are the page's claims, tested against the evidence answers; the
-HTML around them is another job (fragments.py).
+axis; which case what is owed is in) are the page's claims, tested against
+the evidence answers; the HTML around them is another job (fragments.py).
 """
 
 from collections.abc import Callable, Sequence
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from gregoreo.facts.domain.audit import CheckQuarantinedEntry
 from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.status_json import ProblemRow
+from gregoreo.query.application.board_watch import BoardWatch, still_overdue
 from gregoreo.query.application.evidence import (
     CheckAnswer,
     OpenAlert,
@@ -23,13 +24,23 @@ from gregoreo.query.application.evidence import (
     quarantined_since,
     shard,
 )
-from gregoreo.query.application.page_parts import PAGE_ROWS, check_href, timeline_place
+from gregoreo.query.application.facts import LabelsObject, labels_object
+from gregoreo.query.application.page_parts import (
+    PAGE_ROWS,
+    alert_href,
+    check_href,
+    timeline_place,
+)
 from gregoreo.query.application.row_strips import shared_axis
 from gregoreo.query.application.strips import history_spans
+from gregoreo.query.domain.episodes import group_key
 from gregoreo.query.domain.shard_view import ShardView
 
 type Definition = Callable[[str], Check.Definition | None]
 """An identity's definition, None when not recorded (Explorer.definition)."""
+
+type OwedCase = Literal["failed", "waiting", "overdue"]
+"""What the page says of the notifications owed (`board_model` decides it)."""
 
 
 class BoardAlert(OpenAlert):
@@ -37,6 +48,7 @@ class BoardAlert(OpenAlert):
 
     threshold: float | None
     sent: bool
+    told: Literal["sent", "owed", "not sent"]
     quarantined: bool
 
 
@@ -52,6 +64,16 @@ class CheckRow(TypedDict):
     sent: int
 
 
+class OldestOwed(TypedDict):
+    """The oldest notification owed, as `#problems` names it: `group` is None for a
+    removed check's closing, `href` its alert's page, or its check's without one."""
+
+    check: str
+    group: LabelsObject | None
+    lsn: int
+    href: str
+
+
 class BoardModel(TypedDict):
     """What the board's sections show (`board_model`). Not an HTTP answer, but
     read by the renderers as the answers are, so typed as they are (facts.py)."""
@@ -61,6 +83,9 @@ class BoardModel(TypedDict):
     alerts: list[BoardAlert]
     problems: list[tuple[ProblemRow, Problem, str, int]]
     owed: int
+    owed_case: OwedCase | None
+    oldest: OldestOwed | None
+    overdue_since: int | None
     newest: int | None
     checks: list[CheckRow]
 
@@ -76,13 +101,21 @@ def threshold_of(definition: Check.Definition | None) -> float | None:
     return None if definition is None else definition["threshold"]
 
 
-def board_alerts(view: ShardView, answer: ShardAnswer, definition: Definition) -> list[BoardAlert]:
+def board_alerts(
+    view: ShardView, answer: ShardAnswer, definition: Definition, *, waiting: bool
+) -> list[BoardAlert]:
     """Each open alert, as the answer has it, with what its row shows: its
     identity's threshold (None when not recorded), whether it was
     sent (`ShardView.unsent` has none of its decisions, the rule
     every page says it by), and whether a quarantine holds it
     (`quarantined`, evidence.py's `quarantined_since`). The same derivations as its
     alert page's, so a row and its page never disagree.
+
+    `told` is what the row says of it: as `sent`, but while what is owed
+    waits (`waiting`), an alert with a decision owed is "owed". Only here: the
+    other pages are not patched live, and would go on saying "owed" after the
+    wait turned overdue. An alert a quarantine superseded is "not sent" at once:
+    nobody will be told of it.
 
     The cost: both are derived per open alert on every board delta (a walk of
     the episode's facts), not kept per LSN. Options were caching them by the
@@ -94,11 +127,14 @@ def board_alerts(view: ShardView, answer: ShardAnswer, definition: Definition) -
     """
     out: list[BoardAlert] = []
     for alert, episode in zip(answer["open_alerts"], view.open_alerts(), strict=True):
+        sent = not view.unsent(episode)
+        owed = waiting and bool(view.owed_decisions(episode))
         out.append(
             {
                 **alert,
                 "threshold": threshold_of(definition(alert["identity"])),
-                "sent": not view.unsent(episode),
+                "sent": sent,
+                "told": "sent" if sent else "owed" if owed else "not sent",
                 "quarantined": quarantined_since(episode) is not None,
             }
         )
@@ -141,15 +177,21 @@ def listed_from(view: ShardView) -> int:
 
 
 def board_model(
-    view: ShardView, definition: Definition = unknown, newest: int | None = None
+    view: ShardView,
+    definition: Definition = unknown,
+    newest: int | None = None,
+    overdue: BoardWatch.Overdue | None = None,
 ) -> BoardModel:
     """What the board's sections show (all but the timeline), as of the view's
     LSN: the shard answer, the open alerts' rows, each open problem with its
     answer, its fact (for its wall time) and where that fact is, the page
     and its place in its audit write (`_fact_place`, where its banner
-    links), the notifications owed, the checks' rows, and `newest`, the
-    newest sample time the log holds (where an open alert's firing ends;
-    None: not said)."""
+    links), the notifications owed, their case and the oldest of them (both
+    None when nothing is owed), since when that one is overdue (None in
+    the other cases), the checks' rows, and `newest`, the newest sample time
+    the log holds (where an open alert's firing ends; None: not said).
+    `overdue` is the board watch's overdue word, counted only while it is about
+    the view's own oldest."""
 
     def _fact_place(problem: Problem) -> tuple[str, int]:
         """Where a problem's opening fact is, which its banner links to: the page
@@ -180,8 +222,44 @@ def board_model(
             if isinstance(entry, CheckQuarantinedEntry) and entry.lsn == problem.id
         )
 
+    def _oldest() -> OldestOwed | None:
+        """The oldest notification owed, linked to its alert's page when an episode
+        holds it. A removed check's closing is of every group at once, and an OK can
+        be of an alert the audit never saw open: neither has an alert's page, so
+        they link to their check's."""
+        if (oldest := view.oldest_owed()) is None:
+            return None
+        name, opening = oldest
+        href = (
+            check_href(name.check)
+            if name.group is None or opening is None
+            else alert_href(name.check, group_key(name.group), opening)
+        )
+        return {
+            "check": name.check,
+            "group": None if name.group is None else labels_object(name.group),
+            "lsn": name.lsn,
+            "href": href,
+        }
+
     answer = shard(view)
-    alerts = board_alerts(view, answer, definition)
+    oldest = _oldest()
+    # The case of what is owed, decided here and only here; the renderers read it.
+    # A failed delivery comes first: its banner counts what is owed and says why, and a
+    # second one would tell one outage twice. Then the board watch's overdue word, if it
+    # is still about the view's oldest. Options were each renderer deciding from that
+    # and the problems (the line, the header and the alerts' cells could disagree), or a
+    # case kept from one render to the next (state, which a fresh page has not got).
+    overdue = still_overdue(view, overdue)
+    failed = any(problem.kind == "delivery_failed" for problem in view.problems())
+    case: OwedCase | None
+    if oldest is None:
+        case = None
+    elif failed:
+        case = "failed"
+    else:
+        case = "waiting" if overdue is None else "overdue"
+    alerts = board_alerts(view, answer, definition, waiting=case == "waiting")
     return {
         "lsn": view.lsn,
         "shard": answer,
@@ -191,6 +269,9 @@ def board_model(
             for row, problem in zip(answer["problems"], view.problems(), strict=True)
         ],
         "owed": view.owed(),
+        "owed_case": case,
+        "oldest": oldest,
+        "overdue_since": overdue.since if overdue and case == "overdue" else None,
         "newest": newest,
         "checks": check_rows(view, alerts, definition),
     }

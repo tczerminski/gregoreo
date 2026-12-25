@@ -31,6 +31,8 @@ series_problem  # Reader's key: why following the series stopped
 poller_failure  # Reader's key: why the poller stopped
 audit_doubt  # Reader's key: a doubt about audit.log, not yet a problem
 series_doubt  # Reader's key: a doubt about the series, not yet a problem
+owed_case  # BoardModel's key: what the page says of the notifications owed
+overdue_since  # BoardModel's key: since when the oldest notification owed is overdue
 
 # Test seams: documented public hooks a test needs to drive or observe
 # behaviour deterministically, which no expectation held in the test can

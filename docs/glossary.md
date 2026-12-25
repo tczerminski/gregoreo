@@ -774,6 +774,14 @@ to nobody). A delivery too big for a record is cut by its receipts into parts, a
 only the final one (`last`) delivers the notification.
 → [`delivery.py`](../gregoreo/facts/domain/delivery.py)
 
+**Delivery overdue (`data-overdue`).** The status page's banner while what is owed is
+*overdue* and no *delivery problem* is open: how many notifications are owed, since when the
+oldest has been the oldest for this `query`, and which one it is, with a link to its alert's
+page, or to its check's when it has none. No fact opened it, so it is not a *problem*, and
+`/api/shard` lists none; the header counts it all the same, since the header counts what the
+board shows as wrong.
+→ `query/application/banners.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
 **Delivery problem (`DeliveryFailed`, `DeliveryRestored`).** Facts written
 when a delivery of something *owed* fails and no such problem is open, and
 when any delivery is accepted while one is (or a start owes nothing); only the
@@ -1352,7 +1360,9 @@ quarantine takes an alert off what is owed, and nobody was told of it. *Sent*
 otherwise, whether delivery fails or not. An earlier decision that a closing
 superseded does not count. `ShardView.unsent` answers with the LSNs of the
 decisions, which a marble diagram marks `✗`; a page says "not sent ✗", and the
-status page "sent ✓" of an open alert that is, and "n of m sent" of a check's.
+status page "sent ✓" of an open alert that is, and "n of m sent" of a check's. The status
+page alone says "owed" in place of "not sent ✗" while the *owed case* is `waiting` and a
+decision of the alert is *owed*.
 → [`query/domain/shard_view.py`](../gregoreo/query/domain/shard_view.py), [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Notification (`Notification`).** What `ingest` owes until it is reported delivered: an
@@ -1418,9 +1428,10 @@ the LSN of the oldest one's fact: what OWED tells a client of the *ingest port*.
 `audited` applies the audit's entries to it. `ingest` keeps what it owes in it
 (`store.owed`, in the order of sending, and `Snapshot.owed`, so a restart still
 owes them). `query` folds it from the audit, and so does `deliver`.
-In `query` it is the count of the failing delivery's banner (`ShardView.owed`;
+In `query` it is the count the status page shows (`ShardView.owed`;
 `N notifications owed`, `data-owed`), and an episode with a decision owed
-(`ShardView.owed_decisions`) is *not sent*. While it runs, `deliver` also takes out what `ingest` acknowledged or refused, before the audit
+(`ShardView.owed_decisions`) is *not sent*. The oldest owed is the first decided
+(`ShardView.oldest_owed`; `OldestOwed` on the page). While it runs, `deliver` also takes out what `ingest` acknowledged or refused, before the audit
 shows it or without its ever doing so.
 → [`facts/domain/owed.py`](../gregoreo/facts/domain/owed.py), [gregoreo/facts/docs/owed.md](../gregoreo/facts/docs/owed.md), [ADR 0082](adr/0082-delivered-names-its-notifications.md)
 
@@ -1480,6 +1491,11 @@ oldest notification owed is *overdue*: the LSN of the one it judged (`oldest`) a
 at which this `query` first saw it as the oldest (`since`), which is not when it was decided.
 It holds only while the `ShardView`'s oldest is that same one; `still_overdue` drops it
 otherwise. → `query/application/board_watch.py`
+
+**Owed case (`board.OwedCase`).** What the status page says of the notifications *owed*, one of
+three; none when nothing is owed. `failed`: a *delivery problem* is open, and its banner counts
+them. `waiting`: a quiet line counts them. `overdue`: the *delivery overdue* banner does.
+`board_model` decides it. → [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Pager (`page_parts.pager`, `nav.pager`).** Under each of a check
 page's lists that grow with history, its series, its episodes and its
@@ -1579,7 +1595,7 @@ last (no hash for the log's first segment): the oldest link of the chain,
 anchored though the segment before it is gone or not read.
 → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md), amendment
 
-**Problem banner (`fragments.problems_section`).** The status page's first
+**Problem banner (`banners.problems_section`).** The status page's first
 section, under its path: one banner per open problem, with its impact
 (`data-owed`: how many notifications are *owed* while delivery fails;
 `data-quarantined`: the open alerts a quarantine holds, counted from the rows
@@ -1587,7 +1603,7 @@ the page lists below it),
 its age with its clock, its error, and a link that lands on its fact. A
 log the reader can't read is a banner too (`fragments.log_banner`,
 `data-problem="log_unreadable"`), after them, carried by the `reader`
-event.
+event. The *delivery overdue* banner stands last in the section and is not one of these.
 → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
 **Problem (`/status`).** Something that keeps gregoreo from doing its job,

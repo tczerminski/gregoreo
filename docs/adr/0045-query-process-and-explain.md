@@ -26,7 +26,9 @@
   owed is folded with `ingest`'s own machine, with an outage or without
   ("Notifications owed"). Amended 2026-12-25: the icon sprite's three
   renamed symbols hold their shapes, its version carries its bytes' hash,
-  and its Feather icons are all named ("The vendored files").
+  and its Feather icons are all named ("The vendored files"). Amended
+  2026-12-25: the status page says what is owed when no delivery problem is
+  open ("What the status page says of what is owed").
 - Date: 2026-12-14
 - Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
   query process exists: its first cut explains alerts; PromQL is still
@@ -725,7 +727,7 @@ tells the truth about the model.
   read is a banner too, right after them (`log_unreadable`), carried by
   the reader's own event. Then the open alerts, the page's whole width
   (each with its value against its threshold, since when, how long it
-  has fired so far, and "sent ✓" or "not sent ✗"), and under them, side
+  has fired so far, and "sent ✓", "owed" or "not sent ✗"), and under them, side
   by side where the screen holds both, a checks table (a row per check:
   its state as a badge with its count of open alerts, its history strip,
   how many of its open alerts were sent) and the shard timeline,
@@ -1059,6 +1061,43 @@ apart by group and opening LSN, since two groups' episodes can open at
 one LSN. A delta costs what `Owed` costs for one fact: O(1), and for a removal or
 a quarantine what is owed of its check. The view holds one entry per
 notification owed, as `ingest` does.
+
+**What the status page says of what is owed** (amended 2026-12-25). A `deliver`
+that does not run reports no failure, so no delivery problem opens, and the page
+said "no open problems" for as long as nobody was told of anything. Decided: the
+page says what is owed in one of three cases, or nothing when nothing is owed.
+
+| what is owed | when | under the problems | the header | an open alert with a decision owed |
+|---|---|---|---|---|
+| failed | a delivery problem is open | nothing more: its banner counts what is owed | counts the problem | "not sent ✗" |
+| waiting | no delivery problem, and the oldest is not overdue | a quiet line, "2 notifications owed", linked to the oldest | says nothing of it | "owed" |
+| overdue | no delivery problem, and the oldest has been the oldest for 60 s or more | a banner, "delivery overdue": how many, since when, which is the oldest | counts one more | "not sent ✗" |
+
+An alert that a quarantine superseded is "not sent ✗" in every case: it is owed no
+more, and nobody will be told of it.
+
+- **Why a quiet line first.** Every notification is owed for a moment, until its
+  delivery is recorded. A banner from the first moment would come and go with each
+  alert, and teach a reader to pass over banners. Nothing at all would leave a page
+  that says "not sent" on a row and never why.
+- **Why a failed delivery comes first.** Its banner counts the same notifications and
+  has the error. A second banner would tell one outage twice.
+- **Why the header counts an overdue delivery**, though no fact opened it and
+  `/api/shard` lists no problem for it: the header counts what the board shows as
+  wrong, and "no problems" above that banner would deny it. The banner has
+  `data-overdue` and no `data-problem`, so the banners with `data-problem` still match
+  the answer's problems, but for the reader's own (`log_unreadable`).
+- **Why only the status page says "owed".** Its stream patches it when the wait turns
+  overdue. A check's page and an alert's page are not patched live: an "owed" there
+  would stay on the screen after it stopped being true, so they say "not sent ✗" from
+  the start, which is true in every case.
+
+The case is decided in one place (`board.board_model`), from the view and from what the
+process's own watch last judged (`BoardWatch`). That judgement counts only while it is
+about the view's own oldest (`still_overdue`): the view may have moved on since. Options
+were each renderer deciding for itself (the line, the header and the rows could then
+disagree) or this. The oldest links to its alert's page; a removed check's closing, and
+a decision of an alert the audit never saw open, have none and link to their check's.
 
 **Durations: FIRING only, on the data clock.** An open alert's row and a
 check page's episode say how long it fired (`firing 4 min so far`,

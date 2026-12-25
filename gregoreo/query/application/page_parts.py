@@ -275,10 +275,10 @@ def clock_text(at: int) -> str:
     return iso_time(at)[11:19]
 
 
-def time_html(at: int | None, clock: str | None) -> str:
+def time_html(at: int | None, clock: str | None, meaning: str | None = None) -> str:
     """A time on screen: HH:MM:SS, its zone (UTC) and its clock's word, the
-    whole ISO time and the clock's meaning in its title; "—" for a fact
-    with no time.
+    whole ISO time and the clock's meaning in its title (`meaning`, for a time
+    that is not a fact's); "—" for a fact with no time.
 
     Why UTC, labelled, and not the reader's zone: a stream's delta is the
     same markup whoever reads it (`delta_fragments` renders it once, for
@@ -291,10 +291,10 @@ def time_html(at: int | None, clock: str | None) -> str:
     if at is None or clock is None:
         return '<span class="sub" title="no time of its own">—</span>'
     iso = iso_time(at)
-    meaning = CLOCKS.get(clock, clock)
+    said = CLOCKS.get(clock, clock) if meaning is None else meaning
     return (
         f'<time data-clock="{esc(clock)}" datetime="{esc(iso)}"'
-        f' title="{esc(iso)} · {esc(meaning)}">'
+        f' title="{esc(iso)} · {esc(said)}">'
         f"{icon(CLOCK_ICONS.get(clock, 'clock'))}{esc(clock_text(at))} UTC {esc(clock)}</time>"
     )
 

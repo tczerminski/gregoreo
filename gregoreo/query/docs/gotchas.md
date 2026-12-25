@@ -480,7 +480,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   a `deliver` that does not run reports no failure, so none is open. That it waited too long is the
   gateway's judgement, by its own clock, and no fact in the log.
 - **What to do:** watch `/status`, not the board, for whether alerts go out.
-- **Where:** `problems_section` in `gregoreo/query/application/fragments.py`, ADR
+- **Where:** `problems_section` in `gregoreo/query/application/banners.py`, ADR
   [0038](../../../docs/adr/0038-problems-are-facts.md).
 
 ### A firing duration moves only when a sample arrives
@@ -821,7 +821,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **The fix:** the board model reads each problem's fact's place from the
   view (`board.board_model`'s `_fact_place`: a quarantine among its check's facts, a
   failing delivery on the timeline), and the banner links to it.
-- **Where:** `gregoreo/query/application/board.py`, `fragments.problems_section`;
+- **Where:** `gregoreo/query/application/board.py`, `banners.problems_section`;
   `tests/test_fact_ids.py`.
 
 ### A failing delivery's banner can link off the status page
