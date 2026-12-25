@@ -350,7 +350,7 @@ FAILED = ReportedDeliveryFailed((ReportedFailure(hot(3), 5_000, EIO),))
         ([], [OUT, FAILED]),
         ([(Refusal(2, 13, "not owed"),), (Refusal(1, 12, "too large"),)], [OUT, FAILED]),
         ([(), None], [OUT, FAILED]),
-        # One deadline for both: a first frame that nobody answered may have used it up.
+        # The process is about to end, and each try may take the whole deadline.
         ([None], [OUT]),
     ],
     ids=["accepted", "refused", "the failure unanswered", "nothing answered"],
