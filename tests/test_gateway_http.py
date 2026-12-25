@@ -4,7 +4,8 @@ of the samples.
 Real requests to a real server, which reports to a real store behind a `PortServer`, all on
 the test's own thread (tests/gateway_serving.py). What was written is read back from the
 log. The words of a refusal of `ingest`'s own are those tests/test_refusal_answers.py
-holds for the same samples; the words about a body are written out here.
+holds for the same samples; the words about a body are written out here. How much of a body
+is read, by its `Content-Length`, is tests/test_gateway_lengths.py's.
 """
 
 import random
@@ -21,7 +22,7 @@ from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.domain.checks import Alert, AlertChanged, Check
 from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from tests.gateway_peers import Served
-from tests.gateway_serving import SNAPPY, TEXT, WRITE, ZSTD, Front, Reply, message
+from tests.gateway_serving import SNAPPY, TEXT, WRITE, ZSTD, Front
 from tests.port_client import socket_directory
 from tests.port_serving import written
 from tests.rw_reference import encode_write_request
@@ -457,72 +458,6 @@ def test_another_form_is_told_before_a_missing_encoding(front: Front) -> None:
     assert front.write(TWO, {"Content-Type": "application/json"})[0] == 415
 
 
-@pytest.mark.parametrize("target", [TEXT, WRITE])
-@pytest.mark.parametrize(
-    "length",
-    ["many ", "-1", "1.5", "", "1_0", "+8", "1 0", "0xa", "9" * 20, "0" * 19 + "5"],
-    ids=lambda length: length or "empty",
-)
-def test_a_length_that_is_not_a_size_is_400(
-    served: Served, front: Front, target: str, length: str
-) -> None:
-    # 1 to 19 ASCII digits. Python's `int` also takes `1_0` and `+8`, and refuses more than
-    # 4,300 digits; no body needs 20. The body is of a length that a server which takes one of them reads.
-    reply = front.ask("POST", target, b"#" * 10, SNAPPY | {"Content-Length": length})
-    assert reply.said == (400, f"Content-Length {length!r} is not a size\n")
-    assert served.connects == 0
-
-
-@pytest.mark.parametrize("target", [TEXT, WRITE])
-def test_a_length_in_other_digits_is_400(served: Served, front: Front, target: str) -> None:
-    # The byte B2 is a superscript two as http.server reads a header: a digit to
-    # `str.isdigit`, and no number to `int`.
-    sent = message("POST", target, b"", SNAPPY | {"Content-Length": "two"}).replace(b"two", b"\xb2")
-    assert Reply.read(front.exchange(sent)).status == 400
-    assert served.connects == 0
-
-
-@pytest.mark.parametrize(
-    ("before", "after", "status"),
-    [(b" \t", b"", 204), (b"", b"\t ", 204), (b"", b"\xa0", 400), (b"", b"\x0b", 400)],
-    ids=["before", "after", "no-break-space", "vertical-tab"],
-)
-def test_blanks_may_stand_around_a_length(
-    served: Served, front: Front, before: bytes, after: bytes, status: int
-) -> None:
-    # HTTP allows a space and a tab there, and nothing else that Python takes for a blank.
-    sent = message("POST", TEXT, b'cpu{host="a"} 1 10\n')
-    padded = sent.replace(b"Length: 19", b"Length: " + before + b"19" + after)
-    assert padded != sent
-    assert Reply.read(front.exchange(padded)).status == status
-    assert written(served.store) == ([("a", 10, 1.0)] if status == 204 else [])
-
-
-# Another path too: every body is read before the path is looked at.
-@pytest.mark.parametrize("target", [TEXT, WRITE, "/other"])
-def test_a_missing_length_is_400(served: Served, front: Front, target: str) -> None:
-    sent = f"POST {target} HTTP/1.0\r\nContent-Encoding: snappy\r\n\r\n".encode()
-    assert Reply.read(front.exchange(sent)).said == (400, "Content-Length is required\n")
-    assert served.connects == 0
-
-
-@pytest.mark.parametrize("length", [MAX_BODY + 1, 10**19 - 1])
-@pytest.mark.parametrize("target", [TEXT, WRITE, f"{WRITE}?get_vm_proto_version=1", "/other"])
-def test_a_body_over_the_limit_is_413_and_not_read(
-    served: Served, front: Front, target: str, length: int
-) -> None:
-    # None of it is sent: a server that read it would wait.
-    reply = front.ask("POST", target, b"", SNAPPY | {"Content-Length": str(length)})
-    assert reply.said == (413, f"body of {length} bytes, limit is {MAX_BODY}\n")
-    assert served.connects == 0
-
-
-def test_a_body_at_the_limit_is_read(served: Served, front: Front) -> None:
-    line = b'cpu{host="a"} 1 10\n'
-    assert front.text(line + b"#" * (MAX_BODY - len(line))) == (204, "")
-    assert written(served.store) == [("a", 10, 1.0)]
-
-
 def _bomb() -> bytes:
     """64 MiB and a byte of zeros in a few KiB, as the frame's header says."""
     compressor = zstandard.ZstdCompressor().compressobj(size=MAX_DECOMPRESSED + 1)
@@ -576,33 +511,7 @@ def test_a_body_that_decodes_to_the_limit_is_written(
     assert written(served.store) == [("a", 10, 0.5)]
 
 
-# --- a body cut short, and other paths -------------------------------------------------------
-
-
-LINE = b'cpu{host="a"} 1 10\n'
-
-
-@pytest.mark.parametrize(
-    ("target", "came"),
-    [
-        pytest.param(TEXT, LINE, id="text"),
-        pytest.param(WRITE, encode_write_request([_host("a", (10, 0.5))]), id="remote-write"),
-        pytest.param(TEXT, b"", id="text-to-nothing"),
-        pytest.param(WRITE, b"", id="remote-write-to-nothing"),
-        pytest.param(f"{WRITE}?get_vm_proto_version=1", b"", id="to-vmagent-s-probe"),
-    ],
-)
-def test_a_body_cut_short_is_a_dropped_connection_and_nothing_is_written(
-    served: Served, front: Front, target: str, came: bytes
-) -> None:
-    # What came of the text is whole lines: a server that made do with them would write
-    # them. Of nothing it would make an empty request, a 204, or the probe, a 200: a 2xx
-    # for samples that never came. A 400 would have a sender drop the batch, and a dropped
-    # connection resend it.
-    sent = message("POST", target, came, SNAPPY | {"Content-Length": "100"})
-    assert front.exchange(sent, finish=True) == b""
-    assert served.connects == 0
-    assert front.text(LINE) == (204, "")
+# --- other paths ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
