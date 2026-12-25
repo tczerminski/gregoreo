@@ -64,6 +64,13 @@ def data(tmp_path: Path) -> Path:
     return directory
 
 
+@pytest.fixture
+def short() -> Iterator[Path]:
+    """A directory for sockets, whose path leaves room for a name."""
+    with socket_directory() as directory:
+        yield directory
+
+
 def tree(path: Path) -> list[tuple[str, int, int]]:
     """Every entry under `path` with its size and mode: what a refusal must leave as is."""
     return sorted(
@@ -87,6 +94,44 @@ def refused(capsys: pytest.CaptureFixture[str], argv: list[str], code: int = 2) 
 
 def ingest_argv(config: Path, data: Path) -> list[str]:
     return ["ingest", "--config", str(config), "--data", str(data), "--port", "0"]
+
+
+# --- The command line: the port's socket is the only way in ----------------------
+
+
+@pytest.mark.parametrize(
+    ("given", "named"),
+    [
+        ([], "--socket"),
+        (["--socket", "port", "--port", "0"], "--port"),
+        (["--socket", "port", "--host", "127.0.0.1"], "--host"),
+    ],
+    ids=["no socket", "a port", "a host"],
+)
+def test_ingest_listens_on_a_socket_and_nothing_else(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config: Path,
+    data: Path,
+    short: Path,
+    given: list[str],
+    named: str,
+) -> None:
+    # Not a default path, nor an option taken and ignored: a sender still pointed at the
+    # HTTP `ingest` had would find nobody there, and `ingest` would not have said why.
+    monkeypatch.chdir(short)
+    before = tree(tmp_path)
+    argv = ["ingest", "--config", str(config), "--data", str(data), *given]
+    with pytest.raises(SystemExit) as ended:
+        # Told to stop as it installs its handlers, should it start all the same.
+        main(argv, on_signal=lambda number, handler: handler(number, None))
+    assert ended.value.code == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert [line.partition(":")[0] for line in err.splitlines()].count("usage") == 1
+    assert named in err.splitlines()[-1]  # the one line that says what is wrong
+    assert (tree(tmp_path), tree(short)) == (before, [])
 
 
 # --- Refusals before binding: one line naming the path, exit 2, nothing created --
@@ -840,13 +885,6 @@ def test_an_os_error_after_binding_is_not_a_usage_error(
 
 
 # --- The port's socket ----------------------------------------------------------
-
-
-@pytest.fixture
-def short() -> Iterator[Path]:
-    """A directory for sockets, whose path leaves room for a name."""
-    with socket_directory() as directory:
-        yield directory
 
 
 def _cannot_listen(capsys: pytest.CaptureFixture[str], config: Path, data: Path, path: Path) -> str:

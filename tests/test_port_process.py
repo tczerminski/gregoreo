@@ -30,6 +30,7 @@ from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.ingest.application.config import load_config
 from tests.ingest_process import GREGOREO, Gateway, IngestProcess, run_ingest
 from tests.port_client import PortClient, Reporter, StreamOver, labelled, socket_directory
+from tests.proc import other_sockets, sockets
 from tests.rw_reference import encode_write_request
 from tests.stores import disk_events
 from tests.test_end_to_end import (
@@ -243,6 +244,28 @@ def test_the_gateway_and_another_client_write_the_same_series_and_kills_repeat_a
     expected_samples = [(start + step, value(step)) for step in range(written)]
     assert found == {ids[host]: expected_samples for host in hosts}
     assert max(int(p.stem) for p in (data / "wal").glob("*.seg")) > 0, "the log never rolled"
+
+
+def test_ingest_holds_no_socket_but_the_port_s(tmp_path: Path, config: Path) -> None:
+    # Asked as it takes samples and compacts, not only once it has started: a socket may be
+    # opened late. The gateway has one of TCP, which the same question must find.
+    (config / "shard.json").write_text(json.dumps({"segment_size": 1024}))
+    data, t = _data(tmp_path), _now()
+    with Gateway() as gateway:
+        assert gateway.listening()
+        ingest = IngestProcess(config, data, gateway.path)
+        try:
+            with PortClient.connected(gateway.path) as client:
+                for n in range(100):
+                    assert client.report(labelled(t + n, "a", value=float(n))).refused == ()
+                    assert other_sockets(ingest.proc.pid) == set()
+                assert sockets(ingest.proc.pid) == 2  # the listener, and this client
+            assert other_sockets(gateway.proc.pid) != set()
+            assert ingest.address == str(gateway.path)
+            assert ingest.terminate() == 0
+        finally:
+            killed(ingest)
+    assert list((data / "wal").glob("*.col")), "nothing was compacted"
 
 
 def test_a_flood_of_connections_leaves_the_log_its_descriptors(

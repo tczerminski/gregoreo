@@ -1,4 +1,4 @@
-"""The per-process layout, held as thirteen rules over the imports and the files.
+"""The per-process layout, held as fourteen rules over the imports and the files.
 
 gregoreo is one directory per process (docs/adr/0065): `facts/`, the shared
 language, every process imports and that imports none of them; the
@@ -115,6 +115,10 @@ the tree (so `from gregoreo.ingest import infrastructure` is an import of
     `asyncio` (`THREADED`), and none calls `to_thread` or
     `run_in_executor`. A thread a library starts by itself is not seen
     here; tests/test_one_thread.py counts those of the running process.
+14. The ingest port is the only way into `ingest`: no module under
+    `gregoreo/ingest/` imports `http`, `urllib` or `socketserver`
+    (`HTTP`). A socket it opens by hand is not seen here;
+    tests/test_port_process.py reads those of the running process.
 
 A directory is reported once, for the first of rules 1 and 10 it breaks
 (a ghost is no package either); an import, once for each rule it breaks.
@@ -155,6 +159,7 @@ RULES = {
     11: "a term is defined only in the root glossary",
     12: "ingest does not know the .col format",
     13: "ingest and the gateway have one thread each",
+    14: "ingest speaks no HTTP",
 }
 
 # The modules that wire adapters into their process.
@@ -217,6 +222,8 @@ COL_ALLOWED = {
 ONE_THREAD = ("ingest", "gateway")
 # What starts a thread or a pool, or is of use only between threads.
 THREADED = ("threading", "queue", "concurrent", "multiprocessing", "asyncio")
+# What serves or asks over HTTP (rule 14).
+HTTP = ("http", "urllib", "socketserver")
 
 
 def violations(root: Path = ROOT) -> list[str]:
@@ -252,6 +259,7 @@ def violations(root: Path = ROOT) -> list[str]:
         *_glossary(root),
         *_col(modules, targets),
         *_threads(sources),
+        *_http(sources),
     ]
 
 
@@ -529,6 +537,17 @@ def _threads(sources: dict[str, str]) -> list[str]:
     return wrong
 
 
+def _http(sources: dict[str, str]) -> list[str]:
+    """Rule 14: `ingest` imports no module of HTTP."""
+    return [
+        _line(name, f"imports {target!r}", 14)
+        for name, source in sources.items()
+        if _under(name, "gregoreo.ingest")
+        for target in imports(source, name)
+        if target.split(".")[0] in HTTP
+    ]
+
+
 # --- the package -----------------------------------------------------------------
 
 
@@ -549,7 +568,7 @@ def test_every_module_of_the_package_is_scanned() -> None:
         "gregoreo.gateway.application.ingest_stream",
         "gregoreo.gateway.compose",
         "gregoreo.ingest.adapters.port.port_server",
-        "gregoreo.ingest.adapters.remote_write.http_ingest",
+        "gregoreo.ingest.adapters.port.serving",
         "gregoreo.query.application.live_shard",
         "gregoreo.query.domain.shard_view",
         "gregoreo.verify",
@@ -1417,3 +1436,21 @@ def test_a_process_of_one_thread_hands_no_work_to_another(tmp_path: Path, proces
 
 def test_another_process_may_have_threads(tmp_path: Path) -> None:
     assert _lines(tmp_path, {"gregoreo/query/x.py": "import threading\n"}) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [
+        ("from http.server import HTTPServer\n", "http.server"),
+        ("def f():\n    import http.client\n", "http.client"),
+        ("from urllib.parse import parse_qs\n", "urllib.parse"),
+        ("import socketserver\n", "socketserver"),
+    ],
+)
+def test_ingest_imports_nothing_of_http(tmp_path: Path, source: str, target: str) -> None:
+    files = {
+        **GATEWAY,
+        "gregoreo/ingest/adapters/port/x.py": source,
+        "gregoreo/gateway/adapters/http/x.py": source,  # HTTP is the gateway's
+    }
+    assert _lines(tmp_path, files) == [_import("gregoreo.ingest.adapters.port.x", target, 14)]

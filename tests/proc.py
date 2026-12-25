@@ -31,6 +31,21 @@ def threads(pid: int) -> int:
 
 
 def sockets(pid: int) -> int:
+    return len(_inodes(pid))
+
+
+def other_sockets(pid: int) -> set[str]:
+    """The inodes of its sockets that are no Unix sockets.
+
+    Told by what they are not: /proc/<pid>/net/tcp lists no socket that is neither bound
+    nor connected yet."""
+    held = _inodes(pid)
+    table = Path(f"/proc/{pid}/net/unix").read_text().splitlines()[1:]
+    return held - {line.split()[6] for line in table}
+
+
+def _inodes(pid: int) -> set[str]:
+    """Of the sockets among its descriptors."""
     directory = f"/proc/{pid}/fd"
     links = []
     for fd in os.listdir(directory):
@@ -38,4 +53,4 @@ def sockets(pid: int) -> int:
             links.append(os.readlink(f"{directory}/{fd}"))
         except FileNotFoundError:
             continue  # closed since it was listed
-    return sum(link.startswith("socket:") for link in links)
+    return {link[len("socket:[") : -1] for link in links if link.startswith("socket:")}

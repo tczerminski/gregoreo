@@ -275,11 +275,9 @@ def _sample(instance: str, timestamp: int, value: float) -> tuple[dict[str, str]
 
 
 def test_an_empty_store_s_view() -> None:
-    # No checks, so not even a ConfigApplied: the log holds its first
-    # segment's snapshot only, at LSN 0, the newest durable thing it knows.
+    # What the port tells a client, and no more: where the log stands is not in it.
     view = _store(MemoryMedium(), [], Notifier()).status_view()
-    assert view == StatusView(0, (), MappingProxyType({}), 0, None)
-    assert render_status(view) == (200, b'{"status": "ok", "durable_lsn": 0, "problems": []}\n')
+    assert view == StatusView((), MappingProxyType({}), 0, None)
 
 
 def test_a_new_store_with_checks_is_at_its_config() -> None:
