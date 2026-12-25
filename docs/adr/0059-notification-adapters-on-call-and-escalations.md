@@ -1,6 +1,6 @@
 # 59. Notification adapters, on-call schedules, overrides and escalations
 
-- Status: Accepted (direction; not implemented yet); amended by [0063](0063-on-call-lines-and-their-invariants.md) (lines, invariants, acknowledgement); amended by [0065](0065-one-directory-per-process.md) (adapters at `gregoreo/deliver/adapters/<name>/`; `deliver` exists, with a journal)
+- Status: Accepted (direction; not implemented yet); amended by [0063](0063-on-call-lines-and-their-invariants.md) (lines, invariants, acknowledgement); amended by [0065](0065-one-directory-per-process.md) (adapters at `gregoreo/deliver/adapters/<name>/`; `deliver` exists, with a journal); amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): `ingest` has no notifier
 - Date: 2026-12-17
 - Builds on: [0032](0032-serve-and-query-are-separate-processes.md)
   (`deliver` is its own process and owns delivery; adapter dependencies
@@ -142,3 +142,8 @@ stack).
   now.
 - Nothing here is built: no adapter, no schedule, no escalation.
   `deliver` itself is not yet a process.
+
+## Amended 2026-12-25: `ingest` has no notifier
+
+"`ingest`'s notifier today is `Refusing`" no longer holds: `ingest` sends nothing (ADR
+[0032](0032-serve-and-query-are-separate-processes.md)). The adapters are `deliver`'s, as decided here.

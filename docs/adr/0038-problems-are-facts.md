@@ -8,7 +8,8 @@
   through the gateway; amended 2026-12-25: through the gateway only;
   amended 2026-12-25: `DeliveryFailing` is now `DeliveryFailed`;
   amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md): when the
-  delivery problem closes
+  delivery problem closes;
+  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): no rounds, so an owed alert is no problem
 - Date: 2026-12-11
 - Refines: [0007](0007-quarantine.md) (a quarantine is now written in the
   log, and replay obeys it), [0006](0006-at-least-once-delivery.md)
@@ -427,3 +428,13 @@ not from how a round ended:
 So a round that sends some and then fails, in an outage, writes both: restored, then failed.
 
 `/status` says "owed" where it said "pending": `1 notification owed, oldest from LSN …`.
+
+## Amended 2026-12-25: no rounds
+
+`ingest` sends nothing (ADR [0032](0032-serve-and-query-are-separate-processes.md)). Two things
+said above of its delivery rounds change:
+
+- A delivery problem opens only by a reported failure. An alert that is owed and that nobody
+  tried to send is no problem, and `/status` answers 200.
+- "An idle store stays degraded until its next write" no longer holds: an accepted report closes
+  the problem, with samples coming in or not.

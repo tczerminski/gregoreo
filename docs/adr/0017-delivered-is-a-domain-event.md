@@ -2,7 +2,8 @@
 
 - Status: Accepted; amended 2026-12-25 by
   [0082](0082-delivered-names-its-notifications.md): no position, one delivery per
-  notification with 0..n receipts, record type 28
+  notification with 0..n receipts, record type 28;
+  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): receipts come with a report
 - Date: 2026-12-10
 - Supersedes: ADR 0009's "DELIVERED is an application record" and its
   position-only payload
@@ -98,3 +99,9 @@ The rejected "derive the position from the facts" fell to two costs, and both ar
 recovery holds is what is owed, not what was delivered, and a delivery to nobody is a fact.
 
 `DELIVERED` is record type 28. Type 4 is no longer read, as type 2 before it.
+
+## Amended 2026-12-25: receipts come with a report
+
+`Notifier.notify` is gone with `ingest`'s delivery round (ADR
+[0032](0032-serve-and-query-are-separate-processes.md)). A sender passes its receipts with the
+delivery it reports (`report_delivered`), and none still means that it went to nobody.

@@ -12,7 +12,8 @@
   amended 2026-12-25 by [0038](0038-problems-are-facts.md):
   `DeliveryFailing` is now `DeliveryFailed`; amended 2026-12-25 by
   [0082](0082-delivered-names-its-notifications.md): `deliver` hands on what is
-  owed, not every entry
+  owed, not every entry;
+  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): `ingest` has no notifier
 - Date: 2026-12-18
 - Amends: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (`deliver`'s journal is an adapter's output it resumes from, not a
@@ -435,3 +436,10 @@ end of a poll and lies after that position. What a closing or a quarantine super
 in the meantime, or a `Delivered` names, is not journaled. So a deleted journal means
 that all the audit still owes is journaled again, not the whole audit. The resume is
 unchanged.
+
+## Amended 2026-12-25: `ingest` has no notifier
+
+"The gap, said plainly" has changed its form. `ingest` sends nothing (ADR
+[0032](0032-serve-and-query-are-separate-processes.md)): there is no `Refusing`, and `/status` no
+longer says `delivery_failed` for an alert that nobody tried to send. `deliver` still journals and
+reports no `Delivered`, so the journal holds a notification that stays owed in `ingest`.

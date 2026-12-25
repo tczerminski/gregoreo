@@ -1,6 +1,7 @@
 # 30. Dropping series: a record in the log, and the alerts it closes say so
 
-- Status: Accepted
+- Status: Accepted;
+  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): no delivery round
 - Date: 2026-12-11
 - Refines: [0025](0025-segments-and-series-catalog.md) (the catalog also
   holds drops, and shrinks through generations),
@@ -320,3 +321,9 @@ ADR [0078](0078-a-log-that-lost-data-is-refused.md) narrows two rules above:
   segment. In a closed one a missing entry is damage.
 - A generation later than 0 without a segment that has a whole snapshot is
   refused, finished or not, also when generation 0 is whole beside it.
+
+## Amended 2026-12-25: no delivery round
+
+`ingest` sends nothing (ADR [0032](0032-serve-and-query-are-separate-processes.md)), so the second
+round after a retention pass that dropped series is gone. What the drop closes is owed when the
+call that dropped returns.

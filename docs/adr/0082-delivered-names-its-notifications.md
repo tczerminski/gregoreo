@@ -1,6 +1,7 @@
 # 82. `Delivered` names its notifications, and what is owed is one machine
 
-- Status: Accepted
+- Status: Accepted;
+  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): `ingest` has no round
 - Date: 2026-12-25
 - Amends: [0006](0006-at-least-once-delivery.md) (no position),
   [0017](0017-delivered-is-a-domain-event.md) (the fact's shape and its record),
@@ -163,3 +164,20 @@ audit's format number is 2. No reader of the older versions is kept (ADR 0042). 
   labels of `tests/test_owed_timelapse.py`.
 - `store.pending` is `store.owed`. "Pending" is only a series' phase now.
 - An older data directory is refused by its audit's format number.
+
+## Amended 2026-12-25: `ingest` has no round
+
+`ingest` sends nothing (ADR [0032](0032-serve-and-query-are-separate-processes.md)). Its round,
+which called the notifier and then the two reports, is gone, and only a client of the ingest port
+reports. The rules of the reports are unchanged, and so is where a delivery problem closes:
+after an accepted delivery, and at a start that owes nothing.
+
+"Asked at a start only" was weighed against asking at the end of every write. Live, what is owed
+leaves only by an accepted delivery, which closes the problem itself, or by a closing, itself
+owed. A live quarantine drops only decisions that were not owed yet. So nothing owed under an
+open problem is found only by a start: after a crash between a `Delivered` and its
+`DeliveryRestored`, or when the start itself supersedes the last alert owed. A question at each
+write would be a second place that writes the fact, for a case that does not occur.
+
+A sender chooses by itself whether to stop at the first failure. A notification owed costs 109
+bytes in a snapshot with the labels of `tests/test_nobody_reports.py`.

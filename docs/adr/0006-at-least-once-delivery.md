@@ -1,7 +1,8 @@
 # 6. Check decisions are delivered at least once
 
 - Status: Accepted; refined by [0038](0038-problems-are-facts.md);
-  amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md): no position
+  amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md): no position;
+  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): no round in `ingest`
 - Date: 2026-12-09
 - Commits: 6c031da, 7e874e3
 
@@ -39,3 +40,10 @@ there is no position and no prefix to describe (ADR
 `store.owed`, once `pending`. Delivery is at least once as before. The round still stops at the
 first failure, by choice: a notifier that is down fails for everything, and each try holds up a
 batch. Consumers deduplicate by `(check, version, group, lsn)`.
+
+## Amended 2026-12-25: no round in `ingest`
+
+`ingest` sends nothing (ADR [0032](0032-serve-and-query-are-separate-processes.md)). What is owed
+is reported delivered, or failed, by a client of the ingest port. At least once holds by the order
+"send, then report": a sender that dies in between finds the notification still owed and sends it
+again. Whether it stops at the first failure is the sender's choice.
