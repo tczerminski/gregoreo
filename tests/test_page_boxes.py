@@ -1,8 +1,9 @@
 """The explorer's pages, laid out by a real browser, keep every text in its
 box, keep sibling boxes apart and keep the path on one line where there is
 room: the status page, every check page and an alert page of each check,
-at 320, 375, 720 (where columns begin), 1440, 1920 and 2560 px, in UTC
-and in the widest local zone.
+and the status page of a shard whose notifications nobody delivers, while
+they wait and once they are overdue, at 320, 375, 720 (where columns
+begin), 1440, 1920 and 2560 px, in UTC and in the widest local zone.
 
 The model of tests/test_page_width.py measured the path's crumbs only, so
 the fix it asked for broke what it never looked at: the h1's cap
@@ -71,14 +72,19 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from gregoreo.facts.domain.checks import Check
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import Reply, respond
+from gregoreo.query.application.board_watch import BoardWatch
 from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.page_parts import alert_href
 from tests.board_store import LONG, D, E, Pager, board_config, board_store, minute, patient, slow
 from tests.board_tools import tree
-from tests.explain_store import WALL, NanBuggy, hot, warm
+from tests.explain_store import TEMP, WALL, NanBuggy, hot, shard_config, warm
+from tests.gateway_peers import Clock
+from tests.page_tools import answered
 from tests.stores import open_disk_store
+from tests.test_board_watch import Wall
 from tests.test_status_board import Board, contrast
 
 MAC_CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -140,13 +146,14 @@ ZONES = (
 )
 
 
-def serve(live: LiveShard) -> HTTPServer:
-    """`respond`'s answers over HTTP on a free port; the live stream (which
-    the pages open) is answered 204, so the browser lets it go."""
+def serve(live: LiveShard, others: Mapping[str, Reply] | None = None) -> HTTPServer:
+    """`respond`'s answers over HTTP on a free port, and those of `others`, by
+    their paths; the live stream (which the pages open) is answered 204, so
+    the browser lets it go."""
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            reply = respond(live, "GET", self.path)
+            reply = (others or {}).get(self.path) or respond(live, "GET", self.path)
             if not isinstance(reply, Reply):
                 self.send_response(204)
                 self.end_headers()
@@ -162,6 +169,33 @@ def serve(live: LiveShard) -> HTTPServer:
             pass
 
     return HTTPServer(("127.0.0.1", 0), Handler)
+
+
+WAITING, OVERDUE = "/waiting", "/overdue"
+"""Where the status page of `owed_pages` is served, before and after the wait
+turns overdue."""
+LONG_CHECK = "free_space_left_on_the_volume_of_the_write_ahead_log_of_the_primary_database"
+"""A check's name with nowhere to break, wider than a phone (75 characters)."""
+
+
+def owed_pages(data: Path, newest: int) -> dict[str, Reply]:
+    """The status page of a shard that owes two notifications, the oldest of a
+    long check for a long group, by `WAITING` and `OVERDUE`. `newest`: the time
+    of its samples, so that its data times are of the board's day."""
+    clock, wall = Clock(), Wall(WALL + 20_000_000)
+    checks = [Check(LONG_CHECK, TEMP, 0.9, independent_by=["host"])]
+    with (
+        open_disk_store(data, checks, clock=wall) as store,
+        open_live_shard(data, shard_config(*checks), watch=BoardWatch(clock, wall)) as live,
+    ):
+        store.append(LONG, newest, 0.95)
+        store.append(E, newest, 0.95)
+        while live.tick():
+            pass
+        waiting = answered(live, "GET", "/")
+        clock.now = 60.0
+        live.tick()
+        return {WAITING: waiting, OVERDUE: answered(live, "GET", "/")}
 
 
 LATER = 400 * 86_400_000
@@ -298,7 +332,8 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
             in (("slow", LONG["host"]), ("hot", "b"))
         ]
         assert len(extra) == 2, extra
-        paths = ["/", *checks, *alerts.values(), *extra]
+        owed = owed_pages(tmp_path_factory.mktemp("owed") / "data", board.newest)
+        paths = ["/", *owed, *checks, *alerts.values(), *extra]
         evidence = {}
         for alert in board.alerts:
             found = alert["evidence"]
@@ -309,7 +344,7 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
         readout = {
             path: hovered(board.by_path[path], found, written) for path, found in evidence.items()
         }
-        server = serve(live)
+        server = serve(live, owed)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -346,9 +381,24 @@ def laid_out(run: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 def test_every_kind_of_page_is_laid_out(laid_out: list[dict[str, Any]]) -> None:
     paths = {m["path"] for m in laid_out}
-    assert "/" in paths
+    assert {"/", WAITING, OVERDUE} <= paths
     assert any(p.count("/") == 2 and p.startswith("/checks/") for p in paths)
     assert any(p.count("/") > 2 for p in paths)
+
+
+def test_the_pages_of_what_is_owed_show_the_line_and_the_banner(
+    laid_out: list[dict[str, Any]],
+) -> None:
+    """What the boxes of the two pages are measured for is on them, at every width."""
+    count = len(WIDTHS) * len(ZONES)
+    shown = {
+        path: [m["owed"] for m in laid_out if m["path"] == path] for path in (WAITING, OVERDUE)
+    }
+    assert [owed["banner"] for owed in shown[WAITING]] == [None] * count
+    assert [owed["line"]["text"] for owed in shown[WAITING]] == ["2 notifications owed"] * count
+    assert [owed["line"] for owed in shown[OVERDUE]] == [None] * count
+    for owed in shown[OVERDUE]:
+        assert f"oldest: {LONG_CHECK} · host=l" in owed["banner"]
 
 
 def test_no_text_runs_out_of_its_box(laid_out: list[dict[str, Any]]) -> None:
@@ -1596,10 +1646,12 @@ def test_a_check_pages_sections_stack_in_one_column_one_gap_apart(
 
 
 def test_the_status_pages_sections_stack_one_gap_apart(laid_out: list[dict[str, Any]]) -> None:
-    """The board's status page (problems and open alerts) at STACKED_AT, in
+    """The status pages (problems and open alerts) at STACKED_AT, in
     every view: each section one SECTION_GAP under the one above it, ruled
     and headed as on every page (`stacking_found`)."""
-    pages = [m for m in laid_out if m["path"] == "/" and m["width"] in STACKED_AT]
+    pages = [
+        m for m in laid_out if m["path"] in ("/", WAITING, OVERDUE) and m["width"] in STACKED_AT
+    ]
     assert pages
     assert all("open-alerts" in {s["id"] for s in m["sections"]} for m in pages)
     found = [f for m in pages for f in stacking_found(m)]

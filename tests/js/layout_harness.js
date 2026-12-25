@@ -102,6 +102,9 @@
 // - `markers`: each shown `quarantined` marker beside a check's name (in an
 //   open alert's `.name` cell or a crumb): `where` ("name" or "crumb"), the
 //   name's text, the box of its last letter and the marker's box.
+// - `owed`: what the status page says of what is owed: its quiet line
+//   (`line`: its words, null with none) and its overdue banner's words
+//   (`banner`, null with none).
 // Every script the page runs is bounded (30 s): a page that never returns
 // fails the run at once.
 
@@ -448,6 +451,13 @@ function measure(slack) {
         marker: box(badge),
       }];
     });
+  const quiet = document.querySelector("#problems > p.owed");
+  const late = document.querySelector("#problems > [data-overdue]");
+  const words = (el) => el.textContent.replace(/\s+/g, " ").trim();
+  const owed = {
+    line: quiet && visible(quiet) ? { text: words(quiet) } : null,
+    banner: late && visible(late) ? words(late) : null,
+  };
   // A token as a computed colour takes it: a probe's colour set to it.
   const probe = document.createElement("span");
   document.body.append(probe);
@@ -459,7 +469,7 @@ function measure(slack) {
   probe.remove();
   return {
     overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments, pagers, lastSamples,
-    alertRows, referenced, main: box(main), sections, tokens, markers,
+    alertRows, referenced, main: box(main), sections, tokens, markers, owed,
   };
 }
 

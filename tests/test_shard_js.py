@@ -42,12 +42,13 @@ import pytest
 
 from gregoreo.facts.domain import DeliveryFailed, Labels
 from gregoreo.facts.domain.audit import DeliveryFailedEntry
-from gregoreo.query.application.fragments import PAGE_ROWS, delta_fragments
+from gregoreo.query.application.board_watch import BoardWatch
+from gregoreo.query.application.fragments import PAGE_ROWS, delta_fragments, overdue_fragments
 from gregoreo.query.application.timeline_html import timeline_page
 from gregoreo.query.domain.episodes import group_key
-from tests.audit_entries import DOWN, WEB, config, firing, removed
+from tests.audit_entries import DB, DOWN, WEB, config, firing, fold, removed
 from tests.board_tools import Node, as_json, tree
-from tests.explain_store import Switch, hot, shard_config
+from tests.explain_store import WALL, Switch, hot, shard_config
 from tests.page_tools import arrive_older
 from tests.sent_store import change_version, delivered
 from tests.test_evidence import explored
@@ -322,6 +323,26 @@ def test_the_stream_url_follows_the_last_message() -> None:
     assert result == ["/events?after=40-1", "/events?after=40-1", "/events?after=41-0%26x%3D1"]
 
 
+def test_an_overdue_event_lights_no_newer_facts_indicator_and_moves_the_stream_nowhere() -> None:
+    """The event is of no fact: it carries the id of the position the page is at. Even data that
+    names the page's own episode, as a delta of it would, says nothing of a newer fact."""
+    own = {"data-check": "cpu", "data-group": group_key(WEB), "hidden": ""}
+    delta = _delta_of("cpu")
+    [result] = run(
+        [
+            ["new", "facts", "newer-facts"],
+            ["attrs", "facts", own],
+            ["sse", "40-1", "reader", "<i></i>"],
+            ["sse", "40-1", "overdue", delta],
+            ["hidden", "facts"],
+            ["sse", "41-0", "delta", delta],
+            ["hidden", "facts"],
+        ]
+    )
+    here = "/events?after=40-1"
+    assert result == [here, here, True, "/events?after=41-0", False]
+
+
 # Motion on a live page: which rows a delta changed, and rows that move.
 #
 # Run under tests/js/chart_harness.js, a small DOM built from the server's own
@@ -442,6 +463,47 @@ def test_under_reduced_motion_a_delta_marks_nothing(tmp_path: Path) -> None:
     steps += [["query", "[data-changed]"], ["pending"]]
     [answers] = run_page({"body": body_of(before), "reduced": True, "steps": steps})
     assert answers == [[], 0]
+
+
+def _a_crossing() -> tuple[str, list[dict[str, Any]]]:
+    """A page of two alerts that wait, loaded before the crossing, and what `overdue` swaps."""
+    entries = (config(1, "cpu@v1"), firing(2), firing(3, group=DB))
+    late = overdue_fragments(fold(*entries), BoardWatch.Overdue(2, WALL))
+    return page_of(fold(*entries)), oob_sections(late)
+
+
+def test_an_overdue_event_marks_the_banner_and_the_rows_it_changed() -> None:
+    before, sections = _a_crossing()
+    assert {section["attrs"]["id"] for section in sections} == {
+        *("problems", "problem-count", "checks", "open-alerts")
+    }
+    alerts = {row.attrs["data-key"] for row in tree(before).by_id("open-alerts").having("data-key")}
+    assert len(alerts) == 2
+    steps: list[list[object]] = [["sse", "overdue", "", "3-0"], ["swaps"]]
+    steps += [["oob", section] for section in sections]
+    steps += [["query", "[data-changed]"], ["query", "#problem-count"], ["advance"]]
+    steps += [["query", "[data-changed]"], ["pending"]]
+    [answers] = run_page({"body": body_of(before), "reduced": False, "steps": steps})
+    swaps, marked, count, _, after, pending = answers
+    # The page's swapper takes the event, so that htmx swaps those sections.
+    assert [(swap["type"], swap["attrs"]["id"]) for swap in swaps] == [("overdue", "stream")]
+    # The checks' rows say what they said: none of them is marked.
+    assert set(keyed(marked)) == {"overdue", *alerts}
+    assert "delivery overdue" in keyed(marked)["overdue"]["text"]
+    assert all("not sent ✗" in keyed(marked)[key]["text"] for key in alerts)
+    assert [element["text"].strip() for element in count] == ["1 problem"]
+    assert (after, pending) == ([], 0)
+
+
+def test_under_reduced_motion_an_overdue_event_marks_nothing() -> None:
+    before, sections = _a_crossing()
+    steps: list[list[object]] = [["oob", section] for section in sections]
+    steps += [["query", "[data-key='overdue']"], ["query", "[data-changed]"], ["pending"]]
+    [[banner, marked, pending]] = run_page(
+        {"body": body_of(before), "reduced": True, "steps": steps}
+    )
+    assert len(banner) == 1
+    assert (marked, pending) == ([], 0)
 
 
 def transition_names(answer: list[dict[str, Any]]) -> dict[str, str]:
@@ -623,7 +685,7 @@ def test_no_delta_of_any_kind_is_swapped_into_an_alert_page(board: Board) -> Non
     swap, `hx-swap="none"` stops the main swap but not the out-of-band
     ones: a real browser deleted a fact row of an open alert's page. So the
     page hands no message of the stream to htmx's swap, whatever the kind
-    (the board's sections, a prepend, a trim, a reset, a reader's), and
+    (the board's sections, a prepend, a trim, a reset, a reader's, an overdue one), and
     everything but the indicator reads as it did."""
     body = body_of(_open_page(board))
     own = _group(board)
@@ -634,6 +696,7 @@ def test_no_delta_of_any_kind_is_swapped_into_an_alert_page(board: Board) -> Non
     steps += [
         ["sse", "reset", '<section id="checks" hx-swap-oob="true"></section>', "21-0"],
         ["sse", "reader", '<span id="reader">caught up</span>', "21-1"],
+        ["sse", "overdue", '<div id="problems" hx-swap-oob="true"></div>', "21-1"],
         ["swaps"],
         ["query", "main *"],
         ["query", "#newer-facts"],

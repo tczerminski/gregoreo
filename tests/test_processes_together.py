@@ -24,12 +24,16 @@ from gregoreo.facts.domain import DeliveryFailed, DeliveryRestored
 from gregoreo.facts.domain.port import RefusalCode
 from gregoreo.facts.infrastructure.port_connection import connect
 from gregoreo.gateway.application.ingest_stream import IngestStream
+from gregoreo.query.domain.shard_view import ShardView
+from tests.board_tools import Node
+from tests.board_tools import tree as page_tree
 from tests.deliver_fakes import reported
 from tests.deliver_runs import tree
 from tests.gateway_peers import Clock
 from tests.gateway_serving import Front
 from tests.held_port import HeldPort
 from tests.ingest_process import Gateway, IngestProcess
+from tests.page_tools import shown
 from tests.port_client import socket_directory
 from tests.proc import until
 from tests.shard_processes import (
@@ -43,6 +47,17 @@ from tests.shard_processes import (
     write_config,
 )
 from tests.stores import disk_events
+from tests.test_board_owed import (
+    NOT_SENT,
+    OWED,
+    SENT,
+    header,
+    overdue_banner,
+    quiet_line,
+    says_nothing_of_owed,
+)
+from tests.test_board_owed import told as told_cells
+from tests.test_board_through_time import OpenPage, case, loaded, watched
 from tests.test_end_to_end import (
     HEALTHY,
     killed,
@@ -52,6 +67,7 @@ from tests.test_end_to_end import (
     start_deliver,
     terminate,
 )
+from tests.test_live_overdue import Clocks
 from tests.test_query_http import get
 
 pytestmark = pytest.mark.process
@@ -288,6 +304,62 @@ def test_a_deliver_that_is_stopped_is_a_503_after_a_minute_and_a_200_once_it_run
             nothing_owed(shard.gateway)
             assert status(front) == (200, HEALTHY)
     shard.settled(deliver, ABC)
+
+
+def test_the_board_says_overdue_when_deliver_does_not_run(shard: Shard) -> None:
+    """The board over the files of the real `ingest`, beside the gateway's `/status`: two
+    watches of one rule, both in this process, their clocks moved together."""
+    clock, clocks, path = Clock(), Clocks(), shard.gateway.path
+    with (
+        closing(IngestStream(lambda: connect(path, 10.0), clock=clock)) as stream,
+        Front(stream) as front,
+        watched(shard.data, clocks) as board,
+    ):
+
+        def seen() -> tuple[int, Node]:
+            """The code of `/status`, and the board: the same loaded and left open."""
+            open_page.follow()
+            page = loaded(board)
+            assert shown(open_page.html) == shown(page)
+            return front.ask("GET", "/status").status, page_tree(page)
+
+        while board.tick():
+            pass
+        assert case(loaded(board)) == "nothing"
+        move(shard.gateway, ["a"])
+        until(lambda: not board.tick() and board.shard()["open_alerts"], "the alert in the audit")
+        open_page = OpenPage(board)
+        code, page = seen()
+        assert code == 200
+        assert quiet_line(page)[:2] == ("1", "1 notification owed")
+        assert header(page) == ("no problems", {"none"})
+        assert told_cells(page) == [OWED]
+
+        written = board.position
+        clock.now = 60.0
+        clocks.at(60.0)
+        board.tick()
+        assert board.position == written
+        code, page = seen()
+        assert code == 503
+        assert overdue_banner(page)[:2] == ("1", "oldest: hot · host=a")
+        assert header(page)[0] == "1 problem"
+        assert told_cells(page) == [NOT_SENT]
+
+        deliver = shard.start_deliver()
+        wait_for_told(shard.journal, fired(["a"]), deliver)
+        nothing_owed(shard.gateway)
+        until(
+            lambda: not board.tick() and board.snapshot(ShardView.owed)[0] == 0,
+            "the delivery in the audit",
+        )
+        code, page = seen()
+        assert code == 200
+        assert [n.text() for n in page.by_id("problems").tagged("p")] == ["no open problems"]
+        assert says_nothing_of_owed(page)
+        assert header(page) == ("no problems", {"none"})
+        assert told_cells(page) == [SENT]
+    shard.settled(deliver, ["a"])
 
 
 def test_a_journal_that_cannot_be_written_is_a_problem_until_it_can(shard: Shard) -> None:
