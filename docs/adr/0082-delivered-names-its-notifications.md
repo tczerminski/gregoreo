@@ -78,7 +78,8 @@ no whole `Delivered`,** with a delivery problem open or without. The problem onl
 
 **`deliver` hands on what is owed after its journal's position.** It folds a whole poll first,
 so what a later entry of the poll superseded or delivered does not go out. What its journal
-holds it takes as delivered for itself, as it reports no `Delivered` yet. Keeping all of it
+holds it takes as delivered for itself, as it reports no `Delivered` yet, and it does not fold
+those entries again after a restart. So it owes less than the audit does, unlike `query`. Keeping all of it
 owed, as the audit does, would hold every notification there ever was and walk over them at
 each poll.
 

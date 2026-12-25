@@ -1423,11 +1423,12 @@ refuses a delivery of what it does not hold (`NotOwed`). `Owed.Summary` is the c
 the LSN of the oldest one's fact: what OWED tells a client of the *ingest port*.
 `audited` applies the audit's entries to it. `ingest` keeps what it owes in it
 (`store.owed`, in the order of sending, and `Snapshot.owed`, so a restart still
-owes them). `query` and `deliver` fold it from the audit.
+owes them). `query` folds it from the audit, and `deliver` from the entries after its
+*notification sink*'s last position.
 In `query` it is the count of the failing delivery's banner (`ShardView.owed`;
 `N notifications owed`, `data-owed`), and an episode with a decision owed
-(`ShardView.owed_decisions`) is *not sent*. `deliver` takes what its *notification sink* holds as
-delivered.
+(`ShardView.owed_decisions`) is *not sent*. `deliver` takes what its sink holds as delivered, so it owes less
+than the audit does.
 → [`facts/domain/owed.py`](../gregoreo/facts/domain/owed.py), [gregoreo/facts/docs/owed.md](../gregoreo/facts/docs/owed.md), [ADR 0082](adr/0082-delivered-names-its-notifications.md)
 
 **On-call schedule (planned).** Who is on call when: layers, each a

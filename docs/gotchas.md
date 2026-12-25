@@ -280,8 +280,9 @@ entry that spans packages stays here.
 
 ### What `ingest` owes is not always what its audit says, in two cases
 
-- **You might expect:** what `query` and `deliver` fold from the audit to be exactly what
-  `ingest` owes (`store.owed`), as all three keep it in `Owed`.
+- **You might expect:** what `query` folds from the audit to be exactly what `ingest` owes
+  (`store.owed`), as both keep it in `Owed`. (`deliver` owes less by design:
+  [owed.md](../gregoreo/facts/docs/owed.md).)
 - **What happens:** of a sound log, two kinds of check break that. (An audit that lost
   entries is damage, and owes less without a word:
   [Entries lost from an audit log are noticed by nobody](../gregoreo/facts/docs/gotchas.md#entries-lost-from-an-audit-log-are-noticed-by-nobody).)
