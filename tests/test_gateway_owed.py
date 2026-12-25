@@ -31,7 +31,9 @@ import pytest
 
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.owed import Owed
-from gregoreo.gateway.application.ingest_stream import IngestStream
+from gregoreo.facts.domain.port import ProblemOpen
+from gregoreo.gateway.adapters.http.status import render_status
+from gregoreo.gateway.application.ingest_stream import IngestStream, Known
 from tests.gateway_peers import Answer, Clock, Scripted, Served, ack, delivery, says
 from tests.gateway_serving import Front, scripted
 from tests.port_client import socket_directory
@@ -136,6 +138,22 @@ def test_a_failed_delivery_and_what_is_owed_stand_side_by_side(later: float) -> 
         "status": "degraded",
         "owed": {"count": 3, "oldest_lsn": 1234, "waited_seconds": int(later)},
     }
+
+
+@pytest.mark.parametrize("problems", [(), (delivery(1240),)], ids=["no-problem", "a-problem"])
+@pytest.mark.parametrize("overdue", [False, True])
+@pytest.mark.parametrize("waited", [0.0, 59.9, 60.0, 75.0])
+def test_an_answer_goes_by_what_the_watch_says_and_not_by_the_seconds(
+    problems: tuple[ProblemOpen, ...], waited: float, *, overdue: bool
+) -> None:
+    # The limit is `OwedWatch`'s alone. Half of these states no watch comes to: they tell a
+    # page that reads its word from one that judges the seconds again.
+    status, body = render_status(Known(problems, THREE, waited, overdue))
+    said = json.loads(body)
+    bad = overdue or bool(problems)
+    assert (status, said["status"]) == ((503, "degraded") if bad else (200, "ok"))
+    assert len(said["problems"]) == len(problems)
+    assert said["owed"] == {"count": 3, "oldest_lsn": 1234, "waited_seconds": int(waited)}
 
 
 # --- whose the wait is ------------------------------------------------------------------------

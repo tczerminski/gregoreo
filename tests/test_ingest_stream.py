@@ -332,7 +332,7 @@ def test_a_stream_that_ends_first_leaves_the_request_unsettled(ending: Answer) -
     assert stream.settle(at(2, A, B)) == Accepted()
     assert stream.settle(at(3, A, B)) == Accepted()
     assert sent(second) == [labelled(2, A, B), by_id(3, 17, 18)]
-    assert stream.state() == Known((), NONE_OWED, waited=None)
+    assert stream.state() == Known((), NONE_OWED, waited=None, overdue=False)
     assert connects.made == 2
 
 
@@ -468,7 +468,7 @@ def test_a_stream_that_ended_between_requests_costs_nobody_anything() -> None:
     assert stream.settle(at(2, A, B)) == Accepted()
     assert sent(second) == [labelled(2, A, B)]
     second.gone = True
-    assert stream.state() == Known((delivery(3),), NONE_OWED, waited=None)
+    assert stream.state() == Known((delivery(3),), NONE_OWED, waited=None, overdue=False)
     assert (first.closed, second.closed, third.closed) == (True, True, False)
     assert (len(first.sent), connects.made) == (1, 3)
 
@@ -523,14 +523,19 @@ def test_the_state_is_what_ingest_told_up_to_its_last_acknowledgement() -> None:
         says(ack(0)),
     )
     stream = IngestStream(Connects(end), clock=Clock())
-    assert stream.state() == Known((delivery(3), delivery(5)), Owed.Summary(2, 3), waited=0.0)
     assert stream.state() == Known(
-        (delivery(3, "still down", alerts=1), delivery(5)), Owed.Summary(2, 3), waited=0.0
+        (delivery(3), delivery(5)), Owed.Summary(2, 3), waited=0.0, overdue=False
+    )
+    assert stream.state() == Known(
+        (delivery(3, "still down", alerts=1), delivery(5)),
+        Owed.Summary(2, 3),
+        waited=0.0,
+        overdue=False,
     )
     # A kind this version does not know is an open problem all the same.
-    assert stream.state() == Known((unknown,), Owed.Summary(4, 6), waited=0.0)
-    assert stream.state() == Known((), NONE_OWED, waited=None)
-    assert stream.state() == Known((), NONE_OWED, waited=None)
+    assert stream.state() == Known((unknown,), Owed.Summary(4, 6), waited=0.0, overdue=False)
+    assert stream.state() == Known((), NONE_OWED, waited=None, overdue=False)
+    assert stream.state() == Known((), NONE_OWED, waited=None, overdue=False)
     # Each question is a frame of no facts, so each answer is current.
     assert [frame in (Samples(()), LabelledSamples(())) for frame in sent(end)] == [True] * 5
 
@@ -543,9 +548,23 @@ def test_what_was_told_with_a_request_is_known_and_ids_outlive_a_question() -> N
     )
     stream = IngestStream(Connects(end), clock=Clock())
     stream.settle(at(1, A))
-    assert stream.state() == Known((delivery(3),), Owed.Summary(1, 3), waited=0.0)
+    assert stream.state() == Known((delivery(3),), Owed.Summary(1, 3), waited=0.0, overdue=False)
     stream.settle(at(2, A))
     assert sent(end)[2] == by_id(2, 7)
+
+
+def test_the_state_says_whether_what_is_owed_is_overdue() -> None:
+    three = Owed.Summary(3, 9)
+    end = Scripted(says(three, ack(0)), *[says(ack(0))] * 2, says(Owed.Summary(2, 9), ack(0)))
+    clock = Clock()
+    stream = IngestStream(Connects(end), clock=clock)
+    assert stream.state() == Known((), three, waited=0.0, overdue=False)
+    clock.now = 59.999
+    assert stream.state() == Known((), three, waited=59.999, overdue=False)
+    clock.now = 60.0
+    assert stream.state() == Known((), three, waited=60.0, overdue=True)
+    clock.now = 61.0
+    assert stream.state() == Known((), Owed.Summary(2, 9), waited=0.0, overdue=False)
 
 
 @pytest.mark.parametrize(
@@ -571,7 +590,7 @@ def test_the_state_is_unknown_when_the_stream_ends_before_the_answer(ending: Ans
     assert isinstance(unknown, Unknown)
     assert unknown.reason
     assert first.closed
-    assert stream.state() == Known((), NONE_OWED, waited=None)
+    assert stream.state() == Known((), NONE_OWED, waited=None, overdue=False)
 
 
 # --- the end of the gateway --------------------------------------------------------------

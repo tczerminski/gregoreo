@@ -242,7 +242,7 @@ def gateway_status(store: TimeSeriesStore) -> tuple[int, dict[str, Any]]:
         client.report(NO_FACTS)
         assert client.owed is not None
         waited = 0.0 if client.owed.count else None
-        known = Known(tuple(client.problems.values()), client.owed, waited=waited)
+        known = Known(tuple(client.problems.values()), client.owed, waited, overdue=False)
         status, body = render_status(known)
     return status, json.loads(body)
 
