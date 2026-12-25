@@ -74,9 +74,9 @@ def _same_as_a_query_started_now(live: LiveShard, data: Path) -> int:
         assert checked is not None
         for summary in checked["episodes"]:
             key, opened = summary["group_key"], summary["opened"]["lsn"]
-            found = live.alert_chart("hot", key, opened)
-            assert found is not None
-            evidence, chart = found
+            evidence = live.alert("hot", key, opened)
+            assert evidence is not None
+            chart = live.chart(evidence)
             fresh_chart = episode_chart(log, evidence, newest)
             assert chart == SeriesAnswer(**fresh_chart, lsn=chart["lsn"]), summary
             charts += 1

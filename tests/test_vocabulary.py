@@ -536,9 +536,8 @@ def test_an_ended_quarantines_crumb_carries_no_marker(tmp_path: Path) -> None:
         _caught_up(live)
         [episode], _, _ = live.snapshot(lambda view: list(view.episodes("nanny")))
         assert episode.closed_by == "removed", episode.closed_by
-        charted = live.alert_chart("nanny", episode.group_key, episode.opening_lsn)
-        assert charted is not None
-        evidence, _ = charted
+        evidence = live.alert("nanny", episode.group_key, episode.opening_lsn)
+        assert evidence is not None
         html = _get(live, alert_href("nanny", episode.group_key, episode.opening_lsn))
     held = evidence["quarantined_since"]
     assert held is not None, held

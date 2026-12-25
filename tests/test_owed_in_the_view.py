@@ -150,6 +150,14 @@ def test_a_delivery_to_nobody_is_a_delivery() -> None:
     assert (waiting(view, web), waiting(view, db)) == (None, [8])
 
 
+def test_one_closing_is_owed_of_every_episode_it_closed() -> None:
+    view = fold(CONFIG, firing(7), firing(8, group=DB), config(9, "mem@v1"), removed(9))
+    assert view.owed() == 1
+    assert owed_episodes(view, "cpu") == {(group_key(WEB), 7), (group_key(DB), 8)}
+    [web, db] = view.episodes("cpu")
+    assert (view.owed_decisions(web), view.owed_decisions(db)) == ([9], [9])
+
+
 def test_a_delivery_of_what_the_audit_never_decided_is_passed_over() -> None:
     view = fold(CONFIG, firing(7), delivered(8, delivery(7, "probe"), delivery(6)))
     assert view.owed() == 1

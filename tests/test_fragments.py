@@ -237,8 +237,10 @@ def test_every_page_renders_from_a_real_store(tmp_path: Path) -> None:
         pages: list[str] = []
         for address in episodes:
             found = evidence(view, *address, explorer.definition)
+            episode = view.episode(*address)
             assert found is not None
-            pages.append(episode_page(found, CHART))
+            assert episode is not None
+            pages.append(episode_page(found, CHART, owed=view.owed_decisions(episode)))
         checks: list[str] = []
         for name in ("hot", "nanny"):
             answer = check(view, name, explorer.definition)
@@ -285,7 +287,7 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path: 
         "end": 400_000,
         "note": None,
     }
-    html = episode_page(found, chart)
+    html = episode_page(found, chart, owed=())
     for svg in [n for n in tree(html).tagged("svg") if "chart" in n.classes()]:
         groups = [g.classes() for g in svg.tagged("g")]
         assert sum("threshold" in c for c in groups) == 2
@@ -317,7 +319,7 @@ def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_n
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
     assert found is not None
     assert found["closed"] is not None
-    html = episode_page(found, CHART)
+    html = episode_page(found, CHART, owed=())
     page = tree(html)
     [h1] = page.tagged("h1")
     assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["closed"]
@@ -342,7 +344,7 @@ def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_nam
     """Without a legend, a PENDING segment says what it is itself: its title
     names its state."""
     found = fixture_evidence(("ok", "pending", 100), ("pending", "firing", 200))
-    page = tree(episode_page(found, CHART))
+    page = tree(episode_page(found, CHART, owed=()))
     assert page.having("data-legend") == []
     pending = 0
     for strip in strips(page.by_id("strip")):
@@ -449,7 +451,7 @@ def all_pages(data: Path) -> list[str]:
                 found = evidence(view, name, e.group_key, e.opening_lsn, explorer.definition)
                 assert found is not None
                 chart: ChartAnswer = {**CHART, "series": found["group"], "note": HOSTILE}
-                out.append(episode_page(found, chart))
+                out.append(episode_page(found, chart, owed=view.owed_decisions(e)))
     return out
 
 

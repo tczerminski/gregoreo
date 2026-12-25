@@ -261,7 +261,8 @@ def _answers(view: ShardView, owed: Owed[None], whole: set[NotificationName]) ->
     `outage` answers with), so after every write the two must agree.
     `owed`: the same entries folded by `audited` alone. The view owes as much, and an
     episode waits exactly for those of its decisions that are owed. `whole`: the names
-    delivered whole. An open alert is sent if its latest decision is one of them."""
+    delivered whole. An open alert is sent if nothing of it is owed and its latest decision
+    is one of them."""
     failing = [p for p in view.problems() if p.kind == "delivery_failed"]
     outage = view.outage()
     assert (outage is None) == (not failing)
@@ -273,8 +274,12 @@ def _answers(view: ShardView, owed: Owed[None], whole: set[NotificationName]) ->
         name_of(next(fact for fact in reversed(episode.facts) if isinstance(fact, kinds)))
         for episode in view.open_alerts()
     ]
-    assert [alert["notified"] for alert in alerts] == [name in whole for name in latest]
     waiting = {name for name, _ in owed}
+    sent = [
+        name in whole and not decided_in(episode) & waiting
+        for name, episode in zip(latest, view.open_alerts(), strict=True)
+    ]
+    assert [alert["notified"] for alert in alerts] == sent
     assert view.owed() == len(waiting)
     if any(name not in whole and name not in waiting for name in latest):
         event("an open alert superseded and not delivered")
