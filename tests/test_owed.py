@@ -545,6 +545,13 @@ def test_a_quarantine_in_the_audit_supersedes_from_its_failed_lsn_not_from_its_o
     )
 
 
+def test_a_quarantine_in_the_audit_of_a_name_with_no_version_changes_nothing() -> None:
+    # No store writes one, but the fact takes any text as an identity: it is nobody's here.
+    owed = _some_history()
+    audited(owed, quarantined(31, "cpu", 0), str)
+    assert _all_it_says(owed) == _all_it_says(_some_history())
+
+
 @pytest.mark.parametrize(
     ("entry", "why"),
     [
@@ -643,7 +650,7 @@ def test_ten_thousand_notifications_leave_with_no_scan_of_what_is_owed(
     history: Callable[[Callable[[str, Labels | None, int], NotificationName], int], None],
 ) -> None:
     # Counted: every read of a name (a hash and a comparison read its fields) and every
-    # comparison of LSNs. Ten times the notifications ask ten times as much; one scan per
+    # comparison of LSNs or of checks, which a search for a check's own names makes. Ten times the notifications ask ten times as much; one scan per
     # fact would ask a hundred times. A ratio and not a number, so that how often a fact
     # looks a name up is the implementation's to choose.
     def asked(n: int, most: int) -> int:
@@ -671,7 +678,16 @@ def test_ten_thousand_notifications_leave_with_no_scan_of_what_is_owed(
                 one_more()
                 return super().__gt__(other)
 
-        history(lambda check, group, lsn: Name(check, "a1", group, LSN(lsn)), n)
+        class CheckName(str):
+            __slots__ = ()
+            __hash__ = str.__hash__  # a class with an `__eq__` of its own has none
+
+            @override
+            def __eq__(self, other: object) -> bool:
+                one_more()
+                return super().__eq__(other)
+
+        history(lambda check, group, lsn: Name(CheckName(check), "a1", group, LSN(lsn)), n)
         return count
 
     few = asked(1_000, 1_000_000)
@@ -715,6 +731,23 @@ def test_what_was_delivered_or_superseded_is_forgotten() -> None:
             owed.decided(NotificationName(check, "a1", A, 2 * i), i)
             owed.decided(closing(2 * i + 1, check), i)
             assert owed.delivered(closing(2 * i + 1, check)) == i
+
+    _, peak = traced_peak(life)
+    assert len(owed) == 0
+    assert peak < 100_000
+
+
+def test_a_quarantine_leaves_nothing_behind() -> None:
+    # 10,000 checks, each quarantined while it owes an alert and again while it owes none,
+    # as when a replay fails earlier. An entry kept for each check would take over 1 MB.
+    owed = Owed[int]()
+
+    def life() -> None:
+        for i in range(10_000):
+            check = f"check {i}"
+            owed.decided(NotificationName(check, "a1", A, i), i)
+            owed.quarantined(check, "a1", i)
+            owed.quarantined(check, "a1", 0)
 
     _, peak = traced_peak(life)
     assert len(owed) == 0
