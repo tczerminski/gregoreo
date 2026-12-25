@@ -331,6 +331,25 @@ def test_a_failed_send_of_a_large_name_raises_the_sink_s_error(
     assert world.state() is D.FAILED
 
 
+@pytest.mark.parametrize(("over", "told_of"), [(0, [[1]]), (1, [])], ids=["fits", "over"])
+def test_a_failure_is_reported_if_it_fits_a_frame_to_its_last_byte(
+    over: int, told_of: list[list[int]]
+) -> None:
+    class Błąd(Exception):
+        pass
+
+    def sending() -> None:
+        raise Błąd("łącze")
+
+    # Instead of a delivery's receipts it has the error's type, 6 bytes, and its message, 7.
+    world = World(transition(1, group=_of(LIMIT - 4 - 6 - 7 + over)))
+    world.sink.sending = sending
+    with pytest.raises(Błąd):
+        world.deliverer.poll()
+    assert world.reported == told_of
+    assert world.state() is D.FAILED
+
+
 # --- a sink that fails ----------------------------------------------------------------------
 
 
