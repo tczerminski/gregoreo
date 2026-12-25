@@ -9,14 +9,14 @@ The page answers one question: is anything wrong, and does anyone know? Top
 to bottom (docs/adr/0045, the status board):
 
 - `#problems`: a banner per open problem, with its impact counted from the
-  same rows the page lists below it (how many open alerts were not
-  notified, how many a quarantine holds), its age, its error, and a link
+  same rows the page lists below it (how many notifications are
+  owed, how many open alerts a quarantine holds), its age, its error, and a link
   to its fact;
 - `#reader-problem`: a banner when this process can't read the shard's
   logs (`log_banner`), carried by the `reader` event;
 - `#checks`: a row per check, its state as a badge (with the count of its
   open alerts), its history strip (bucketed, on one axis for every row),
-  and how many of its open alerts were notified;
+  and how many of its open alerts were sent;
 - `#open-alerts`: a row per open alert, its state, its value against its
   threshold, since when, and whether anyone was told (✓ or ✗);
 - `#timeline`: the facts that belong to no one check or alert (ShardView),
@@ -129,7 +129,7 @@ STRIP_WIDTH = 240
 # anyone was told, its check's row how many were, and the banners count the
 # rows: a decision, a removal, a config, a quarantine, a delivery and a
 # delivery problem's start and end each can move all of them (a decision
-# is one more not notified until its delivery is recorded). An entry of any
+# is one more not sent until its delivery is recorded). An entry of any
 # other kind (drops, retention, compaction, scraping facts) changes the timeline only.
 # Options were a table of the exact sections per kind (it no longer narrows
 # anything: each of these kinds can move each section), comparing each
@@ -307,14 +307,14 @@ def problems_section(model: BoardModel) -> str:
 
 def checks_section(rows: Sequence[CheckRow]) -> str:
     """A row per check: its name, its state badge (firing with its count), its
-    history strip, and how many of its open alerts were notified."""
+    history strip, and how many of its open alerts were sent."""
     items: list[str] = []
     for row in rows:
         state, name = row["state"], row["name"]
         count = row["open"] if state == "firing" else None
         told = ""
         if row["open"]:
-            told = f"{row['notified']} of {row['open']} notified"
+            told = f"{row['sent']} of {row['open']} sent"
         identity = row["answer"]["live_identity"] or "no config runs it"
         items.append(
             f'<li class="row" data-check="{esc(name)}" data-state="{esc(state)}"'
@@ -336,14 +336,10 @@ def checks_section(rows: Sequence[CheckRow]) -> str:
 # The open alerts.
 
 
-def told_html(*, notified: bool) -> str:
+def told_html(*, sent: bool) -> str:
     """Whether anyone was told: sent ✓, or not sent ✗. The mark once: a check
     icon beside the ✓ read as "✓ ✓"."""
-    return (
-        '<div class="told yes">sent ✓</div>'
-        if notified
-        else '<div class="told no">not sent ✗</div>'
-    )
+    return '<div class="told yes">sent ✓</div>' if sent else '<div class="told no">not sent ✗</div>'
 
 
 def open_alerts(alerts: Sequence[BoardAlert], newest: int | None = None) -> str:
@@ -367,7 +363,7 @@ def open_alerts(alerts: Sequence[BoardAlert], newest: int | None = None) -> str:
         opened = alert["opened"]
         href = alert_href(alert["check"], alert["group_key"], opened["lsn"])
         rows.append(
-            f'<li class="row" data-notified="{"yes" if alert["notified"] else "no"}"'
+            f'<li class="row" data-sent="{"yes" if alert["sent"] else "no"}"'
             f' data-state="firing" data-key="a-{esc(href)}" title="{esc(alert["identity"])}">'
             f'<div class="name"><a href="{esc(href)}">{esc(alert["check"])}'
             f" · {esc(screen_text(group_text(alert['group'])))}</a>"
@@ -376,7 +372,7 @@ def open_alerts(alerts: Sequence[BoardAlert], newest: int | None = None) -> str:
             f'<div class="value">{esc(_value_text(opened, alert["threshold"]))}</div>'
             f'<div class="since">{time_html(opened["at"], opened["clock"])}'
             f" {firing_html(opened, None, newest)}</div>"
-            f"{told_html(notified=alert['notified'])}</li>"
+            f"{told_html(sent=alert['sent'])}</li>"
         )
     body = (
         f'<ul class="rows alerts">{"".join(rows)}</ul>'

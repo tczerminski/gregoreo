@@ -291,7 +291,7 @@ def check_page(
         )
         return (
             f'<li class="row" data-episode="{esc(opened["lsn"])}"'
-            f'{' data-notified="no"' if untold else ""} title="{esc(title(opened))}'
+            f'{' data-sent="no"' if untold else ""} title="{esc(title(opened))}'
             f' · {esc(e["identity"])}"><div class="state">{state}</div>'
             f'<div class="name"><a href="{esc(to)}">'
             f"{esc(screen_text(group_text(e['group'])))}</a>"

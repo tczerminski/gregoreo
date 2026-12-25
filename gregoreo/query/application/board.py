@@ -36,7 +36,7 @@ class BoardAlert(OpenAlert):
     """An open alert as its row shows it (`board_alerts`)."""
 
     threshold: float | None
-    notified: bool
+    sent: bool
     quarantined: bool
 
 
@@ -49,7 +49,7 @@ class CheckRow(TypedDict):
     axis: tuple[int, int]
     state: str
     open: int
-    notified: int
+    sent: int
 
 
 class BoardModel(TypedDict):
@@ -79,7 +79,7 @@ def threshold_of(definition: Check.Definition | None) -> float | None:
 def board_alerts(view: ShardView, answer: ShardAnswer, definition: Definition) -> list[BoardAlert]:
     """Each open alert, as the answer has it, with what its row shows: its
     identity's threshold (None when not recorded), whether it was
-    sent (`notified`: `ShardView.unsent` has none of its decisions, the rule
+    sent (`ShardView.unsent` has none of its decisions, the rule
     every page says it by), and whether a quarantine holds it
     (`quarantined`, evidence.py's `quarantined_since`). The same derivations as its
     alert page's, so a row and its page never disagree.
@@ -98,7 +98,7 @@ def board_alerts(view: ShardView, answer: ShardAnswer, definition: Definition) -
             {
                 **alert,
                 "threshold": threshold_of(definition(alert["identity"])),
-                "notified": not view.unsent(episode),
+                "sent": not view.unsent(episode),
                 "quarantined": quarantined_since(episode) is not None,
             }
         )
@@ -112,7 +112,7 @@ def check_rows(
     drawn as its strip on the axis every row shares, row_strips.py's
     `shared_axis`), its state (the strip's last segment: quarantined while
     quarantined, dead when no config runs it, firing with an open alert,
-    else ok), its open alerts and how many of them were notified."""
+    else ok), its open alerts and how many of them were sent."""
     summaries = view.checks()
     answers = {name: check_of(view, summary, definition) for name, summary in summaries.items()}
     axis = shared_axis(list(answers.values()))
@@ -128,7 +128,7 @@ def check_rows(
                 "axis": axis,
                 "state": history_spans(answer)[0][-1].kind,
                 "open": len(mine),
-                "notified": sum(1 for a in mine if a["notified"]),
+                "sent": sum(1 for a in mine if a["sent"]),
             }
         )
     return rows

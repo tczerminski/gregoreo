@@ -705,7 +705,7 @@ tells the truth about the model.
   has fired so far, and "sent ✓" or "not sent ✗"), and under them, side
   by side where the screen holds both, a checks table (a row per check:
   its state as a badge with its count of open alerts, its history strip,
-  how many of its open alerts were notified) and the shard timeline,
+  how many of its open alerts were sent) and the shard timeline,
   newest first. The open alerts sat in the checks' column, half a
   1440 px screen: a since said with its day took three lines there, a
   short alert five lines tall, beside the timeline's short rows; across
@@ -1011,7 +1011,7 @@ on. The count is not the sum of the episodes' `blocked_by`: one closing tells of
 every alert it closed.
 
 Every place that says "sent ✓" or "not sent ✗" (the open alerts, the checks'
-"N of M notified", a check page's episodes, an alert's card and its marble
+"N of M sent", a check page's episodes, an alert's card and its marble
 diagrams) says it by one rule (`ShardView.unsent`), of a closed episode too: an
 episode is not sent when a decision of it is owed, or when its latest decision has
 no whole `Delivered`. `blocked_by` only says why

@@ -1352,7 +1352,7 @@ quarantine takes an alert off what is owed, and nobody was told of it. *Sent*
 otherwise, whether delivery fails or not. An earlier decision that a closing
 superseded does not count. `ShardView.unsent` answers with the LSNs of the
 decisions, which a marble diagram marks `✗`; a page says "not sent ✗", and the
-status page "sent ✓" of an open alert that is.
+status page "sent ✓" of an open alert that is, and "n of m sent" of a check's.
 → [`query/domain/shard_view.py`](../gregoreo/query/domain/shard_view.py), [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Notification (`Notification`).** What the store hands the notifier: an
