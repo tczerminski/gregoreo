@@ -5,8 +5,8 @@ differently: `ingest` decides the notifications, `query` shows which are still t
 out, `deliver` hands them on.
 
 A process feeds an `Owed` with the facts it sees, in the log's order: `ingest` with the
-WAL's, `query` and `deliver` with the audit's, through `audited`. The two sides owe the
-same but for two kinds of check, which docs/gotchas.md names.
+WAL's, `query` and `deliver` with the audit's, through `audited`. Of a sound log the two
+sides owe the same but for two kinds of check, which docs/gotchas.md names.
 
 The lifecycle of one notification is drawn in gregoreo/facts/docs/owed.md.
 """
@@ -183,6 +183,12 @@ class Owed[N]:
         return (state, event) in Owed.TRANSITIONS
 
 
+def name_of(told: AuditedNotification) -> NotificationName:
+    """The name of a notification as the audit has it: a removal's has no group."""
+    group = told.group if isinstance(told, TransitionEntry) else None
+    return NotificationName(told.check, told.version, group, told.lsn)
+
+
 def audited[N](owed: Owed[N], entry: AuditEntry, of: Callable[[AuditedNotification], N]) -> None:
     """Apply one entry of the audit to `owed`; `of` makes what `owed` keeps of a notification.
 
@@ -199,10 +205,8 @@ def audited[N](owed: Owed[N], entry: AuditEntry, of: Callable[[AuditedNotificati
     config lists.
     """
     match entry:
-        case TransitionEntry(lsn, check, version, group):
-            owed.decided(NotificationName(check, version, group, lsn), of(entry))
-        case CheckRemovedEntry(lsn, check, version):
-            owed.decided(NotificationName(check, version, None, lsn), of(entry))
+        case TransitionEntry() | CheckRemovedEntry():
+            owed.decided(name_of(entry), of(entry))
         case DeliveredEntry(_, delivered):
             for one in delivered.deliveries:
                 if one.last:

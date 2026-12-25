@@ -282,7 +282,9 @@ entry that spans packages stays here.
 
 - **You might expect:** what `query` and `deliver` fold from the audit to be exactly what
   `ingest` owes (`store.owed`), as all three keep it in `Owed`.
-- **What happens:** two kinds of check break that.
+- **What happens:** of a sound log, two kinds of check break that. (An audit that lost
+  entries is damage, and owes less without a word:
+  [Entries lost from an audit log are noticed by nobody](../gregoreo/facts/docs/gotchas.md#entries-lost-from-an-audit-log-are-noticed-by-nobody).)
   - One given to a running store with `subscribe` (tests, embedding): `ingest` owes its
     notifications until a restart. The audit never holds them, as no config names the
     check, so `query` does not count them and `deliver` does not hand them on.

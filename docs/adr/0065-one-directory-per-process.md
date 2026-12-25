@@ -263,13 +263,14 @@ process, and everything on one host for an end-to-end test.
 
 - **`deliver` resumes from its own journal** (amends ADR 0018's "ask
   before any other stateful file"). At start it reads the last complete
-  line's audit position and journals only entries after it. There is no
+  line's audit position and journals only what is owed after it (amended
+  2026-12-25, below). There is no
   cursor file and no duplicate after a clean restart. A torn last line
   (a crash mid-write) is not complete, so its notification is journaled
   again, after a `\n` that seals the torn line. The journal is the
   adapter's output, not a second source of truth: deleting it loses
-  nothing, because the next start journals the audit from its
-  beginning. The rule fits an adapter that can read its own output
+  nothing, because the next start journals all that the audit still
+  owes. The rule fits an adapter that can read its own output
   back. One that cannot (a chat, mail) needs the ingest port and
   `Delivered` facts.
 

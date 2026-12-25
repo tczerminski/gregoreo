@@ -82,7 +82,7 @@ from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.delivery import Delivered, Delivery, NotificationName
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.labels import Labels
-from gregoreo.facts.domain.owed import AuditedNotification, Owed, audited
+from gregoreo.facts.domain.owed import Owed, audited, name_of
 from gregoreo.facts.domain.problems import Problem, Problems
 from gregoreo.query.domain.episodes import (
     ClosedBy,
@@ -114,10 +114,6 @@ class CheckSummary:
     live_identity: str | None
     periods: tuple[tuple[int, int | None], ...]
 
-
-type _Notice = tuple[str, str, Labels | None, int]
-"""A notification, as ingest sends it and a Delivery names it: (check,
-version, group, LSN); a removal's closing has no group (None)."""
 
 type _Receiver = tuple[str, str, str]
 """Who was told, and how: (recipient, channel, target)."""
@@ -174,14 +170,16 @@ class ShardView:
         # (check name, group) -> its newest episode: what a version change continues.
         self._newest: dict[tuple[str, Labels], EpisodeRecord] = {}
         self._by_address: dict[tuple[str, str, int], EpisodeRecord] = {}
-        # A decision's (check, version, group, lsn) -> its episode: what a delivery joins.
-        self._decisions: dict[tuple[str, str, Labels, int], EpisodeRecord] = {}
-        # A removal's (check, version, lsn) -> the episodes it closed or a
-        # version change continued: what its delivery (group None) joins.
-        self._removals: dict[tuple[str, str, int], list[EpisodeRecord]] = {}
+        # A decision's name -> its episode: what a delivery joins.
+        self._decisions: dict[NotificationName, EpisodeRecord] = {}
+        # A removal's name -> the episodes it closed or a version change
+        # continued: what its delivery joins.
+        self._removals: dict[NotificationName, list[EpisodeRecord]] = {}
         # Each notification told to each receiver (None: to nobody) -> where it is
         # held, so an at-least-once repeat is folded into it (`also_at`), not dropped.
-        self._delivered: dict[tuple[_Notice, _Receiver | None], list[Held[DeliveredEntry]]] = {}
+        self._delivered: dict[
+            tuple[NotificationName, _Receiver | None], list[Held[DeliveredEntry]]
+        ] = {}
         # The newest config, as held: what a version change's episode shows.
         self._last_config: Held[AuditEntry] | None = None
         # The episodes whose delivery failed since the last DeliveryRestored.
@@ -236,20 +234,13 @@ class ShardView:
             check.identities.setdefault(identity)
             return check
 
-        def _decided(
-            check: str, version: str, group: Labels | None, lsn: int
-        ) -> list[EpisodeRecord]:
-            """The episodes of the notification (check, version, group, lsn): its
-            decision's, or for a removal's closing (group None) every one it closed."""
-            if group is None:
-                return self._removals.get((check, version, lsn), [])
-            found = self._decisions.get((check, version, group, lsn))
+        def _decided(name: NotificationName) -> list[EpisodeRecord]:
+            """The episodes the notification `name` tells of: its decision's, or for a
+            removal's closing every one it closed."""
+            if name.group is None:
+                return self._removals.get(name, [])
+            found = self._decisions.get(name)
             return [] if found is None else [found]
-
-        def _tells_of(told: AuditedNotification) -> list[EpisodeRecord]:
-            """The episodes of the notification `told`: what `Owed` keeps with it."""
-            group = told.group if isinstance(told, TransitionEntry) else None
-            return _decided(told.check, told.version, group, told.lsn)
 
         # The phases: the closures the entry's kinds call, then the entry's
         # place (its LSN, offset and index), its problem, then its kind, and
@@ -375,7 +366,7 @@ class ShardView:
                         dropped = entry.cause is Cause.SERIES_DROPPED
                         episode.closing = (entry.lsn, "drop" if dropped else "sample")
                     episode.facts.append(_held(entry))
-                    self._decisions[(name, entry.version, group, entry.lsn)] = episode
+                    self._decisions[name_of(entry)] = episode
 
                 _transition()
             case CheckRemovedEntry():
@@ -402,10 +393,12 @@ class ShardView:
                     episode.closing = (entry.lsn, "removed")
                     episode.facts.append(config)
                     episode.facts.append(held)
-                self._removals[(entry.check, entry.version, entry.lsn)] = closed
+                self._removals[name_of(entry)] = closed
             case DeliveredEntry() if entry.delivered.deliveries:
                 # Defined here: only a delivered entry pays for the closure.
-                def _deliver(notice: _Notice, delivery: Delivery) -> list[Held[DeliveredEntry]]:
+                def _deliver(
+                    name: NotificationName, delivery: Delivery
+                ) -> list[Held[DeliveredEntry]]:
                     """Hold one delivery where it belongs; returns where it is held."""
                     # Each delivery kept on its own, in an entry of its round: the round's
                     # LSN and position, with this one delivery. Options were the round's
@@ -415,7 +408,7 @@ class ShardView:
                     # Its position is its round's entry: a reader of the file finds the
                     # round there and this delivery in it.
                     own = DeliveredEntry(entry.lsn, Delivered((delivery,)))
-                    episodes = _decided(*notice)
+                    episodes = _decided(name)
                     held = [_held(own) for _ in episodes]
                     for episode, one in zip(episodes, held, strict=True):
                         episode.deliveries.append(one)
@@ -427,11 +420,13 @@ class ShardView:
                         check.facts.append(held[0])
                     return held
 
-                def _tell(notice: _Notice, receiver: _Receiver | None, own: Delivery) -> None:
+                def _tell(
+                    name: NotificationName, receiver: _Receiver | None, own: Delivery
+                ) -> None:
                     """`own`, the part of a delivery that told `receiver`: held, or folded."""
-                    kept = self._delivered.get((notice, receiver))
+                    kept = self._delivered.get((name, receiver))
                     if kept is None:
-                        self._delivered[notice, receiver] = _deliver(notice, own)
+                        self._delivered[name, receiver] = _deliver(name, own)
                     else:
                         # The same notification told the same receiver again: folded
                         # into the first, with when it was repeated. Options were
@@ -443,13 +438,11 @@ class ShardView:
                 # A receipt at a time: a delivery sent again may tell one receiver
                 # it told before and one it did not, and only the first is a repeat.
                 for delivery in entry.delivered.deliveries:
-                    name = delivery.name
-                    notice = (name.check, name.version, name.group, name.lsn)
                     if not delivery.receipts:
-                        _tell(notice, None, delivery)
+                        _tell(delivery.name, None, delivery)
                     for receipt in delivery.receipts:
                         receiver = (receipt.recipient, receipt.channel, receipt.target)
-                        _tell(notice, receiver, replace(delivery, receipts=(receipt,)))
+                        _tell(delivery.name, receiver, replace(delivery, receipts=(receipt,)))
             case CheckQuarantinedEntry():
                 identity = entry.fact.identity
                 held = _held(entry)
@@ -465,7 +458,8 @@ class ShardView:
             case DeliveryFailedEntry():
                 failing = entry.fact
                 held = _held(entry)
-                for episode in _decided(failing.check, failing.version, failing.group, failing.lsn):
+                name = NotificationName(failing.check, failing.version, failing.group, failing.lsn)
+                for episode in _decided(name):
                     episode.facts.append(held)
                     self._failing.append(episode)
                 # `ingest` writes one DeliveryFailed per outage; were a second
@@ -495,7 +489,7 @@ class ShardView:
                 _place(entry)
         # After the kinds: a removal tells of the episodes it closed, which are
         # known only by now.
-        audited(self._owed, entry, _tells_of)
+        audited(self._owed, entry, lambda told: _decided(name_of(told)))
 
     # Answers: values, built when asked.
 
@@ -562,12 +556,7 @@ class ShardView:
         """The LSNs of `episode`'s decisions whose notification is owed, ascending: a
         removal and the announcement after it share one. O(the episode's facts)."""
         names = [
-            NotificationName(
-                decision.check,
-                decision.version,
-                decision.group if isinstance(decision, TransitionEntry) else None,
-                decision.lsn,
-            )
+            name_of(decision)
             for decision in episode.facts
             if isinstance(decision, TransitionEntry | CheckRemovedEntry)
         ]

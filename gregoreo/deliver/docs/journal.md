@@ -63,8 +63,9 @@ A check removal:
 At open, the journal's last position is the audit position of its last
 line that is JSON in UTF-8, and `deliver` hands on only the audit's
 notifications owed strictly after it, compared as pairs (offset, then
-index). It reads the audit from the beginning all the same, as an entry after
-the position can take off what is owed one from before it. That
+index). It reads the audit from the beginning all the same, because its follower
+starts there; it folds only the entries after the position, as what was decided
+before it is not handed on, owed or not. That
 line must be a notification line: an object whose `audit_offset` and
 `audit_index` are integers (booleans not counted) in [0, 2**64), unsigned
 64-bit as a Rust reader holds them. Any other JSON there is a file this

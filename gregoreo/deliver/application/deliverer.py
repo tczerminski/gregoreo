@@ -121,18 +121,21 @@ class Deliverer:
             # entry by entry (a `deliver` that was down for an hour would tell every
             # alert of a check removed since) or this. What an earlier poll handed on
             # is not taken back.
+            #
+            # Only what lies after the sink's position: nothing decided before it is
+            # handed on, so whether it is still owed does not matter.
             for position, entry in self._source.poll():
-                _fold(position, entry)
+                if self._after is None or position > self._after:
+                    _fold(position, entry)
             # What the sink holds is owed no more here. The audit owes it until a
             # `Delivered` names it, and nothing reports one yet. Options were keeping
             # it owed as the audit does (every notification there ever was, walked
             # over at each poll, with a mark of where the last one ended) or this. A
             # `Delivered` that names it later is passed over, as `audited` does.
             for name, (position, notification) in [*self._owed]:
-                if self._after is None or position > self._after:
-                    self._sink.notify(notification, position)
-                    count += 1
+                self._sink.notify(notification, position)
                 self._owed.delivered(name)
+                count += 1
         except Exception:
             self._state = step(Deliverer.TRANSITIONS, self._state, Deliverer.Event.FAILED)
             raise

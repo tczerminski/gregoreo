@@ -90,7 +90,7 @@ drifted apart:
   `Journal.Tail`); a function used by one function only is a closure
   inside it, not a module-level helper. A function shared by several, or
   a domain function an outer layer calls across the layer boundary
-  (`owed`), stays at module level. Reviewers flag violations in new or
+  (`audited`), stays at module level. Reviewers flag violations in new or
   touched code; existing code elsewhere is not rewritten in passing.
 - **A glossary header's code name is the identifier**, from now on:
   "Series phase (`SeriesPhase`)" names the class a reader can search

@@ -371,7 +371,8 @@ receiving system's reference. After each round the store appends a
 `Delivered` domain event: each notification that went out, by its name (check,
 version, group, LSN), with the time and a receipt for each receiver, none if it
 went to nobody. A restart owes every decision that no `Delivered` names, except
-those a later closing of the check superseded. Projections that are not
+those superseded: by a later closing of the check, or by its quarantine, which
+takes its alerts from the LSN it failed at on. Projections that are not
 Observers see `Delivered` like any event, so escalations and alert history
 can be built as projections (ADR
 [0006](adr/0006-at-least-once-delivery.md),

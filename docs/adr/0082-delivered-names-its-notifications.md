@@ -68,8 +68,8 @@ A quarantine supersedes the alerts owed of its identity from the LSN it failed a
 `deliver` with the entries of the audit, through one function, `audited`. Options were a rule
 in each process, held equal by tests (three copies of one domain rule, and they had already
 differed), `query` and `deliver` asking `ingest` (a reader would then need the write process to
-be up), or one machine in the shared language (chosen). What `ingest` owes is what the audit
-says is owed, but for a check given through `subscribe` and one that breaks its contract by
+be up), or one machine in the shared language (chosen). Of a sound log, what `ingest`
+owes is what the audit says is owed, but for a check given through `subscribe` and one that breaks its contract by
 deciding otherwise on replay without raising (`docs/gotchas.md`).
 
 **`query` says "not sent" from what is owed,** with a delivery problem open or without. The
