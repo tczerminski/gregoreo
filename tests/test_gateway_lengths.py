@@ -97,6 +97,22 @@ def with_lengths(*lengths: str) -> bytes:
     return one.replace(b"Content-Length: 38", fields.encode())
 
 
+@pytest.mark.parametrize(
+    "lengths", [("19", "38"), ("38", "19"), ("38", "38", "19"), ("38", "many")], ids="-".join
+)
+def test_two_lengths_that_differ_are_400_and_the_connection_ends(
+    served: Served, front: Front, lengths: tuple[str, ...]
+) -> None:
+    # Whoever stands between may have taken the other one: which bytes are the body is then
+    # anyone's guess, and a body cut short may parse as a sample nobody sent. What follows
+    # it is no request either, though here it is a sound one.
+    heard = front.exchange(with_lengths(*lengths) + message("POST", TEXT, LINE))
+    assert Reply.read(heard).status == 400
+    assert heard.count(b"HTTP/1.0 ") == 1
+    assert served.connects == 0
+    assert written(served.store) == []
+
+
 def test_two_equal_lengths_are_one(served: Served, front: Front) -> None:
     # HTTP lets a server take them or refuse them.
     assert Reply.read(front.exchange(with_lengths("38", "38"))).said == (204, "")
