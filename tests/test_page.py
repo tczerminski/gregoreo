@@ -444,6 +444,25 @@ def test_a_hot_alert_page_charts_through_the_cache(tmp_path: Path) -> None:
     assert [point[1] for point in chart["points"]] == [0.95, 0.97]
 
 
+def test_a_chart_has_the_lsn_of_the_evidence_it_was_placed_by(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    with (
+        open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store,
+        live_of(data) as live,
+    ):
+        opened = store.append(A, 1_000, 0.95)
+        assert opened is not None
+        live.tick()
+        evidence = live.alert("hot", KEY_A, opened)
+        assert evidence is not None
+        resolved = store.append(A, 2_000, 0.1)
+        assert resolved is not None
+        live.tick()
+        # The view moved on. The answer is still of the evidence it is asked for.
+        assert live.shard()["lsn"] >= resolved > evidence["lsn"]
+        assert live.chart(evidence)["lsn"] == evidence["lsn"]
+
+
 def test_only_scripts_and_stylesheets_are_served_from_the_directory(tmp_path: Path) -> None:
     (tmp_path / "a.js").write_text("x")
     (tmp_path / "b.css").write_text("y")

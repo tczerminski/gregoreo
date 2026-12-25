@@ -47,17 +47,25 @@ class Folding(Explorer):
 
 
 @pytest.mark.parametrize(
-    "href",
-    [lambda _: "/", lambda _: check_href("hot"), opening_href],
-    ids=["status", "check", "alert"],
+    ("href", "values"),
+    [
+        (lambda _: "/", (0.95, 0.1)),
+        (lambda _: check_href("hot"), (0.95, 0.1)),
+        (opening_href, (0.95, 0.1)),
+        # Only its delivery is to be folded: the alert stays open, and its page has a stream.
+        (opening_href, (0.95,)),
+    ],
+    ids=["status", "check", "alert", "alert that stays open"],
 )
-def test_a_page_is_of_one_state(href: Callable[[Path], str], tmp_path: Path) -> None:
+def test_a_page_is_of_one_state(
+    href: Callable[[Path], str], values: tuple[float, ...], tmp_path: Path
+) -> None:
     data = tmp_path / "live"
     # The opening's delivery, the resolving and its delivery wait to be folded; the series
     # are all there from the start.
     with open_disk_store(data, [hot()], Copying(data, tmp_path / "data"), lambda: WALL) as store:
-        store.append(A, 1_000, 0.95)
-        store.append(A, 2_000, 0.1)
+        for at, value in enumerate(values, 1):
+            store.append(A, at * 1_000, value)
     whole = (data / AUDIT).read_bytes()
     (data / AUDIT).write_bytes((tmp_path / "data" / AUDIT).read_bytes())
     path = href(data)

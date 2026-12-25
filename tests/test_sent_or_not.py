@@ -25,6 +25,7 @@ from typing import NamedTuple
 import pytest
 
 from gregoreo.__main__ import main
+from gregoreo.facts.domain.audit import DeliveryFailedEntry
 from gregoreo.query import open_live_shard
 from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.marbles import diagrams
@@ -61,6 +62,7 @@ from tests.sent_store import (
     two_of_one_closing,
     two_superseded_by_a_quarantine,
 )
+from tests.stores import audit_writes
 
 
 class Said(NamedTuple):
@@ -407,6 +409,24 @@ def test_the_card_of_who_knows_rests_on_the_decision_nobody_was_told_of(
     assert reply.status == 200
     knows = one(tree(reply.body.decode()).having("data-card", "who-knows"), "who knows")
     assert re.findall(r"LSN (\d+)", knows.text()) == [str(decisions(data)[-1].lsn)]
+
+
+def test_the_card_of_who_knows_rests_on_the_failure_what_is_owed_waits_behind(
+    tmp_path: Path,
+) -> None:
+    # And not on the opening's delivery: the card ends with why the rest was not sent.
+    data = delivered_then_its_change_failed(tmp_path)
+    [failure] = [
+        entry.lsn
+        for write in audit_writes(data).values()
+        for entry in write
+        if isinstance(entry, DeliveryFailedEntry)
+    ]
+    with open_live_shard(data, shard_config(hot())) as live:
+        live.tick()
+        page = tree(answered(live, "GET", opening_href(data)).body.decode())
+    knows = one(page.having("data-card", "who-knows"), "who knows")
+    assert re.findall(r"LSN (\d+)", knows.text()) == [str(failure)]
 
 
 @pytest.mark.parametrize("render", [episode_page, diagrams])
