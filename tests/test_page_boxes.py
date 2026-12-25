@@ -414,12 +414,25 @@ def test_the_quiet_line_is_muted_its_link_included(laid_out: list[dict[str, Any]
         assert line["decoration"] == "underline"
 
 
-def test_the_quiet_line_stands_10_px_under_what_is_above_it(
+def test_a_banners_link_keeps_the_links_colour(laid_out: list[dict[str, Any]]) -> None:
+    """Only the quiet line's link is muted: a banner's leads to what is wrong."""
+    for path in ("/", OVERDUE):
+        pages = [m for m in laid_out if m["path"] == path]
+        assert pages
+        for m in pages:
+            assert set(m["owed"]["links"]) == {m["tokens"]["link"]}, (path, m["zone"], m["width"])
+
+
+def test_the_quiet_line_has_a_margin_of_10_px_above_and_none_below(
     laid_out: list[dict[str, Any]],
 ) -> None:
-    lines = [m["owed"]["line"] for m in laid_out if m["path"] == WAITING]
-    assert lines
-    assert {line["margin"] for line in lines} == {"10px 0px 0px"}
+    """The computed margins, not the distance to what is above: the grid's gap
+    and the margin of "no open problems" come on top of them. That line keeps
+    a paragraph's own margins, 1em of 13 px."""
+    waiting = [m["owed"] for m in laid_out if m["path"] == WAITING]
+    assert waiting
+    assert {owed["line"]["margin"] for owed in waiting} == {"10px 0px 0px"}
+    assert {owed["nothing"] for owed in waiting} == {"13px 0px"}
 
 
 def test_no_text_runs_out_of_its_box(laid_out: list[dict[str, Any]]) -> None:
