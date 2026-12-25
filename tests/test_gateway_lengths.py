@@ -89,6 +89,27 @@ def test_a_missing_length_is_400(served: Served, front: Front, target: str) -> N
     assert served.connects == 0
 
 
+def with_lengths(*lengths: str) -> bytes:
+    """A POST of LINE and a second line, b's, under a `Content-Length` header for each of
+    `lengths`: 19 is the first line alone, 38 both."""
+    one = message("POST", TEXT, LINE + LINE.replace(b"a", b"b"))
+    fields = "\r\n".join(f"Content-Length: {length}" for length in lengths)
+    return one.replace(b"Content-Length: 38", fields.encode())
+
+
+def test_two_equal_lengths_are_one(served: Served, front: Front) -> None:
+    # HTTP lets a server take them or refuse them.
+    assert Reply.read(front.exchange(with_lengths("38", "38"))).said == (204, "")
+    assert written(served.store) == [("a", 10, 1.0), ("b", 10, 1.0)]
+
+
+def test_equal_lengths_in_one_header_are_400(served: Served, front: Front) -> None:
+    # As above, HTTP allows either; such a value is not a size here.
+    reply = Reply.read(front.exchange(with_lengths("38, 38")))
+    assert reply.said == (400, "Content-Length '38, 38' is not a size\n")
+    assert served.connects == 0
+
+
 @pytest.mark.parametrize("length", [MAX_BODY + 1, 10**19 - 1])
 @pytest.mark.parametrize("target", [TEXT, WRITE, f"{WRITE}?get_vm_proto_version=1", "/other"])
 def test_a_body_over_the_limit_is_413_and_not_read(
