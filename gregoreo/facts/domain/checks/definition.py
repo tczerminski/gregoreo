@@ -301,7 +301,7 @@ def _check_in(members: dict[str, object], definition: bytes) -> Check:
         raise InvalidDefinition("'independent_by' must be a list of strings")
 
     # The limits. Those `Check` has are its own to say: a name too long, a label's name that
-    # is empty or listed twice.
+    # is empty or listed twice. A new one here makes stored definitions unreadable (`check_of`).
     if not name:
         raise InvalidDefinition("'name' is empty")
     if threshold == 0 and math.copysign(1, threshold) < 0:

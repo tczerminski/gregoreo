@@ -5,7 +5,8 @@
 - Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (it had rejected
   definitions in the log), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the
   snapshot holds the definitions in force), [0031](0031-audit-log.md) (the audit's format
-  number), [0045](0045-query-process-and-explain.md) (`query` and `explain` take no config)
+  number), [0045](0045-query-process-and-explain.md) (`query` and `explain` take no config),
+  [0056](0056-evaluation-semantics-number.md) (a second reason to raise the number)
 - Builds on: [0043](0043-one-check-type.md) (one kind of check),
   [0056](0056-evaluation-semantics-number.md) (the semantics number in a definition),
   [0057](0057-the-check-language-standard.md) (canonical bytes and the canonical validator),

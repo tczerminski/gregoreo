@@ -138,6 +138,7 @@ class Check:
         max_gap: int | None = None,
         independent_by: Sequence[str] = (),
     ) -> None:
+        # A new refusal here makes stored definitions unreadable (the rule at `check_of`).
         if (size := len(name.encode())) > MAX_NAME_BYTES:
             raise ValueError(
                 f"a check's name has at most {MAX_NAME_BYTES} bytes of UTF-8, this one has {size}"
