@@ -1,5 +1,5 @@
 """What a portion may take in the one frame that reports it: the bytes of a delivery and of a
-failure, and the most receipts there can be.
+failure, and the most that its receipts can take.
 
 `Deliverer` counts them while it tells a portion, before a frame exists. How many bytes one
 takes is gregoreo/facts/docs/port.md's: "DELIVERED", "DELIVERY_FAILED". Why there are
@@ -8,11 +8,16 @@ portions: docs/adr/0083.
 
 from collections.abc import Sequence
 
-from gregoreo.facts.domain.delivery import NotificationName, Receipt, ReportedFailure
+from gregoreo.facts.domain.delivery import (
+    MAX_RECEIPT_FIELD_BYTES,
+    MAX_RECEIPTS,
+    NotificationName,
+    Receipt,
+    ReportedFailure,
+)
 
-MOST_RECEIPTS = 16
-# Each has four fields, a LENGTH and at most 1,024 bytes.
-MOST_RECEIPTS_BYTES = MOST_RECEIPTS * 4 * (2 + 1_024)
+# The most that the receipts of one delivery take: four fields each, with a LENGTH.
+MOST_RECEIPTS_BYTES = MAX_RECEIPTS * 4 * (2 + MAX_RECEIPT_FIELD_BYTES)
 
 
 def size_of(name: NotificationName, receipts: Sequence[Receipt] = ()) -> int:

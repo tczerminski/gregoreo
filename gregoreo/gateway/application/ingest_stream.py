@@ -11,9 +11,9 @@ from dataclasses import dataclass
 
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
+    BLAMING_CODES,
     Acknowledged,
     BadFrame,
-    EndCode,
     LabelledSamples,
     ProblemClosed,
     ProblemOpen,
@@ -33,9 +33,6 @@ from gregoreo.gateway.domain.packing import LabelPairs, ReportedSample, pack
 # with more live series than this the table never settles, and most requests carry
 # labels. ADR 0080 has the bytes per entry.
 MAX_KNOWN = 1_000_000
-
-# The ends that are about the frame in hand. Any other code, known or not, is about none.
-_BLAMES = (EndCode.UNKNOWN_KIND, EndCode.TOO_LONG, EndCode.BAD_BODY)
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,7 +154,7 @@ class IngestStream:
                         return Unsettled("the stream to ingest ended")
                     case StreamEnded(code, text):
                         told = f"ingest ended the stream (code {code}): {text}"
-                        return Blamed(told) if code in _BLAMES else Unsettled(told)
+                        return Blamed(told) if code in BLAMING_CODES else Unsettled(told)
                     case ProblemOpen():
                         self._problems[heard.problem.id] = heard
                     case ProblemClosed(fact):

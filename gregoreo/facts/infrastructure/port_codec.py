@@ -24,6 +24,7 @@ from enum import IntEnum
 
 from gregoreo.facts.domain.checks.check import MAX_NAME_BYTES
 from gregoreo.facts.domain.delivery import (
+    MAX_RECEIPTS,
     NotificationName,
     Receipt,
     ReportedDelivery,
@@ -60,10 +61,6 @@ OPENING = b"GREG\x01\0\0\0"
 # have an acknowledgement that does not fit a frame.
 MAX_TEXT_BYTES = 256
 MAX_TEXTS = 100
-
-# The most receipts of one delivery. With the bounds on its texts, every delivery fits a
-# frame.
-MAX_RECEIPTS = 16
 
 
 class _Kind(IntEnum):

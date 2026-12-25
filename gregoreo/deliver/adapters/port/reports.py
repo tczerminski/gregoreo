@@ -10,17 +10,14 @@ from collections.abc import Callable
 
 from gregoreo.deliver.application.ports import Blamed
 from gregoreo.facts.domain.port import (
+    BLAMING_CODES,
     Acknowledged,
     BadFrame,
-    EndCode,
     ReportedDelivered,
     ReportedDeliveryFailed,
     StreamEnded,
 )
 from gregoreo.facts.infrastructure.port_connection import PortConnection
-
-# The ends that are about the frame in hand. Any other code, known or not, is about none.
-_BLAMES = (EndCode.UNKNOWN_KIND, EndCode.TOO_LONG, EndCode.BAD_BODY)
 
 
 class PortReports:
@@ -52,7 +49,7 @@ class PortReports:
                 if heard is None:
                     return False
                 if isinstance(heard, StreamEnded):
-                    if heard.code in _BLAMES:
+                    if heard.code in BLAMING_CODES:
                         raise Blamed(f"ingest ended the stream (code {heard.code}): {heard.text}")
                     return False
             # Each of these is a bug on one side, and no word on the frame.

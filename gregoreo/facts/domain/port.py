@@ -33,6 +33,10 @@ class EndCode(IntEnum):
     BAD_BODY = 4
 
 
+# The ends that are about the frame in hand. Any other code, known or not, is about none.
+BLAMING_CODES = (EndCode.UNKNOWN_KIND, EndCode.TOO_LONG, EndCode.BAD_BODY)
+
+
 class RefusalCode(IntEnum):
     """Why `ingest` refuses one fact: CODE of a refusal in ACKNOWLEDGED."""
 

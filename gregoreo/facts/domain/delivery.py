@@ -18,7 +18,11 @@ from gregoreo.facts.domain.checks.base import Alert, CheckRemoved, Notification
 from gregoreo.facts.domain.events import ErrorValue
 from gregoreo.facts.domain.labels import Labels
 
-_FIELD_LIMIT = 1_024  # a receipt's field, in bytes of UTF-8 (`Receipt`)
+# The most receipts of one delivery, and the most bytes of UTF-8 in one field of a receipt
+# (gregoreo/facts/docs/port.md, DELIVERED). Here, not in the codec: a client's domain counts
+# by them what a frame can report.
+MAX_RECEIPTS = 16
+MAX_RECEIPT_FIELD_BYTES = 1_024
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,8 +89,10 @@ class Receipt:
 
     def __post_init__(self) -> None:
         for field in (self.recipient, self.channel, self.target, self.reference):
-            if (size := len(field.encode())) > _FIELD_LIMIT:
-                raise ValueError(f"a receipt's field of {size} bytes, over {_FIELD_LIMIT}")
+            if (size := len(field.encode())) > MAX_RECEIPT_FIELD_BYTES:
+                raise ValueError(
+                    f"a receipt's field of {size} bytes, over {MAX_RECEIPT_FIELD_BYTES}"
+                )
 
 
 @dataclass(frozen=True, slots=True)

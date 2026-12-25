@@ -45,13 +45,12 @@ from gregoreo.deliver.application.ports import AuditSource, NotificationSink, Re
 from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.deliver.domain.lifecycle import step
 from gregoreo.deliver.domain.portion import (
-    MOST_RECEIPTS,
     MOST_RECEIPTS_BYTES,
     size_of,
     size_of_failure,
 )
 from gregoreo.facts.domain.audit import AuditEntry
-from gregoreo.facts.domain.delivery import ReportedDelivery, ReportedFailure
+from gregoreo.facts.domain.delivery import MAX_RECEIPTS, ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.events import ErrorValue
 from gregoreo.facts.domain.owed import AuditedNotification, NotOwed, Owed, audited
 from gregoreo.facts.domain.port import MAX_LENGTH, ReportedDelivered, ReportedDeliveryFailed
@@ -188,8 +187,8 @@ class Deliverer:
                     break
                 try:
                     receipts = tuple(self._sink.notify(notification, position))
-                    if len(receipts) > MOST_RECEIPTS:
-                        raise ValueError(f"{len(receipts)} receipts, over {MOST_RECEIPTS}")
+                    if len(receipts) > MAX_RECEIPTS:
+                        raise ValueError(f"{len(receipts)} receipts, over {MAX_RECEIPTS}")
                 except Exception as error:
                     failure = ReportedFailure(name, self._clock(), ErrorValue.of(error))
                     # What went out first: `ingest` closes the delivery problem at any delivery
