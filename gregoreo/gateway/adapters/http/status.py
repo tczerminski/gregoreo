@@ -13,7 +13,6 @@ import json
 from gregoreo.facts.domain.port import ProblemOpen
 from gregoreo.facts.domain.status_json import problem_object
 from gregoreo.gateway.application.ingest_stream import StateOfIngest, Unknown
-from gregoreo.gateway.domain.owed_watch import LIMIT_SECONDS
 
 CONTENT_TYPE = "application/json"
 
@@ -60,13 +59,11 @@ def render_status(state: StateOfIngest) -> tuple[int, bytes]:
         status, body = 503, {"status": "unknown", "reason": state.reason, "problems": []}
     else:
         owed = state.owed
-        overdue = False
         waiting: dict[str, object] = {"count": owed.count}
         if state.waited is not None:
-            overdue = state.waited >= LIMIT_SECONDS
             # Whole seconds, rounded down: 60 is there from the moment it is a 503.
             waiting |= {"oldest_lsn": owed.oldest, "waited_seconds": int(state.waited)}
-        status, word = (503, "degraded") if state.problems or overdue else (200, "ok")
+        status, word = (503, "degraded") if state.problems or state.overdue else (200, "ok")
         # `owed` is no row of `problems`, though it makes a 503 alone: a problem has the
         # fact that opened it, and no fact says that nobody delivers (docs/adr/0038).
         body = {

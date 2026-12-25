@@ -72,12 +72,14 @@ type Outcome = Accepted | SomeRefused | Unsettled | Blamed
 
 @dataclass(frozen=True, slots=True)
 class Known:
-    """The state of `ingest` as of now: its open problems, the notifications it owes, and
-    for how many seconds that has stood still (`OwedWatch`; None with nothing owed)."""
+    """The state of `ingest` as of now: its open problems, the notifications it owes, for
+    how many seconds the oldest has been the same (None with nothing owed), and whether that
+    is too long. The last two are the `OwedWatch`'s word."""
 
     problems: tuple[ProblemOpen, ...]
     owed: Owed.Summary
     waited: float | None
+    overdue: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,7 +180,12 @@ class IngestStream:
             # monitor that asks once an hour would then start the wait with its question.
             now = self._clock()
             self._watch.told(self._owed, now)
-            self.state = Known(tuple(self._problems.values()), self._owed, self._watch.waited(now))
+            self.state = Known(
+                tuple(self._problems.values()),
+                self._owed,
+                waited=self._watch.waited(now),
+                overdue=self._watch.state is OwedWatch.State.OVERDUE,
+            )
             if isinstance(frame, LabelledSamples):
                 for one, (series_id, replica) in zip(frame.series, heard.series, strict=True):
                     # The latest id told holds, and 0 is none: an older one goes.
