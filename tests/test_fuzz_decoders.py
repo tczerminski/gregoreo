@@ -3468,6 +3468,8 @@ def query_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
 @example("0", "/static/.svg")  # not GET: a 405, JSON
 @example("GET", "/static/missing.svg")  # no such file: a 404, JSON
 @example("0", "//[")  # a target urllib.parse can't split: a 405, JSON
+@example("HEAD", "0")  # a 405 as for any method but GET, and no body
+@example("HEAD", "\xa0")  # a line refused before its method is read: a 400, JSON
 def test_any_method_and_target_through_a_socket_is_answered_json(
     query_url: str, method: str, target: str
 ) -> None:
@@ -3494,6 +3496,12 @@ def test_any_method_and_target_through_a_socket_is_answered_json(
         _a_page_answer(status, target, body)
         return
     assert headers["Content-Type"] == "application/json; charset=utf-8"
+    assert headers.get("Allow") == ("GET" if status == 405 else None)
+    if method == "HEAD" and status == 405:
+        # The headers another method gets, Content-Length included, without what they are of.
+        assert int(headers["Content-Length"]) > 0
+        assert body == b""
+        return
     assert ("error" in json.loads(body)) == (status != 200)
 
 
