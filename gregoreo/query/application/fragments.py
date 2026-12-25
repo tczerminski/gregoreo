@@ -451,14 +451,18 @@ def delta_fragments(
         sent instead. Options were a run's rows kept flat in the live list
         (the run collapsed only on a reload: the live page and the reloaded one
         tell a flapping delivery differently) or this: the common delta stays a
-        prepend, and the rare one is a list of PAGE_ROWS rows.
+        prepend, and the rare one is a list of PAGE_ROWS rows. So it is when the
+        new rows hold a run of their own: prepended, each is a flat row, and the
+        page would show four of them where a fresh one shows a run "×2".
         """
         entries = view.timeline(None, PAGE_ROWS + len(new))
         kept = {entry.lsn for entry in entries[:PAGE_ROWS]}
-        patched = _shape(entries[: len(new)]) + [
+        added = _shape(entries[: len(new)])
+        holds_run = any(collapsed for collapsed, _ in added)
+        patched = added + [
             block for block in _shape(entries[len(new) :]) if block[0] or block[1][0] in kept
         ]
-        if len(new) >= PAGE_ROWS or patched != _shape(entries[:PAGE_ROWS]):
+        if len(new) >= PAGE_ROWS or holds_run or patched != _shape(entries[:PAGE_ROWS]):
             return [_oob(timeline_section(timeline(view, None, PAGE_ROWS)))]
         patch = [f'<ol hx-swap-oob="afterbegin:#timeline-rows">{"".join(new)}</ol>']
         gone = entries[PAGE_ROWS:]
