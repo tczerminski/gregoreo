@@ -223,8 +223,8 @@ uv run python -m gregoreo explain cpu_high --data data
 ```
 
 ```
-check cpu_high (live), audit read to LSN 398
-e3b0c44298fc1c14  {}  opened at LSN 275 by sample, open
+check cpu_high (live), audit read to LSN 390
+e3b0c44298fc1c14  {}  opened at LSN 267 by sample, open
 ```
 
 Each line is an alert (an *episode*): its group's key, its group, what
@@ -235,25 +235,25 @@ uv run python -m gregoreo explain cpu_high --data data --config config --group e
 ```
 
 ```
-alert cpu_high{}, opened at LSN 275, open
+alert cpu_high{}, opened at LSN 267, open
 identity    cpu_high@8b615c7d2c33f3ed
 group key   e3b0c44298fc1c14
-audit       read to LSN 398
-opened      LSN 275, data time 2026-12-14T13:36:22.000Z, by sample cpu{host="a"} = 0.95
+audit       read to LSN 390
+opened      LSN 267, data time 2026-12-25T03:30:08.000Z, by sample cpu{host="a"} = 0.95
             under cpu_high@8b615c7d2c33f3ed: {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 closed      not yet
-blocked     decisions at LSN 275 wait behind the failing delivery (derived from the fact at LSN 398)
+blocked     decisions at LSN 267 wait behind the failing delivery (derived from the fact at LSN 390)
 definitions
   cpu_high@8b615c7d2c33f3ed  {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 facts
-  LSN 275  transition (cause)  data time 2026-12-14T13:36:22.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1797255382000}] drop=null
-  LSN 398  delivery_failed (cause)  wall time 2026-12-14T13:36:22.162Z  notification={"identity": "cpu_high@8b615c7d2c33f3ed", "group": {}, "lsn": 275} error="NotifierUnavailable: no notifier is configured"
+  LSN 267  transition (cause)  data time 2026-12-25T03:30:08.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1798169408000}] drop=null
+  LSN 390  delivery_failed (cause)  wall time 2026-12-25T03:30:08.724Z  notification={"identity": "cpu_high@8b615c7d2c33f3ed", "group": {}, "lsn": 267} error="NotifierUnavailable: no notifier is configured"
 deliveries  none
 pending     recorded from the next release
 ```
 
 Every line is a fact from the audit, with its LSN, or a claim derived
-from one that names it ("blocked … derived from the fact at LSN 398").
+from one that names it ("blocked … derived from the fact at LSN 390").
 `--json` prints the same answer as JSON. The same answers, live in a
 browser, as a status board: the shard's problems first with how many
 alerts they left unnotified, each check's state and history, and per
