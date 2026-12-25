@@ -99,7 +99,8 @@ tells the same portion again.
 more. Code 12 says that no record can hold the delivery, so it stays owed, and each start tells it again
 ([gotcha](docs/gotchas.md#a-refused-notification-is-told-again-at-each-start)).
 
-**Fail-stop.** Each of these ends the process, and the next start goes on from the oldest owed:
+**What ends it.** `deliver` is fail-stop: each of these ends the process, and the next
+start goes on from the oldest owed:
 
 - *The sink fails.* What went out before is reported first, then the failure, which `/status`
   shows as `delivery_failed`. If the first is not acknowledged, the failure is not
