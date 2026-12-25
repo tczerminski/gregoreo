@@ -252,6 +252,8 @@ recorded. A gotcha that spans packages stays in the root
   as well, but only while no delivery problem is open: once one is, the same failure is accepted,
   as nothing is written of it.
 - **What to do:** report the delivery with smaller receipts, or group the check by fewer labels.
+  Only fewer labels help when the name alone fills a record: a delivery with no receipts is
+  refused then too.
 - **Why:** nothing in the log says that it went out, so "not owed" would be untrue, and an error
   that ends `ingest` would end it again each time the frame is repeated.
 - **Where:** `report_delivered` and `report_delivery_failed` in

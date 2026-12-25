@@ -346,12 +346,13 @@ future Wasm plugins and the Rust port too. →
 [`tests/test_check_purity.py`](../tests/test_check_purity.py)
 
 **Check identity (`name@version`).** What a running check is known by: its
-name, at most 255 bytes of UTF-8 (`MAX_NAME_BYTES`), and a 16-hex-char hash of its definition (`Check.identity`). Change any
-parameter and it is a new identity, which starts fresh. Not the name alone:
-two versions of `cpu_high` are two identities. The threshold is held as a
-float (`Check.threshold`), the one value the version hashes and `evaluate`
-compares; the config refuses an integer threshold a float cannot hold
-exactly (`2**53 + 1`), naming the nearest float.
+name, at most 255 bytes of UTF-8 (`MAX_NAME_BYTES`), and a 16-hex-char hash of
+its definition (`Check.identity`). Change any parameter and it is a new
+identity, which starts fresh. Not the name alone: two versions of `cpu_high`
+are two identities. The threshold is held as a float (`Check.threshold`), the
+one value the version hashes and `evaluate` compares; the config refuses an
+integer threshold a float cannot hold exactly (`2**53 + 1`), naming the
+nearest float.
 → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
 **Check language (planned).** gregoreo's own rule language, not PromQL
@@ -1669,14 +1670,14 @@ one-cause case of ADR 0067, under its kept code name.
 → [`events.py`](../gregoreo/facts/domain/events.py),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
-**Refusal (`port.Refusal`, `port.RefusalCode`).** What a client of the *ingest
-port* is told of a *reported fact* that `ingest` will not accept as sent: its place
-in the *frame*, a code and a text. Clients act on the code only. Permanent, except
-for a dropped series' id. Not a *bad frame*. Inside `ingest` a refused fact is an
-error with a type of its own, and `refusal_code` gives the code of each: what the
-log cannot hold is
-`LabelTooLong`, `TooManyLabels`, `TimeOutOfRange` or `TooLargeForTheLog`, and a delivery
-of what is not *owed* is `NotOwed`.
+**Refusal (`port.Refusal`, `port.RefusalCode`).** What a client of the *ingest port* is told of a
+*reported fact* that `ingest` will not accept as sent: its place in the *frame*, a code and a
+text. Clients act on the code only. Permanent, except for a dropped series' id, and for a failed
+delivery too large for the log, which is accepted while a *delivery problem* is open; a client
+does not repeat it. Not a *bad frame*. Inside `ingest` a refused fact is an error with a type of
+its own, and `refusal_code` gives the code of each: what the log cannot hold is `LabelTooLong`,
+`TooManyLabels`, `TimeOutOfRange` or `TooLargeForTheLog`, and a delivery of what is not *owed* is
+`NotOwed`.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
 

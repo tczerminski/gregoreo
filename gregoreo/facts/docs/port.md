@@ -33,7 +33,7 @@ are written from this page, never from the output of a program.
   settled.
 - **Settled**: durable in the WAL, or needing no write, or refused. A settled
   fact never has to be sent again.
-- **Refusal**: a fact `ingest` will never accept as sent. It has a place in
+- **Refusal**: a fact `ingest` does not accept as sent. It has a place in
   its frame, a code and a text.
 - **Series id**: the number `ingest` gave a series, the same as in the WAL. The
   client sends it in place of the labels.
@@ -249,12 +249,13 @@ and writes it into the fact.
 
 RECIPIENT, CHANNEL, TARGET and REFERENCE are at most 1,024 bytes each, CHECK and
 CHECK_VERSION at most 255, and RECEIPT_COUNT at most 16; more is code 4. So every
-delivery fits a frame. No check has a longer name: `ingest` does not start with one.
+delivery fits a frame. `ingest` does not start with a check of a longer name.
 
 `ingest` writes a large delivery across several records, cut between receipts. One is too
 large all the same when its name leaves no room in a record for its largest receipt, which
 takes a GROUP of about 60 KiB. It is refused with code 12, the facts beside it are taken, and
-the notification stays owed. Reported with smaller receipts, it is accepted.
+the notification stays owed. Reported with smaller receipts it is accepted, unless the name
+alone fills a record: then every DELIVERED of it gets code 12, one with no receipts included.
 
 ### DELIVERY_FAILED (3)
 
@@ -337,8 +338,13 @@ fits a frame: a refusal without a text takes 8 bytes and no fact takes fewer tha
 | 13 | the notification is not owed | DELIVERED, DELIVERY_FAILED |
 | 14 | the series was dropped, its id is no longer in use | SAMPLES |
 
-A refusal is permanent, also with a code the client does not know, except code
-14. Whether a notification is owed (13) is judged before the size (12). Code 13 is
+A refusal is permanent, also with a code the client does not know, with two exceptions:
+code 14, and code 12 of a DELIVERY_FAILED. The latter is about the state of `ingest` as well
+as the bytes: with a delivery problem open the same failure is accepted, as nothing is
+written of it. The client does nothing about it. It does not repeat the failure for its own
+sake, and reports the next one as any other.
+
+Whether a notification is owed (13) is judged before the size (12). Code 13 is
 what a repeated `Delivered` gets: `ingest` cannot tell "already delivered" from
 "never owed", as it does not keep every delivery for ever. `deliver` treats the
 notification as done.

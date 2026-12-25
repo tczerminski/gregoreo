@@ -186,12 +186,12 @@ How to run it, and what to expect when `ingest` is slow or down:
 ### The ingest port
 
 `ingest` takes samples, and reports of deliveries, on a Unix domain socket, made at
-`--socket PATH`, and in no other way. The gateway is a client of it, and any process of the
-same user can be. A client opens a connection and sends frames of samples, the first time with a series' labels, then by the id it was told. It does not wait
-for one frame to be acknowledged before it sends the next. An acknowledgement says
-up to which sample everything is settled: synced to the log with the checks'
-decisions, or refused, with a code per refused sample. Before it, the client is told
-what changed in `ingest`'s open problems and in what it still owes.
+`--socket PATH`, and in no other way. The gateway is a client of it, and any process of the same user can
+be. A client opens a connection and sends frames of samples, the first time with a series' labels,
+then by the id it was told. It does not wait for one frame to be acknowledged before it sends the
+next. An acknowledgement says up to which sample everything is settled: synced to the log with the
+checks' decisions, or refused, with a code per refused sample. Before it, the client is told what
+changed in `ingest`'s open problems and in what it still owes.
 
 - The protocol, enough to write a client in any language:
   [port.md](../gregoreo/facts/docs/port.md). Why it is so: ADR

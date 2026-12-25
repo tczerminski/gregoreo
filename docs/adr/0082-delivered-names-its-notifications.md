@@ -85,10 +85,11 @@ each poll.
 
 **Two commands of the store are the only way in for a delivery:** `report_delivered` and
 `report_delivery_failed`. Each returns the reports it refuses, by place and with the error, and
-writes nothing of those: what is not owed, and what no record can hold (below). A caller cannot tell "delivered already" from "never owed", as `Owed` forgets both. In
-either case there is nothing left to do. The state in the fact is the one `ingest` decided, never
-the caller's word. `ingest`'s own round is a loop that calls the notifier and then these two, so
-the rules are written once.
+writes nothing of those: what is not owed, and what no record can hold (below). A caller cannot
+tell "delivered already" from "never owed", as `Owed` forgets both. In either case there is
+nothing left to do. The state in the fact is the one `ingest` decided, never the caller's word.
+`ingest`'s own round is a loop that calls the notifier and then these two, so the rules are
+written once.
 
 **The delivery problem closes with any accepted delivery,** not only with that of the
 notification that failed: that one may be superseded, and nobody would ever deliver it. It also
@@ -109,9 +110,11 @@ not say who was told). A receipt's field is at most 1,024 bytes, so a delivery w
 takes two parts at most, unless its name is itself tens of KiB.
 
 **What no record can hold is refused alone, with code 12 of the port.** A name with a group of
-about 60 KiB can leave no room for one large receipt, and then no cut helps. A sample's own
-alert is in its sample's record, which bounds it, but one that a config announces is not. The
-port's page allows such a delivery, so the options were:
+about 60 KiB can leave no room for one large receipt, and then no cut helps. Samples alone can
+lead there: with a debounce, the sample that fires is not the one that defines the series, so its
+record has room for a group that leaves none for a large receipt. An alert that a config announces
+is in no sample's record, and its name alone can fill one: then a delivery with no receipts is
+refused too. The port's page allows such a delivery, so the options were:
 
 - *Raise, as the store does when its log fails.* One legal frame would end `ingest`, and a
   client that repeats what is not acknowledged would end it again at each start.
@@ -135,7 +138,9 @@ does. The bound is the log's layout, so a copy of it in the domain could differ 
 not be reported at all: each frame with it would end the stream. It is refused where the check
 is defined, so the author hears of it and not whoever delivers. The number is in one place,
 `MAX_NAME_BYTES`, and the port's codec reads it there. Cost: a config with a longer name is
-refused at the start.
+refused at the start. A log written before the bound can still owe a notification of such a
+check, its closing for one, and that can never be reported. Nothing is deployed, so there is no
+code for it: such a data directory is made anew.
 
 **Formats.** `DELIVERED` is record type 28, and type 4 is retired: an older record is refused as
 an unknown type, not read as another layout. The snapshot's version is 7: after its LSN there is
