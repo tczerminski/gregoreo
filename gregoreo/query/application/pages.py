@@ -107,7 +107,7 @@ def check_page(
     assets: Assets = BARE,
     *,
     newest: int | None = None,
-    owed: Collection[tuple[str, int]] = frozenset(),
+    unsent: Collection[tuple[str, int]] = frozenset(),
     pages: Mapping[str, int] = {},
 ) -> str | None:
     """A check: its state, its series, its episodes, its definitions and its own
@@ -115,8 +115,8 @@ def check_page(
     which the status page's quarantine banner links to). `newest`: the newest sample time the log
     holds, where the series' ages and open episodes' firing end (left out:
     the check's own last data-time edge, and no firing for an open one).
-    `owed`: (group key, opening LSN) of its episodes with a decision owed (the
-    view's `owed_episodes`), each marked not sent. `pages`: the page shown
+    `unsent`: (group key, opening LSN) of its episodes that are not sent
+    (`LiveShard.CheckPage`), each marked so. `pages`: the page shown
     of each list that grows with history, by its parameter (`series_page`,
     `episodes_page`, `facts_page`), from 1 (PAGE_ROWS rows a page; 1 when
     left out); None where one is past its list's last page.
@@ -281,10 +281,9 @@ def check_page(
         """One episode: its state (firing, or closed with its cause; a
         quarantine is the check's state, said by the page's h1), its series, when it
         opened, how long it fired (else, on the wall clock, its LSNs), and ✗
-        while a decision of it is owed (`owed`: the view's count, open and
-        closed episodes alike)."""
+        when it is not sent (`unsent`), open and closed episodes alike."""
         opened, closed = e["opened"], e["closed"]
-        owing = (e["group_key"], opened["lsn"]) in owed
+        untold = (e["group_key"], opened["lsn"]) in unsent
         to = alert_href(check["name"], e["group_key"], opened["lsn"])
         state = badge("firing") if closed is None else badge("closed", cause=closed["cause"])
         lasted = firing_html(opened, closed, newest) or (
@@ -292,13 +291,13 @@ def check_page(
         )
         return (
             f'<li class="row" data-episode="{esc(opened["lsn"])}"'
-            f'{' data-notified="no"' if owing else ""} title="{esc(title(opened))}'
+            f'{' data-notified="no"' if untold else ""} title="{esc(title(opened))}'
             f' · {esc(e["identity"])}"><div class="state">{state}</div>'
             f'<div class="name"><a href="{esc(to)}">'
             f"{esc(screen_text(group_text(e['group'])))}</a>"
             f'</div><div class="when">{time_html(opened["at"], opened["clock"])}</div>'
             f'<div class="lasted">{lasted}'
-            f"{' <span class="told no">not sent ✗</span>' if owing else ''}</div></li>"
+            f"{' <span class="told no">not sent ✗</span>' if untold else ''}</div></li>"
         )
 
     def _each(closed: list[EpisodeSummary]) -> str:

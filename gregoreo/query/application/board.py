@@ -78,10 +78,9 @@ def threshold_of(definition: Check.Definition | None) -> float | None:
 
 def board_alerts(view: ShardView, answer: ShardAnswer, definition: Definition) -> list[BoardAlert]:
     """Each open alert, as the answer has it, with what its row shows: its
-    identity's threshold (None when not recorded), whether its decisions
-    were sent (`notified`: none is owed, `ShardView.owed_decisions`, whether
-    delivery fails or not: a check's page marks its episodes by the same
-    `Owed`), and whether a quarantine holds it
+    identity's threshold (None when not recorded), whether it was
+    sent (`notified`: `ShardView.unsent` has none of its decisions, the rule
+    every page says it by), and whether a quarantine holds it
     (`quarantined`, evidence.py's `quarantined_since`). The same derivations as its
     alert page's, so a row and its page never disagree.
 
@@ -99,7 +98,7 @@ def board_alerts(view: ShardView, answer: ShardAnswer, definition: Definition) -
             {
                 **alert,
                 "threshold": threshold_of(definition(alert["identity"])),
-                "notified": not view.owed_decisions(episode),
+                "notified": not view.unsent(episode),
                 "quarantined": quarantined_since(episode) is not None,
             }
         )

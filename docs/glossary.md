@@ -1347,6 +1347,15 @@ which writes its own WAL, and never writes another node's log. Not a
 *scraper replica*, which is a member of a *scraping cluster*.
 → [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-22-the-single-writer-is-a-permanent-invariant)
 
+**Not sent (`ShardView.unsent`).** What `query` says of an *episode* when a
+decision of it is *owed*, or when its latest one has no whole `Delivered`: a
+quarantine takes an alert off what is owed, and nobody was told of it. *Sent*
+otherwise, whether delivery fails or not. An earlier decision that a closing
+superseded does not count. `ShardView.unsent` answers with the LSNs of the
+decisions, which a marble diagram marks `✗`; a page says "not sent ✗", and the
+status page "sent ✓" of an open alert that is.
+→ [`query/domain/shard_view.py`](../gregoreo/query/domain/shard_view.py), [ADR 0045](adr/0045-query-process-and-explain.md)
+
 **Notification (`Notification`).** What the store hands the notifier: an
 `AlertTransition` or a `CheckRemoved`. Not the delivery itself, which is
 recorded as `Delivered`. → [`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
@@ -1417,9 +1426,8 @@ the LSN of the oldest one's fact: what OWED tells a client of the *ingest port*.
 (`store.owed`, in the order of sending, and `Snapshot.owed`, so a restart still
 owes them). `query` and `deliver` fold it from the audit.
 In `query` it is the count of the failing delivery's banner (`ShardView.owed`;
-`N notifications owed`, `data-owed`), and an episode that something owed tells of
-is "not sent ✗", whether delivery fails or not (`owed_episodes`,
-`owed_decisions`). `deliver` takes what its *notification sink* holds as
+`N notifications owed`, `data-owed`), and an episode with a decision owed
+(`ShardView.owed_decisions`) is *not sent*. `deliver` takes what its *notification sink* holds as
 delivered.
 → [`facts/domain/owed.py`](../gregoreo/facts/domain/owed.py), [gregoreo/facts/docs/owed.md](../gregoreo/facts/docs/owed.md), [ADR 0082](adr/0082-delivered-names-its-notifications.md)
 

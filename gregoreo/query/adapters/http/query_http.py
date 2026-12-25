@@ -106,7 +106,6 @@ from typing import override
 
 from gregoreo.query.adapters.http.static_files import FILES, url
 from gregoreo.query.application.alert_page import episode_page
-from gregoreo.query.application.evidence import EvidenceAnswer, evidence
 from gregoreo.query.application.fragments import (
     PAGE_ROWS,
     Assets,
@@ -129,7 +128,6 @@ from gregoreo.query.application.live_shard import (
 )
 from gregoreo.query.application.marbles import decisions_of
 from gregoreo.query.application.pages import check_page, wrong_address_page
-from gregoreo.query.domain.shard_view import ShardView
 
 logger = logging.getLogger(__name__)
 
@@ -317,15 +315,16 @@ def respond(
         if not all(_PAGE.fullmatch(n) for n in numbers.values()):
             said = "a page is a number from 1, with no sign and no leading zero"
             return _html(wrong_address_page("bad address", said, ASSETS), 400)
-        found = live.check(name)
+        found = live.check_page(name)
         if found is None:
             return _missing(f"check named {name!r}")
         # A number of any length is a page, past the end where no list reaches
         # it: 20 digits or more stand for 10**19 (a list that long holds
         # 5 * 10**20 rows), not int() of them, which refuses past 4300 digits.
         pages = {p: int(n) if len(n) < 20 else 10**19 for p, n in numbers.items()}
-        owed, newest = live.owed_episodes(name), live.newest()
-        page = check_page(found, ASSETS, newest=newest, owed=owed, pages=pages)
+        page = check_page(
+            found.check, ASSETS, unsent=found.unsent, newest=live.newest(), pages=pages
+        )
         if page is None:
             return _missing(f"such page in the lists of check {name!r}")
         return _html(page)
@@ -342,41 +341,22 @@ def respond(
 
     def _episode_page(name: str, key: str, opened: str) -> Reply:
         key, lsn = _group_key(key), _lsn(opened, "opening LSN")
-
-        def _read(view: ShardView) -> tuple[EvidenceAnswer | None, set[int]]:
-            """The episode explained, and the LSNs of its alert's decisions that are
-            owed, its other episodes' too (the marble diagram shows those)."""
-            owed = {
-                decision
-                for episode in view.episodes(name)
-                if episode.group_key == key
-                for decision in view.owed_decisions(episode)
-            }
-            return evidence(view, name, key, lsn, live.definition), owed
-
-        # One state of the view for all three. A fact folded between two reads would
-        # make them differ: an alert with no delivery and nothing owed would read
-        # "nobody". The position is where an open episode's page listens for newer
-        # facts from, so none is lost (the page silently stale) or sent again.
-        (found, owed), _, position = live.snapshot(_read)
-        if found is None:
+        page = live.alert_page(name, key, lsn)
+        if page is None:
             return _missing(f"episode {name}/{key}/{lsn}")
-        chart = live.chart(found)
-        # The series' other decisions, for the marble diagram's neighbours (a
-        # flapping series' last OK sample is the closing of the episode before):
-        # from the check's answer, read after the episode's, so it holds them.
-        checked = live.check(name)
-        decisions = decisions_of(checked, key) if checked is not None else {}
+        chart = live.chart(page.evidence)
         return _html(
             episode_page(
-                found,
+                page.evidence,
                 chart,
                 ASSETS,
-                decisions=decisions,
-                owed=owed,
+                # For the marble diagram's neighbours: a flapping series' last OK
+                # sample is the closing of the episode before.
+                decisions=decisions_of(page.check, key),
+                unsent=page.unsent,
                 newest=live.newest(),
-                lead=live.lead_in(found, chart),
-                stream=event_id(position),
+                lead=live.lead_in(page.evidence, chart),
+                stream=event_id(page.position),
             )
         )
 

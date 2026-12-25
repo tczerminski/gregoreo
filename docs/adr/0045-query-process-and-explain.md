@@ -722,8 +722,8 @@ tells the truth about the model.
   ones first, then closed ones by their closing's LSN, newest first,
   across every series (a closing by a sample is in data time and one by
   a removal in wall time, which do not compare; the log's order does),
-  each with how long it fired, and "not sent ✗" on one whose
-  decision is owed, closed ones included; a closed one is `closed` with its
+  each with how long it fired, and "not sent ✗" on one that was
+  not sent ("Notifications owed"), closed ones included; a closed one is `closed` with its
   cause (`closed · sample`), never a green ok, since ok is a check's state
   and a closed alert is no check; three or more closed of
   one series next to each other are one line, with how long each lasted: a
@@ -803,7 +803,7 @@ tells the truth about the model.
   while the episode is open and "status" once it is closed: the episode's
   state, how long it has fired so far while open, and once closed when it
   closed and how long it lasted; who knows: each delivery with its wall
-  time, or "not sent ✗" since the first decision that waits). Each number
+  time, or "not sent ✗" since the first decision that was not). Each number
   is said once, and each card that states a fact ends with that fact's
   evidence line, `LSN n`, linked to its row. The check's own card went
   (the check is in the path and the title), and so did a since card,
@@ -1012,13 +1012,26 @@ every alert it closed.
 
 Every place that says "sent ✓" or "not sent ✗" (the open alerts, the checks'
 "N of M notified", a check page's episodes, an alert's card and its marble
-diagrams) says it from `Owed`, a closed episode's too. `blocked_by` only says why
-a decision waits, and is null while no delivery problem is open. Options were
-saying "not sent" from `blocked_by` (the board then calls an alert sent when
-nobody was told, as when the process that delivers is stopped and so reports no
-failure; and a check's page, which reads `Owed`, says the opposite) or this. The
-cost: for a moment, until its delivery is recorded, a fresh alert reads "not
-sent", which is true. Episodes are told
+diagrams) says it by one rule (`ShardView.unsent`), of a closed episode too: an
+episode is not sent when a decision of it is owed, or when its latest decision has
+no whole `Delivered`. `blocked_by` only says why
+a decision waits, and is null while no delivery problem is open. Options were:
+
+- from `blocked_by`: an alert reads as sent when nobody was told, as when the
+  process that delivers is stopped and so reports no failure;
+- from what is owed alone: an alert that a quarantine superseded is owed no more,
+  so it would read as sent, and nobody was told of it;
+- from every decision with no `Delivered`: an opening that a closing superseded would
+  keep an alert "not sent" for good, though its closing was delivered;
+- this.
+
+The cost: for a moment, until its delivery is recorded, a fresh alert reads "not
+sent", which is true; and the view keeps the name of each notification delivered.
+
+What a page says of an alert or a check is read from the view in one hold of the lock
+(`LiveShard.alert_page`, `LiveShard.check_page`), with the position its stream starts
+at: a fact folded between two reads would be on half of the page, or on neither the
+page nor its stream. Episodes are told
 apart by group and opening LSN, since two groups' episodes can open at
 one LSN. A delta costs what `Owed` costs for one fact: O(1), and for a removal or
 a quarantine what is owed of its check. The view holds one entry per

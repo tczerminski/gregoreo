@@ -72,8 +72,9 @@ be up), or one machine in the shared language (chosen). Of a sound log, what `in
 owes is what the audit says is owed, but for a check given through `subscribe` and one that breaks its contract by
 deciding otherwise on replay without raising (`docs/gotchas.md`).
 
-**`query` says "not sent" from what is owed,** with a delivery problem open or without. The
-problem only says why (`blocked_by`).
+**`query` says "not sent" of an alert when a decision of it is owed, or when its latest one has
+no whole `Delivered`,** with a delivery problem open or without. The problem only says why
+(`blocked_by`). Owed alone is not enough: a quarantine supersedes an alert nobody was told of.
 
 **`deliver` hands on what is owed after its journal's position.** It folds a whole poll first,
 so what a later entry of the poll superseded or delivered does not go out. What its journal

@@ -90,7 +90,7 @@ import threading
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol, TypedDict
+from typing import Literal, NamedTuple, Protocol, TypedDict
 
 from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.domain.checks.check import Check
@@ -257,6 +257,24 @@ def reader_text(reader: Reader) -> str:
 
 class LiveShard:
     """The explorer and series cache of one `query` process: see the module docstring."""
+
+    class AlertPage(NamedTuple):
+        """What an alert's page is made of, all as of one moment: its evidence, its
+        check's answer, the LSNs of its decisions not sent (its other episodes' too:
+        the marble diagram shows those), and the position its stream starts at."""
+
+        evidence: EvidenceAnswer
+        check: CheckAnswer
+        unsent: set[int]
+        position: Position
+
+    class CheckPage(NamedTuple):
+        """What a check's page is made of, all as of one moment: its answer, and its
+        episodes not sent, by (group key, opening LSN), as two groups' episodes can
+        open at one LSN."""
+
+        check: CheckAnswer
+        unsent: set[tuple[str, int]]
 
     class Options(TypedDict, total=False):
         """The keyword options of a LiveShard, as `open_live_shard` passes them on."""
@@ -484,10 +502,32 @@ class LiveShard:
         with self._lock:
             return check(self._explorer.view, name, self._explorer.definition)
 
-    def owed_episodes(self, name: str) -> set[tuple[str, int]]:
-        """The check's episodes with a notification owed: (group key, opening LSN)."""
+    def check_page(self, name: str) -> LiveShard.CheckPage | None:
+        """None for no such check."""
         with self._lock:
-            return self._explorer.view.owed_episodes(name)
+            view = self._explorer.view
+            found = check(view, name, self._explorer.definition)
+            if found is None:
+                return None
+            unsent = {(e.group_key, e.opening_lsn) for e in view.episodes(name) if view.unsent(e)}
+            return LiveShard.CheckPage(found, unsent)
+
+    def alert_page(self, name: str, group_key: str, opening_lsn: int) -> LiveShard.AlertPage | None:
+        """None for no such episode. In one hold: a fact folded between two would be on
+        half of the page, or on neither the page nor its stream."""
+        with self._lock:
+            view, definition = self._explorer.view, self._explorer.definition
+            found = evidence(view, name, group_key, opening_lsn, definition)
+            checked = check(view, name, definition)
+            if found is None or checked is None:
+                return None
+            unsent = {
+                lsn
+                for episode in view.episodes(name)
+                if episode.group_key == group_key
+                for lsn in view.unsent(episode)
+            }
+            return LiveShard.AlertPage(found, checked, unsent, view.position)
 
     def alert(self, name: str, group_key: str, opening_lsn: int) -> EvidenceAnswer | None:
         with self._lock:
@@ -503,16 +543,8 @@ class LiveShard:
         """The episode's chart (chart.py, `episode_chart`) through the series cache,
         with the `lsn` of the evidence it was placed by; None for no such
         episode. Asked for, never computed per delta."""
-        found = self.alert_chart(name, group_key, opening_lsn)
-        return None if found is None else found[1]
-
-    def alert_chart(
-        self, name: str, group_key: str, opening_lsn: int
-    ) -> tuple[EvidenceAnswer, SeriesAnswer] | None:
-        """The episode's evidence and its chart (as `series`), the chart placed by
-        that very evidence. None for no such episode."""
         found = self.alert(name, group_key, opening_lsn)
-        return None if found is None else (found, self.chart(found))
+        return None if found is None else self.chart(found)
 
     def chart(self, evidence: EvidenceAnswer) -> SeriesAnswer:
         """The chart of the episode `evidence` explains, placed by it."""

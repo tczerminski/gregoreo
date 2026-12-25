@@ -455,15 +455,16 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   names it. With no problem open that is the moment before its delivery is
   recorded, or a shard where nothing delivers: whoever would report a failure
   is not running. The evidence's `blocked_by` is null then.
-- **The other way round:** an alert of a quarantined check can read "sent ✓"
-  though nobody was told. Its quarantine superseded it, so it is owed no more,
-  and nobody will be told. For the same reason a
-  marble diagram keeps `●` for an opening that a closing superseded: `●` says that
-  the alert went firing, `✗` that the decision is owed.
-- **Why:** "not sent" is said from what is owed, on every page alike.
-  `blocked_by` only says why a decision waits, and with no open problem there is
-  no fact to name.
-- **Where:** `ShardView.owed_decisions` in
+- **And for good:** an alert that a quarantine superseded before it was delivered
+  reads so though the banner counts nothing owed. It is owed no more, and nobody
+  was told of it.
+- **But:** a marble diagram keeps `●` for an opening that a closing superseded, though
+  no `Delivered` names it: the closing says all a receiver still needs. `●` says
+  that the alert went firing.
+- **Why:** an episode is not sent when a decision of it is owed or its latest one has
+  no whole `Delivered`, on every page alike. `blocked_by` only says why a decision
+  waits, and with no open problem there is no fact to name.
+- **Where:** `ShardView.unsent` in
   `gregoreo/query/domain/shard_view.py`, `blocked_by` in
   `gregoreo/query/application/evidence.py`, ADR
   [0045](../../../docs/adr/0045-query-process-and-explain.md) ("Notifications owed").

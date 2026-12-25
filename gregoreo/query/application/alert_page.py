@@ -99,7 +99,7 @@ def episode_page(
     assets: Assets = BARE,
     *,
     decisions: Mapping[int, tuple[int, int]] = {},
-    owed: Collection[int] = frozenset(),
+    unsent: Collection[int],
     newest: int | None = None,
     lead: Sequence[Point] = (),
     stream: str | None = None,
@@ -108,8 +108,8 @@ def episode_page(
 
     By keyword, as `query` gives them: `decisions`, its series' other
     decisions by data time (marbles.py's `decisions_of`), for the diagram's
-    neighbours; `owed`, the LSNs of the alert's decisions that are owed (the
-    view's `owed_decisions`), its other episodes' too, each marked not sent;
+    neighbours; `unsent`, the LSNs of the alert's decisions that were not sent
+    (`LiveShard.AlertPage`), its other episodes' too, each marked so;
     `newest`, the newest sample time the log holds, where an
     open episode's chart ends (left out: the chart answer's own end, which
     may reach past the log's newest sample, `fitted`); `lead`, the series'
@@ -297,13 +297,13 @@ def episode_page(
         + heading
         + '<div class="cards">'
         f"{why(evidence, href)}"
-        f"{status(evidence, href, newest)}{who_knows(evidence, href, owed)}</div>"
+        f"{status(evidence, href, newest)}{who_knows(evidence, href, unsent)}</div>"
         f"{_charts()}"
         f"{_strips()}"
         # The marble diagrams stay full width, between the chart and the two
         # columns; under them, what happened beside what it was checked by.
         f'<section id="marbles"><h2>the check, sample by sample</h2>'
-        f"{diagrams(evidence, [*lead, *chart['points']], decisions, owed)}</section>"
+        f"{diagrams(evidence, [*lead, *chart['points']], decisions, unsent)}</section>"
         f'<div class="columns"><div class="column">{episode_timeline(evidence)}</div>'
         f'<div class="column">{versions(evidence)}</div></div></main>{listener}'
     )

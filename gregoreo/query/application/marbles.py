@@ -12,7 +12,7 @@ of samples, the check as an operator, and the streams it makes.
 - **phase**: the series phase machine's phase after the sample, by its code in the
   docs' notation (OK, PEND, FIRE, RESOLV), the edge marked.
 - **notify**: ● the alert went firing, ○ it went ok, ✗ a decision not sent
-  (it is owed, whether delivery fails or not), `.` nothing.
+  (`ShardView.unsent`, whether delivery fails or not), `.` nothing.
 
 The phase codes are the docs' notation, shared with gregoreo/facts/docs/checks.md, whose
 diagrams run as tests; they are the one place a phase is not spelled as
@@ -279,7 +279,7 @@ def diagrams(
     evidence: EvidenceAnswer,
     points: Sequence[Point],
     known: Mapping[int, tuple[int, int]],
-    owed: Collection[int] = frozenset(),
+    unsent: Collection[int],
 ) -> str:
     """The episode's marble diagrams, one per edge, each in a wide and a phone
     layout with its replay button; an empty state when the check is not a
@@ -287,7 +287,7 @@ def diagrams(
     `points`: the series' samples ([t, value]) from before the edge's wait
     (the chart's, read further back when its window starts inside the wait);
     `known`: the decisions of the episode's group (`decisions_of`), the
-    episode's own added here; `owed`: the LSNs of those that are owed.
+    episode's own added here; `unsent`: the LSNs of those not sent.
 
     The honesty guard: a fold that starts inside the wait (the samples given
     begin after it) puts the edge where the machine had not yet decided it,
@@ -482,7 +482,7 @@ def diagrams(
                 else (None, None)
             )
             column["lsn"], column["href"] = lsn, href
-            column["notify"] = "✗" if lsn in owed else column["notify"]
+            column["notify"] = "✗" if lsn in unsent else column["notify"]
         edge = min(bisect.bisect_left([c["t"] for c in columns], at), len(columns) - 1)
         said = "opening" if name == "open" else "resolving"
         # The phase alone: the edge's own sample is in the points (the chart's

@@ -184,8 +184,10 @@ class ShardView:
         self._last_config: Held[AuditEntry] | None = None
         # The episodes whose delivery failed since the last DeliveryRestored.
         self._failing: list[EpisodeRecord] = []
-        # Each notification owed, with the episodes it tells of.
-        self._owed = Owed[list[EpisodeRecord]]()
+        self._owed = Owed[NotificationName]()
+        # Each notification delivered whole. Kept apart from the deliveries held: a
+        # whole one that repeats a leading part to its receiver is folded into it.
+        self._sent: set[NotificationName] = set()
         # The DeliveryFailed that opened the open delivery problem, None
         # while delivery works: the first of an outage, as Problems keeps it,
         # held so a reader (evidence's `blocked_by`) need not find it again.
@@ -438,6 +440,8 @@ class ShardView:
                 # A receipt at a time: a delivery sent again may tell one receiver
                 # it told before and one it did not, and only the first is a repeat.
                 for delivery in entry.delivered.deliveries:
+                    if delivery.last:
+                        self._sent.add(delivery.name)
                     if not delivery.receipts:
                         _tell(delivery.name, None, delivery)
                     for receipt in delivery.receipts:
@@ -487,9 +491,7 @@ class ShardView:
                 # no deliveries (no store writes one, but the format can hold it, and
                 # no fact is hidden).
                 _place(entry)
-        # After the kinds: a removal tells of the episodes it closed, which are
-        # known only by now.
-        audited(self._owed, entry, lambda told: _decided(name_of(told)))
+        audited(self._owed, entry, name_of)
 
     # Answers: values, built when asked.
 
@@ -553,24 +555,20 @@ class ShardView:
         return len(self._owed)
 
     def owed_decisions(self, episode: Episode) -> list[int]:
-        """The LSNs of `episode`'s decisions whose notification is owed, ascending: a
-        removal and the announcement after it share one. O(the episode's facts)."""
-        names = [
-            name_of(decision)
-            for decision in episode.facts
-            if isinstance(decision, TransitionEntry | CheckRemovedEntry)
-        ]
+        """The LSNs of `episode`'s decisions whose notification is owed, ascending.
+        O(the episode's facts)."""
+        names = episode.notifications
         return sorted({name.lsn for name in names if self._owed.get(name) is not None})
 
-    def owed_episodes(self, check: str) -> set[tuple[str, int]]:
-        """`check`'s episodes a notification owed tells of, each by its group
-        key and opening LSN (two groups' episodes can open at one LSN)."""
-        return {
-            (episode.key, episode.opening_lsn)
-            for name, episodes in self._owed
-            if name.check == check
-            for episode in episodes
-        }
+    def unsent(self, episode: Episode) -> list[int]:
+        """The LSNs of `episode`'s decisions that were not sent, ascending: those owed,
+        and its latest while no `Delivered` told it whole. Empty: the episode is sent.
+
+        Why the latest too: a quarantine takes an alert off what is owed, and nobody
+        was told of it. Not every decision never delivered: one that a closing
+        superseded needs no telling once the closing is told."""
+        owed, latest = self.owed_decisions(episode), episode.notifications[-1]
+        return owed if latest in self._sent else sorted({*owed, latest.lsn})
 
     def timeline(self, before: int | None, limit: int) -> list[AuditEntry]:
         """Up to `limit` timeline facts with a SOURCE_LSN below `before` (all with

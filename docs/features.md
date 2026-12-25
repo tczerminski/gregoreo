@@ -659,7 +659,9 @@ there is no authentication.
   page past the last, a malformed page number) is a page with the way
   back, not JSON. A page per alert, as of the LSN it was
   rendered at: its cards (why it opened, its status, who knows, each
-  ending with the LSN of the fact it states), a chart in data time with
+  ending with the LSN of the fact it states), "not sent ✗" when a decision of it is
+  owed or its latest was never delivered whole (as on the status page and its
+  check's), a chart in data time with
   each decision's word at its dot (`fired`, `closed`) and each decision's
   time on a tick of its time axis (close times share one), dated where
   the day changes, a dot and a label at the point pointed at (or picked

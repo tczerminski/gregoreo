@@ -9,8 +9,15 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Literal
 
-from gregoreo.facts.domain.audit import AuditEntry, DeliveredEntry, TransitionEntry
+from gregoreo.facts.domain.audit import (
+    AuditEntry,
+    CheckRemovedEntry,
+    DeliveredEntry,
+    TransitionEntry,
+)
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.owed import name_of
 
 type ClosedBy = Literal["sample", "drop", "removed"]
 
@@ -124,6 +131,16 @@ class Episode:
     @property
     def closed_by(self) -> ClosedBy | None:
         return None if self.closing is None else self.closing[1]
+
+    @property
+    def notifications(self) -> list[NotificationName]:
+        """The names of its decisions' notifications, in audit order: at least the
+        opening's. A removal and the announcement after it share one LSN."""
+        return [
+            name_of(fact)
+            for fact in self.facts
+            if isinstance(fact, TransitionEntry | CheckRemovedEntry)
+        ]
 
 
 @dataclass(slots=True)

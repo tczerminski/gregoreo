@@ -167,12 +167,13 @@ def status(evidence: EvidenceAnswer, page: str, newest: int | None) -> str:
     )
 
 
-def who_knows(evidence: EvidenceAnswer, page: str, owed: Collection[int]) -> str:
+def who_knows(evidence: EvidenceAnswer, page: str, unsent: Collection[int]) -> str:
     """Who was told, and when (each delivery, its wall time); or that its
-    decisions were not sent, since the first that is owed (`owed`: the LSNs of
-    its alert's decisions that are), whether delivery fails or not. Its evidence: the
-    failing delivery's fact it waits behind, else the newest delivery, else
-    none ("nobody" is no fact)."""
+    decisions were not sent, since the first that was not (`unsent`: the LSNs of
+    its alert's decisions that were not), whether delivery fails or not. Its
+    evidence: the failing delivery's fact it waits behind, else the newest
+    delivery, else that first decision; none for an evidence with none of the
+    three, which no view gives."""
 
     def _told(d: DeliveryRow) -> str:
         # The first two fields the receipt has: a card is narrow, and the title says
@@ -187,14 +188,14 @@ def who_knows(evidence: EvidenceAnswer, page: str, owed: Collection[int]) -> str
 
     told = [_told({**d, "kind": "delivery"}) for d in evidence["deliveries"]]
     blocked = evidence["blocked_by"]
-    newest = max((d["lsn"] for d in evidence["deliveries"]), default=None)
-    fact = newest if blocked is None else blocked["fact"]
-    first = next((row for row in evidence["facts"] if row["lsn"] in owed), None)
+    first = next((row for row in evidence["facts"] if row["lsn"] in unsent), None)
     if first is not None:
         told.append(f'<div class="v no">not sent ✗ {time_html(first["at"], first["clock"])}</div>')
-    body = "".join(told) or f'<div class="v">{icon("bell-off")}nobody</div>'
+    said = None if first is None else first["lsn"]
+    newest = max((d["lsn"] for d in evidence["deliveries"]), default=said)
+    fact = newest if blocked is None else blocked["fact"]
     line = "" if fact is None else _evidence(evidence, page, fact)
-    return f'<div class="card" data-card="who-knows"><h2>who knows</h2>{body}{line}</div>'
+    return f'<div class="card" data-card="who-knows"><h2>who knows</h2>{"".join(told)}{line}</div>'
 
 
 def episode_timeline(evidence: EvidenceAnswer) -> str:
