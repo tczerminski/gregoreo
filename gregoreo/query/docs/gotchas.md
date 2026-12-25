@@ -518,7 +518,8 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **What happens:** `query` restarts while a delivery is overdue. The page that was open goes on saying
   "delivery overdue" and "1 problem". One loaded after the restart says "1 notification owed" and "no
   problems". They agree again at the next decision, delivery or other entry that can move the board, or once the
-  wait is overdue for this `query` too, at most a minute after it first saw the oldest.
+  wait is overdue for this `query` too, at most a minute after it first saw the oldest,
+  or longer while it cannot read the audit soundly to its end.
 - **Why:** the wait starts again with `query`, and no entry says so. A browser that reconnects lacks
   nothing, so nothing is sent. The older page is right: the notification is still owed. The new
   watch does not know yet for how long.

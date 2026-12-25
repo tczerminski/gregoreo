@@ -75,8 +75,8 @@ that the notification waits. The options:
 - **The page names its state in the stream's URL,** and only one that says "overdue" is sent them. A
   mechanism, on the page and on the server, for one minute after a restart.
 - **Nothing (this).** What the page says is true: the notification is still owed, and since then. It is
-  the new watch that does not know yet. Cost: two tabs can differ for up to a minute. The next entry
-  that can move the board ends that, a delivery above all, and so does the next crossing. An entry
+  the new watch that does not know yet. Cost: two tabs can differ for up to a minute,
+  or longer while the new `query` cannot read the audit soundly to its end. The next entry that can move the board ends that, a delivery above all, and so does the next crossing. An entry
   that changes the timeline only does not.
 
 ### How an open page hears of it
