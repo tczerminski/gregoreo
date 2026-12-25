@@ -19,7 +19,8 @@ After every step:
   deliveries the audit holds and whose decisions it does not, is dead.
 - **Owed**: the view counts what `Owed` makes of the same audit, and that is what the
   store owes, a subscribed check's alerts apart; each episode with a decision owed is
-  among the check's episodes with a decision owed, and no other.
+  among the check's episodes with a decision owed, and no other. The oldest one owed is the
+  first of `Owed`'s, with the opening of the episode that holds its decision.
 - **Problems**: the shard answer's problem rows are the store's `/status`
   rows, minus `impact` and `remedy` (what only the store's live queue state
   says, and the audit does not hold).
@@ -466,6 +467,17 @@ class ShardMachine(RuleBasedStateMachine):
                 for episode in view.episodes(check)
                 if decided_in(episode) & set(names)
             }
+        oldest = view.oldest_owed()
+        if not names:
+            assert oldest is None
+        else:
+            holding = [
+                episode.opening_lsn
+                for episode in view.episodes(names[0].check)
+                if names[0].group is not None and names[0] in decided_in(episode)
+            ]
+            assert oldest == (names[0], holding[0] if holding else None)
+            event(f"the oldest owed has an episode: {bool(holding)}")
         event(f"owed: {min(len(names), 3)}")
         if len(known) < len(of_the_store):
             event("owed of a subscribed check, which the audit does not know")
