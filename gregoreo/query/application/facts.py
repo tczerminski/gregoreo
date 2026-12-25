@@ -12,7 +12,7 @@ The rules every row keeps:
   `"wall"`, the writer's clock when a fact was recorded (a config, a
   delivery, a quarantine, a drop). A drop's closing is stamped with the
   drop's wall time. `at` and `clock` are null for a fact that carries no
-  time (a removal, whose config does; a compaction; a delivery round,
+  time (a removal, whose config does; a compaction; a `Delivered`,
   whose deliveries each have one). Options were one key per clock
   (`data_at`, `wall_at`, most rows with one of them null) or a bare `at` (a
   reader would put a drop's wall time on a chart's data axis); `clock`

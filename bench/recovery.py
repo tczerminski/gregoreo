@@ -23,9 +23,10 @@ spread ([min, max]), the raw runs, and `gregoreo`, the file the child
 imported the package from.
 
 Only what master has too (`open_store`, `DiskMedium` with its `ops`,
-`Config`, `Notifier`, `base_of`), so the same file, copied into a checkout
+`Config`, `base_of`), so the same file, copied into a checkout
 of master and run there with that checkout as the working directory,
-measures the start before local recovery. Run from here, `python -m` puts this
+measures the start before local recovery. A checkout whose `open_store` still asks for a
+notifier needs one put into the two calls here. Run from here, `python -m` puts this
 checkout first on `sys.path`, whatever PYTHONPATH says: `gregoreo` in the
 line is how to tell which code was measured.
 
@@ -55,13 +56,10 @@ from pathlib import Path
 from typing import Any, override
 
 import gregoreo
-from gregoreo.facts.domain.checks.base import Notification
-from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest import open_store
 from gregoreo.ingest.application.config import Config, Retention
-from gregoreo.ingest.application.delivery import Notifier
 
 EPOCH = 1_800_000_000_000  # an ordinary wall time in ms, as the time-lapses use
 SCRAPE = 15_000
@@ -107,14 +105,6 @@ class CountingOps(FileOps):
         self.preads += 1
         self.read_bytes += len(data)  # what came back: a read at the end is short
         return data
-
-
-class _Nobody(Notifier):
-    """The notifier: no checks run, so nothing is ever delivered."""
-
-    @override
-    def notify(self, notification: Notification) -> Sequence[Receipt]:
-        raise RuntimeError("the recovery bench runs no checks")
 
 
 def rss_mib(maxrss: int, platform: str = sys.platform) -> float:
@@ -163,7 +153,7 @@ def build(data: Path, closed: int, series: int, segment_size: int) -> int:
     i = 0
     clock = lambda: EPOCH + i * SCRAPE  # noqa: E731 - the scrape's own time
     with DiskMedium(data, base_of) as medium:
-        store = open_store(medium, _config(segment_size), _Nobody(), clock)
+        store = open_store(medium, _config(segment_size), clock)
         try:
             while closed_segments(os.listdir(data / "wal")) < closed:
                 store.append_batch(scrape(i, series))
@@ -180,7 +170,7 @@ def child(data: Path, at: int, series: int, segment_size: int) -> dict[str, Any]
     clock = lambda: EPOCH + at * SCRAPE  # noqa: E731 - the written scrape's time
     t0 = time.perf_counter()
     with DiskMedium(data, base_of, ops=ops) as medium:
-        store = open_store(medium, _config(segment_size), _Nobody(), clock)
+        store = open_store(medium, _config(segment_size), clock)
         try:
             started = time.perf_counter()
             result = store.append_batch(scrape(at, series))

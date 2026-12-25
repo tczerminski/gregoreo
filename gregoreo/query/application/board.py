@@ -161,7 +161,7 @@ def board_model(
         A quarantine's fact is among its check's own facts, on its check's page.
         A failing delivery's is on the timeline, and the status page lists only
         the timeline's newest PAGE_ROWS: after more newer facts than that (an
-        operator retiring hosts while the notifier is down), the row is gone
+        operator retiring hosts while a receiver is down), the row is gone
         from it, and a link to it lands nowhere. There, the banner names the
         timeline's own page from the fact down (`/timeline?before=`), which
         holds it however long the timeline grows. Options were keeping the

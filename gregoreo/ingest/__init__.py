@@ -5,7 +5,7 @@ from gregoreo.facts.domain.checks import MalformedState
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.wal import WALCorrupted
-from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 
@@ -13,7 +13,6 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter
 def open_store(
     medium: Medium,
     config: Config,
-    notifier: Notifier,
     clock: Callable[[], int] | None = None,
     *,
     projections: Iterable[Projection] = (),
@@ -32,13 +31,6 @@ def open_store(
     `segment_size` takes effect at the next roll (a segment is closed by
     the size the running log has, never resized).
 
-    `notifier` has no default, and None is refused (TypeError). Options were
-    `Silent` as the default (what `TimeSeriesStore` does for tests), None
-    passed through to it, or neither (this): `Silent` marks every decision
-    delivered to nobody, which is permanent, so the root makes the caller
-    say what delivers (`ingest` passes `Refusing`,
-    ingest/application/delivery.py).
-
     A `Config`'s checks are stateful (each check keeps its series' states,
     `Check._states`, and its alerts): a store replays the log into
     them. Each store needs a fresh `Config` from `load_config`; one shared
@@ -52,12 +44,9 @@ def open_store(
     `MemoryMedium` doesn't have, and every caller must know which way the
     flag points), or this: one rule, the opener closes, as for any file.
     """
-    if notifier is None:
-        raise TypeError("open_store needs a notifier; ingest uses Refusing")
     return open_store_over(
         LogWriter(medium, config.segment_size),
         [*config.checks, *projections],
-        notifier,
         clock,
         retention=config.retention,
         scrapers=config.scrapers,
@@ -67,7 +56,6 @@ def open_store(
 def open_memory_store(
     medium: MemoryMedium,
     projections: Iterable[Projection] = (),
-    notifier: Notifier | None = None,
     clock: Callable[[], int] | None = None,
     *,
     segment_size: int = 64 << 20,
@@ -80,12 +68,12 @@ def open_memory_store(
     `open_store` (`open_store_over`), so the two roots can't drift
     apart, but no `Config`, because the tests that use it need what a
     config can't say: no retention at all (`retention` None keeps
-    everything and refuses no sample for its age) and no notifier
-    (`Silent`). `projections` are stateful as a `Config`'s checks are (see
-    `open_store`): give each store its own. Closing the store writes
-    nothing, so leaving a `with` block after a simulated crash only closes
-    handles. `scrapers`: the shard's scrapers' config (docs/adr/0034); with None,
-    the default, every sample passes as it is.
+    everything and refuses no sample for its age). `projections` are
+    stateful as a `Config`'s checks are (see `open_store`): give each store
+    its own. Closing the store writes nothing, so leaving a `with` block
+    after a simulated crash only closes handles.
+    `scrapers`: the shard's scrapers' config (docs/adr/0034); with None, the
+    default, every sample passes as it is.
 
     A test seam of the crash model (ADR 0023, ADR 0024): nothing in gregoreo
     calls it. Tests that need only the store open it with this, some crash
@@ -95,7 +83,6 @@ def open_memory_store(
     return open_store_over(
         LogWriter(medium, segment_size),
         projections,
-        notifier,
         clock,
         retention=retention,
         scrapers=scrapers,
@@ -105,7 +92,6 @@ def open_memory_store(
 def open_store_over(
     log: LogWriter,
     projections: Iterable[Projection],
-    notifier: Notifier | None,
     clock: Callable[[], int] | None,
     *,
     retention: Retention | None,
@@ -131,12 +117,8 @@ def open_store_over(
     """
     try:
         if clock is None:
-            return TimeSeriesStore(
-                log, projections, notifier, retention=retention, scrapers=scrapers
-            )
-        return TimeSeriesStore(
-            log, projections, notifier, clock, retention=retention, scrapers=scrapers
-        )
+            return TimeSeriesStore(log, projections, retention=retention, scrapers=scrapers)
+        return TimeSeriesStore(log, projections, clock, retention=retention, scrapers=scrapers)
     except MalformedState as error:
         log.close()
         # A check's section in the snapshot is not what a check writes, or
@@ -154,7 +136,6 @@ def open_store_over(
 
 
 __all__ = [
-    "Notifier",
     "TimeSeriesStore",
     "open_memory_store",
     "open_store",

@@ -70,8 +70,6 @@ from typing import Any, override
 
 from bench.ingest_syncs import SegmentOps
 from bench.remote_write_client import encode_write_request, received_headers
-from gregoreo.facts.domain.checks.base import Notification
-from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.port import (
     Acknowledged,
     Block,
@@ -101,7 +99,6 @@ from gregoreo.ingest.application.config import (
     Config,
     Retention,
 )
-from gregoreo.ingest.application.delivery import Notifier
 from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.application.stream import Stream
 
@@ -153,14 +150,6 @@ def bodies(series: int, scrapes: int, per_request: int) -> list[bytes]:
     return out
 
 
-class _Nobody(Notifier):
-    """The notifier: no checks run, so nothing is ever delivered."""
-
-    @override
-    def notify(self, notification: Notification) -> Sequence[Receipt]:
-        raise RuntimeError("the ingest profile runs no checks")
-
-
 @contextmanager
 def _opened(
     scratch: Path | None, requests: int, ops: FileOps | None = None
@@ -175,7 +164,7 @@ def _opened(
         DiskMedium(Path(d), base_of, ops=ops) as medium,
     ):
         config = Config(Retention(DEFAULT_TTL_MS), DEFAULT_SEGMENT_SIZE, ())
-        store = open_store(medium, config, _Nobody(), lambda: now)
+        store = open_store(medium, config, lambda: now)
         try:
             yield store
         finally:

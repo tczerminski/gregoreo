@@ -74,7 +74,6 @@ from gregoreo.gateway.adapters.http.http_gateway import decode_write_request
 from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.ingest import open_store
 from gregoreo.ingest.application.config import Config, Retention
-from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.ingest.domain.label_rules import normalize_labels
 
 _MINUTE_MS = 60_000
@@ -330,7 +329,7 @@ def _replay(corpus: Corpus, segment_size: int, data: Path) -> None:
     headers = received_headers()
     with (
         DiskMedium(data, base_of) as medium,
-        open_store(medium, config, Refusing()) as store,
+        open_store(medium, config) as store,
     ):
         for body in requests(corpus):
             samples, not_read = decode_write_request(headers, body)

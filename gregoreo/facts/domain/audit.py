@@ -318,7 +318,7 @@ class CheckQuarantinedEntry:
 
 @dataclass(frozen=True, slots=True)
 class DeliveryFailedEntry:
-    """Delivery got stuck behind a notification the notifier raised on."""
+    """Delivery stopped working: the notification that was reported as failed."""
 
     lsn: int
     fact: DeliveryFailed

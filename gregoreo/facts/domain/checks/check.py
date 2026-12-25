@@ -88,7 +88,7 @@ class Check:
 
     Why alerts here, in the write path, and not grouped at send time as
     Alertmanager does: options were (a) per-series decisions as the logged
-    facts and a grouping step before the notifier, which would leave the
+    facts and a grouping step before the sending, which would leave the
     alert, the thing receivers act on, a derived view with no LSN, decided
     again differently by whoever groups with other timing; (b) this: the
     check decides the alert, so every alert decision has the LSN of the
@@ -171,8 +171,8 @@ class Check:
         self._firing: dict[Labels, int] = {}
         self._outbox: list[AlertTransition] = []
         # The decisions as the log records them, drained by `decided()`. A
-        # second outbox, not the first one widened: `drain()` feeds the
-        # notifier and its callers expect transitions only; the two are
+        # second outbox, not the first one widened: `drain()` feeds what
+        # is owed and its callers expect transitions only; the two are
         # taken by different consumers at different times.
         self._decided: list[Decision] = []
         # NaN or an infinity is refused: every comparison with NaN is false,
@@ -343,7 +343,7 @@ class Check:
                 self._states[series_id], self._firing[group] = after, firing
                 self._decided.extend(decisions)
                 if decisions and isinstance(alert := decisions[-1], AlertChanged):
-                    # What the notifier gets is built from the decision, so
+                    # What a receiver is told is built from the decision, so
                     # the two can't disagree on the check, group or states.
                     self._outbox.append(
                         AlertTransition(

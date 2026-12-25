@@ -44,7 +44,7 @@ What it holds, and the rule for each:
   decisions and the DeliveryRestored that ended it, and, for a removal or a version change,
   the config that made it.
 - **The timeline**: the facts that belong to no check and no alert, and the
-  shard-wide ones an episode also shows (scraping leader changes, the notifier's
+  shard-wide ones an episode also shows (scraping leader changes, delivery's
   problem facts).
 - **Positions.** Every entry held, on the timeline, a check or an episode,
   carries its place in audit.log: (offset, index), the offset of its write
@@ -402,13 +402,13 @@ class ShardView:
                     name: NotificationName, delivery: Delivery
                 ) -> list[Held[DeliveredEntry]]:
                     """Hold one delivery where it belongs; returns where it is held."""
-                    # Each delivery kept on its own, in an entry of its round: the round's
-                    # LSN and position, with this one delivery. Options were the round's
-                    # entry whole (an episode would list the deliveries of every alert
-                    # that round sent) or a bare Delivery (the LSN of the record that
+                    # Each delivery kept on its own, in an entry with the LSN and the
+                    # position of its `Delivered`. Options were the `Delivered`'s entry
+                    # whole (an episode would list the deliveries of every alert it
+                    # names) or a bare Delivery (the LSN of the record that
                     # says it went out, its evidence, would be lost).
-                    # Its position is its round's entry: a reader of the file finds the
-                    # round there and this delivery in it.
+                    # Its position is that entry's: a reader of the file finds the
+                    # `Delivered` there and this delivery in it.
                     own = DeliveredEntry(entry.lsn, Delivered((delivery,)))
                     episodes = _decided(name)
                     held = [_held(own) for _ in episodes]

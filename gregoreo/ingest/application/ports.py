@@ -136,8 +136,7 @@ class Log(ReadableLog, Protocol):
 
         The new segment, starting at LSN L, begins with `snapshot(L)`; only
         once that is durable does it take events (docs/adr/0027). Called
-        between batches, after the batch's delivery round, never inside one
-        (docs/adr/0025); True if it rolled."""
+        between batches, never inside one (docs/adr/0025); True if it rolled."""
         ...
 
     def finish_recovery(self) -> None:

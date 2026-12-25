@@ -7,11 +7,10 @@
 
 The process's composition (docs/adr/0039, "`python -m gregoreo ingest`"): the
 shard's config from `--config` (`load_config`), its log on a `DiskMedium` in
-`--data`, the store over both (`open_store`) with the `Refusing`
-notifier, the ingest port on the Unix domain socket at `--socket` (`PortServer`),
-the segment compaction beside it (`disk_compactor`: a child process builds, the loop
-writes between frames; docs/adr/0040), and the loop that runs both (`serve`). One shard
-per process. HTTP is the `gateway`'s (docs/adr/0080).
+`--data`, the store over both (`open_store`), the ingest port on the Unix domain
+socket at `--socket` (`PortServer`), the segment compaction beside it (`disk_compactor`:
+a child process builds, the loop writes between frames; docs/adr/0040), and the loop that
+runs both (`serve`). One shard per process. HTTP is the `gateway`'s (docs/adr/0080).
 
 Exit codes:
 - 0 after SIGTERM or SIGINT: the loop ends, the port, the store and then
@@ -41,9 +40,8 @@ Exit codes:
 Its own output is one line on stderr once it serves, `gregoreo listening on
 PATH`, the path as `--socket` gave it. Warnings
 come from `logging`, which with no handler configured prints them to
-stderr: a notifier that fails prints "notifier failed; N notification(s)
-stay owed" with its traceback, and `ingest` has no notifier yet
-(`Refusing`), so its first decision prints one.
+stderr. An alert prints nothing: `ingest` sends no notification, it owes each
+until a client of its port reports it as delivered, and none does yet.
 
 `verify` reads the whole retained log in `--data` as a full-read start
 does (verify_log), on a read-only medium: it writes nothing and takes no
@@ -145,7 +143,6 @@ from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.port.port_server import PortServer, listen
 from gregoreo.ingest.adapters.port.serving import serve
 from gregoreo.ingest.application.config import Config, load_config
-from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
 from gregoreo.query import open_explorer, open_live_shard
 from gregoreo.query.adapters.cli import explain_cli as explain_text
@@ -508,7 +505,7 @@ def main(
             except OSError as error:
                 raise _Refused(f"cannot listen on {args.socket}: {_reason(error)}") from None
             try:
-                store = open_store(medium, config, Refusing())
+                store = open_store(medium, config)
             except OSError as error:
                 # Writability is found by trying, here: the first file the
                 # store creates (or a file it must open for writing). Options

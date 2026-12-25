@@ -2,7 +2,7 @@
 (docs/adr/0031).
 
 Layout: AUDIT_HEADER(FORMAT_VERSION u8 | log id), then AUDIT records. Each store write that
-made something auditable (a batch, a delivery round, a drop, a retention
+made something auditable (a batch, a report of deliveries, a drop, a retention
 pass, recovery's catch-up) is one *write*: its entries, each
 SOURCE_LSN u64 | KIND u8 | LENGTH u32 | body, one after the other, as one
 byte stream. A write is one record, FLAG u8 | stream, with FLAG 0. One

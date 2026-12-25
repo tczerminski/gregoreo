@@ -24,12 +24,12 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 
 import gregoreo.facts.infrastructure.wal as wal_module
+from bench.alerts import Alerts
 from bench.memlog import MemoryEventLog
 from bench.poll import PollingEvaluator
 from bench.rules import REFERENCE_CHECK, make_rules
 from bench.workload import Anomaly, Workload
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check
-from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest import open_store
@@ -40,7 +40,6 @@ from gregoreo.ingest.application.config import (
     Config,
     Retention,
 )
-from gregoreo.ingest.application.delivery import Notifier, Silent
 
 MODES = ("memory", "wal")
 
@@ -151,21 +150,9 @@ class RunResult:
         return state
 
 
-class Recorder:
-    def __init__(self) -> None:
-        self.decisions: list[AlertTransition] = []
-
-    def notify(self, notification: Notification) -> tuple[()]:
-        # A run never changes its config, so no check is ever removed: every
-        # notification is an alert's decision.
-        assert isinstance(notification, AlertTransition), notification
-        self.decisions.append(notification)
-        return ()
-
-
 @contextlib.contextmanager
 def _timed_sync(result_box: list[int]) -> Iterator[None]:
-    """Count wall time spent in the WAL's sync calls (Delivered records included)."""
+    """Count wall time spent in the WAL's sync calls."""
     original = wal_module.sync
 
     def timed(fd: int) -> None:
@@ -184,10 +171,13 @@ def _timed_sync(result_box: list[int]) -> Iterator[None]:
 
 @contextlib.contextmanager
 def bench_store(
-    mode: str, checks: Sequence[Check], notifier: Notifier | None
+    mode: str, checks: Sequence[Check], decisions: list[AlertTransition]
 ) -> Iterator[TimeSeriesStore]:
+    """A store with `checks`, which appends each decision to `decisions` as it is made. A run
+    without checks takes a list too, so that the two write paths differ by the checks alone."""
+    alerts = Alerts(decisions.append)
     if mode == "memory":
-        yield TimeSeriesStore(MemoryEventLog(), checks, notifier)
+        yield TimeSeriesStore(MemoryEventLog(), [*checks, alerts])
     elif mode in ("wal", "wal-batch"):
         # The one write path, as `ingest` runs it: segments of the default
         # size and the default TTL, on a DiskMedium in a temporary directory.
@@ -198,8 +188,7 @@ def bench_store(
         # retention; options were retention off (not what ingest runs) or
         # this. It also leans on the future margin: at 0, a timestamp must
         # stay below 600_000 (the default 10 min), so a workload's duration
-        # must too. A notifier is required by the root; poll runs have none
-        # and no checks, so Silent delivers nothing there.
+        # must too.
         #
         # Comparing with 2026-12-11 (single file): _timed_sync now also
         # counts the catalog's and the audit's syncs, which that log did not
@@ -208,9 +197,7 @@ def bench_store(
         with (
             tempfile.TemporaryDirectory(prefix="gregoreo-bench-") as d,
             DiskMedium(d, base_of) as medium,
-            open_store(
-                medium, config, notifier if notifier is not None else Silent(), lambda: 0
-            ) as store,
+            open_store(medium, config, lambda: 0, projections=[alerts]) as store,
         ):
             yield store
     else:
@@ -236,18 +223,18 @@ def _note(
 
 def run_push(workload: Workload, mode: str, k: int) -> RunResult:
     result = RunResult(workload, mode, k, "push", 0)
-    recorder = Recorder()
+    decisions: list[AlertTransition] = []
     synced = [0]
     labels = workload.labels
     perf, cpu = time.perf_counter_ns, time.process_time_ns
     gc.collect()
     with (
         _timed_sync(synced),
-        bench_store(mode, [r.check for r in make_rules(workload, k)], recorder) as store,
+        bench_store(mode, [r.check for r in make_rules(workload, k)], decisions) as store,
     ):
         for t in range(workload.duration):
             values = workload.scrape(t)  # generating data is not measured
-            seen, s0 = len(recorder.decisions), synced[0]
+            seen, s0 = len(decisions), synced[0]
             if mode == "wal-batch":
                 batch = [(labels[i], t, value) for i, value in enumerate(values)]
                 c0 = cpu()
@@ -258,7 +245,7 @@ def run_push(workload: Workload, mode: str, k: int) -> RunResult:
                 # With group commit a sample's decision waits for its whole
                 # batch: the latency of an anomaly is the batch's wall time,
                 # all of it processing, none of it queued behind other appends.
-                for tr in recorder.decisions[seen:]:
+                for tr in decisions[seen:]:
                     result.transitions.append(_key(tr))
                     if tr.check == REFERENCE_CHECK:
                         _note(result, tr, t, w1 - w0, w1 - w0)
@@ -277,12 +264,12 @@ def run_push(workload: Workload, mode: str, k: int) -> RunResult:
                 a0 = perf()
                 store.append(labels[i], t, value)
                 a1 = perf()
-                if len(recorder.decisions) != seen:
-                    for tr in recorder.decisions[seen:]:
+                if len(decisions) != seen:
+                    for tr in decisions[seen:]:
                         result.transitions.append(_key(tr))
                         if tr.check == REFERENCE_CHECK:
                             _note(result, tr, t, a1 - a0, a1 - w0)
-                    seen = len(recorder.decisions)
+                    seen = len(decisions)
             w1 = perf()
             result.write_cpu_ns += cpu() - c0
             result.write_ns += w1 - w0
@@ -307,7 +294,7 @@ def run_poll(
     labels = workload.labels
     perf, cpu = time.perf_counter_ns, time.process_time_ns
     gc.collect()
-    with _timed_sync(synced), bench_store(mode, (), None) as store:
+    with _timed_sync(synced), bench_store(mode, (), []) as store:
         evaluators = [
             PollingEvaluator(store, make_rules(workload, k), interval) for k, interval in pairs
         ]

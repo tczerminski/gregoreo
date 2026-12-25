@@ -67,9 +67,9 @@ class NotificationName:
 
 @dataclass(frozen=True, slots=True)
 class Receipt:
-    """What a notifier reports for one message it sent.
+    """What a sender reports for one message it sent.
 
-    The notifier knows how and where it sent it. Until routing and on-call
+    The sender knows how and where it sent it. Until routing and on-call
     schedules are part of gregoreo, it also decides whom; it reports all of
     it here.
 
@@ -108,7 +108,7 @@ class Delivery:
     # Not the causing series: a delivery is about the alert, and the decision it
     # delivered is in the log (rebuilt by replay) with its cause.
     state: Alert.State
-    # Wall clock, ms since the epoch: when the notifier accepted it. That is fine: this
+    # Wall clock, ms since the epoch: when the message went out. That is fine: this
     # records a fact, it isn't a decision a replay makes again (checks keep deciding in
     # data time, docs/adr/0005).
     at: int
@@ -130,7 +130,7 @@ class Delivery:
 class Delivered:
     """Notifications that went out, each by its name (docs/adr/0082).
 
-    At least once still holds (docs/adr/0006). A crash between notifying
+    At least once still holds (docs/adr/0006). A crash between sending
     and this record being durable means notifying again. So a receiver may be told
     twice; it deduplicates by the notification's name. The log has the name once,
     unless a crash cut its delivery into parts: then the leading parts, and later the
