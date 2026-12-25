@@ -1,0 +1,373 @@
+"""What `Deliverer` reports to `ingest`, when, and what an answer changes.
+
+One turn at a time: `poll` reads the audit. With a portion in flight it reports that again,
+once, and hands nothing on; without one it hands the next portion to the sink and reports
+it. A portion is in flight until it is acknowledged. The other side is `MemoryReports`, held
+to the real one by tests/test_reports_contract.py.
+"""
+
+import errno
+from collections.abc import Sequence
+
+import pytest
+
+from gregoreo.deliver.application.deliverer import AuditDamaged, Deliverer
+from gregoreo.deliver.application.ports import Blamed
+from gregoreo.deliver.domain.lifecycle import IllegalTransition
+from gregoreo.facts.domain import ErrorValue, Labels, Receipt
+from gregoreo.facts.domain.audit import AuditEntry
+from gregoreo.facts.domain.checks.base import Alert
+from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery, ReportedFailure
+from gregoreo.facts.domain.port import Refusal, ReportedDelivered, ReportedDeliveryFailed
+from tests.deliver_fakes import (
+    NO_GROUP,
+    RECEIPT,
+    VERSION,
+    Answer,
+    MemoryReports,
+    MemorySink,
+    Report,
+    ScriptedAuditSource,
+    WallClock,
+    removal,
+    transition,
+)
+from tests.test_deliverer import A, B, delivered, quarantined, written
+
+D = Deliverer.State
+EIO = ErrorValue("OSError", "[Errno 5] Input/output error")
+
+
+def hot(lsn: int) -> NotificationName:
+    return NotificationName("hot", VERSION, NO_GROUP, lsn)
+
+
+class World:
+    """A `Deliverer` between fakes. `write` puts entries into the audit, for the next poll."""
+
+    def __init__(self, *entries: AuditEntry, answers: Sequence[Answer] = ()) -> None:
+        self.clock = WallClock()
+        self._entries: list[AuditEntry] = []
+        self.source = ScriptedAuditSource([])
+        self.write(*entries)
+        self.restart(*answers)
+
+    def restart(self, *answers: Answer) -> None:
+        """A new process: all it has is the audit."""
+        self.source = ScriptedAuditSource([written(*self._entries)])
+        self.sink, self.reports = MemorySink(), MemoryReports(*answers)
+        self.deliverer = Deliverer(self.source, self.sink, self.reports, self.clock)
+
+    def write(self, *entries: AuditEntry) -> None:
+        # A poll that finds nothing uses up no script, so the next one finds this.
+        self.source.polls.append(written(*entries, first=100 * len(self._entries)))
+        self._entries += entries
+
+    @property
+    def told(self) -> list[int]:
+        """The LSNs of what the sink was given."""
+        return [told.lsn for _, told in self.sink.lines]
+
+    @property
+    def reported(self) -> list[list[int]]:
+        """The LSNs of each frame, each try of one counted."""
+        return [[name.lsn for name in names] for names in self.reports.told]
+
+    def state(self) -> Deliverer.State:
+        return self.deliverer.state
+
+    def polls(self, times: int) -> list[int]:
+        return [self.deliverer.poll() for _ in range(times)]
+
+    def sends_take(self, ms: int) -> None:
+        def sending() -> None:
+            self.clock.now += ms
+
+        self.sink.sending = sending
+
+
+def test_what_went_out_is_reported_in_one_frame_and_is_owed_no_more() -> None:
+    world = World(transition(10), transition(20, Alert.State.OK))
+    world.sends_take(7)
+    assert world.polls(3) == [2, 0, 0]
+    assert world.told == [10, 20]
+    # AT is when a notification had gone out, so the clock is read after each send.
+    assert world.reports.frames == [
+        ReportedDelivered(
+            (
+                ReportedDelivery(hot(10), 5_007, (RECEIPT,)),
+                ReportedDelivery(hot(20), 5_014, (RECEIPT,)),
+            )
+        )
+    ]
+    assert world.state() is D.FOLLOWING
+
+
+@pytest.mark.parametrize("receipts", [(), (RECEIPT,) * 16], ids=["nobody told", "sixteen"])
+def test_every_receipt_the_sink_gave_is_reported(receipts: tuple[Receipt, ...]) -> None:
+    world = World(removal(3))
+    world.sink.receipts = list(receipts)
+    assert world.polls(2) == [1, 0]
+    name = NotificationName("hot", VERSION, None, 3)
+    assert world.reports.frames == [ReportedDelivered((ReportedDelivery(name, 5_000, receipts),))]
+
+
+# --- no acknowledgement ---------------------------------------------------------------------
+
+
+def test_a_lost_acknowledgement_repeats_the_report_and_not_the_send() -> None:
+    world = World(transition(10), transition(20, Alert.State.OK), answers=[None, None])
+    assert world.polls(1) == [2]
+    assert world.state() is D.REPORTING
+    world.clock.now += 1_000  # a report says when it went out, not when it is reported
+    assert world.polls(3) == [0, 0, 0]
+    assert world.state() is D.FOLLOWING
+    assert world.told == [10, 20]
+    assert world.reported == [[10, 20]] * 3
+    assert world.reports.frames == world.reports.frames[:1] * 3
+
+
+def test_while_ingest_is_away_one_portion_waits_and_nothing_more_is_sent() -> None:
+    world = World(transition(1), transition(2, group=B))
+    world.reports.away = True
+    assert world.polls(1) == [2]
+    for lsn in range(10, 59):  # it still reads the audit, whose alerts wait
+        world.write(transition(lsn))
+        assert world.polls(1) == [0]
+        assert world.state() is D.REPORTING
+    assert (world.told, world.reported) == ([1, 2], [[1, 2]] * 50)  # one try a poll
+    assert world.source.polled == 50
+    world.reports.away = False
+    assert world.polls(3) == [0, 49, 0]
+    assert world.told == [1, 2, *range(10, 59)]
+    assert world.reported[50:] == [[1, 2], [*range(10, 59)]]
+
+
+# --- refusals: done with, for this run ------------------------------------------------------
+
+
+@pytest.mark.parametrize("code", [13, 12, 1, 99], ids=["not owed", "too large", "odd", "unknown"])
+def test_a_refused_report_is_done_with_until_the_next_start(code: int) -> None:
+    world = World(*(transition(lsn) for lsn in (1, 2, 3)), answers=[(Refusal(2, code, "no"),)])
+    assert world.polls(4) == [3, 0, 0, 0]
+    assert (world.told, world.reported) == ([1, 2, 3], [[1, 2, 3]])
+    assert world.state() is D.FOLLOWING
+    # The audit shows the two that were accepted, and never the one refused.
+    world.write(delivered(4, 1), delivered(5, 3))
+    assert world.polls(2) == [0, 0]
+    assert world.told == [1, 2, 3]
+    world.restart((Refusal(1, code, "no"),))
+    assert world.polls(3) == [1, 0, 0]
+    assert world.told == [2]
+
+
+# --- the audit meanwhile --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("before", [True, False], ids=["before", "after"])
+def test_a_delivered_the_audit_shows_around_the_acknowledgement_changes_nothing(
+    *, before: bool
+) -> None:
+    # Before: `ingest` wrote it, and its acknowledgement was lost.
+    world = World(transition(1), answers=[None, (Refusal(1, 13, "not owed"),)] if before else [])
+    assert world.polls(1) == [1]
+    world.write(delivered(2, 1), transition(3))
+    assert world.polls(3) == ([0, 1, 0] if before else [1, 0, 0])
+    assert world.told == [1, 3]
+    assert world.reported == ([[1], [1], [3]] if before else [[1], [3]])
+
+
+@pytest.mark.parametrize("closing", [True, False], ids=["a closing", "a quarantine"])
+def test_what_is_superseded_in_flight_is_still_reported_as_it_went_out(*, closing: bool) -> None:
+    world = World(transition(1, group=A), transition(2, group=B), answers=[None])
+    assert world.polls(1) == [2]
+    waiting = transition(3, group=A)  # superseded before its turn: never told
+    world.write(waiting, removal(4) if closing else quarantined(4, failed_lsn=1))
+    assert world.polls(3) == ([0, 1, 0] if closing else [0, 0, 0])
+    assert world.told == ([1, 2, 4] if closing else [1, 2])
+    assert world.reports.frames[1] == world.reports.frames[0]
+    assert world.reported[2:] == ([[4]] if closing else [])
+
+
+# --- portions -------------------------------------------------------------------------------
+
+
+def test_250_owed_go_out_in_three_portions_each_after_the_one_before_is_acknowledged() -> None:
+    world = World(*(transition(lsn) for lsn in range(250)), answers=[None, (), None, None])
+    assert world.polls(8) == [100, 0, 100, 0, 0, 50, 0, 0]
+    assert world.told == [*range(250)]
+    first, second, third = [*range(100)], [*range(100, 200)], [*range(200, 250)]
+    assert world.reported == [first, first, second, second, second, third]
+
+
+@pytest.mark.parametrize("receipts", [0, 1, 16])
+@pytest.mark.parametrize("size", [200, 20_000, 60_000])
+def test_no_frame_is_over_the_page_s_limit_whatever_the_receipts(size: int, receipts: int) -> None:
+    # `MemoryReports` encodes each frame, so one over the limit is an error here. The
+    # receipts are the largest there can be, and known only once a notification went out.
+    groups = [Labels.of({"l": "é" * (size // 2 - n % 7)}) for n in range(30)]
+    world = World(*(transition(lsn, group=group) for lsn, group in enumerate(groups)))
+    world.sink.receipts = [Receipt("é" * 512, "x" * 1_024, "é" * 512, "x" * 1_024)] * receipts
+    counts = []
+    while told := world.deliverer.poll():
+        counts.append(told)
+    assert world.told == [*range(30)]
+    assert [lsn for frame in world.reported for lsn in frame] == [*range(30)]
+    assert [len(frame) for frame in world.reported] == counts
+    # Two of the widest with the most receipts take 2 * 125,664 bytes, within one frame.
+    assert min(counts[:-1], default=30) >= 2
+
+
+# --- a sink that fails ----------------------------------------------------------------------
+
+
+def _failing(after: int, *answers: Answer) -> World:
+    world = World(*(transition(lsn) for lsn in range(1, 6)), answers=answers)
+    world.sink.fail_after = after
+    return world
+
+
+OUT = ReportedDelivered(tuple(ReportedDelivery(hot(lsn), 5_000, (RECEIPT,)) for lsn in (1, 2)))
+FAILED = ReportedDeliveryFailed((ReportedFailure(hot(3), 5_000, EIO),))
+
+
+@pytest.mark.parametrize(
+    ("answers", "frames"),
+    [
+        ([], [OUT, FAILED]),
+        ([(Refusal(2, 13, "not owed"),), (Refusal(1, 12, "too large"),)], [OUT, FAILED]),
+        ([(), None], [OUT, FAILED]),
+        # One deadline for both: a first frame that nobody answered may have used it up.
+        ([None], [OUT]),
+    ],
+    ids=["accepted", "refused", "the failure unanswered", "nothing answered"],
+)
+def test_a_sink_that_fails_ends_deliver_with_what_went_out_reported_first(
+    answers: list[Answer], frames: list[Report]
+) -> None:
+    world = _failing(2, *answers)
+    with pytest.raises(OSError, match="Input/output error") as raised:
+        world.deliverer.poll()
+    assert raised.value.errno == errno.EIO
+    assert world.told == [1, 2, 3]  # the third is the line whose sync failed
+    assert world.reports.frames == frames
+    assert world.state() is D.FAILED
+
+
+def test_a_sink_that_fails_at_once_reports_only_the_failure() -> None:
+    world = _failing(0)
+    world.sends_take(7)
+    with pytest.raises(OSError, match="Input/output error"):
+        world.deliverer.poll()
+    failure = ReportedFailure(hot(1), 5_007, EIO)  # as of when it had failed
+    assert world.reports.frames == [ReportedDeliveryFailed((failure,))]
+
+
+def test_a_receipt_that_cannot_be_made_is_a_failed_send() -> None:
+    # The page has 1,024 bytes for a field, and a sink makes its receipt after it sent. So it
+    # did go out: `ingest` hears why it is not delivered, the next start tells it again, and
+    # this run does not tell it for ever.
+    world = World(transition(1), transition(2))
+
+    def sending() -> None:
+        if world.told == [1]:
+            Receipt("alice", "webhook", "h" * 1_025)
+
+    world.sink.sending = sending
+    with pytest.raises(ValueError, match="1025 bytes"):
+        world.deliverer.poll()
+    [out, failed] = world.reports.frames
+    assert world.reported == [[1], [2]]
+    assert isinstance(out, ReportedDelivered)
+    assert isinstance(failed, ReportedDeliveryFailed)
+    assert failed.failures[0].error.type == "ValueError"
+    assert world.state() is D.FAILED
+
+
+def test_receipts_no_frame_can_hold_end_deliver() -> None:
+    world = World(transition(1))
+    world.sink.receipts = [RECEIPT] * 17
+    with pytest.raises(ValueError, match="17 receipts"):
+        world.deliverer.poll()
+    assert (world.told, world.state()) == ([1], D.FAILED)
+
+
+# --- a frame that `ingest` blames -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("tries", [1, 3], ids=["at once", "on a later stream"])
+def test_a_blamed_frame_fails_deliver_and_is_not_done_with(tries: int) -> None:
+    answers: list[Answer] = [*[None] * (tries - 1), Blamed("a bug")]
+    world = World(transition(1), answers=answers)
+    world.polls(tries - 1)
+    with pytest.raises(Blamed, match="a bug"):
+        world.deliverer.poll()
+    assert (world.told, world.reported) == ([1], [[1]] * tries)
+    assert world.state() is D.FAILED
+    world.restart()
+    assert world.polls(2) == [1, 0]
+
+
+def test_a_blamed_report_of_a_failure_fails_deliver_too() -> None:
+    world = _failing(0, Blamed("a bug"))
+    with pytest.raises((Blamed, OSError)):
+        world.deliverer.poll()
+    assert world.state() is D.FAILED
+
+
+# --- the end --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("answer", [(), None], ids=["acknowledged", "not"])
+def test_a_stop_reports_what_is_in_flight_once_more(answer: Answer) -> None:
+    world = World(transition(1), answers=[None, None, answer])
+    assert world.polls(2) == [1, 0]
+    world.write(transition(2))
+    world.deliverer.stop()
+    assert world.state() is D.STOPPED
+    assert (world.told, world.reported) == ([1], [[1]] * 3)
+
+
+@pytest.mark.parametrize("polls", [0, 1])
+def test_a_stop_with_nothing_in_flight_reports_nothing_more(polls: int) -> None:
+    world = World(transition(1))
+    world.polls(polls)
+    world.deliverer.stop()
+    assert world.state() is D.STOPPED
+    assert (world.told, world.reported) == ([1] * polls, [[1]] * polls)
+
+
+def test_a_frame_blamed_at_the_stop_fails_deliver() -> None:
+    world = World(transition(1), answers=[None, Blamed("a bug")])
+    world.polls(1)
+    with pytest.raises(Blamed, match="a bug"):
+        world.deliverer.stop()
+    assert world.state() is D.FAILED
+
+
+@pytest.mark.parametrize("final", [D.STOPPED, D.FAILED])
+def test_after_its_end_nothing_is_read_told_or_reported(final: Deliverer.State) -> None:
+    world = World(transition(1), answers=[None, None if final is D.STOPPED else Blamed("a bug")])
+    world.polls(1)
+    if final is D.STOPPED:
+        world.deliverer.stop()
+    else:
+        with pytest.raises(Blamed):
+            world.deliverer.poll()
+    polled = world.source.polled
+    for call in (world.deliverer.poll, world.deliverer.stop):
+        with pytest.raises(IllegalTransition):
+            call()
+    assert (world.state(), world.source.polled) == (final, polled)
+    assert (world.told, world.reported) == ([1], [[1], [1]])
+
+
+def test_damage_in_the_audit_is_raised_once_all_before_it_is_told_and_reported() -> None:
+    world = World(*(transition(lsn) for lsn in range(150)), answers=[None, None])
+    world.source.problem_after = 1
+    assert world.polls(3) == [100, 0, 0]  # not while `ingest` is away
+    with pytest.raises(AuditDamaged, match="scripted"):
+        world.deliverer.poll()
+    assert world.told == [*range(150)]
+    assert world.reported == [[*range(100)]] * 3 + [[*range(100, 150)]]
+    assert world.state() is D.FAILED

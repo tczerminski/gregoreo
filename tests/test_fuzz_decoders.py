@@ -3556,60 +3556,27 @@ def test_every_refused_request_line_gets_a_status_line(
     assert_status_line_and_json(raw_answer(query_url, request))
 
 
-# The journal's reader (gregoreo/deliver/adapters/journal/journal.py) over
-# bytes it did not write: arbitrary bytes mixed with the hostile lines of
-# tests/test_journal.py, valid lines and their torn prefixes.
-
-
-def _journal_lines() -> st.SearchStrategy[bytes]:
-    from tests.test_journal import HOSTILE
-
-    valid = st.builds(
-        lambda offset, index: (
-            json.dumps({"audit_offset": offset, "audit_index": index}, separators=(",", ":")) + "\n"
-        ).encode(),
-        st.integers(0, 2**64 - 1),
-        st.integers(0, 2**10),
-    )
-    return st.one_of(
-        valid,
-        valid.flatmap(lambda line: st.integers(0, len(line) - 1).map(lambda cut: line[:cut])),
-        st.sampled_from(HOSTILE),
-        st.binary(max_size=48),
-    )
+# The journal (gregoreo/deliver/adapters/journal/journal.py) over bytes it did not write:
+# arbitrary ones mixed with the hostile ones of tests/test_journal.py. It reads them only to
+# end the last line, and changes nothing else.
 
 
 @settings(deadline=None)
-@given(st.lists(_journal_lines(), max_size=6).map(b"".join))
-@example(b"{}\n")
-@example(b'{"audit_offset":10,"audit_index":0}\n[1]\n{"audit_off')
-def test_a_journal_opens_at_a_valid_line_or_is_refused_unchanged(
-    tmp_path_factory: pytest.TempPathFactory, raw: bytes
+@given(st.data())
+def test_a_journal_ends_the_last_line_it_finds_and_changes_nothing_else(
+    tmp_path_factory: pytest.TempPathFactory, data: st.DataObject
 ) -> None:
     from gregoreo.deliver.adapters.journal.journal import Journal
-    from tests.test_journal import reference_last_position
+    from tests.test_journal import HOSTILE
 
+    pieces = st.one_of(st.sampled_from(HOSTILE), st.binary(max_size=48))
+    raw = b"".join(data.draw(st.lists(pieces, max_size=4)))
     path = tmp_path_factory.mktemp("journal") / "journal"
     path.write_bytes(raw)
-    try:
-        expected, refusal = reference_last_position(raw), None
-    except Journal.Refused as error:
-        expected, refusal = None, str(error)
-    if refusal is not None:
-        event("refused")
-        with pytest.raises(Journal.Refused) as refused:
-            Journal(path)
-        assert str(refused.value) == refusal
-        assert path.read_bytes() == raw
-        return
-    event("no position" if expected is None else "a position")
-    journal = Journal(path)
-    try:
-        assert journal.last_position() == expected
-    finally:
-        journal.close()
-    sealed = raw if raw == b"" or raw.endswith(b"\n") else raw + b"\n"
-    assert path.read_bytes() == sealed
+    Journal(path).close()
+    ended = raw == b"" or raw.endswith(b"\n")
+    event("ended" if ended else "torn")
+    assert path.read_bytes() == (raw if ended else raw + b"\n")
 
 
 # The build child's frame (gregoreo/ingest/infrastructure/build_child.py). The

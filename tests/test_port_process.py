@@ -86,7 +86,7 @@ def test_a_sample_sent_to_the_port_is_journaled_by_deliver(
     [check] = load_config(config).checks
     data, journal = _data(tmp_path), tmp_path / "journal.jsonl"
     ingest = IngestProcess(config, data, path)
-    deliver = start_deliver(data, journal)
+    deliver = start_deliver(data, journal, path)
     try:
         t = _now()
         with PortClient.connected(path) as client:

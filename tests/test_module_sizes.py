@@ -119,17 +119,21 @@ NEW_MODULES = [
     # deliver's hexagon (ADR 0065).
     "gregoreo/deliver/domain/audit_position.py",
     "gregoreo/deliver/domain/lifecycle.py",
+    "gregoreo/deliver/domain/portion.py",
     "gregoreo/deliver/application/ports.py",
     "gregoreo/deliver/application/deliverer.py",
     "gregoreo/deliver/adapters/audit/followed_audit.py",
     "gregoreo/deliver/adapters/journal/journal.py",
+    "gregoreo/deliver/adapters/port/reports.py",
+    "gregoreo/deliver/compose.py",
+    # The socket client that the gateway and `deliver` share.
+    "gregoreo/facts/infrastructure/port_connection.py",
     "gregoreo/ingest/adapters/port/serving.py",
     # The gateway's hexagon.
     "gregoreo/gateway/domain/owed_watch.py",
     "gregoreo/gateway/domain/packing.py",
     "gregoreo/gateway/application/ports.py",
     "gregoreo/gateway/application/ingest_stream.py",
-    "gregoreo/gateway/adapters/port/port_connection.py",
     "gregoreo/gateway/adapters/http/http_gateway.py",
     "gregoreo/gateway/adapters/http/remote_write.py",
     "gregoreo/gateway/adapters/http/snappy.py",

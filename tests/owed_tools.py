@@ -14,7 +14,7 @@ from gregoreo.facts.infrastructure.medium import Medium
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import name_of
-from tests.deliver_fakes import MemorySink
+from tests.deliver_fakes import MemoryReports, MemorySink, WallClock
 
 
 def in_store(store: TimeSeriesStore) -> list[NotificationName]:
@@ -51,9 +51,9 @@ def view_of(medium: Medium) -> ShardView:
     return view
 
 
-def handed_on(medium: Medium, sink: MemorySink | None = None) -> list[NotificationName]:
-    """What a `deliver` that starts now hands to `sink`, by default an empty one."""
-    sink = sink or MemorySink()
-    held = len(sink.lines)
-    Deliverer(FollowedAudit(AuditFollower(medium)), sink).poll()
-    return [name_of(told) for _, told in sink.lines[held:]]
+def handed_on(medium: Medium) -> list[NotificationName]:
+    """What a `deliver` that starts now hands on, its reports acknowledged."""
+    sink = MemorySink()
+    source = FollowedAudit(AuditFollower(medium))
+    Deliverer(source, sink, MemoryReports(), WallClock()).poll()
+    return [name_of(told) for _, told in sink.lines]

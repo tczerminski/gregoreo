@@ -1,17 +1,16 @@
 """The NotificationSink contract, run on the fake (`MemorySink`) and on the real
 adapter (`Journal` on a file in `tmp_path`), so the fake cannot drift from it.
 
-A sink holds notifications in the order it was given them, reports the
-position of the last one it holds (on start: where `Deliverer` resumes), and
-after a failed notify holds nothing later than that notification: on
-reopen, the position is the previous one, or the failed notification's if
-it reached the sink whole (a journal line written, its sync failed), never a
-later one. A write that fails partway may leave the notification held or
-not (half a journal line is none), never a later one. A failed notify also
-refuses the next notify until a reopen.
+A sink takes notifications in the order it is given them, holds each with its position, and
+gives the receipts of each that went out. A failed notify gives none: it raises, and the
+sink holds nothing later than that notification. A write that fails partway may leave the
+notification held or not (half a journal line is none), never a later one. A failed notify
+also refuses the next one until a reopen. What a sink holds from before changes nothing of
+what it takes: nobody asks it where it stands.
 """
 
 import errno
+import json
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -21,7 +20,9 @@ import pytest
 
 from gregoreo.deliver.adapters.journal.journal import Journal
 from gregoreo.deliver.application.ports import NotificationSink
+from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
+from gregoreo.facts.domain import Receipt
 from tests.deliver_fakes import JOURNAL_OPEN, MemorySink, WriteFailure, removal, transition
 
 
@@ -41,6 +42,10 @@ class _Fake:
     def fail_next_write(self, sink: NotificationSink) -> None:
         assert isinstance(sink, MemorySink)
         sink.fail_after, sink.fails = 0, "write"
+
+    def held(self, sink: NotificationSink) -> list[AuditPosition]:
+        assert isinstance(sink, MemorySink)
+        return [position for position, _ in sink.lines]
 
 
 class _Real:
@@ -74,6 +79,16 @@ class _Real:
         assert isinstance(sink, Journal)
         self.writes.armed = True
 
+    def held(self, _sink: NotificationSink) -> list[AuditPosition]:
+        whole = []
+        for line in self.path.read_bytes().splitlines():
+            try:
+                read = json.loads(line)
+            except ValueError:  # half a line
+                continue
+            whole.append((read["audit_offset"], read["audit_index"]))
+        return whole
+
 
 @pytest.fixture(params=["fake", "real"])
 def kind(
@@ -88,61 +103,45 @@ def kind(
     real.last.close()
 
 
-def test_a_new_sink_has_no_last_position(kind: _Fake | _Real) -> None:
+def test_a_sink_holds_what_it_was_given_in_order(kind: _Fake | _Real) -> None:
     sink = kind.open()
-    assert sink.last_position() is None
-    assert kind.reopen(sink).last_position() is None
-
-
-def test_the_last_position_is_the_last_notified(kind: _Fake | _Real) -> None:
-    sink = kind.open()
+    assert kind.held(sink) == []
     sink.notify(transition(1), (10, 0))
-    assert sink.last_position() == (10, 0)
     sink.notify(removal(2), (10, 1))
-    sink.notify(transition(3), (250, 0))
-    assert sink.last_position() == (250, 0)
-
-
-def test_a_reopened_sink_reports_the_last_position_it_holds(kind: _Fake | _Real) -> None:
-    sink = kind.open()
-    sink.notify(transition(1), (10, 0))
-    sink.notify(removal(2), (40, 2))
+    assert kind.held(sink) == [(10, 0), (10, 1)]
     sink = kind.reopen(sink)
-    assert sink.last_position() == (40, 2)
-    sink.notify(transition(3), (90, 0))
-    assert kind.reopen(sink).last_position() == (90, 0)
+    # Told again, as after a crash: taken as any other, before what it holds or not.
+    for position in ((250, 0), (10, 1), (10, 0)):
+        sink.notify(transition(1), position)
+    assert kind.held(sink) == [(10, 0), (10, 1), (250, 0), (10, 1), (10, 0)]
 
 
-def test_a_failed_notify_holds_nothing_new(kind: _Fake | _Real) -> None:
+def test_each_notify_gives_its_receipts(kind: _Fake | _Real) -> None:
+    sink = kind.open()
+    given = [sink.notify(transition(1), (10, 0)), sink.notify(removal(2), (20, 0))]
+    for receipts in given:
+        assert len(receipts) == 1
+        assert isinstance(receipts[0], Receipt)
+
+
+@pytest.mark.parametrize("fails", ["sync", "write"])
+def test_a_failed_notify_holds_nothing_later(kind: _Fake | _Real, fails: str) -> None:
     sink = kind.open()
     sink.notify(transition(1), (10, 0))
-    kind.fail_next(sink)
-    with pytest.raises(OSError, match="Input/output error") as raised:
+    if fails == "sync":
+        kind.fail_next(sink)
+        code, held = errno.EIO, [(10, 0), (20, 0)]  # its line reached the sink whole
+    else:
+        kind.fail_next_write(sink)
+        code, held = errno.ENOSPC, [(10, 0)]
+    with pytest.raises(OSError, match=os.strerror(code)) as raised:
         sink.notify(removal(2), (20, 0))
-    assert raised.value.errno == errno.EIO
+    assert raised.value.errno == code
+    assert kind.held(sink) == held
     # Refused until reopened, and the refusal keeps nothing.
     with pytest.raises(IllegalTransition):
         sink.notify(transition(3), (30, 0))
+    assert kind.held(sink) == held
     sink = kind.reopen(sink)
-    # The failed line reached the sink whole, so it is what the sink holds
-    # last; the refused one is not there.
-    assert sink.last_position() == (20, 0)
     sink.notify(transition(4), (40, 0))
-    assert kind.reopen(sink).last_position() == (40, 0)
-
-
-def test_a_failed_write_holds_nothing_new(kind: _Fake | _Real) -> None:
-    sink = kind.open()
-    sink.notify(transition(1), (10, 0))
-    kind.fail_next_write(sink)
-    with pytest.raises(OSError, match="No space left on device") as raised:
-        sink.notify(removal(2), (20, 0))
-    assert raised.value.errno == errno.ENOSPC
-    # The live sink still says what it held before: half a line is no position.
-    assert sink.last_position() == (10, 0)
-    with pytest.raises(IllegalTransition):
-        sink.notify(transition(3), (30, 0))
-    sink = kind.reopen(sink)
-    assert sink.last_position() in ((10, 0), (20, 0))
-    sink.notify(transition(4), (40, 0))
-    assert kind.reopen(sink).last_position() == (40, 0)
+    assert kind.held(sink) == [*held, (40, 0)]

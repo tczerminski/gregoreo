@@ -41,7 +41,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests.audit_entries import name_of
-from tests.deliver_fakes import MemorySink
+from tests.deliver_fakes import MemoryReports, MemorySink, WallClock
 from tests.drawn_types import rule
 from tests.hypothesis_profiles import examples
 from tests.owed_tools import (
@@ -293,11 +293,11 @@ class Readers(IngestAndAudit):
         owed = in_store(self.store)
         assert handed_on(copied(self.medium)) == owed
         # And the one that was there all along: what it has not handed on yet. It starts
-        # again, from its sink, when the store does.
+        # again when the store does, with all that is still owed.
         if self.followed is not self.medium:
-            self.followed = self.medium
+            self.followed, self.sink = self.medium, MemorySink()
             source = FollowedAudit(AuditFollower(self.medium))
-            self.deliverer = Deliverer(source, self.sink)
+            self.deliverer = Deliverer(source, self.sink, MemoryReports(), WallClock())
         before = [name_of(told) for _, told in self.sink.lines]
         self.deliverer.poll()
         after = [name_of(told) for _, told in self.sink.lines]
