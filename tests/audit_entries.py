@@ -37,10 +37,11 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
 from gregoreo.facts.domain.delivery import NotificationName
+from gregoreo.facts.domain.owed import AuditedNotification
 from gregoreo.facts.infrastructure.audit_codec import write_records
 from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
 from gregoreo.facts.infrastructure.event_log import RecordType
-from gregoreo.query.domain.shard_view import ShardView
+from gregoreo.query.domain.shard_view import Episode, ShardView
 
 WEB = Labels.of({"instance": "web-1"})
 DB = Labels.of({"instance": "db-1"})
@@ -254,6 +255,19 @@ def writes(entries: Sequence[AuditEntry], first: int = 100) -> list[tuple[int, A
             offset += 1
         placed.append((offset, entry))
     return placed
+
+
+def name_of(told: AuditedNotification) -> NotificationName:
+    """The name of the notification an audit entry is; a removal's has no group."""
+    group = told.group if isinstance(told, TransitionEntry) else None
+    return NotificationName(told.check, told.version, group, told.lsn)
+
+
+def decided_in(episode: Episode) -> set[NotificationName]:
+    """The names of the notifications that tell of `episode`: its transitions, and the
+    removals that closed it or a version of its check in it."""
+    kinds = TransitionEntry | CheckRemovedEntry
+    return {name_of(entry) for entry in episode.facts if isinstance(entry, kinds)}
 
 
 def fold(*entries: AuditEntry) -> ShardView:
