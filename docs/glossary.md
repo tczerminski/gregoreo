@@ -181,7 +181,7 @@ same follower, without positions (it counts them in `ShardView`).
 audit holds it: a `TransitionEntry` or a `CheckRemovedEntry`. What
 `deliver` hands to its *notification sink*. Not `Notification`, the facts'
 `AlertTransition | CheckRemoved` that the store hands its *notifier*.
-→ [`deliver/domain/owed.py`](../gregoreo/deliver/domain/owed.py)
+→ [`facts/domain/owed.py`](../gregoreo/facts/domain/owed.py)
 
 **Audit scanner (`AuditScanner`).** The one definition of a valid
 `audit.log`: reads its records in file order into whole writes' entries
@@ -744,7 +744,8 @@ sink*, today the *journal*. Minimal: it reports no `Delivered` yet, as the
 notifier. → [gregoreo/deliver](../gregoreo/deliver/README.md), [ADR 0065](adr/0065-one-directory-per-process.md)
 
 **Deliverer (`Deliverer`).** `deliver`'s use case: each `poll` reads its
-*audit source* once and hands what is *owed* after its last position to
+*audit source* once, folds all of it into `Owed`, and hands what is *owed*
+after its last position to
 its *notification sink*, in order, resuming from the sink's
 `last_position()`. Fail-stop: a sink error propagates at once.
 → [`deliver/application/deliverer.py`](../gregoreo/deliver/application/deliverer.py)
@@ -784,8 +785,8 @@ transitions, not every failure. Shown at `/status`.
 rather than read from one: an object with `"derived": true` and `"fact"`,
 the LSN of the fact it rests on, so a reader can check it. Two exist:
 `quarantined_since` (a quarantine of the episode's identity: nothing evaluates
-it from the failed LSN on) and `blocked_by` (its decisions owed behind an
-open delivery problem). → `query/application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+it from the failed LSN on) and `blocked_by` (why its decisions that are *owed*
+wait: an open delivery problem; null without one). → `query/application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Diagnostic (planned).** One finding of the config analyzer: a stable
 code (for example `GRG0102`), a severity (error, warning, info), a
@@ -1414,21 +1415,13 @@ refuses a delivery of what it does not hold (`NotOwed`). `Owed.Summary` is the c
 the LSN of the oldest one's fact: what OWED tells a client of the *ingest port*.
 `audited` applies the audit's entries to it. `ingest` keeps what it owes in it
 (`store.owed`, in the order of sending, and `Snapshot.owed`, so a restart still
-owes them). `query` and `deliver` do not use it yet: see the entry below.
-→ [`facts/domain/owed.py`](../gregoreo/facts/domain/owed.py), [gregoreo/facts/docs/owed.md](../gregoreo/facts/docs/owed.md)
-
-**Owed, as `query` and `deliver` count it today (`ShardView.owed`, `owed_episodes`; `deliver`'s `owed`).**
-Both leave once they use `Owed`. In `query`, a notification owed is one
-at or after a failing delivery's LSN that no delivery has acknowledged,
-in an open or a closed episode, counted by `ingest`'s rule: a removed
-identity's single closing notice supersedes its earlier decisions. The
-view keeps them as it folds (cleared by `DeliveryRestored`); the failing
-delivery's banner counts them (`N notifications owed`, `data-owed`), a
-check page's episode one tells of says "not sent ✗". It equals `ingest`'s
-own count, not the sum of the episodes' `blocked_by`.
-`deliver`'s `owed` is its own case of the word: the *audited
-notifications* of a poll after the *journal*'s last *audit position*.
-→ `query/domain/shard_view.py`, [`deliver/domain/owed.py`](../gregoreo/deliver/domain/owed.py), [ADR 0045](adr/0045-query-process-and-explain.md)
+owes them). `query` and `deliver` fold it from the audit.
+In `query` it is the count of the failing delivery's banner (`ShardView.owed`;
+`N notifications owed`, `data-owed`), and an episode that something owed tells of
+is "not sent ✗", whether delivery fails or not (`owed_episodes`,
+`owed_decisions`). `deliver` takes what its *notification sink* holds as
+delivered.
+→ [`facts/domain/owed.py`](../gregoreo/facts/domain/owed.py), [gregoreo/facts/docs/owed.md](../gregoreo/facts/docs/owed.md), [ADR 0082](adr/0082-delivered-names-its-notifications.md)
 
 **On-call schedule (planned).** Who is on call when: layers, each a
 rotation of people with its hand-off times, combined into the final
@@ -1564,8 +1557,9 @@ anchored though the segment before it is gone or not read.
 
 **Problem banner (`fragments.problems_section`).** The status page's first
 section, under its path: one banner per open problem, with its impact
-counted from the rows the page lists below it (`data-not-notified`: open alerts a failing
-delivery left not notified; `data-quarantined`: alerts a quarantine holds),
+(`data-owed`: how many notifications are *owed* while delivery fails;
+`data-quarantined`: the open alerts a quarantine holds, counted from the rows
+the page lists below it),
 its age with its clock, its error, and a link that lands on its fact. A
 log the reader can't read is a banner too (`fragments.log_banner`,
 `data-problem="log_unreadable"`), after them, carried by the `reader`

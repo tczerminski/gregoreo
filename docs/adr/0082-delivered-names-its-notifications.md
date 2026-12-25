@@ -1,7 +1,6 @@
 # 82. `Delivered` names its notifications, and what is owed is one machine
 
-- Status: Accepted; `query` and `deliver` count what is owed by rules of their own until they
-  use the machine too
+- Status: Accepted
 - Date: 2026-12-25
 - Amends: [0006](0006-at-least-once-delivery.md) (no position),
   [0017](0017-delivered-is-a-domain-event.md) (the fact's shape and its record),
@@ -9,6 +8,8 @@
   [0042](0042-local-recovery.md) (what a snapshot and a start know of delivery),
   [0031](0031-audit-log.md) (the audit's format number),
   [0038](0038-problems-are-facts.md) (when the delivery problem closes),
+  [0045](0045-query-process-and-explain.md) (what `query` counts as owed),
+  [0065](0065-one-directory-per-process.md) (what `deliver` hands on),
   [0067](0067-facts-form-a-causal-dag.md) (the causes of the delivery facts)
 
 ## Context
@@ -30,6 +31,11 @@ A notification needs no number to be told from every other. Its check, the check
 group and the LSN of the fact that decided it do that: a sample moves a group's alert at most
 once per check, a drop closes a group at most once, and a config either closes an identity or
 announces it.
+
+And three processes had three rules for what is still to go out. `ingest` superseded an
+identity's earlier alerts at a closing, but only at a start. `query` owed something only while
+a delivery problem was open. `deliver` handed on every decision in the audit. So for one shard
+they could give three answers.
 
 ## Options
 
@@ -56,6 +62,24 @@ to nobody has no receipt and is a fact like any other.
 **What is owed is the machine `Owed`** (`facts/domain/owed.py`). A notification is owed from its
 decision until a `Delivered` names it or a later closing of its check supersedes it. A closing
 now supersedes earlier closings of its identity too: each says "close all", so one is enough.
+A quarantine supersedes the alerts owed of its identity from the LSN it failed at.
+
+**Every process uses that machine.** `ingest` feeds it with the facts of the WAL, `query` and
+`deliver` with the entries of the audit, through one function, `audited`. Options were a rule
+in each process, held equal by tests (three copies of one domain rule, and they had already
+differed), `query` and `deliver` asking `ingest` (a reader would then need the write process to
+be up), or one machine in the shared language (chosen). What `ingest` owes is what the audit
+says is owed, but for a check given through `subscribe` and one that breaks its contract by
+deciding otherwise on replay without raising (`docs/gotchas.md`).
+
+**`query` says "not sent" from what is owed,** with a delivery problem open or without. The
+problem only says why (`blocked_by`).
+
+**`deliver` hands on what is owed after its journal's position.** It folds a whole poll first,
+so what a later entry of the poll superseded or delivered does not go out. What its journal
+holds it takes as delivered for itself, as it reports no `Delivered` yet. Keeping all of it
+owed, as the audit does, would hold every notification there ever was and walk over them at
+each poll.
 
 **Two commands of the store are the only way in for a delivery:** `report_delivered` and
 `report_delivery_failed`. Each returns which of its reports name nothing owed and writes nothing

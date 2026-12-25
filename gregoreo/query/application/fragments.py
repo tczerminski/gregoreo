@@ -129,7 +129,7 @@ STRIP_WIDTH = 240
 # anyone was told, its check's row how many were, and the banners count the
 # rows: a decision, a removal, a config, a quarantine, a delivery and a
 # delivery problem's start and end each can move all of them (a decision
-# taken while a delivery fails is one more not notified). An entry of any
+# is one more not notified until its delivery is recorded). An entry of any
 # other kind (drops, retention, compaction, scraping facts) changes the timeline only.
 # Options were a table of the exact sections per kind (it no longer narrows
 # anything: each of these kinds can move each section), comparing each

@@ -448,6 +448,26 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Where:** `gregoreo/query/application/fragments.py` (`PAGE_ROWS`,
   `delta_fragments`'s `_timeline_delta`, `timeline_page`), `gregoreo/query/adapters/http/static/shard.js`.
 
+### An alert can read "not sent ✗" while nothing is wrong with delivery
+
+- **You might expect:** "not sent ✗" only under a "delivery failed" banner.
+- **What happens:** an alert reads so from its decision until a `Delivered`
+  names it. With no problem open that is the moment before its delivery is
+  recorded, or a shard where nothing delivers: whoever would report a failure
+  is not running. The evidence's `blocked_by` is null then.
+- **The other way round:** an alert of a quarantined check can read "sent ✓"
+  though nobody was told. Its quarantine superseded it, so it is owed no more,
+  and nobody will be told. For the same reason a
+  marble diagram keeps `●` for an opening that a closing superseded: `●` says that
+  the alert went firing, `✗` that the decision is owed.
+- **Why:** "not sent" is said from what is owed, on every page alike.
+  `blocked_by` only says why a decision waits, and with no open problem there is
+  no fact to name.
+- **Where:** `ShardView.owed_decisions` in
+  `gregoreo/query/domain/shard_view.py`, `blocked_by` in
+  `gregoreo/query/application/evidence.py`, ADR
+  [0045](../../../docs/adr/0045-query-process-and-explain.md) ("Notifications owed").
+
 ### A firing duration moves only when a sample arrives
 
 - **You might expect:** "firing 12 min so far" on an open alert to count up

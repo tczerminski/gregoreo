@@ -267,16 +267,37 @@ entry that spans packages stays here.
 - **You might expect:** the banner's "N notifications owed" to be the sum
   of the decisions each alert page says wait behind the failing delivery.
 - **What happens:** when a check is removed, or its version changes, while
-  delivery fails, the banner counts one closing notice for that identity,
-  however many of its decisions waited (and one even when nothing was
-  open). An alert page's `blocked_by` still names the closed episode's
-  untold decisions.
-- **Why:** the count is `ingest`'s own: a closing supersedes
-  every earlier decision of its identity, owed or not, so `ingest` will
-  send only the closing. Counting the superseded ones would promise
-  notifications that never go out.
-- **Where:** `ShardView.apply`'s `_owe` in `gregoreo/query/domain/shard_view.py`; the rule
-  it mirrors, `Owed.decided` in `gregoreo/facts/domain/owed.py`.
+  delivery fails, the banner counts one closing for that identity,
+  however many alerts it closed (and one even when nothing was
+  open). The page of each alert it closed names that one closing in its
+  `blocked_by`, so three pages can name a decision each while the banner says 1.
+  The page of an alert that had resolved before names nothing.
+- **Why:** a closing supersedes all that is owed of its identity, so only the
+  closing will go out. Counting the superseded ones would promise
+  notifications that never do.
+- **Where:** `Owed.decided` in `gregoreo/facts/domain/owed.py`,
+  `ShardView.owed_decisions` in `gregoreo/query/domain/shard_view.py`.
+
+### What `ingest` owes is not always what its audit says, in two cases
+
+- **You might expect:** what `query` and `deliver` fold from the audit to be exactly what
+  `ingest` owes (`store.owed`), as all three keep it in `Owed`.
+- **What happens:** two kinds of check break that.
+  - One given to a running store with `subscribe` (tests, embedding): `ingest` owes its
+    notifications until a restart. The audit never holds them, as no config names the
+    check, so `query` does not count them and `deliver` does not hand them on.
+  - One that breaks the check contract by deciding otherwise on replay without raising:
+    after a restart the store owes what the replay decided, and the audit holds what was
+    decided live. So `deliver` can hand on an alert that `ingest` does not owe, or leave
+    out one that it does. That is a defect of the check, or a release that changed its
+    decisions without a new `EVALUATION_SEMANTICS`.
+- **Why:** the audit holds what the checks of a config decided, when they decided it. Of
+  the two decisions of the second kind nothing in the log says which was right. Where the
+  decision is recorded in the WAL with its sample, a replay that differs is seen, and
+  the check is quarantined (`DecisionMismatch`). It goes unseen for an alert that a config
+  announced, as that decision is only in the audit.
+- **Where:** `_decided` in `gregoreo/ingest/application/store.py`, `audited` in
+  `gregoreo/facts/domain/owed.py`, `tests/test_owed_in_the_audit.py`.
 
 ### `/status` says `delivery_failed` while the journal holds the notification
 

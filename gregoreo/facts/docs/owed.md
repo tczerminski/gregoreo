@@ -23,6 +23,12 @@ name `Owed` does not hold.
 | `DELIVERED` | `delivered`: the notification went out | the name is not owed: `NotOwed` |
 | `SUPERSEDED` | `decided` of a closing: one for each notification owed of the same check in the same version. `quarantined`: one for each alert owed of that check in that version, from the LSN it failed at on | never: only what is owed is superseded |
 
+`ingest` applies these to the facts of the WAL. `query` (`ShardView`) and `deliver`
+(`Deliverer`) apply them to the audit's entries, through `audited`, so all three owe
+the same ([with two exceptions](../../../docs/gotchas.md#what-ingest-owes-is-not-always-what-its-audit-says-in-two-cases)).
+`deliver` also takes what its sink holds as delivered, as nothing reports a
+`Delivered` for it yet.
+
 A refusal changes nothing. `NotOwed` does not say whether the notification was
 never decided, delivered already or superseded, as `Owed` no longer knows.
 

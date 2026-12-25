@@ -10,7 +10,9 @@ delay an alert.
 ## What it holds
 
 - `domain/`: the audit folded into a read model (`shard_view.py`,
-  `ShardView`) and its episodes (`episodes.py`).
+  `ShardView`) and its episodes (`episodes.py`). What is owed is not a rule of
+  its own: the view folds the facts' `Owed`, as `ingest` does
+  ([owed.md](../facts/docs/owed.md)).
 - `application/`: the explorer that keeps a `ShardView` up to date
   (`explorer.py`, `Explorer`), the evidence contract every answer is
   built from (`evidence.py`), the series kept in memory for charts

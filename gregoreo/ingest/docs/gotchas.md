@@ -254,20 +254,6 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** `report_delivered` and `_deliver_round` in `gregoreo/ingest/application/store.py`,
   ADR [0038](../../../docs/adr/0038-problems-are-facts.md).
 
-### What `ingest` owes is not always what its audit says, in two cases
-
-- **You might expect:** the audit's decisions, less its deliveries and what was superseded, to be
-  exactly `store.owed`.
-- **What happens:** two kinds of check break that.
-  - One added with `subscribe` (tests, embedding): its notifications are owed until a restart,
-    and the audit never holds them, as no config names the check.
-  - One that decides otherwise on replay and does not raise: after a restart the store owes what
-    the replay decided, and the audit holds what was decided live, or the reverse. That is a
-    defect of the check, or a release that changed its decisions without a new
-    `EVALUATION_SEMANTICS`.
-- **Where:** `_decided` in `gregoreo/ingest/application/store.py`,
-  [owed.md](../../facts/docs/owed.md).
-
 ### Decisions made during warm-up are not sent one by one
 
 - **What happens:** a check warming up replays the hot tail to rebuild its

@@ -76,10 +76,19 @@ def series_text(labels: LabelsObject) -> str:
     return f"{name}{{{rest}}}"
 
 
-def told_nobody(row: RoundDelivery | EpisodeDelivery) -> bool:
-    """Whether the row is of a delivery to nobody (facts.py, `NOBODY`). By all
-    four fields: a receipt may have a target alone, or nothing but a reference."""
-    return not (row["recipient"] or row["channel"] or row["target"] or row["reference"])
+def receiver_words(row: RoundDelivery | EpisodeDelivery) -> list[str]:
+    """Whom the delivery told, by the fields its receipt has: a sender may name nobody
+    but a webhook, and a word for a field left empty would read as a hole ("to  via").
+    "to" leads to whom, or with nobody and no channel named, to where. The reference is
+    not in it, as each caller has its own place for that; a receipt that has nothing
+    else gives no words, and one that has not even that is to nobody (facts.py,
+    `NOBODY`)."""
+    said = [f"to {row['recipient']}"] if row["recipient"] else []
+    if row["channel"]:
+        said.append(f"via {row['channel']}")
+    if row["target"]:
+        said.append(row["target"] if said else f"to {row['target']}")
+    return said if said or row["reference"] else ["to nobody"]
 
 
 def parts(row: Row) -> list[str]:
@@ -131,13 +140,9 @@ def parts(row: Row) -> list[str]:
 
     def _told(row: RoundDelivery | DeliveryRow) -> str:
         """Who was told of which decision, or that nobody was."""
-        said = f"{row['state']} {row['identity']} to"
-        if told_nobody(row):
-            return f"{said} nobody (decision LSN {row['decision_lsn']})"
-        return (
-            f"{said} {row['recipient']} via {row['channel']} {row['target']}"
-            f" (decision LSN {row['decision_lsn']}, ref {row['reference']})"
-        )
+        said = " ".join([row["state"], row["identity"], *receiver_words(row)])
+        reference = f", ref {row['reference']}" if row["reference"] else ""
+        return f"{said} (decision LSN {row['decision_lsn']}{reference})"
 
     def _delivered(row: DeliveredRow) -> list[str]:
         said = [_told(d) for d in row["deliveries"]]

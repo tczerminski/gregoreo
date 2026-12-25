@@ -12,7 +12,7 @@ of samples, the check as an operator, and the streams it makes.
 - **phase**: the series phase machine's phase after the sample, by its code in the
   docs' notation (OK, PEND, FIRE, RESOLV), the edge marked.
 - **notify**: ● the alert went firing, ○ it went ok, ✗ a decision not sent
-  (it waits behind a failing delivery), `.` nothing.
+  (it is owed, whether delivery fails or not), `.` nothing.
 
 The phase codes are the docs' notation, shared with gregoreo/facts/docs/checks.md, whose
 diagrams run as tests; they are the one place a phase is not spelled as
@@ -60,7 +60,7 @@ replay (static/chart.js) only reveals what is written here, step by step
 import bisect
 import itertools
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import NotRequired, TypedDict
 
 from gregoreo.facts.domain.checks.check import Check
@@ -276,7 +276,10 @@ edge: else the diagram is not drawn (`diagrams`)."""
 
 
 def diagrams(
-    evidence: EvidenceAnswer, points: Sequence[Point], known: Mapping[int, tuple[int, int]]
+    evidence: EvidenceAnswer,
+    points: Sequence[Point],
+    known: Mapping[int, tuple[int, int]],
+    owed: Collection[int] = frozenset(),
 ) -> str:
     """The episode's marble diagrams, one per edge, each in a wide and a phone
     layout with its replay button; an empty state when the check is not a
@@ -284,7 +287,7 @@ def diagrams(
     `points`: the series' samples ([t, value]) from before the edge's wait
     (the chart's, read further back when its window starts inside the wait);
     `known`: the decisions of the episode's group (`decisions_of`), the
-    episode's own added here.
+    episode's own added here; `owed`: the LSNs of those that are owed.
 
     The honesty guard: a fold that starts inside the wait (the samples given
     begin after it) puts the edge where the machine had not yet decided it,
@@ -459,8 +462,6 @@ def diagrams(
         if row["kind"] == "transition"
         for sample in row["inputs"][:1]
     }
-    blocked = evidence["blocked_by"]
-    owed = set(() if blocked is None else blocked["decisions"])
     edges = [("open", opened["at"], False, SeriesPhase.OK, "firing")]
     if closed is not None and closed["clock"] == "data" and closed["at"] is not None:
         edges.append(("resolve", closed["at"], True, SeriesPhase.FIRING, "ok"))

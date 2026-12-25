@@ -165,13 +165,13 @@ fact (ADR 0017), so delivery progress lives in the log, not in a file.
 
 Which notifications still have to go out is one machine, `Owed`, by the
 notification's name ([owed.md](../gregoreo/facts/docs/owed.md), ADR 0082). `ingest`
-uses it; `query` and `deliver` still count by rules of their own. A delivery
+feeds it with the WAL's facts, `query` and `deliver` with the audit's. A delivery
 enters by two commands of the store only, `report_delivered` and
 `report_delivery_failed`; the round is a loop that calls them.
 
 `deliver` exists, minimal (ADR 0065): its `Deliverer` follows `audit.log`
-read-only, through its `AuditSource` port, and whenever an alert
-transition or a check removal is audited, hands it to its
+read-only, through its `AuditSource` port, folds each poll into `Owed`, and
+hands what is still owed to its
 `NotificationSink` port, today the `Journal` (one synced line each),
 resuming after the journal's last line. It reports nothing back yet.
 Planned: delivery moves to `deliver` alone, which reports `Delivered`
@@ -194,8 +194,8 @@ flowchart LR
   decided[AlertTransition · CheckRemoved]:::event --> owed
   decided --> supersede{{"a check's closing → supersedes all that is owed of that check in that version"}}:::policy
   supersede --> owed
-  quarantined[CheckQuarantined]:::event -.-> supersedealerts{{"a check's quarantine → supersedes the alerts owed of it from its failed LSN on; a closing stays"}}:::planned
-  supersedealerts -.-> owed
+  quarantined[CheckQuarantined]:::event --> supersedealerts{{"a check's quarantine → supersedes the alerts owed of it from its failed LSN on; a closing stays"}}:::policy
+  supersedealerts --> owed
   delivered --> owed
   deliver --> notifier[notifier]:::aggregate
   notifier --> receiver([receiver: pager, chat, webhook]):::actor
@@ -214,8 +214,9 @@ flowchart LR
   schedule -.-> policy[escalation policy: levels, timeouts; acknowledge, resolve]:::planned
   escalated -.-> policy
   policy -.-> adapters
-  audited[TransitionEntry · CheckRemovedEntry in audit.log]:::event --> follow[Deliverer.poll, through AuditSource]:::command
-  follow --> journalit{{"whenever an alert transition or a check removal is audited, journal it (after the journal's last audit position)"}}:::policy
+  audited[TransitionEntry · CheckRemovedEntry · DeliveredEntry · CheckQuarantinedEntry in audit.log]:::event --> follow[Deliverer.poll, through AuditSource]:::command
+  follow --> auditowed[Owed, folded from the audit]:::aggregate
+  auditowed --> journalit{{"whenever a poll is folded → journal what is still owed after the journal's last audit position"}}:::policy
   journalit --> journal[Journal: one synced line per notification]:::read
   journal --> reader([reader of the journal: the end-to-end test, an operator]):::actor
   journal -.-> reported[Delivered, reported through the ingest port over UDS]:::planned
@@ -523,7 +524,7 @@ flowchart LR
   facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailed · DeliveryRestored · ScrapingLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted]:::event --> auditlog[audit.log, written by ingest]:::aggregate
   auditlog --> follower[AuditFollower: whole writes, by offset, read-only]:::read
   second{{"second look: damage believed when seen again at the same place, then problem; an OSError never (a doubt, retried every poll)"}}:::policy --> follower
-  follower --> view[ShardView: checks live, quarantined, dead; episodes; deliveries; notifications owed; Problems; timeline]:::read
+  follower --> view[ShardView: checks live, quarantined, dead; episodes; deliveries; Owed; Problems; timeline]:::read
   view --> explorer[Explorer: the view, plus definitions from a matching config]:::read
   wal[WAL: segments + catalog]:::aggregate --> logf[LogFollower: active segment and catalog, by offset, read-only]:::read
   logf --> cache[SeriesCache: hot tail in memory, older segments in an LRU]:::read

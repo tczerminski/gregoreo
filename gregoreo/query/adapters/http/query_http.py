@@ -106,6 +106,7 @@ from typing import override
 
 from gregoreo.query.adapters.http.static_files import FILES, url
 from gregoreo.query.application.alert_page import episode_page
+from gregoreo.query.application.evidence import EvidenceAnswer, evidence
 from gregoreo.query.application.fragments import (
     PAGE_ROWS,
     Assets,
@@ -128,6 +129,7 @@ from gregoreo.query.application.live_shard import (
 )
 from gregoreo.query.application.marbles import decisions_of
 from gregoreo.query.application.pages import check_page, wrong_address_page
+from gregoreo.query.domain.shard_view import ShardView
 
 logger = logging.getLogger(__name__)
 
@@ -340,28 +342,40 @@ def respond(
 
     def _episode_page(name: str, key: str, opened: str) -> Reply:
         key, lsn = _group_key(key), _lsn(opened, "opening LSN")
-        # Where an open episode's page listens for newer facts from: the position
-        # taken before its evidence is read, so a fact folded in between is sent
-        # again on the stream (the indicator shows for a fact the page already
-        # holds, a reload too many) and never lost (the page silently stale).
-        _, _, position = live.snapshot(lambda _view: None)
-        episode = live.alert_chart(name, key, lsn)
-        if episode is None:
+
+        def _read(view: ShardView) -> tuple[EvidenceAnswer | None, set[int]]:
+            """The episode explained, and the LSNs of its alert's decisions that are
+            owed, its other episodes' too (the marble diagram shows those)."""
+            owed = {
+                decision
+                for episode in view.episodes(name)
+                if episode.group_key == key
+                for decision in view.owed_decisions(episode)
+            }
+            return evidence(view, name, key, lsn, live.definition), owed
+
+        # One state of the view for all three. A fact folded between two reads would
+        # make them differ: an alert with no delivery and nothing owed would read
+        # "nobody". The position is where an open episode's page listens for newer
+        # facts from, so none is lost (the page silently stale) or sent again.
+        (found, owed), _, position = live.snapshot(_read)
+        if found is None:
             return _missing(f"episode {name}/{key}/{lsn}")
+        chart = live.chart(found)
         # The series' other decisions, for the marble diagram's neighbours (a
         # flapping series' last OK sample is the closing of the episode before):
         # from the check's answer, read after the episode's, so it holds them.
-        found = live.check(name)
-        decisions = decisions_of(found, key) if found is not None else {}
-        evidence, chart = episode
+        checked = live.check(name)
+        decisions = decisions_of(checked, key) if checked is not None else {}
         return _html(
             episode_page(
-                evidence,
+                found,
                 chart,
                 ASSETS,
                 decisions=decisions,
+                owed=owed,
                 newest=live.newest(),
-                lead=live.lead_in(evidence, chart),
+                lead=live.lead_in(found, chart),
                 stream=event_id(position),
             )
         )

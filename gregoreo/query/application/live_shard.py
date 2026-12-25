@@ -510,17 +510,16 @@ class LiveShard:
         self, name: str, group_key: str, opening_lsn: int
     ) -> tuple[EvidenceAnswer, SeriesAnswer] | None:
         """The episode's evidence and its chart (as `series`), the chart placed by
-        that very evidence: what the alert page draws. None for no such episode."""
-        with self._lock:
-            found = evidence(
-                self._explorer.view, name, group_key, opening_lsn, self._explorer.definition
-            )
-        if found is None:
-            return None
+        that very evidence. None for no such episode."""
+        found = self.alert(name, group_key, opening_lsn)
+        return None if found is None else (found, self.chart(found))
+
+    def chart(self, evidence: EvidenceAnswer) -> SeriesAnswer:
+        """The chart of the episode `evidence` explains, placed by it."""
         # The chart ends at the newest data time the log holds, never at the
         # wall clock (chart.py, `chart_window`).
-        chart = episode_chart(self._series, found, self._series.newest)
-        return found, {"lsn": found["lsn"], **chart}
+        chart = episode_chart(self._series, evidence, self._series.newest)
+        return {"lsn": evidence["lsn"], **chart}
 
     def lead_in(self, evidence: EvidenceAnswer, chart: SeriesAnswer) -> list[Point]:
         """The episode's series' samples just before its chart's window

@@ -10,6 +10,7 @@ page_parts.py's parts.
 """
 
 import json
+from collections.abc import Collection
 
 from gregoreo.query.application.evidence import (
     DefinitionEntry,
@@ -18,7 +19,7 @@ from gregoreo.query.application.evidence import (
     EpisodeFact,
     EvidenceAnswer,
 )
-from gregoreo.query.application.fact_text import told_nobody, words
+from gregoreo.query.application.fact_text import words
 from gregoreo.query.application.page_parts import (
     age_html,
     badge,
@@ -166,14 +167,19 @@ def status(evidence: EvidenceAnswer, page: str, newest: int | None) -> str:
     )
 
 
-def who_knows(evidence: EvidenceAnswer, page: str) -> str:
+def who_knows(evidence: EvidenceAnswer, page: str, owed: Collection[int]) -> str:
     """Who was told, and when (each delivery, its wall time); or that its
-    decisions were not sent, since the first that waits. Its evidence: the
+    decisions were not sent, since the first that is owed (`owed`: the LSNs of
+    its alert's decisions that are), whether delivery fails or not. Its evidence: the
     failing delivery's fact it waits behind, else the newest delivery, else
     none ("nobody" is no fact)."""
 
     def _told(d: DeliveryRow) -> str:
-        receiver = "nobody" if told_nobody(d) else f"{esc(d['recipient'])} · {esc(d['channel'])}"
+        # The first two fields the receipt has: a card is narrow, and the title says
+        # them all.
+        reference = f"ref {d['reference']}" if d["reference"] else ""
+        fields = (d["recipient"], d["channel"], d["target"], reference)
+        receiver = " · ".join([esc(field) for field in fields if field][:2]) or "nobody"
         return (
             f'<div class="v" title="{esc(words(d))}">{icon("mail")}'
             f"{receiver} {time_html(d['at'], d['clock'])}</div>"
@@ -183,8 +189,8 @@ def who_knows(evidence: EvidenceAnswer, page: str) -> str:
     blocked = evidence["blocked_by"]
     newest = max((d["lsn"] for d in evidence["deliveries"]), default=None)
     fact = newest if blocked is None else blocked["fact"]
-    if blocked is not None:
-        first = next(row for row in evidence["facts"] if row["lsn"] in blocked["decisions"])
+    first = next((row for row in evidence["facts"] if row["lsn"] in owed), None)
+    if first is not None:
         told.append(f'<div class="v no">not sent ✗ {time_html(first["at"], first["clock"])}</div>')
     body = "".join(told) or f'<div class="v">{icon("bell-off")}nobody</div>'
     line = "" if fact is None else _evidence(evidence, page, fact)

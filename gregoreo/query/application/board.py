@@ -19,7 +19,6 @@ from gregoreo.query.application.evidence import (
     CheckAnswer,
     OpenAlert,
     ShardAnswer,
-    blocked_by,
     check_of,
     quarantined_since,
     shard,
@@ -80,14 +79,14 @@ def threshold_of(definition: Check.Definition | None) -> float | None:
 def board_alerts(view: ShardView, answer: ShardAnswer, definition: Definition) -> list[BoardAlert]:
     """Each open alert, as the answer has it, with what its row shows: its
     identity's threshold (None when not recorded), whether its decisions
-    were delivered (`notified`: no decision waits behind a delivery problem,
-    evidence.py's `blocked_by`), and whether a quarantine holds it
+    were sent (`notified`: none is owed, `ShardView.owed_decisions`, whether
+    delivery fails or not: a check's page marks its episodes by the same
+    `Owed`), and whether a quarantine holds it
     (`quarantined`, evidence.py's `quarantined_since`). The same derivations as its
     alert page's, so a row and its page never disagree.
 
     The cost: both are derived per open alert on every board delta (a walk of
-    the episode's facts and deliveries, and one timeline lookup for the
-    failing delivery), not kept per LSN. Options were caching them by the
+    the episode's facts), not kept per LSN. Options were caching them by the
     view's LSN (one more cache to invalidate exactly when a decision, a
     delivery or a problem moves them, and an equivalence test of its own)
     or deriving them (this): the board shows its open alerts, a few dozen
@@ -100,7 +99,7 @@ def board_alerts(view: ShardView, answer: ShardAnswer, definition: Definition) -
             {
                 **alert,
                 "threshold": threshold_of(definition(alert["identity"])),
-                "notified": blocked_by(view, episode) is None,
+                "notified": not view.owed_decisions(episode),
                 "quarantined": quarantined_since(episode) is not None,
             }
         )

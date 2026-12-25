@@ -2,11 +2,11 @@
 
 One rule for every process that has to know it, so that no two of them can answer
 differently: `ingest` decides the notifications, `query` shows which are still to go
-out, `deliver` sends them. `ingest` uses it; the other two still have a rule of their
-own each.
+out, `deliver` hands them on.
 
-A process feeds an `Owed` with the facts it sees, in the log's order; one that reads the
-audit does it through `audited`.
+A process feeds an `Owed` with the facts it sees, in the log's order: `ingest` with the
+WAL's, `query` and `deliver` with the audit's, through `audited`. The two sides owe the
+same but for two kinds of check, which docs/gotchas.md names.
 
 The lifecycle of one notification is drawn in gregoreo/facts/docs/owed.md.
 """

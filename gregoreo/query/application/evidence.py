@@ -585,44 +585,33 @@ def quarantined_since(episode: Episode) -> QuarantinedSince | None:
 
 
 def blocked_by(view: ShardView, episode: Episode) -> BlockedBy | None:
-    """Derived: the episode's decisions that wait behind the open delivery problem.
+    """Derived: the episode's decisions that wait behind the open delivery problem:
+    all of its that are owed while the problem is open.
 
-    Delivery is in LSN order and stops at the first failure (ADR 0006), so
-    while the problem is open every notification from the failing one's LSN
-    on is still owed: a decision of this episode at or after it with no
-    delivery recorded is blocked. One below it with no delivery is not: a
-    closing may have superseded it, so "no delivery" alone would be no
-    evidence. The failing notification may be another alert's:
-    the claim then names a fact this episode does not hold, which is why it
-    names it.
+    What is owed is the view's to say (`Owed`), not this claim's: "no delivery" alone
+    would be no evidence, as a closing or a quarantine may have superseded the
+    decision. One from before the failing notification waits too: whoever sends says
+    which one failed, and it need not be the oldest. The failing notification may be
+    another alert's: the claim then names a fact this episode does not hold, which is
+    why it names it.
+
+    None while no problem is open, whatever is owed: this says why a decision waits,
+    and `ShardView.owed_decisions` that it does.
 
     `fact` is the DeliveryFailed's LSN, which is also the problem's id
     (Problem.id is its opening fact's LSN), so one key names both. Options
     were a `problem` key beside it (always equal to `fact`: two keys a reader
     must check agree) or one.
-
-    `/status`'s impact (quarantined alerts, how many are owed) is not reproduced
-    in these answers: those are the store's numbers now.
     """
     # The DeliveryFailed that opened the open delivery problem, as the view
     # holds it (its LSN is the problem's id); None while delivery works.
     entry = view.outage()
     if entry is None:
         return None
-    from_lsn = entry.fact.lsn
-    delivered = {
-        (d.name.version, d.name.lsn) for e in episode.deliveries for d in e.delivered.deliveries
-    }
-    owed = [
-        decision.lsn
-        for decision in episode.facts
-        if isinstance(decision, TransitionEntry | CheckRemovedEntry)
-        and decision.lsn >= from_lsn
-        and (decision.version, decision.lsn) not in delivered
-    ]
+    owed = view.owed_decisions(episode)
     if not owed:
         return None
-    return {"derived": True, "fact": entry.lsn, "decisions": sorted(set(owed))}
+    return {"derived": True, "fact": entry.lsn, "decisions": owed}
 
 
 # A check, the shard, the timeline.
@@ -683,12 +672,11 @@ def shard(view: ShardView) -> ShardAnswer:
     def _problem(problem: Problem) -> ProblemRow:
         """A problem as `/status` shows it, by `/status`'s own serializer (status_json):
         one problem, one shape, `cause` included. Without `impact` and `remedy`,
-        which `/status` appends: those are computed from the store's state now
-        (quarantined alerts, notifications owed), which the fold does not hold
-        (see `blocked_by`); the fact, and the alerts it blocks or holds, are what the
-        audit can show. Options were deriving them from the audit (a second
-        reading of what the store owes, which a restart filters and a live
-        store does not: two answers for one problem) or leaving them out (this)."""
+        which `/status` appends: a sentence each, made for an operator from the
+        store's state. Options were repeating them (an answer whose facts and
+        LSNs say the same already would hold its numbers twice, once in words)
+        or leaving them out (this): the count of what is owed is the view's
+        (`ShardView.owed`), on the status page's banner."""
         return problem_object(problem)
 
     sections: Sections = {"live": [], "quarantined": [], "dead": []}
