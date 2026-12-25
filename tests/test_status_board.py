@@ -43,6 +43,7 @@ from gregoreo.ingest.application.config import Config
 from gregoreo.query.adapters.http.query_http import ASSETS
 from gregoreo.query.adapters.http.static_files import COPIED, DIRECTORY, VENDORED
 from gregoreo.query.application.chart import ChartAnswer, SeriesAnswer
+from gregoreo.query.application.definitions import interpreted
 from gregoreo.query.application.evidence import CheckAnswer, EvidenceAnswer
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.application.live_shard import LiveShard, Reader
@@ -2254,7 +2255,7 @@ def test_a_gap_of_exactly_max_gap_keeps_the_input_line_whole(board: Board) -> No
     identity = e["opened"]["identity"]
     entry = e["definitions"][identity]
     exact = entry.copy()
-    definition = entry["definition"]
+    definition = interpreted(entry["definition"])
     assert definition is not None
     exact["definition"] = definition | {"max_gap": gap}
     evidence: EvidenceAnswer = e.copy()
@@ -2327,7 +2328,7 @@ def test_a_short_diagram_with_a_long_spec_is_as_wide_as_its_operator_text(board:
     identity = e["opened"]["identity"]
     entry = e["definitions"][identity]
     longer = entry.copy()
-    definition = entry["definition"]
+    definition = interpreted(entry["definition"])
     assert definition is not None
     longer["definition"] = definition | {"max_gap": 75_000}
     evidence: EvidenceAnswer = e.copy()
