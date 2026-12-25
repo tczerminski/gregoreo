@@ -9,13 +9,14 @@ with `Owed` at each step of random histories.
 """
 
 import sys
+import threading
 import tracemalloc
 from collections.abc import Callable
 
 import pytest
 
 from gregoreo.facts.domain import DeliveryFailed, Labels
-from gregoreo.facts.domain.audit import AuditEntry, DeliveryFailedEntry
+from gregoreo.facts.domain.audit import AuditEntry, DeliveryFailedEntry, OperatorDropEntry
 from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.query.domain.shard_view import ShardView
@@ -78,6 +79,39 @@ def test_a_closing_owed_names_the_episode_it_closed() -> None:
     assert view.oldest_owed() == (NotificationName("cpu", "v1", WEB, 4), 2)
 
 
+def test_a_dropped_series_closing_names_the_episode_it_closed() -> None:
+    # The drop closed the alert, not a sample: its page still shows what was not told.
+    view = fold(
+        config(1, "cpu@v1"),
+        firing(2),
+        delivered(3, delivery(2)),
+        OperatorDropEntry(4, 9_000, "gone", (WEB,)),
+        resolved(4, cause=Cause.SERIES_DROPPED),
+    )
+    assert view.oldest_owed() == (NotificationName("cpu", "v1", WEB, 4), 2)
+
+
+def test_a_closing_owed_names_its_own_episode_and_not_the_newer_one() -> None:
+    view = fold(config(1, "cpu@v1"), firing(2), delivered(3, delivery(2)), resolved(4), firing(5))
+    assert [episode.opening_lsn for episode in view.open_alerts()] == [5]
+    assert view.oldest_owed() == (NotificationName("cpu", "v1", WEB, 4), 2)
+
+
+def test_of_several_decided_at_one_lsn_the_first_in_the_audit_is_the_oldest() -> None:
+    dropped = (
+        config(1, "cpu@v1"),
+        firing(2),
+        firing(3, group=DB),
+        delivered(4, delivery(2), delivery(3, group=DB)),
+        OperatorDropEntry(5, 9_000, "gone", (DB, WEB)),
+        resolved(5, group=DB, cause=Cause.SERIES_DROPPED),
+        resolved(5, group=WEB, cause=Cause.SERIES_DROPPED),
+    )
+    assert fold(*dropped).oldest_owed() == (NotificationName("cpu", "v1", DB, 5), 3)
+    told = delivered(6, delivery(5, group=DB, state=Alert.State.OK))
+    assert fold(*dropped, told).oldest_owed() == (NotificationName("cpu", "v1", WEB, 5), 2)
+
+
 def test_a_removed_check_s_closing_has_no_episode() -> None:
     view = fold(config(1, "cpu@v1"), firing(2), config(3), removed(3))
     assert view.oldest_owed() == (NotificationName("cpu", "v1", None, 3), None)
@@ -133,12 +167,13 @@ def _long(count: int) -> ShardView:
 
 
 def _instructions(call: Callable[[], object]) -> int:
-    """The bytecode instructions the interpreter takes in `call`."""
-    monitoring, count = sys.monitoring, 0
+    """The bytecode instructions `call` takes in the thread that calls it. The events are of
+    the whole interpreter, so those of a thread another test left running are passed over."""
+    monitoring, count, caller = sys.monitoring, 0, threading.get_ident()
 
     def one_more(*_: object) -> None:
         nonlocal count
-        count += 1
+        count += threading.get_ident() == caller
 
     tool, instruction = monitoring.PROFILER_ID, monitoring.events.INSTRUCTION
     monitoring.use_tool_id(tool, "the steps of a call")
@@ -152,13 +187,27 @@ def _instructions(call: Callable[[], object]) -> int:
 
 
 def _peak(call: Callable[[], object]) -> int:
-    """The most bytes `call` holds at once."""
-    tracemalloc.start()
-    try:
-        call()
-        return tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
+    """The most bytes `call` holds at once: the least of five calls, as what another thread
+    holds meanwhile counts too."""
+
+    def once() -> int:
+        tracemalloc.start()
+        try:
+            call()
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    return min(once() for _ in range(5))
+
+
+def test_the_instructions_of_another_thread_are_not_counted() -> None:
+    def beside() -> None:
+        other = threading.Thread(target=lambda: [n * n for n in range(10_000)])
+        other.start()
+        other.join()
+
+    assert 0 < _instructions(beside) < 10_000
 
 
 @pytest.mark.parametrize("of", [_owing, _long], ids=["owed", "facts of the episode"])
