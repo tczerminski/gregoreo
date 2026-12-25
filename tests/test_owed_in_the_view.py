@@ -212,6 +212,14 @@ def test_what_was_not_sent_is_in_the_order_of_lsns_each_once() -> None:
     assert view.unsent(episode) == [7, 9]
 
 
+def test_what_is_owed_does_not_hide_a_latest_decision_nobody_was_told_of() -> None:
+    # The quarantine took the resolving alone: the opening is owed, and will still go out.
+    view = fold(CONFIG, firing(7), resolved(8), quarantined(9, failed_lsn=8))
+    [episode] = view.episodes("cpu")
+    assert view.owed_decisions(episode) == [7]
+    assert view.unsent(episode) == [7, 8]
+
+
 def test_a_delivered_closing_does_not_send_the_announcement_of_its_lsn() -> None:
     # The new version's check raised on the config that announced its alert, so nobody will
     # be told of it. Both notifications are of LSN 12: the name tells which one was sent.
