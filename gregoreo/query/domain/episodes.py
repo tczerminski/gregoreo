@@ -156,7 +156,7 @@ class EpisodeRecord:
     # and cleared together (a version change reopens it).
     closing: tuple[int, ClosedBy] | None = None
     facts: list[Held[AuditEntry]] = field(default_factory=list)
-    # Each holds its report's entry with one delivery to one receiver
+    # Each holds its `Delivered`'s entry with one delivery to one receiver
     # (`ShardView.apply`'s `_deliver`).
     deliveries: list[Held[DeliveredEntry]] = field(default_factory=list)
 

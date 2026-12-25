@@ -512,8 +512,8 @@ def delta_fragments(
 
     def _fact_episodes(entry: AuditEntry) -> list[tuple[str, Labels | None]]:
         """The episodes a fact is of, each as its check and its group: a
-        decision's, a failing delivery's, each (check, group) a report delivered
-        to, once, in the report's order. A fact of every episode of a check has
+        decision's, a failing delivery's, each (check, group) a `Delivered`
+        names, once, in its order. A fact of every episode of a check has
         no group (None): a removal, which closes them all, a quarantine, which
         freezes them all, and a delivery of a removed check's closing. None for
         a config (it changes the checks it names by way of their decisions and
