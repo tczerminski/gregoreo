@@ -222,6 +222,9 @@ a.act, .card a { white-space: nowrap; }
 
 /* The banners: an open problem, its impact first. */
 #problems { display: grid; gap: 6px; margin: 8px 0; }
+/* What is owed while it waits: muted, its link too, since nothing is wrong yet. */
+#problems .none.owed { margin: 10px 0 0; }
+#problems .none.owed a { color: inherit; }
 .banner {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
