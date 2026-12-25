@@ -116,7 +116,7 @@ NEW_MODULES = [
     # What is owed, one machine for `ingest`, `query` and `deliver`.
     "gregoreo/facts/domain/owed.py",
     # deliver's hexagon (ADR 0065).
-    "gregoreo/deliver/domain/owed.py",
+    "gregoreo/deliver/domain/audit_position.py",
     "gregoreo/deliver/domain/lifecycle.py",
     "gregoreo/deliver/application/ports.py",
     "gregoreo/deliver/application/deliverer.py",

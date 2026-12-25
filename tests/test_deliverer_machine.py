@@ -28,8 +28,8 @@ from hypothesis.stateful import (
 )
 
 from gregoreo.deliver.application.deliverer import AuditDamaged, Deliverer
+from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
-from gregoreo.deliver.domain.owed import AuditPosition
 from gregoreo.facts.domain import CheckQuarantined, Delivered, Delivery, ErrorValue, Labels
 from gregoreo.facts.domain.audit import (
     AuditEntry,

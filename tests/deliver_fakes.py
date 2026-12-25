@@ -25,8 +25,8 @@ import builtins
 import errno
 from typing import IO, Any
 
+from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
-from gregoreo.deliver.domain.owed import AuditPosition
 from gregoreo.facts.domain import DeliveryRestored, Labels
 from gregoreo.facts.domain.audit import (
     AuditEntry,

@@ -19,8 +19,8 @@ from pathlib import Path
 import pytest
 
 from gregoreo.deliver.adapters.journal.journal import Journal
+from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
-from gregoreo.deliver.domain.owed import AuditPosition
 from gregoreo.facts.domain import DropReason, Labels
 from gregoreo.facts.domain.audit import (
     CheckRemovedEntry,

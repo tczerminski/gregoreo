@@ -956,9 +956,9 @@ def test_deliver_s_core_imports_no_adapter_and_no_infrastructure(
 def test_deliver_s_core_imports_its_domain_and_facts_domain(tmp_path: Path) -> None:
     files = {
         **DELIVER,
-        "gregoreo/deliver/domain/owed.py": "from gregoreo.facts.domain.audit import AuditEntry\n",
+        "gregoreo/deliver/domain/audit_position.py": "from gregoreo.facts.domain.audit import AuditEntry\n",
         "gregoreo/deliver/application/deliverer.py": (
-            "from gregoreo.deliver.domain.owed import owed\n"
+            "from gregoreo.deliver.domain.audit_position import AuditPosition\n"
             "from gregoreo.deliver.application.ports import AuditSource\n"
         ),
         "gregoreo/deliver/application/ports.py": "",

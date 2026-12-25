@@ -17,12 +17,13 @@ from dataclasses import replace
 import pytest
 
 from gregoreo.deliver.application.deliverer import AuditDamaged, Deliverer
+from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
-from gregoreo.deliver.domain.owed import AuditPosition
 from gregoreo.facts.domain import CheckQuarantined, Delivered, Delivery, ErrorValue, Labels
 from gregoreo.facts.domain.audit import AuditEntry, CheckQuarantinedEntry, DeliveredEntry
 from gregoreo.facts.domain.checks.base import Alert
 from gregoreo.facts.domain.delivery import NotificationName
+from gregoreo.facts.domain.owed import AuditedNotification
 from tests.deliver_fakes import (
     NO_GROUP,
     VERSION,
@@ -189,6 +190,24 @@ def test_a_resumed_deliverer_hands_on_what_is_owed_after_its_position() -> None:
     sink = MemorySink([((100, 0), first)])
     assert Deliverer(ScriptedAuditSource([entries]), sink).poll() == 2
     assert [told for _, told in sink.lines] == [first, closing, third]
+
+
+def test_a_closing_after_the_position_is_handed_on_and_nothing_from_before_it() -> None:
+    # The sink holds both alerts, and the audit owes them still. The closing supersedes them.
+    first, second = transition(2, group=A), transition(3, group=B)
+    old, closing = removal(1, "gone"), removal(4)
+    told = delivered(5, 2, A)
+    held: list[tuple[AuditPosition, AuditedNotification]] = [((100, 0), old), ((100, 2), second)]
+    sink = MemorySink(held)
+    entries: list[tuple[AuditPosition, AuditEntry]] = [
+        ((100, 0), old),
+        ((100, 1), first),
+        ((100, 2), second),
+        ((100, 3), closing),
+        ((250, 0), told),
+    ]
+    assert Deliverer(ScriptedAuditSource([entries]), sink).poll() == 1
+    assert sink.lines == [*held, ((100, 3), closing)]
 
 
 def test_an_audit_out_of_the_log_s_order_fails_the_deliverer() -> None:
