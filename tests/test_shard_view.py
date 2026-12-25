@@ -552,6 +552,24 @@ def test_deliveries_differing_in_any_part_of_their_identity_are_kept() -> None:
     assert len(told(view.episodes("cpu")[0])) == 4
 
 
+def test_a_delivery_inside_an_outage_is_owed_no_more_before_the_outage_ends() -> None:
+    # A crash can come after the Delivered and before the DeliveryRestored: the audit then
+    # has the one without the other, for as long as delivery goes on failing.
+    failure = DeliveryFailed("cpu", "v1", WEB, 7, DOWN, 3_000)
+    entries = (
+        config(3, "cpu@v1", "mem@v1"),
+        firing(7),
+        DeliveryFailedEntry(8, failure),
+        firing(9, group=DB),
+        firing(9, "mem", group=DB),
+    )
+    assert fold(*entries).owed() == 3
+    assert fold(*entries, delivered(10, delivery(7))).owed() == 2
+    told = (delivery(7), delivery(9, group=DB))  # not the other check's, of the same LSN
+    assert fold(*entries, delivered(10, *told)).owed() == 1
+    assert fold(*entries, delivered(10, *told, delivery(9, "mem", group=DB))).owed() == 0
+
+
 def test_a_delivery_of_the_closing_transition_lands_on_its_episode() -> None:
     closing = delivery(12, state=Alert.State.OK)
     view = fold(config(3, "cpu@v1"), firing(7), resolved(12), delivered(13, closing))

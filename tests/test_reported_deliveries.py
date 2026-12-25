@@ -8,6 +8,7 @@ Expected names come from the samples: a check fires for a host at the LSN of the
 crossed its threshold, which the append returned.
 """
 
+import itertools
 from collections.abc import Iterable
 from typing import Any, override
 
@@ -340,6 +341,11 @@ def test_a_start_that_owes_nothing_closes_the_problem_and_one_that_owes_does_not
         assert [p.kind for p in store.problems()] == ["delivery_failed"]
     with opened(copied(medium), [cpu()]) as store:
         assert (store.owed, store.problems()) == ((), ())
+        # In the audit too, at once: until the next write no other would bring it there.
+        told = [
+            e for e in store.audit() if isinstance(e, DeliveryFailedEntry | DeliveryRestoredEntry)
+        ]
+        assert [type(entry) for entry in told] == [DeliveryFailedEntry, DeliveryRestoredEntry]
     with opened(medium := medium.crash(), [mem()]) as store:  # announced: owed again
         assert len(store.owed) == 1
         assert [p.kind for p in store.problems()] == ["delivery_failed"]
@@ -409,6 +415,19 @@ def test_a_round_ends_at_the_first_failure_although_the_next_would_go_out(
         assert store.owed == ()
 
 
+def test_a_round_notes_when_each_went_out_and_says_how_many_did_not(
+    medium: MemoryMedium, caplog: pytest.LogCaptureFixture
+) -> None:
+    clock = itertools.count(1_000)
+    with open_test_store(medium, [cpu()], Taking(2), lambda: next(clock)) as store:
+        owing(store, "a", "b", "c", "d")
+    told, failure = facts(medium)
+    a, b = (one.at for one in told.deliveries)
+    assert a < b < failure.at
+    [said] = [r.getMessage() for r in caplog.records if "stay owed" in r.getMessage()]
+    assert said == "notifier failed; 2 notification(s) stay owed"
+
+
 def test_a_round_that_sends_some_and_then_fails_in_an_outage_closes_it_and_opens_another(
     medium: MemoryMedium,
 ) -> None:
@@ -441,10 +460,19 @@ def test_projections_see_what_was_reported_as_they_see_a_round(medium: MemoryMed
     watching = Watching()
     with open_test_store(medium, [cpu(), watching], down(), lambda: CLOCK) as store:
         a, b = owing(store, "a", "b")
-        store.report_delivered([sent(a)])
+        # Over a record, so in two: each of them is seen, not only the one that delivers.
+        store.report_delivered(
+            [sent(a, *(Receipt(f"{i:02}", *["y" * 1_024] * 3) for i in range(30)))]
+        )
         store.report_delivery_failed([failed(b)])
         assert [r.event for r in watching.seen] == facts(medium)
-        assert len(watching.seen) == 4
+        assert [type(r.event) for r in watching.seen] == [
+            DeliveryFailed,
+            Delivered,
+            Delivered,
+            DeliveryRestored,
+            DeliveryFailed,
+        ]
 
 
 def test_the_order_of_a_report_is_the_order_written(medium: MemoryMedium) -> None:

@@ -236,6 +236,16 @@ def test_a_delta_names_the_episode_of_each_fact_of_one_episode() -> None:
             (CPU, firing(2), delivered(3, delivery(2, to=("alice", "bob")))),
             [("cpu", WEB_KEY)],
         ),
+        (
+            # An alert fired and resolved while delivery failed: one round tells of both.
+            (
+                CPU,
+                firing(2),
+                resolved_entry(3),
+                delivered(4, delivery(2), delivery(3, state=Alert.State.OK)),
+            ),
+            [("cpu", WEB_KEY)],
+        ),
         ((CPU, firing(2), config(3), removed(3), delivered(4, removed_closing)), [("cpu", None)]),
         ((CPU, leader(2)), []),
     ]

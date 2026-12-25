@@ -28,6 +28,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Alert
 from gregoreo.facts.domain.delivery import NotificationName
+from gregoreo.facts.infrastructure.audit_codec import AuditKind, decode_write
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
@@ -237,6 +238,9 @@ def test_bytes_no_store_writes_are_corruption(name: str) -> None:
         decode_delivered(payload)
     with pytest.raises(WALCorrupted, match=why):
         list(decode_record(0, RecordType.DELIVERED, payload))
+    # The audit's entry of it holds the same bytes, after SOURCE_LSN|KIND|LENGTH.
+    with pytest.raises(WALCorrupted, match=why):
+        decode_write(struct.pack("<QBI", 0, AuditKind.DELIVERED, len(payload)) + payload)
 
 
 def test_a_record_of_the_old_type_is_corruption() -> None:
@@ -393,6 +397,26 @@ def test_a_delivery_over_a_record_is_cut_by_its_receipts_and_only_its_end_is_las
     assert second.receipts
 
 
+def test_every_part_of_a_cut_delivery_is_as_full_as_it_can_be() -> None:
+    # Three records' worth, a small receipt first: no part but the end has room to spare.
+    big = [Receipt(*(f"{i:02}{field}" + "x" * 1_021 for field in "rctf")) for i in range(40)]
+    sizes = [len(b"".join(text(field) for field in dataclasses.astuple(r))) for r in (MSG, *big)]
+    room = MAX_PAYLOAD_SIZE - COUNT_SIZE - len(delivery_bytes(alert(100)))
+    counts, free = [0], room
+    for size in sizes:
+        if size > free:
+            counts, free = [*counts, 0], room
+        counts[-1] += 1
+        free -= size
+    assert len(counts) == 3
+    medium = MemoryMedium()
+    log = new_log(medium)
+    log.append(Delivered((alert(100, MSG, *big),)))
+    log.close()
+    parts = [one for part in _parts_in(medium) for one in part.deliveries]
+    assert [len(one.receipts) for one in parts] == counts
+
+
 @pytest.mark.parametrize("of", [alert, closing])
 def test_a_cut_delivery_among_others_keeps_every_notification_whole_and_in_order(
     of: Callable[..., Delivery],
@@ -456,6 +480,11 @@ def test_a_head_that_leaves_no_room_for_one_receipt_is_refused() -> None:
     before = files(medium)
     with pytest.raises(ValueError, match="record"):
         log.append(Delivered((alert(100, MSG, group=_group_of(_ROOM - size + 1)),)))
+    assert files(medium) == before
+    # Room for the first receipt is not room for each.
+    larger = dataclasses.replace(MSG, reference=MSG.reference + "x")
+    with pytest.raises(ValueError, match="record"):
+        log.append(Delivered((alert(100, MSG, larger, group=_group_of(_ROOM - size)),)))
     assert files(medium) == before
     # With room for one, each goes in a record of its own.
     log.append(Delivered((alert(100, MSG, MSG, group=_group_of(_ROOM - size)),)))

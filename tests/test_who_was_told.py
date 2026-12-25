@@ -8,22 +8,27 @@ line say "nobody" rather than an empty name via an empty channel.
 Real stores on a disk, read by the explorer the answers are made from.
 """
 
+import json
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import override
 
 import pytest
 
-from gregoreo.facts.domain import Receipt
-from gregoreo.facts.domain.checks import Notification
+from gregoreo.facts.domain import Delivered, Receipt
+from gregoreo.facts.domain.checks import Alert, Notification
 from gregoreo.query.adapters.cli.explain_cli import delivery_line
 from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.evidence import EpisodeDelivery, EvidenceAnswer, check
 from gregoreo.query.application.fact_text import words
+from gregoreo.query.application.live_shard import delta_text
+from gregoreo.query.domain.shard_view import ShardView
+from tests.audit_entries import WEB, delivered, delivery
 from tests.board_tools import one, tree
 from tests.explain_store import WALL, A, Nobody, Receipts, hot
-from tests.stores import open_disk_store
+from tests.stores import log_of, open_disk_store
 from tests.test_evidence import explain, explored, only_episode
 from tests.test_fragments import CHART
 
@@ -90,6 +95,65 @@ def test_a_delivery_to_nobody_is_one_row_that_says_so(data: Path) -> None:
         assert str(lsn) in said, said
         assert "via" not in said, said
         assert "ref" not in said, said
+
+
+def test_a_delta_of_the_stream_lists_each_receiver_of_a_round() -> None:
+    # The stream sends a round as the log has it, before any fold by receiver.
+    closing = delivery(8, group=None, to=(), state=Alert.State.OK)
+    entry = delivered(9, delivery(7, to=("alice", "bob")), closing)
+    [line] = delta_text(ShardView(), [((100, 0), entry)]).splitlines()
+    rows = json.loads(line)["deliveries"]
+    assert [(d["decision_lsn"], d["recipient"], d["channel"]) for d in rows] == [
+        (7, "alice", "slack"),
+        (7, "bob", "slack"),
+        (8, "", ""),
+    ]
+    # A closing is of the whole check, not of the empty group, which is a real one.
+    assert [d["group"] for d in rows] == [dict(WEB.pairs)] * 2 + [None]
+
+
+@pytest.mark.parametrize("field", ["recipient", "channel", "target"])
+def test_a_receipt_with_one_field_alone_is_not_nobody(data: Path, field: str) -> None:
+    # A webhook has a target and names no recipient. Somebody was told all the same.
+    class Lone(Receipts):
+        @override
+        def notify(self, notification: Notification) -> tuple[Receipt, ...]:
+            return (replace(Receipt("", "", ""), **{field: "https://hook"}),)
+
+    _, found, html = _fired(data, Lone())
+    [row] = found["deliveries"]
+    for said in (delivery_line(row), words({**row, "kind": "delivery"})):
+        assert "nobody" not in said, said
+        assert "https://hook" in said, said
+    assert "nobody" not in tree(html).text()
+
+
+def test_a_receiver_told_twice_is_one_row_that_says_so(data: Path) -> None:
+    # As after a crash between the sending and its record: the log names it twice.
+    with open_disk_store(data, [hot()], Both(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+        [told] = [r.event for r in log_of(store).replay(0) if isinstance(r.event, Delivered)]
+        log_of(store).append(told)
+    open_disk_store(data, [hot()], Both(), lambda: WALL).close()  # brings the audit up to it
+    with explored(data) as explorer:
+        found = explain(explorer, only_episode(explorer))
+    assert _receivers(found["deliveries"]) == TOLD
+    assert [len(d["also_at"]) for d in found["deliveries"]] == [1, 1]
+    titles = re.findall(r"<title>(delivered [^<]*)</title>", episode_page(found, CHART))
+    assert titles
+    assert all("sent 2 times" in title for title in titles), titles
+
+
+def test_a_hostile_receiver_is_text_on_the_page(data: Path) -> None:
+    class Hostile(Receipts):
+        @override
+        def notify(self, notification: Notification) -> tuple[Receipt, ...]:
+            return (Receipt("<b>r</b>", "<b>c</b>", "<b>t</b>", "<b>f</b>"),)
+
+    _, _, html = _fired(data, Hostile())
+    assert not re.search(r"<b>[rctf]</b>", html)
+    card = one(tree(html).having("data-card", "who-knows"), "who-knows cards")
+    assert "<b>r</b> · <b>c</b>" in card.text()
 
 
 def test_the_page_names_everybody_who_knows_or_says_nobody(tmp_path: Path) -> None:
