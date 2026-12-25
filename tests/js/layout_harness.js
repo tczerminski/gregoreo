@@ -1025,7 +1025,16 @@ async function main() {
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5000))]);
   } finally {
     if (chrome.exitCode === null) chrome.kill("SIGKILL");
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+    // Chrome writes to its profile until it is gone, and so do its children, which
+    // outlive the kill: a removal meanwhile failed with ENOTEMPTY. `closed` waits for
+    // them too, as they hold Chrome's stderr; its `exit` would not.
+    await Promise.race([chrome.closed, new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
+    try {
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+    } catch (error) {
+      // Said, not thrown: thrown here it would replace the error that brought us here.
+      process.stderr.write(`the profile was not removed: ${error.message}\n`);
+    }
   }
   process.stdout.write(JSON.stringify(out));
 }
