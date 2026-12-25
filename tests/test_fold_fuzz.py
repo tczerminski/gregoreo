@@ -262,13 +262,14 @@ def _answers(view: ShardView, owed: Owed[None], whole: set[NotificationName]) ->
     `owed`: the same entries folded by `audited` alone. The view owes as much, and an
     episode waits exactly for those of its decisions that are owed. `whole`: the names
     delivered whole. An open alert is sent if nothing of it is owed and its latest decision
-    is one of them."""
+    is one of them. One that is not sent is told as "owed" on a board that says so
+    (`waiting`), and only if a decision of it is."""
     failing = [p for p in view.problems() if p.kind == "delivery_failed"]
     outage = view.outage()
     assert (outage is None) == (not failing)
     if outage is not None:
         assert [p.id for p in failing] == [outage.lsn]
-    alerts = board_alerts(view, shard(view), _no_definition)
+    alerts = board_alerts(view, shard(view), _no_definition, waiting=False)
     kinds = TransitionEntry | CheckRemovedEntry
     latest = [
         name_of(next(fact for fact in reversed(episode.facts) if isinstance(fact, kinds)))
@@ -280,6 +281,13 @@ def _answers(view: ShardView, owed: Owed[None], whole: set[NotificationName]) ->
         for name, episode in zip(latest, view.open_alerts(), strict=True)
     ]
     assert [alert["sent"] for alert in alerts] == sent
+    assert [alert["told"] for alert in alerts] == ["sent" if one else "not sent" for one in sent]
+    said = [
+        "sent" if one else "owed" if decided_in(episode) & waiting else "not sent"
+        for one, episode in zip(sent, view.open_alerts(), strict=True)
+    ]
+    alerts = board_alerts(view, shard(view), _no_definition, waiting=True)
+    assert [alert["told"] for alert in alerts] == said
     assert view.owed() == len(waiting)
     if any(name not in whole and name not in waiting for name in latest):
         event("an open alert superseded and not delivered")

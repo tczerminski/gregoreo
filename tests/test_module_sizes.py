@@ -58,6 +58,8 @@ The ceilings:
 - `check.py`: 600, the new-module bound, once the series phase machine
   moved out of `Check` to `gregoreo/facts/domain/checks/series_phase_machine.py`,
   also 600 (it had reached 689, the aggregate and the machine in one class);
+- `shard_view.py`: 600, the new-module bound, which it has reached: what is
+  added to the view next needs a split first;
 - every module of `gregoreo/` added with check decisions recorded in the
   WAL (ADR 0049), listed by name: 600 each;
 - the modules the helpers around the log's class moved to (the segments, the
@@ -67,7 +69,8 @@ The ceilings:
   `ingest` changes it), listed by name: 600 each;
 - the machine that says what is owed, and the one that says for how long the
   oldest has been, listed by name: 600 each;
-- `board_watch.py`, that second machine as `query` keeps it for its board: 600;
+- `board_watch.py`, that second machine as `query` keeps it for its board, and
+  `banners.py`, the banners cut out of `fragments.py`: 600 each;
 - every module of `deliver`'s hexagon (ADR 0065), listed by name: 600 each;
 - every module of the gateway's hexagon, listed by name: 600 each.
 """
@@ -89,6 +92,7 @@ SPLIT_DUE = {
     # The series' state of the one kind of check, held at the size it had
     # when it moved to a module of its own.
     "gregoreo/facts/domain/checks/series_state.py": 161,
+    "gregoreo/query/domain/shard_view.py": 600,
 }
 
 NEW_MODULE_LIMIT = 600
@@ -122,6 +126,8 @@ NEW_MODULES = [
     "gregoreo/facts/domain/owed_watch.py",
     # That machine as `query` keeps it for its board.
     "gregoreo/query/application/board_watch.py",
+    # The status page's banners, moved out of `fragments.py`.
+    "gregoreo/query/application/banners.py",
     # deliver's hexagon (ADR 0065).
     "gregoreo/deliver/domain/audit_position.py",
     "gregoreo/deliver/domain/lifecycle.py",

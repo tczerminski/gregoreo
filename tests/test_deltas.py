@@ -288,11 +288,16 @@ def test_an_alerts_card_compares_its_value_with_its_recorded_threshold() -> None
 def test_the_header_counts_the_open_problems() -> None:
     assert "1" in tree(page_of(every_kind())).by_id("problem-count").text()
     answer = shard(every_kind())
-    two = tree(problem_count(answer | {"problems": answer["problems"] * 2})).by_id("problem-count")
+    several = answer | {"problems": answer["problems"] * 2}
+    two = tree(problem_count(several, overdue=False)).by_id("problem-count")
     assert re.search(r"\b2\b", two.text())
     assert two.attrs.get("href") == "#problems"
-    none = tree(problem_count(answer | {"problems": []})).by_id("problem-count")
+    nothing = answer | {"problems": []}
+    none = tree(problem_count(nothing, overdue=False)).by_id("problem-count")
     assert not re.search(r"\d", none.text())
+    # Overdue is no problem in the log, and one more thing that the board shows as wrong.
+    assert tree(problem_count(nothing, overdue=True)).text() == "1 problem"
+    assert tree(problem_count(several, overdue=True)).text() == "3 problems"
 
 
 # Links for any name.
