@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from gregoreo.facts.domain import SampleAppended
-from gregoreo.gateway.adapters.port.port_connection import connect
+from gregoreo.facts.infrastructure.port_connection import connect
 from gregoreo.gateway.application.ingest_stream import Accepted, IngestStream, Unknown, Unsettled
 from tests.ingest_process import IngestProcess
 from tests.port_client import socket_directory

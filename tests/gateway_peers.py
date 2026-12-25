@@ -20,6 +20,7 @@ from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
     Block,
+    FromIngest,
     LabelledSamples,
     LabelledSeries,
     ProblemClosed,
@@ -37,7 +38,6 @@ from gregoreo.gateway.application.ingest_stream import (
     SomeRefused,
     Unsettled,
 )
-from gregoreo.gateway.application.ports import FromIngest
 from gregoreo.ingest.application.store import TimeSeriesStore
 from tests.port_client import PortClient
 from tests.port_serving import Loop, port_store

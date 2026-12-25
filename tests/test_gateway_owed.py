@@ -32,10 +32,9 @@ import pytest
 
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.owed import Owed
-from gregoreo.facts.domain.port import Acknowledged, ProblemOpen
+from gregoreo.facts.domain.port import Acknowledged, FromIngest, ProblemOpen
 from gregoreo.gateway.adapters.http.status import render_status
 from gregoreo.gateway.application.ingest_stream import IngestStream, Known
-from gregoreo.gateway.application.ports import FromIngest
 from tests.gateway_peers import Answer, Clock, Scripted, Served, ack, delivery, says
 from tests.gateway_serving import Front, scripted
 from tests.port_client import socket_directory
