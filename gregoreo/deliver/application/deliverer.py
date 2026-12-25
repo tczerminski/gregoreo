@@ -163,12 +163,22 @@ class Deliverer:
             """Hand the next portion to the sink, in order, and report it; how many went out."""
             went_out: list[ReportedDelivery] = []
             taken = 0  # the bytes of what went out, in its report
-            failed: tuple[ReportedFailure, Exception] | None = None
 
-            # Send: the oldest owed, until the report might not hold one more. What a send gives
-            # is known only after it, so each needs room for the most receipts. The first goes
+            def report_all() -> None:
+                if taken > _FRAME:
+                    # The first alone, with a name that no record of `ingest` holds either. There
+                    # is no frame to send, and `ingest` would refuse it (12): done with, as one
+                    # that it refused.
+                    self._owed.delivered(went_out[0].name)
+                elif went_out:
+                    self._in_flight = ReportedDelivered(tuple(went_out))
+                    self._state = step(Deliverer.TRANSITIONS, self._state, Deliverer.Event.TOLD)
+                    report()
+
+            # The oldest owed, until the report might not hold one more. What a send gives is
+            # known only after it, so each needs room for the most receipts. The first goes
             # out whatever its size. Options were keeping back one that may not fit (all that is
-            # owed after it would wait for ever) or passing over it (nobody would be told).
+            # owed after it would wait for ever), passing over it (nobody would be told) or this.
             for name, (position, notification) in islice(self._owed, PORTION):
                 if went_out and taken + size_of(name) + MOST_RECEIPTS_BYTES > _FRAME:
                     break
@@ -176,31 +186,23 @@ class Deliverer:
                     receipts = tuple(self._sink.notify(notification, position))
                     if len(receipts) > MOST_RECEIPTS:
                         raise ValueError(f"{len(receipts)} receipts, over {MOST_RECEIPTS}")
-                except Exception as error:  # noqa: BLE001 (raised below, once it is reported)
-                    failed = ReportedFailure(name, self._clock(), ErrorValue.of(error)), error
-                    break
+                except Exception as error:
+                    failure = ReportedFailure(name, self._clock(), ErrorValue.of(error))
+                    # What went out first: `ingest` closes the delivery problem at any delivery
+                    # it accepts, so the failure has to be the last word. If the first is not
+                    # acknowledged there is no second try: each may take the whole deadline,
+                    # and the process is about to end. Nor is there one for a failure that fits
+                    # no frame: the sink's error is what has to come out.
+                    report_all()
+                    if (
+                        self._state is Deliverer.State.FOLLOWING
+                        and size_of_failure(failure) <= _FRAME
+                    ):
+                        self._reports.settle(ReportedDeliveryFailed((failure,)))
+                    raise
                 went_out.append(ReportedDelivery(name, self._clock(), receipts))
                 taken += size_of(name, receipts)
-
-            # Report what went out.
-            if taken > _FRAME:
-                # The first alone, with a name that no record of `ingest` holds either. There is
-                # no frame to send, and `ingest` would refuse it (12), so it is as a refused one.
-                self._owed.delivered(went_out[0].name)
-            elif went_out:
-                self._in_flight = ReportedDelivered(tuple(went_out))
-                self._state = step(Deliverer.TRANSITIONS, self._state, Deliverer.Event.TOLD)
-                report()
-
-            # Then the failure: `ingest` closes the delivery problem at any delivery it accepts,
-            # so this has to be the last word. If what went out is not acknowledged there is no
-            # second try: each may take the whole deadline, and the process is about to end. Nor is there one
-            # for a name that fits no frame: the sink's error is what has to come out.
-            if failed is not None:
-                failure, cause = failed
-                if self._state is Deliverer.State.FOLLOWING and size_of_failure(failure) <= _FRAME:
-                    self._reports.settle(ReportedDeliveryFailed((failure,)))
-                raise cause
+            report_all()
             return len(went_out)
 
         # Stepped first, kept until the audit is read: a final state refuses
