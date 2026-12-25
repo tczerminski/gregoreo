@@ -1,7 +1,8 @@
 # 80. The gateway: a request settled on one stream to `ingest`
 
 - Status: Accepted; amended 2026-12-25: HTTP is gone from `ingest`, and the gateway is the
-  only way in for the senders; amended 2026-12-25: `/status` says what is owed
+  only way in for the senders; amended 2026-12-25: `/status` says what is owed, and a
+  `Transfer-Encoding` is refused
 - Date: 2026-12-24
 - Amends: [0065](0065-one-directory-per-process.md) (a fifth process, `gateway`),
   [0079](0079-the-ingest-port-is-a-stream-of-facts.md) (its page: the order a gateway
@@ -393,3 +394,19 @@ and each known answer has `owed`. The rule, its options and why it is no problem
   its question, and hear of a dead `deliver` an hour late.
 - **`IngestStream` is given a clock,** `time.monotonic` by default. A wall clock can be set, and
   then nothing would have waited an hour.
+
+## Amended 2026-12-25: a `Transfer-Encoding` is refused
+
+A `POST` with a `Transfer-Encoding` is a 400, whatever its value and its `Content-Length`, before
+its path is looked at, and the connection ends. Before, one with a length beside it was read by
+that length. For example, a chunked body `13`, `cpu{host="a"} 1 10`, `0` was read as three lines
+of text, and the sample was written beside two refused lines. A plain body with the header was
+a 204.
+
+- **Decode chunked:** code for a form no remote write sender uses.
+- **Go by the length:** HTTP has `Transfer-Encoding` win (RFC 9112, section 6.3), so a proxy in
+  front may have ended the request elsewhere, and what follows would be read as another one.
+- **Refuse (chosen),** as that RFC allows. Cost: a client that sends `identity`, which
+  changes nothing, is refused too.
+
+A `GET` is answered as before: its body is never read, and the connection ends with the answer.

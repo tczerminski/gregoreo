@@ -357,6 +357,14 @@ def handler(stream: IngestStream, request_timeout: float) -> type[BaseHTTPReques
                 """The whole body, read before any answer, unless it is over MAX_BODY.
 
                 Every POST, one to an unknown path too, so all have the same limits."""
+                if "Transfer-Encoding" in self.headers:
+                    # The body is then not what a Content-Length says, and http.server
+                    # decodes none: the frames of a chunked body would be read as text, and
+                    # may parse. Options were decoding chunked (code for a form no remote
+                    # write sender uses: they all send the length), going by the length
+                    # (a proxy on the way may have gone by the other) or this, as RFC 9112
+                    # allows. Any value, `identity` and an empty one too: no sender needs one.
+                    raise Refused(400, "Transfer-Encoding is not supported, only Content-Length")
                 if len(set(self.headers.get_all("Content-Length", []))) > 1:
                     # Two readings of where the request ends: a proxy on the way may have
                     # taken the other one, and a body cut short may still parse, as a
@@ -366,13 +374,11 @@ def handler(stream: IngestStream, request_timeout: float) -> type[BaseHTTPReques
                     raise Refused(400, "Content-Length is given with two different values")
                 raw = self.headers.get("Content-Length")
                 if raw is None:
-                    # Without it the body's end is unknown: a chunked body (which
-                    # http.server doesn't decode), or an HTTP/1.0 body that runs
+                    # Without it the body's end is unknown: an HTTP/1.0 body may run
                     # to the close. Reading none and going on would answer 204
-                    # for samples never read. Options were this, reading to the
+                    # for samples never read. Options were this, or reading to the
                     # close (a sender keeping the connection open would hang it
-                    # until the timeout), or decoding chunked (code for a form
-                    # no remote write sender uses: they all send the length).
+                    # until the timeout).
                     raise Refused(400, "Content-Length is required")
                 # ASCII digits, as HTTP has it. Python's `int` alone also takes `1_0` and `+8`,
                 # and refuses over 4,300 digits; 19 are far more than any body has. HTTP allows

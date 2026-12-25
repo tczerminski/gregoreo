@@ -166,8 +166,8 @@ Limits and refusals:
 - One request holds up every other, `/health` included, for as long as it
   takes to arrive and be written. What a probe must allow for:
   [gotchas](../gregoreo/gateway/docs/gotchas.md#health-does-not-answer-while-a-request-is-served).
-- Both endpoints need a `Content-Length`, refuse two that differ (400) and a body
-  over 32 MiB (413).
+- Both endpoints need a `Content-Length`, refuse two that differ or a
+  `Transfer-Encoding` (400) and a body over 32 MiB (413).
 - Remote write 2.0 gets 415. Prometheus 3.17 does not fall back on it but
   drops the batches, so a Prometheus set to 2.0 must be set back to 1.0
   (ADR 0033, "What the real senders do").
@@ -551,8 +551,9 @@ Exit codes:
 The gateway answers it. Next to `/health` (can `ingest` be written to), it says whether
 gregoreo is doing its job: 200 with no open problem, 503 with at least one (a quarantined
 check, a delivery that keeps failing; ADR [0038](adr/0038-problems-are-facts.md)) or when
-nobody seems to deliver, and 503 with `"unknown"` when `ingest` does not answer. `ingest` is asked at each request, so the
-answer is never old. An alert that is owed is no problem by itself. `owed` says how many
+nobody seems to deliver, and 503 with `"unknown"` when `ingest` does not
+answer. `ingest` is asked at each request, so the answer is never old. An alert that is owed is
+no problem by itself. `owed` says how many
 there are, the fact of the oldest, and for how many seconds no delivery was seen; at 60
 `/status` is 503, with `problems` empty if nothing else is wrong
 ([the gateway's README](../gregoreo/gateway/README.md#what-a-503-of-status-means)). A

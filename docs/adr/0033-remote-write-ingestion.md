@@ -4,7 +4,8 @@
   amended 2026-12-22: the writer is crash-only; "Writer thread" and that
   amendment superseded 2026-12-22 by [0072](0072-ingest-has-one-thread.md);
   amended 2026-12-24 by [0080](0080-the-gateway.md): the gateway's answers;
-  amended 2026-12-25: they are the only ones, as `ingest` has no HTTP
+  amended 2026-12-25: they are the only ones, as `ingest` has no HTTP;
+  amended 2026-12-25 by [0080](0080-the-gateway.md): a `Transfer-Encoding` is refused
 - Date: 2026-12-11
 - Refines: [0015](0015-http-ingestion-prometheus-text.md) (which rejected
   remote write over its two libraries; this keeps zero runtime dependencies
@@ -98,8 +99,10 @@ and `gregoreo/infrastructure/remote_write.py`. The endpoint is in
 - **Content-Encoding:** `snappy`, or `zstd` (vmagent's own protocol,
   below).
 - **Content-Length:** required, on both endpoints. Without it the end of
-  the body is unknown (a chunked body, or one that runs to the close), and
-  reading none would answer 204 for samples never read. Two headers with
+  the body is unknown (one that runs to the close), and
+  reading none would answer 204 for samples never read. A
+  `Transfer-Encoding` is a 400 whatever the length says (ADR
+  [0080](0080-the-gateway.md), amended 2026-12-25). Two headers with
   different values are refused (the options were taking the first, or
   this): a proxy on the way may have read the other one, and a body cut
   short may still parse, as a sample nobody sent. The same value twice is
@@ -128,7 +131,8 @@ checks have run, as for the text endpoint (ADR 0015).
 
 The text endpoint (`/api/v1/import/prometheus`, ADR 0015) reads its body
 the same way: `Content-Length` missing, not a size or given with two
-different values is a 400, over `MAX_BODY` a 413 with the body unread.
+different values, or a `Transfer-Encoding`, is a 400, over `MAX_BODY` a 413 with
+the body unread.
 Without that bound the writer's queue (`MAX_QUEUE` requests) would bound nothing.
 
 **What the indices in a 400 count.**
