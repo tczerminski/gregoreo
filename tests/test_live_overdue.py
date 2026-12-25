@@ -35,7 +35,7 @@ from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import sse_frame
 from gregoreo.query.application import live_shard
 from gregoreo.query.application.board_watch import BoardWatch, still_overdue
-from gregoreo.query.application.explorer import Explorer
+from gregoreo.query.application.explorer import ConfiguredChecks, Explorer
 from gregoreo.query.application.live_shard import UNKNOWN, Event, LiveShard
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.domain.shard_view import ShardView
@@ -266,17 +266,23 @@ class Unreadable(FileOps):
 
 @contextmanager
 def read_through(
-    data: Path, clocks: Clocks, audit: FileOps, series: FileOps
+    data: Path,
+    clocks: Clocks,
+    audit: FileOps,
+    series: FileOps,
+    config: ConfiguredChecks | None = None,
+    **options: Unpack[LiveShard.Options],
 ) -> Iterator[LiveShard]:
     """The shard in `data`, its audit read through `audit` and its series log through `series`."""
+    settings: LiveShard.Options = {"watch": clocks.watch, "coalescing_wait": woken, **options}
     with (
         DiskMedium(data, base_of, read_only=True, ops=audit) as audit_medium,
         DiskMedium(data, base_of, read_only=True, ops=series) as series_medium,
     ):
         cache = SeriesCache(LogFollower(series_medium))
         cache.poll()
-        explorer = Explorer(AuditFollower(audit_medium), None)
-        yield LiveShard(explorer, cache, watch=clocks.watch, coalescing_wait=woken)
+        explorer = Explorer(AuditFollower(audit_medium), config)
+        yield LiveShard(explorer, cache, **settings)
 
 
 def test_an_audit_that_cannot_be_read_stops_the_wait(tmp_path: Path) -> None:

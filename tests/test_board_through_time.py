@@ -11,12 +11,13 @@ Over a real store that nobody delivers for unless a step does, ticked by hand, w
 clocks of the watch where the test puts them. Only the last tests have a server and its poller.
 """
 
+import errno
 import math
 import signal
 from collections.abc import Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Any, Unpack
+from typing import Any, Unpack, override
 
 import pytest
 from hypothesis import event, example, given, settings
@@ -25,6 +26,7 @@ from hypothesis import strategies as st
 from gregoreo.__main__ import main
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery
+from gregoreo.facts.infrastructure.disk_medium import FileOps
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.query import open_live_shard
 from gregoreo.query.application.fragments import page_renderers, reader_event
@@ -70,6 +72,7 @@ from tests.test_live_overdue import (
     deliver,
     heard,
     kinds,
+    read_through,
     tick_at,
     ticks_behind,
     woken,
@@ -84,9 +87,13 @@ KEY_A, KEY_B = group_key(GROUP_A), group_key(GROUP_B)
 
 @contextmanager
 def watched(
-    data: Path, clocks: Clocks, **options: Unpack[LiveShard.Options]
+    data: Path,
+    clocks: Clocks,
+    audit: FileOps | None = None,
+    **options: Unpack[LiveShard.Options],
 ) -> Iterator[LiveShard]:
-    """The shard in `data` as `query` serves it, its watch on `clocks`."""
+    """The shard in `data` as `query` serves it, its watch on `clocks`; its audit read
+    through `audit`, if there is one."""
     renderers = page_renderers(
         lambda identity: live.definition(identity), lambda: live.newest(), lambda: live.overdue
     )
@@ -96,7 +103,11 @@ def watched(
         **renderers,
         **options,
     }
-    with open_live_shard(data, CONFIG, **settings) as live:
+    with (
+        open_live_shard(data, CONFIG, **settings)
+        if audit is None
+        else read_through(data, clocks, audit, FileOps(), CONFIG, **settings)
+    ) as live:
         yield live
 
 
@@ -146,6 +157,11 @@ class OpenPage:
         self.html = loaded(live)
         self.position = live.position
 
+    def reconnected(self, live: LiveShard) -> None:
+        """Its stream broke off, as `query` ended, and goes on with the `query` after it."""
+        self._live = live
+        self._crossed = None
+
     def follow(self) -> list[Event]:
         """Everything it lacks; the reader state aside, which is swapped in each time."""
         if self._crossed is None:
@@ -177,6 +193,7 @@ STEPS = [
     *("a_hot", "a_cold", "b_hot", "b_cold", "nan"),
     *("pager_down", "pager_up", "report_oldest", "report_all"),
     *("config_moves", "config_drops", "restart"),
+    *("audit_in_doubt", "audit_damaged", "audit_sound", "query_restarts"),
     *WAITS,
 ]
 # Half of the draws are what makes a wait, and what ends one and starts another. Of single
@@ -190,6 +207,13 @@ STORIES = st.lists(
                 ["b_hot", "a_hot"],
                 ["report_oldest", "wait_61"],
                 ["wait_61", "pager_down"],
+                ["a_hot", "b_hot", "wait_61", "report_oldest", "wait_61"],
+                ["a_hot", "audit_in_doubt", "wait_61", "audit_sound"],
+                ["audit_in_doubt", "report_oldest", "a_cold", "audit_sound"],
+                ["query_restarts", "wait_61"],
+                ["audit_damaged", "wait_61"],
+                ["audit_damaged", "wait_61", "audit_sound"],
+                ["audit_in_doubt", "query_restarts"],
             ]
         ),
     ),
@@ -208,15 +232,37 @@ REACHED = {
     "another oldest of the same LSN, waiting",
     "another oldest of the same LSN, overdue",
     "a word about an oldest that is gone",
+    "a minute that starts again with query",
+    "overdue at once after a doubt",
+    "an audit damaged while overdue",
+    "a damaged audit, read again by another query",
+    "a query started on an audit that it cannot read",
 }
+
+
+class AuditReads(FileOps):
+    """How a reader finds the audit: as it is, with an I/O error, or with other bytes."""
+
+    found = "sound"
+
+    @override
+    def pread(self, fd: int, n: int, offset: int) -> bytes:
+        if self.found == "in doubt":
+            raise OSError(errno.EIO, "Input/output error")
+        read = super().pread(fd, n, offset)
+        return bytes(255 - byte for byte in read) if self.found == "damaged" else read
 
 
 def driven(data: Path, steps: Iterable[str], **options: Unpack[LiveShard.Options]) -> set[str]:
     """Drives a store by `steps`. After every tick each page ever loaded, given what its stream
-    sends, is held to a page loaded at that moment, and that one to what is owed since when.
-    Returns what the steps reached."""
+    sends, is held to a page loaded at that moment, and that one to what is owed since when,
+    as of the last tick that could read the audit. Returns what the steps reached."""
     reached: set[str] = set()
     clocks, now, sampled = Clocks(), 0.0, 1_000
+    reads = AuditReads()
+    known = stopped = False  # this `query` read the audit, and found it damaged since
+    restarted = doubted = False  # as of the last tick: `query` was overdue and restarted; a doubt
+    says = "nothing"  # the case as of the last tick that could read the audit
     threshold, with_nanny = 0.9, True
     was: tuple[str, tuple[NotificationName, int | None] | None] = ("nothing", None)
     waits_for: tuple[int, float] | None = None  # the oldest's LSN, and when a tick first saw it
@@ -244,6 +290,8 @@ def driven(data: Path, steps: Iterable[str], **options: Unpack[LiveShard.Options
             case "wait_most" | "wait_the_rest" | "wait_61":
                 now += WAITS[step]
                 clocks.at(now)
+            case "audit_in_doubt" | "audit_damaged":
+                reads.found = step.removeprefix("audit_").replace("_", " ")
             case _:  # "report_oldest", with nothing owed
                 pass
 
@@ -262,15 +310,22 @@ def driven(data: Path, steps: Iterable[str], **options: Unpack[LiveShard.Options
         return "overdue" if now - waits_for[1] >= 60 else "waiting"
 
     def look(*, whole: bool) -> None:
-        """Every page against a fresh one, after a tick that read the audit `whole` or not."""
-        nonlocal was
+        """Every page against a fresh one, after a tick that came to the audit's end (`whole`)
+        or stopped before it."""
+        nonlocal was, known, stopped, says, restarted, doubted
         position = open_page.position
         sent = [change.kind for change in open_page.follow()]
         fresh = loaded(live)
         is_case, oldest = case(fresh), live.snapshot(ShardView.oldest_owed)[0]
         assert shown(open_page.html) == shown(fresh)
+        if reads.found == "damaged" and known:
+            stopped = True
         if whole:
-            assert is_case == due()
+            if reads.found == "sound" and not stopped:
+                known = True
+                says = due()
+            # Whoever cannot read the audit says what it said: nothing is judged.
+            assert is_case == says
         for page, loaded_at in pages.items():
             sent_since = heard(live, loaded_at)
             assert shown(patched(page, sent_since)) == shown(fresh)
@@ -286,6 +341,14 @@ def driven(data: Path, steps: Iterable[str], **options: Unpack[LiveShard.Options
             reached.add("a crossing with no entry")
         if "overdue" in sent and clocks.watch.crossings > 1:
             reached.add("a second crossing")
+        if stopped and is_case == "overdue":
+            reached.add("an audit damaged while overdue")
+        if whole and restarted and is_case == "waiting":
+            reached.add("a minute that starts again with query")
+        if doubted and was[0] == "waiting" and is_case == "overdue" and reads.found == "sound":
+            reached.add("overdue at once after a doubt")
+        if whole:
+            restarted, doubted = False, reads.found == "in doubt"
         if (was[0], is_case) == ("overdue", "failed"):
             reached.add("a delivery failed while overdue")
         if is_case == "waiting" and live.overdue is not None:
@@ -301,13 +364,32 @@ def driven(data: Path, steps: Iterable[str], **options: Unpack[LiveShard.Options
         # A sample later than all others: how long an alert has fired is counted up to it, on
         # a page loaded and on one patched alike, whatever is written after.
         store.append({"__name__": "other"}, 10**9, 1.0)
-        with watched(data, clocks, **options) as live:
+        with ExitStack() as query:
+            live = query.enter_context(watched(data, clocks, reads, **options))
             for _ in ticks_behind(live):
                 pass
+            known = True
             open_page = OpenPage(live)
             pages = {open_page.html: open_page.position}
-            for step in steps:
-                if step in ("config_moves", "config_drops", "restart"):
+            for drawn in steps:
+                step = drawn
+                if step == "audit_sound":
+                    reads.found = "sound"
+                if step == "audit_sound" and stopped:
+                    # A damaged audit is followed no more: its remedy is another `query`.
+                    reached.add("a damaged audit, read again by another query")
+                    step = "query_restarts"
+                if step == "query_restarts":
+                    if reads.found != "sound":
+                        reached.add("a query started on an audit that it cannot read")
+                    query.close()
+                    clocks, waits_for = Clocks(), None
+                    clocks.at(now)
+                    live = query.enter_context(watched(data, clocks, reads, **options))
+                    open_page.reconnected(live)
+                    known = stopped = False
+                    restarted, says = says == "overdue", "nothing"
+                elif step in ("config_moves", "config_drops", "restart"):
                     store.close()
                     if step == "config_moves":
                         threshold = 0.8 if threshold == 0.9 else 0.9
@@ -344,6 +426,12 @@ ONE_WRITE_A_TICK: LiveShard.Options = {"kept_deltas": 100, "writes_per_poll": 1}
 @example(steps=["a_hot", "wait_61", "config_drops"])
 @example(steps=["a_hot", "wait_61", "a_cold", "report_all"])
 @example(steps=["a_hot", "wait_61", "b_hot"])
+@example(steps=["a_hot", "audit_in_doubt", "wait_61", "audit_sound"])
+@example(steps=["a_hot", "wait_61", "audit_damaged", "b_hot", "wait_61"])
+@example(steps=["a_hot", "pager_down", "report_oldest", "pager_down", "report_oldest"])
+@example(steps=["a_hot", "wait_61", "query_restarts", "wait_61"])
+@example(steps=["a_hot", "wait_61", "audit_damaged", "b_hot", "audit_sound"])
+@example(steps=["a_hot", "audit_in_doubt", "wait_61", "query_restarts", "audit_sound"])
 def test_a_page_patched_through_time_reads_as_a_fresh_render(
     tmp_path_factory: pytest.TempPathFactory, options: LiveShard.Options, steps: list[str]
 ) -> None:
@@ -358,7 +446,7 @@ def test_the_steps_reach_every_way_into_overdue_and_out_of_it(
     reached: set[str] = set()
 
     @given(steps=STORIES, options=st.sampled_from([RESUMES, RESETS, ONE_WRITE_A_TICK]))
-    @settings(max_examples=100, deadline=None, derandomize=True, database=None)
+    @settings(max_examples=120, deadline=None, derandomize=True, database=None)
     def drive(steps: list[str], options: LiveShard.Options) -> None:
         reached.update(driven(tmp_path_factory.mktemp("m") / "data", steps, **options))
 
@@ -512,6 +600,26 @@ def test_the_oldest_of_one_lsn_goes_on_to_the_next_with_the_same_wait(tmp_path: 
         assert told(tree(page.html)) == [SENT] * 3
 
 
+def test_a_page_left_overdue_by_a_query_that_ended_says_what_the_next_one_says(
+    tmp_path: Path,
+) -> None:
+    """The minute starts again with `query`, and nothing is written: a browser that reconnects
+    is where its page was, and lacks no entry, but its page says "overdue"."""
+    data = tmp_path / "data"
+    with owing_board(data) as (store, live, clocks):
+        alert(store, A)
+        tick_at(live, clocks, 0)
+        tick_at(live, clocks, 60)
+        page, at = loaded(live), live.position
+        assert case(page) == "overdue"
+        with watched(data, others := Clocks()) as after:
+            tick_at(after, others, 61)
+            assert after.position == at
+            fresh = loaded(after)
+            assert case(fresh) == "waiting"
+            assert shown(patched(page, heard(after, at))) == shown(fresh)
+
+
 # How many outages a page has seen, and how many come in one delta.
 
 
@@ -521,6 +629,9 @@ def test_the_oldest_of_one_lsn_goes_on_to_the_next_with_the_same_wait(tmp_path: 
         pytest.param("f", "rfr", id="a run begun on the page"),
         pytest.param("fr", "fr", id="a pair on the page and one in the delta"),
         pytest.param("frfr", "fr", id="a run on the page that goes on"),
+        pytest.param("", "frfr", id="a run of two in the delta"),
+        pytest.param("", "frfrfr", id="a run of three in the delta"),
+        pytest.param("", "frfrf", id="a run in the delta that has not ended"),
     ],
 )
 def test_failures_and_restorations_of_one_delta_are_grouped_as_on_a_fresh_page(

@@ -465,6 +465,20 @@ def test_no_open_problems_alone_keeps_a_paragraph_s_margins(
     assert {owed["nothing"] for owed in settled} == {"13px 0px"}
 
 
+def test_the_quiet_line_is_as_far_from_no_open_problems_as_from_a_banner(
+    laid_out: list[dict[str, Any]],
+) -> None:
+    """16 px, its margin and the grid's gap. Two muted lines about one subject,
+    with the first one's own margin between them too, read as two blocks."""
+    above = {
+        (path, m["owed"]["line"]["above"])
+        for path in (HELD, WAITING)
+        for m in laid_out
+        if m["path"] == path
+    }
+    assert above == {(HELD, 16), (WAITING, 16)}
+
+
 def test_no_text_runs_out_of_its_box(laid_out: list[dict[str, Any]]) -> None:
     found = [
         (m["path"], m["zone"], m["width"], o["what"], o["client"], o["scroll"])

@@ -103,8 +103,8 @@
 //   open alert's `.name` cell or a crumb): `where` ("name" or "crumb"), the
 //   name's text, the box of its last letter and the marker's box.
 // - `owed`: what the status page says of what is owed: its quiet line
-//   (`line`, null with none: its words, its colour, its margins, and its
-//   link's colour and underline) and its overdue banner's words (`banner`,
+//   (`line`, null with none: its words, its colour, its margins, its link's
+//   colour and underline, and the space between it and what is above it) and its overdue banner's words (`banner`,
 //   null with none); and what stands beside those: the margins of "no open
 //   problems" (`nothing`, null with none) and the colour of every banner's
 //   link (`links`).
@@ -465,6 +465,7 @@ function measure(slack) {
             text: words(quiet),
             color: getComputedStyle(quiet).color,
             margin: getComputedStyle(quiet).margin,
+            above: box(quiet)[1] - box(quiet.previousElementSibling)[3],
             link: getComputedStyle(quiet.querySelector("a")).color,
             decoration: getComputedStyle(quiet.querySelector("a")).textDecorationLine,
           }
