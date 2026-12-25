@@ -12,8 +12,9 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import replace
+from html import unescape
 from pathlib import Path
-from typing import override
+from typing import NamedTuple, override
 
 import pytest
 
@@ -127,6 +128,111 @@ def test_a_receipt_with_one_field_alone_is_not_nobody(data: Path, field: str) ->
         assert "nobody" not in said, said
         assert "https://hook" in said, said
     assert "nobody" not in tree(html).text()
+
+
+class Told(NamedTuple):
+    """What each place says of one receipt, beside when and of which decision."""
+
+    receipt: Receipt
+    line: str  # `explain`: between the time and "for the decision"
+    fact: str  # the facts in words: after the identity, N for the decision's LSN
+    title: str  # the mark on the alert's strip, N as above
+    card: str  # who knows, on the alert's page
+
+
+# Only the fields a receipt has are named, in one order. A word goes with the field it
+# leads to: "to" names whom, and with nobody named, where it went; "via" says how.
+FIELDS = {
+    "all four": Told(
+        Receipt("alice", "slack", "#ops", "r-1"),
+        "alice via slack to #ops (ref r-1)",
+        "to alice via slack #ops (decision LSN N, ref r-1)",
+        "to alice via slack #ops (ref r-1), decision LSN N",
+        "alice · slack",
+    ),
+    "recipient": Told(
+        Receipt("alice", "", ""),
+        "alice",
+        "to alice (decision LSN N)",
+        "to alice, decision LSN N",
+        "alice",
+    ),
+    "channel": Told(
+        Receipt("", "slack", ""),
+        "via slack",
+        "via slack (decision LSN N)",
+        "via slack, decision LSN N",
+        "slack",
+    ),
+    "target": Told(
+        Receipt("", "", "#ops"),
+        "to #ops",
+        "to #ops (decision LSN N)",
+        "to #ops, decision LSN N",
+        "#ops",
+    ),
+    "reference": Told(
+        Receipt("", "", "", "r-1"),
+        "(ref r-1)",
+        "(decision LSN N, ref r-1)",
+        "(ref r-1), decision LSN N",
+        "ref r-1",
+    ),
+    "target and reference": Told(
+        Receipt("", "", "#ops", "r-1"),
+        "to #ops (ref r-1)",
+        "to #ops (decision LSN N, ref r-1)",
+        "to #ops (ref r-1), decision LSN N",
+        "#ops · ref r-1",
+    ),
+    "recipient and channel": Told(
+        Receipt("alice", "slack", ""),
+        "alice via slack",
+        "to alice via slack (decision LSN N)",
+        "to alice via slack, decision LSN N",
+        "alice · slack",
+    ),
+    "channel and target": Told(
+        Receipt("", "webhook", "https://hook"),
+        "via webhook to https://hook",
+        "via webhook https://hook (decision LSN N)",
+        "via webhook https://hook, decision LSN N",
+        "webhook · https://hook",
+    ),
+    "nobody": Told(
+        Receipt("", "", ""),
+        "nobody",
+        "to nobody (decision LSN N)",
+        "to nobody, decision LSN N",
+        "nobody",
+    ),
+}
+
+
+@pytest.mark.parametrize("told", FIELDS.values(), ids=FIELDS)
+def test_a_receipt_is_said_by_the_fields_it_has(data: Path, told: Told) -> None:
+    class Telling(Receipts):
+        @override
+        def notify(self, notification: Notification) -> tuple[Receipt, ...]:
+            return (told.receipt,)
+
+    lsn, found, html = _fired(data, Telling())
+    [row] = found["deliveries"]
+    line = delivery_line(row).split("Z  ")[1]
+    assert line == f"{told.line} for the decision at LSN {lsn} (firing)"
+    fact = told.fact.replace("LSN N", f"LSN {lsn}")
+    identity = f"hot@{hot().version}"
+    assert words({**row, "kind": "delivery"}) == f"firing {identity} {fact}"
+    page = tree(html)
+    title = told.title.replace("LSN N", f"LSN {lsn}")
+    titles = [unescape(one) for one in re.findall(r"<title>(delivered [^<]*)</title>", html)]
+    assert titles
+    assert all(one.startswith(f"delivered firing {title}") for one in titles), titles
+    card = one(page.having("data-card", "who-knows"), "who-knows cards")
+    said = one([node for node in card.having("title") if "firing" in node.attrs["title"]], "rows")
+    assert said.attrs["title"] == f"firing {identity} {fact}"
+    shown = " ".join(said.text().split())
+    assert re.fullmatch(rf"{re.escape(told.card)} [^·]+", shown), shown
 
 
 def test_a_receiver_told_twice_is_one_row_that_says_so(data: Path) -> None:
