@@ -142,6 +142,7 @@ from gregoreo.facts.infrastructure.compacted import (
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     SegmentHeader,
+    decode_delivered,
     decode_record,
     decode_segment_header,
     encode_check_quarantined,
@@ -546,7 +547,7 @@ _RECEIPTS = st.lists(st.builds(Receipt, _FIELD, _FIELD, _WORD, _WORD), max_size=
 def _deliveries_of(
     group: st.SearchStrategy[Labels | None], states: st.SearchStrategy[Alert.State]
 ) -> st.SearchStrategy[Delivery]:
-    name = st.builds(NotificationName, _WORD, _WORD, group, _U64)
+    name = st.builds(NotificationName, _WORD, _WORD, group, st.integers(0, 2**63 - 1))
     return st.builds(Delivery, name, states, _INT64, _RECEIPTS, st.booleans())
 
 
@@ -576,7 +577,16 @@ def _delivered_payload(draw: st.DrawFn) -> bytes:
     count = len(entries)
     at = draw(st.integers(0, len(entries) - 1))
     one = deliveries[at]
-    hostile = ["none", "none", "about", "last", "state", "one receipt over", "one receipt under"]
+    hostile = [
+        "none",
+        "none",
+        "about",
+        "last",
+        "state",
+        "lsn",
+        "one receipt over",
+        "one receipt under",
+    ]
     how = draw(st.sampled_from([*hostile, "over the bound", "cut character", "count", "bytes"]))
     event(f"a DELIVERED payload spoilt: {how}")
     match how:
@@ -586,6 +596,10 @@ def _delivered_payload(draw: st.DrawFn) -> bytes:
             entries[at] = delivery_bytes(one, last=draw(st.sampled_from([2, 255])))
         case "state":  # 2 is FIRING, which a closing never is
             entries[at] = delivery_bytes(one, state=draw(st.sampled_from([0, 1, 2, 3])))
+        case "lsn":  # an i64 wherever else the log keeps one
+            lsn = draw(st.sampled_from([2**63 - 1, 2**63, 2**64 - 1]))
+            name = dataclasses.replace(one.name, lsn=lsn)
+            entries[at] = delivery_bytes(dataclasses.replace(one, name=name))
         case "one receipt over":
             entries[at] = delivery_bytes(one, receipt_count=len(one.receipts) + 1)
         case "one receipt under":
@@ -614,6 +628,9 @@ def _delivered_payload(draw: st.DrawFn) -> bytes:
 @given(_delivered_payload())
 def test_delivered_shaped_payload_decodes_exactly_or_is_corruption(payload: bytes) -> None:
     _decodes_exactly_or_refuses(payload, RecordType.DELIVERED)
+    with contextlib.suppress(WALCorrupted):
+        told = decode_delivered(payload)
+        assert all(one.name.lsn < 2**63 for one in told.deliveries)
 
 
 @given(_U64, _delivered_payload())
@@ -1918,6 +1935,8 @@ def _owed_section(draw: st.DrawFn) -> tuple[int, bytes]:
             data[draw(st.integers(0, len(data) - 1))] ^= draw(st.integers(1, 255))
         case 1:
             del data[draw(st.integers(0, len(data) - 1)) :]
+        case 2 | 3 | 4 if owed and isinstance(owed[-1], CheckRemoved):  # its LSN is its last field
+            data[-8:] = struct.pack("<Q", draw(st.sampled_from([2**63, 2**64 - 1])))
         case _:
             pass  # left whole
     return lsn, bytes(data)
@@ -1939,7 +1958,7 @@ def test_any_owed_section_decodes_exactly_or_is_corruption(section: tuple[int, b
     assert snapshot_codec.encode(snapshot) == [raw]
     orders = [NotificationName.of(one).order for one in snapshot.owed]
     assert orders == sorted(set(orders))
-    assert all(one.lsn < lsn for one in snapshot.owed)
+    assert all(0 <= one.lsn < lsn for one in snapshot.owed)
 
 
 # --- segment headers, the catalog header, a segment's frame (docs/adr/0027) ---

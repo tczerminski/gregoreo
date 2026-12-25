@@ -6,7 +6,11 @@ config lists any more, a check nobody configured, a name delivered twice), a del
 two by a crash, and a power cut at every write and every system call of a report.
 """
 
+import dataclasses
 import itertools
+import struct
+import zlib
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -23,12 +27,23 @@ from gregoreo.facts.domain.checks import AlertChanged, Check
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.owed import AuditedNotification, Owed, audited
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
+from tests import restart_tools
+from tests.delivered_bytes import delivery_bytes, labels_bytes, payload_of, text
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
-from tests.stores import copied, disk_events, log_of, memory_events, open_test_store
+from tests.restart_tools import down
+from tests.stores import (
+    copied,
+    disk_events,
+    log_of,
+    memory_events,
+    open_test_store,
+    whole_records,
+)
 from tests.test_reported_deliveries import (
     ALICE,
     FIRING,
@@ -58,6 +73,22 @@ def closed_at(medium: MemoryMedium, check: Check) -> NotificationName:
         r.lsn for r in memory_events(copied(medium)) if isinstance(r.event, ConfigApplied)
     ]
     return NotificationName(check.name, check.version, None, applied)
+
+
+def _with_payload(
+    medium: MemoryMedium,
+    file: str,
+    rtype: RecordType,
+    change: Callable[[bytes, int], bytes],
+    lsn: int,
+) -> None:
+    """The one record of `rtype` in `file` holds what `change` makes of it for `lsn`, with a
+    right checksum."""
+    entries = medium.content(file)
+    [at] = [i for i, (_, one, _) in enumerate(whole_records(medium, file)) if one == rtype]
+    own, _, payload = whole_records(medium, file)[at]
+    entries[at] = (own, rtype, change(payload, lsn))
+    medium.replace(file, entries, base_of(file))
 
 
 def test_a_delivery_of_a_check_no_config_lists_any_more_is_passed_over(
@@ -129,6 +160,51 @@ def test_a_name_delivered_twice_is_delivered_once(medium: MemoryMedium) -> None:
         with opened(medium, [cpu()]) as store:
             assert names(store) == [b]
         medium = medium.crash()
+
+
+def test_a_log_whose_delivery_names_an_lsn_over_an_i64_is_refused_as_it_is(
+    medium: MemoryMedium,
+) -> None:
+    def forged(_: bytes, lsn: int) -> bytes:
+        name = dataclasses.replace(a, lsn=lsn)
+        return payload_of([delivery_bytes(Delivery(name, FIRING, 500, (ALICE,)))])
+
+    # Its checksum is right, so only its meaning is wrong. Were it taken, the start would go
+    # well and the next snapshot, which keeps an alert's LSN in an i64, would never be written.
+    with opened(medium) as store:
+        [a] = owing(store, "a")
+        store.report_delivered([sent(a, ALICE)])
+    medium = medium.crash()
+    [segment] = [name for name in medium.names() if name.startswith("wal/")]
+    for lsn in (2**63, 2**64 - 1):
+        _with_payload(medium, segment, RecordType.DELIVERED, forged, lsn)
+        restart_tools.refuses(medium, "LSN", checks=[cpu()])
+
+
+def test_a_log_whose_snapshot_owes_from_an_lsn_over_an_i64_is_refused_as_it_is(
+    medium: MemoryMedium,
+) -> None:
+    def forged(payload: bytes, lsn: int) -> bytes:
+        version, _, _ = struct.unpack_from("<BQI", payload)
+        body = bytearray(payload[13:])
+        assert a.group is not None
+        # CHECK, VERSION and GROUP of the first one owed, FROM|TO|CAUSE, then its LSN.
+        before = text(a.check) + text(a.version) + labels_bytes(a.group)
+        at = body.index(before) + len(before) + 3
+        assert struct.unpack_from("<q", body, at) == (a.lsn,)
+        struct.pack_into("<Q", body, at, lsn)
+        return struct.pack("<BQI", version, len(body), zlib.crc32(body)) + body
+
+    with open_test_store(medium, [cpu()], down(), segment_size=512) as store:
+        [a] = owing(store, "a")
+        for at in range(2, 60):
+            store.append(host("b"), at, 0.1)
+    medium = medium.crash()
+    newest = max(name for name in medium.names() if name.startswith("wal/"))
+    for lsn in (2**63, 2**64 - 1):
+        copy = copied(medium)
+        _with_payload(copy, newest, RecordType.SNAPSHOT, forged, lsn)
+        restart_tools.refuses(copy, "owed", checks=[cpu()], segment_size=512)
 
 
 def test_what_went_out_beside_a_failure_is_not_sent_again_after_a_restart(

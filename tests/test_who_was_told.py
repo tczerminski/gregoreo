@@ -112,9 +112,10 @@ def test_a_delta_of_the_stream_lists_each_receiver_of_a_round() -> None:
     assert [d["group"] for d in rows] == [dict(WEB.pairs)] * 2 + [None]
 
 
-@pytest.mark.parametrize("field", ["recipient", "channel", "target"])
+@pytest.mark.parametrize("field", ["recipient", "channel", "target", "reference"])
 def test_a_receipt_with_one_field_alone_is_not_nobody(data: Path, field: str) -> None:
-    # A webhook has a target and names no recipient. Somebody was told all the same.
+    # A webhook has a target and names no recipient, and another sender may give nothing but
+    # its own reference. Somebody was told all the same.
     class Lone(Receipts):
         @override
         def notify(self, notification: Notification) -> tuple[Receipt, ...]:

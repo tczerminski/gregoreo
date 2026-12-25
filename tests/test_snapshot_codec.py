@@ -1159,6 +1159,22 @@ def test_a_notification_owed_from_the_snapshot_s_own_lsn_on_is_refused(of: str) 
             snapshot_codec.encode(dataclasses.replace(snapshot, owed=late))
 
 
+@pytest.mark.parametrize("of", ["alert", "closing"])
+@pytest.mark.parametrize("lsn", [-1, -(2**63)])
+def test_a_notification_owed_from_an_lsn_below_0_is_refused(of: str, lsn: int) -> None:
+    # The field is an i64, so an LSN of 2^63 or more reads as one below 0. It is in order and
+    # below the snapshot's own, and names no record of any log.
+    one = _owed_alert(_alert(lsn=lsn)) if of == "alert" else _owed_closing(lsn)
+    with pytest.raises(WALCorrupted, match="owed"):
+        snapshot_codec.decode(_stream(_body(owed=_n(1, one))))
+    good = _owed_alert(_alert(lsn=5)) if of == "alert" else _owed_closing(5)
+    snapshot = snapshot_codec.decode(_stream(_body(owed=_n(1, good))))
+    with pytest.raises(ValueError, match="owed"):
+        snapshot_codec.encode(
+            dataclasses.replace(snapshot, owed=(dataclasses.replace(snapshot.owed[0], lsn=lsn),))
+        )
+
+
 def test_snapshot_version_6_is_refused() -> None:
     # Version 6 had a position after its LSN and what was pending in the order it was
     # decided in: refused by its number, not misread as a config's flag.

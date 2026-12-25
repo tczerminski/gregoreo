@@ -117,7 +117,7 @@ def test_the_type_of_the_record_is_28_and_4_is_no_type_any_more() -> None:
 
 _TEXT = st.text(max_size=6)
 _INT64 = st.integers(-(2**63), 2**63 - 1)
-_LSN = st.integers(0, 2**64 - 1)
+_LSN = st.integers(0, 2**63 - 1)
 _RECEIPTS = st.lists(st.builds(Receipt, _TEXT, _TEXT, _TEXT, _TEXT), max_size=3).map(tuple)
 _GROUPS = st.dictionaries(st.sampled_from(["a", "b", "é"]), _TEXT, max_size=3).map(Labels.of)
 _ALERTS = st.builds(
@@ -185,6 +185,10 @@ DAMAGED: dict[str, tuple[bytes, str]] = {
     "a last that is no flag": (payload_of([delivery_bytes(alert(), last=2)]), "(?i)last 2"),
     "a state with no code": (_spoilt(COUNT_SIZE + 2, 1), "unknown check state 1"),
     "an unknown state": (_spoilt(COUNT_SIZE + 2, 3), "unknown check state 3"),
+    # An LSN is an offset, and wherever else the log keeps one it is an i64: a snapshot could
+    # not hold what this names, and no segment would roll any more.
+    "an LSN over an i64": (payload_of([delivery_bytes(alert(2**63))]), "LSN"),
+    "a closing's LSN over an i64": (payload_of([delivery_bytes(closing(2**64 - 1))]), "LSN"),
     "a closing that is firing": (payload_of([delivery_bytes(closing(), state=2)]), "closing"),
     "the check cut": (payload_of([delivery_bytes(alert())[: FIXED_SIZE + 3]]), "string"),
     "a check not utf-8": (_spoilt(COUNT_SIZE + FIXED_SIZE + 2, 0xFF), "string"),
@@ -504,6 +508,7 @@ def test_a_delivery_that_cannot_be_encoded_is_refused_before_anything_is_written
             whole, name=dataclasses.replace(name, check="x" * 0x10000)
         ),
         "an LSN below 0": dataclasses.replace(whole, name=dataclasses.replace(name, lsn=-1)),
+        "an LSN over an i64": dataclasses.replace(whole, name=dataclasses.replace(name, lsn=2**63)),
         "a time over an i64": dataclasses.replace(whole, at=2**63),
     }
     for one in bad.values():
