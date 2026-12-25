@@ -11,7 +11,9 @@
   delivery problem closes;
   amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): no rounds, so an owed alert is no problem;
   amended 2026-12-25: `/status` says what is owed, and is 503 once the
-  oldest has waited 60 seconds
+  oldest has waited 60 seconds;
+  amended 2026-12-25 by [0084](0084-query-judges-what-is-owed-by-its-own-watch.md):
+  `query` keeps a second watch, by the same rule
 - Date: 2026-12-11
 - Refines: [0007](0007-quarantine.md) (a quarantine is now written in the
   log, and replay obeys it), [0006](0006-at-least-once-delivery.md)
@@ -500,3 +502,15 @@ that needs a minute for the notifications of one LSN would change it.
 
 `/health` does not look at it: samples can be written, and a restart of the gateway
 delivers nothing.
+
+## Amended 2026-12-25: whose the wait is
+
+Two watches, one rule. The gateway's is as said above. `query` keeps its own (`BoardWatch`), so that
+its status page says "delivery overdue" where it said "no open problems" beside a 503. Processes do
+not ask each other (ADR [0032](0032-serve-and-query-are-separate-processes.md)), so the rule
+(`OwedWatch`) is among the facts, and each process has the wait it saw itself. When the watch of
+`query` is told, and why the two can differ: ADR
+[0084](0084-query-judges-what-is-owed-by-its-own-watch.md). What the status page shows: ADR
+[0045](0045-query-process-and-explain.md), "What the status page says of what is owed".
+
+The exception stays one: overdue is no row of `problems`, on the page's side either (`/api/shard`).

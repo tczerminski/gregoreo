@@ -661,7 +661,10 @@ there is no authentication.
   definitions; its own facts, newest first. The timeline has a page of
   its own below any LSN (`/timeline?before=LSN`), where a failing
   delivery's banner links once newer facts pushed its row off the status
-  page. The series, the episodes and
+  page. With no delivery problem open, the status page still says what is owed: a quiet
+  line, "1 notification owed", and once the oldest has been the same one for 60 seconds a banner,
+  "delivery overdue", which the header counts as a problem (ADR
+  [0084](adr/0084-query-judges-what-is-owed-by-its-own-watch.md)). The series, the episodes and
   the facts are each 50 rows a page (on a wide screen series beside
   episodes, then definitions beside facts), a pager always shown (`page 1 of 2`,
   `1–50 of 51`, the page in the URL:
@@ -670,8 +673,8 @@ there is no authentication.
   back, not JSON. A page per alert, as of the LSN it was
   rendered at: its cards (why it opened, its status, who knows, each
   ending with the LSN of the fact it states), "not sent ✗" when a decision of it is
-  owed or its latest was never delivered whole (as on the status page and its
-  check's), a chart in data time with
+  owed or its latest was never delivered whole (as on its check's page; the
+  status page says "owed" until the delivery is overdue or has failed), a chart in data time with
   each decision's word at its dot (`fired`, `closed`) and each decision's
   time on a tick of its time axis (close times share one), dated where
   the day changes, a dot and a label at the point pointed at (or picked
@@ -691,7 +694,8 @@ there is no authentication.
 - **The API**, the same answers as JSON: `/api/shard`, `/api/checks/{name}`,
   `/api/alerts/{check}/{group_key}/{opening_lsn}` (an episode's evidence),
   `/api/timeline?before=LSN&limit=N`, `/api/series?check=&group_key=&opening_lsn=`
-  (its chart), and `/events` (the stream). Every answer carries `lsn`, the
+  (its chart), and `/events` (the stream: `delta`, `reset`, `reader` and `overdue`,
+  [each explained](../gregoreo/query/README.md#ports-and-adapters)). Every JSON answer carries `lsn`, the
   last audit entry folded. `/api/shard`'s `reader` says how `query`
   follows the shard:
 

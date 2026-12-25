@@ -437,9 +437,11 @@ def main(
             try:
                 # The page's cards read the config's thresholds, as its API does;
                 # its open alerts' FIRING ends at the live shard's newest sample,
-                # asked at each render (after `live` is bound: no render runs
-                # before a stream follows it).
-                renderers = page_renderers(config_definitions(config).get, lambda: live.newest())
+                # and its watch says what is overdue. Both are asked at each render
+                # (after `live` is bound: no render runs before a stream follows it).
+                renderers = page_renderers(
+                    config_definitions(config).get, lambda: live.newest(), lambda: live.overdue
+                )
                 live = opened.enter_context(
                     open_live_shard(data, config, args.cache_bytes, **renderers)
                 )

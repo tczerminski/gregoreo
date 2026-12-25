@@ -450,11 +450,11 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 
 ### An alert can read "not sent ✗" while nothing is wrong with delivery
 
-- **You might expect:** "not sent ✗" only under a "delivery failed" banner.
-- **What happens:** an alert reads so from its decision until a `Delivered`
-  names it. With no problem open that is the moment before its delivery is
-  recorded, or a shard where nothing delivers: whoever would report a failure
-  is not running. The evidence's `blocked_by` is null then.
+- **You might expect:** "not sent ✗" only while a delivery has failed or is overdue.
+- **What happens:** an alert's page and its check's say so from its decision until a
+  `Delivered` names it. With no problem open that can be the moment before its
+  delivery is recorded. The evidence's `blocked_by` is null then. The status page
+  [says "owed" first](#a-checks-page-and-an-alerts-page-say-not-sent-at-once).
 - **And for good:** an alert that a quarantine superseded before it was delivered
   reads so though the banner counts nothing owed. It is owed no more, and nobody
   was told of it.
@@ -462,26 +462,55 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   no `Delivered` names it: the closing says all a receiver still needs. `●` says
   that the alert went firing.
 - **Why:** an episode is not sent when a decision of it is owed or its latest one has
-  no whole `Delivered`, on every page alike. `blocked_by` only says why a decision
+  no whole `Delivered`, the one rule of every page. `blocked_by` only says why a decision
   waits, and with no open problem there is no fact to name.
 - **Where:** `ShardView.unsent` in
   `gregoreo/query/domain/shard_view.py`, `blocked_by` in
   `gregoreo/query/application/evidence.py`, ADR
   [0045](../../../docs/adr/0045-query-process-and-explain.md) ("Notifications owed").
 
-### The board says "no open problems" while `/status` is 503
+### The board and `/status` can call a delivery overdue at different moments
 
-- **You might expect:** the board and the gateway's `/status` to agree on whether something is
-  wrong.
-- **What happens:** with a `deliver` that does not run, `/status` is 503 once an alert has been owed
-  for 60 seconds, and names it under `owed`. The board's header says "no problems" and its status "no
-  open problems". Only the alert's own row says "not sent".
-- **Why:** the board counts what is owed only inside the banner of an open delivery problem, and
-  a `deliver` that does not run reports no failure, so none is open. That it waited too long is the
-  gateway's judgement, by its own clock, and no fact in the log.
-- **What to do:** watch `/status`, not the board, for whether alerts go out.
-- **Where:** `problems_section` in `gregoreo/query/application/banners.py`, ADR
-  [0038](../../../docs/adr/0038-problems-are-facts.md).
+- **You might expect:** the status page and the gateway's `/status` to agree at every moment on
+  whether a delivery is overdue, as both go by one rule and one limit.
+- **What happens:** one of them can say it before the other. With `query` restarted
+  during an outage, `/status` stays 503 while the page says "1 notification owed" and starts its 60
+  seconds again. "Since" in the banner is then a moment after that restart.
+- **Why:** `/status` asks `ingest` at each request, so it is judged afresh each time, and `query`
+  judges at each sound tick. But each wait starts when its own process first sees the oldest, and
+  they differ by as much as those moments do. Two things set them apart: a restart of either
+  process, and a notification decided without a frame of this gateway (reported by another client of
+  the port, or decided at a start of `ingest`), which the gateway first sees at its next frame.
+- **Where:** `BoardWatch` in `gregoreo/query/application/board_watch.py`, ADR
+  [0084](../../../docs/adr/0084-query-judges-what-is-owed-by-its-own-watch.md); the gateway's side is
+  in [its gotchas](../../gateway/docs/gotchas.md#the-wait-is-measured-between-acknowledgements).
+
+### A check's page and an alert's page say "not sent" at once
+
+- **You might expect:** an alert that the status page calls "owed" to be "owed" on its own page too.
+- **What happens:** the status page says "owed" until the delivery is overdue or a delivery problem
+  opens, and "not sent ✗" from then on. The check's page and the alert's say "not sent ✗" from the
+  decision.
+- **Why:** those two pages are not patched live. An "owed" there would still be on the screen after
+  the wait turned overdue; "not sent" stays true until the delivery is recorded.
+- **Where:** `board_alerts` in `gregoreo/query/application/board.py`, ADR
+  [0045](../../../docs/adr/0045-query-process-and-explain.md) ("What the status page says of what is
+  owed").
+
+### A board that cannot read the audit does not call a delivery overdue
+
+- **You might expect:** the page to say "delivery overdue" once 60 seconds went by with the same oldest
+  owed, whatever else is wrong.
+- **What happens:** while the audit cannot be read, the page stays as it was: a quiet line stays a quiet
+  line, and a banner stays a banner. The reader's state says why. If the first sound read shows the same
+  oldest, and it has waited for 60 seconds by then, it is overdue at once, "since" the moment the wait
+  began.
+- **Why:** `deliver` may be delivering all along, and its `Delivered` stands in the part that was not
+  read.
+- **What to do:** ask `/status`, which does not read the audit.
+- **Where:** `LiveShard.tick` in `gregoreo/query/application/live_shard.py`, ADR
+  [0084](../../../docs/adr/0084-query-judges-what-is-owed-by-its-own-watch.md) ("When the watch is
+  told").
 
 ### A firing duration moves only when a sample arrives
 

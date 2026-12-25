@@ -377,8 +377,9 @@ def status_page(model: PageModel, reader: Reader, position: str, assets: Assets 
         # Two swappers: the board's deltas run as a view transition (a row
         # that moves is seen moving, shard.css); the reader's state, every few
         # seconds while catching up, swaps without one: nothing on the board
-        # moved, and a transition would freeze the page for its length.
-        '<div id="stream" sse-swap="delta,reset" hx-swap="none" hidden></div>'
+        # moved, and a transition would freeze the page for its length. `overdue`
+        # goes with the deltas: it changes the board as they do.
+        '<div id="stream" sse-swap="delta,reset,overdue" hx-swap="none" hidden></div>'
         '<div id="reader-stream" sse-swap="reader" hx-swap="none transition:false" hidden></div>'
     )
     live = f' hx-ext="sse" sse-connect="{esc(stream_url(position))}"'
@@ -590,16 +591,25 @@ def reader_event(reader: Reader) -> str:
 
 
 def page_renderers(
-    definition: Definition = unknown, newest: Callable[[], int | None] = lambda: None
+    definition: Definition = unknown,
+    newest: Callable[[], int | None] = lambda: None,
+    overdue: Callable[[], BoardWatch.Overdue | None] = lambda: None,
 ) -> LiveShard.Options:
     """What `query`'s stream sends, as the page swaps it (LiveShard's renderers),
     with `definition` for the alert rows' thresholds and `newest` for how
     long they have fired (the series log's newest sample time, asked at
-    each render, as a fresh page asks it)."""
+    each render, as a fresh page asks it).
+
+    `overdue` gives the overdue word, asked at each render too. The other option was a
+    parameter of each renderer: the JSON ones would take a word they ignore. Cost: without
+    it, a delta or a reset says "waiting" of what is overdue."""
     return {
-        "render_delta": lambda view, rows: delta_fragments(view, rows, definition, newest()),
-        "render_reset": lambda view: reset_fragments(view, definition, newest()),
+        "render_delta": lambda view, rows: delta_fragments(
+            view, rows, definition, newest(), overdue()
+        ),
+        "render_reset": lambda view: reset_fragments(view, definition, newest(), overdue()),
         "render_reader": reader_event,
+        "render_overdue": lambda view, word: overdue_fragments(view, word, definition, newest()),
     }
 
 

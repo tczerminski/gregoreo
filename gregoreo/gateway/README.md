@@ -137,6 +137,9 @@ stateDiagram-v2
 The count matters only when it is 0. When it goes down, something was delivered or superseded,
 which need not be the oldest. A time before the last one is refused.
 
+`query` keeps a watch of its own by the same rule, for its status page, and
+[the two can differ](../query/docs/gotchas.md#the-board-and-status-can-call-a-delivery-overdue-at-different-moments).
+
 ## Reads and writes
 
 It opens no file and reads no log. It holds nothing that must survive a restart: a
