@@ -99,7 +99,11 @@ and `gregoreo/infrastructure/remote_write.py`. The endpoint is in
   below).
 - **Content-Length:** required, on both endpoints. Without it the end of
   the body is unknown (a chunked body, or one that runs to the close), and
-  reading none would answer 204 for samples never read.
+  reading none would answer 204 for samples never read. Two headers with
+  different values are refused (the options were taking the first, or
+  this): a proxy on the way may have read the other one, and a body cut
+  short may still parse, as a sample nobody sent. The same value twice is
+  taken.
 - **The query string** is read for one thing: `get_vm_proto_version` on a
   request with an empty body is vmagent's probe (below). A request with a
   body is a write whatever its query says: it is decoded, and written or
@@ -114,7 +118,7 @@ checks have run, as for the text endpoint (ADR 0015).
 | Every sample written, or a duplicate of one already written (with or without a Content-Type: none is 1.0) | 204 | — |
 | A body that is only a zstd skippable frame: it holds no content, so it is an empty `WriteRequest`, as an empty snappy block is | 204 | —; nothing written |
 | Some series or samples refused: out of order, a conflicting value at the same time, a native histogram, a label name sent twice, no `__name__`, a label the log can't encode. Every valid sample is written first. | 400 | one line per reason, as on the text endpoint (indices below) |
-| The body can't be decoded (bad snappy, bad protobuf, a damaged or cut-short zstd frame, one that needs a dictionary or a window over `MAX_DECOMPRESSED`, or bytes or a second frame after it), no `Content-Encoding`, or a `Content-Length` that is missing or not a size | 400 | the reason |
+| The body can't be decoded (bad snappy, bad protobuf, a damaged or cut-short zstd frame, one that needs a dictionary or a window over `MAX_DECOMPRESSED`, or bytes or a second frame after it), no `Content-Encoding`, or a `Content-Length` that is missing, not a size, or given with two different values | 400 | the reason |
 | Remote write 2.0 (another `proto=`), a `Content-Type` other than `application/x-protobuf` (an absent or empty one is not refused: both are read as 1.0), a `Content-Encoding` other than snappy and zstd | 415 | the reason, naming the header as sent |
 | `Content-Length` over `MAX_BODY` (32 MiB) | 413 | the reason; the body is not read |
 | The snappy preamble or the zstd frame header declares more than `MAX_DECOMPRESSED` (64 MiB) | 413 | the reason; nothing is allocated |
@@ -123,9 +127,9 @@ checks have run, as for the text endpoint (ADR 0015).
 | The writer's queue is full, the log failed, the server is stopping, or a test hook holds the request (`before_submit`, `after_write`) | 503 | the reason ("When 503 is answered", below) |
 
 The text endpoint (`/api/v1/import/prometheus`, ADR 0015) reads its body
-the same way: `Content-Length` missing or not a size is a 400, over
-`MAX_BODY` a 413 with the body unread. Without that bound the writer's
-queue (`MAX_QUEUE` requests) would bound nothing.
+the same way: `Content-Length` missing, not a size or given with two
+different values is a 400, over `MAX_BODY` a 413 with the body unread.
+Without that bound the writer's queue (`MAX_QUEUE` requests) would bound nothing.
 
 **What the indices in a 400 count.**
 
