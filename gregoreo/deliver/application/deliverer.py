@@ -11,13 +11,12 @@ a decision in the WAL would need its series' labels resolved from the
 definitions. Once a planned `audit` process makes the audit lag, `deliver`
 moves to the WAL's tail.
 
-Why a start goes on from what the audit says is owed, and from nothing else: a
-notification that was reported is in the audit as `Delivered`, whatever the
-sink holds or can say. Options were the sink's own last position (it skips what
-was superseded or failed before it, a sink like a chat cannot be asked, and a
-lost journal would tell everything again), a cursor file (a second truth beside
-the log, ADR 0018) or this. Cost: a start folds the whole audit, in time linear in its size and
-with only what is owed in memory.
+Why a start goes on from what the audit says is owed, and from nothing else: a notification that
+was reported is in the audit as `Delivered`, whatever the sink holds or can say. Options were
+the sink's own last position (it skips what was superseded or failed before it, a sink like a
+chat cannot be asked, and a lost journal would tell everything again), a cursor file (a second
+truth beside the log, ADR 0018) or this. Cost: a start folds the whole audit, in time linear in
+its size and with only what is owed in memory.
 
 Why send first and report after: a report says that a notification went out. Options
 were asking `ingest` before each send (with `ingest` dead, the last alerts it decided,
@@ -25,14 +24,12 @@ those most worth telling, would be withheld) or this. Cost: delivery is at least
 A `deliver` that dies between the two tells the same portion again, and with `ingest`
 away it does so at each start. One portion at a time bounds that.
 
-Why fail-stop: a sink that failed may or may not hold the notification
-(a journal line written, its sync failed), and handing on the next one
-would put a gap or a reordering in what the sink holds. So `ingest` hears of
-it, the error propagates, the machine is FAILED, and the remedy is a restart,
-which goes on from the oldest owed. Damage in the
-audit is the same: what came before it is told and reported, nothing after it is
-trusted. What would change this: several receivers, of which one may fail
-while the others go on.
+Why fail-stop: a sink that failed may or may not hold the notification (a journal line written,
+its sync failed), and handing on the next one would put a gap or a reordering in what the sink
+holds. So `ingest` hears of it, the error propagates, the machine is FAILED, and the remedy is a
+restart, which goes on from the oldest owed. Damage in the audit is the same: what came before
+it is told and reported, nothing after it is trusted. What would change this: several receivers,
+of which one may fail while the others go on.
 """
 
 from collections.abc import Callable
@@ -213,18 +210,16 @@ class Deliverer:
         polled = step(Deliverer.TRANSITIONS, self._state, Deliverer.Event.POLLED)
         told = 0
         # Fail-stop on every side: whatever raises here steps FAILED and propagates as it is.
-        # Options for the source were retrying in
-        # place (a loop the use case would own, with a policy to tune) or this.
-        # `AuditFollower` already keeps what it can judge (an OSError is a
-        # doubt it retries, damage a `problem`), so what is raised here is an
-        # error no port promised to handle.
+        # Options for the source were retrying in place (a loop the use case would own, with a
+        # policy to tune) or this. `AuditFollower` already keeps what it can judge (an OSError
+        # is a doubt it retries, damage a `problem`), so what is raised here is an error no port
+        # promised to handle.
         try:
-            # The whole poll first: a closing, a quarantine or a `Delivered` later in
-            # it may take a notification off what is owed. Options were handing on
-            # entry by entry (a start would tell every notification there ever was)
-            # or this. What went out is not taken back, and is still reported. Each entry is
-            # folded as it comes and not kept: the audit is never deleted, and a start reads
-            # all of it.
+            # The whole poll first: a closing, a quarantine or a `Delivered` later in it may
+            # take a notification off what is owed. Options were handing on entry by entry (a
+            # start would tell every notification there ever was) or this. What went out is not
+            # taken back, and is still reported. Each entry is folded as it comes and not kept:
+            # the audit is never deleted, and a start reads all of it.
             for position, entry in self._source.poll():
                 fold(position, entry)
             # In doubt, this may be only the first part of the audit, with old alerts in it
