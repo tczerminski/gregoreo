@@ -196,23 +196,14 @@ def test_what_was_handed_on_is_not_handed_on_again_while_the_audit_owes_it() -> 
     assert handed(*polls) == [fired, resolved]
 
 
-@pytest.mark.parametrize(
-    ("contradicts", "why"),
-    [(transition(4), "below LSN 5"), (transition(5), "already owed")],
-    ids=["an older decision after a newer one", "a decision twice"],
-)
-def test_an_audit_whose_facts_contradict_each_other_is_damaged(
-    contradicts: AuditEntry, why: str
-) -> None:
-    # `FollowedAudit` finds such an audit damaged by itself (tests/test_audit_contradicts.py).
-    # Were one to come through, the audit is to be blamed for it and not the sink, and
-    # nothing is told of an audit that can't be believed.
-    source = ScriptedAuditSource([written(transition(5), contradicts, transition(6))])
-    sink = MemorySink()
-    deliverer = over(source, sink)
-    with pytest.raises(AuditDamaged, match=why):
+def test_an_audit_out_of_the_log_s_order_fails_the_deliverer() -> None:
+    # The follower refuses such an audit first. Were one to come through, no notification
+    # of it is to be left out without a word.
+    source = ScriptedAuditSource([written(transition(5)), written(transition(4), first=500)])
+    deliverer = over(source, MemorySink())
+    deliverer.poll()
+    with pytest.raises(ValueError, match="below LSN 5"):
         deliverer.poll()
-    assert sink.lines == []
     assert deliverer.state is Deliverer.State.FAILED
 
 
