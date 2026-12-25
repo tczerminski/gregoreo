@@ -150,8 +150,8 @@ services:
       - port:/run/gregoreo
 
   # The HTTP of the senders. Published on the host's loopback only, here and for
-  # `query`: neither has authentication. The socket's directory is read-only: a connect
-  # needs no more, and the gateway can then neither remove nor replace the socket.
+  # `query`: neither has authentication. The socket's directory is read-only, here and for
+  # `deliver`: a connect needs no more, and neither can then remove or replace the socket.
   gateway:
     <<: *gregoreo
     depends_on: [ingest]
@@ -176,10 +176,14 @@ services:
   deliver:
     <<: *gregoreo
     depends_on: [ingest]
-    command: [deliver, --data, /data, --journal, /journal/journal.jsonl]
+    command: [deliver, --data, /data, --journal, /journal/journal.jsonl, --socket, /run/gregoreo/port]
+    # Over the 20 s that a stop can take while `ingest` is silent: the try in progress and the
+    # last one, 10 s each (gregoreo/deliver/compose.py). Compose's own 10 s would kill it then.
+    stop_grace_period: 30s
     volumes:
       - data:/data:ro
       - journal:/journal
+      - port:/run/gregoreo:ro
 
 volumes:
   data:

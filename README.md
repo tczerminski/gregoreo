@@ -153,7 +153,8 @@ docker compose up
 It runs `ingest`, `gateway`, `query` and `deliver`, a container each
 ([ADR 0081](docs/adr/0081-compose-runs-a-container-per-process.md)). They read `config`,
 so make it first, as below: where it is missing, compose makes an empty one, and `ingest`
-runs with no checks and does not say so. They keep their data in volumes, which outlive the containers. A command that the sections
+runs with no checks and does not say so. They keep their data in volumes, which outlive the containers. `deliver`'s journal is there too:
+`docker compose exec deliver cat /journal/journal.jsonl`. A command that the sections
 below run on `--data data` runs there as
 `docker compose run --rm --no-deps query explain cpu_high --data /data`.
 How to run the tests in a container, and which suites need CI:
@@ -319,7 +320,7 @@ rebuilt.
 | `query` | the shard explorer: explains alerts from the audit, with charts, as a page, an API and a live stream; later dashboards and the Prometheus query API, from its own read-optimized indexes | a command, read-only beside `ingest` ([ADR 0045](docs/adr/0045-query-process-and-explain.md)); PromQL planned |
 | `downsample` | reads closed `.col`, writes derived tiers (5 min, 1 h) that `query` reads | planned ([ADR 0019](docs/adr/0019-retention-wal-truth-within-retention-history-to-plugins.md#amendment-2026-12-13-downsampling-is-derived-data-on-the-read-side)) |
 | `audit` | copies the WAL's events (no samples) into hash-linked audit chunks | `ingest` writes `audit.log` today; its own process is planned ([ADR 0031](docs/adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)) |
-| `deliver` | sends notifications, routing, later schedules, escalations, acknowledgements; reports wall-clock ticks as facts; the wall clock decides only which facts are written, never inside a check | a command, read-only beside `ingest`: follows the audit and journals each notification on the host ([ADR 0065](docs/adr/0065-one-directory-per-process.md)); and reports it to `ingest` ([ADR 0083](docs/adr/0083-deliver-goes-on-from-what-is-owed.md)); notification adapters to other hosts planned ([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-ingest-is-the-single-writer-and-the-other-processes-report-events-to-it-planned)) |
+| `deliver` | sends notifications, routing, later schedules, escalations, acknowledgements; reports wall-clock ticks as facts; the wall clock decides only which facts are written, never inside a check | a command, read-only beside `ingest`: follows the audit and journals each notification on the host ([ADR 0065](docs/adr/0065-one-directory-per-process.md)), and reports it to `ingest` ([ADR 0083](docs/adr/0083-deliver-goes-on-from-what-is-owed.md)); notification adapters to other hosts planned ([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-ingest-is-the-single-writer-and-the-other-processes-report-events-to-it-planned)) |
 
 The split goes down to the data structures: the planned writer holds only
 what deciding a sample needs (series and check state; the hot tail of the

@@ -1,6 +1,8 @@
 # 81. Compose runs a container per process, from one image
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-25 by
+  [0083](0083-deliver-goes-on-from-what-is-owed.md): `deliver` mounts the socket and has 30 s
+  to stop, and a test starts the stack
 - Date: 2026-12-25
 - Builds on: [0032](0032-serve-and-query-are-separate-processes.md) (`ingest` is the only
   writer), [0052](0052-linux-only.md) (Linux only),
@@ -70,3 +72,25 @@ the standard library only. It is for trying gregoreo on one host, not for produc
 - Not decided here: a tag for a published image, traffic for a demo, and a health check.
 - No test starts this stack. It was tried by hand on 2026-12-25: a sample sent to the gateway
   was in `query`'s answer and in `deliver`'s journal, before and after a restart of `ingest`.
+
+## Amended 2026-12-25: `deliver` reports, and a test starts the stack
+
+`deliver` reports what it told through the port (ADR
+[0083](0083-deliver-goes-on-from-what-is-owed.md)), so its service changed:
+
+- **It mounts the volume `port` too,** read-only as the gateway does. Connecting to a socket needs write
+  permission on the socket's file, which its mode 0600 gives to the one user that all four run as. A
+  read-only mount does not take that away: it forbids changes to the directory and to files, and
+  a connect changes neither. So `ingest` is still the only one that can make, replace or
+  remove the socket.
+- **It has 30 s to stop** (`stop_grace_period`). With an `ingest` that takes the connection and
+  does not answer, a stop waits for the try in progress and for the last one, 10 s each. After
+  Compose's default of 10 s it would be killed. A kill loses nothing, but the next start
+  could tell a portion again that one more answer would have settled. Cost: `docker compose down`
+  can take that long, in that case only.
+- **Still no `restart`,** for the reason above: 70 may be tried again, 2 and 65 may not.
+
+"No test starts this stack" no longer holds. `tests/containers/test_compose_up.py` (`-m containers`)
+sends a sample to the gateway, and finds its alert in `query`'s answer and in `deliver`'s journal,
+before and after `ingest` is made anew. `tests/test_compose_services.py` holds the mounts, the
+socket's path, the time to stop and the missing `restart`, in the gate.

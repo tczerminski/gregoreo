@@ -7,7 +7,8 @@
   [0018](0018-one-source-of-truth-file-derived-files-allowed.md) and
   [0065](0065-one-directory-per-process.md) (the journal is output only, no start resumes
   from it), [0032](0032-serve-and-query-are-separate-processes.md) and
-  [0082](0082-delivered-names-its-notifications.md) (`deliver` reports)
+  [0082](0082-delivered-names-its-notifications.md) (`deliver` reports),
+  [0081](0081-compose-runs-a-container-per-process.md) (its container)
 - Builds on: [0079](0079-the-ingest-port-is-a-stream-of-facts.md) (the port),
   [0038](0038-problems-are-facts.md) (the delivery problem, and what is overdue),
   [0072](0072-ingest-has-one-thread.md) (one sync per frame)
@@ -150,5 +151,7 @@ notifications.
   `deliver` waits with it.
 - A stop reports a portion in flight once more. With an `ingest` that is silent, a stop asked
   during a try takes almost 20 s: the rest of that try, and the last one.
-- `deliver` needs `--socket`. It starts without an `ingest`, as the gateway does.
+- `deliver` needs `--socket`. It starts without an `ingest`, as the gateway does, and does not say
+  why it waits: a wrong path and a socket it may not write to look like an `ingest` that is away.
+  `/status` says that something is owed for too long.
 - What `ingest` says is owed (OWED) is not used: the audit says it by name.
