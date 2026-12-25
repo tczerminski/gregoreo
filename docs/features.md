@@ -366,12 +366,13 @@ delivery is: replay derives them again, and the audit log keeps each one
 with the sample that caused it. Recording decisions as WAL events is
 planned ([ADR 0031's amendment](adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)).
 Alert decisions wait in `store.owed`, in LSN order, until
-the notifier accepts them. The notifier returns a `Receipt` for each
-notification it sent: to whom, how (channel), where (target) and the
-receiving system's reference. After each round the store appends a
+somebody reports that they went out. `ingest` sends nothing itself: whoever sends
+reports through the ingest port, with a `Receipt` for each message: to whom, how
+(channel), where (target) and the receiving system's reference. The store then appends a
 `Delivered` domain event: each notification that went out, by its name (check,
-version, group, LSN), with the time and a receipt for each receiver, none if it
-went to nobody. A restart owes every decision that no `Delivered` names, except
+version, group, LSN), with the time and its receipts, none if it
+went to nobody. No process reports yet (`deliver` journals), so today every alert stays
+owed. A restart owes every decision that no `Delivered` names, except
 those superseded: by a later closing of the check, or by its quarantine, which
 takes its alerts from the LSN it failed at on. Projections that are not
 Observers see `Delivered` like any event, so escalations and alert history
@@ -381,9 +382,9 @@ can be built as projections (ADR
 [0082](adr/0082-delivered-names-its-notifications.md)).
 
 If the process dies after a sample is durable but before its decision was
-delivered, the restart rebuilds the decision from the log and delivers it.
-A failing notifier is logged and never fails `append()`; the backlog goes
-out on the next append or on `store.deliver()`. A notification leaves
+reported delivered, the restart rebuilds the decision from the log and still owes it.
+A reported failure leaves the notification owed and is a fact
+(`DeliveryFailed`) when no delivery problem is open. A notification leaves
 `store.owed` only once the record that names it is synced, so it can arrive
 twice but is never lost: consumers deduplicate by
 `(check, version, group, lsn)`. A log without any `Delivered` record has
@@ -405,9 +406,8 @@ A quarantine is a fact in the log (`CheckQuarantined`, ADR
 quarantines the check at the LSN the fact names, so even an environmental
 error (out of memory, say) that does not repeat leaves the same state. The
 check's open alerts stay open, quarantined, since nothing closes them; they close
-when a config drops the check. A notifier that keeps failing is a fact too
-(`DeliveryFailed`, then `DeliveryRestored`), and delivery still never
-skips. Errors in the series registry stay fatal: they mean the log itself
+when a config drops the check. A delivery reported as failed is a fact too
+(`DeliveryFailed`, then `DeliveryRestored`), and what failed stays owed. Errors in the series registry stay fatal: they mean the log itself
 is inconsistent (ADR [0007](adr/0007-quarantine.md)).
 
 ### Audit log
@@ -524,17 +524,16 @@ uv run python -m gregoreo ingest --config config --data data --socket run/port
   [gateway](../gregoreo/gateway/README.md#running-it)'s, which connects there.
 - **Output.** One line on stderr once it serves, `gregoreo listening on
   PATH`, plus a WARNING
-  with its traceback when delivery starts failing (with no notifier, at
-  the first decision), and one when a compaction fails (it names
+  with its traceback when a compaction fails (it names
   the segment and the backlog behind it). From its first compaction on,
   `ingest` has a child process that builds compacted segments; it exits
   with `ingest`.
-- **No notifier yet, on purpose.** `ingest` runs with a notifier that
-  refuses every delivery. Alerts are decided and written to the audit with
-  their deciding samples, and stay owed; the gateway's `/status`
-  answers 503 with `delivery_failed`.
-  Nothing is marked delivered to nobody, so once a real notifier exists,
-  everything still owed goes out (ADR 0039).
+- **It sends nothing.** Alerts are decided and written to the audit with
+  their deciding samples, and stay owed until another process reports them
+  delivered. None does yet, so nothing is marked delivered to nobody (ADR
+  [0032](adr/0032-serve-and-query-are-separate-processes.md)), and every
+  snapshot carries all that is owed
+  ([gotcha](../gregoreo/ingest/docs/gotchas.md#what-is-owed-grows-while-nobody-reports)).
 
 Exit codes:
 
@@ -552,10 +551,9 @@ The gateway answers it. Next to `/health` (can `ingest` be written to), it says 
 gregoreo is doing its job: 200 with no open problem, 503 with at least one (a quarantined
 check, a delivery that keeps failing; ADR [0038](adr/0038-problems-are-facts.md)), and 503
 with `"unknown"` when `ingest` does not answer. `ingest` is asked at each request, so the
-answer is never old. Delivery rounds run
-only within a write (a batch) and at start, so after the notifier recovers,
-an idle store keeps answering 503 until the next write: a known behaviour
-(ADR 0038).
+answer is never old. An alert that is owed is no problem by itself: until a sender reports
+a failure, `/status` answers 200 with alerts owed. A delivery problem closes at the next
+accepted delivery, also in an idle store (ADR 0038).
 
 ```json
 {
@@ -747,31 +745,26 @@ Exit codes, with one line on stderr for each but 0:
 
 ### As a library
 
-The same composition as `ingest`, with a notifier that prints:
+The same composition as `ingest`, printing what is owed:
 
 ```python
 import time
 
 from gregoreo.ingest import open_store
 from gregoreo.ingest.application.config import load_config
-from gregoreo.facts.domain import Receipt
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
-
-
-class Print:
-    def notify(self, transition):
-        print(transition)
-        return [Receipt(recipient="me", channel="stdout", target="terminal")]
 
 
 # A fresh Config per store: its checks keep their alert state (ADR 0039).
 with (
     DiskMedium("data", base_of) as medium,
-    open_store(medium, load_config("config"), Print()) as store,
+    open_store(medium, load_config("config")) as store,
 ):
     # Timestamps are ms; one older than the TTL, or 10 min ahead, is refused.
     store.append({"__name__": "cpu", "host": "a"}, timestamp=int(time.time() * 1000), value=0.95)
+    for notification in store.owed:
+        print(notification)
 ```
 
 ## Not there yet
@@ -782,7 +775,7 @@ check language and its watermark, ADR
 watermark decides that a series is absent while the shard's data time
 moves on; a wholly silent shard moves no data time, so noticing it needs
 the wall-clock ticks of the same ADR. Also not there: a
-notifier to another host (`deliver` journals on its own host only), archive plugins, cold storage
+notification adapter to another host (`deliver` journals on its own host only), archive plugins, cold storage
 for compacted segments and the audit log, decisions recorded as WAL
 events (ADR [0031](adr/0031-audit-log.md)), PromQL and the Prometheus
 query API in `query`, the MCP server that explains alerts to agents, the

@@ -167,17 +167,17 @@ Which notifications still have to go out is one machine, `Owed`, by the
 notification's name ([owed.md](../gregoreo/facts/docs/owed.md), ADR 0082). `ingest`
 feeds it with the WAL's facts, `query` and `deliver` with the audit's. A delivery
 enters by two commands of the store only, `report_delivered` and
-`report_delivery_failed`. The round is a loop that calls them, and a `Stream` of the ingest
-port calls them for a client's frame.
+`report_delivery_failed`. A `Stream` of the ingest port calls them for a client's frame.
+`ingest` sends nothing itself.
 
 `deliver` exists, minimal (ADR 0065): its `Deliverer` follows `audit.log`
 read-only, through its `AuditSource` port, folds each poll into `Owed`, and
 hands what is still owed to its
 `NotificationSink` port, today the `Journal` (one synced line each),
 resuming after the journal's last line. It reports nothing back yet.
-Planned: delivery moves to `deliver` alone, which reports `Delivered`
-back to `ingest`, the single writer, through the ingest port over UDS.
-That keeps every wall-clock timer (retries) out of `ingest`,
+So every alert stays owed in `ingest`. Planned: `deliver` reports `Delivered`
+to `ingest`, the single writer, through the ingest port over UDS.
+Sending outside `ingest` keeps every wall-clock timer (retries) out of `ingest`,
 whose checks run on data time (ADR 0032's amendment of 2026-12-13);
 later escalations are checks timed by the wall-clock ticks `deliver`
 reports (ADR 0044).
@@ -191,28 +191,24 @@ paged, and who was on call at any past LSN, is a fold over the log.
 
 ```mermaid
 flowchart LR
-  owed[Owed: decided, neither delivered nor superseded]:::aggregate --> deliver[deliver: a round]:::command
-  decided[AlertTransition · CheckRemoved]:::event --> owed
+  decided[AlertTransition · CheckRemoved]:::event --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
   decided --> supersede{{"a check's closing → supersedes all that is owed of that check in that version"}}:::policy
   supersede --> owed
   quarantined[CheckQuarantined]:::event --> supersedealerts{{"a check's quarantine → supersedes the alerts owed of it from its failed LSN on; a closing stays"}}:::policy
   supersedealerts --> owed
   delivered --> owed
-  deliver --> notifier[notifier]:::aggregate
-  notifier --> receiver([receiver: pager, chat, webhook]):::actor
-  notifier -- sent --> reportdelivered[report_delivered]:::command
-  reportdelivered --> delivered[Delivered, by name]:::event
+  reportdelivered[report_delivered]:::command --> delivered[Delivered, by name]:::event
   delivered --> open[OpenAlerts]:::aggregate
-  notifier -. failed .-> reportfailed[report_delivery_failed]:::command
-  reportfailed --> retry{{"not delivered → stays owed, sent again next round; while no delivery problem is open, also writes DeliveryFailed (section 8)"}}:::policy
-  retry --> deliver
+  reportfailed[report_delivery_failed]:::command --> stays{{"not delivered → stays owed; while no delivery problem is open, also writes DeliveryFailed (section 8)"}}:::policy
+  stays --> owed
   client([client of the ingest port]):::actor --> stream{{"Stream: a frame of DELIVERED or DELIVERY_FAILED → one report; not owed → refused, 13; too large for the log → refused, 12, and stays owed"}}:::policy
   stream --> reportdelivered
   stream --> reportfailed
   delivered --> escalate{{"escalation check over delivery facts: no ack within N wall-clock ticks → escalate"}}:::planned
   ticks[WallClockTicked, reported by deliver]:::planned --> escalate
   escalate --> escalated[Escalated]:::planned
-  notifier -.-> adapters[notification adapters: SMTP, webhook, Slack, PagerDuty, Opsgenie, gregoreo]:::planned
+  auditowed -.-> adapters[notification adapters: SMTP, webhook, Slack, PagerDuty, Opsgenie, gregoreo]:::planned
+  adapters -.-> receiver([receiver: pager, chat, webhook]):::actor
   oncall([on-call lead]):::actor -.-> override[override: this person instead, from then until then]:::planned
   override -.-> schedule[on-call schedule: layers, final timeline, who is on call now]:::planned
   schedule -.-> policy[escalation policy: levels, timeouts; acknowledge, resolve]:::planned
@@ -459,8 +455,8 @@ Recovery (ADR 0038, 0042) reads the hot tail twice (the newest closed
 segment and the active one), checks every older segment against the
 manifest without reading it, repairs the medium once nothing can refuse it
 any more, and only then writes: first what replay owes the audit and
-retention, then the missing facts, then this start's configs, then the first
-delivery round, with no roll (`TimeSeriesStore.__init__`, in this order).
+retention, then the missing facts, then this start's configs, then a
+`DeliveryRestored` if a delivery problem is open and nothing is owed, with no roll (`TimeSeriesStore.__init__`, in this order).
 `gregoreo verify` reads everything a start skips, read-only, beside `ingest`:
 
 ```mermaid
@@ -475,7 +471,7 @@ flowchart LR
   settle --> missing{{"a quarantined check with no fact in force at its L, also one that raised in warm-up or did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
   missing --> scrapersconfig[ScrapersConfigApplied, if the scrapers' config changed]:::event
   scrapersconfig --> config[ConfigApplied, if the identities changed or something must close]:::event
-  config --> deliver[first delivery round and its fact; no roll, as live]:::command
+  config --> restored{{"nothing owed and a delivery problem open → append DeliveryRestored; no roll"}}:::policy
   operator([operator]):::actor --> verify[gregoreo verify: the full read, read-only, every segment, chain, .col hash, catalog, snapshots]:::command
   verify --> verdict{{"0 checks out; 65 a mismatch naming the segment; the log moved under it → read again"}}:::policy
   unconfigured{{"a fact for an identity not configured → no-op; this start's ConfigApplied closes it"}}:::policy --> replay

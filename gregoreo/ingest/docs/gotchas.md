@@ -1,8 +1,8 @@
 # Gotchas: ingest
 
 Behaviour of `ingest` that is correct, deliberate, and still likely to
-surprise you: admission, configuration, delivery as it runs inside `ingest`
-today, and compaction, which `ingest` schedules and commits. Each entry says
+surprise you: admission, configuration, what is owed and the reports
+that settle it, and compaction, which `ingest` schedules and commits. Each entry says
 what you might expect, what happens instead, why, and where the decision is
 recorded. A gotcha that spans packages stays in the root
 [gotchas](../../../docs/gotchas.md).
@@ -220,27 +220,33 @@ recorded. A gotcha that spans packages stays in the root
 
 ### A notification can arrive twice
 
-- **What happens:** delivery is at least once. After a crash, transitions whose
-  delivery wasn't recorded yet are sent again. What the log names as delivered
-  is not, even if it shares its LSN with one that failed. A failing notifier stops the
-  round at the first failure and is retried later; it never fails ingestion.
+- **What happens:** delivery is at least once. A sender that crashes after
+  sending and before its report is durable sends again. What the log names as delivered
+  is not owed, even if it shares its LSN with one that failed.
 - **What to do:** deduplicate on `(check, version, group, lsn)`.
 - **Where:** ADR [0006](../../../docs/adr/0006-at-least-once-delivery.md),
   [0082](../../../docs/adr/0082-delivered-names-its-notifications.md).
 
-### A receipt field over 1,024 bytes sends the message again every round
+### What is owed grows while nobody reports
 
-- **You might expect:** a message that went out to count as delivered, whatever its receipt
-  says.
-- **What happens:** `Receipt` refuses a field over 1,024 bytes of UTF-8 with a `ValueError`. It
-  is raised inside `Notifier.notify`, after the message went out, so the round takes it for a
-  failure. The notification stays owed and goes out again in each round, everything owed after
-  it waits, and `/status` shows `delivery_failed` with "a receipt's field of N bytes, over 1024".
-- **What to do:** a notifier cuts the fields to the bound before it makes the receipt (a long
-  webhook URL, an answer kept as the reference).
-- **Why:** the port has that bound, and a fact holds no receipt that the port could not carry.
-- **Where:** `Receipt` in `gregoreo/facts/domain/delivery.py`, `Notifier.notify` in
-  `gregoreo/ingest/application/delivery.py`.
+- **You might expect:** alerts nobody reports delivered to cost their records in the log, once.
+- **What happens:** each stays owed, and every segment begins with a snapshot that holds all
+  that is owed. That is 109 bytes a notification for a check grouped by one short label, in every
+  snapshot: 1,000 owed take 109,000 bytes of each. Nothing bounds it. A resolved alert owes two
+  notifications, its opening and its closing.
+- **What does not happen:** more rolls. A roll counts the segment's events and not its snapshot,
+  so with 1,000 owed and segments of 8 KiB, 100 batches still roll 3 times, as with nothing owed.
+- **What does get worse:** the disk limit counts whole files. Once the snapshots alone are over
+  `max_disk_bytes`, every roll deletes every closed segment: in the same run with a limit of
+  100,000 bytes 1 segment was kept, against 7 with nothing owed.
+- **What to do:** leave room for it in the disk limit. About 600,000 owed take 64 MiB of each
+  snapshot. What a check owes is superseded when a config removes it: one closing is left of it.
+- **Why:** the snapshot is what lets retention delete old segments whatever is owed (ADR
+  [0027](../../../docs/adr/0027-snapshot-at-the-start-of-each-segment.md)). Bounding it would
+  mean dropping an alert that nobody was told of.
+- **Where:** `TimeSeriesStore.snapshot` in `gregoreo/ingest/application/store.py`,
+  `LogWriter.roll` and `size` in `gregoreo/ingest/infrastructure/log_writer.py`,
+  `tests/test_nobody_reports.py`.
 
 ### A delivery that is owed can be refused, and stays owed
 
@@ -260,16 +266,16 @@ recorded. A gotcha that spans packages stays in the root
   `gregoreo/ingest/application/store.py`, `LogWriter.check_fits`, ADR
   [0082](../../../docs/adr/0082-delivered-names-its-notifications.md).
 
-### One round can write a restored and a failed fact together
+### A delivery and a failure after it open a new problem
 
-- **You might expect:** a round that ends in a failure, in an outage, to change nothing about
+- **You might expect:** one more failure during an outage to change nothing about
   the delivery problem.
-- **What happens:** if it sent something first, the log gains a `Delivered`, a
+- **What happens:** if a delivery was accepted just before it, the log gains a `Delivered`, a
   `DeliveryRestored` and a `DeliveryFailed`, and the problem has a new LSN and a new `since`.
 - **Why:** any accepted delivery closes the problem, and the next failure opens another. Waiting
   for the notification that failed would keep a problem open for ever if a closing superseded
   it.
-- **Where:** `report_delivered` and `_deliver_round` in `gregoreo/ingest/application/store.py`,
+- **Where:** `report_delivered` and `report_delivery_failed` in `gregoreo/ingest/application/store.py`,
   ADR [0038](../../../docs/adr/0038-problems-are-facts.md).
 
 ### Decisions made during warm-up are not sent one by one

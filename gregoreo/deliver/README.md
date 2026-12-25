@@ -8,8 +8,7 @@ and `query` use too, folded from the audit after the journal's last position:
 what the journal holds is not owed again
 ([owed.md](../facts/docs/owed.md)). It is minimal: it
 reports nothing back to `ingest` yet, though the ingest port takes such
-reports, so `ingest` keeps its `Refusing`
-notifier and `/status` keeps saying `delivery_failed`.
+reports, so in `ingest` every alert stays owed.
 
 ## What it holds
 

@@ -49,11 +49,10 @@ entry that spans packages stays here.
   store has no thread): a segment, a TTL drop and an evicted sample all wait
   for the same roll. Reads apply the TTL themselves, with the predicate a
   start's eviction uses, so no answer depends on when the last roll was.
-  An idle delivery tick that would also delete files is a later project.
 - **Watch out:** the log's own `LogWriter.read_series` is a plain read with
   no clock, so it does return those samples until the files go. Read through
   the store (`TimeSeriesStore.read_series`) unless you want what is on disk.
-- **Where:** `TimeSeriesStore.latest`, `read_series`, `deliver`'s `_retain` and `_delete_segment` in
+- **Where:** `TimeSeriesStore.latest`, `read_series`, `roll_and_retain`'s `_retain` and `_delete_segment` in
   `gregoreo/ingest/application/store.py`, ADR [0029](adr/0029-retention-ttl-per-tenant.md);
   the cases were found by the compaction time-lapse
   (`tests/test_compaction_store.py`) and fixed as ADR 0029's amendment
@@ -144,7 +143,7 @@ entry that spans packages stays here.
 
 ### A start never rolls, even when its active segment is full
 
-- **What happens:** a start delivers but doesn't roll. A segment that facts
+- **What happens:** a start doesn't roll. A segment that facts
   filled (a roll's retention, a compaction's commit) stays the active one,
   past its size, until the next batch rolls it; so does a batch a crash left
   between its write and its roll. An idle shard's TTL pass waits for its
@@ -302,17 +301,18 @@ entry that spans packages stays here.
 - **Where:** `_decided` in `gregoreo/ingest/application/store.py`, `audited` in
   `gregoreo/facts/domain/owed.py`, `tests/test_owed_in_the_audit.py`.
 
-### `/status` says `delivery_failed` while the journal holds the notification
+### The journal holds a notification that the pages call "not sent"
 
-- **You might expect:** once `deliver` has journaled a notification,
-  `ingest` to count it as delivered.
-- **What happens:** `/status` goes on saying `delivery_failed`, and the
-  notification stays owed in `ingest`, while `deliver`'s journal holds
-  its line.
+- **You might expect:** once `deliver` has journaled a notification, `ingest` to
+  count it as delivered.
+- **What happens:** it stays owed in `ingest`, and `query`'s pages say "not sent ✗",
+  while `deliver`'s journal holds its line. `/status` answers 200 with alerts owed: an
+  owed alert is no problem by itself, only a reported failure opens one.
 - **Why:** `deliver` reads the audit and reports nothing back yet, though the
-  ingest port takes such reports, and no CLI is a way in. So no `Delivered` is
-  written, and `ingest` keeps its `Refusing` notifier. The two processes
-  each tell the truth about their own side.
+  ingest port takes such reports. So no `Delivered` is written, and `ingest` sends
+  nothing itself. The two processes each tell the truth about their own side.
+- **Watch out:** what is owed only grows meanwhile, and so does every snapshot
+  ([ingest's gotchas](../gregoreo/ingest/docs/gotchas.md#what-is-owed-grows-while-nobody-reports)).
 - **Where:** ADR [0065](adr/0065-one-directory-per-process.md) ("The gap,
   said plainly"), [gregoreo/deliver](../gregoreo/deliver/README.md).
 
