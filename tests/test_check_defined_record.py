@@ -58,7 +58,7 @@ from tests.check_facts import (
     UP_DEFINED,
     UP_IDENTITY,
 )
-from tests.definition_reference import Undecided, is_stored
+from tests.definition_reference import is_stored
 from tests.deliver_runs import tree
 from tests.drawn_definitions import KEYS, SECOND_SPELLINGS, STRUCTURE, TOKENS, up_of_size, up_with
 from tests.log_tools import segment_file
@@ -324,6 +324,9 @@ def test_two_records_payloads_in_one_are_refused() -> None:
     assert not _held(UP_DEFINED + UP_DEFINED)
 
 
+GREATEST = 2**1024 - 2**970 - 1
+"""The greatest whole number a float holds, rounded: one more rounds to an infinity."""
+
 NO_NUMBERS = (b"0", b"-1", b"true", b"1.0", b"2.0", b"1e+16", b'"2"', b"null", b"[2]")
 """What is no number of any semantics: they are whole and begin at 1."""
 
@@ -399,6 +402,19 @@ SPOILT = {
         payload_of(up_of_size(16_385).replace(b'"semantics":1', b'"semantics":2')),
         "16[,_]?384",
     ),
+    "semantics 2, a whole number past the floats": (
+        payload_of(up_with(semantics=b"2", threshold=b"%d" % (GREATEST + 1))),
+        "too large",
+    ),
+    "semantics 2, a negative one": (
+        payload_of(up_with(semantics=b"2", threshold=b"-%d" % (GREATEST + 1))),
+        "too large",
+    ),
+    "semantics 2, 5,000 digits": (
+        payload_of(up_with(semantics=b"2", matcher=b"[" + b"9" * 5_000 + b"]")),
+        "too large",
+    ),
+    "semantics past the floats": (payload_of(up_with(semantics=b"1" + b"0" * 400)), "too large"),
     "semantics 2 in a list": (payload_of(b'[{"name":"up","semantics":2}]'), "object"),
     # A signature is a closed list, and 0 is the whole of it.
     "signature 1": (payload_of(UP, signature=1), "signature"),
@@ -438,6 +454,11 @@ LATER = {
     "what check_of refuses under 1": up_with(
         semantics=b"2", independent_by=b"[]", max_gap=b"0", name=b'"up"', threshold=b"90"
     ),
+    # Read as they stand: what they mean is that semantics' to say.
+    "booleans": up_with(semantics=b"2", debounce=b"true", matcher=b"[false,true]"),
+    "a negative zero": up_with(semantics=b"2", threshold=b"-0.0"),
+    "the greatest whole number a float holds": up_with(semantics=b"2", threshold=b"%d" % GREATEST),
+    "the least": up_with(semantics=b"2", threshold=b"-%d" % GREATEST),
 }
 """Definitions of semantics nobody here implements, each canonical."""
 
@@ -458,17 +479,12 @@ def test_a_definition_of_other_semantics_is_read_back(case: str) -> None:
 
 @pytest.mark.parametrize("semantics", [b"1", b"2"])
 def test_any_token_at_any_key_is_read_or_refused_as_the_judge_says(semantics: bytes) -> None:
-    held = undecided = 0
-    for key in KEYS:
-        for token in TOKENS:
-            definition = up_with(**{"semantics": semantics, key: token})
-            try:
-                held += _held(payload_of(definition[:65_535]))
-            except Undecided:
-                undecided += 1
-    assert held > len(KEYS)
-    # Of semantics 1 all is decided, but whether a number past the floats is another one.
-    assert undecided == 2 if semantics == b"1" else undecided > 2
+    held = [
+        _held(payload_of(up_with(**{"semantics": semantics, key: token})))
+        for key in KEYS
+        for token in TOKENS
+    ]
+    assert len(KEYS) < held.count(True) < len(held)
 
 
 def test_what_was_written_under_1_is_read_when_2_is_implemented(

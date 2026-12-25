@@ -31,7 +31,7 @@ from tests.check_facts import (
     UP,
     UP_IDENTITY,
 )
-from tests.definition_reference import Undecided, is_definition, is_stored
+from tests.definition_reference import is_definition, is_stored
 from tests.drawn_definitions import (
     ACCEPTED,
     CASES,
@@ -414,8 +414,4 @@ def test_the_judge_of_a_stored_one_judges_semantics_1_as_the_tables_do(case: str
     if data == up_with(semantics=b"2"):  # refused on the way in, read where it is stored
         assert is_stored(data)
         return
-    try:
-        stored = is_stored(data)
-    except Undecided:
-        stored = False
-    assert stored == (case not in REFUSED and case not in SECOND_SPELLINGS)
+    assert is_stored(data) == (case not in REFUSED and case not in SECOND_SPELLINGS)

@@ -203,8 +203,9 @@ MAX_NESTING = 32
 _NUMBER = re.compile(rb"-?[0-9]++(?:\.[0-9]++)?(?:[eE][+-]?[0-9]++)?")
 
 
-class Undecided(Exception):
-    """No rule says whether canonical bytes of other semantics may hold this value."""
+# Half way between the greatest float and the power of two above it: from here on a whole
+# number is rounded to an infinity.
+_PAST_THE_FLOATS = 2**1024 - 2**970
 
 
 def is_stored(data: bytes) -> bool:
@@ -213,10 +214,9 @@ def is_stored(data: bytes) -> bool:
     exactly what `is_definition` accepts. Of any other whole number from 1: a canonical
     object within the size and the nesting, with that `semantics` and a name.
 
-    Undecided if it hangs on a boolean, a negative zero or an integer past the floats: the
-    canonical rules have none of them, and the ADR does not say it of other semantics."""
+    A boolean and a negative zero stand in none of semantics 1, and are read as they stand
+    in any other; a number no float can hold is refused in all."""
     members: dict[bytes, bytes] = {}
-    undecided: list[str] = []
 
     def _end(at: int, depth: int) -> int | None:
         """Where the canonical value at `at` ends; None if there is none."""
@@ -229,18 +229,9 @@ def is_stored(data: bytes) -> bool:
         if data.startswith(b"null", at):
             return at + 4
         if data.startswith((b"true", b"false"), at):
-            undecided.append("a boolean")
             return at + (4 if data.startswith(b"true", at) else 5)
         number = _NUMBER.match(data, at)
-        if number is None:
-            return None
-        if number[0] == b"-0.0":
-            undecided.append("a negative zero")
-        elif not _is_number(number[0].decode()):
-            return None
-        elif number[0].removeprefix(b"-").isdigit() and len(number[0]) > 308:
-            undecided.append("an integer that may be past the floats")
-        return number.end()
+        return number.end() if number is not None and _is_number(number[0].decode()) else None
 
     def _end_of_all(at: int, depth: int) -> int | None:
         """The same for an object or a list, `depth` deep."""
@@ -279,15 +270,13 @@ def is_stored(data: bytes) -> bool:
     if re.fullmatch(_WHOLE, semantics) is None or name[:1] != b'"':
         return False
     points = _code_points(name)
-    if points is None or not _is_name(points):
-        return False
-    if undecided:
-        raise Undecided(undecided[0])
-    return True
+    return points is not None and _is_name(points)
 
 
 def _is_number(text: str) -> bool:
     """Whether canonical bytes write a number like this."""
     if "." in text or "e" in text or "E" in text:
-        return _is_float(text)
-    return re.fullmatch("0|-?[1-9][0-9]*", text) is not None
+        return text == "-0.0" or _is_float(text)
+    if re.fullmatch("0|-?[1-9][0-9]*", text) is None or len(text) > 310:  # a sign, 309 digits
+        return False
+    return abs(int(text)) < _PAST_THE_FLOATS

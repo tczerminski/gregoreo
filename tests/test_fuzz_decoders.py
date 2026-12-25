@@ -181,7 +181,6 @@ from gregoreo.query.domain.episodes import group_key
 from tests import check_defined_bytes as check_bytes
 from tests import gateway_serving
 from tests import port_deliveries as reports
-from tests.definition_reference import Undecided
 from tests.delivered_bytes import delivery_bytes, payload_of, text
 from tests.drawn_definitions import FAULTS, SOUND, hostile_definitions, written
 from tests.explain_store import WALL, A, Receipts, hot
@@ -3994,7 +3993,21 @@ def test_any_bytes_as_a_definition_are_a_check_or_refused(drawn: tuple[str, byte
 # nobody here knows.
 _OTHER_MEMBERS = st.dictionaries(
     st.sampled_from(["a", "group", "operators", "zone"]),
-    st.sampled_from([b"null", b"0", b"-7", b"0.9", b'""', b"[]", b"{}", b'[{"op":"rate"},[1]]']),
+    st.sampled_from(
+        [
+            b"null",
+            b"true",
+            b"false",
+            b"0",
+            b"-0.0",
+            b"-7",
+            b"0.9",
+            b'""',
+            b"[]",
+            b"{}",
+            b'[{"op":"rate"},[1]]',
+        ]
+    ),
     max_size=3,
 )
 _STORED = st.one_of(
@@ -4100,13 +4113,7 @@ def test_any_bytes_as_a_check_defined_decode_exactly_or_are_corruption(
     )
 
     how, payload = drawn
-    try:
-        told = check_bytes.told_by(payload)
-    except Undecided as value:
-        event(f"a CHECK_DEFINED payload that holds {value}: read exactly, or refused")
-        with contextlib.suppress(WALCorrupted):
-            assert encode_check_defined(decode_check_defined(payload)) == payload
-        return
+    told = check_bytes.told_by(payload)
     event(f"a CHECK_DEFINED payload, {how}: {'refused' if told is None else 'read'}")
     if told is None:
         with pytest.raises(WALCorrupted):

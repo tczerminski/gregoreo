@@ -407,6 +407,7 @@ def test_no_any_is_left_in_gregoreo_unlisted() -> None:
 # it one: an Observer is a projection whose `observes` is set), never only a
 # test of something else.
 NARROWINGS = [
+    "gregoreo/facts/domain/checks/definition.py: _is_int -> TypeIs[int]",
     "gregoreo/facts/domain/events.py: holds -> TypeIs[Recorded[E]]",
     "gregoreo/ingest/application/config.py: _is_int -> TypeIs[int]",
     "gregoreo/ingest/application/deciding.py: is_observer -> TypeIs[Observer]",

@@ -32,9 +32,7 @@ def payload_of(
 
 
 def told_by(payload: bytes) -> tuple[int, bytes] | None:
-    """The AT and the definition a payload holds; None if it is no CHECK_DEFINED payload.
-
-    `Undecided` as `is_stored` raises it."""
+    """The AT and the definition a payload holds; None if it is no CHECK_DEFINED payload."""
     if len(payload) < 11 or payload[0] != 0:
         return None
     definition = payload[11:]
