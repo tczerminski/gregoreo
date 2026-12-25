@@ -228,6 +228,20 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** ADR [0006](../../../docs/adr/0006-at-least-once-delivery.md),
   [0082](../../../docs/adr/0082-delivered-names-its-notifications.md).
 
+### A receipt field over 1,024 bytes sends the message again every round
+
+- **You might expect:** a message that went out to count as delivered, whatever its receipt
+  says.
+- **What happens:** `Receipt` refuses a field over 1,024 bytes of UTF-8 with a `ValueError`. It
+  is raised inside `Notifier.notify`, after the message went out, so the round takes it for a
+  failure. The notification stays owed and goes out again in each round, everything owed after
+  it waits, and `/status` shows `delivery_failed` with "a receipt's field of N bytes, over 1024".
+- **What to do:** a notifier cuts the fields to the bound before it makes the receipt (a long
+  webhook URL, an answer kept as the reference).
+- **Why:** the port has that bound, and a fact holds no receipt that the port could not carry.
+- **Where:** `Receipt` in `gregoreo/facts/domain/delivery.py`, `Notifier.notify` in
+  `gregoreo/ingest/application/delivery.py`.
+
 ### One round can write a restored and a failed fact together
 
 - **You might expect:** a round that ends in a failure, in an outage, to change nothing about

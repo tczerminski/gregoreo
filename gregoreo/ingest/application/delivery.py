@@ -13,6 +13,10 @@ class Notifier(Protocol):
         Raise if it couldn't be sent: the notification stays owed and is
         tried again. An empty result means "sent to nobody", which still
         counts as delivered (no one is to be told about it).
+
+        Cut each field of a receipt to 1,024 bytes of UTF-8 before making it. A
+        longer one is a ValueError from `Receipt`, here, after the message went
+        out: the store takes that as a failure and sends it again every round.
         """
         ...
 
