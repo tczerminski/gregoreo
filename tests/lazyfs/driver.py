@@ -99,7 +99,14 @@ from gregoreo.facts.infrastructure.segments import base_of  # noqa: E402
 from gregoreo.facts.infrastructure.wal import encode_record  # noqa: E402
 from tests.background import in_background  # noqa: E402
 from tests.ingest_process import GREGOREO, Gateway, IngestProcess, ingest_over  # noqa: E402
-from tests.kill_rule import ANSWER_S, check, recovered, sent_batches, write_config  # noqa: E402
+from tests.kill_rule import (  # noqa: E402
+    ANSWER_S,
+    check,
+    owed_and_well,
+    recovered,
+    sent_batches,
+    write_config,
+)
 from tests.lazyfs.mutants import MUTANTS, SHRINK_MUTANTS  # noqa: E402
 
 LAZYFS = "/opt/lazyfs/lazyfs"
@@ -354,12 +361,9 @@ def run(seed: int, cuts: int, gateway: Gateway) -> int:
                 )
             if cut == cuts:
                 final = IngestProcess(config, data, gateway.path, command=command)
-                # 503: the check fired and its alerts are owed (Refusing);
-                # from /status, as tests/test_kill9.py, since the TTL deletes
-                # the segment of the one DeliveryFailed fact.
-                code, body = gateway.status()
-                assert code == 503, body
-                assert [p["kind"] for p in body["problems"]] == ["delivery_failed"], body
+                # The check fired and nobody reports a delivery: its alerts are owed,
+                # as tests/test_kill9.py says.
+                assert owed_and_well(gateway).count > 0
                 assert final.terminate() == 0, "".join(final.lines)
             elif cut in STARTUP_CUTS:
                 # Mid-import, mid-recovery or just bound. The first within

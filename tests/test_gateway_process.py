@@ -205,5 +205,6 @@ def test_the_gateway_has_one_thread_at_every_moment(pair: Pair) -> None:
 
     sending = [in_background(sender, number) for number in range(16)]
     assert set().union(*(future.result(2 * WAIT) for future in sending)) == {1}
-    assert status(pair.url)[0] == 503  # n = 1 and more is over the check's threshold
+    # n = 1 and more is over the check's threshold: owed, which is no problem by itself.
+    assert status(pair.url) == (200, {"status": "ok", "problems": []})
     pair.stop()

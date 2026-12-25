@@ -28,7 +28,9 @@ from typing import Any
 
 from gregoreo.facts.domain import SeriesId
 from gregoreo.facts.domain.events import SampleAppended, SeriesDefined
+from gregoreo.facts.domain.owed import Owed
 from tests.ingest_process import Gateway, IngestProcess, series
+from tests.port_client import NO_FACTS, PortClient
 from tests.stores import disk_events
 
 TTL_MS = 2000
@@ -39,9 +41,9 @@ ANSWER_S = 15
 HOSTS = 4
 # Fires on every host from batch 1 on (batch n's value is n), and each
 # phase brings new hosts, so every run between kills writes new alert
-# transitions. With ingest's Refusing notifier they stay owed: the kills
-# land among transition audits, DeliveryFailed facts and check-state
-# snapshots at rolls, not only among samples. Options were no check (what
+# transitions. Nobody reports a delivery, so they stay owed: the kills
+# land among transition audits, and among snapshots of the checks' states and of
+# what is owed at rolls, not only among samples. Options were no check (what
 # the runs had: none of those records was ever cut) or one that also
 # resolves (the values only grow, so a threshold can't, and a second check
 # kind adds nothing the cut can see).
@@ -126,3 +128,14 @@ def check(kill: int, found: dict[int, set[tuple[str, int]]], out: dict[str, Any]
     kept = out["acked"] & found.keys()
     if missing and kept:
         assert max(missing) < min(kept), f"kill {kill}: a gap, {sorted(missing)} vs {min(kept)}"
+
+
+def owed_and_well(gateway: Gateway) -> Owed.Summary:
+    """What the restarted `ingest` owes, as its port says. It fired, and nobody reports a
+    delivery: that is no problem of its own, so `/status` is ok."""
+    code, body = gateway.status()
+    assert (code, body) == (200, {"status": "ok", "problems": []})
+    with PortClient.connected(gateway.path) as client:
+        client.report(NO_FACTS)
+        assert client.owed is not None
+        return client.owed

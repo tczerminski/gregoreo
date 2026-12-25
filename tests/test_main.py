@@ -25,8 +25,9 @@ from typing import NoReturn, override
 import pytest
 
 from gregoreo.__main__ import main
-from gregoreo.facts.domain import DeliveryFailed, Recorded
+from gregoreo.facts.domain import Delivered, DeliveryFailed, DeliveryRestored, Recorded
 from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.port import LabelledSamples, LabelledSeries
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.catalog import catalog_name
@@ -38,7 +39,6 @@ from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.port.port_server import PortServer
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention, load_config
-from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.verify import LogKeptMoving
 from tests.background import in_background
 from tests.ingest_process import ROOT, Gateway, IngestProcess, line_said, run_ingest, series
@@ -268,7 +268,7 @@ def test_data_directory_in_use_exits_2_and_changes_nothing(
 ) -> None:
     with (
         DiskMedium(data, base_of) as medium,
-        open_store(medium, load_config(config), Refusing()),
+        open_store(medium, load_config(config)),
     ):
         before = tree(tmp_path)
         err = refused(capsys, ingest_argv(config, data))
@@ -479,7 +479,7 @@ def test_ingest_refuses_the_settings_file_s_former_name_and_keeps_what_its_ttl_k
     sent = [(first + i, i / 100) for i in range(100)]
     with (
         DiskMedium(data, base_of) as medium,
-        open_store(medium, ninety_days, Refusing()) as store,
+        open_store(medium, ninety_days) as store,
     ):
         for timestamp, value in sent:
             store.append({"__name__": "temp"}, timestamp, value)
@@ -496,7 +496,7 @@ def test_ingest_refuses_the_settings_file_s_former_name_and_keeps_what_its_ttl_k
     former.rename(config / "shard.json")
     with (
         DiskMedium(data, base_of) as medium,
-        open_store(medium, load_config(config), Refusing()) as store,
+        open_store(medium, load_config(config)) as store,
     ):
         kept = store.read_series({"__name__": "temp"}, 0, first + day)
         assert [(s.timestamp, s.value) for _, _, s in kept] == sent
@@ -1087,7 +1087,7 @@ def test_a_client_of_the_socket_is_answered_and_its_sample_is_in_the_log(
         assert serving.result(10) == 0
     with (
         DiskMedium(data, base_of) as medium,
-        open_store(medium, load_config(config), Refusing()) as store,
+        open_store(medium, load_config(config)) as store,
     ):
         [(_, _, sample)] = store.read_series({}, now, now + 1)
         assert (sample.timestamp, sample.value) == (now, 1.0)
@@ -1130,20 +1130,24 @@ def test_sigterm_closes_store_and_medium_and_returns_0(
         labels = (("__name__", "temp"), ("host", "a"))
         hot = LabelledSamples((LabelledSeries(labels, ((now, 0.95),)),))
         assert client.report(hot).refused == ()
-        # The alert can't go out: Refusing. Told before the next acknowledgement at the latest.
+        # Nobody delivers yet: the alert is owed, which is told before the next
+        # acknowledgement at the latest. That is no problem until somebody reports one.
         client.report(NO_FACTS)
-        assert [p.problem.kind for p in client.problems.values()] == ["delivery_failed"]
+        assert client.owed is not None
+        assert client.owed.count == 1
+        assert client.problems == {}
 
     signals.handlers[number](number, None)
     assert serving.result(10) == 0
     # The store and the medium are closed: the directory is free, and holds the sample.
     with (
         DiskMedium(data, base_of) as medium,
-        open_store(medium, load_config(config), Refusing()) as store,
+        open_store(medium, load_config(config)) as store,
     ):
         assert [
             (dict(labels.pairs), sample.timestamp) for _, labels, sample in store.latest({})
         ] == [({"__name__": "temp", "host": "a"}, now)]
+        assert [NotificationName.of(owed).check for owed in store.owed] == ["hot"]
 
 
 def test_ingest_says_it_listens_once_its_signal_handlers_are_there(
@@ -1172,7 +1176,7 @@ def test_ingest_compacts_what_the_last_run_left(
     (config / "shard.json").write_text(json.dumps({"segment_size": 1024}))
     with (
         DiskMedium(data, base_of) as medium,
-        open_store(medium, load_config(config), Refusing()) as store,
+        open_store(medium, load_config(config)) as store,
     ):
         now = int(time.time() * 1000)
         for t in range(100):
@@ -1206,16 +1210,13 @@ def test_ingest_end_to_end(config: Path, data: Path, gateway: Gateway) -> None:
         code, before = gateway.status()
     finally:
         first.kill9()
-    # h4 (0.9) is not above the threshold, h5 (1.0) is: one alert, which
-    # Refusing never delivers.
-    assert code == 503
-    assert [p["kind"] for p in before["problems"]] == ["delivery_failed"]
+    # h4 (0.9) is not above the threshold, h5 (1.0) is: one alert, which nobody
+    # delivers. That is no problem until somebody reports that it failed.
+    assert (code, before) == (200, {"status": "ok", "problems": []})
 
     second = IngestProcess(config, data, gateway.path)
     try:
-        code, after = gateway.status()
-        assert code == 503
-        assert after == before
+        assert gateway.status() == (code, before)
     finally:
         exit_code = second.terminate()
     assert exit_code == 0
@@ -1223,15 +1224,15 @@ def test_ingest_end_to_end(config: Path, data: Path, gateway: Gateway) -> None:
 
     with (
         DiskMedium(data, base_of) as medium,
-        open_store(medium, load_config(config), Refusing()) as store,
+        open_store(medium, load_config(config)) as store,
     ):
         found = {
             (dict(labels.pairs)["host"], s.timestamp, s.value) for _, labels, s in store.latest({})
         }
         assert found == {(labels["host"], timestamp, value) for labels, timestamp, value in sent}
         assert len(store.owed) == 1
-    [failing] = [r.lsn for r in disk_events(data) if isinstance(r.event, DeliveryFailed)]
-    assert after["problems"][0]["since"]["lsn"] == failing
+    kinds = (Delivered, DeliveryFailed, DeliveryRestored)
+    assert [r for r in disk_events(data) if isinstance(r.event, kinds)] == []
 
 
 @pytest.mark.process

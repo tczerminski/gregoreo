@@ -197,7 +197,7 @@ def test_a_check_fires_from_prometheus_samples(
     eventually(lambda: gregoreo.acked_values(GAUGE) == {0.0}, what="the gauge at 0")
 
     def states() -> list[Alert.State]:
-        return [n.to_state for n in gregoreo.notifier.sent if n.check == "hot"]
+        return [n.to_state for n in gregoreo.receiver.sent if n.check == "hot"]
 
     metrics_target.gauge = 5.0
     eventually(lambda: states() == [Alert.State.FIRING], what="FIRING delivered")

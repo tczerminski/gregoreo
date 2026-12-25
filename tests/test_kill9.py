@@ -53,7 +53,15 @@ from gregoreo.facts.domain.checks import SeriesPhase, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.phases import Window
 from tests.background import in_background
 from tests.ingest_process import Gateway, IngestProcess
-from tests.kill_rule import ANSWER_S, CHECK, check, recovered, sent_batches, write_config
+from tests.kill_rule import (
+    ANSWER_S,
+    CHECK,
+    check,
+    owed_and_well,
+    recovered,
+    sent_batches,
+    write_config,
+)
 from tests.stores import disk_events, holds
 
 KILLS = 20
@@ -196,14 +204,13 @@ def test_kill9_at_random_points_recovers(tmp_path: Path, gateway: Gateway) -> No
 
     final = IngestProcess(config, data, gateway.path)
     try:
-        # 503: the check fired and its alerts are owed, Refusing can't
-        # send them. Asked of /status, not of the log: the DeliveryFailed
-        # fact is written once, when the outage starts, and the TTL deletes
-        # its segment long before the last kill; the state carries on in
-        # every snapshot since.
-        code, body = gateway.status()
-        assert code == 503
-        assert [p["kind"] for p in body["problems"]] == ["delivery_failed"]
+        # The check fired, and nobody reports a delivery: its alert is owed. The TTL
+        # deleted the segment it fired in long before the last kill, so only the
+        # snapshots, one at each roll since, say so.
+        owed = owed_and_well(gateway)
+        oldest_segment = min(int(path.name[:20]) for path in (data / "wal").iterdir())
+        assert owed.count > 0
+        assert owed.oldest < oldest_segment
     finally:
         exit_code = final.terminate()
     assert exit_code == 0
