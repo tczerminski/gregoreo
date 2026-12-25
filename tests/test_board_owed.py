@@ -165,6 +165,12 @@ def says_nothing_of_owed(page: Node) -> bool:
     return lines == [] and page.having("data-overdue") == []
 
 
+def whole_oldest(page: Node) -> str | None:
+    """The oldest's check and group as the overdue banner's tooltip has them, None without one."""
+    banner = one(page.having("data-overdue"), "overdue banners")
+    return of_class(banner, "err").attrs.get("title")
+
+
 # --- the model ------------------------------------------------------------------------------
 
 
@@ -439,6 +445,7 @@ def test_a_removed_check_s_closing_names_no_group() -> None:
     assert quiet_line(page_of(REMOVED)) == ("1", "1 notification owed", "/checks/cpu")
     page = page_of(REMOVED, Overdue(3, WALL))
     assert overdue_banner(page) == ("1", "oldest: cpu", ("/checks/cpu", "LSN 3"))
+    assert whole_oldest(page) is None  # nothing of it can be cut
 
 
 def test_a_decision_with_no_episode_links_to_its_check_and_keeps_its_group() -> None:
@@ -454,13 +461,15 @@ def test_a_check_of_one_group_says_so() -> None:
     page = page_of((*QUIET, firing(2, group=Labels.of({}))), Overdue(2, WALL))
     _, oldest, (href, _) = overdue_banner(page)
     assert oldest == "oldest: cpu · (one group)"
+    assert whole_oldest(page) == "cpu · (one group)"
     assert href.startswith("/alerts/cpu/")
 
 
-def test_a_long_group_is_cut_as_on_the_rows() -> None:
+def test_a_long_group_is_cut_as_on_the_rows_and_whole_in_the_title() -> None:
     group = Labels.of({"pod": "0123456789abcdef"})
     page = page_of((*QUIET, firing(2, group=group)), Overdue(2, WALL))
     assert overdue_banner(page)[1] == "oldest: cpu · pod=0123…"
+    assert whole_oldest(page) == "cpu · pod=0123456789abcdef"
     [row] = page.by_id("open-alerts").having("data-sent")
     assert row.tagged("a")[0].text() == "cpu · pod=0123…"
 
@@ -497,6 +506,7 @@ def test_hostile_names_stay_text_in_the_line_and_the_banner(name: str, value: st
             for word in (None, Overdue(lsn, WALL))
         ]
 
+    titles = []
     for html, plain in zip(pages(name, value), pages("plain", "x"), strict=True):
         assert_html_whole(html)
         assert structure(html).tags == structure(plain).tags
@@ -505,6 +515,9 @@ def test_hostile_names_stay_text_in_the_line_and_the_banner(name: str, value: st
         if "data-overdue" in last.attrs:
             [said] = of_class(last, "err").children
             assert said.startswith(f"oldest: {name}")
+            titles.append(whole_oldest(tree(html)))
+    # The alert's, then the removed check's closing, which has no group.
+    assert titles == [f"{name} · host={value}", None]
 
 
 # --- the stream -----------------------------------------------------------------------------
