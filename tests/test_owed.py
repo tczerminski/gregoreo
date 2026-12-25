@@ -12,9 +12,12 @@ summary, and what it does next.
 """
 
 import dataclasses
+import re
 from collections.abc import Callable
 from itertools import permutations
-from typing import get_args, override
+from pathlib import Path
+from time import process_time
+from typing import Any, get_args, override
 
 import pytest
 
@@ -32,6 +35,7 @@ from tests.audit_entries import config, delivered, delivery, firing, fold, phase
 from tests.page_tools import EVERY_KIND
 from tests.traced_memory import traced_peak
 
+OWED_DOC = Path(__file__).resolve().parent.parent / "gregoreo/facts/docs/owed.md"
 A = Labels.of({"host": "a"})
 B = Labels.of({"host": "b"})
 EMPTY = Labels(())  # the one group of a check with no `independent_by`: a real group
@@ -93,6 +97,7 @@ def test_a_name_is_a_value_and_each_of_its_fields_tells_two_apart() -> None:
         NotificationName("cpu", "a1", A, 11),
     ]
     assert len({name, *others}) == 7
+    assert not hasattr(name, "__dict__")  # one is kept for each notification owed
     for field in dataclasses.fields(name):
         with pytest.raises(dataclasses.FrozenInstanceError):
             setattr(name, field.name, getattr(name, field.name))
@@ -200,6 +205,12 @@ def test_a_changed_check_closes_the_old_version_and_announces_the_new_at_one_lsn
     assert names(owed) == [closing(40), cpu(40, A, "a2")]
 
 
+def test_a_closing_supersedes_what_came_before_it_at_its_own_lsn() -> None:
+    # No store decides both at one LSN. Were one to, "before" is as the facts arrive.
+    owed = owing(cpu(40), closing(40), cpu(40, B))
+    assert names(owed) == [closing(40), cpu(40, B)]
+
+
 def test_a_closing_with_nothing_to_supersede_is_owed() -> None:
     # A receiver may hold an alert that was delivered long ago.
     owed = owing(cpu(10))
@@ -273,8 +284,10 @@ def _all_it_says(owed: Owed[str]) -> list[object]:
 )
 def test_a_delivery_of_what_is_not_owed_is_refused(name: NotificationName) -> None:
     owed = _some_history()
-    with pytest.raises(NotOwed):
+    with pytest.raises(NotOwed) as refused:
         owed.deliver(name)
+    assert isinstance(refused.value, ValueError)  # as every refusal of the machine
+    assert f"{name} is not owed" in str(refused.value)
     assert _all_it_says(owed) == _all_it_says(_some_history())
 
 
@@ -283,6 +296,7 @@ def test_a_delivery_of_what_is_not_owed_is_refused(name: NotificationName) -> No
     [
         (cpu(20), "already owed"),
         (closing(20, "disk", "c1"), "already owed"),
+        (cpu(10), "already owed"),  # below the newest too: the reason that says more
         (cpu(19), "below"),
         (cpu(19, B), "below"),
         # A closing refused too late would have superseded cpu's two by then.
@@ -292,6 +306,7 @@ def test_a_delivery_of_what_is_not_owed_is_refused(name: NotificationName) -> No
     ids=[
         "owed already",
         "a closing owed already",
+        "owed already and below the newest",
         "below the newest",
         "below the newest, another group",
         "a closing below the newest",
@@ -300,8 +315,9 @@ def test_a_delivery_of_what_is_not_owed_is_refused(name: NotificationName) -> No
 )
 def test_a_decision_out_of_its_place_is_refused(name: NotificationName, why: str) -> None:
     owed = _some_history()
-    with pytest.raises(ValueError, match=why):
+    with pytest.raises(ValueError, match=why) as refused:
         owed.decide(name, "refused")
+    assert str(name) in str(refused.value)
     assert _all_it_says(owed) == _all_it_says(_some_history())
 
 
@@ -314,6 +330,15 @@ def test_the_newest_decided_is_known_when_nothing_is_owed() -> None:
     assert owed.summary() == Owed.Summary(1, 20)
 
 
+def test_a_settled_name_decided_again_is_owed_again() -> None:
+    # What is settled is forgotten, so this is no refusal. No log does it: a fact is
+    # applied once, and no two notifications share a name.
+    owed = owing(cpu(20))
+    owed.deliver(cpu(20))
+    owed.decide(cpu(20), "again")
+    assert list(owed) == [(cpu(20), "again")]
+
+
 # --- the machine's table --------------------------------------------------------------------
 
 
@@ -324,11 +349,30 @@ def test_a_notification_is_decided_once_and_settled_once() -> None:
         (state.OWED, event.DELIVERED): state.DELIVERED,
         (state.OWED, event.SUPERSEDED): state.SUPERSEDED,
     }
+    table: Any = Owed.TRANSITIONS
+    with pytest.raises(TypeError):  # one table for every `Owed`: nobody adds a row
+        table[state.DELIVERED, event.DELIVERED] = state.DELIVERED
     # Two of the three states are final: no row leaves them.
     assert set(state) - {before for before, _ in Owed.TRANSITIONS} == {
         state.DELIVERED,
         state.SUPERSEDED,
     }
+
+
+def test_the_diagram_draws_exactly_the_table() -> None:
+    [diagram] = re.findall(r"```mermaid\n(.*?)```", OWED_DOC.read_text("utf-8"), flags=re.DOTALL)
+    head, *lines = [line.strip() for line in diagram.splitlines()]
+    assert head == "stateDiagram-v2"
+    drawn = []
+    for line in lines:  # only `A --> B : EVENT`, with `[*]` for the start
+        edge = re.fullmatch(r"(\[\*\]|\w+) --> (\w+) : (\w+)", line)
+        assert edge is not None, line
+        drawn.append(edge.groups())
+    table = [
+        ("[*]" if before is None else before.name, after.name, happened.name)
+        for (before, happened), after in Owed.TRANSITIONS.items()
+    ]
+    assert sorted(drawn) == sorted(table)
 
 
 def test_a_summary_is_a_value() -> None:
@@ -391,6 +435,12 @@ def test_a_resolved_alert_in_the_audit_is_owed_as_one_that_fired() -> None:
         audited(owed, entry, lambda told: f"{told.check} at {told.lsn}")
     assert list(owed) == [(cpu(10), "cpu at 10"), (cpu(20), "cpu at 20")]
     assert owed.summary() == Owed.Summary(2, 10)
+
+
+def test_a_delivered_that_names_no_notification_settles_none() -> None:
+    owed = owing(cpu(10))
+    audited(owed, delivered(11, up_to=10), str)
+    assert names(owed) == [cpu(10)]
 
 
 # Every kind of entry but the three that move what is owed. PhaseEntry is no row of
@@ -486,6 +536,31 @@ def test_ten_thousand_notifications_are_settled_with_no_scan_of_what_is_owed(
     few = asked(1_000, 1_000_000)
     assert few >= 1_000, "the names are not asked through what counts"
     asked(10_000, 11 * few)
+
+
+def test_the_oldest_is_found_at_once_after_a_backlog_was_delivered() -> None:
+    # Timed, as the walk this guards against is inside the interpreter, where nothing can
+    # be counted: a `dict` finds its first entry by walking over the gaps the deleted ones
+    # left. Against another `Owed` in the same process, so the machine does not matter:
+    # a walk over 10,000 gaps makes it some 11 times slower, and the bound is 3.
+    owed, small = Owed[int](), owing(cpu(0))
+    backlog = [cpu(i) for i in range(10_001)]
+    for name in backlog:
+        owed.decide(name, name.lsn)
+    for name in backlog[:-1]:
+        owed.deliver(name)
+
+    def fastest(summary: Callable[[], Owed.Summary]) -> float:
+        def once() -> float:
+            start = process_time()
+            for _ in range(500):
+                summary()
+            return process_time() - start
+
+        return min(once() for _ in range(7))
+
+    assert owed.summary() == Owed.Summary(1, 10_000)
+    assert fastest(owed.summary) < 3 * fastest(small.summary)
 
 
 def test_what_is_settled_is_forgotten() -> None:
