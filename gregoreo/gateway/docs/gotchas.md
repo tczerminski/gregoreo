@@ -239,7 +239,7 @@ in the root [gotchas](../../../docs/gotchas.md).
   leaves the log untouched. A connect does not wait for `ingest` to accept it, and the
   kernel takes the frame, so nothing tells the gateway that nobody reads yet.
 - **Where:** `PortConnection` in
-  `gregoreo/gateway/adapters/port/port_connection.py`, ADR
+  `gregoreo/facts/infrastructure/port_connection.py`, ADR
   [0080](../../../docs/adr/0080-the-gateway.md), ADR
   [0079](../../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md) ("The socket's
   file").

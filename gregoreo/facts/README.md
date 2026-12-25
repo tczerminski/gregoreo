@@ -3,7 +3,8 @@
 The language every gregoreo process shares (ADR 0065). It is not a process:
 nothing runs here on its own. `domain/` is pure: nothing there reads a
 clock, a file or a socket. `infrastructure/` holds the shared formats and
-the log, so it reads and writes files, and nothing else here does.
+the log, so it reads and writes files, and the client's socket of the ingest port.
+Nothing else here does.
 `ingest`, `query`, `compact`, `deliver` and `gateway` each keep their own model and
 share only what is in this package.
 
@@ -27,8 +28,9 @@ share only what is in this package.
   `FilesCheck`, the files held to what the replay said; over
   `segments.py`, `catalog.py` and `log_checks.py`; and `layout_read.py`),
   and the audit's follower with its second look (`audit_follower.py`,
-  `second_look.py`), and the bytes of the ingest port's frames, both ways
-  (`port_codec.py`). Which file holds which format:
+  `second_look.py`), the bytes of the ingest port's frames, both ways
+  (`port_codec.py`), and the socket its two clients, the gateway and `deliver`,
+  report on (`port_connection.py`). Which file holds which format:
   [formats.md](docs/formats.md).
 - `docs/`: the series phase machine drawn as marble diagrams
   ([checks.md](docs/checks.md), run as tests by

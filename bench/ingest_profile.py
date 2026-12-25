@@ -73,6 +73,7 @@ from bench.remote_write_client import encode_write_request, received_headers
 from gregoreo.facts.domain.port import (
     Acknowledged,
     Block,
+    FromIngest,
     LabelledSamples,
     LabelledSeries,
     Samples,
@@ -90,7 +91,7 @@ from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.gateway.adapters.http.http_gateway import decode_write_request
 from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.gateway.application.ingest_stream import Accepted, IngestStream
-from gregoreo.gateway.application.ports import Connection, FromIngest
+from gregoreo.gateway.application.ports import Connection
 from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.port.port_server import PortServer
 from gregoreo.ingest.application.config import (

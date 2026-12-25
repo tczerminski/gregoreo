@@ -1,7 +1,13 @@
-"""The gateway's connection to `ingest`: a Unix domain socket that carries whole frames.
+"""A client's connection to `ingest`: a Unix domain socket that carries whole frames.
 
 gregoreo/facts/docs/port.md, "Connection" and "Frames", is what it follows; the bytes of a
 frame are port_codec.py's.
+
+It is here because two processes are clients, the gateway and `deliver`, and a process
+imports nothing of another. Options were a copy in each (two readings of one page), a client
+here that also counts facts and checks acknowledgements (the gateway's exchange is about ids
+and `deliver`'s about names, so it would serve each with the other's half) or the socket
+alone (this). Cost: the few lines of an exchange are alike in two places.
 """
 
 import select
@@ -10,9 +16,14 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from gregoreo.facts.domain.port import LabelledSamples, Samples
+from gregoreo.facts.domain.port import (
+    FromIngest,
+    LabelledSamples,
+    ReportedDelivered,
+    ReportedDeliveryFailed,
+    Samples,
+)
 from gregoreo.facts.infrastructure.port_codec import OPENING, decode_told, encode, head
-from gregoreo.gateway.application.ports import FromIngest
 
 _HEAD_SIZE = 8
 
@@ -35,7 +46,9 @@ class PortConnection:
         self._clock = clock
         self._deadline = clock() + timeout
 
-    def send(self, frame: Samples | LabelledSamples) -> bool:
+    def send(
+        self, frame: Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed
+    ) -> bool:
         """Send the whole frame, and start its deadline; False if `ingest` is gone.
 
         A send at a time and not `sendall`, which reads the machine's clock and not this one.

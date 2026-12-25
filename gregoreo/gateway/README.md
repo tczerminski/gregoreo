@@ -80,7 +80,7 @@ flowchart LR
     A --> D
     A --> P
   end
-  C["adapters/port: PortConnection<br/>(a Unix domain socket)"] -. implements .-> P
+  C["facts' infrastructure: PortConnection<br/>(a Unix domain socket)"] -. implements .-> P
   C --> I[ingest]
   S([senders, monitors]) --> H["adapters/http: GatewayServer, serve"]
   H --> A
@@ -94,8 +94,9 @@ flowchart LR
   request, `state` asks how `ingest` is. What holds only as long as one connection does
   (the ids, the count of facts, the state told) is in the inner `Stream`. The `OwedWatch` is
   outside it, as a restart of `ingest` delivers nothing.
-- `application/ports.py`: `Connection` and `Connect`, the port the application owns.
-- `adapters/port/port_connection.py`: `PortConnection`, the socket.
+- `application/ports.py`: `Connection` and `Connect`, the port the application owns. The socket
+  behind it is `PortConnection` in `facts/infrastructure/port_connection.py`, which `deliver`
+  uses too.
 - `adapters/http/`: `http_gateway.py`, the server, its loop, the limits and the answer to
   an outcome; `remote_write.py` and `snappy.py`, the decoders;
   `text_format.py`; `status.py`, the body of `/status`.
@@ -136,7 +137,7 @@ its own observation, which [starts again with it](docs/gotchas.md#the-60-seconds
 ## Ports and adapters
 
 - In: `IngestStream.settle` and `IngestStream.state`, called by the HTTP adapter.
-- Out: `Connection`, implemented by `PortConnection`.
+- Out: `Connection`, implemented by facts' `PortConnection`.
 
 What becomes of a request, and its HTTP status:
 

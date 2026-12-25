@@ -185,3 +185,6 @@ type Frame = (
     | ProblemClosed
     | Owed.Summary
 )
+
+# What `ingest` may say. A client's own frames are none of it.
+type FromIngest = Acknowledged | StreamEnded | ProblemOpen | ProblemClosed | Owed.Summary
