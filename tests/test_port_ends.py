@@ -316,7 +316,7 @@ def test_an_accept_that_fails_ends_nothing(path: Path) -> None:
 def test_what_the_store_raises_leaves_the_server_and_nobody_is_told(
     path: Path, error: Exception
 ) -> None:
-    # It ends the process (http_ingest.log_failure_exits). An OSError of the log
+    # It ends the process (serving.log_failure_exits). An OSError of the log
     # must not pass for one of a socket, which costs its own connection only.
     with port_store() as store, Loop(store, path) as loop:
         client = loop.raw(OPENING + encode(labelled(1, "a")))

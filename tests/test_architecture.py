@@ -866,10 +866,10 @@ def test_an_application_imports_no_module_beside_its_layers(
 
 
 def test_an_application_imports_no_adapter_of_its_own(tmp_path: Path) -> None:
-    source = "from gregoreo.ingest.adapters.remote_write import x\n"
+    source = "from gregoreo.ingest.adapters.port import x\n"
     assert _lines(tmp_path, {"gregoreo/ingest/application/a.py": source}) == [
-        _import("gregoreo.ingest.application.a", "gregoreo.ingest.adapters.remote_write", 5),
-        _import("gregoreo.ingest.application.a", "gregoreo.ingest.adapters.remote_write", 6),
+        _import("gregoreo.ingest.application.a", "gregoreo.ingest.adapters.port", 5),
+        _import("gregoreo.ingest.application.a", "gregoreo.ingest.adapters.port", 6),
     ]
 
 
@@ -1011,9 +1011,9 @@ def test_an_adapter_imports_no_other_adapter(tmp_path: Path) -> None:
 
 
 def test_only_an_adapter_imports_another_library_and_only_lazily(tmp_path: Path) -> None:
-    adapter = "gregoreo/ingest/adapters/remote_write/a.py"
+    adapter = "gregoreo/ingest/adapters/port/a.py"
     assert _lines(tmp_path, {adapter: "import requests\n"}) == [
-        _import("gregoreo.ingest.adapters.remote_write.a", "requests", 8)
+        _import("gregoreo.ingest.adapters.port.a", "requests", 8)
     ]
     assert _lines(tmp_path, {adapter: "def f():\n    import requests\n"}) == []
     lazy = "def f():\n    import requests\n"

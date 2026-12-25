@@ -21,7 +21,6 @@ import zlib
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from compression import zstd
 from email.message import Message
-from types import ModuleType
 from typing import Any, Protocol, override
 
 import pytest
@@ -163,15 +162,10 @@ from gregoreo.facts.infrastructure.wal import (
     encode_record,
     parse_records,
 )
-from gregoreo.gateway.adapters.http import http_gateway, text_format
-from gregoreo.gateway.adapters.http import remote_write as gateway_codec
-from gregoreo.gateway.adapters.http import snappy as gateway_snappy
+from gregoreo.gateway.adapters.http import http_gateway, snappy, text_format
+from gregoreo.gateway.adapters.http import remote_write as codec
 from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.gateway.domain.packing import ReportedSample
-from gregoreo.ingest.adapters.remote_write import http_ingest
-from gregoreo.ingest.adapters.remote_write import remote_write as ingest_codec
-from gregoreo.ingest.adapters.remote_write import snappy as ingest_snappy
-from gregoreo.ingest.adapters.remote_write.http_ingest import TextParser
 from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.domain.label_rules import normalize_labels
 from gregoreo.query import open_live_shard
@@ -2321,11 +2315,8 @@ def test_any_audit_header_decodes_exactly_or_is_corruption(payload: bytes, rtype
     assert (rtype, encode_audit_header(log_id)) == (RecordType.AUDIT_HEADER, payload)
 
 
-@pytest.mark.parametrize("snappy", [ingest_snappy, gateway_snappy], ids=["ingest", "gateway"])
 @given(block=st.binary(max_size=64), limit=st.integers(0, 4096))
-def test_any_snappy_block_decodes_or_is_refused(
-    snappy: ModuleType, block: bytes, limit: int
-) -> None:
+def test_any_snappy_block_decodes_or_is_refused(block: bytes, limit: int) -> None:
     # Nothing but bytes within the limit or a SnappyError: the body is the network's.
     try:
         out = snappy.decompress(block, limit)
@@ -2344,13 +2335,8 @@ _WRITE_SERIES = st.builds(
 )
 
 
-# The gateway's decoder is a copy of `ingest`'s: each is held by itself.
-_CODECS = pytest.mark.parametrize("codec", [ingest_codec, gateway_codec], ids=["ingest", "gateway"])
-
-
-@_CODECS
 @given(data=st.binary(max_size=256))
-def test_any_write_request_decodes_or_is_refused(codec: ModuleType, data: bytes) -> None:
+def test_any_write_request_decodes_or_is_refused(data: bytes) -> None:
     # A list of series or a ProtobufError: the body is the network's.
     try:
         series = codec.decode(data)
@@ -2359,10 +2345,9 @@ def test_any_write_request_decodes_or_is_refused(codec: ModuleType, data: bytes)
     assert isinstance(series, list)
 
 
-@_CODECS
 @given(series=st.lists(_WRITE_SERIES, max_size=3), data=st.data())
 def test_a_damaged_write_request_decodes_or_is_refused(
-    codec: ModuleType, series: list[TimeSeries], data: st.DataObject
+    series: list[TimeSeries], data: st.DataObject
 ) -> None:
     # Random bytes rarely get past the first tag; damage to a valid body reaches the nested parsers.
     body = bytearray(encode_write_request(series, snappy=False))
@@ -2374,18 +2359,15 @@ def test_a_damaged_write_request_decodes_or_is_refused(
         codec.decode(bytes(body))
 
 
-_BODIES = pytest.mark.parametrize("adapter", [http_ingest, http_gateway], ids=["ingest", "gateway"])
-
-
-def _decodes_or_is_refused_as_encoded(adapter: ModuleType, body: bytes, encoding: str) -> None:
+def _decodes_or_is_refused_as_encoded(body: bytes, encoding: str) -> None:
     """The handler's contract for one body: samples, or Refused with 400/413; never anything else."""
     headers = Message()
     headers["Content-Type"] = "application/x-protobuf"
     headers["Content-Encoding"] = encoding
     status = None
     try:
-        adapter.decode_write_request(headers, body)
-    except adapter.Refused as refused:
+        http_gateway.decode_write_request(headers, body)
+    except http_gateway.Refused as refused:
         status = refused.status
     # 4xx only: a 5xx would be retried by the sender for ever (ADR 0033).
     assert status in (None, 400, 413)
@@ -2394,19 +2376,15 @@ def _decodes_or_is_refused_as_encoded(adapter: ModuleType, body: bytes, encoding
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 
 
-@_BODIES
 @given(data=st.binary(max_size=256), with_magic=st.booleans())
-def test_any_bytes_as_zstd_decode_or_are_refused(
-    adapter: ModuleType, data: bytes, *, with_magic: bool
-) -> None:
+def test_any_bytes_as_zstd_decode_or_are_refused(data: bytes, *, with_magic: bool) -> None:
     # Random bytes are nearly always refused at the header; the magic gets some past it.
-    _decodes_or_is_refused_as_encoded(adapter, (_ZSTD_MAGIC if with_magic else b"") + data, "zstd")
+    _decodes_or_is_refused_as_encoded((_ZSTD_MAGIC if with_magic else b"") + data, "zstd")
 
 
-@_BODIES
 @given(series=st.lists(_WRITE_SERIES, max_size=3), checksum=st.booleans(), data=st.data())
 def test_a_damaged_zstd_frame_decodes_or_is_refused(
-    adapter: ModuleType, series: list[TimeSeries], *, checksum: bool, data: st.DataObject
+    series: list[TimeSeries], *, checksum: bool, data: st.DataObject
 ) -> None:
     # Damage to a valid frame reaches the block decoder and the protobuf parsers under it.
     frame = bytearray(
@@ -2418,7 +2396,7 @@ def test_a_damaged_zstd_frame_decodes_or_is_refused(
         frame[data.draw(st.integers(0, len(frame) - 1))] = data.draw(st.integers(0, 255))
     del frame[data.draw(st.integers(0, len(frame))) :]
     frame += data.draw(st.binary(max_size=8))
-    _decodes_or_is_refused_as_encoded(adapter, bytes(frame), "zstd")
+    _decodes_or_is_refused_as_encoded(bytes(frame), "zstd")
 
 
 @given(_U64, _LEADER_CHANGES, _LABELS, st.integers(0, 2**64 - 1))
@@ -2435,10 +2413,8 @@ def test_a_scraping_leader_entry_keeps_any_value_bit_for_bit(
     assert struct.pack("<d", back.sample.value) == struct.pack("<d", value)
 
 
-# The text parser (docs/adr/0024: every decoder is fuzzed). Its line errors
-# are its own error list; `parse` itself never raises, and what it returns
-# obeys the one label rule (ADR 0037). Built lines mix valid and damaged
-# pieces so the strategy reaches the label-pair loop, not only the first check.
+# The text format's lines (docs/adr/0024: every decoder is fuzzed). They mix valid and
+# damaged pieces so the strategy reaches the label-pair loop, not only the first check.
 _TEXT_NAME = st.sampled_from(["m", "__name__", "a", "b", "", "9x", "a-b", "é"])
 _TEXT_VALUE = st.sampled_from(["", "1", "x", '\\"', "\\n", "\\", "a b", "}", "{", ","])
 _TEXT_PAIR = st.builds(lambda n, v: f'{n}="{v}"', _TEXT_NAME, _TEXT_VALUE) | st.sampled_from(
@@ -2460,44 +2436,6 @@ _TEXT_LINE = st.builds(
     _TEXT_NUMBER,
     st.sampled_from(["", "", "1000", "-5", "1.5", "z"]),
 ) | st.sampled_from(["", "# c", "   "])
-_TEXT_BODY = st.lists(_TEXT_LINE, max_size=6).map("\n".join) | st.text(max_size=80)
-
-
-def _same(
-    parsed: tuple[list[tuple[dict[str, str], int, float]], list[str]],
-) -> tuple[list[tuple[dict[str, str], int, str]], list[str]]:
-    # repr, as NaN != NaN: a parse of `NaN` twice is the same, not unequal.
-    samples, errors = parsed
-    return [(dict(lb), ts, repr(v)) for lb, ts, v in samples], errors
-
-
-def _check_text_samples(samples: list[tuple[dict[str, str], int, float]]) -> None:
-    for labels, _, _ in samples:
-        assert "__name__" in labels
-        assert all(labels.values())  # no empty value
-        assert normalize_labels(labels.items()) == labels  # already normalized
-
-
-@settings(deadline=None, max_examples=200)
-@given(_TEXT_BODY, st.integers(0, 2**63 - 1))
-def test_the_text_parser_never_raises_and_returns_normalized_labels(body: str, now_ms: int) -> None:
-    samples, errors = TextParser().parse(body, now_ms)
-    _check_text_samples(samples)
-    assert all(e.startswith("line ") for e in errors)
-    # A second parser with a cold cache agrees with the first.
-    assert _same(TextParser().parse(body, now_ms)) == _same((samples, errors))
-
-
-@settings(deadline=None, max_examples=200)
-@given(_TEXT_BODY, st.integers(0, 2**63 - 1))
-def test_the_text_parser_gives_the_same_with_a_warm_cache(body: str, now_ms: int) -> None:
-    parser = TextParser()
-    first = parser.parse(body, now_ms)
-    assert _same(parser.parse(body, now_ms)) == _same(first)  # the second parse hits the cache
-    # A cache too small to hold anything (the other branch) agrees as well.
-    assert _same(TextParser(max_cached=0).parse(body, now_ms)) == _same(first)
-
-
 # The text format as the gateway reads it (docs/adr/0080): bytes, not text. Beside the
 # lines above, what Python takes for a blank or a number and Prometheus does not, and
 # bytes that are no UTF-8.

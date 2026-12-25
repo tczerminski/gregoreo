@@ -3,7 +3,7 @@
 tests/test_architecture.py holds that nothing under `gregoreo/ingest/`
 imports threads; this counts those the running process has, whoever started
 them (`Threads:` in /proc/<pid>/status). The loop itself is
-tests/test_serve_loop.py's; here are its ends that only a process has: the
+tests/test_ingest_loop.py's; here are its ends that only a process has: the
 exit codes, signals, a disk that fails.
 
 The samples come from clients of the port: `ingest` has as many connections at once as
@@ -18,7 +18,6 @@ import errno
 import functools
 import os
 import signal
-import socket
 import sys
 import time
 from collections.abc import Iterator
@@ -29,11 +28,10 @@ import pytest
 
 from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.infrastructure.disk_medium import FileOps
-from gregoreo.ingest.adapters.remote_write.http_ingest import PATH
 from tests.background import in_background
 from tests.ingest_process import Gateway, IngestProcess, series
 from tests.port_client import PortClient, labelled, socket_directory
-from tests.proc import WAIT, sockets, status, threads, until
+from tests.proc import WAIT, status, threads, until
 from tests.stores import disk_events
 
 pytestmark = pytest.mark.process
@@ -147,30 +145,6 @@ def test_a_signal_while_idle_exits_0(
         _send(client, "a", 1)
     assert ingest.terminate(number) == 0, "".join(ingest.lines)
     assert _values(tmp_path / "data") == {1.0}
-
-
-@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
-def test_a_signal_in_the_middle_of_a_body_lets_the_request_finish_and_exits_0(
-    ingest: IngestProcess, tmp_path: Path, number: signal.Signals
-) -> None:
-    host, port = ingest.listening().split(":")  # its own HTTP
-    pid, idle = ingest.proc.pid, sockets(ingest.proc.pid)
-    body = b'load{i="1"} 1\nload{i="2"} 2\n'  # stamped by ingest: now
-    with socket.create_connection((host, int(port)), timeout=WAIT) as client:
-        client.sendall(
-            f"POST {PATH} HTTP/1.0\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body[:20]
-        )
-        until(lambda: sockets(ingest.proc.pid) > idle, "the request accepted")
-        until(lambda: status(pid, "State") == "S", "ingest waiting for the rest")
-        waits = int(status(pid, "voluntary_ctxt_switches"))
-        ingest.proc.send_signal(number)
-        # It waits again: the signal's handler has run, and the request holds the stop.
-        until(lambda: int(status(pid, "voluntary_ctxt_switches")) > waits, "the signal handled")
-        assert threads(ingest.proc.pid) == 1  # a stop starts no thread either
-        client.sendall(body[20:])
-        assert b" 204 " in b"".join(iter(lambda: client.recv(4096), b""))
-    assert ingest.proc.wait(WAIT) == 0
-    assert _values(tmp_path / "data") == {1.0, 2.0}
 
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])

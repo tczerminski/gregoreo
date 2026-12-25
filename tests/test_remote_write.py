@@ -4,26 +4,19 @@
 with it, and the decoder here must read back exactly what was put in
 (docs/adr/0033). Every refusal has a hand-written input with its own `match=`
 text, so the branch coverage does not lean on the fuzz test (docs/adr/0024).
-
-Each test runs on `ingest`'s decoder and on the gateway's, which is a copy: a process
-imports no other's modules (docs/adr/0065), so nothing else holds the two together. The
-reference gives the gateway's `TimeSeries`, and two classes are never equal, so where the
-two meet they are compared as tuples.
 """
 
 import math
 import struct
 from dataclasses import astuple
-from types import ModuleType
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from gregoreo.gateway.adapters.http import remote_write as gateway_codec
+from gregoreo.gateway.adapters.http import remote_write as codec
+from gregoreo.gateway.adapters.http import snappy
 from gregoreo.gateway.adapters.http.remote_write import TimeSeries
-from gregoreo.ingest.adapters.remote_write import remote_write as ingest_codec
-from gregoreo.ingest.adapters.remote_write import snappy
 from tests.rw_reference import decode_write_request, encode_write_request
 
 _LABELS = st.lists(st.tuples(st.text(max_size=20), st.text(max_size=20)), max_size=5)
@@ -39,10 +32,6 @@ _SERIES = st.builds(
     labels=_LABELS.map(tuple),
     samples=_SAMPLES.map(tuple),
     histograms=st.integers(0, 3),
-)
-
-pytestmark = pytest.mark.parametrize(
-    "codec", [ingest_codec, gateway_codec], ids=["ingest", "gateway"]
 )
 
 
@@ -77,30 +66,30 @@ _UNKNOWN = (
 
 
 @given(st.lists(_SERIES, max_size=4))
-def test_matches_the_official_protobuf_decoder(codec: ModuleType, series: list[TimeSeries]) -> None:
+def test_matches_the_official_protobuf_decoder(series: list[TimeSeries]) -> None:
     decoded = codec.decode(encode_write_request(series, snappy=False))
     assert [*map(astuple, decoded)] == [*map(astuple, series)]
 
 
-def test_reference_encoder_snappy_body_decodes_after_decompress(codec: ModuleType) -> None:
+def test_reference_encoder_snappy_body_decodes_after_decompress() -> None:
     series = [TimeSeries((("__name__", "up"),), ((1_700_000_000_000, 1.0),), 0)]
     body = encode_write_request(series)
     [decoded] = codec.decode(snappy.decompress(body, limit=1024))
     assert astuple(decoded) == astuple(series[0])
 
 
-def test_an_empty_request_has_no_series(codec: ModuleType) -> None:
+def test_an_empty_request_has_no_series() -> None:
     assert codec.decode(b"") == []
 
 
-def test_an_absent_field_reads_as_its_default(codec: ModuleType) -> None:
+def test_an_absent_field_reads_as_its_default() -> None:
     # proto3 leaves out zero values on the wire: timestamp 0, value 0.0, "" labels
     assert codec.decode(_ld(1, _ld(1, b""))) == [codec.TimeSeries((("", ""),), (), 0)]
     sample = _ld(1, _ld(2, b""))
     assert codec.decode(sample) == [codec.TimeSeries((), ((0, 0.0),), 0)]
 
 
-def test_keeps_the_stale_marker_nan_bits_and_infinities(codec: ModuleType) -> None:
+def test_keeps_the_stale_marker_nan_bits_and_infinities() -> None:
     # Prometheus marks a stale series with one particular NaN; the bits matter.
     stale = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))[0]
     data = _ld(1, b"".join(_ld(2, _field(1, 1, _double(v))) for v in (stale, math.inf, -math.inf)))
@@ -110,7 +99,7 @@ def test_keeps_the_stale_marker_nan_bits_and_infinities(codec: ModuleType) -> No
     assert series.samples[2][1] == -math.inf
 
 
-def test_skips_unknown_fields_of_every_wire_type(codec: ModuleType) -> None:
+def test_skips_unknown_fields_of_every_wire_type() -> None:
     label = _ld(1, b"a") + _ld(2, b"b")
     sample = _field(1, 1, _double(2.5)) + _field(2, 0, _varint(7))
     series = _ld(1, label) + _ld(2, sample) + _ld(4, b"")
@@ -134,7 +123,7 @@ def test_skips_unknown_fields_of_every_wire_type(codec: ModuleType) -> None:
     assert codec.decode(_UNKNOWN + wrapped + _ld(3, b"metadata") + _UNKNOWN) == expected
 
 
-def test_accepts_fields_in_any_order(codec: ModuleType) -> None:
+def test_accepts_fields_in_any_order() -> None:
     sample = _field(2, 0, _varint(7)) + _field(1, 1, _double(2.5))  # timestamp before value
     label = _ld(2, b"b") + _ld(1, b"a")  # value before name
     data = _ld(1, _ld(2, sample) + _ld(1, label))  # samples before labels
@@ -177,14 +166,14 @@ _SAMPLE = _field(1, 1, _double(2.5)) + _field(2, 0, _varint(7))
         ),
     ],
 )
-def test_matches_the_official_parser_on_hand_built_bytes(codec: ModuleType, data: bytes) -> None:
+def test_matches_the_official_parser_on_hand_built_bytes(data: bytes) -> None:
     # The generated test above only feeds what the official encoder writes:
     # canonical order, no unknown fields, no repeats. These are bytes it
     # never writes but any parser must read, given to both.
     assert [*map(astuple, codec.decode(data))] == [*map(astuple, decode_write_request(data))]
 
 
-def test_a_singular_field_sent_twice_is_the_last_one(codec: ModuleType) -> None:
+def test_a_singular_field_sent_twice_is_the_last_one() -> None:
     # protobuf's rule for a non-repeated scalar seen twice: the last wins.
     label = _ld(1, b"x") + _ld(2, b"y") + _ld(1, b"a") + _ld(2, b"b")
     sample = _field(1, 1, _double(1.0)) + _field(2, 0, _varint(3)) + _SAMPLE
@@ -193,7 +182,7 @@ def test_a_singular_field_sent_twice_is_the_last_one(codec: ModuleType) -> None:
     ]
 
 
-def test_a_varint_may_carry_bits_past_64_which_are_dropped(codec: ModuleType) -> None:
+def test_a_varint_may_carry_bits_past_64_which_are_dropped() -> None:
     # the 10th byte holds one useful bit; protobuf's uint64 drops the rest
     all_ones = b"\xff" * 9 + b"\x7f"
     assert codec.decode(_ld(1, _ld(2, _field(2, 0, all_ones)))) == [
@@ -214,26 +203,24 @@ def test_a_varint_may_carry_bits_past_64_which_are_dropped(codec: ModuleType) ->
         (_ld(1, _ld(2, _field(2, 1, b"12345678"))), "sample timestamp has wire type 1"),
     ],
 )
-def test_refuses_the_wrong_wire_type_for_a_known_field(
-    codec: ModuleType, data: bytes, text: str
-) -> None:
+def test_refuses_the_wrong_wire_type_for_a_known_field(data: bytes, text: str) -> None:
     with pytest.raises(codec.ProtobufError, match=text):
         codec.decode(data)
 
 
-def test_refuses_a_truncated_varint(codec: ModuleType) -> None:
+def test_refuses_a_truncated_varint() -> None:
     with pytest.raises(codec.ProtobufError, match="varint is truncated"):
         codec.decode(b"\x80")  # the tag itself
     with pytest.raises(codec.ProtobufError, match="varint is truncated"):
         codec.decode(_ld(1, _ld(2, _field(2, 0, b"\x80"))))  # a value, deep inside
 
 
-def test_refuses_a_varint_over_10_bytes(codec: ModuleType) -> None:
+def test_refuses_a_varint_over_10_bytes() -> None:
     with pytest.raises(codec.ProtobufError, match="varint is longer than 10 bytes"):
         codec.decode(_field(15, 0, b"\x80" * 10 + b"\x01"))
 
 
-def test_refuses_a_length_past_the_end(codec: ModuleType) -> None:
+def test_refuses_a_length_past_the_end() -> None:
     with pytest.raises(codec.ProtobufError, match="runs past the end of its message"):
         codec.decode(_field(1, 2, _varint(5) + b"ab"))
     # and a nested one, past the end of its own message though not of the request
@@ -241,23 +228,23 @@ def test_refuses_a_length_past_the_end(codec: ModuleType) -> None:
         codec.decode(_ld(1, _field(1, 2, _varint(9))) + b"123456789")
 
 
-def test_refuses_a_huge_length_without_allocating(codec: ModuleType) -> None:
+def test_refuses_a_huge_length_without_allocating() -> None:
     with pytest.raises(codec.ProtobufError, match="runs past the end of its message"):
         codec.decode(_field(1, 2, _varint(2**63)))
 
 
 @pytest.mark.parametrize("wire_type", [1, 5])
-def test_refuses_a_truncated_fixed_width_unknown_field(codec: ModuleType, wire_type: int) -> None:
+def test_refuses_a_truncated_fixed_width_unknown_field(wire_type: int) -> None:
     with pytest.raises(codec.ProtobufError, match="runs past the end of its message"):
         codec.decode(_field(15, wire_type, b"123"))
 
 
-def test_refuses_a_truncated_double(codec: ModuleType) -> None:
+def test_refuses_a_truncated_double() -> None:
     with pytest.raises(codec.ProtobufError, match="runs past the end of its message"):
         codec.decode(_ld(1, _ld(2, _field(1, 1, b"1234567"))))
 
 
-def test_refuses_a_non_utf8_label(codec: ModuleType) -> None:
+def test_refuses_a_non_utf8_label() -> None:
     with pytest.raises(codec.ProtobufError, match="label is not valid UTF-8"):
         codec.decode(_ld(1, _ld(1, _ld(1, b"\xff\xfe"))))
     with pytest.raises(codec.ProtobufError, match="label is not valid UTF-8"):
@@ -265,13 +252,13 @@ def test_refuses_a_non_utf8_label(codec: ModuleType) -> None:
 
 
 @pytest.mark.parametrize("wire_type", [3, 4])
-def test_refuses_the_group_wire_types(codec: ModuleType, wire_type: int) -> None:
+def test_refuses_the_group_wire_types(wire_type: int) -> None:
     with pytest.raises(codec.ProtobufError, match="group wire types are not supported"):
         codec.decode(_field(15, wire_type, b""))
 
 
 @pytest.mark.parametrize("wire_type", [6, 7])
-def test_refuses_wire_types_that_do_not_exist(codec: ModuleType, wire_type: int) -> None:
+def test_refuses_wire_types_that_do_not_exist(wire_type: int) -> None:
     with pytest.raises(codec.ProtobufError, match=f"wire type {wire_type} does not exist"):
         codec.decode(_field(15, wire_type, b""))
 
@@ -285,11 +272,11 @@ def test_refuses_wire_types_that_do_not_exist(codec: ModuleType, wire_type: int)
         _ld(1, _ld(2, _field(0, 0, b"\x00"))),  # in a sample
     ],
 )
-def test_refuses_field_number_0_at_every_level(codec: ModuleType, data: bytes) -> None:
+def test_refuses_field_number_0_at_every_level(data: bytes) -> None:
     with pytest.raises(codec.ProtobufError, match="field number 0 is invalid"):
         codec.decode(data)
 
 
-def test_refuses_zero_padding_instead_of_reading_it_as_an_empty_request(codec: ModuleType) -> None:
+def test_refuses_zero_padding_instead_of_reading_it_as_an_empty_request() -> None:
     with pytest.raises(codec.ProtobufError, match="field number 0 is invalid"):
         codec.decode(b"\x00")

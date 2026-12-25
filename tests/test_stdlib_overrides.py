@@ -4,7 +4,7 @@
 a mixin, may pass an argument by keyword: `send_error(code, message,
 explain=...)` is how the base documents it. An override that renames a
 parameter (to quiet an unused-argument lint, say) answers such a call with a
-`TypeError`, a traceback where a 4xx answer was due. So for each of the three
+`TypeError`, a traceback where a 4xx answer was due. So for each of the two
 HTTP request handlers, every method it defines that a standard-library base
 also defines takes the base's parameters, by name and in order.
 """
@@ -17,7 +17,6 @@ import pytest
 
 from gregoreo.gateway.adapters.http import http_gateway
 from gregoreo.gateway.application.ingest_stream import IngestStream
-from gregoreo.ingest.adapters.remote_write import http_ingest
 from gregoreo.query.adapters.http import query_http
 from tests.gateway_peers import Connects
 
@@ -41,7 +40,6 @@ def _renamed(cls: type) -> list[str]:
 # Made with nothing behind them: a handler class reads its closure only when a
 # request comes, never when it is made.
 _HANDLERS = {
-    "ingest": http_ingest.handler(cast(Any, None), 1.0, cast(Any, None)),
     "gateway": http_gateway.handler(IngestStream(Connects()), 1.0),
     "query": query_http.handler(cast(Any, None), 0.0, 0.0, 1.0),
 }
