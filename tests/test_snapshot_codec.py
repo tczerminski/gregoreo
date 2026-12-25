@@ -422,7 +422,9 @@ def _snapshot(**kw: Any) -> Snapshot:
         ),
         open_alerts=alerts.snapshot(),
         last_timestamps={SeriesId(1): 10, SeriesId(2): 2**64 - 1},
-        config=ConfigApplied("abc123", ("a@v1", "b@v1"), 1_700_000_000_000),
+        # Not the two with a section: a listed one with a section has a definition
+        # (tests/test_listed_and_defined.py), whose version is the hash of its bytes.
+        config=ConfigApplied("abc123", ("c@v1", "d@v1"), 1_700_000_000_000),
         scrapers_config=ScrapersConfig("gregoreo_cluster", "__replica__", 30_000),
         scraping_leaders={"prod-eu": ("prometheus-0", 1_000), "prød": ("b", 2**64 - 1)},
         problems=(Recorded(3000, _QUARANTINED), Recorded(3500, _FAILED)),

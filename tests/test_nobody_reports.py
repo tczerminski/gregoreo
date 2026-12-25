@@ -36,6 +36,7 @@ from gregoreo.facts.domain.audit import (
     DeliveryRestoredEntry,
 )
 from gregoreo.facts.domain.checks import Alert, Check
+from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.delivery import NotificationName, ReportedFailure
 from gregoreo.facts.domain.owed import AuditedNotification, Owed, audited
 from gregoreo.facts.infrastructure import snapshot_codec
@@ -566,4 +567,5 @@ def test_a_store_beside_a_process_that_delivers_takes_a_turn_after_each_command_
 def test_a_config_is_no_fact_of_a_delivery(medium: MemoryMedium) -> None:
     # The guard of `delivery_facts` above: the log it reads is not empty.
     open_test_store(medium, [cpu()]).close()
-    assert [type(r.event) for r in memory_events(copied(medium))] == [ConfigApplied]
+    facts = [type(r.event) for r in memory_events(copied(medium))]
+    assert facts == [CheckDefined, ConfigApplied]

@@ -1,5 +1,5 @@
 {
-  "lsn": 635,
+  "lsn": 837,
   "check": "hot",
   "version": "fd981b52d3db3b2d",
   "identity": "hot@fd981b52d3db3b2d",
@@ -29,7 +29,7 @@
   },
   "group_key": "a636c0d9d02440df",
   "opened": {
-    "lsn": 267,
+    "lsn": 469,
     "at": 1765000000000,
     "clock": "data",
     "cause": "sample",
@@ -46,7 +46,7 @@
     ]
   },
   "closed": {
-    "lsn": 513,
+    "lsn": 715,
     "at": 1765000120000,
     "clock": "data",
     "cause": "sample",
@@ -68,12 +68,12 @@
   "facts": [
     {
       "kind": "transition",
-      "lsn": 267,
+      "lsn": 469,
       "at": 1765000000000,
       "clock": "data",
       "role": "cause",
       "position": {
-        "offset": 101,
+        "offset": 317,
         "index": 1
       },
       "identity": "hot@fd981b52d3db3b2d",
@@ -94,12 +94,12 @@
     },
     {
       "kind": "transition",
-      "lsn": 513,
+      "lsn": 715,
       "at": 1765000120000,
       "clock": "data",
       "role": "cause",
       "position": {
-        "offset": 434,
+        "offset": 650,
         "index": 1
       },
       "identity": "hot@fd981b52d3db3b2d",
@@ -121,38 +121,38 @@
   ],
   "deliveries": [
     {
-      "lsn": 389,
+      "lsn": 591,
       "at": 1765000000000,
       "clock": "wall",
       "position": {
-        "offset": 313,
+        "offset": 529,
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 267,
+      "decision_lsn": 469,
       "identity": "hot@fd981b52d3db3b2d",
       "state": "firing",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-267"
+      "reference": "ref-469"
     },
     {
-      "lsn": 635,
+      "lsn": 837,
       "at": 1765000060000,
       "clock": "wall",
       "position": {
-        "offset": 646,
+        "offset": 862,
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 513,
+      "decision_lsn": 715,
       "identity": "hot@fd981b52d3db3b2d",
       "state": "ok",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-513"
+      "reference": "ref-715"
     }
   ],
   "pending": "recorded from the next release"

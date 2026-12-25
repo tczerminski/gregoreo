@@ -123,13 +123,13 @@ def test_group_commit_changes_no_decision_and_syncs_once_per_scrape(
     # The segment's syncs (the catalog and the audit are files of their own,
     # synced when a series is new or a decision is made): one per scrape in
     # each of the two write passes (a transition is owed, and nobody reports
-    # a delivery: no record of one), plus the ConfigApplied push's store
-    # writes when it starts with its checks, plus each pass's 5 to start a
+    # a delivery: no record of one), plus the definitions of its two checks
+    # and the ConfigApplied push's store writes when it starts, plus each pass's 5 to start a
     # log: the new segment's recovery, its header, snapshot and snapshot
     # end (LogWriter._start_segment), and the log's recovery of it.
     assert batched.transitions
     segment = [p for p in syncs if p.endswith(".seg")]
-    assert len(segment) == 2 * workload.duration + 1 + 2 * 5
+    assert len(segment) == 2 * workload.duration + 2 + 1 + 2 * 5
     latencies = [d.latency_ns for d in batched.detections() if d.fired]
     assert latencies
     assert all(lat is not None and lat >= 0 for lat in latencies)

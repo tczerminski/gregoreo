@@ -32,7 +32,9 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools, restart_tools
+from tests.definitions_kept import Kept, cpu, up
 from tests.stores import copied, holds, log_of, memory_events, open_test_store, written
+from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
 A, B = {**CPU, "host": "a"}, {**CPU, "host": "b"}
@@ -63,6 +65,7 @@ class Raises(Check):
 def _store(
     m: MemoryMedium,
     *,
+    checks: list[Check] | None = None,
     segment_size: int = 1 << 20,
     clock: Callable[[], int] = lambda: 10,
     retention: Retention | None = None,
@@ -70,7 +73,7 @@ def _store(
     """Checks, a scrapers' config, and a receiver that is down: something in every field."""
     return open_test_store(
         m,
-        _checks(),
+        _checks() if checks is None else checks,
         restart_tools.down(),
         clock,
         segment_size=segment_size,
@@ -381,3 +384,32 @@ def test_live_and_a_restart_hold_the_same_at_every_step(m: MemoryMedium) -> None
                 assert state(restarted) == live, t
             hots.add(live[2])
     assert len(hots) > 5  # rolled, and evicted, along the way
+
+
+def test_live_and_a_restart_hold_the_same_definitions_at_every_step(m: MemoryMedium) -> None:
+    # Three definitions of two names, over changes of the config, rolls and retention. What
+    # a restart holds comes from the snapshot, the hot tail or both; the fold of the whole
+    # log (tests/definitions_kept.py) is what both are held to.
+    sets: list[list[float | None]]
+    sets = [[90.0], [90.0, None], [None], [80.0, None], [80.0], [], [90.0, None], [None]]
+    clock, sizes = Clock(1), set[tuple[int, bool]]()
+    for thresholds in sets:
+
+        def opened(medium: MemoryMedium, thresholds: list[float | None] = thresholds) -> Any:
+            checks = [up() if t is None else cpu(t) for t in thresholds]
+            retention = Retention(ttl_ms=20)
+            return _store(medium, checks=checks, clock=clock, segment_size=512, retention=retention)
+
+        with opened(m) as store:
+            for _ in range(12):
+                clock.now += 1
+                store.append(CPU, clock.now, 0.1)
+                store.roll_and_retain()
+                live = store.snapshot(1 << 40)
+                kept = Kept.of(m)
+                assert live.definitions == kept.in_force == kept.in_force_by_audit, clock.now
+                with opened(copied(m)) as restarted:
+                    assert restarted.snapshot(1 << 40) == live, clock.now
+                sizes.add((len(live.definitions), kept.first.config is not None))
+    # Nothing, one and two in force, each with the config in the log and in a snapshot alone.
+    assert {(n, True) for n in range(3)} <= sizes

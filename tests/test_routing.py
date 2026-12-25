@@ -360,14 +360,14 @@ def test_a_sample_s_identity_work_does_not_grow_with_the_checks_configured(tmp_p
     assert per_samples(one) == per_samples(fifty)
 
 
-def test_a_routed_check_computes_its_definition_once(tmp_path: Path) -> None:
-    # At most once over the whole run, the store's start included, whatever
-    # the number of samples: a check's definition is fixed when it is built
+def test_a_routed_check_computes_its_definition_at_a_start_alone(tmp_path: Path) -> None:
+    # Three times at most over the whole run, all at the start (for its version, to see that
+    # it can be recorded, to record it), whatever the number of samples: a check's definition is fixed when it is built
     # (its name, matcher and parameters, and the release's evaluation
-    # semantics), so its version never changes, and every computation after
-    # the first hashes the same bytes again.
+    # semantics), so its version never changes, and a sample that computed it
+    # would hash the same bytes again.
     _, routed, _ = _run(tmp_path / "data", 50)
-    assert routed.definitions <= 1
+    assert routed.definitions <= 3
 
 
 def test_a_sample_asks_no_protocol_whether_its_route_decides(
@@ -485,13 +485,16 @@ def test_a_definition_reaches_plain_projections_and_no_check() -> None:
         for projection in (later, later_observer, later_check):
             store.subscribe(projection)
         store.append(CPU_A, timestamp=1, value=1.0)
-        # A start audits what the log holds and the audit lacks.
+        # A start audits what the log holds and the audit lacks, then defines its own check.
         audited = [entry for entry in store.audit() if isinstance(entry, CheckDefinedEntry)]
-        assert audited == [CheckDefinedEntry(recorded.lsn, fact)]
+        assert audited[0] == CheckDefinedEntry(recorded.lsn, fact)
+        assert [entry.defined.check for entry in audited] == ["up", "cpu"]
         assert store.quarantined == ()
     for told in (plain, later):
-        assert [entry for entry in told.entries if isinstance(entry.event, CheckDefined)] == [
-            recorded
+        defined = [entry for entry in told.entries if isinstance(entry.event, CheckDefined)]
+        assert defined[0] == recorded
+        assert [(entry.lsn, entry.event) for entry in defined] == [
+            (entry.lsn, entry.defined) for entry in audited
         ]
     for untold in (observer, check, later_observer, later_check):
         assert sum(isinstance(entry.event, SampleAppended) for entry in untold.entries) == 2

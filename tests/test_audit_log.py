@@ -36,6 +36,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.audit import (
     Audited,
     AuditEntry,
+    CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
@@ -591,11 +592,11 @@ def test_a_write_too_big_for_a_record_spans_several_and_reads_whole() -> None:
     assert isinstance(closing, TransitionEntry)
     assert closing.drop is not None
     assert closing.drop.note == _LONG_NOTE
-    # The header, the config's write, the trigger's write, its report's
+    # The header, the definition's write, the config's, the trigger's, its report's
     # (the receiver is down: DeliveryFailed), then the drop's write: the
     # drop, its series' phase closing (out of FIRING, docs/adr/0049) and its
     # alert's closing, each with the note, in four records.
-    assert len(_audit_records(m)) == 1 + 1 + 1 + 1 + 4
+    assert len(_audit_records(m)) == 1 + 1 + 1 + 1 + 1 + 4
 
 
 def test_an_unfinished_write_at_the_tail_is_cut_then_derived_again() -> None:
@@ -1320,8 +1321,8 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
     from gregoreo.facts.domain.audit import PhaseEntry
 
     # Written by the store: the change at its own LSN, before the sample it
-    # let in and what that sample decided; the scrapers' config applied at the
-    # start before it; what was then reported last. Nothing else is needed to
+    # let in and what that sample decided; what the start wrote before it (the
+    # scrapers' config, the check's definition, the config); what was then reported last. Nothing else is needed to
     # read "a leads eu from 1 ms". The sample's decisions are its series'
     # phase entry, then its alert's transition (docs/adr/0049).
     store = store_on(MemoryMedium(), Clock(1_000), [_hot()], scrapers=ScrapersConfig())
@@ -1333,6 +1334,7 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
         entries = list(s.audit())
     assert [type(e) for e in entries] == [
         ScrapersConfigEntry,
+        CheckDefinedEntry,
         ConfigEntry,
         ScrapingLeaderEntry,
         PhaseEntry,
@@ -1342,7 +1344,7 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
     assert entries[0] == ScrapersConfigEntry(
         entries[0].lsn, ScrapersConfigApplied(ScrapersConfig(), 1_000)
     )
-    change = entries[2]
+    change = entries[3]
     # The sample that caused it: the stored labels (the cluster kept, the
     # replica label removed, ADR 0035) and its value.
     assert change == ScrapingLeaderEntry(
@@ -1350,7 +1352,7 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
         ScrapingLeaderChanged("eu", None, "a", 1),
         DecidingSample(Labels.of({**CPU, "gregoreo_cluster": "eu"}), 99.0),
     )
-    assert change.lsn < entries[3].lsn == entries[4].lsn == lsn
+    assert change.lsn < entries[4].lsn == entries[5].lsn == lsn
 
 
 # --- Problems as facts: quarantine, failing and restored delivery ---------------

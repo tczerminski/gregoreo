@@ -173,7 +173,7 @@ class StoreAndReceiver(RuleBasedStateMachine):
             [CHECKS[key]() for key in self.config],
             self.pager,
             self.clock,
-            segment_size=768,
+            segment_size=1_024,
             retention=Retention(TTL),
         )
 

@@ -640,9 +640,9 @@ def files_of(medium: MemoryMedium) -> dict[str, Any]:
 
 _SEGMENT = 200
 # Wide enough that a test's first three batches roll the log once, after the
-# last of them: their samples stay in the hot tail a restart warms checks up
+# last of them (the start's definition and config are in it too): their samples stay in the hot tail a restart warms checks up
 # from, and a check quarantined in them has no section in the snapshot.
-_WIDE = 450
+_WIDE = 620
 
 
 def _open(
@@ -684,13 +684,14 @@ def _of(medium: MemoryMedium, event_type: type[DomainEvent]) -> list[Any]:
 
 def _state(store: TimeSeriesStore) -> tuple[Any, ...]:
     """What live and recovered must agree on: quarantines, problems, decisions,
-    what is owed and what is open."""
+    what is owed, what is open and the definitions in force."""
     snapshot = restart_tools.snapshot_now(store)
     return (
         [(quarantined_check(q).identity, q.lsn, q.error) for q in store.quarantined],
         store.problems(),
         store.owed,
         snapshot.open_alerts,
+        snapshot.definitions,
     )
 
 

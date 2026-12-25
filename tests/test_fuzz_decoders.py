@@ -1756,10 +1756,14 @@ def _snapshots(draw: st.DrawFn) -> Snapshot:
         # All of them are listed, some identities without a definition beside them.
         listed = {*definitions, *(() if config is None else config.identities)}
         config = ConfigApplied(draw(_TEXT), tuple(sorted(listed)), draw(_I64))
+    # A check with a section that the config lists has a definition: of the others only one the
+    # config does not list has a section (a check added to a running store).
+    undefined = set(() if config is None else config.identities) - definitions.keys()
+    sections = {*identities, *draw(st.sets(st.sampled_from([*definitions, ""])))} - undefined
     last_timestamps = {SeriesId(s): draw(_U64) for s in draw(st.sets(_U64, max_size=4))}
     return Snapshot(
         lsn,
-        {i: draw(st.binary(max_size=12)) for i in identities},
+        {i: draw(st.binary(max_size=12)) for i in sorted(sections)},
         draw(_owed(lsn)),
         OpenAlertsState(decided, tuple(sorted(closed))),
         last_timestamps,
