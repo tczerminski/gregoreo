@@ -7,10 +7,10 @@ and no bytes, and a test can be the other side with no thread and no wait.
 from collections.abc import Callable
 from typing import Protocol
 
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
     LabelledSamples,
-    Owed,
     ProblemClosed,
     ProblemOpen,
     Samples,
@@ -18,7 +18,7 @@ from gregoreo.facts.domain.port import (
 )
 
 # What `ingest` may say. A client's own frames are none of it.
-type FromIngest = Acknowledged | StreamEnded | ProblemOpen | ProblemClosed | Owed
+type FromIngest = Acknowledged | StreamEnded | ProblemOpen | ProblemClosed | Owed.Summary
 
 
 class Connection(Protocol):

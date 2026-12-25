@@ -1351,6 +1351,14 @@ Each lives in `gregoreo/deliver/adapters/<name>/`, is an optional extra
 and is imported only when the config names it. Not the *notification*,
 which is what it sends. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 
+**Notification name (`NotificationName`).** What tells one *notification*
+from every other: the check, its version, the group and the LSN of the fact
+that decided it. The group is None for a removed check's closing, never the
+empty group, which is a real one. The state and the time are what the
+notification says, not part of its name. `order` sorts names for sending: by
+LSN, closings first, then by identity and group.
+→ [`delivery.py`](../gregoreo/facts/domain/delivery.py)
+
 **Notification sink (`NotificationSink`).** `deliver`'s outbound port:
 `notify` hands on one *audited notification* at its *audit position* and
 raises when it could not; `last_position()` says where the sink's held
@@ -1390,7 +1398,20 @@ as the problem stays the first's: the problem's id, and what `blocked_by`
 names as `fact`, is that first one's LSN. `DeliveryRestored` ends it.
 → `query/domain/shard_view.py`, [ADR 0038](adr/0038-problems-are-facts.md)
 
-**Owed (`ShardView.owed`, `owed_episodes`).** A notification owed: one
+**Owed (`Owed`).** A *notification* is owed from the moment it is decided until
+it is delivered, or superseded by the closing of its check in the same version.
+A closing supersedes all that is owed of its identity when it is decided,
+earlier closings included. `Owed` is the machine that holds what is owed, by
+*notification name* in the order of arrival; it forgets what is settled and
+refuses a delivery of anything else (`NotOwed`). `Owed.Summary` is the count and
+the LSN of the oldest one's fact: what OWED tells a client of the *ingest port*.
+`audited` applies the audit's entries to it. One rule for `ingest`, `query` and
+`deliver`, and none of them uses it yet: `ingest` has *pending*, the other two
+the entry below.
+→ [`facts/domain/owed.py`](../gregoreo/facts/domain/owed.py), [gregoreo/facts/docs/owed.md](../gregoreo/facts/docs/owed.md)
+
+**Owed, as `query` and `deliver` count it today (`ShardView.owed`, `owed_episodes`; `deliver`'s `owed`).**
+Both leave once they use `Owed`. In `query`, a notification owed is one
 at or after a failing delivery's LSN that no delivery has acknowledged,
 in an open or a closed episode, counted by `ingest`'s rule: a removed
 identity's single closing notice supersedes its earlier decisions. The
@@ -1399,8 +1420,7 @@ delivery's banner counts them (`N notifications owed`, `data-owed`), a
 check page's episode one tells of says "not sent ✗". It equals `ingest`'s
 own pending count, not the sum of the episodes' `blocked_by`.
 `deliver`'s `owed` is its own case of the word: the *audited
-notifications* of a poll after the *journal*'s last *audit position*. `port.Owed`
-tells a client of the *ingest port* `ingest`'s own count, and the oldest one's LSN.
+notifications* of a poll after the *journal*'s last *audit position*.
 → `query/domain/shard_view.py`, [`deliver/domain/owed.py`](../gregoreo/deliver/domain/owed.py), [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **On-call schedule (planned).** Who is on call when: layers, each a
@@ -1483,7 +1503,8 @@ the rest of the path is. Its markup is ARIA's breadcrumb navigation
 **Pending (`store.pending`).** Notifications decided but not yet accepted by
 the notifier, in LSN order. Kept in every snapshot, so a restart still owes
 them. Not the pending series state of a check (a series waiting out its
-`debounce`). → [ADR 0006](adr/0006-at-least-once-delivery.md)
+`debounce`). It is `ingest`'s own list of what is *owed*, and leaves once
+`ingest` uses `Owed`. → [ADR 0006](adr/0006-at-least-once-delivery.md)
 
 **Phase edge (`PhaseEdge`).** The name of one allowed move of a series in
 the series phase machine: `PENDING_ENTERED`, `PENDING_CANCELLED`, `FIRED`,

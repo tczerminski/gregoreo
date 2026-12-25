@@ -8,12 +8,12 @@ The rules are gregoreo/facts/docs/port.md's: "ACKNOWLEDGED", "The state of `inge
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
     BadFrame,
     EndCode,
     LabelledSamples,
-    Owed,
     ProblemClosed,
     ProblemOpen,
     RefusalCode,
@@ -73,7 +73,7 @@ class Known:
     """The state of `ingest` as of now: its open problems, and the notifications it owes."""
 
     problems: tuple[ProblemOpen, ...]
-    owed: Owed
+    owed: Owed.Summary
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,7 +121,7 @@ class IngestStream:
             # As of the last acknowledgement; there is none before the first.
             self.state: Known
             self._problems: dict[int, ProblemOpen] = {}  # by the fact that opened each
-            self._owed: Owed | None = None  # None until it is told
+            self._owed: Owed.Summary | None = None  # None until it is told
             self._max_known = max_known
             self._reported = 0  # the number of the last fact settled
 
@@ -148,7 +148,7 @@ class IngestStream:
                         self._problems[heard.problem.id] = heard
                     case ProblemClosed(fact):
                         self._problems.pop(fact, None)
-                    case _:  # Owed, the one kind left
+                    case _:  # OWED, the one kind left
                         self._owed = heard
             # Each of these is a bug on one side. A frame that did not go out whole cannot
             # be settled, and "none owed" would be made up here if OWED was never told.

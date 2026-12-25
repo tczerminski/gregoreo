@@ -12,7 +12,9 @@ share only what is in this package.
 - `domain/`: the facts (domain events, `events.py`, `delivery.py`,
   `scraping.py`, `series.py`), the audit's entries (`audit.py`), the check
   language and its one check (`checks/`), the problem fold
-  (`problems.py`), the frames of the ingest port as values (`port.py`), the projections (`projection.py`, `open_alerts.py`),
+  (`problems.py`), the machine that says which notifications are owed
+  (`owed.py`), the frames of the ingest port as values (`port.py`), the
+  projections (`projection.py`, `open_alerts.py`),
   the snapshot's state (`snapshot.py`), the log's layout as a read sees it
   (`layout.py`) and the shared JSON shape (`status_json.py`). A pure
   domain: the standard library and itself, nothing else
@@ -31,7 +33,8 @@ share only what is in this package.
 - `docs/`: the series phase machine drawn as marble diagrams
   ([checks.md](docs/checks.md), run as tests by
   `tests/test_marble_docs.py`), the check language's specification
-  ([check-language.md](docs/check-language.md)), the formats
+  ([check-language.md](docs/check-language.md)), the lifecycle of a
+  notification ([owed.md](docs/owed.md)), the formats
   ([formats.md](docs/formats.md)), the ingest port's protocol, enough to write a
   client in any language ([port.md](docs/port.md)), and the gotchas about the checks, the
   log's formats and storage, and its reading ([gotchas.md](docs/gotchas.md)).

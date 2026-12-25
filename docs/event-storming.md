@@ -162,6 +162,12 @@ flowchart LR
 
 At least once (ADR 0006). Who was told, how, where and when is a domain
 fact (ADR 0017), so delivery progress lives in the log, not in a file.
+
+Which notifications still have to go out is to be one rule for `ingest`, `query`
+and `deliver`: `Owed`, by the notification's name
+([owed.md](../gregoreo/facts/docs/owed.md)). The machine exists and no process
+uses it yet, so it is dashed below; `pending` is `ingest`'s own list until then.
+
 `deliver` exists, minimal (ADR 0065): its `Deliverer` follows `audit.log`
 read-only, through its `AuditSource` port, and whenever an alert
 transition or a check removal is audited, hands it to its
@@ -184,6 +190,11 @@ paged, and who was on call at any past LSN, is a fold over the log.
 ```mermaid
 flowchart LR
   pending[pending notifications]:::read --> deliver[deliver]:::command
+  decided[AlertTransition · CheckRemoved]:::event -.-> owed[Owed: decided, neither delivered nor superseded]:::planned
+  decided -.-> supersede{{"a check's closing → supersedes all that is owed of that check in that version"}}:::planned
+  supersede -.-> owed
+  delivered -.-> owed
+  owed -.-> deliver
   deliver --> notifier[notifier]:::aggregate
   notifier --> receiver([receiver: pager, chat, webhook]):::actor
   notifier --> delivered[Delivered]:::event
@@ -416,7 +427,7 @@ flowchart LR
   closeq --> problems
   problems --> snapshot[snapshot v3]:::read
   problems --> view[StatusView, built by the store for each frame]:::read
-  view --> told[ProblemOpen · ProblemClosed · Owed: what changed since this client was last told]:::read
+  view --> told[ProblemOpen · ProblemClosed · Owed.Summary: what changed since this client was last told]:::read
   told --> reporter([client of the ingest port]):::actor
   told --> gatewaystatus[GET /status of the gateway: 200 ok, 503 degraded or unknown]:::read
   monitor([monitor outside gregoreo]):::actor --> gatewaystatus

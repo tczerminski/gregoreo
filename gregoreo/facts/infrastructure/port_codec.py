@@ -23,6 +23,7 @@ from enum import IntEnum
 
 from gregoreo.facts.domain.events import ErrorValue, QuarantineCause
 from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     MAX_LENGTH,
     Acknowledged,
@@ -32,7 +33,6 @@ from gregoreo.facts.domain.port import (
     Frame,
     LabelledSamples,
     LabelledSeries,
-    Owed,
     ProblemClosed,
     ProblemOpen,
     Refusal,
@@ -249,7 +249,7 @@ def decode(head: Head, rest: bytes) -> Frame:
         case _Kind.PROBLEM_CLOSED:
             frame = ProblemClosed(*struct.unpack("<Q", body.take(8)))
         case _Kind.OWED:
-            frame = Owed(*struct.unpack("<QQ", body.take(16)))
+            frame = Owed.Summary(*struct.unpack("<QQ", body.take(16)))
         case _:
             raise BadFrame(EndCode.UNKNOWN_KIND, f"kind {head.kind} is unknown")
     if body.left():
@@ -278,7 +278,7 @@ def decode_reported(head: Head, rest: bytes) -> Samples | LabelledSamples:
 
 def decode_told(
     head: Head, rest: bytes
-) -> Acknowledged | StreamEnded | ProblemOpen | ProblemClosed | Owed | None:
+) -> Acknowledged | StreamEnded | ProblemOpen | ProblemClosed | Owed.Summary | None:
     """`decode` for a client, which reads what `ingest` tells; None for a kind it has to
     skip, whatever its body: one this version does not know, or a client's own."""
     # The `isinstance` is for the type checker, as in `decode_reported`.
@@ -371,7 +371,7 @@ def encode(frame: Frame) -> bytes:
                 return _Kind.PROBLEM_OPEN, problem_open(problem, open_alerts)
             case ProblemClosed(fact):
                 return _Kind.PROBLEM_CLOSED, struct.pack("<Q", fact)
-            case _:  # Owed, the one frame left: another would have no such fields
+            case _:  # OWED, the one frame left: another would have no such fields
                 return _Kind.OWED, struct.pack("<QQ", frame.count, frame.oldest)
 
     kind, body = kind_and_body()

@@ -6,6 +6,7 @@ and what a client is told, and when.
 
 from collections.abc import Iterator, Sequence
 
+from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
     BadFrame,
@@ -14,7 +15,6 @@ from gregoreo.facts.domain.port import (
     Frame,
     LabelledSamples,
     LabelledSeries,
-    Owed,
     ProblemClosed,
     ProblemOpen,
     Refusal,
@@ -56,7 +56,7 @@ class Stream:
         # What this client was told last: the open problems by FACT, and what is owed
         # (None before the first acknowledgement, which always says it).
         self._problems: dict[int, ProblemOpen] = {}
-        self._owed: Owed | None = None
+        self._owed: Owed.Summary | None = None
 
     def take(self, frame: Samples | LabelledSamples) -> list[Frame]:
         """Settle the facts of `frame`; returns what changed in the store's state since
@@ -149,7 +149,7 @@ class Stream:
                 problem.id: ProblemOpen(problem, view.quarantined_alerts.get(problem.subject, 0))
                 for problem in view.problems
             }
-            owed = Owed(view.pending, view.oldest_pending_lsn or 0)
+            owed = Owed.Summary(view.pending, view.oldest_pending_lsn or 0)
             # Opened before closed, as the page says: no moment without a problem while
             # one takes the place of another.
             #
