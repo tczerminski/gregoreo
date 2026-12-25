@@ -228,6 +228,14 @@ def test_bytes_that_are_no_definition_are_refused(case: str) -> None:
     assert re.search(named, text), text
 
 
+def test_every_key_too_many_and_every_key_missing_is_named() -> None:
+    # Whoever wrote the definition mends it in one go, not one key at a time.
+    unknown = refusal(up_with(zone=b"1", abc=b"2", kind=b"3"))
+    assert re.search("unknown.*'abc'.*'kind'.*'zone'", unknown), unknown
+    missing = refusal(up_with(threshold=None, max_gap=None, name=None))
+    assert re.search("missing.*'max_gap'.*'name'.*'threshold'", missing), missing
+
+
 @pytest.mark.parametrize("case", SECOND_SPELLINGS)
 def test_a_second_spelling_is_refused(case: str) -> None:
     assert "canonical" in refusal(SECOND_SPELLINGS[case])
