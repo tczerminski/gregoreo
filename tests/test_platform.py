@@ -143,7 +143,7 @@ def test_every_command_refuses_another_platform_and_changes_nothing(
     assert err.count("\n") == 1, err
     assert err.endswith("\n"), err
     assert "Linux" in err, err
-    assert "docker compose" in err, err
+    assert "docker compose up" in err, err
     # A refusal changes nothing: the data directory is byte for byte as it
     # was, the config too, and no catalog appeared (before the check existed,
     # a start on macOS left a 0-byte series.*.catalog behind).

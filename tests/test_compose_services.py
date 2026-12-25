@@ -29,14 +29,25 @@ def services() -> dict[str, Any]:
     }
 
 
-def test_only_ingest_may_write_the_data(services: dict[str, Any]) -> None:
-    mounts = {
-        name: mount
-        for name, service in services.items()
-        for mount in service["volumes"]
-        if mount.startswith("data:") or "/data" in mount
-    }
-    assert mounts == {"ingest": "data:/data", "query": "data:/data:ro", "deliver": "data:/data:ro"}
+def test_a_volume_has_one_writer(services: dict[str, Any]) -> None:
+    # Of the data, `ingest` alone. And `gateway` connects to the socket: it has no reason
+    # to remove or replace it.
+    writers: dict[str, set[str]] = {}
+    for name in PROCESSES:
+        for mount in services[name]["volumes"]:
+            source, _, *mode = mount.split(":")
+            if mode != ["ro"]:
+                writers.setdefault(source, set()).add(name)
+    assert writers == {"data": {"ingest"}, "port": {"ingest"}, "journal": {"deliver"}}
+
+
+def test_the_processes_run_from_one_image(services: dict[str, Any]) -> None:
+    # Each with an image of its own, `docker compose run query` would build a new `query`
+    # and leave the old `ingest`: two versions over one log. And the name is the project's,
+    # or two worktrees would share it.
+    images = {services[name]["image"] for name in PROCESSES}
+    assert images == {"${COMPOSE_PROJECT_NAME}-runtime"}
+    assert [name for name in sorted(PROCESSES) if "build" in services[name]] == ["ingest"]
 
 
 def test_a_port_is_published_on_the_loopback_only(services: dict[str, Any]) -> None:

@@ -68,7 +68,8 @@ services:
     finally:
         # pytest shows it when the test failed.
         print(run("logs", "--no-color"))
-        run("down", "--volumes", "--rmi", "local")
+        # `all`, not `local`, which leaves an image that has a name; this one has the project's.
+        run("down", "--volumes", "--rmi", "all")
     assert run("ps", "--all", "--quiet") == ""
 
 
