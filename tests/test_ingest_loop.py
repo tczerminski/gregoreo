@@ -22,7 +22,7 @@ import subprocess
 import sys
 import threading
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, override
 
@@ -282,10 +282,25 @@ def test_an_append_that_raises_is_fail_stop(
         assert "Input/output error" in caplog.text
 
 
-def test_a_failed_log_ends_the_round_for_the_clients_after_it() -> None:
-    # Two frames found by one wait: what the first left is half applied, and the second
-    # must not be judged from it.
+def _send_for_one_round(compaction: Compaction, clients: Sequence[PortClient]) -> None:
+    """A frame of each of `clients`, all found by one wait of the loop: a step holds it
+    until they are sent. The clients are settled before."""
     held, release = threading.Event(), threading.Event()
+
+    def step() -> None:
+        held.set()
+        assert release.wait(WAIT), "the test never released the step"
+
+    compaction.step = step
+    compaction.state = compactor.Compactor.State.WRITING  # a step is due at once
+    assert held.wait(WAIT)
+    for n, client in enumerate(clients):
+        client.send(labelled(1, str(n)))
+    release.set()
+
+
+def test_a_failed_log_ends_the_round_for_the_clients_after_it() -> None:
+    # What the first frame left is half applied, and the second must not be judged from it.
     store = open_memory_store(MemoryMedium())
     compaction = Compaction(lambda: None)
     with serving_port(store, compactor=compaction) as served:
@@ -294,17 +309,7 @@ def test_a_failed_log_ends_the_round_for_the_clients_after_it() -> None:
             client.report(NO_FACTS)
         gate = Gate(store, then=raising(OSError(5, "Input/output error")))
         gate.release.set()
-
-        def step() -> None:
-            held.set()
-            assert release.wait(WAIT), "the test never released the step"
-
-        compaction.step = step
-        compaction.state = compactor.Compactor.State.WRITING  # a step is due at once
-        assert held.wait(WAIT)
-        for client in clients:
-            client.send(labelled(1, "a"))
-        release.set()
+        _send_for_one_round(compaction, clients)
         assert isinstance(served.death(), Exited)
     assert gate.calls == 1
 
@@ -416,6 +421,24 @@ def test_stop_finishes_the_frame_in_hand_then_closes_the_store() -> None:
     assert [r.event.sample.value for r in after if isinstance(r.event, SampleAppended)] == [1.0]
 
 
+def test_stop_finishes_the_round_in_hand() -> None:
+    # Two frames found by one wait, and the stop comes during the first.
+    store = open_memory_store(MemoryMedium())
+    compaction = Compaction(lambda: None)
+    with serving_port(store, compactor=compaction) as served:
+        clients = [served.client(), served.client()]
+        for client in clients:
+            client.report(NO_FACTS)
+        gate = Gate(store)
+        _send_for_one_round(compaction, clients)
+        assert gate.entered.wait(WAIT)
+        served.stop()
+        gate.release.set()
+        assert [client.acknowledged().refused for client in clients] == [(), ()]
+        assert [client.read() for client in clients] == [None, None]
+    assert gate.calls == 2
+
+
 def test_a_log_failure_in_the_last_frame_is_fail_stop_all_the_same() -> None:
     # A stop asked for meanwhile does not make a tidy end of it: the store is not
     # closed from memory that is half applied, and the exit says 70, not 0.
@@ -436,12 +459,22 @@ def test_a_log_failure_in_the_last_frame_is_fail_stop_all_the_same() -> None:
 def test_stop_before_the_loop_starts_stops_it() -> None:
     # A signal as soon as `ready` has installed the handlers.
     # Not one round is taken: it would start a build only to kill it.
+    # The store is closed last: the port and the compaction both hold it.
     store = open_memory_store(MemoryMedium())
-    closes = closes_of(store)
-    steps: list[str] = []
-    compaction: Any = Compaction(lambda: steps.append("step"))
+    seen: list[str] = []
+    compaction: Any = Compaction(lambda: seen.append("a step"))
+
+    def noted(name: str, close: Callable[[], None]) -> Callable[[], None]:
+        def closing() -> None:
+            seen.append(name)
+            close()
+
+        return closing
+
     with socket_directory() as directory:
         port = PortServer(store, listen(directory / "port"))
+        for name, closed in {"port": port, "compaction": compaction, "store": store}.items():
+            vars(closed)["close"] = noted(name, closed.close)
         in_background(
             serving.serve,
             store,
@@ -450,5 +483,4 @@ def test_stop_before_the_loop_starts_stops_it() -> None:
             fail_stop=exited,
             compactor=compaction,
         ).result(WAIT)
-    assert steps == []
-    assert (closes, compaction.closes) == ([0], 1)
+    assert seen == ["port", "compaction", "store"]
