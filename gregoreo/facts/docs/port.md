@@ -427,7 +427,7 @@ moment without a problem while one replaces another.
 | FACT | `u64` | the fact that opened the problem; names it |
 | ABOUT | `u8` | 0: a quarantined check, 1: delivery |
 | AT | `i64` | when, wall clock |
-| SUBJECT | `str` | the check's identity (`name@version`), or `notifier` |
+| SUBJECT | `str` | the check's identity (`name@version`), or `deliver` |
 | ERROR_TYPE | `str`, at most 128 characters | |
 | ERROR_MESSAGE | `str`, at most 512 characters | |
 | OPEN_ALERTS | `u32` | alerts held open by the quarantine; 0 for delivery |
