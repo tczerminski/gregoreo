@@ -1,0 +1,200 @@
+# 85. A check's definition is a fact in the WAL
+
+- Status: Accepted
+- Date: 2026-12-25
+- Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (it had rejected
+  definitions in the log), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the
+  snapshot holds the definitions in force), [0031](0031-audit-log.md) (the audit's format
+  number), [0045](0045-query-process-and-explain.md) (`query` and `explain` take no config)
+- Builds on: [0043](0043-one-check-type.md) (one kind of check),
+  [0056](0056-evaluation-semantics-number.md) (the semantics number in a definition),
+  [0057](0057-the-check-language-standard.md) (canonical bytes and the canonical validator),
+  [0067](0067-facts-form-a-causal-dag.md) (a fact kind declares its cause signatures)
+
+## Context
+
+The log said which checks ran, never what they were. `ConfigApplied` lists identities, such as
+`cpu_high@f28eb6c4bca665e9`: a name and a hash. Whoever asked why an alert fired got the
+threshold only if a config was given to `query` that still hashed to that very identity. After
+an edit, or for a check that is gone, the answer was "definition not recorded". A log that
+promises to explain each alert could not say which rule had decided it.
+
+ADR 0026 had rejected definitions in the log, for four reasons. They no longer hold:
+
+- *The log would hold configuration.* It holds decisions (ADR 0049), and a decision without its
+  rule is half an explanation. What was in force at an LSN is a fact about the shard.
+- *Each type of check would need a stable codec.* There is one kind of check, and its
+  definition already has stable bytes: those that are hashed into its identity.
+- *`ConfigApplied` would grow into a config.* The definition gets a fact of its own.
+- *The repo has the definitions, at the commit `sha` names.* The config loader knows no commit,
+  so `sha` is empty, and a reader of the log need not have the repo.
+
+## Decision
+
+Decided: `ingest` writes a fact, `CheckDefined`, with the whole definition of each check it
+runs, before the `ConfigApplied` that first lists it. `query` and `explain` read definitions
+from the audit.
+
+Checks still come from the config, read at a start, and `ConfigApplied` still says which checks
+are in force. Planned: checks arrive as facts through the ingest port, and the facts of the
+checks alone say which one was in force when.
+
+### The definition is its canonical bytes
+
+- **The check's fields as a binary layout.** The smallest record. But it is a second canonical
+  form beside the one that is hashed, the two have to be kept equal, and each operator added to
+  the check language needs another layout.
+- **The bytes of the source file.** The log would hold spellings (`0.9` and `0.90`, `"30s"` and
+  `"30000ms"`), and an identity could not be checked from the record alone.
+- **The canonical bytes, the ones that are hashed (chosen).** JSON with its keys sorted, no
+  spaces, all ASCII. The first 16 hexadecimal digits of their SHA-256 are the version, so any
+  SHA-256 tool can check an identity against a record. Cost: a JSON parser where the log is
+  replayed, once per definition and never per sample, and the names of the keys in each record.
+
+The smallest check, `up@e1b2d5cd41b197ca`, is 145 bytes. Printed for a reader, it is:
+
+```json
+{
+  "debounce": null,
+  "matcher": {
+    "__name__": "up"
+  },
+  "max_gap": null,
+  "name": "up",
+  "resolve_debounce": null,
+  "semantics": 1,
+  "threshold": 0.5,
+  "type": "threshold"
+}
+```
+
+`canonical(check)` is the only serializer, and `Check.version` hashes what it returns. No
+identity changes with this decision.
+
+### One validator, one spelling
+
+`check_of(definition)` gives the check that the bytes define, or raises `InvalidDefinition` and
+nothing else. It is pure, and every reader of a definition uses it. It refuses in a fixed order,
+so of two faults it always names the same one:
+
+1. **The bytes:** over 16,384 of them, nested deeper than 32, or with a byte order mark. The
+   nesting is counted before any parser runs, by the rule of the check language standard.
+   Otherwise a parser's recursion limit would decide, and in Python that is a `RecursionError`.
+2. **The text:** not UTF-8, not JSON, a key twice, `NaN` or `Infinity`, a number no float can
+   hold, half of a surrogate pair. Python's parser accepts most of these.
+3. **The keys and their types:** an unknown key, a missing one, a wrong type (`true` is no
+   integer), another `type`, another `semantics` than the release implements.
+4. **The limits** (below), and whatever `Check` itself refuses.
+5. **The spelling:** the check is written again, and the result must be the bytes that came.
+   This refuses `90` for `90.0`, a space, keys out of order, an unsorted `independent_by`.
+
+Options for a second spelling were to accept it and store it as it came (one check would then
+have several byte forms, and the hash of a record would not be the identity), to accept it and
+rewrite it (what is stored is then not what was given), or to refuse it (chosen). Cost: whoever
+writes a definition by hand has to write it exactly.
+
+| Limit | Value |
+|---|---|
+| a check's name | 1 to 255 bytes of UTF-8 |
+| `independent_by` | 1 to 8 names, each 1 to 255 bytes of UTF-8, ascending, none twice |
+| a debounce's count | 1 to 4,294,967,295 |
+| a duration (`debounce`, `resolve_debounce`, `max_gap`) | 1 to 9,223,372,036,854,775,807 ms |
+| the canonical bytes | at most 16,384 |
+| their nesting | at most 32 |
+
+A threshold of negative zero is refused. It decides as `0.0` does and hashes apart, so one check
+would have two identities.
+
+A check built in code may be a little more than a definition may (an empty name, `-0.0`). So the
+config loader returns the check of its own canonical bytes: a file that loads is a definition
+the log may hold. The other option was to repeat the stricter rules in the loader, which would
+name the file's key better and could drift from the validator. And the store refuses, before it
+writes anything, to start with a check whose bytes `check_of` refuses.
+
+### The fact and its record
+
+`CheckDefined(check, version, definition, at)`. `at` is `ingest`'s wall clock when it wrote the
+fact. It is evidence only: nothing is decided from it.
+
+The options for the record were:
+
+- *an entry of an `EVENTS` record*: a second kind of unit in the batch of samples;
+- *one record for the whole set*: it is capped at 64 KiB, and split over records it needs a
+  "complete" marker, so that a torn half never reads as the whole;
+- *a record for each definition (chosen)*, as a quarantine has. Cost: 17 bytes of header each.
+
+| Record | Payload |
+|---|---|
+| `CHECK_DEFINED` (29) | SIGNATURE `u8`, AT `i64`, DEFINITION (LENGTH `u16`, then the bytes) |
+
+The check's name and version are not in the record. The decoder derives them from the
+definition, so there is no second copy that could disagree. The payload of the check above is
+156 bytes, its record 173.
+
+### What caused it
+
+A fact kind declares the signatures its cause may have (ADR 0067). `CheckDefined` has one:
+
+| Signature | Code | Roles | Trigger |
+|---|---|---|---|
+| `reported` | 0 | none | none |
+
+It is a root: no earlier fact makes somebody define a check. Another code is refused.
+
+### When `ingest` writes it
+
+At a start, after the replay, `ingest` writes a `CheckDefined` for each configured check whose
+definition it does not hold, in ascending order of identity, and then the `ConfigApplied`. It
+holds a definition from its record, or from the snapshot, until a `ConfigApplied` leaves its
+identity out. So a start with an unchanged config writes nothing, and a check that went and came
+back is defined again.
+
+- **After the `ConfigApplied`:** a crash between the two would leave an identity in force with no
+  definition.
+- **Before it (chosen):** a crash between the two leaves a definition that is not in force. The
+  next start with the same config finds it and writes only the `ConfigApplied`. If the config
+  has dropped the check by then, the definition stays in the log and is never in force.
+
+A projection that decides and is no `Check` (a test's double) gets no definition.
+
+### What outlives retention
+
+Retention deletes the segment a definition was written in, so the snapshot at the start of each
+segment has a section with the definitions in force: the LSN of each fact and its payload. Only
+an identity that the snapshot's config lists may be there, and anything else is refused. The
+snapshot's version is 8.
+
+Compaction needs nothing: a `.col` keeps every record that is no sample as it was.
+
+### Where `query` reads it
+
+The fact is audited whole, as entry kind 14, and the audit's format number is 3. The audit is
+never deleted, so the definition of each check there ever was can be answered, removed ones
+included. `query` and `explain` take no `--config`.
+
+- **Keep `--config` beside the audit.** Two sources for one answer, and the one that can drift
+  adds nothing to the one that cannot.
+- **Read the snapshot.** It holds what is in force, not what was.
+- **The audit alone (chosen).** Cost: `query` holds every definition ever made in memory. At
+  250 bytes each, 10,000 of them are 2.5 MB.
+
+The entry gives no row on the pages: they show the definition where they show the check. An
+identity with no definition in the log reads "definition not recorded".
+
+## Consequences
+
+- "Which rule decided this alert" is answered from the log alone, on any host that has the data.
+- Three kinds of check file that used to load are refused, by the file's name: a check with an
+  empty name, with `-0.0` as its threshold, or with more than 8 names in `independent_by`. So
+  are the rarer ones past the other limits. Nothing is deployed.
+- The first start with a check writes one record more, so every later LSN moves by its size.
+- A snapshot grows by the definitions in force. One `ConfigApplied` lists about 2,000 checks at
+  most. At 250 bytes each that is about 0.5 MB at the start of each segment, and at the largest
+  size a definition may have, about 33 MB.
+- A replay parses each definition it meets, and builds its check to compare the bytes.
+- An older data directory is refused by its audit's format number, untouched. No reader of the
+  older formats is kept (ADR 0042).
+- When the definition takes the form of an expression tree (ADR 0057, planned), the record's
+  layout stays: it holds opaque bytes, and only what `check_of` accepts changes.
+- A release that raises `EVALUATION_SEMANTICS` refuses the definitions of the one before it. It
+  has to say what becomes of a log that holds them.

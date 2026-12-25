@@ -10,7 +10,9 @@
   the audit does not hold (samples, wall-clock ticks);
   amended 2026-12-25 by [0038](0038-problems-are-facts.md):
   `DeliveryFailing` is now `DeliveryFailed`;
-  amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md): format 2
+  amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md): format 2;
+  amended 2026-12-25 by [0085](0085-a-checks-definition-is-a-fact.md): format 3, with each
+  check's definition
 - Date: 2026-12-11
 - Refines: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (a second stateful file, derived from the WAL and never deleted),

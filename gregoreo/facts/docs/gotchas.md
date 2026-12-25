@@ -341,6 +341,35 @@ root [gotchas](../../../docs/gotchas.md).
   [0066](../../../docs/adr/0066-names-in-the-code-are-the-glossarys-terms.md)
   (amended 2026-12-21).
 
+### A check that can be built in code can be refused as a file
+
+- **You might expect:** a check file to load whenever `Check` takes its
+  values.
+- **What happens:** the file is refused, by its name, for an empty `"name"`, for
+  more than 8 names in `"independent_by"` (or one over 255 bytes), for
+  `"threshold": -0.0`, for half of a surrogate pair in any string, and for a
+  definition of over 16,384 bytes. `Check(...)` takes all of these.
+- **Why:** a file has to give a definition the log may hold, so
+  `load_config` returns what `check_of` makes of the check's canonical bytes,
+  and `check_of` is the stricter one.
+- **Where:** `check_of` in `gregoreo/facts/domain/checks/definition.py`,
+  `load_config` in `gregoreo/ingest/application/config.py`, ADR
+  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md).
+
+### `"threshold": -0` loads, `-0.0` is refused
+
+- **You might expect:** both spellings of a negative zero to be treated alike.
+- **What happens:** in a check file `-0` loads as `0.0`, while `-0.0` (and a
+  number that rounds to it, `-1e-999`) is refused. In the bytes of a
+  canonical definition both are refused.
+- **Why:** `-0` has no fraction and no exponent, so it is read as an integer,
+  and integers have one zero. `-0.0` is a float, and a float keeps the sign:
+  it decides as `0.0` does and is hashed as other bytes, so one check would have
+  two identities. Canonical bytes have one spelling for each value, and `-0` is
+  not how `0.0` is written.
+- **Where:** `check_of` in `gregoreo/facts/domain/checks/definition.py`, ADR
+  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md).
+
 ## Storage
 
 ### An older data directory is refused by the audit's format number

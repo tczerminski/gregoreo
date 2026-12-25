@@ -1,5 +1,4 @@
 import hashlib
-import json
 import math
 import struct
 from collections.abc import Mapping, Sequence
@@ -269,9 +268,10 @@ class Check:
         # hash of the config file text, which changes with whitespace, key
         # order or 0.9 vs 0.90 though nothing was decided differently, and
         # misses checks built in code; (b) a number someone bumps by hand,
-        # which is forgotten exactly when it matters; (c) this. Sorted keys
-        # and fixed separators make the JSON canonical; 16 hex chars (64
-        # bits) is plenty to tell versions of one named check apart.
+        # which is forgotten exactly when it matters; (c) this. Hashed are
+        # the canonical bytes, those a definition in the log holds
+        # (docs/adr/0085); 16 hex chars (64 bits) is plenty to tell
+        # versions of one named check apart.
         #
         # Cached: the definition is fixed when the check is built (its name,
         # matcher and parameters; the evaluation-semantics number belongs to
@@ -285,8 +285,10 @@ class Check:
         # after calling Check's __init__. Not functools.cached_property:
         # checks import only pure modules, and an attribute does the same.
         if self._version is None:
-            canonical = json.dumps(self.definition(), sort_keys=True, separators=(",", ":"))
-            self._version = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+            # Here, not at the top: definition.py builds checks, so it imports this module.
+            from gregoreo.facts.domain.checks.definition import canonical
+
+            self._version = hashlib.sha256(canonical(self)).hexdigest()[:16]
         return self._version
 
     @property

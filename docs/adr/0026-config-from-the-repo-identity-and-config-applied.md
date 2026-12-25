@@ -7,7 +7,10 @@
   threshold hashed and the threshold compared are one float, and the config
   refuses an integer threshold a float cannot hold exactly; amended
   2026-12-23 by [0074](0074-shard-not-tenant.md) (the settings file is
-  `shard.json`)
+  `shard.json`); amended 2026-12-25 by
+  [0085](0085-a-checks-definition-is-a-fact.md): the log holds each check's
+  definition, which "Check definitions in ConfigApplied (or `CheckDefined`
+  events ...)" below had rejected
 - Date: 2026-12-10
 - Refines: [0006](0006-at-least-once-delivery.md) (what is owed after a
   config change), [0017](0017-delivered-is-a-domain-event.md) (Delivered is

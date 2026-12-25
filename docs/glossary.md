@@ -303,11 +303,19 @@ refuses a list out of it with `ValueError`, the decoder (`decode_record`)
 refuses a record out of it as `WALCorrupted`: the same decisions are
 always the same bytes. → [`decision_codec.py`](../gregoreo/facts/infrastructure/decision_codec.py)
 
-**Canonical validator (planned).** The part of `ingest` that takes bytes
+**Canonical definition (`canonical`, `check_of`).** A check's definition as
+bytes, in its one spelling: JSON with sorted keys, no spaces, all ASCII. They
+are what the version hashes (*check identity*) and what the log holds.
+`canonical` writes them, `check_of` builds the check back or raises
+`InvalidDefinition`. → `facts/domain/checks/definition.py`,
+[ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
+
+**Canonical validator (`check_of`).** What takes bytes
 claiming to be the canonical form of a check definition and accepts or
 refuses them, changing nothing in them: bytes that are a second spelling
-of a valid definition are refused. One of the two conformance targets
-for definitions; the other is the compiler, which starts from the
+of a valid definition are refused. Planned: the *diagnostic* codes of its refusals, and
+definitions as expression trees. One of the two conformance targets
+for definitions; the other is the compiler (planned), which starts from the
 *source form*. Their agreement: every output of the compiler is accepted
 by the validator, and the compiler refuses, with the same code, what the
 validator would refuse for its value.
@@ -744,6 +752,12 @@ names the edge in the past tense for every edge recorded today: ok to
 firing reads fired, firing back to ok reads closed (the episode it
 ends). A resolving to firing dot would read fired. A state word (firing, ok) names what lasts, a strip's
 segment. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
+
+**Definition in force.** The *canonical definition* of a check that decides at
+an LSN: that of each identity the newest `ConfigApplied` at or before it
+lists. Not every definition in the log: one stays there after its check was
+changed or removed. Known by its identity, so it is payload of a fact and never its *cause*.
+→ [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
 **Deliver (`gregoreo/deliver`).** The process that follows `audit.log`
 read-only and hands each *audited notification* to its *notification

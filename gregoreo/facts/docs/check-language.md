@@ -21,7 +21,9 @@ stable ids (Section 18).
 ## Status of This Memo
 
 **Draft.** Nothing here is implemented except the series phase machine of Section
-10 without `direction` (the `threshold` check type, `Check`). The
+10 without `direction` (the `threshold` check type, `Check`), and the
+canonical bytes and their validator for a definition without a tree
+(Section 7.5). The
 registry of Section 17 says what is implemented and what is planned.
 
 The normative text binds two implementations: the Python reference and the
@@ -176,7 +178,7 @@ sense only.
 | replay | `LogReader.replay` | Reading the log again and deciding again. |
 | config compiler | planned | The library and process that turn config and templates into definitions (Section 13). |
 | source form | planned | What the compiler's front end hands on: a JSON text whose value is a definition, in any spelling (Section 7.6). |
-| canonical validator | planned | The part of `ingest` that accepts or refuses bytes claiming to be canonical (Section 7.5). |
+| canonical validator | `check_of`, for a definition without a tree | The part of `ingest` that accepts or refuses bytes claiming to be canonical (Section 7.5). |
 | diagnostic | planned | One finding of validation (Section 13). |
 | operator registry | planned | The table of operators, their versions and status (Section 17). |
 | conformance case | planned | One testable block of this document, with an id (Section 18). |
@@ -838,6 +840,19 @@ checks (names, references, the graph) is applied to a config of which
 one part is unknown.
 
 A refusal writes nothing and changes nothing.
+
+**What is implemented.** `check_of` in
+`gregoreo/facts/domain/checks/definition.py` is the canonical validator of
+the definition without a tree: `type`, `semantics`, `name`, `matcher`,
+`threshold`, `debounce`, `resolve_debounce`, `max_gap`, and `independent_by`
+when it is not empty. It works in the order above and holds the limits of
+Section 12.1 on the name, `independent_by`, a debounce count, a duration, the
+canonical bytes and the nesting. It differs from this section in three ways. A
+refusal is an `InvalidDefinition` with a text and no diagnostic code. The
+limits on a matcher's members and on the length of a number token are not
+held. And `1e-999` and an unsorted `independent_by` are refused in step 3, as
+second spellings. It judges one definition; the rules about several checks are
+the config loader's (ADR 0085).
 
 ### 7.6. The source form and the compiler
 

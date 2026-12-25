@@ -28,7 +28,9 @@
   renamed symbols hold their shapes, its version carries its bytes' hash,
   and its Feather icons are all named ("The vendored files"). Amended
   2026-12-25: the status page says what is owed when no delivery problem is
-  open ("What the status page says of what is owed").
+  open ("What the status page says of what is owed"). Amended 2026-12-25 by
+  [0085](0085-a-checks-definition-is-a-fact.md): `query` and `explain` read
+  definitions from the audit and take no `--config`.
 - Date: 2026-12-14
 - Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
   query process exists: its first cut explains alerts; PromQL is still
