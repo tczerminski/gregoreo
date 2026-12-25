@@ -86,7 +86,7 @@ from gregoreo.facts.domain.checks import (
     SeriesPhaseChanged,
     SeriesState,
 )
-from gregoreo.facts.domain.delivery import NotificationName
+from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.owed import Owed
@@ -179,6 +179,7 @@ from gregoreo.query.adapters.http.query_http import Stream, respond
 from gregoreo.query.application.live_shard import LiveShard, event_id, parse_event_id
 from gregoreo.query.domain.episodes import group_key
 from tests import gateway_serving
+from tests import port_deliveries as reports
 from tests.delivered_bytes import delivery_bytes, payload_of, text
 from tests.explain_store import WALL, A, Receipts, hot
 from tests.gateway_peers import Served
@@ -3757,7 +3758,47 @@ def _port_problems(draw: st.DrawFn) -> port.ProblemOpen:
     return port.ProblemOpen(problem, draw(_PORT_U32))
 
 
+# Up to each bound of the page: 1,024 bytes of a receipt's field, 255 of a
+# check's name and version, 128 and 512 characters of an error.
+def _port_long(bound: int) -> st.SearchStrategy[str]:
+    return st.builds(
+        lambda size, fill: fill * (size // len(fill.encode())) + "x" * (size % len(fill.encode())),
+        st.integers(bound - 3, bound),
+        st.sampled_from("xé€😀"),
+    )
+
+
+@st.composite
+def _port_names(draw: st.DrawFn) -> NotificationName:
+    name = _PORT_TEXT | _port_long(255)
+    groups = st.dictionaries(_PORT_TEXT, _PORT_TEXT, max_size=3).map(Labels.of)
+    return NotificationName(draw(name), draw(name), draw(st.none() | groups), draw(_PORT_U64))
+
+
+@st.composite
+def _port_delivered(draw: st.DrawFn) -> port.Frame:
+    fields = _PORT_TEXT | _port_long(1_024)
+    receipts = st.lists(st.builds(Receipt, fields, fields, fields, fields), max_size=2)
+    # 16 are the most, too many for a list to be drawn that long often enough.
+    full = st.builds(lambda one: [one] * 16, st.builds(Receipt, fields, fields, fields, fields))
+    one = st.builds(ReportedDelivery, _port_names(), _PORT_TIME, (receipts | full).map(tuple))
+    return port.ReportedDelivered(tuple(draw(st.lists(one, max_size=3))))
+
+
+@st.composite
+def _port_delivery_failed(draw: st.DrawFn) -> port.Frame:
+    error = st.builds(
+        ErrorValue,
+        _PORT_TEXT | st.sampled_from("x😀").map(lambda char: char * 128),
+        _PORT_TEXT | st.sampled_from("x😀").map(lambda char: char * 512),
+    )
+    one = st.builds(ReportedFailure, _port_names(), _PORT_TIME, error)
+    return port.ReportedDeliveryFailed(tuple(draw(st.lists(one, max_size=3))))
+
+
 _PORT_FRAMES: st.SearchStrategy[port.Frame] = st.one_of(
+    _port_delivered(),
+    _port_delivery_failed(),
     st.builds(port.Samples, st.lists(_port_blocks(), max_size=3).map(tuple)),
     st.builds(
         port.LabelledSamples,
@@ -3835,13 +3876,13 @@ def _damaged_port_frames(draw: st.DrawFn) -> bytes:
     elif how == "longer":
         body += draw(st.binary(min_size=1, max_size=24) | st.just(bytes(8)))
     elif how == "another kind":
-        kind = draw(st.sampled_from([1, 4, 128, 129, 130, 131, 132]))
+        kind = draw(st.sampled_from([1, 2, 3, 4, 128, 129, 130, 131, 132]))
     return framed(kind, bytes(body))
 
 
 @st.composite
 def _any_port_frames(draw: st.DrawFn) -> bytes:
-    kind = draw(st.sampled_from([1, 4, 128, 129, 130, 131, 132]) | st.integers(0, 255))
+    kind = draw(st.sampled_from([1, 2, 3, 4, 128, 129, 130, 131, 132]) | st.integers(0, 255))
     return framed(kind, draw(st.binary(max_size=96)))
 
 
@@ -3860,6 +3901,67 @@ def test_any_bytes_as_a_port_frame_decode_exactly_or_are_a_bad_frame(data: bytes
         event("a problem about something unknown")
         return
     assert port_codec.encode(frame) == data
+
+
+@st.composite
+def _hostile_reports(draw: st.DrawFn) -> tuple[bytes, bool]:
+    """A frame of DELIVERED or DELIVERY_FAILED put together from the page, and whether it
+    keeps to it. Each fact may have one of the page's own faults, or none: random damage
+    seldom meets one, as it breaks the bytes around it first."""
+    kind = draw(st.sampled_from([2, 3]))
+    names: dict[str, Callable[[], bytes]] = {
+        "about": lambda: reports.notification(about=draw(st.integers(2, 255))),
+        "a group on a removed check": lambda: reports.notification(
+            about=1, group=reports.labels(draw(st.sampled_from([(), (("a", "b"),)])))
+        ),
+        "a group not in order": lambda: reports.notification(
+            group=reports.labels(draw(st.sampled_from([(("b", ""), ("a", "")), (("a", ""),) * 2])))
+        ),
+        "check": lambda: reports.notification(check="x" * draw(st.integers(256, 300))),
+        "version": lambda: reports.notification(version="é" * draw(st.integers(128, 150))),
+        "not text": lambda: reports.notification(
+            check=draw(st.sampled_from([b"\xff", b"\xc3", b"\xed\xa0\x80"]))
+        ),
+    }
+    after = {
+        2: ["17 receipts", "a long field"],
+        3: ["a long type", "a long message"],
+    }[kind]
+    facts, sound = [], True
+    for _ in range(draw(st.integers(1, 3))):
+        fault = draw(st.sampled_from(["none", "none", "none", *names, *after]))
+        if fault != "none":
+            event(f"a report with a fault: {fault}")
+            sound = False
+        name = names[fault]() if fault in names else reports.notification()
+        if kind == 2:
+            receipts = [["r", "c", "t", ""]] * (17 if fault == "17 receipts" else 2)
+            if fault == "a long field":
+                fields = [""] * 4
+                fields[draw(st.integers(0, 3))] = draw(st.sampled_from(["x" * 1_025, "é" * 513]))
+                receipts = [*receipts, fields]
+            facts.append(reports.delivered(name, receipts))
+        else:
+            facts.append(
+                reports.failed(
+                    name,
+                    "x" * (129 if fault == "a long type" else 128),
+                    "é" * (513 if fault == "a long message" else 512),
+                )
+            )
+    return framed(kind, reports.body(*facts)), sound
+
+
+@settings(max_examples=examples(300))
+@given(_hostile_reports())
+def test_a_report_with_a_fault_of_the_page_s_is_a_bad_body(drawn: tuple[bytes, bool]) -> None:
+    data, sound = drawn
+    if sound:
+        assert port_codec.encode(read(data)) == data
+        return
+    with pytest.raises(port.BadFrame) as refused:
+        read(data)
+    assert refused.value.code == 4
 
 
 @given(st.binary(min_size=8, max_size=8), st.booleans())
