@@ -1,0 +1,132 @@
+"""The checks' definitions in force, and the lifecycle of a check's name: `DefinedChecks`
+(docs/adr/0086).
+
+A name is defined, redefined and removed by facts of the log. The aggregate decides which
+fact a request is (`define`, `remove`), or refuses it, and changes in `apply` alone, by the
+same code live and at a replay.
+"""
+
+from collections.abc import Mapping
+from enum import Enum
+from types import MappingProxyType
+from typing import ClassVar
+
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved, check_of
+from gregoreo.facts.domain.events import Recorded, holds
+
+# How many names may be defined at once. Every definition in force is in the snapshot each
+# segment begins with, so this bounds that snapshot: at 250 bytes a definition 100,000 are
+# 25 MB, and a segment is 64 MiB. Options were 10,000 (a tenth of that, but one shard may
+# watch more than ten thousand things) and no limit (a client's loop fills every segment
+# with definitions). Cost accepted: definitions of the greatest size, 16,384 bytes, would
+# make 1.6 GB of it. A snapshot measured to be too slow to write would lower the number.
+MAX_CHECKS = 100_000
+
+
+class NotDefined(ValueError):
+    """The definition to remove is not the one in force."""
+
+
+class TooManyChecks(ValueError):
+    """Another name would be over MAX_CHECKS."""
+
+
+class DefinedChecks:
+    """Which definition of each check's name is in force, with the LSN of its fact.
+
+    A definition is in force from its `CheckDefined` until another of that name replaces it
+    or a `CheckRemoved` ends it. A quarantined check is defined all the same: the
+    quarantine is a problem's lifecycle, not the name's.
+    """
+
+    class State(Enum):
+        UNDEFINED = "undefined"
+        DEFINED = "defined"
+
+    # Every transition there is: (from, fact) to (to, the fact's signature, the roles of its
+    # cause), docs/adr/0067. No row, no transition: `apply` refuses the fact.
+    TRANSITIONS: ClassVar[
+        Mapping[
+            tuple[State, type[CheckDefined | CheckRemoved]],
+            tuple[State, str, tuple[str, ...]],
+        ]
+    ] = MappingProxyType(
+        {
+            (State.UNDEFINED, CheckDefined): (State.DEFINED, "reported", ()),
+            (State.DEFINED, CheckDefined): (State.DEFINED, "reported", ()),
+            (State.DEFINED, CheckRemoved): (State.UNDEFINED, "reported", ("defined",)),
+        }
+    )
+
+    def __init__(self) -> None:
+        self._in_force: dict[str, Recorded[CheckDefined]] = {}  # by name
+
+    def state(self, check: str) -> DefinedChecks.State:
+        return self.State.DEFINED if check in self._in_force else self.State.UNDEFINED
+
+    def in_force(self, check: str) -> Recorded[CheckDefined] | None:
+        """The definition of the check called `check`; None if it has none."""
+        return self._in_force.get(check)
+
+    def define(self, definition: bytes, at: int) -> CheckDefined | None:
+        """The fact that these bytes define a check, to be written and then applied; None if
+        they are in force already, so that a definition sent again writes nothing.
+        `InvalidDefinition` for bytes `check_of` refuses, `TooManyChecks` for a new name with
+        no place left."""
+        # The name comes from the bytes, by the rule of the stored ones: what is in force may
+        # be of semantics no longer implemented, and sent again it is no news. Only news is
+        # held to `check_of`.
+        fact = CheckDefined.of(definition, at)
+        held = self.in_force(fact.check)
+        if held is not None and held.event.definition == definition:
+            return None
+        check_of(definition)
+        # Here and never in `apply`: a log written under a higher limit must still be read
+        # after the limit was lowered, and each of its names could still be redefined.
+        if held is None and len(self._in_force) >= MAX_CHECKS:
+            raise TooManyChecks(f"{MAX_CHECKS} checks are defined, no room for {fact.check!r}")
+        return fact
+
+    def remove(self, check: str, version: str, at: int) -> tuple[CheckRemoved, int]:
+        """The fact that this check is removed, to be written and then applied, and the LSN of
+        the definition it ends, which it cites. `NotDefined` unless that very version is in
+        force: by name alone, a removal sent twice would remove what somebody defined in
+        between."""
+        held = self.in_force(check)
+        if held is None or held.event.version != version:
+            raise NotDefined(f"{check}@{version} is not in force")
+        return CheckRemoved(check, version, at), held.lsn
+
+    def apply(self, entry: Recorded[CheckDefined] | Recorded[CheckRemoved]) -> str | None:
+        """Take in a fact of the log; the identity it ends, None if none. ValueError, with
+        nothing changed, for one `define` and `remove` never decide: no such transition, a
+        definition of what is in force, or a removal that cites any LSN but that of the
+        definition in force."""
+        event = entry.event
+        if (self.state(event.check), type(event)) not in self.TRANSITIONS:
+            raise ValueError(f"{event.identity} removed at LSN {entry.lsn}, but not defined")
+        if holds(entry, CheckDefined):
+            ended = self.in_force(event.check)
+            if ended is not None and ended.event.version == event.version:
+                raise ValueError(f"{event.identity} defined again at LSN {entry.lsn}, in force")
+            self._in_force[event.check] = entry
+            return None if ended is None else ended.event.identity
+        # The LSN is asked for, not only the version: one identity may be defined, ended and
+        # defined again, and whoever asks why it ended is answered from what is cited.
+        held = self._in_force[event.check]
+        if (event.version, entry.context) != (held.event.version, (held.lsn,)):
+            raise ValueError(
+                f"{event.identity} removed at LSN {entry.lsn}, citing {entry.context}, but "
+                f"{held.event.identity} is in force, defined at LSN {held.lsn}"
+            )
+        del self._in_force[event.check]
+        return held.event.identity
+
+    def snapshot(self) -> dict[str, Recorded[CheckDefined]]:
+        """The definitions in force by name, in ascending order, so that one state has one
+        snapshot."""
+        return dict(sorted(self._in_force.items()))
+
+    def restore(self, definitions: Mapping[str, Recorded[CheckDefined]]) -> None:
+        """Start from a snapshot, over the limit or not (`define`)."""
+        self._in_force = dict(definitions)

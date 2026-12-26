@@ -9,8 +9,9 @@ shard per process, one `ingest` per data directory.
 
 - `domain/`: the series registry (`registry.py`, `SeriesRegistry`), the
   aggregate that admits a sample into its series and holds the hot tail in
-  memory, and the rules a sender's labels pass first (`label_rules.py`,
-  `normalize_labels`).
+  memory, the rules a sender's labels pass first (`label_rules.py`,
+  `normalize_labels`), and the lifecycle of a check's name (`defined_checks.py`,
+  `DefinedChecks`, [below](#the-lifecycle-of-a-checks-name)).
 - `application/`: the store (`store.py`, `TimeSeriesStore`), its port to the
   log (`ports.py`), a batch's
   admission (`admission.py`), the checks' decisions on it (`deciding.py`),
@@ -60,6 +61,27 @@ retention deletes it, and compacts no segment longer than a `.col` may span,
 so it needs the codec as long as `ingest` does either. Two more are in
 `gregoreo/facts`, as `ingest` reads its log through them until then:
 `log_reader.py` and `segments.py`.
+
+## The lifecycle of a check's name
+
+`DefinedChecks` holds which definition of each name is in force (ADR
+[0086](../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). `define` and
+`remove` say which fact a request is, or refuse it, and `apply` moves the name:
+
+```mermaid
+stateDiagram-v2
+  UNDEFINED --> DEFINED : CheckDefined
+  DEFINED --> DEFINED : CheckDefined
+  DEFINED --> UNDEFINED : CheckRemoved
+```
+
+A `CheckDefined` in `DEFINED` is of other bytes: those in force already are no news, and
+`define` writes nothing for them. A `CheckRemoved` cites the LSN of the definition it ends.
+A name past the 100,000th is refused by `define` alone, so a log written under a higher
+limit is still read.
+
+The store does not call it yet: which checks run is the `ConfigApplied`'s to say, and no
+`CheckRemoved` is written.
 
 ## Ports and adapters
 
