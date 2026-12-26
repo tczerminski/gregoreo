@@ -528,6 +528,7 @@ There is no `ConfigApplied` (ADR
 - **A quarantine of an identity that is not configured** is still a no-op at the replay. The same
   start then writes the fact that ends the identity.
 - **A missing `CheckQuarantined` is written after the start's removals and definitions,** not before
-  them. The check may be new in this config, and then the start defines it first (ADR
-  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md), "A quarantine comes after
-  the definition it is about").
+  them. But that of a check which is new in this config, or whose definition the audit lacks, is
+  written right after that definition and audited with it (ADR
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md), "A quarantine comes right
+  after the definition it is about").

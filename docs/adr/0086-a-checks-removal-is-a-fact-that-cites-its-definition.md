@@ -155,7 +155,7 @@ sender can mend, and it stays when there is room again.
 
 Counted on a disk medium, with definitions of 166 bytes, for 1, 100 and 1,000 checks. The counts
 stay in proportion. Fsyncs are those of files; a start syncs its directories 3 times more, or 6
-where it makes the files:
+where it makes the files. No check raises in these:
 
 | A start | Writes | Fsyncs | Log, bytes per check | Audit, bytes per check |
 |---|---|---|---|---|
@@ -164,6 +164,9 @@ where it makes the files:
 | on a log that has none, that defines n checks | 2n | 2n + 3 | 194 | 208 |
 | that gives n checks another version | 2n | 2n + 3 | 194 | 259 |
 | that removes n checks | 2n | 2n + 3 | 64 | 69 |
+
+A check that raises as it comes costs one write and one fsync more, its `CheckQuarantined`: the
+audit gets it in one write with the definition.
 
 Each fact is a record and an audit entry, each written and synced by itself. So a first start with
 100,000 checks makes 200,000 fsyncs, and `ingest` serves nobody until they are done. That stays so
@@ -177,17 +180,32 @@ no Observer in a list of their own, finds a check by its identity, and leaves a 
 the routes of its series, where each sample passes it by. `Problems` keeps the open quarantines by
 the check's name.
 
-### A quarantine comes after the definition it is about
+### A quarantine comes right after the definition it is about
 
 A check that is new in the config can raise on a sample of the hot tail as it warms up. The start
-then has two facts to write, its `CheckDefined` and its `CheckQuarantined`.
+then has two facts to write, its `CheckDefined` and its `CheckQuarantined`. What a definition
+announces is in no fact: each start works it out anew. The audit takes nothing at an LSN that it
+has passed. So if the audit holds the definition without the quarantine, the power is cut, and the
+check does not raise at the next start, `ingest` owes an alert at the definition's LSN that
+`deliver` and `query` never hear of.
 
 - **The quarantine first,** as when one config record listed the checks. The log and the audit are
   read in order, so a problem would name a check that nothing has defined yet.
-- **The definition first (chosen).** Cost: a crash between the two leaves a check defined and not
-  quarantined. The next start replays it, meets the same sample and writes the quarantine then. And
-  a quarantine too large for a record stops every start until its check leaves the config, as its
-  definition is written by then.
+- **All the quarantines after all the definitions.** A cut in any write between leaves that alert,
+  and with n checks there are up to 2(n - 1) of them.
+- **Each right after its definition, and one write of the audit for the two.** A cut before the
+  quarantine leaves the definition in the log and not in the audit. The next start audits it to
+  catch up. If the check raises there too, a second cut, after that audit and before the
+  quarantine, leaves the alert after all.
+- **The same, and at the catch-up the quarantine before the audit (chosen).** The audit never holds a
+  definition without the quarantine that the same start found for it. If the cut left no quarantine,
+  the next start decides by what it meets: the check raises and is quarantined, or it is well and
+  its alerts are announced. Cost: a check that raised once and is well after the cut leaves no
+  trace of it. And a quarantine too large for a record stops every start until its check leaves the
+  config, as its definition is written by then.
+
+A check whose definition was in force before, and that raises in the replay, is quarantined after
+the start's definitions. Its definition was audited by an earlier start, with what it announced.
 
 ### An announcement's cause is the definition
 

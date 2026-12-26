@@ -246,14 +246,11 @@ root [gotchas](../../../docs/gotchas.md).
   `DecisionMismatch` (`recorded nothing / recomputed …`) and writes the
   fact. If only `apply` hit it, replay reproduces the record and nothing
   is written.
-- **In a warm-up it can leave an alert that nobody is told of.** A start defines a new check that
-  raised as it warmed up, so the definition announces nothing. The power is cut after the
-  `CheckDefined` is audited and before the `CheckQuarantined` is written. At the next start the
-  check does not raise, and the replay announces its firing alert at the definition's LSN. `ingest`
-  owes it, but the audit holds that LSN already and gets no more entries there. So `deliver` and
-  `query` never hear of it, and it stays owed over every restart: the gateway's `/status` is 503
-  after 60 seconds, with no problem listed. Removing or changing the check closes it.
-- **Where:** ADR [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md).
+- **A new check that raised as it warmed up** has its quarantine written right after its
+  definition. If the power is cut between the two and the error does not come back, the next start
+  finds the check well: it runs, its firing alerts are announced, and nothing says that it raised.
+- **Where:** ADR [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md),
+  `tests/test_quarantine_as_a_check_comes.py`.
 
 ### A check coming back is held to the record only from its definition on
 

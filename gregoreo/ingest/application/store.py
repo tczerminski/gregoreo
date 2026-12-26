@@ -686,6 +686,16 @@ class TimeSeriesStore:
                     self._open.record(announced)
             return changes
 
+        def _write_missing(identities: Iterable[str]) -> None:
+            """Write the CheckQuarantined of each of these checks that replay quarantined at
+            an LSN no fact in force says. The next audit has them."""
+            for identity in identities:
+                out = self._stopped.get(identity)
+                if out is not None and self._problems.failed_lsn(identity) != out.lsn:
+                    self._record(
+                        CheckQuarantined(identity, out.lsn, out.cause, out.error, self._clock())
+                    )
+
         def _delete_up_to() -> None:
             """Delete the oldest closed segments that end at or before `forced`: the start's
             repair of RetentionForced facts whose delete a crash cut short. No second
@@ -905,8 +915,11 @@ class TimeSeriesStore:
         if audited_to is None:
             writer.audit([])
         else:
-            facts, self._made = [*facts, *self._made], []
-            writer.audit(audit_order(facts, [n for n in decided if n.lsn > audited_to]))
+            # A definition the audit lacks gets its quarantine first (see "The missing
+            # fact" below). It is the log's last one, so in force: each was audited
+            # before the next was written.
+            _write_missing(f.event.identity for f in facts if isinstance(f.event, CheckDefined))
+            self._audit(facts, [n for n in decided if n.lsn > audited_to])
         # A RetentionForced is written before its segment is deleted, so a
         # crash in between leaves segments it names: deleted now, whatever
         # the retention configured today, since the record says they went.
@@ -947,6 +960,8 @@ class TimeSeriesStore:
                 else writer.append(fact, context)
             )
             made = _change(written)
+            if isinstance(fact, CheckDefined):
+                _write_missing([fact.identity])
             self._audit([Audited(written.lsn, fact)], made)
             decided += made
 
@@ -963,33 +978,28 @@ class TimeSeriesStore:
         # quarantine without a fact applied to one whose fact says another
         # L. The problem stays the one already open: its id and `since` don't
         # move (see Problems). Without it a deterministic bug and a crash in
-        # that window would be silent again. Written here,
-        # after this start's definitions: a problem names a check, and the
-        # log and the audit are read in order, so none speaks of a check that
-        # is not defined yet. A live quarantine is written right away; this one
-        # waits for the facts above, which nothing but the start's own writes
-        # come between. A crash before it is durable leaves a log whose replay
-        # quarantines the check again, so the next start writes it then.
+        # that window would be silent again.
+        #
+        # When: after the check's definition, as the log and the audit are read in order
+        # and a problem names a check. What a definition announces is worked out anew at
+        # each start, and the audit takes nothing at an LSN it has passed. So a check that
+        # raised as it came, its definition audited alone, and a cut: if it is well at the
+        # next start, it owes an alert nobody is told of. Options were
+        # (a) all after the last definition: a cut in any of the writes between does that;
+        # (b) each right after its definition, one audit for the two: a cut before the
+        # quarantine leaves a definition not audited. The next start audits it to catch
+        # up, and a second cut there, before the quarantine, does it again; or
+        # (c) this: (b), and at the catch-up the quarantine before the audit. No cut
+        # leaves a definition audited without it.
+        # The rest are here: checks in force, whose definition was audited, with what it
+        # announced, by an earlier start.
         #
         # An environmental error and a crash before F: a clean replay either
         # reproduces L's record (the check is healthy, nothing is written) or
         # not, and quarantines the check at L, a DecisionMismatch (docs/adr/0049).
         # Options were writing nothing for a quarantine replay made (a
         # problem nobody sees) or this; a plain projection gets none, as live.
-        for quarantine in self._quarantined:
-            check = quarantine.projection
-            if (
-                isinstance(check, DecidingProjection)
-                and self._problems.failed_lsn(check.identity) != quarantine.lsn
-            ):
-                quarantined = CheckQuarantined(
-                    check.identity,
-                    quarantine.lsn,
-                    quarantine.cause,
-                    quarantine.error,
-                    self._clock(),
-                )
-                self._record(quarantined)
+        _write_missing(self._stopped)
         if self._unaudited:
             self._audit([])
 
@@ -1812,8 +1822,10 @@ class TimeSeriesStore:
             }
 
         self._writable()
-        # Its old place stays in the routes (see _take_out), so taken again it would get each
-        # later sample twice. By `is`: another that compares equal has no such place.
+        # What it holds stopped half way through an entry, so nothing it says later could be
+        # trusted. And its old place stays in the routes (see _take_out; none if it raised in
+        # the warm-up below): taken again it would get each later sample twice. By `is`:
+        # another that compares equal is not the one that raised.
         if any(q.projection is projection for q in self._quarantined):
             raise ValueError(f"this {type(projection).__name__} is quarantined")
         # A check added here is not defined: no fact, its warm-up decisions
