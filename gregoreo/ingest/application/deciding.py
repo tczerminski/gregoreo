@@ -19,11 +19,18 @@ from dataclasses import dataclass
 from typing import Protocol, TypeIs
 
 from gregoreo.facts.domain import (
+    CheckDefined,
+    CheckQuarantined,
+    Delivered,
+    DeliveryFailed,
+    DeliveryRestored,
     Labels,
     Observer,
     Projection,
     Recorded,
     SampleAppended,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
     SeriesDefined,
     SeriesId,
 )
@@ -197,6 +204,27 @@ def is_observer(projection: Projection) -> TypeIs[Observer]:
     # return type says what it checks: the Observer contract (`observes`),
     # so the type checker narrows a projection that passes to an Observer.
     return getattr(projection, "observes", None) is not None
+
+
+def withheld(event: DomainEvent, projection: Projection) -> bool:
+    """Whether a warm-up passes a fact by, as the live dispatch never told the projection
+    of it: the facts of delivery and of the scrapers go to no Observer, and those about the
+    store itself, a check's recorded decisions, and its definition go to
+    neither an Observer nor a check."""
+    match event:
+        case Delivered() | ScrapingLeaderChanged() | ScrapersConfigApplied():
+            return is_observer(projection)
+        case (
+            CheckQuarantined()
+            | DeliveryFailed()
+            | DeliveryRestored()
+            | SeriesPhaseChanged()
+            | AlertChanged()
+            | CheckDefined()
+        ):
+            return is_observer(projection) or isinstance(projection, DecidingProjection)
+        case _:
+            return False
 
 
 @dataclass(frozen=True)

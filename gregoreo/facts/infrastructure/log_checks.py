@@ -2,9 +2,11 @@
 
 As a log is read: its series' lives (`Lineage`), and the succession of its
 scraping leaders and its definitions in force (`Succession`), hold what it has
-said so far and refuse the event, or the snapshot, that contradicts it. As it
-is read and as it is written: `manifest_refusal` says which fact may change the
-manifest, and `advance` makes the change. None of them reads a file.
+said so far and refuse the event, or the snapshot, that contradicts it;
+`check_leader_changes` asks each record alone for the sample behind a leader
+change. As it is read and as it is written: `manifest_refusal` says which fact
+may change the manifest, and `advance` makes the change. None of them reads a
+file.
 """
 
 from collections.abc import Mapping, Sequence
@@ -211,6 +213,29 @@ class Succession:
                 f"replayed up to it: {first!r} is {_of(said)} in the snapshot and "
                 f"{_of(replayed)} in the log"
             )
+
+
+def check_leader_changes(events: Sequence[Recorded[DomainEvent]]) -> None:
+    """WALCorrupted for a scraping leader change its record doesn't follow with its
+    sample: the next event, or the one after a SeriesDefined (docs/adr/0034).
+
+    The store writes a change just before the events of the sample that
+    caused it, in that sample's record, and the audit entry of the change
+    carries that sample (docs/adr/0031). Recovery's catch-up takes it from
+    there, so a change without it is damage. Options were the store
+    refusing it at the end of replay (but the application doesn't know
+    WALCorrupted, and it doesn't see records: a change at the end of one
+    record would take the first sample of the next as its cause) or the
+    log, which sees each record whole (this), before the store acts on any
+    of it, as Succession does. For every change, not only those the audit
+    lacks: a log we wrote never fails it, and damage is damage wherever.
+    """
+    for i, r in enumerate(events):
+        if not isinstance(r.event, ScrapingLeaderChanged):
+            continue
+        after = [type(e.event) for e in events[i + 1 : i + 3]]
+        if after[:1] != [SampleAppended] and after != [SeriesDefined, SampleAppended]:
+            raise WALCorrupted(f"a scraping leader change at LSN {r.lsn} without its sample")
 
 
 def manifest_refusal(

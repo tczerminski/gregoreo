@@ -63,6 +63,7 @@ from gregoreo.ingest.application.deciding import (
     is_observer,
     mismatched,
     wants,
+    withheld,
 )
 from gregoreo.ingest.application.definitions import HeldDefinitions
 from gregoreo.ingest.application.ports import EventLog, Log, ReadableLog, Segment
@@ -1881,19 +1882,8 @@ class TimeSeriesStore:
             match entry.event:
                 case SampleAppended(series_id, _) if series_id not in wanted:
                     continue
-                case Delivered() | ScrapingLeaderChanged() | ScrapersConfigApplied() if is_observer(
-                    projection
-                ):
-                    continue  # as live: these go to plain projections only
-                case (
-                    CheckQuarantined()
-                    | DeliveryFailed()
-                    | DeliveryRestored()
-                    | SeriesPhaseChanged()
-                    | AlertChanged()
-                    | CheckDefined()
-                ) if is_observer(projection) or isinstance(projection, DecidingProjection):
-                    continue  # as live: to plain projections only, never to a check
+                case _ if withheld(entry.event, projection):
+                    continue  # as live
                 case SeriesPhaseChanged() | AlertChanged() if inert(
                     entry.event, self._quarantined, cause=entry.cause
                 ):

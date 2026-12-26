@@ -63,7 +63,7 @@ from gregoreo.facts.infrastructure.segments import (
 )
 from gregoreo.facts.infrastructure.wire import EntryType
 from gregoreo.ingest.infrastructure.catalog_writer import CatalogWriter, write_generation
-from gregoreo.ingest.infrastructure.compaction import Compaction
+from gregoreo.ingest.infrastructure.compaction import Compaction, commit_refusal
 
 
 # Which log a file belongs to (LOG_ID_SIZE, event_log): random, made with
@@ -357,58 +357,21 @@ class LogWriter:
         `pack_fact` splits and encodes everything first, so a fact that
         can't be written is a ValueError before anything is. So is a
         SegmentCompacted that doesn't commit the open, sealed compaction
-        exactly (_check_compacted), and a RetentionForced that doesn't name
+        exactly (commit_refusal), and a RetentionForced that doesn't name
         exactly the oldest closed segment in the manifest. Once written,
         either changes the manifest (advance): a recovery derives it from
         the same facts the same way.
         """
-
-        def _check_compacted(event: SegmentCompacted) -> None:
-            """ValueError unless `event` commits the open compaction: its segment, sealed,
-            with the sealed `.col`'s hash and size and the segment's end, a closed
-            segment in the manifest not compacted before.
-
-            Checked before it is written: recovery refuses a log whose fact names a
-            segment twice, has another end, or names a `.col` that is missing,
-            unfinished or of another hash, so writing one would turn a caller's bug
-            into a log that never starts again. Options were checking only the
-            segment (start, end, not named: what this did, leaving the hash to the
-            store, which recovery then trusted to have got it right) or everything
-            recovery will check (this).
-            """
-            # The manifest's rules first, the ones recovery applies to the fact
-            # too (manifest_refusal): a closed segment, listed, of that end,
-            # not compacted already (a retention fact may have removed it).
-            if (refusal := manifest_refusal(self._manifest, event)) is not None:
-                raise ValueError(refusal)
-            c = self._compaction
-            if c is None or c.start != event.start or c.sealed is None:
-                raise ValueError(
-                    f"SegmentCompacted names segment {event.start}, which has no sealed compaction"
-                )
-            if event.physical_hash != c.sealed:
-                raise ValueError(
-                    f"SegmentCompacted of segment {event.start}: not its sealed .col's hash"
-                )
-            if event.size != c.size:
-                raise ValueError(
-                    f"SegmentCompacted of segment {event.start}: {event.size} bytes, "
-                    f"not its sealed .col's size ({c.size})"
-                )
-
         self._ready()
-        match event:
-            case SegmentCompacted():
-                # Passed: only a parameter carries the narrowed type into a closure.
-                _check_compacted(event)
-            # Checked before it is written, as a SegmentCompacted is: recovery
-            # refuses a log whose RetentionForced doesn't name the oldest entry,
-            # so writing one would make a log that never starts again.
-            case RetentionForced():
-                if (refusal := manifest_refusal(self._manifest, event)) is not None:
-                    raise ValueError(refusal)
-            case _:
-                pass  # no other fact changes the manifest before it is written
+        if isinstance(event, SegmentCompacted | RetentionForced):
+            # Checked before it is written, by the rules recovery holds the log to
+            # (manifest_refusal, commit_refusal): writing a fact it refuses would
+            # make a log that never starts again.
+            refusal = manifest_refusal(self._manifest, event)
+            if refusal is None and isinstance(event, SegmentCompacted):
+                refusal = commit_refusal(self._compaction, event)
+            if refusal is not None:
+                raise ValueError(refusal)
         out = []
         for rtype, payload, part in pack_fact(event):
             lsn = self._write(rtype, payload)

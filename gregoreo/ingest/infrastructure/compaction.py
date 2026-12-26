@@ -1,14 +1,15 @@
 """One segment's compaction (docs/adr/0040): its `.col` being written, `Compaction`.
 
-Its file and what was written to it, no more. What needs the whole log stays with
-the log (`LogWriter`): which segment is compactable, the SegmentCompacted that
-commits the job, and when the log may be written at all.
+Its file and what was written to it, and whether a SegmentCompacted commits exactly
+that (`commit_refusal`). What needs the whole log stays with the log (`LogWriter`):
+which segment is compactable, whether the manifest allows the fact, and when the log
+may be written at all.
 """
 
 import hashlib
 from collections.abc import Sequence
 
-from gregoreo.facts.domain import CompactionFailed
+from gregoreo.facts.domain import CompactionFailed, SegmentCompacted
 from gregoreo.facts.domain.snapshot import ManifestEntry
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.event_log import RecordType, hash_record
@@ -126,7 +127,7 @@ class Compaction:
         # would otherwise be committed as this segment and its `.seg`
         # deleted, the damage then found only by `verify`. Refused, the job
         # is aborted and the `.seg` stays, for `verify` to name. Options
-        # were checking at the fact's append (LogWriter.append, _check_compacted:
+        # were checking at the fact's append (LogWriter.append, commit_refusal:
         # a caller's bug there, a ValueError, where this is the data's), leaving
         # it to `verify` (what this did) or this, with both hashes at hand.
         try:
@@ -166,3 +167,25 @@ class Compaction:
         """Close the `.col`, and leave it: for the next recovery to delete, if no fact
         names it."""
         self._file.close()
+
+
+def commit_refusal(job: Compaction | None, event: SegmentCompacted) -> str | None:
+    """Why `event` does not commit the open job (None: no job is open), or None if it does:
+    its segment, sealed, with the sealed `.col`'s hash and size.
+
+    Checked before it is written, after the manifest's own rules (`manifest_refusal`):
+    recovery refuses a log whose fact names a `.col` that is missing, unfinished or of
+    another hash, so writing one would turn a caller's bug into a log that never starts
+    again. Options were checking only the segment (leaving the hash to the store, which
+    recovery then trusted to have got it right) or everything recovery will check (this).
+    """
+    if job is None or job.start != event.start or job.sealed is None:
+        return f"SegmentCompacted names segment {event.start}, which has no sealed compaction"
+    if event.physical_hash != job.sealed:
+        return f"SegmentCompacted of segment {event.start}: not its sealed .col's hash"
+    if event.size != job.size:
+        return (
+            f"SegmentCompacted of segment {event.start}: {event.size} bytes, "
+            f"not its sealed .col's size ({job.size})"
+        )
+    return None
