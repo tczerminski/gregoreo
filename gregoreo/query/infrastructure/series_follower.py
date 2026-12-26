@@ -51,7 +51,6 @@ read (frames, CRCs, header, whole), as a local start's first read of it is.
 """
 
 import contextlib
-import itertools
 from array import array
 from collections.abc import Collection, Generator, Iterable, Iterator, Mapping
 
@@ -433,7 +432,7 @@ class LogFollower:
         return array("Q", [t for _, t, _ in samples]), array("d", [v for _, _, v in samples])
 
     def last_before(self, start: int, lsn: int, series_ids: Collection[int]) -> Mapping[int, int]:
-        """The segment read by the log's order, from its head to the record `lsn`.
+        """The segment read by the log's order, from its head to the fact at `lsn`.
 
         What it costs: every record of the segment before `lsn` read and decoded, so one
         segment at most (`segment_size`), whatever the length of the log; of a `.col` the
@@ -450,7 +449,8 @@ class LogFollower:
         - this, once per fact: the cache keeps the answer (series_cache.py).
 
         The `.seg` while it is there: a `.col` beside it may be unfinished, and the `.seg`
-        goes only once the `.col` is whole."""
+        goes only once the `.col` is whole. A segment that ends before the fact at `lsn` is
+        LogRefused: its last sample would pass for the last one before the fact."""
         name = segment_name(start)
         with _translated():
             hot = name in self._medium.names()
@@ -462,12 +462,13 @@ class LogFollower:
                 reader, head = self._head_of(records, start)
                 before = snapshot_codec.decode(head.snapshot).last_timestamps
                 found = {int(i): t for i, t in before.items() if i in series_ids}
-                for record in itertools.takewhile(lambda r: r[0] < lsn, reader.rest()):
-                    for recorded in decode_record(*record):
-                        event = recorded.event
-                        if isinstance(event, SampleAppended) and event.series_id in series_ids:
-                            found[event.series_id] = event.sample.timestamp
-                return found
+                for recorded in (e for record in reader.rest() for e in decode_record(*record)):
+                    if recorded.lsn >= lsn:
+                        return found
+                    event = recorded.event
+                    if isinstance(event, SampleAppended) and event.series_id in series_ids:
+                        found[event.series_id] = event.sample.timestamp
+                raise LogRefused(f"segment {start} ends before LSN {lsn}")
             finally:
                 file.close()
 
