@@ -638,7 +638,7 @@ class LiveShard:
         (chart.py, `lead_window`): what the alert page's marble diagram reads
         when its wait began before the chart does."""
         window = lead_window(evidence, chart)
-        return episode_chart(self._series, evidence, None, window, {})["points"]
+        return episode_chart(self._series, evidence, None, window, places={})["points"]
 
     def newest(self) -> int | None:
         """The newest sample time the series log holds (None before any): the

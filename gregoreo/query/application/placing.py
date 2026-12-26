@@ -164,10 +164,12 @@ def placed_title(row: Row, what: str, notes: Mapping[int, str]) -> str:
 
 
 def placed(
-    evidence: EvidenceAnswer, places: Mapping[int, int] = {}
+    evidence: EvidenceAnswer, places: Mapping[int, int]
 ) -> list[tuple[int, EpisodeFact]]:
     """Each fact row with its place on the data-time axis (module docstring); `places`:
-    `sample_places`, none for a caller that has no log to read.
+    `sample_places`, {} for a caller that has no log to read. It has no default, here
+    or in any function that draws by it: a caller that forgot it would draw a wrong picture (an
+    alert that fired for an hour ends where it opened), and nothing would fail.
 
     A quarantine is placed at its failing sample's time when it has one: that
     sample is in data time, and is where the check stopped deciding. But the

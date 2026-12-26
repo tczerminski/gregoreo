@@ -123,7 +123,7 @@ def episode_strip(
     versions: bool = True,
     ident: str = "strip",
     hatches: bool = True,
-    places: Mapping[int, int] = {},
+    places: Mapping[int, int],
 ) -> str:
     """The episode's three lanes on [start, end) of data time, on the plot of a
     chart `width` wide (its gutter left blank); without the version lane
@@ -311,7 +311,7 @@ def version_spans(
     evidence: EvidenceAnswer,
     facts: list[tuple[int, EpisodeFact]],
     end: int,
-    places: Mapping[int, int] = {},
+    places: Mapping[int, int],
 ) -> list[Span]:
     """One band per identity held, from the opening (or the change to it) to
     the next change (or the closing, or the end)."""
@@ -337,7 +337,7 @@ def state_spans(
     facts: list[tuple[int, EpisodeFact]],
     start: int,
     end: int,
-    places: Mapping[int, int] = {},
+    places: Mapping[int, int],
 ) -> list[Span]:
     """What the decisions made the alert, segment by segment, quarantined laid
     over the time a quarantine held it."""
@@ -411,7 +411,7 @@ def events(
     evidence: EvidenceAnswer,
     facts: list[tuple[int, EpisodeFact]],
     decisions: dict[int, int],
-    places: Mapping[int, int] = {},
+    places: Mapping[int, int],
 ) -> list[tuple[int, str, str, str, bool]]:
     """(time, symbol, colour, title, wall) of each event marker: `symbol` the
     sprite's, the facts list's for its kind; `wall` when its fact has no

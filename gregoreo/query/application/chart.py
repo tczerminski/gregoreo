@@ -389,7 +389,7 @@ def series_window(
 
 
 def chart_window(
-    evidence: EvidenceAnswer, newest_ms: int | None, places: Mapping[int, int] = {}
+    evidence: EvidenceAnswer, newest_ms: int | None, places: Mapping[int, int]
 ) -> tuple[int, int]:
     """[start, end) of an episode's chart, ms, in data time.
 
@@ -534,7 +534,8 @@ def episode_chart(
     evidence: EvidenceAnswer,
     newest_ms: int | None,
     window: tuple[int, int] | None = None,
-    places: Mapping[int, int] = {},
+    *,
+    places: Mapping[int, int],
 ) -> ChartAnswer:
     """The chart of the episode `evidence` explains: its window (`newest_ms` the
     newest sample time the log holds, and `places`: `chart_window`; or `window`), its

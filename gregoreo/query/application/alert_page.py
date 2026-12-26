@@ -101,7 +101,7 @@ def episode_page(
     unsent: Collection[int],
     newest: int | None = None,
     lead: Sequence[Point] = (),
-    places: Mapping[int, int] = {},
+    places: Mapping[int, int],
     stream: str | None = None,
 ) -> str:
     """An alert's episode: why it fired, who knows, what happened to it.
