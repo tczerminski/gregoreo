@@ -21,6 +21,7 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.domain.episodes import group_key
+from tests.board_tools import tree
 from tests.definitions_in_force import append_fact, config_of
 from tests.explain_store import WALL, A, Receipts, hot
 from tests.log_tools import recovered
@@ -62,6 +63,31 @@ def test_a_checks_page_says_its_threshold_as_it_is_stored(
         store.append(A, 1_000, -1.0)
     with query_of(tmp_path / "data") as live:
         assert _rule(live) == f"{said} on temp, per host"
+
+
+@pytest.mark.parametrize(
+    ("threshold", "value", "said"),
+    [
+        (0.9, 0.95, "0.95 > 0.9"),
+        (90.0, 95.5, "95.5 > 90"),
+        # Rounded to six digits the line is above the sample that crossed it.
+        (0.1234567, 0.12345678, "0.12345678 > 0.1234567"),
+        (1234567.0, 1234567.5, "1234567.5 > 1234567"),
+    ],
+)
+def test_a_sample_is_compared_with_the_threshold_as_it_is_stored(
+    tmp_path: Path, threshold: float, value: float, said: str
+) -> None:
+    """On the alert's page, in the card that says why, and in the alert's row on the status page."""
+    with open_disk_store(tmp_path / "data", [hot(threshold)], Receipts(), lambda: WALL) as store:
+        lsn = store.append(A, 1_000, value)
+    with query_of(tmp_path / "data") as live:
+        alert = tree(page_of(caught_up(live), f"/alerts/hot/{KEY}/{lsn}"))
+        status = tree(page_of(live, "/"))
+    [card] = alert.having("data-card", "why")
+    assert [node.text() for node in card.having("class", "v")] == [said]
+    [row] = status.by_id("open-alerts").having("data-sent")
+    assert [node.text() for node in row.having("class", "value")] == [said]
 
 
 class Shard:

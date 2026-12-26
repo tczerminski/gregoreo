@@ -157,3 +157,49 @@ def test_a_change_that_closed_the_alert_keeps_the_place_of_the_last_decision(
     # In the wide strip and in the phone's.
     assert said == ["1970-01-01T00:02:00Z to 1970-01-01T00:02:00Z"] * (2 * bands)
     assert _values(page) == [0.9, 0.99][:bands] * 2
+
+
+UNTRUE = "fact before it"
+"""What a mark says that stands at the decision before its own."""
+
+
+def _marks_of(page: Node, lsn: int) -> list[str]:
+    """The titles of the strip's marks of a config: what its record says, not a delivery."""
+    marks = [
+        "".join(title.children)
+        for mark in page.by_id("strip").all(lambda node: node.classes() >= {"mark", "wall"})
+        for title in mark.tagged("title")
+    ]
+    return [said for said in marks if f" · LSN {lsn} · " in said and "delivered" not in said]
+
+
+@pytest.mark.parametrize("story", STORIES)
+def test_the_mark_of_a_change_says_that_it_stands_at_its_own_decision(
+    tmp_path: Path, story: str
+) -> None:
+    page, answer = _alert(tmp_path / "data", STORIES[story][0])
+    changes = [
+        fact["lsn"]
+        for fact in answer["facts"]
+        if fact["kind"] == "transition" and fact["cause"] == "config"
+    ]
+    assert changes
+    for lsn in changes:
+        marks = _marks_of(page, lsn)
+        assert any("config change" in said for said in marks)
+        for said in marks:
+            place = said[said.index("placed") :]
+            assert UNTRUE not in place
+            assert re.search("own (decision|transition)", place)
+
+
+@pytest.mark.parametrize("last", [0.99, None], ids=["raised above the last sample", "removed"])
+def test_the_mark_of_a_change_that_closed_the_alert_says_what_it_stands_after(
+    tmp_path: Path, last: float | None
+) -> None:
+    page, answer = _alert(tmp_path / "data", [(0.9, [0.1, 0.95, 0.96, 0.97]), (last, [])])
+    marks = _marks_of(page, answer["closed"]["lsn"])
+    assert marks
+    for said in marks:
+        assert "placed in audit order" in said
+        assert UNTRUE in said
