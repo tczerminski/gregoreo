@@ -207,6 +207,14 @@ check does not raise at the next start, `ingest` owes an alert at the definition
 A check whose definition was in force before, and that raises in the replay, is quarantined after
 the start's definitions. Its definition was audited by an earlier start, with what it announced.
 
+One way to such an alert is left, and no check raises in it. A start audits the definition that a
+cut kept from the audit, but does not have it in its config, so it audits it with no alert, and is
+cut too; a later start has it again (`docs/gotchas.md`, "What `ingest` owes is not always what its
+audit says, in three cases"). Decided: not repaired here. It needs two cuts at certain writes and a
+config that comes back, and it goes when a start builds its checks from the definitions in the log.
+The option was to write the start's own facts before the catch-up. Cost accepted: until then that
+one alert is told to nobody, and `/status` is 503 once it has been owed for 60 seconds.
+
 ### An announcement's cause is the definition
 
 A definition announces the alerts that fire where the check's warm-up ended, and an ok where the
