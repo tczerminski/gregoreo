@@ -44,9 +44,14 @@ sample at or below the threshold before an opening (between two episodes
 the phase is OK or PENDING, and such a sample leaves it OK: no window, its
 own time the last seen), or at the last one above it before a resolving
 (inside an episode the phase is FIRING or RESOLVING, and such a sample
-leaves it FIRING). That first sample's own notification is the one
-decision the fold can't see the cause of; it is the decision recorded at
-its time, if any (above: ● an opening; at or below: ○ a resolving).
+leaves it FIRING).
+
+The notify row is the audit's, not the fold's: the decision recorded at the
+sample's time, if any. So a diagram can't show a notification that nobody
+got, and the fold's first sample, whose own decision the fold can't see the
+cause of, needs no rule of its own. The samples after the edge are drawn
+only while the edge's version decided them, for the fold is that version's
+(`diagrams`): past an edit of the check it would tell what did not happen.
 Options were a replay from the series' first sample (a read of its whole
 history for every page) or seeding the fold from the facts (they record
 the edges, not the window's count in between).
@@ -63,7 +68,7 @@ import bisect
 import itertools
 import math
 from collections.abc import Collection, Mapping, Sequence
-from typing import NotRequired, TypedDict
+from typing import NamedTuple, NotRequired, TypedDict
 
 from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.checks.debounce import Debounce, Duration, Samples
@@ -255,21 +260,42 @@ def window(columns: list[Column], edge: int, most: int) -> tuple[list[int], int]
     return middle[:HEAD] + middle[HEAD + cut :] + after, cut
 
 
-def decisions_of(check_answer: CheckAnswer, group_key: str) -> dict[int, tuple[int, int]]:
-    """Each decision of one group of a check, by the data time of the sample
-    that decided it: its LSN and its episode's opening LSN (evidence.py's
-    `check` answer). What a diagram links a decision of the episode before
-    or after to: its fact is on that episode's page."""
-    found: dict[int, tuple[int, int]] = {}
+class Decision(NamedTuple):
+    """What one decision of a group says to its diagrams (`decisions_of`)."""
+
+    at: int
+    """The data time of the last sample folded when it was made."""
+    mark: str
+    """● it opened an alert, ○ it closed one, "." nothing to draw: a removal."""
+    opening: int
+    """Its alert's opening LSN: the page its fact is on."""
+    changed: bool
+    """Whether a config made it: the samples after `at` are another version's."""
+
+
+def _decisions(opened: Opened, closed: Closed | None) -> dict[int, Decision]:
+    """One alert's opening and closing, by LSN. A removal has no data time: the
+    opening's stands in, the last one known to be the removed version's (cost:
+    samples between the two are not drawn). A drop's closing is in wall time,
+    which no sample has, so it is left out."""
+    lsn = opened["lsn"]
+    found = {lsn: Decision(opened["at"], "●", lsn, changed=opened["cause"] == "config")}
+    if closed is not None and closed["at"] is None:
+        found[closed["lsn"]] = Decision(opened["at"], ".", lsn, changed=True)
+    elif closed is not None and closed["at"] is not None and closed["clock"] == "data":
+        found[closed["lsn"]] = Decision(closed["at"], "○", lsn, changed=False)
+    return found
+
+
+def decisions_of(check_answer: CheckAnswer, group_key: str) -> dict[int, Decision]:
+    """Each decision of one group of a check, by LSN (evidence.py's `check`
+    answer): what a diagram shows of the alerts before and after its own. By
+    LSN, not by data time: a config may open an alert at the time of the
+    sample that closed the one before."""
+    found: dict[int, Decision] = {}
     for e in check_answer["episodes"]:
-        ends: list[Opened | Closed | None] = (
-            [e["opened"], e["closed"]] if e["group_key"] == group_key else []
-        )
-        found |= {
-            end["at"]: (end["lsn"], e["opened"]["lsn"])
-            for end in ends
-            if end is not None and end["clock"] == "data" and end["at"] is not None
-        }
+        if e["group_key"] == group_key:
+            found |= _decisions(e["opened"], e["closed"])
     return found
 
 
@@ -281,7 +307,7 @@ edge: else the diagram is not drawn (`diagrams`)."""
 def diagrams(
     evidence: EvidenceAnswer,
     points: Sequence[Point],
-    known: Mapping[int, tuple[int, int]],
+    known: Mapping[int, Decision],
     unsent: Collection[int],
 ) -> str:
     """The episode's marble diagrams, one per edge, each in a wide and a phone
@@ -300,6 +326,16 @@ def diagrams(
     were drawing it anyway (a picture that disagrees with the audit) or
     seeding the fold from the facts (the module docstring: they hold the
     edges, not the count in between).
+
+    One rule for what follows the edge: no sample is drawn that another version
+    decided. A sample is another version's when it is later than the last one
+    folded before a config changed the check (the audit has that time where the
+    change left, opened or ended an alert), or when the fold notifies and the
+    audit does not, or the other way round (a change while no alert was open
+    leaves no time). Cost: a change that leaves neither, whose samples decide
+    the same under both versions, is not seen. Options were no samples after
+    the edge (what the machine did next is half of the explanation) or the new
+    version's fold from there on (two rules in one diagram).
     """
 
     opened, closed = evidence["opened"], evidence["closed"]
@@ -468,16 +504,29 @@ def diagrams(
         )
 
     group = (evidence["check"], evidence["group_key"])
-    decisions = {at: (lsn, alert_href(*group, opening)) for at, (lsn, opening) in known.items()} | {
-        sample["timestamp"]: (row["lsn"], alert_href(*group, opened["lsn"]))
-        for row in evidence["facts"]
-        if row["kind"] == "transition"
-        for sample in row["inputs"][:1]
+    own = _decisions(opened, closed)
+    # The episode's own last: at one data time its decision is the one drawn.
+    told: dict[int, tuple[int | None, str, str | None]] = {
+        d.at: (lsn, d.mark, alert_href(*group, d.opening))
+        for lsn, d in [*known.items(), *own.items()]
+        if d.mark != "."
     }
-    edges = [("open", opened["identity"], opened["at"], False, SeriesPhase.OK, "firing")]
+    # Where a config changed the check, by LSN: a change that left the alert on
+    # is a transition among its facts, and no decision of its own.
+    changes = sorted(
+        {(lsn, d.at) for lsn, d in [*known.items(), *own.items()] if d.changed}
+        | {
+            (row["lsn"], row["at"])
+            for row in evidence["facts"]
+            if row["kind"] == "transition" and row["cause"] == "config" and row["at"] is not None
+        }
+    )
+    edges: list[tuple[str, Opened | Closed, int, bool, SeriesPhase, str]] = [
+        ("open", opened, opened["at"], False, SeriesPhase.OK, "firing")
+    ]
     if closed is not None and closed["clock"] == "data" and closed["at"] is not None:
-        edges.append(("resolve", closed["identity"], closed["at"], True, SeriesPhase.FIRING, "ok"))
-    rules = [_rule(identity) for _, identity, *_ in edges]
+        edges.append(("resolve", closed, closed["at"], True, SeriesPhase.FIRING, "ok"))
+    rules = [_rule(decision["identity"]) for _, decision, *_ in edges]
     # A reason that holds for every edge is said once, for the section.
     if isinstance(rules[0], str) and all(rule == rules[0] for rule in rules):
         return f'<p class="none" data-empty="">no diagram: {esc(rules[0])}</p>'
@@ -485,24 +534,21 @@ def diagrams(
     # by side where the screen holds both (shard.css, `.columns`).
     out: list[str] = []
     drawn: list[str] = []
-    for (name, _, at, side, phase, after), rule in zip(edges, rules, strict=True):
+    for (name, decision, at, side, phase, after), rule in zip(edges, rules, strict=True):
         said = "opening" if name == "open" else "resolving"
         if isinstance(rule, str):
             out.append(f'<p class="none" data-empty="">no {said} diagram: {esc(rule)}</p>')
             continue
         check = machine(rule)
-        columns = fold(check, points, _start(at, check.threshold, above=side), phase)
-        # The first sample's own decision (the module docstring).
-        first = columns[0]
-        first["notify"] = ("●" if first["above"] else "○") if first["t"] in decisions else "."
-        for column in columns:
-            lsn, href = (
-                decisions.get(column["t"], (None, None))
-                if column["notify"] != "."
-                else (None, None)
-            )
+        last = next((t for lsn, t in changes if lsn > decision["lsn"]), math.inf)
+        columns: list[Column] = []
+        for column in fold(check, points, _start(at, check.threshold, above=side), phase):
+            lsn, mark, href = told.get(column["t"], (None, ".", None))
+            if column["t"] > at and (column["t"] > last or column["notify"] != mark):
+                break
             column["lsn"], column["href"] = lsn, href
-            column["notify"] = "✗" if lsn in unsent else column["notify"]
+            column["notify"] = "✗" if lsn in unsent else mark
+            columns.append(column)
         edge = min(bisect.bisect_left([c["t"] for c in columns], at), len(columns) - 1)
         # The phase alone: the edge's own sample is in the points (the chart's
         # window holds the decision's input), and a fold that reaches the

@@ -29,7 +29,7 @@ from gregoreo.query.application.definitions import interpreted
 from gregoreo.query.application.evidence import EvidenceAnswer
 from gregoreo.query.application.fact_text import title, words
 from gregoreo.query.application.fragments import stream_url
-from gregoreo.query.application.marbles import diagrams
+from gregoreo.query.application.marbles import Decision, diagrams
 from gregoreo.query.application.page_parts import (
     BARE,
     Assets,
@@ -99,7 +99,7 @@ def episode_page(
     chart: ChartAnswer,
     assets: Assets = BARE,
     *,
-    decisions: Mapping[int, tuple[int, int]] = {},
+    decisions: Mapping[int, Decision] = {},
     unsent: Collection[int],
     newest: int | None = None,
     lead: Sequence[Point] = (),
@@ -108,7 +108,7 @@ def episode_page(
     """An alert's episode: why it fired, who knows, what happened to it.
 
     By keyword, as `query` gives them: `decisions`, its series' other
-    decisions by data time (marbles.py's `decisions_of`), for the diagram's
+    decisions by LSN (marbles.py's `decisions_of`), for the diagram's
     neighbours; `unsent`, the LSNs of the alert's decisions that were not sent
     (`LiveShard.AlertPage`), its other episodes' too, each marked so;
     `newest`, the newest sample time the log holds, where an

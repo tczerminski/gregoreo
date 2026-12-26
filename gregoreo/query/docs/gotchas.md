@@ -131,6 +131,23 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Where:** `fold`, `_start` and `diagrams` (the honesty guard) in
   `gregoreo/query/application/marbles.py`.
 
+### A marble diagram may end at its edge
+
+- **You might expect:** every diagram to show two samples after its edge, when
+  the series has them.
+- **What happens:** it ends where a config changed the check. Opened under
+  0.9 and lowered to 0.8, then 0.85: the alert goes on, and the opening's
+  diagram ends at the opening. When the change itself closed the alert, the
+  samples between the opening and the change are not drawn either: a removal
+  has no data time.
+- **Why:** a diagram folds one version's rule. Past the change that rule would
+  tell "0.85 OK ○", a notification that nobody got.
+- **Not seen:** a change while no alert was open leaves no data time. The
+  diagram then ends at the first sample where its fold and the audit disagree
+  on a notification; until one does, it goes on by the old rule.
+- **Where:** `diagrams` and `Decision` in
+  `gregoreo/query/application/marbles.py`.
+
 ### A row's history strip shows each column's worst state, not every flap
 
 - **You might expect:** a check row's strip to draw every episode, so

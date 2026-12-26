@@ -982,7 +982,15 @@ phase (OK, PEND, FIRE, RESOLV), and what was notified (● FIRING, ○ OK,
 that made its decision: an edit that leaves an alert on has one version
 open it and another close it. A version whose definition is not recorded,
 or is of other semantics, has no diagram, and the section says why. The
-page folds the check's own `evaluate` over
+notifications are the audit's decisions, never the fold's own, and of the up
+to two samples after the edge only those that its version decided are drawn:
+the diagram ends where a config changed the check. That is after the last
+sample folded before the change, where the audit has its time (the change
+left, opened or ended an alert), or at the first sample where the fold and
+the audit disagree on a notification. A change that leaves neither is not
+seen. Options were no samples after the edge (what the machine did next is
+lost) or the new version's fold from the change on (two rules in one
+diagram). The page folds the check's own `evaluate` over
 the chart's samples, from a sample whose state is known without the
 series' history (the last one at or below the threshold before an
 opening, the last one above it before a resolving), and a test holds the
