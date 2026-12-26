@@ -108,10 +108,9 @@ class CheckLives:
         entry = held.entry
         identity = f"{entry.check}@{entry.version}"
         check = self.named(identity)
-        running = self._live.get(entry.check)
-        if entry.lsn == self._said_at and running not in (None, identity):
+        if entry.lsn == self._said_at:
             return "defined"
-        if running == identity:
+        if self._live.get(entry.check) == identity:
             del self._live[entry.check]
             start, _ = check.periods[-1]
             check.periods[-1] = (start, entry.lsn)
