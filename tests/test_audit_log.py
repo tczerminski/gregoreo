@@ -1134,6 +1134,11 @@ def test_an_audited_closing_needs_its_drop_and_an_operator_drop_its_labels() -> 
         encode_entry(Audited(5, drop))
 
 
+def test_a_check_s_closing_handed_over_without_its_config_s_time_is_not_encoded() -> None:
+    with pytest.raises(ValueError, match=r"^a check's closing at LSN 5 without its config's time$"):
+        encode_entry(Audited(5, CheckClosing("c", "v", 5)))
+
+
 def test_a_delivery_report_reads_as_it_was_written() -> None:
     told = delivered(9, delivery(3), delivery(4, group=None, state=OK), delivery(5, to=()))
     [record] = write_records([told])
