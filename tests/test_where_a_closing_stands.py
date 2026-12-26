@@ -24,7 +24,10 @@ from typing import Any
 
 import pytest
 
+from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.checks import Check
+from gregoreo.query import open_series_cache
+from gregoreo.query.application.chart import Selector
 from tests.board_tools import Node, charts, one, placement, plotted, series_lines, tree
 from tests.check_lives import MINUTE, Form, Shard, forms, unrecorded
 from tests.explain_store import WALL, Receipts
@@ -59,8 +62,9 @@ class Drawn:
     points: list[int] = field(default_factory=list)
 
 
-def _drawn(page: Node) -> list[Drawn]:
-    """The wide layout and the phone's."""
+def page_drawn(html: str) -> list[Drawn]:
+    """An alert's page: the wide layout and the phone's."""
+    page = tree(html)
     strips = [svg for svg in page.by_id("strip").tagged("svg") if "strip" in svg.classes()]
     found = [_layout(*pair) for pair in zip(charts(page), strips, strict=True)]
     assert len(found) == 2
@@ -144,7 +148,7 @@ def _page(data: Path) -> tuple[list[Drawn], dict[str, Any]]:
         answer = answer_of(caught_up(live), "/api/checks/hot")
         episode = next(e for e in answer["episodes"] if e["group"].get("host", "a") == "a")
         where = f"alerts/hot/{episode['group_key']}/{episode['opened']['lsn']}"
-        return _drawn(tree(page_of(live, f"/{where}"))), answer_of(live, f"/api/{where}")
+        return page_drawn(page_of(live, f"/{where}")), answer_of(live, f"/api/{where}")
 
 
 def _mark(drawn: Drawn, begins: str) -> tuple[int, str]:
@@ -291,6 +295,20 @@ def test_an_alert_never_ends_before_it_opened(tmp_path: Path, ends: str) -> None
     _ends_at(data, 5, 5, ends, FACT)
 
 
+@pytest.mark.parametrize("ends", ENDS)
+def test_the_newest_sample_of_the_group_counts_and_not_the_last_written(
+    tmp_path: Path, ends: str
+) -> None:
+    """The clock of host b is four minutes behind. Host a kept the alert on until minute 7, and a
+    sample of host b that the log has after it takes none of that time back."""
+    data = tmp_path / "data"
+    _together(
+        data, 0.55, ("a", 4, 0.1), ("b", 1, 0.1), ("a", 5, 0.6), ("a", 7, 0.61), ("b", 3, 0.62)
+    )
+    _together(data, 0.85 if ends == "defined" else None)
+    _ends_at(data, 5, 7, ends, SAMPLE)
+
+
 def test_a_closing_by_a_definition_that_is_not_recorded_has_the_same_place(tmp_path: Path) -> None:
     """No mark of the definition can be drawn. The alert ends where it would with one."""
     shard = Shard(tmp_path / "data", "with a config")
@@ -404,6 +422,39 @@ def test_a_quarantine_on_no_sample_begins_at_the_last_sample_before_it(tmp_path:
         assert _mark(drawn, "check defined") == (6, SAMPLE)
 
 
+def test_a_closing_right_after_a_quarantine_names_the_sample_they_both_stand_at(
+    tmp_path: Path,
+) -> None:
+    """The quarantine is no fact in data time: that one is the opening, two minutes before."""
+    shard = Shard(tmp_path / "data", "alone")
+    shard.define("hot", 0.55)
+    shard.samples(0.1, 0.6, 0.62, 0.63)
+    shard.quarantine("hot")
+    shard.define("hot", 0.85)
+    for drawn in _page(shard.data)[0]:
+        assert drawn.region == (2, 4)
+        assert _mark(drawn, "quarantined hot@") == (4, SAMPLE)
+        assert _mark(drawn, "check defined") == (4, SAMPLE)
+
+
+def test_a_quarantine_on_a_sample_begins_at_that_one(tmp_path: Path) -> None:
+    """Also when the group has a later one before it: the check judged that one no more, and the
+    title names the sample it raised on."""
+    shard = Shard(tmp_path / "data", "alone")
+    shard.define("hot", 0.55)
+    shard.samples(0.1, 0.6)
+    shard.samples(0.3, host="b")  # minute 3
+    shard.samples(0.62, 0.63)
+    shard.quarantine("hot", on="b")
+    shard.define("hot", 0.85)
+    for drawn in _page(shard.data)[0]:
+        minute, note = _mark(drawn, "quarantined hot@")
+        assert minute == 3
+        assert note.startswith("placed at its failing sample's data time")
+        assert drawn.firing == [(2, 3)]
+        assert drawn.quarantined == [(3, 5)]
+
+
 def test_a_quarantine_on_no_sample_with_none_after_the_opening_begins_there(
     tmp_path: Path,
 ) -> None:
@@ -450,8 +501,8 @@ def test_the_place_is_the_same_wherever_the_samples_are_and_for_whoever_reads(
             page = page_of(caught_up(live), where)
             with query_of(shard.data) as fresh:
                 again = page_of(caught_up(fresh), where)
-            drawn = _drawn(tree(page))
-            assert drawn == _drawn(tree(again))
+            drawn = page_drawn(page)
+            assert drawn == page_drawn(again)
             return drawn
 
         for step in (None, _roll, shard.compact, _roll, shard.compact):
@@ -468,6 +519,34 @@ def test_the_place_is_the_same_wherever_the_samples_are_and_for_whoever_reads(
                 assert drawn.thresholds == [(0.55, 2, 2)]
                 assert _mark(drawn, f"check {ends}") == (2, FACT)
             shard.forget()  # and that of the closing itself
+
+
+@forms
+@pytest.mark.parametrize("ends", ENDS)
+def test_the_samples_may_be_in_the_oldest_segment_left_and_that_one_compacted(
+    tmp_path: Path, form: Form, ends: str
+) -> None:
+    """Retention took an older one. The head of the oldest left says what went with it, and that
+    is nothing of the alert's."""
+    shard = Shard(tmp_path / "data", form)
+    shard.define("hot", 0.55)
+    shard.samples(0.1, host="b")
+    shard.roll()
+    shard.samples(0.1, 0.6, 0.62)
+    _end(shard, ends)
+    shard.roll()
+    for _ in range(2):
+        shard.samples(0.1, host="b")
+        shard.roll()
+        shard.compact()
+    shard.forget()
+    left = sorted((shard.data / "wal").iterdir())
+    assert [path.suffix for path in left] == [".col", ".seg", ".seg", ".seg"]
+    # Asked of a cache that has drawn nothing, too: a page's chart reads the same head before.
+    host_a = Selector(Labels.of({"__name__": "temp"}), Labels.of({"host": "a"}))
+    with open_series_cache(shard.data) as cache:
+        assert cache.last_sample(host_a, int(left[1].stem)) == 4 * MINUTE
+    _ends_at(shard.data, 3, 4, ends, SAMPLE)
 
 
 @forms

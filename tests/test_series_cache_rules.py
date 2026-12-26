@@ -33,13 +33,18 @@ from gregoreo.facts.domain.snapshot import ManifestEntry
 from gregoreo.query.application import series_state
 from gregoreo.query.application.chart import (
     ChartAnswer,
+    LogInDoubt,
     LogMoved,
     LogRefused,
     Point,
     Selector,
     series_window,
 )
-from gregoreo.query.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache
+from gregoreo.query.application.series_cache import (
+    DEFAULT_CACHE_BYTES,
+    KEPT_LAST_SAMPLES,
+    SeriesCache,
+)
 from gregoreo.query.application.series_feed import (
     Block,
     Cataloged,
@@ -92,6 +97,8 @@ class Script(LogFeed):
         self.segs: dict[int, dict[int, list[tuple[int, float]]]] = {}
         self.cols: dict[int, dict[int, list[list[tuple[int, float]]]]] = {}
         self.heads: dict[int, dict[int, int]] = {}
+        # A segment's samples in the log's order: (LSN, series, time).
+        self.written: dict[int, list[tuple[int, int, int]]] = {}
         self.calls: list[tuple[str, int]] = []
         # call name -> what to do while in it: raise, or call
         self.during: dict[str, Exception | Callable[[], object] | None] = {}
@@ -153,6 +160,13 @@ class Script(LogFeed):
     def last_timestamps(self, start: int, *, compacted: bool) -> Mapping[int, int]:
         self._call("head", start)
         return self.heads[start]
+
+    @override
+    def last_before(self, start: int, lsn: int, series_ids: Collection[int]) -> Mapping[int, int]:
+        self._call("last before", start)
+        found = {sid: t for sid, t in self.heads[start].items() if sid in series_ids}
+        rows = self.written.get(start, ())
+        return found | {sid: t for at, sid, t in rows if at < lsn and sid in series_ids}
 
 
 def _scripted(cache_bytes: int = DEFAULT_CACHE_BYTES) -> tuple[Script, SeriesCache]:
@@ -251,6 +265,98 @@ def test_retention_drops_a_segment_and_says_so() -> None:
     calls = len(script.calls)
     _cached(cache, A, 0, 100)
     assert script.calls[calls:] == []  # the oldest's head, read once
+
+
+# The newest sample before a place in the log.
+
+ANY = Selector(Labels.of(CPU), Labels.of({}))
+
+
+def _placed() -> tuple[Script, SeriesCache]:
+    """`_scripted`, with its active segment's sample (minute 3 of host a, at LSN 110) where a
+    read by the log's order finds it."""
+    script, cache = _scripted()
+    script.written[100] = [(110, 0, 3)]
+    return script, cache
+
+
+def test_a_place_is_read_once_from_the_segment_it_is_in() -> None:
+    script, cache = _placed()
+    for _ in range(2):
+        assert cache.last_sample(ANY, 120) == 3
+        assert cache.last_sample(ANY, 105) == 2  # before the sample: what the head says
+        assert cache.last_sample(Selector(Labels.of(B)), 120) == 1
+    # One segment for each, and the older one for none.
+    assert script.calls == [("last before", 100)] * 3
+
+
+def test_a_place_before_the_active_segment_is_read_from_its_own() -> None:
+    script, cache = _placed()
+    script.written[0] = [(10, 0, 1), (20, 1, 1), (30, 0, 2)]
+    assert cache.last_sample(ANY, 25) == 1
+    assert cache.last_sample(ANY, 99) == 2
+    assert script.calls == [("last before", 0)] * 2
+
+
+def test_a_place_is_read_again_after_a_retention_and_forgets_what_it_deleted() -> None:
+    script, cache = _placed()
+    assert (cache.last_sample(ANY, 105), cache.last_sample(ANY, 120)) == (2, 3)
+    script.queued = [Recorded(130, RetentionForced(0, 100, "ttl", 0))]
+    cache.poll()
+    calls = len(script.calls)
+    for _ in range(2):
+        assert cache.last_sample(ANY, 105) is None  # it was in the segment that is gone
+        assert cache.last_sample(ANY, 120) == 3
+        assert cache.last_sample(ANY, 50) is None  # and so was this place itself
+    # Each read again once, and once what the oldest segment's head says.
+    assert sorted(script.calls[calls:]) == [("head", 100), *[("last before", 100)] * 2]
+
+
+def test_a_place_is_of_the_series_there_were_before_it() -> None:
+    """A drop is the last thing said of its series, and what it closed was theirs."""
+    script, cache = _placed()
+    script.queued = [
+        Recorded(120, SeriesDropped((SeriesId(0),), DropReason.OPERATOR, "gone", 0)),
+    ]
+    cache.poll()
+    host_a = Selector(Labels.of(CPU), Labels.of({"host": "a"}))
+    assert cache.last_sample(host_a, 120) == 3
+    assert cache.last_sample(host_a, 121) is None
+
+
+def test_a_place_is_not_said_while_the_log_is_in_doubt() -> None:
+    """The last poll may have stopped before it: what is held then is not all that there was."""
+    script, cache = _placed()
+    script.doubt = "a disk that does not read"
+    cache.poll()
+    with pytest.raises(LogInDoubt, match="a disk that does not read"):
+        cache.last_sample(ANY, 120)
+    assert script.calls == []
+    script.doubt = None
+    cache.poll()
+    assert cache.last_sample(ANY, 120) == 3
+
+
+def test_a_place_that_could_not_be_read_is_read_again() -> None:
+    script, cache = _placed()
+    script.during["last before"] = LogMoved("wal/100.seg went")
+    with pytest.raises(LogMoved):
+        cache.last_sample(ANY, 120)
+    assert cache.last_sample(ANY, 120) == 3
+
+
+def test_the_places_kept_are_bounded() -> None:
+    """The one asked for longest ago goes first."""
+    script, cache = _placed()
+    for lsn in range(120, 120 + KEPT_LAST_SAMPLES):
+        assert cache.last_sample(ANY, lsn) == 3
+    cache.last_sample(ANY, 120)  # asked for again: 121 is the oldest
+    assert len(script.calls) == KEPT_LAST_SAMPLES
+    cache.last_sample(ANY, 119)
+    cache.last_sample(ANY, 120)
+    assert len(script.calls) == KEPT_LAST_SAMPLES + 1
+    cache.last_sample(ANY, 121)
+    assert len(script.calls) == KEPT_LAST_SAMPLES + 2
 
 
 def test_events_that_change_no_series_change_nothing() -> None:

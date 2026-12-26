@@ -7,16 +7,18 @@ read again, never raised. Answers are compared with a fresh read
 """
 
 import os
+from contextlib import closing
 from pathlib import Path
 from typing import override
 
 import pytest
 
+from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType, SegmentHeader, encode_segment_header
-from gregoreo.facts.infrastructure.segments import compacted_name, segment_name
+from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import encode_record
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.infrastructure.log_writer import empty_snapshot
@@ -24,7 +26,7 @@ from gregoreo.query import open_series_cache
 from gregoreo.query.application.chart import LogMoved, LogRefused
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.application.series_feed import Block
-from tests.stores import compact_inline, writer_of
+from tests.stores import compact_inline, disk_events, writer_of
 from tests.test_chart_reads import CPU, A, B, fill, ingest
 from tests.test_retention import Clock
 from tests.test_series_cache import cached, follower_on, same
@@ -409,6 +411,59 @@ def test_the_oldest_head_of_another_log_is_refused(tmp_path: Path) -> None:
             follower.last_timestamps(0, compacted=False)
         with pytest.raises(LogRefused, match="segment 0 belongs to another log"):
             follower.columns(0)
+
+
+def test_the_newest_sample_before_a_record_is_the_same_of_each_form(data: Path) -> None:
+    """Before each batch of the log, by the segment that holds it: what the segment has before
+    that record, and for a series with none there what its head says. The expected times are
+    counted from the records themselves. A `.col` that a compaction has not finished stands
+    beside its `.seg`, and is not read."""
+    clock = Clock()
+    with ingest(data, clock, retention=False) as store:
+        fill(store, clock, range(0, 300, 10))
+    written = [
+        (entry.lsn, entry.event.series_id, entry.event.sample.timestamp)
+        for entry in disk_events(data)
+        if isinstance(entry.event, SampleAppended)
+    ]
+    starts = sorted(int(path.stem) for path in (data / "wal").iterdir())
+    records: list[int] = []
+    with DiskMedium(data, base_of, read_only=True) as medium:
+        for start in starts:
+            with closing(medium.open(segment_name(start), start)) as file:
+                records += [lsn for lsn, _, _ in file.follow(start)]
+    newest: dict[int, int] = {}
+    expected: list[tuple[int, dict[int, int]]] = []
+    for lsn, series_id, timestamp in written:
+        # A batch is one record, and its samples have places of their own in it.
+        if timestamp > max(newest.values(), default=-1):
+            expected.append((max(at for at in records if at <= lsn), dict(newest)))
+        newest[series_id] = timestamp
+    assert len(expected) == 30
+    assert len(starts) > 2
+    assert len(newest) > 1
+
+    def _all_as_expected() -> None:
+        medium, follower = follower_on(data)
+        with medium:
+            SeriesCache(follower).poll()
+            for lsn, times in expected:
+                start = max(start for start in starts if start <= lsn)
+                assert follower.last_before(start, lsn, newest.keys()) == times
+                for series_id in newest:
+                    of_one = {i: t for i, t in times.items() if i == series_id}
+                    assert follower.last_before(start, lsn, {series_id}) == of_one
+
+    _all_as_expected()
+    (data / compacted_name(starts[0])).write_bytes(b"not whole")
+    _all_as_expected()
+    (data / compacted_name(starts[0])).unlink()
+    with ingest(data, clock, retention=False) as store:
+        while compact_inline(store) is not None:
+            pass
+    assert (data / compacted_name(starts[0])).exists()
+    assert not (data / segment_name(starts[0])).exists()
+    _all_as_expected()
 
 
 def test_a_blocks_value_range_is_the_indexs(data: Path) -> None:

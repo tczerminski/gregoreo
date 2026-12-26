@@ -18,6 +18,7 @@ debounce, one series a host.
 
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -29,6 +30,7 @@ from gregoreo.facts.domain import (
     Delivery,
     ErrorValue,
     Labels,
+    QuarantineCause,
     Receipt,
     RetentionForced,
     Sample,
@@ -44,6 +46,7 @@ from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChan
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
 from gregoreo.facts.domain.delivery import NotificationName
+from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_codec import write_records
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -89,6 +92,7 @@ class Shard:
         self._definition: dict[str, int] = {}
         self._firing: dict[str, set[str]] = {}
         self._ids: dict[str, SeriesId] = {}
+        self._newest: dict[SeriesId, tuple[Sample, int]] = {}
 
     # What happens to the shard.
 
@@ -131,14 +135,20 @@ class Shard:
             )
         self._values["a"] = values[-1]
 
-    def quarantine(self, name: str) -> None:
-        """The check raised on its definition's own record, so on no sample. Of ALONE only."""
+    def quarantine(self, name: str, on: str | None = None) -> None:
+        """The check raised on its definition's own record, so on no sample, or on the last
+        sample of host `on`. Of ALONE only."""
         assert self.form == "alone"
         self.now += MINUTE
         error = ErrorValue("ZeroDivisionError", "float division by zero")
         identity = check_of(name, self.thresholds[name]).identity
         with self._log() as log:
-            fact = CheckQuarantined(identity, self._definition[name], None, error, self.now)
+            failed, cause = self._definition[name], None
+            if on is not None:
+                sample, failed = self._newest[self._id(on)]
+                labels = Labels.of(_series(on))
+                cause = QuarantineCause(labels, sample.timestamp, sample.value, failed)
+            fact = CheckQuarantined(identity, failed, cause, error, self.now)
             log.audit([Audited(at.lsn, at.event) for at in log.append(fact)])
 
     def roll(self) -> None:
@@ -148,7 +158,25 @@ class Shard:
                 store.roll_and_retain()
             return
         with self._log(segment_size=1) as log:
-            assert log.roll(empty_snapshot)
+            oldest = log.segments()[0].start
+
+            def _snapshot(lsn: int) -> Snapshot:
+                """What a store writes of its series: the newest time of each, and its newest
+                sample while a segment holds it. A reader learns from it what is before the
+                segment. Not here are the parts that only a start of `ingest` reads (the checks'
+                states, the open alerts, the problems), and the definitions: a snapshot holds
+                those that its config lists, and ALONE has no config."""
+                return replace(
+                    empty_snapshot(lsn),
+                    last_timestamps={
+                        i: sample.timestamp for i, (sample, _) in self._newest.items()
+                    },
+                    newest_samples={
+                        i: held for i, held in self._newest.items() if held[1] >= oldest
+                    },
+                )
+
+            assert log.roll(_snapshot)
 
     def compact(self) -> None:
         """The oldest segment that is no `.col` yet becomes one."""
@@ -296,6 +324,7 @@ class Shard:
             for lsn, event in zip(lsns, events, strict=True)
             if isinstance(event, SampleAppended)
         )
+        self._newest[self._id(host)] = (Sample(at, value), sampled)
         log.audit(
             [
                 Audited(sampled, event, sample=DecidingSample(labels, value), timestamp=at)
