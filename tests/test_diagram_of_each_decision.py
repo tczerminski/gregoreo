@@ -363,6 +363,31 @@ def test_the_closing_of_an_alert_that_a_change_opened_is_drawn(tmp_path: Path) -
 
 
 @pytest.mark.parametrize(
+    ("later", "opening"),
+    [
+        ([], "0.1 OK . | 0.85 FIRE . | 0.1 RESOLV ●"),
+        ([0.2], "0.1 OK . | 0.85 FIRE . | 0.1 RESOLV ● | 0.2 OK ○"),
+        ([0.86, 0.87], "0.1 OK . | 0.85 FIRE . | 0.1 RESOLV ● | 0.86 FIRE . | 0.87 FIRE ."),
+    ],
+    ids=["no sample since", "closed by the next sample", "on again"],
+)
+def test_an_alert_that_a_change_opened_while_it_was_resolving_is_drawn(
+    tmp_path: Path, later: list[float], opening: str
+) -> None:
+    """By 0.8 the samples there were have fired, and wait to resolve: the alert is on."""
+    waits = Samples(2)
+    _run(
+        tmp_path / "data",
+        ([partial(_hot, 0.9, waits)], [0.1, 0.85, 0.1]),
+        ([partial(_hot, 0.8, waits)], later),
+    )
+    [(section, answer)] = alerts_of(tmp_path / "data")
+    assert (answer["opened"]["cause"], answer["opened"]["at"]) == ("config", 3_000)
+    assert columns_in(section, "open") == opening
+    assert withheld_in(section) == []
+
+
+@pytest.mark.parametrize(
     ("edge", "debounce", "resolve", "samples", "columns"),
     [
         (
