@@ -1587,12 +1587,13 @@ def test_the_retention_machine_deletes_compacted_segments() -> None:
     machine.teardown()
 
 
-def test_a_subscribe_then_a_roll_restores_its_section_at_the_next_start() -> None:
+def test_a_check_subscribed_right_before_a_roll_is_new_at_the_next_start() -> None:
     # A start writes its config into the active segment and never rolls; a
     # delivery rolls it later. With a subscribe just before that delivery and
     # nothing written between, the new snapshot sits at the log end where the
-    # subscribed check began, and carries that check's section: the next
-    # start restores it. The shrunk case of the machine, run as written.
+    # subscribed check began. It has no section of that check, which no fact
+    # defines: the next start defines it, and warms it up from the hot tail.
+    # The shrunk case of the machine, run as written.
     machine = RetentionEquivalence()
     try:
         machine.the_same()

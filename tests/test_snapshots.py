@@ -73,11 +73,13 @@ from tests.restart_tools import CPU, LOG_A, LOG_B, Receiver
 from tests.stores import (
     FullReplay,
     KeepingLog,
+    copied,
     delete_oldest,
     forge_snapshots,
     locked_reader,
     log_of,
     medium_of,
+    memory_events,
     quarantined_check,
     read_segment,
     whole_records,
@@ -418,6 +420,25 @@ class _DecidesNothing(CheckScratchpad):
     @override
     def undo(self) -> None:
         pass
+
+
+def test_a_subscribed_check_has_no_section_and_stays_open_at_a_start_without_it() -> None:
+    # No fact defines it, so none can end it: a section of it would hold open an alert that no
+    # start could close. What it told stays open at the receivers, over a roll too.
+    m, told = MemoryMedium(), Receiver()
+    with restart_tools.open_restarted_store(m, [Check("hot", CPU, 50.0)], told) as s:
+        s.subscribe(Check("sub", CPU, 50.0))
+        s.append(CPU, 1, 99.0)
+        s.roll_and_retain()
+    assert sorted(n.check for n in told.sent) == ["hot", "sub"]
+    snapshot = medium_tools.snapshot_of(m, medium_tools.segments(m)[-1])
+    assert list(snapshot.checks) == [Check("hot", CPU, 50.0).identity]
+    m = m.crash()
+    before, told = memory_events(copied(m)), Receiver()
+    with restart_tools.open_restarted_store(m, [Check("hot", CPU, 50.0)], told) as s:
+        assert s.owed == ()
+    assert told.sent == []
+    assert memory_events(m) == before
 
 
 def test_a_check_without_a_codec_warms_up() -> None:
@@ -1376,9 +1397,9 @@ class SnapshotEquivalence(RuleBasedStateMachine):
                 # Begun at or before the snapshot's LSN: the last such
                 # object wrote the section. Equality is an object begun at
                 # the log's end with nothing written after it before the
-                # roll that took the snapshot (a subscribe, then a delivery
-                # that rolls a segment this start's own records filled: a
-                # start never rolls, so the next delivery does). That
+                # roll that took the snapshot (a start that writes nothing,
+                # for its checks are in force, then a delivery that rolls a
+                # full segment: a start never rolls). That
                 # object was running when the snapshot was taken, so its
                 # memory is the section's. An object begun after a roll is
                 # past the snapshot's LSN: the log end counts the new

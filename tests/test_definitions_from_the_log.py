@@ -178,7 +178,7 @@ def test_a_definition_is_told_to_a_follower_and_is_no_fact_of_the_shard(tmp_path
         assert live.timeline(None, 100)["facts"] == []
 
 
-NOT_RECORDED = "definition not recorded: the log holds none for {}"
+NOT_RECORDED = "definition not recorded: the audit holds none for {}"
 
 
 def test_an_identity_with_no_definition_in_the_log_reads_not_recorded(tmp_path: Path) -> None:

@@ -871,8 +871,8 @@ def test_the_exemptions_are_counted() -> None:
         "decorated": 4,
         "overridden by a test class": 3,
         "loose": 3,
-        "module or class level": 16,
-        "two callers": 129,
+        "module or class level": 15,
+        "two callers": 126,
     }, dict(why)
 
 

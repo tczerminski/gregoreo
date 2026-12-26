@@ -1099,6 +1099,83 @@ def test_a_check_raising_in_warm_up_on_recovery_gets_its_fact() -> None:
     assert [p.id for p in store.problems()] == [fact.lsn]
 
 
+def test_a_check_that_fired_and_raised_in_its_warm_up_announces_nothing() -> None:
+    # What it holds at its definition is what it had before it raised. Told, that alert would
+    # stay open: a check that is out never resolves it.
+    medium, receiver = MemoryMedium(), RecordingReceiver()
+    store = _memory_store([], medium=medium)
+    store.append(CPU, timestamp=1, value=1.0)
+    store.append(CPU, timestamp=2, value=POISON)
+    medium = medium.crash()
+    store = _memory_store([BuggyCheck()], receiver, medium)
+    assert [quarantined_check(q).identity for q in store.quarantined] == [BuggyCheck().identity]
+    assert (receiver.sent, store.owed) == ([], ())
+
+
+def test_the_quarantine_of_a_subscribed_check_is_obeyed_once_it_is_defined() -> None:
+    # Its fact is older than its definition, which ends the other versions of the name and not
+    # this one. The environment is well at each start: only the fact says that it is out.
+    medium = MemoryMedium()
+    store = _memory_store([], medium=medium)
+    store.subscribe(Flaky())
+    with _bad_environment():
+        failed = written(store, CPU, 1, 1.0)
+    for _ in range(3):
+        medium = medium.crash()
+        store = _memory_store([Flaky()], medium=medium)
+        assert [(quarantined_check(q).identity, q.lsn) for q in store.quarantined] == [
+            (Flaky().identity, failed)
+        ]
+        assert [p.subject for p in store.problems()] == [Flaky().identity]
+    assert len(_facts(medium)) == 1
+
+
+def test_a_quarantined_check_is_not_held_to_the_record_before_the_snapshot() -> None:
+    # Its alert was firing when it was defined, by a sample that a later start's hot tail has
+    # no more. That start warms it up from less, so it does not decide the resolve of the
+    # record again. No mismatch: before the snapshot no check is held to what the log has.
+    medium = MemoryMedium()
+
+    def _starts(segment_size: int, *checks: Check) -> TimeSeriesStore:
+        nonlocal medium
+        medium = medium.crash()
+        return open_test_store(medium, checks, None, lambda: 1_234, segment_size=segment_size)
+
+    _starts(1).append(CPU, 1, 1.0)  # and the log rolls
+    store = _starts(_WIDE, Flaky())
+    store.append(CPU, 2, 0.5)
+    with _bad_environment():
+        failed = written(store, CPU, 3, 1.0)
+    defined_at = store.snapshot(1 << 40).definitions["flaky"].lsn
+    _starts(1, Flaky()).roll_and_retain()
+    store = _starts(_WIDE, Flaky())
+    [_, middle, _] = log_of(store).segments()
+    assert middle.start < defined_at < middle.end  # what the hot tail begins with
+    assert [q.lsn for q in store.quarantined] == [failed]
+    assert len(_facts(medium)) == 1
+
+
+def test_the_removal_of_one_version_does_not_end_the_quarantine_of_another() -> None:
+    # A removal names the version it ends. The log is written by hand: no store runs a check
+    # beside another version of it.
+    medium = MemoryMedium()
+    failed = written(_memory_store([], medium=medium), CPU, 1, 1.0)
+    assert failed is not None
+    medium = medium.crash()
+    other = CheckDefined.of(canonical(Check("flaky", CPU, 0.5)), 1)
+    error = ErrorValue("MemoryError", "out of memory")
+
+    with contextlib.closing(LogWriter(medium, _SEGMENT)) as log:
+        list(log.recover()[1])
+        log.finish_recovery()
+        [defined] = log.append(other)
+        log.append(CheckQuarantined(Flaky().identity, failed, None, error, 2))
+        log.append(CheckRemoved("flaky", other.version, 3), (defined.lsn,))
+    store = _memory_store([Flaky()], medium=medium)
+    assert [q.lsn for q in store.quarantined] == [failed]
+    assert [p.subject for p in store.problems()] == [Flaky().identity]
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(kind: str) -> None:
     # Run 1, live: the check decides at L' and after, then raises at L (fact

@@ -442,7 +442,7 @@ def test_a_held_entrys_index_is_its_place_in_its_write_read_back_from_the_file(
 
 
 V_90, V_80 = (named.rpartition("@")[2] for named in (CPU_90_IDENTITY, CPU_80_IDENTITY))
-NOT_RECORDED = "definition not recorded: the log holds none for {}"
+NOT_RECORDED = "definition not recorded: the audit holds none for {}"
 
 
 def test_another_version_s_definition_is_not_given_and_the_answer_says_why(data: Path) -> None:

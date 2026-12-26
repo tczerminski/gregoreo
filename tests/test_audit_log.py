@@ -1138,8 +1138,10 @@ def test_an_audited_closing_needs_its_drop_and_an_operator_drop_its_labels() -> 
         encode_entry(Audited(5, drop))
 
 
-def test_a_check_s_closing_handed_over_without_its_config_s_time_is_not_encoded() -> None:
-    with pytest.raises(ValueError, match=r"^a check's closing at LSN 5 without its config's time$"):
+def test_a_check_s_closing_handed_over_without_its_definition_s_time_is_not_encoded() -> None:
+    with pytest.raises(
+        ValueError, match=r"^a check's closing at LSN 5 without its definition's time$"
+    ):
         encode_entry(Audited(5, CheckClosing("c", "v", 5)))
 
 

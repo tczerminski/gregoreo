@@ -354,6 +354,26 @@ def test_a_definition_announcing_ok_with_no_episode_open_is_on_the_check() -> No
     assert view.check_positions("probe")[-1] == Position(102, 1)
 
 
+def test_a_definition_announcing_ok_beside_an_open_episode_does_not_close_it() -> None:
+    # No store writes it. Were the closing of the version before lost from the audit, the
+    # announcement would not be what closed the alert, so it is kept beside it.
+    announced = resolved(9, version=V2, cause=Cause.CHECK_DEFINED)
+    view = fold(running(3), firing(7), running(9, threshold=0.8), announced)
+    [episode] = view.episodes("cpu")
+    assert episode.closing_lsn is None
+    assert view.check_facts("cpu")[-1] == announced
+
+
+def test_an_alert_announced_after_a_removal_has_no_definition_of_another_life() -> None:
+    # The announcement's own definition is not there: that of before the removal opened nothing.
+    view = ShardView()
+    announced = firing(9, cause=Cause.CHECK_DEFINED)
+    for offset, entry in writes([running(3), removed(7), announced]):
+        view.apply(entry, offset)
+    [episode] = view.episodes("cpu")
+    assert episode.facts == (announced,)
+
+
 def test_a_removal_closes_only_its_own_identitys_episodes() -> None:
     view = fold(
         running(2),

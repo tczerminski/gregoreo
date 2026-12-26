@@ -643,13 +643,13 @@ def test_a_redefinition_is_a_step_between_the_rows_it_separates(tmp_path: Path) 
     assert rows[1].endswith(f"definition before: not recorded ({old})")
     under = [line for line in lines if line.startswith("            under ")]
     assert under == [
-        f"            under {old}: definition not recorded: the log holds none for {old}",
-        f"            under {old}: definition not recorded: the log holds none for {old}",
+        f"            under {old}: definition not recorded: the audit holds none for {old}",
+        f"            under {old}: definition not recorded: the audit holds none for {old}",
     ]
     # Every identity of the episode with its definition, once, in its own block.
     block = lines[lines.index("definitions") + 1 : lines.index("facts")]
     assert block == [
-        f"  {old}  definition not recorded: the log holds none for {old}",
+        f"  {old}  definition not recorded: the audit holds none for {old}",
         f"  {new}  " + json.dumps(hot(0.9).definition(), separators=(", ", ": ")),
     ]
     assert "0.9" not in "\n".join(line for line in lines if old in line and "check def" not in line)
