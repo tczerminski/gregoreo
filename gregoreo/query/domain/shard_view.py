@@ -216,6 +216,10 @@ class ShardView:
                 case CheckQuarantinedEntry() | DeliveryFailedEntry() | DeliveryRestoredEntry():
                     return Recorded(entry.lsn, entry.fact)
                 case CheckDefinedEntry():
+                    # Not only what closes a version. A check only given to `subscribe` can
+                    # break, and then a config bring another version of its name: no fact
+                    # defined the one that broke, so none closes it, and this definition
+                    # alone says that it runs no more.
                     return Recorded(entry.lsn, entry.defined)
                 case CheckRemovedEntry():
                     removal = CheckRemoved(entry.check, entry.version, entry.at)

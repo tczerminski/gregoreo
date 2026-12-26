@@ -442,7 +442,7 @@ stream runs on one clock. The decision's time is on that clock:
   decision or a delivery it reads, a contribution that left with a
   dropped series): the time of that update, which Section 5.4 stamped.
 - **Caused by a fact that is not on its stream and that updates
-  nothing** (the end of a key, a config applied, the check removed): the
+  nothing** (the end of a key, the check defined or removed): the
   time Section 5.4 gives such a fact, the greater of the time of the
   key's previous update and the shard time on the stream's clock, where
   that is defined. A decision about no single key (the closing of a
@@ -3437,8 +3437,8 @@ Every decision names the kind of event that caused it:
 | `decision` | a decision of another check |
 | `delivery` | a delivery fact or an acknowledgement |
 | `series_dropped` | a series dropped: the end of a key, or an update of an aggregate or a join that lost it |
-| `config` | a config applied: an announcement or a closing |
-| `removed` | the check left the config |
+| `check_defined` | the check defined: an announcement |
+| `removed` | the check removed, or its name given another version: a closing |
 
 `sample`, `watermark`, `tick`, `decision` and `delivery` take the edges
 of Section 10.4. `series_dropped` takes DROPPED when the key ended, and
@@ -3573,8 +3573,8 @@ Python's), so no parser decides what is too deep: without it, a matcher
 value nested 200 levels deep would be a wrong type in one
 implementation (GRG0103) and not JSON in another (GRG0100).
 
-One limit is not this document's: the identities of a config are written
-to the log in one record of 64 KiB, which holds about 2000 of them. A
+One limit is not this document's: a shard has at most 100,000 checks,
+since each segment of its log begins with the definitions in force. A
 larger config is refused by the store when it starts, not by a
 diagnostic of Section 13.
 
@@ -6688,14 +6688,14 @@ much of the language changes if the answer is different.
 
 ### A.10. Decisions not caused by a sample
 
-- **Now.** A decision's cause is `sample`, `config`, `series_dropped` or
-  `removed`, and only a sample's decisions are recorded with their
+- **Now.** A decision's cause is `sample`, `check_defined`,
+  `series_dropped` or `removed`, and only a sample's decisions are recorded with their
   event.
 - **The proposal.** Four more causes (`watermark`, `tick`, `decision`,
   `delivery`), each recorded in the same unit as its causing event.
 - **The time of a decision** is not open (Sections 5.4 and 5.6), nor is
   the time of any update a wall-clock fact causes: a decision caused
-  by a wall-clock fact (a drop, a config) carries time on its check's
+  by a wall-clock fact (a drop, a definition) carries time on its check's
   clock, never the fact's `at`. Today a drop's closing is stamped with
   the wall-clock `at`; that changes with the language. One detail of the
   rule is this draft's: where a shard has no watermark yet, its data

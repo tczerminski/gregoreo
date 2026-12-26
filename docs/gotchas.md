@@ -286,17 +286,17 @@ entry that spans packages stays here.
   entries is damage, and owes less without a word:
   [Entries lost from an audit log are noticed by nobody](../gregoreo/facts/docs/gotchas.md#entries-lost-from-an-audit-log-are-noticed-by-nobody).)
   - One given to a running store with `subscribe` (tests, embedding): `ingest` owes its
-    notifications until a restart. The audit never holds them, as no config names the
+    notifications until a restart. The audit never holds them, as no fact defines the
     check, so `query` does not count them and `deliver` does not hand them on.
   - One that breaks the check contract by deciding otherwise on replay without raising:
     after a restart the store owes what the replay decided, and the audit holds what was
     decided live. So `deliver` can hand on an alert that `ingest` does not owe, or leave
     out one that it does. That is a defect of the check, or a release that changed its
     decisions without a new `EVALUATION_SEMANTICS`.
-- **Why:** the audit holds what the checks of a config decided, when they decided it. Of
+- **Why:** the audit holds what the defined checks decided, when they decided it. Of
   the two decisions of the second kind nothing in the log says which was right. Where the
   decision is recorded in the WAL with its sample, a replay that differs is seen, and
-  the check is quarantined (`DecisionMismatch`). It goes unseen for an alert that a config
+  the check is quarantined (`DecisionMismatch`). It goes unseen for an alert that a definition
   announced, as that decision is only in the audit.
 - **Where:** `_decided` in `gregoreo/ingest/application/store.py`, `audited` in
   `gregoreo/facts/domain/owed.py`, `tests/test_owed_in_the_audit.py`.

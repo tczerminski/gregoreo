@@ -134,10 +134,7 @@ class Log(ReadableLog, Protocol):
         delivery problem is open, so that one no record can hold is refused by itself. Options
         were to let `append` refuse: it refuses the whole `Delivered`, and does not say which
         delivery is to blame. Or the bound in the domain: it is the log's layout. Cost: a fact
-        is encoded twice, with no I/O.
-
-        And for a start's config, before the log is read: `append` would refuse it after the
-        definitions of its checks were written (docs/adr/0085)."""
+        is encoded twice, with no I/O."""
         ...
 
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:

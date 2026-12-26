@@ -19,7 +19,7 @@ name `Owed` does not hold.
 
 | Event | What causes it | Refused |
 |---|---|---|
-| `DECIDED` | `decided`: a check moved an alert, or a config removed a check | the name is owed already, or its LSN is below the newest decided: `ValueError` |
+| `DECIDED` | `decided`: a check moved an alert, a definition announced one, or a fact ended a version of a check | the name is owed already, or its LSN is below the newest decided: `ValueError` |
 | `DELIVERED` | `delivered`: the notification went out | the name is not owed: `NotOwed` |
 | `SUPERSEDED` | `decided` of a closing: one for each notification owed of the same check in the same version. `quarantined`: one for each alert owed of that check in that version, from the LSN it failed at on | never: only what is owed is superseded |
 

@@ -101,7 +101,7 @@ class Lineage:
             case SeriesDropped(series_ids):
                 self.drop(entry.lsn, series_ids)
             case _:
-                pass  # deliveries, configs, forced retention, scraping facts: no series' life
+                pass  # deliveries, definitions, forced retention, scraping: no series' life
 
     def drop(self, lsn: int, series_ids: Sequence[SeriesId]) -> None:
         """A drop at `lsn`: a record's, or a catalog entry's whose record is gone."""

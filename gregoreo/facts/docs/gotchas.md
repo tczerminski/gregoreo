@@ -120,17 +120,6 @@ root [gotchas](../../../docs/gotchas.md).
 - **Where:** ADR [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md),
   ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("The hot tail").
 
-### Subscribing the same identity twice may restore the older memory
-
-- **What happens:** `store.subscribe` (a tool for tests and embedding, not a
-  config path) can subscribe a check whose identity is already in the newest
-  snapshot. If no segment rolled since, the next restart restores the memory
-  saved for the older object, which may differ from what the newer one held
-  just before the restart.
-- **Why it's accepted:** it can't happen through config, and at-least-once
-  delivery makes the possible repeated notification harmless.
-- **Where:** ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("The hot tail"); `subscribe` in `gregoreo/ingest/application/store.py`.
-
 ### Where the hot tail starts depends on where segments rolled
 
 - **You might expect:** two stores fed the same samples warm a check up from the
@@ -419,8 +408,8 @@ root [gotchas](../../../docs/gotchas.md).
   - a `.col` whose blocks don't hash to its fact, or that breaks the chain;
   - catalog entries for segments older than the hot tail that disagree with
     them;
-  - an older snapshot whose scraping leaders, config, definitions or manifest disagree with
-    its log.
+  - an older snapshot whose scraping leaders, scrapers' config, definitions or manifest
+    disagree with its log.
 - **What to do:** run `gregoreo verify` after anything that touched the disk
   (a restore, a disk error, a copy). Run it too when a start refuses a snapshot that disagrees with
   the log, before looking at the segment it names: a start takes the first snapshot it reads at
