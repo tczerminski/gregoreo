@@ -838,7 +838,6 @@ def test_a_repeated_decision_is_refused() -> None:
 @pytest.mark.parametrize(
     "decision",
     [
-        CheckRemovedEntry(0, "hot", "v", 1),  # a closing of a removed check, no config
         TransitionEntry(
             0, "hot", "v", Labels(()), OK, FIRING, 1, Cause.CONFIG, None, None
         ),  # an announcement, no config
@@ -856,12 +855,30 @@ def test_a_repeated_decision_is_refused() -> None:
         ),  # a drop's closing, no drop
     ],
 )
-def test_a_decision_without_the_fact_that_caused_it_is_refused(
-    decision: CheckRemovedEntry | TransitionEntry,
-) -> None:
+def test_a_decision_without_the_fact_that_caused_it_is_refused(decision: TransitionEntry) -> None:
+    # A removal alone at its LSN is no such decision: it is the fact itself
+    # (tests/test_audit_contradicts.py).
     m = _audited_medium()
     end = _wal_end_of_snap(m)
     _append_audit(m, *write_records([dataclasses.replace(decision, lsn=end - 1)]))
+    restart_tools.refuses(m, "without the record that caused it", checks=[_hot()])
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [
+        RetentionEntry(0, _forced()),
+        OperatorDropEntry(0, 1, "a note", (Labels(()),)),
+    ],
+)
+def test_a_removal_after_a_fact_that_removes_no_check_is_refused(
+    fact: RetentionEntry | OperatorDropEntry,
+) -> None:
+    # One LSN is one fact: a removal beside another is a decision, and neither of these makes it.
+    m = _audited_medium()
+    lsn = _wal_end_of_snap(m) - 1
+    removal = CheckRemovedEntry(lsn, "hot", "v", 1)
+    _append_audit(m, *write_records([dataclasses.replace(fact, lsn=lsn), removal]))
     restart_tools.refuses(m, "without the record that caused it", checks=[_hot()])
 
 
