@@ -230,12 +230,14 @@ def episode_strip(
     for t, row in version_changes(evidence, facts) if versions else ():
         if row["kind"] != "check_defined" or (change := row["change"]) is None:
             continue
-        label = f"▲ {_short(change['from'])}→{_short(change['to'])}"
-        if (place := beside(x(t), 0, label, y + LANE + 10, labelled, width)) is not None:
+        label = f"{_short(change['from'])}→{_short(change['to'])}"
+        if (place := beside(x(t), 0, f"▲ {label}", y + LANE + 10, labelled, width)) is not None:
+            # The arrow is at the end that touches the change's place.
+            said = f"▲ {label}" if place[1] == "start" else f"{label} ▲"
             parts.append(
                 f'<g class="mark change wall"><title>{esc(placed_title(row, words(row), notes))}'
                 f'</title><text x="{at(x(t))}" y="{px(y + LANE + 10)}" fill="{TEXT}"'
-                f' text-anchor="{place[1]}">{esc(label)}</text></g>'
+                f' text-anchor="{place[1]}">{esc(said)}</text></g>'
             )
     y += lane
     for i, span in enumerate(state_spans(evidence, facts, start, end, places)):
@@ -452,7 +454,7 @@ def events(
                 + (f", sent {times} times" if times > 1 else "")
             )
             shown: DeliveryRow = {**delivery, "kind": "delivery"}
-            out.append((t, KIND_ICONS["delivery"], TEXT, placed_title(shown, what), shown))
+            out.append((t, KIND_ICONS["delivery"], TEXT, placed_title(shown, what, notes), shown))
         return out
 
     out: list[tuple[int, str, str, str, bool]] = []

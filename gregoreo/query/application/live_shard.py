@@ -608,12 +608,16 @@ class LiveShard:
         found = self.alert(name, group_key, opening_lsn)
         return None if found is None else self.chart(found)
 
-    def chart(self, evidence: EvidenceAnswer) -> SeriesAnswer:
-        """The chart of the episode `evidence` explains, placed by it."""
+    def chart(
+        self, evidence: EvidenceAnswer, places: Mapping[int, int] | None = None
+    ) -> SeriesAnswer:
+        """The chart of the episode `evidence` explains, placed by it. `places`: this class's
+        `places` of it, for a caller that draws more by them; None: asked for here."""
         # The chart ends at the newest data time the log holds, never at the
         # wall clock (chart.py, `chart_window`).
-        newest, places = self._series.newest, self.places(evidence)
-        chart = episode_chart(self._series, evidence, newest, places=places)
+        if places is None:
+            places = self.places(evidence)
+        chart = episode_chart(self._series, evidence, self._series.newest, places=places)
         return {"lsn": evidence["lsn"], **chart}
 
     def places(self, evidence: EvidenceAnswer) -> Mapping[int, int]:
@@ -634,7 +638,7 @@ class LiveShard:
         (chart.py, `lead_window`): what the alert page's marble diagram reads
         when its wait began before the chart does."""
         window = lead_window(evidence, chart)
-        return episode_chart(self._series, evidence, None, window)["points"]
+        return episode_chart(self._series, evidence, None, window, {})["points"]
 
     def newest(self) -> int | None:
         """The newest sample time the series log holds (None before any): the
