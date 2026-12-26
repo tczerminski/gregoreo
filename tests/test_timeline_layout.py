@@ -10,6 +10,9 @@ bad-address page keeps a long malformed position on a phone's screen.
   oldest; a page without htmx keeps a button that does nothing.
 - **A long bad position.** The bad-address page says the value it refuses;
   120 digits ran off the page sideways at 320 and 375 px.
+- **No facts.** The status page's timeline says so while it has none, and no
+  longer once one came, on a page left open as on one loaded then: a text that
+  a style hides is in the markup all the same, so only a browser can tell.
 
 Measured in headless Chrome (tests/js/layout_harness.js) on a board built
 here: hot fires on a with the pager down (a failing delivery), at a data
@@ -19,18 +22,23 @@ values come from that board: the LSNs read from the WAL the store wrote,
 the samples' times and `zoneinfo`.
 """
 
+import dataclasses
 import json
 import threading
 from collections.abc import Mapping
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from gregoreo.facts.domain import DeliveryFailed, SeriesDropped
+from gregoreo.query.adapters.http.query_http import Reply
 from gregoreo.query.application.page_parts import PAGE_ROWS
+from tests.check_lives import Shard
 from tests.explain_store import WALL, A, Switch, hot
-from tests.readers import open_live_shard
+from tests.page_tools import answered, apply_swaps
+from tests.readers import caught_up, open_live_shard, query_of, told_since
 from tests.stores import log_of, open_disk_store
 from tests.test_page_boxes import (  # noqa: F401  (pytestmark: js, skipped without a browser)
     ZONES,
@@ -154,3 +162,51 @@ def test_a_long_bad_position_stays_on_a_phones_screen(laid_out: Mapping[str, Any
         found += [(m["zone"], m["width"], o) for o in m["overflows"]]
     assert seen == len(NARROW) * 2, seen
     assert not found, "\n".join(map(str, found[:20]))
+
+
+NEW, LEFT_OPEN, LOADED = "/new", "/left-open", "/loaded"
+"""Where the status pages of `test_no_facts…` are served: of a shard that has
+definitions alone, that page once the first fact came by the stream, and one
+loaded then."""
+
+
+def test_no_facts_is_shown_until_the_first_fact_comes(tmp_path: Path) -> None:
+    shard = Shard(tmp_path / "data", "by hand")
+    shard.define("hot", 0.9)
+    pages: dict[str, Reply] = {}
+    with query_of(shard.data) as live:
+        pages[NEW] = answered(caught_up(live), "GET", "/")
+        at = live.position
+        for _ in range(2):
+            shard.samples(0.1)
+            shard.roll()
+        shard.compact()
+        patched = apply_swaps(pages[NEW].body.decode(), told_since(live, at).data)
+        pages[LEFT_OPEN] = dataclasses.replace(pages[NEW], body=patched.encode())
+        pages[LOADED] = answered(live, "GET", "/")
+        server = serve(live, pages)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            done = laid_out_by_harness(
+                json.dumps(
+                    {
+                        "chrome": chrome(),
+                        "base": f"http://127.0.0.1:{server.server_address[1]}",
+                        "paths": [*pages],
+                        "widths": list(WIDTHS),
+                        "zones": [ZONES[0]],
+                    }
+                )
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+    assert done.returncode == 0, done.stderr
+    shown = {(m["path"], m["width"]): m["timeline"] for m in json.loads(done.stdout)}
+    assert len(shown) == len(pages) * len(WIDTHS)
+    for (path, _), words in shown.items():
+        lines = [line.strip() for line in words.splitlines()]
+        assert ("no facts" in lines) is (path == NEW), (path, words)
+        assert (" compacted, " in words) is (path != NEW), (path, words)

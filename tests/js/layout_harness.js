@@ -108,6 +108,8 @@
 //   null with none); and what stands beside those: the margins of "no open
 //   problems" (`nothing`, null with none) and the colour of every banner's
 //   link (`links`).
+// - `timeline`: the words of the shard timeline that are shown, line by line
+//   (its `innerText`, which leaves out what a style hides), null without one.
 // Every script the page runs is bounded (30 s): a page that never returns
 // fails the run at once.
 
@@ -476,6 +478,7 @@ function measure(slack) {
       .filter(visible)
       .map((a) => getComputedStyle(a).color),
   };
+  const timeline = document.getElementById("timeline")?.innerText ?? null;
   // A token as a computed colour takes it: a probe's colour set to it.
   const probe = document.createElement("span");
   document.body.append(probe);
@@ -487,7 +490,7 @@ function measure(slack) {
   probe.remove();
   return {
     overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments, pagers, lastSamples,
-    alertRows, referenced, main: box(main), sections, tokens, markers, owed,
+    alertRows, referenced, main: box(main), sections, tokens, markers, owed, timeline,
   };
 }
 
