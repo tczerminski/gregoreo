@@ -19,6 +19,7 @@ from gregoreo.query.application.chart_text import (
     LEAST_SCALE,
     WORD_ADVANCE,
     axis_ticks,
+    beside,
     stands_clear,
     text_box,
 )
@@ -405,35 +406,35 @@ def chart_svg(
         # each other on a phone. A resolve at the right edge lay on the
         # threshold's label at every width: the label gives way (below).
         label = ""
-        for dx, anchor in ((6, "start"), (-6, "end")):
-            box = text_box(x(t), dx, anchor, word, y(value) - 6)
-            if stands_clear(box, placed, width):
-                placed.append(box)
-                side = f' dx="{dx}"' + (' text-anchor="end"' if anchor == "end" else "")
-                label = (
-                    f'<text class="label" x="{at(x(t))}"{side} y="{px(y(value) - 6)}"'
-                    f' fill="{TEXT}">{esc(word)}</text>'
-                )
-                break
+        if (place := beside(x(t), 6, word, y(value) - 6, placed, width)) is not None:
+            dx, anchor = place
+            side = f' dx="{dx}"' + (' text-anchor="end"' if anchor == "end" else "")
+            label = (
+                f'<text class="label" x="{at(x(t))}"{side} y="{px(y(value) - 6)}"'
+                f' fill="{TEXT}">{esc(word)}</text>'
+            )
         marks.append(
             f'<g class="marker" data-t="{t}" data-decision="{esc(said_of.get(t, ""))}">'
             f"<title>{esc(title)}</title>"
             f'<circle cx="{at(x(t))}" cy="{px(y(value))}" r="3.5" fill="{colour}"'
             f' stroke="{BACKGROUND}"/>{label}</g>'
         )
-    for _, t1, value, title in thresholds:
-        x1 = x(min(t1, end))
+    for t0, t1, value, title in thresholds:
+        x0, x1 = x(max(t0, start)), x(min(t1, end))
         # Its label apart, with the same title: a word is never on the plot.
         # A label that would overprint an earlier text (a decision's word,
         # the last sample's label, another version's label) is left out: its
-        # line's title still says the value.
+        # line's title still says the value. So is one longer than its line at
+        # the least scale (a wider picture only gives the line more room), when
+        # there are other versions: past its line it would stand on another's.
         # Rounded to six digits, unlike the threshold in the page's text
         # (page_parts.py, `threshold_text`): the label has little room beside
         # the line, 17 digits would overprint or be left out, and the title has
         # the whole value.
         said = f"> {value:g}"
         box = text_box(x1 - 2, 0, "end", said, y(value) - 4)
-        if stands_clear(box, placed, width):
+        its_own = len(thresholds) == 1 or (x1 - 2 - x0) * LEAST_SCALE >= len(said) * WORD_ADVANCE
+        if its_own and stands_clear(box, placed, width):
             placed.append(box)
             marks.append(
                 f'<g class="threshold-label"><title>{esc(title)}</title>'

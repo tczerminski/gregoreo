@@ -8,12 +8,13 @@ draws them.
 from bisect import bisect_left
 
 from gregoreo.query.application.evidence import CheckAnswer, EpisodeSummary
+from gregoreo.query.application.facts import DEFINED_CHECK, REMOVED_CHECK
 from gregoreo.query.application.strips import Span, history_spans
 from gregoreo.query.application.svg import esc, px, state_fill
 
 
 def reach(check: CheckAnswer) -> tuple[int, int]:
-    """The first and the last LSN of the check's own history: its configs'
+    """The first and the last LSN of the check's own history: its lives'
     periods, its episodes' ends, its facts. Its answer's LSN when it has none."""
     lsns = [p["from"] for p in check["periods"]] + [
         p["to"] for p in check["periods"] if p["to"] is not None
@@ -52,26 +53,26 @@ units): visible however long the history before it."""
 COLUMNS = 63
 """A row strip's history columns at most, the now cap aside: 64 segments at
 most, whatever the length of the history."""
-SEVERITY = ("quarantined", "firing", "ok", "dead")
+SEVERITY = ("quarantined", "firing", "ok", "removed")
 """Which state a column of many LSNs shows, first first: the order
 `history_spans` lays them over each other (a quarantine holds whatever
 fires; firing is what an ok check was doing at the time)."""
-_HEIGHTS = {"quarantined": 16, "firing": 12, "ok": 7, "dead": 3}
+_HEIGHTS = {"quarantined": 16, "firing": 12, "ok": 7, "removed": 3}
 """A row strip's segment height by state: the state in its shape as well as
 its colour (a strip stretched to its cell carries no glyph, `row_strip`)."""
 
 
 def columns(spans: list[Span], lo: int, hi: int, count: int) -> list[tuple[int, int, str]]:
     """[lo, hi) cut into at most `count` columns of whole LSNs, each with the
-    worst state (SEVERITY) of the spans it touches, dead where none does
-    (before the check's first fact, no config ran it); neighbours of one
+    worst state (SEVERITY) of the spans it touches, removed where none does
+    (before the check's first fact, no version of it ran); neighbours of one
     state joined."""
     n = min(count, hi - lo)
     out: list[tuple[int, int, str]] = []
     for i in range(n):
         a, b = lo + (hi - lo) * i // n, lo + (hi - lo) * (i + 1) // n
         held = [s.kind for s in spans if s.start < b and s.end > a]
-        state = min(held, key=SEVERITY.index, default="dead")
+        state = min(held, key=SEVERITY.index, default="removed")
         if out and out[-1][2] == state:
             a = out.pop()[0]
         out.append((a, b, state))
@@ -80,13 +81,13 @@ def columns(spans: list[Span], lo: int, hi: int, count: int) -> list[tuple[int, 
 
 def transitions(check: CheckAnswer, episodes: list[EpisodeSummary] | None = None) -> list[int]:
     """The LSNs of the row's decisions (its TransitionEntries), sorted: each
-    episode's opening, and its closing by a sample or a drop (a removal is
-    no transition); for a whole check, also its own transitions outside
+    episode's opening, and its closing by a sample or a drop (one by a
+    definition or a removal is no transition); for a whole check, also its own transitions outside
     any episode. What a column's title counts: a column of one state may
     hide a hundred flaps, and the count says so.
 
     What it misses: a version change's FIRING announced again at the
-    removal's LSN is held inside the episode it continues, which the answer
+    definition's LSN is held inside the episode it continues, which the answer
     summarises by its two ends only.
     """
     rows = check["episodes"] if episodes is None else episodes
@@ -94,7 +95,8 @@ def transitions(check: CheckAnswer, episodes: list[EpisodeSummary] | None = None
     found += [
         closed["lsn"]
         for e in rows
-        if (closed := e["closed"]) is not None and closed["cause"] != "removed"
+        if (closed := e["closed"]) is not None
+        and closed["cause"] not in (DEFINED_CHECK, REMOVED_CHECK)
     ]
     if episodes is None:
         found += [row["lsn"] for row in check["facts"] if row["kind"] == "transition"]
