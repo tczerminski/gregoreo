@@ -2,7 +2,8 @@
 
 A shard may have 100,000 checks (docs/adr/0086). A walk over all of them at each definition is
 10,000,000,000 steps at a start, and nothing else shows it: the bytes, the writes and the
-syncs stay in proportion (tests/test_many_checks.py).
+syncs stay in proportion (tests/test_many_checks.py). The same holds for a quarantine: one bad
+metric can break every check at once, live, and each start after it finds them all out.
 
 Two counts, neither of them a time, so they are the same on any machine:
 
@@ -24,14 +25,17 @@ from typing import ClassVar, override
 
 import pytest
 
+from gregoreo.facts.domain import CheckQuarantined, Sample
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
+from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from tests.definitions_kept import Kept
 from tests.stores import holds, open_test_store
 
 SIZES = (100, 200, 300)
-OTHER = {"__name__": "watched_by_none"}
+WATCHED, OTHER = {"job": "api"}, {"__name__": "watched_by_none"}
+POISON = 666.0
 
 
 class Name(str):
@@ -48,8 +52,28 @@ class Name(str):
     __hash__ = str.__hash__
 
 
-def _checks(count: int, threshold: float = 0.5) -> list[Check]:
-    return [Check(Name(f"c{n:04}"), {"job": "api"}, threshold) for n in range(count)]
+class Breaks(Check):
+    """Raises on POISON."""
+
+    @override
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
+        if sample.value == POISON:
+            raise ZeroDivisionError
+        return super().evaluate(current, sample)
+
+
+def _checks(count: int, threshold: float = 0.5, kind: type[Check] = Check) -> list[Check]:
+    return [kind(Name(f"c{n:04}"), WATCHED, threshold) for n in range(count)]
+
+
+def _breaking(count: int) -> list[Check]:
+    return _checks(count, kind=Breaks)
+
+
+def _half_breaking(count: int) -> list[Check]:
+    """What puts the first half out makes the others fire."""
+    half = count // 2
+    return [*_breaking(count)[:half], *_checks(count)[half:]]
 
 
 def _start(medium: MemoryMedium, checks: list[Check]) -> None:
@@ -62,28 +86,59 @@ def _with_all(count: int) -> MemoryMedium:
     return medium
 
 
-def _rolled(count: int) -> MemoryMedium:
-    """The definitions are older than what a start replays: only the snapshot has them."""
-    medium = _with_all(count)
-    with open_test_store(medium, _checks(count), None, lambda: 1_000, segment_size=1) as store:
+def _broken(count: int, checks: Callable[[int], list[Check]] = _breaking) -> MemoryMedium:
+    """One sample has put every check out that breaks."""
+    medium = MemoryMedium()
+    with open_test_store(medium, checks(count), None, lambda: 1_000) as store:
+        store.append(WATCHED, 1, POISON)
+    return medium
+
+
+def _poisoned(_: int) -> MemoryMedium:
+    """The sample is there before any check."""
+    medium = MemoryMedium()
+    with open_test_store(medium, [], None, lambda: 1_000) as store:
+        store.append(WATCHED, 1, POISON)
+    return medium
+
+
+def _rolled(medium: MemoryMedium, checks: list[Check]) -> MemoryMedium:
+    """What the log had is older than what a start replays: only the snapshot has it."""
+    with open_test_store(medium, checks, None, lambda: 1_000, segment_size=1) as store:
         for t in range(1, 4):
             store.append(OTHER, t, 1.0)
             store.roll_and_retain()
     return medium
 
 
+def _broken_and_rolled(count: int) -> MemoryMedium:
+    return _rolled(_broken(count), _breaking(count))
+
+
 # What the log has before the start that is counted, and the checks of that start.
 STARTS: dict[str, tuple[Callable[[int], MemoryMedium], Callable[[int], list[Check]]]] = {
     "the first, all defined": (lambda _: MemoryMedium(), _checks),
     "the definitions replayed": (_with_all, _checks),
-    "the definitions in a snapshot": (_rolled, _checks),
+    "the definitions in a snapshot": (
+        lambda count: _rolled(_with_all(count), _checks(count)),
+        _checks,
+    ),
     "all redefined": (_with_all, lambda count: _checks(count, 0.6)),
     "all removed": (_with_all, lambda _: []),
+    "all break as they warm up": (_poisoned, _breaking),
+    "the quarantines replayed": (_broken, _breaking),
+    "half quarantined, the others fired": (
+        lambda count: _broken(count, _half_breaking),
+        _half_breaking,
+    ),
+    "the quarantines in a snapshot": (_broken_and_rolled, _breaking),
+    "all quarantined, then redefined": (_broken_and_rolled, lambda count: _checks(count, 0.6)),
+    "all quarantined, then removed": (_broken_and_rolled, lambda _: []),
 }
 
 
 @pytest.fixture
-def counted() -> Iterator[Callable[[Callable[[], None]], int]]:
+def counted() -> Iterator[Callable[[Callable[[], object]], int]]:
     """Counts the steps the interpreter takes in what it is given to call."""
     monitoring = sys.monitoring
     # Not the coverage tool's id, nor a debugger's.
@@ -96,7 +151,7 @@ def counted() -> Iterator[Callable[[Callable[[], None]], int]]:
         nonlocal steps
         steps += 1
 
-    def _count(act: Callable[[], None]) -> int:
+    def _count(act: Callable[[], object]) -> int:
         nonlocal steps
         steps = 0
         monitoring.set_events(tool, events)
@@ -118,7 +173,7 @@ def counted() -> Iterator[Callable[[Callable[[], None]], int]]:
 def test_a_start_costs_each_check_the_same_however_many_there_are(
     before: Callable[[int], MemoryMedium],
     checks: Callable[[int], list[Check]],
-    counted: Callable[[Callable[[], None]], int],
+    counted: Callable[[Callable[[], object]], int],
 ) -> None:
     steps, compared = [], []
     for count in SIZES:
@@ -126,12 +181,33 @@ def test_a_start_costs_each_check_the_same_however_many_there_are(
         Name.compared = 0
         steps.append(counted(partial(_start, medium, asked)))
         compared.append(Name.compared)
-    # As many checks more cost as much more. A walk over all of them at each fact adds twice
-    # 100 * 100 to the second hundred's, half a walk 100 * 100. What a straight line leaves
-    # over is about one step for each check (120 at most, measured).
-    for counts in (steps, compared):
-        first, second = (b - a for a, b in itertools.pairwise(counts))
-        assert abs(second - first) <= SIZES[0] ** 2 // 10, counts
+    _on_a_straight_line(steps)
+    _on_a_straight_line(compared)
+
+
+@pytest.mark.parametrize(
+    ("checks", "share"), [(_breaking, 1), (_half_breaking, 2)], ids=["every check", "half of them"]
+)
+def test_a_sample_that_breaks_many_checks_costs_each_the_same(
+    checks: Callable[[int], list[Check]],
+    share: int,
+    counted: Callable[[Callable[[], object]], int],
+) -> None:
+    steps = []
+    for count in SIZES:
+        with open_test_store(MemoryMedium(), checks(count), None, lambda: 1_000) as store:
+            steps.append(counted(partial(store.append, WATCHED, 1, POISON)))
+            assert len(store.quarantined) == count // share
+            assert len(store.owed) == count - count // share
+    _on_a_straight_line(steps)
+
+
+def _on_a_straight_line(counts: list[int]) -> None:
+    """As many checks more cost as much more. A walk over all of them at each fact adds twice
+    100 * 100 to the second hundred's, half a walk 100 * 100. What a straight line leaves over
+    is about one step for each check (120 at most, measured)."""
+    first, second = (b - a for a, b in itertools.pairwise(counts))
+    assert abs(second - first) <= SIZES[0] ** 2 // 10, counts
 
 
 def test_the_starts_are_what_they_are_called() -> None:
@@ -147,3 +223,13 @@ def test_the_starts_are_what_they_are_called() -> None:
         facts = Kept.of(medium).facts
         assert len(facts) == 2 * small
         assert all(holds(fact, kind) for fact in facts[small:])
+    for name in ("the quarantines replayed", "the quarantines in a snapshot"):
+        with open_test_store(heads[name], _breaking(small), None, lambda: 1_000) as store:
+            assert len(store.quarantined) == small
+        kept = Kept.of(heads[name])
+        out = [entry.lsn for entry in kept.events if holds(entry, CheckQuarantined)]
+        assert len(out) == small
+        assert (max(out) < kept.heads[-2:][0]) is (name == "the quarantines in a snapshot")
+    medium = heads["all break as they warm up"]
+    with open_test_store(medium, _breaking(small), None, lambda: 1_000) as store:
+        assert len(store.quarantined) == small
