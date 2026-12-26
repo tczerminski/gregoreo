@@ -39,6 +39,7 @@ from tests.audit_entries import (
     DOWN,
     WEB,
     config,
+    defined,
     delivered,
     delivery,
     firing,
@@ -48,6 +49,7 @@ from tests.audit_entries import (
     removed,
     resolved,
 )
+from tests.check_facts import UP_IDENTITY
 from tests.explain_store import WALL, A, B, NanBuggy, Switch, hot
 from tests.stores import open_disk_store
 
@@ -267,11 +269,14 @@ EVERY_KIND: tuple[AuditEntry, ...] = (
     firing(16, version="v2", cause=Cause.CONFIG),
     OperatorDropEntry(17, 170, "gone", (WEB,)),
     ScrapersConfigEntry(18, ScrapersConfigApplied(None, 180)),
+    defined(19),
+    removed(20, "up", UP_IDENTITY.rpartition("@")[2]),
 )
 """An entry of every kind of the AuditEntry union that is a fact row: every
 kind but those facts.py names in NOT_FACT_ROWS (a series' lifecycle edges,
-PhaseEntry, are none). With a version change, a frozen alert, a closed and
-an open episode, a failing and restored delivery. A kind added to the union
+PhaseEntry, are none; the configs here are none either, and say which checks run).
+With a version change, a frozen alert, a closed and an open episode, a failing and
+restored delivery, a check defined and removed. A kind added to the union
 fails tests/test_evidence.py until it is here, with a row, or excluded."""
 
 

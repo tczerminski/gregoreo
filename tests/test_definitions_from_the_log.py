@@ -6,7 +6,6 @@ as `ingest` writes them, and read with `gregoreo.query`'s own openers.
 
 import html
 import json
-import re
 import signal
 import socket
 from pathlib import Path
@@ -150,15 +149,16 @@ def test_a_check_that_went_and_came_back_is_defined_twice_and_answered_once() ->
     assert explorer.definition(UP_IDENTITY) == again.definition(UP_IDENTITY) == UP_READ
 
 
-def test_a_definition_never_in_force_is_answered_and_lists_no_check() -> None:
+def test_a_definition_whose_config_leaves_it_out_is_answered_and_runs_no_more() -> None:
     """A crash between a definition and its config leaves one, for good if the next config
-    has dropped the check."""
+    has dropped the check. No removal of it is recorded."""
     explorer = folded(defined(1, UP), config(2))
     assert explorer.definition(UP_IDENTITY) == UP_READ
-    assert explorer.view.checks() == {}
+    assert explorer.view.checks()["up"].section == "removed"
+    assert explorer.view.checks()["up"].periods == ((1, 2),)
 
 
-def test_a_definition_moves_the_view_and_gives_no_row(tmp_path: Path) -> None:
+def test_a_definition_is_told_to_a_follower_and_is_no_fact_of_the_shard(tmp_path: Path) -> None:
     source = GivenAudit(config(1))
     explorer = Explorer(source)
     with open_series_cache(tmp_path) as cache:
@@ -171,8 +171,10 @@ def test_a_definition_moves_the_view_and_gives_no_row(tmp_path: Path) -> None:
         assert live.position > before
         told = live.changes_after(before)
         assert told is not None
-        assert (told.kind, told.position, told.data) == ("delta", live.position, "")
-        assert [row["lsn"] for row in live.timeline(None, 100)["facts"]] == [1]
+        assert (told.kind, told.position) == ("delta", live.position)
+        [row] = map(json.loads, told.data.splitlines())
+        assert (row["kind"], row["lsn"], row["identity"]) == ("check_defined", 5, UP_IDENTITY)
+        assert live.timeline(None, 100)["facts"] == []
 
 
 NOT_RECORDED = "definition not recorded: the log holds none for {}"
@@ -190,9 +192,8 @@ def test_an_identity_with_no_definition_in_the_log_reads_not_recorded(tmp_path: 
         note = NOT_RECORDED.format("cpu_high@v1")
         alert = f"alerts/cpu_high/{KEY}/3"
         for target in ("api/checks/cpu_high", f"api/{alert}"):
-            assert answer_of(live, f"/{target}")["definitions"] == {
-                "cpu_high@v1": {"definition": None, "source": None, "note": note}
-            }
+            definitions = answer_of(live, f"/{target}")["definitions"]
+            assert definitions["cpu_high@v1"] == {"definition": None, "source": None, "note": note}
         for target in ("checks/cpu_high", alert):
             assert html.escape(note) in page_of(live, f"/{target}")
 
@@ -214,56 +215,33 @@ def rendered(shard: Path) -> dict[str, str]:
         return bounded(lambda: pages(caught_up(live)))
 
 
-def test_every_page_of_the_version_with_a_config_is_compared(rendered: dict[str, str]) -> None:
-    held = {path.name for path in FIXTURE.iterdir()} - {"README.md"}
-    assert held == rendered.keys() | EXPLAINED.keys()
+HELD = {path.name for path in FIXTURE.iterdir()} - {"README.md"}
 
 
-@pytest.mark.parametrize(
-    "name",
-    sorted(
-        path.name
-        for path in FIXTURE.iterdir()
-        if path.name != "README.md" and not path.name.startswith("explain-")
-    ),
-)
+def test_every_page_kept_of_the_version_with_a_config_is_compared(
+    rendered: dict[str, str],
+) -> None:
+    assert rendered.keys() | EXPLAINED.keys() >= HELD
+    assert len(HELD) == 10, sorted(HELD)
+
+
+@pytest.mark.parametrize("name", sorted(HELD - EXPLAINED.keys()))
 def test_no_page_looks_different_from_the_one_a_config_gave(
     rendered: dict[str, str], name: str
 ) -> None:
-    found, stored = rendered[name], (FIXTURE / name).read_text()
-    if name == EDITED_WHILE_OPEN:
-        found, stored = (_versions_cut(_resolving_cut(page)[0]) for page in (found, stored))
-    assert found == stored
+    """Of the alerts that no definition opened, went through or closed."""
+    assert rendered[name] == (FIXTURE / name).read_text()
 
 
-# The one page that differs (the fixture's README): this alert was opened under 0.9 and closed
-# under 0.8. cee81750 drew its resolving diagram by the 0.9 of the opening, and the change to
-# 0.8 at the time of the opening.
-EDITED_WHILE_OPEN = "alert-hot-a.html"
+# An alert opened under 0.9 and closed under 0.8.
+CHANGED_WHILE_OPEN = "alert-hot-a.html"
 
 
-def _resolving_cut(page: str) -> tuple[str, str]:
-    """The page without its resolving diagram, the last thing in its section; and the diagram."""
-    start = page.rindex('<div class="column">', 0, page.index('id="marbles-resolve"'))
-    end = page.index("</div></section>", start)
-    return page[:start] + page[end:], page[start:end]
-
-
-def _versions_cut(page: str) -> str:
-    """The page without what is placed at a change: the chart's threshold lines, their labels,
-    and the strip under the chart."""
-    page, lines = re.subn(r'<g class="threshold(-label)?">.*?</g>', "", page, flags=re.DOTALL)
-    assert lines == 8  # two versions, each a line and a label, in two layouts
-    page, strips = re.subn(r'<section id="strip">.*?</section>', "", page, flags=re.DOTALL)
-    assert strips == 1
-    return page
-
-
-def test_the_change_that_differs_is_at_the_last_sample_before_it(
+def test_a_change_is_at_the_last_sample_before_it(
     rendered: dict[str, str],
 ) -> None:
-    """By hand: `written` starts with 0.8 after the sample at T0 + 90 s."""
-    page = tree(rendered[EDITED_WHILE_OPEN])
+    """By hand: `written` defines `hot` with 0.8 (LSN 1954) after the sample at T0 + 90 s."""
+    page = tree(rendered[CHANGED_WHILE_OPEN])
     bands = [
         "".join(title.children).split(" · ", 1)[1]
         for band in page.by_id("strip").having("class", "band")
@@ -273,8 +251,8 @@ def test_the_change_that_differs_is_at_the_last_sample_before_it(
     assert (
         bands
         == [
-            f"LSN 993 to 2156 · data clock, {day}16:00:15Z to {day}16:01:30Z",
-            f"LSN 2156 to 2761 · data clock, {day}16:01:30Z to {day}16:02:00Z",
+            f"LSN 993 to 1954 · data clock, {day}16:00:15Z to {day}16:01:30Z",
+            f"LSN 1954 to 2761 · data clock, {day}16:01:30Z to {day}16:02:00Z",
         ]
         * 2
     )
@@ -288,14 +266,13 @@ def test_the_change_that_differs_is_at_the_last_sample_before_it(
         assert wide[0] == pytest.approx(wide[1] * 2.5, abs=0.5)
 
 
-def test_the_one_diagram_that_differs_is_drawn_by_the_rule_that_closed_the_alert(
+def test_a_resolving_diagram_is_drawn_by_the_rule_that_closed_the_alert(
     rendered: dict[str, str],
 ) -> None:
     """By hand, from the samples `written` gives and the closing in the audit's facts: LSN 2761,
     by the 0.2 at T0 + 120 s, under 0.8. The 0.85 before it is above that."""
-    _, diagram = _resolving_cut(rendered[EDITED_WHILE_OPEN])
-    layouts = tree(diagram).having("data-edge")
-    assert [svg.attrs["data-edge"] for svg in layouts] == ["resolve", "resolve"]
+    layouts = tree(rendered[CHANGED_WHILE_OPEN]).having("data-edge", "resolve")
+    assert len(layouts) == 2
     for svg in layouts:
         assert svg.attrs["data-check"] == "threshold 0.8"
         assert [
@@ -311,7 +288,7 @@ def test_the_one_diagram_that_differs_is_drawn_by_the_rule_that_closed_the_alert
         ]
 
 
-@pytest.mark.parametrize("name", sorted(EXPLAINED))
+@pytest.mark.parametrize("name", sorted(HELD & EXPLAINED.keys()))
 def test_explain_says_what_it_said_with_a_config(
     capsys: pytest.CaptureFixture[str], shard: Path, name: str
 ) -> None:
@@ -337,8 +314,7 @@ def test_an_alert_s_page_shows_the_recorded_definition_with_no_config(tmp_path: 
 
 
 def test_a_definition_folded_while_a_page_is_open(tmp_path: Path) -> None:
-    """The page stays as it was but for its LSN, and what fires next is shown with its
-    threshold. Patched by the stream, the page is the one that a browser would load."""
+    """What fires next is shown with its threshold. Patched by the stream, the page is the one that a browser would load."""
     data = tmp_path / "data"
     define(data, hot())
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -450,7 +426,7 @@ def test_a_removed_check_is_still_shown_with_its_definition(
     with query_of(data) as live:
         caught_up(live)
         answer = answer_of(live, "/api/checks/hot")
-        assert (answer["section"], answer["live_identity"]) == ("dead", None)
+        assert (answer["section"], answer["live_identity"]) == ("removed", None)
         assert answer["definitions"] == {hot().identity: recorded}
         assert "&gt; 0.9 on temp, per host" in page_of(live, "/checks/hot")
     assert json.loads(explained(capsys, data, "hot", "--json"))["definitions"] == {

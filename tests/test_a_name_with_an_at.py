@@ -64,14 +64,13 @@ def _alert(
 
 
 def _change(answer: dict[str, Any]) -> dict[str, Any]:
-    [change] = [row["change"] for row in answer["facts"] if "change" in row]
+    [change] = [row["change"] for row in answer["facts"] if row["kind"] == "check_defined"]
     assert isinstance(change, dict)
     return change
 
 
 def _defines(page: str, said: str, *identities: str) -> None:
-    """The definitions that the alert's page and `explain` show. Not every identity they name:
-    a config's row lists all it runs."""
+    """The definitions that the alert's page and `explain` show."""
     items = tree(page).by_id("definitions").having("data-identity")
     text = said.partition("\ndefinitions\n")[2].partition("\nfacts\n")[0]
     assert [item.attrs["data-identity"] for item in items] == [*identities]
@@ -81,7 +80,7 @@ def _defines(page: str, said: str, *identities: str) -> None:
 def test_an_edit_leads_to_the_checks_own_next_version(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert sorted([NEW, OTHER]) == [OTHER, NEW]  # a config lists the other one first
+    assert sorted([NEW, OTHER]) == [OTHER, NEW]  # the other one is first, by its identity
     answer, page, said = _alert(tmp_path, capsys, "hot", hot(0.9), _hot_b())
     assert _change(answer) == {
         "from": OLD,
@@ -97,7 +96,10 @@ def test_a_check_removed_while_the_other_stays_leads_to_none(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     answer, page, said = _alert(tmp_path, capsys, "hot", _hot_b())
-    assert _change(answer) == {"from": OLD, "to": None, "difference": None, "note": None}
+    assert [(row["kind"], row["identity"]) for row in answer["facts"]] == [
+        ("transition", OLD),
+        ("check_removed", OLD),
+    ]
     assert answer["definitions"].keys() == {OLD}
     _defines(page, said, OLD)
 

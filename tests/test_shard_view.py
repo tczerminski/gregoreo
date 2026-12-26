@@ -8,7 +8,6 @@ then its announcements) and read back what it says.
 """
 
 import ast
-import copy
 import dataclasses
 from pathlib import Path
 from typing import Any
@@ -27,6 +26,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.audit import (
     AuditEntry,
+    CheckDefinedEntry,
     DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
@@ -59,7 +59,7 @@ from tests.audit_entries import (
     resolved,
     writes,
 )
-from tests.check_facts import UP_IDENTITY
+from tests.check_facts import AT, CPU_80, CPU_80_IDENTITY, CPU_90, CPU_90_IDENTITY, UP_IDENTITY
 
 
 def told(episode: Episode) -> list[tuple[int, NotificationName, str]]:
@@ -156,16 +156,18 @@ def test_group_key_never_raises_on_a_lone_surrogate() -> None:
     assert len(group_key(Labels.of({"path": "\udcff"}))) == 16
 
 
-# Checks: ConfigEntry, and live -> dead -> live.
+# Checks: live -> removed -> live, by a definition or by a config that lists the identity.
 
 
-def test_a_config_makes_its_checks_live_from_its_lsn() -> None:
+def test_a_config_makes_its_checks_live_from_its_lsn_and_is_no_fact_of_theirs() -> None:
+    # What a config lists runs, also where no definition of it is recorded.
     view = fold(config(3, "cpu@v1", "disk@v9"))
     assert view.checks() == {
         "cpu": CheckSummary("cpu", "live", ("cpu@v1",), "cpu@v1", ((3, None),)),
         "disk": CheckSummary("disk", "live", ("disk@v9",), "disk@v9", ((3, None),)),
     }
-    assert view.check_facts("cpu") == (config(3, "cpu@v1", "disk@v9"),)
+    assert view.check_facts("cpu") == ()
+    assert view.timeline(None, 10) == []
 
 
 def test_checks_are_listed_by_name() -> None:
@@ -184,12 +186,12 @@ def test_a_removed_and_re_added_name_is_one_check_with_a_gap() -> None:
     assert view.checks()["cpu"] == CheckSummary(
         "cpu", "live", ("cpu@v1", "cpu@v2"), "cpu@v2", ((3, 9), (20, None))
     )
-    assert view.check_facts("cpu") == entries
+    assert view.check_facts("cpu") == (removed(9),)
 
 
-def test_a_check_no_config_lists_any_more_is_dead() -> None:
+def test_a_check_no_config_lists_any_more_is_removed() -> None:
     view = fold(config(3, "cpu@v1"), config(9), removed(9))
-    assert view.checks()["cpu"] == CheckSummary("cpu", "dead", ("cpu@v1",), None, ((3, 9),))
+    assert view.checks()["cpu"] == CheckSummary("cpu", "removed", ("cpu@v1",), None, ((3, 9),))
 
 
 def test_a_version_change_keeps_the_check_live_in_one_period() -> None:
@@ -199,39 +201,45 @@ def test_a_version_change_keeps_the_check_live_in_one_period() -> None:
     )
 
 
-def test_a_config_that_changes_no_check_is_on_the_timeline() -> None:
+def test_a_config_that_changes_no_check_is_no_fact_of_anything() -> None:
     # Written again with the same set to close an identity no config lists
     # but with an alert known open (a subscribed check's, docs/adr/0028):
-    # no check's live identity moves; the orphan's closing is its own check's.
+    # no check's live identity moves. The orphan's closing is a removal: no version of
+    # its check runs, before or after.
     first = config(3, "cpu@v1")
     again = config(9, "cpu@v1")
     orphan = removed(9, check="probe")
     view = fold(first, again, orphan)
-    assert view.check_facts("cpu") == (first,)
+    assert view.check_facts("cpu") == ()
     assert view.check_facts("probe") == (orphan,)
-    assert view.timeline(None, 10) == [again]
+    assert view.checks()["probe"].section == "removed"
+    assert view.timeline(None, 10) == []
 
 
-def test_a_definition_entry_folds_to_no_row() -> None:
+def test_a_definition_and_the_config_that_lists_it_are_one_fact_of_the_check() -> None:
     view = fold(defined(1), config(2, UP_IDENTITY))
-    assert view.timeline(None, 10) == []  # a config that brings a check is that check's
-    assert view.check_facts("up") == (config(2, UP_IDENTITY),)
+    assert view.timeline(None, 10) == []
+    assert view.check_facts("up") == (defined(1),)
+    assert view.checks()["up"].periods == ((1, None),)
     assert view.lsn == 2
     assert view.position == (101, 0)  # the second write
 
 
-def test_a_definition_alone_moves_the_position_and_nothing_else() -> None:
-    # No config lists the check yet, so to the view there is none.
+def test_a_definition_alone_makes_its_check_live() -> None:
     view = fold(defined(1))
     assert (view.lsn, view.position) == (1, (100, 0))
-    assert view.checks() == {}
+    assert view.checks() == {
+        "up": CheckSummary("up", "live", (UP_IDENTITY,), UP_IDENTITY, ((1, None),))
+    }
+    assert view.check_facts("up") == (defined(1),)
     assert view.timeline(None, 10) == []
 
 
-def test_an_empty_first_config_is_on_the_timeline() -> None:
+def test_an_empty_first_config_moves_the_position_and_nothing_else() -> None:
     view = fold(config(1))
+    assert (view.lsn, view.position) == (1, (100, 0))
     assert view.checks() == {}
-    assert view.timeline(None, 10) == [config(1)]
+    assert view.timeline(None, 10) == []
 
 
 # Checks: quarantine, through Problems.
@@ -242,7 +250,7 @@ def test_a_quarantine_puts_its_check_in_the_quarantined_section_and_opens_a_prob
     view = fold(config(3, "cpu@v1"), q)
     assert view.checks()["cpu"].section == "quarantined"
     assert view.checks()["cpu"].live_identity == "cpu@v1"
-    assert view.check_facts("cpu") == (config(3, "cpu@v1"), q)
+    assert view.check_facts("cpu") == (q,)
     assert view.problems() == (
         Problem(11, "check_quarantined", "cpu@v1", 11, q.fact.at, BOOM, q.fact.cause),
     )
@@ -258,7 +266,7 @@ def test_a_quarantine_closes_on_a_config_that_leaves_the_identity_out() -> None:
 def test_a_quarantine_stays_open_on_a_config_that_keeps_the_identity() -> None:
     view = fold(config(3, "cpu@v1", "disk@v1"), quarantined(11), config(20, "cpu@v1"))
     assert view.checks()["cpu"].section == "quarantined"
-    assert view.checks()["disk"].section == "dead"
+    assert view.checks()["disk"].section == "removed"
 
 
 def test_a_second_quarantine_with_an_earlier_failed_lsn_follows_status() -> None:
@@ -339,8 +347,11 @@ def test_an_episode_closed_by_its_check_being_removed() -> None:
         (WEB, 12, "removed"),
         (DB, 12, "removed"),
     ]
-    # The config that removed it explains the closing: in each, before its removal.
-    assert all(e.facts[-2:] == (config(12), removed(12)) for e in episodes)
+    # The removal is what closed each, and the last of its facts.
+    assert [e.facts for e in episodes] == [
+        (firing(7), removed(12)),
+        (firing(8, group=DB), removed(12)),
+    ]
     assert view.open_alerts() == []
 
 
@@ -379,7 +390,7 @@ def test_a_resolve_with_no_episode_open_is_on_the_check() -> None:
     announced = resolved(9, check="probe", cause=Cause.CONFIG)
     view = fold(config(9, "probe@v1"), announced)
     assert view.episodes("probe") == []
-    assert view.check_facts("probe") == (config(9, "probe@v1"), announced)
+    assert view.check_facts("probe") == (announced,)
 
 
 def test_a_new_firing_after_a_close_is_a_new_episode() -> None:
@@ -443,12 +454,11 @@ def test_a_version_change_continues_the_episode() -> None:
         None,
         (
             firing(7),
-            config(12, "cpu@v2"),
             removed(12),
             firing(12, version="v2", cause=Cause.CONFIG),
         ),
-        # The config, its closing and its announcement: one write.
-        (Position(101, 0), Position(102, 0), Position(102, 1), Position(102, 2)),
+        # The config, which is no fact of it, its closing and its announcement: one write.
+        (Position(101, 0), Position(102, 1), Position(102, 2)),
         (),
         (),
     )
@@ -457,10 +467,10 @@ def test_a_version_change_continues_the_episode() -> None:
     view.apply(config(20, "cpu@v3"), 300)
     view.apply(removed(20, version="v2"), 300)
     [closed] = view.episodes("cpu")
-    assert closed.closed_by == "removed"
-    # Each config that changed it is in it once, where the audit has it.
-    assert closed.facts[-2:] == (config(20, "cpu@v3"), removed(20, version="v2"))
-    assert closed.facts.count(config(12, "cpu@v2")) == 1
+    # The check goes on under another version, so nothing was removed.
+    assert closed.closed_by == "defined"
+    assert closed.facts[-1:] == (removed(20, version="v2"),)
+    assert len(closed.facts) == 4
 
 
 def test_a_firing_at_another_lsn_than_the_removal_is_a_new_episode() -> None:
@@ -472,7 +482,7 @@ def test_a_firing_at_another_lsn_than_the_removal_is_a_new_episode() -> None:
         firing(15, version="v2"),
     )
     assert [(e.opening_lsn, e.closed_by) for e in view.episodes("cpu")] == [
-        (7, "removed"),
+        (7, "defined"),
         (15, None),
     ]
 
@@ -500,7 +510,7 @@ def test_a_delivery_lands_on_the_episode_of_its_decision() -> None:
     view = fold(config(3, "cpu@v1"), firing(7), delivered(8, sent))
     (episode,) = view.episodes("cpu")
     assert episode.deliveries == (delivered(8, sent),)
-    assert view.check_facts("cpu") == (config(3, "cpu@v1"),)
+    assert view.check_facts("cpu") == ()
 
 
 def test_each_delivery_of_one_report_is_kept_on_its_own() -> None:
@@ -634,7 +644,7 @@ def test_a_delivery_with_no_transition_shows_on_the_check() -> None:
     view = fold(config(3, "cpu@v1"), config(9), removed(9), delivered(10, orphan, removal))
     assert view.check_facts("probe") == (delivered(10, orphan),)
     assert view.check_facts("cpu")[-1] == delivered(10, removal)
-    assert view.checks()["probe"] == CheckSummary("probe", "dead", ("probe@v1",), None, ())
+    assert view.checks()["probe"] == CheckSummary("probe", "removed", ("probe@v1",), None, ())
     assert view.episodes("probe") == []
 
 
@@ -845,11 +855,11 @@ def test_every_check_fact_and_delivery_carries_its_place_in_the_audit() -> None:
     view.apply(delivered(9, delivery(8), delivery(7, group=DB)), 45)
     view.apply(config(10), 46)
     view.apply(removed(10), 46)
-    assert view.check_positions("cpu") == (Position(40, 0), Position(46, 0), Position(46, 1))
-    db, web = view.episodes("cpu")
     # The removing config, then its removal: one write, indexes 0 and 1.
-    assert db.positions == (Position(41, 0), Position(46, 0), Position(46, 1))
-    assert web.positions == (Position(41, 1), Position(46, 0), Position(46, 1))
+    assert view.check_positions("cpu") == (Position(46, 1),)
+    db, web = view.episodes("cpu")
+    assert db.positions == (Position(41, 0), Position(46, 1))
+    assert web.positions == (Position(41, 1), Position(46, 1))
     # Each delivery is one of its report's entry: the report's place.
     assert web.delivery_positions == db.delivery_positions == (Position(45, 0),)
 
@@ -870,14 +880,12 @@ def test_a_version_change_in_a_write_of_several_lsns_keeps_each_place() -> None:
     assert episode.facts == (
         firing(7),
         leader(11),
-        config(12, "cpu@v2"),
         removed(12),
         firing(12, version="v2", cause=Cause.CONFIG),
     )
     assert episode.positions == (
         Position(51, 0),
         Position(60, 0),
-        Position(60, 1),
         Position(60, 2),
         Position(60, 3),
     )
@@ -897,24 +905,122 @@ def test_the_guard_refuses_what_the_scanner_refuses() -> None:
         view.apply(removed(3, check="probe"), 41)
 
 
-def test_a_removal_with_no_config_at_its_lsn_is_refused_and_changes_nothing() -> None:
-    # Ingest audits a check's removal right after the config that removed
-    # it, at one LSN: a removal without it is a damaged audit, refused
-    # before the view closes anything for it.
-    view = ShardView()  # not CheckedView: its own check of the audit refuses first
-    for offset, entry in writes([config(3, "cpu@v1"), firing(7)]):
-        view.apply(entry, offset)
+def test_a_removal_alone_at_its_lsn_ends_its_check_and_closes_its_alerts() -> None:
+    view = fold(config(3, "cpu@v1", "disk@v1"), firing(7), firing(8, check="disk"), removed(9))
+    assert view.checks()["cpu"] == CheckSummary("cpu", "removed", ("cpu@v1",), None, ((3, 9),))
+    assert view.check_facts("cpu") == (removed(9),)
+    [episode] = view.episodes("cpu")
+    assert (episode.closing_lsn, episode.closed_by) == (9, "removed")
+    assert episode.facts == (firing(7), removed(9))
+    assert [e.check for e in view.open_alerts()] == ["disk"]
 
-    def seen() -> tuple[object, ...]:
-        return (
-            view.position,
-            view.open_alerts(),
-            view.episodes("cpu"),
-            view.check_facts("cpu"),
-            view.timeline(None, 10),
-        )
 
-    before = copy.deepcopy(seen())
-    with pytest.raises(ValueError, match="a check removed by no config at its LSN"):
-        view.apply(removed(9), 42)
-    assert seen() == before
+def test_a_definition_closes_the_version_before_it_and_continues_its_alert() -> None:
+    """No config anywhere: the definition is the first fact at its LSN, then the closing it
+    makes, then the alert that is still on under it."""
+    before, after = defined(3, CPU_90), defined(12, CPU_80)
+    old, new = (i.rpartition("@")[2] for i in (CPU_90_IDENTITY, CPU_80_IDENTITY))
+    cpu = "cpu_high"
+    entries = (
+        before,
+        firing(7, cpu, old),
+        firing(8, cpu, old, DB),
+        after,
+        removed(12, cpu, old),
+        firing(12, cpu, new, cause=Cause.CONFIG),
+    )
+    view = fold(*entries)
+    assert view.checks()["cpu_high"] == CheckSummary(
+        "cpu_high", "live", (CPU_90_IDENTITY, CPU_80_IDENTITY), CPU_80_IDENTITY, ((3, None),)
+    )
+    # The closing is what the definition did, and no fact of the check beside it.
+    assert view.check_facts("cpu_high") == (before, after)
+    web, db = view.episodes("cpu_high")
+    assert (web.version, web.closed_by) == (new, None)
+    assert web.facts == (entries[1], *entries[3:])
+    assert (db.version, db.closing_lsn, db.closed_by) == (old, 12, "defined")
+    assert db.facts == (entries[2], after, entries[4])
+
+
+def test_a_version_whose_definition_is_missing_is_not_given_the_one_before_it() -> None:
+    """The config says that another version runs, and no definition of it is in the audit. The
+    alert goes on under it, and holds no definition as the reason."""
+    old, new = (i.rpartition("@")[2] for i in (CPU_90_IDENTITY, CPU_80_IDENTITY))
+    cpu = "cpu_high"
+    view = fold(
+        defined(1, CPU_90),
+        config(2, CPU_90_IDENTITY),
+        firing(3, cpu, old),
+        firing(4, cpu, old, DB),
+        config(5, CPU_80_IDENTITY),
+        removed(5, cpu, old),
+        firing(5, cpu, new, cause=Cause.CONFIG),
+    )
+    web, db = view.episodes(cpu)
+    assert (web.version, web.closed_by) == (new, None)
+    assert db.closed_by == "defined"
+    for episode in (web, db):
+        assert not [fact for fact in episode.facts if isinstance(fact, CheckDefinedEntry)]
+
+
+def test_a_definition_of_before_a_removal_opens_no_alert_after_it() -> None:
+    """A config lists the check again, and the audit has no definition of its new life."""
+    version = CPU_90_IDENTITY.rpartition("@")[2]
+    view = fold(
+        defined(1, CPU_90),
+        removed(2, "cpu_high", version),
+        config(3, CPU_90_IDENTITY),
+        opening := firing(3, "cpu_high", version, cause=Cause.CONFIG),
+    )
+    [episode] = view.episodes("cpu_high")
+    assert episode.facts == (opening,)
+
+
+def test_a_definition_ends_the_quarantine_of_the_version_before_it() -> None:
+    old = CPU_90_IDENTITY.rpartition("@")[2]
+    view = fold(
+        defined(3, CPU_90),
+        quarantined(5, CPU_90_IDENTITY),
+        defined(12, CPU_80),
+        removed(12, "cpu_high", old),
+    )
+    assert view.problems() == ()
+    assert view.checks()["cpu_high"].section == "live"
+
+
+def test_a_removal_ends_the_quarantine_of_its_check() -> None:
+    view = fold(config(3, "cpu@v1", "disk@v1"), quarantined(5), quarantined(6, "disk@v1"))
+    view.apply(removed(9), 300)
+    assert [problem.subject for problem in view.problems()] == ["disk@v1"]
+    assert view.checks()["cpu"].section == "removed"
+
+
+def test_a_removal_of_what_was_never_named_is_a_fact_and_no_life() -> None:
+    """No definition of it and no config that lists it, in this audit: it was removed, and
+    since when it was live is not known here."""
+    view = fold(config(3, "cpu@v1"), removed(9, "gone", "v7"))
+    assert view.checks()["gone"] == CheckSummary("gone", "removed", ("gone@v7",), None, ())
+    assert view.check_facts("gone") == (removed(9, "gone", "v7"),)
+    assert view.checks()["cpu"].section == "live"
+
+
+def test_a_removal_of_another_version_leaves_the_one_that_runs() -> None:
+    view = fold(config(3, "cpu@v2"), firing(7, version="v2"), removed(9))
+    assert view.checks()["cpu"] == CheckSummary(
+        "cpu", "live", ("cpu@v2", "cpu@v1"), "cpu@v2", ((3, None),)
+    )
+    assert [episode.version for episode in view.open_alerts()] == ["v2"]
+
+
+def test_a_definition_written_again_while_its_check_runs_is_no_second_fact() -> None:
+    view = fold(defined(1), config(2, UP_IDENTITY), defined(5, at=AT + 9), config(6, UP_IDENTITY))
+    assert view.check_facts("up") == (defined(1),)
+    assert view.checks()["up"].periods == ((1, None),)
+
+
+def test_a_definition_recorded_after_its_config_is_the_check_s_first_fact() -> None:
+    """A log from before definitions were facts: the config made the check live, and the
+    definition that a later start wrote is no other life of it."""
+    view = fold(config(2, UP_IDENTITY), defined(5))
+    assert view.check_facts("up") == (defined(5),)
+    assert view.checks()["up"].periods == ((2, None),)

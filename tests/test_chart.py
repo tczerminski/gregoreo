@@ -153,14 +153,13 @@ def test_a_drop_closing_in_wall_time_ends_after_the_newest_data_time() -> None:
     assert chart_window(found, newest_ms=0)[1] == 10_000 + DEFAULT_SPAN_MS
 
 
-def test_a_removal_closing_ends_after_the_newest_data_time_not_its_configs_wall_time() -> None:
-    # A removal carries no time; its config, at the same LSN, has a wall time,
-    # which places nothing on a data-time axis.
-    closed = {"at": None, "clock": None, "lsn": 9}
+def test_a_closing_in_wall_time_ends_after_the_newest_data_time() -> None:
+    # A removal and a definition have a wall time, which places nothing on a data-time axis.
+    closed = {"at": 700_000, "clock": "wall", "lsn": 9}
     facts = [
         _row(5, 10_000),
         _row(6, 12_000),
-        _row(9, 700_000, clock="wall", kind="config_applied"),
+        _row(9, 700_000, clock="wall", kind="check_removed"),
     ]
     found = _evidence(closed=closed, facts=facts)
     assert chart_window(found, newest_ms=0)[1] == 12_000 + DEFAULT_SPAN_MS

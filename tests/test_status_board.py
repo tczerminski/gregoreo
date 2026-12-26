@@ -228,16 +228,16 @@ def evidence_of(board: Board, alert: Mapping[str, Any]) -> EvidenceAnswer:
 
 def check_state(board: Board, name: str) -> tuple[str, int]:
     """A check's state as the view has it, and its open alerts: quarantined
-    while quarantined, dead when no config runs it, else firing with any
+    while quarantined, removed when no version runs, else firing with any
     open, else ok."""
     sections = board.shard["checks"]
-    by_section = {s: sections[s] for s in ("live", "quarantined", "dead")}
+    by_section = {s: sections[s] for s in ("live", "quarantined", "removed")}
     section = next(s for s, names in by_section.items() if name in names)
     count = sum(1 for a in board.shard["open_alerts"] if a["check"] == name)
     if section == "quarantined":
         return "quarantined", count
-    if section == "dead":
-        return "dead", count
+    if section == "removed":
+        return "removed", count
     return ("firing" if count else "ok"), count
 
 
@@ -816,7 +816,7 @@ def test_each_open_alert_row_says_its_value_against_its_threshold(board: Board) 
         assert first_badge(state).attrs["data-badge"] == row.attrs["data-state"]
 
 
-def test_a_dead_and_a_quiet_check_read_dead_and_ok(tmp_path: Path) -> None:
+def test_a_removed_and_a_quiet_check_read_removed_and_ok(tmp_path: Path) -> None:
     from gregoreo.query.application.fragments import page_model, status_page
     from tests.explain_store import WALL, A, Receipts, hot, warm
     from tests.stores import open_disk_store
@@ -832,10 +832,10 @@ def test_a_dead_and_a_quiet_check_read_dead_and_ok(tmp_path: Path) -> None:
         html = status_page(page_model(explorer.view), _READER, "1-0")
     rows = {r.attrs["data-check"]: r for r in tree(html).having("data-check")}
     assert set(rows) == {"hot", "warm"}, set(rows)
-    assert rows["hot"].attrs["data-state"] == "dead"
+    assert rows["hot"].attrs["data-state"] == "removed"
     assert rows["warm"].attrs["data-state"] == "ok"
-    assert first_badge(rows["hot"]).attrs["data-badge"] == "dead"
-    assert "dead" in first_badge(rows["hot"]).text()
+    assert first_badge(rows["hot"]).attrs["data-badge"] == "removed"
+    assert "removed" in first_badge(rows["hot"]).text()
     assert "ok" in first_badge(rows["warm"]).text()
     for row in rows.values():
         assert segment_states(strips(row)[0])[-1] == row.attrs["data-state"]
@@ -1162,14 +1162,15 @@ def mark_box(mark: Node, scale: float = 1.0) -> tuple[str, float, float, float]:
 
 EVENT_KINDS = {
     "transition",
+    "check_defined",
     "check_removed",
     "check_quarantined",
     "delivery_failed",
     "delivery_restored",
     "scraping_leader_changed",
 }
-"""The fact kinds the event lane draws (with each delivery): a config change
-is the version lane's."""
+"""The fact kinds the event lane draws (with each delivery). A definition is drawn in the
+version lane too, where the version changes."""
 
 
 def fact_symbol(row: Mapping[str, object]) -> str:
@@ -1207,6 +1208,7 @@ def test_every_event_mark_is_an_icon_at_the_strips_type_size(board: Board) -> No
 
 KIND_WORDS = {
     "transition": "decision",
+    "check_defined": "check defined",
     "check_removed": "removed",
     "check_quarantined": "quarantined",
     "delivery_failed": "delivery failed",
@@ -1366,6 +1368,8 @@ def test_every_kind_of_event_has_an_icon_that_names_its_fact(board: Board) -> No
         decision,
         {**decision, "lsn": decision["lsn"] + 1, "inputs": []},
         {**wall, "kind": "check_removed", "lsn": decision["lsn"] + 2, "identity": "hot@x"},
+        {**wall, "kind": "check_defined", "lsn": decision["lsn"] + 7, "identity": "hot@x"}
+        | {"change": None, "again": True},
         {**wall, "kind": "check_quarantined", "lsn": decision["lsn"] + 3, "identity": "hot@x"}
         | {"error": "E: x", "failure": None},
         {**wall, "kind": "delivery_failed", "lsn": decision["lsn"] + 4, "error": "down"},
@@ -2584,8 +2588,8 @@ def test_a_collapsed_run_says_how_long_each_lasted(board: Board) -> None:
 
 
 def test_no_version_lane_when_no_change_falls_inside_the_window(board: Board) -> None:
-    """Two definitions known (an identity before this one, say) but no config
-    change among the episode's facts: one version held the whole window,
+    """Two definitions known (an identity before this one, say) but no
+    change of the check among the episode's facts: one version held the whole window,
     and the header names it. The lane was drawn whenever two were known."""
     from gregoreo.query.application.alert_page import episode_page
 
@@ -2594,7 +2598,7 @@ def test_no_version_lane_when_no_change_falls_inside_the_window(board: Board) ->
     [(identity, entry)] = e["definitions"].items()
     other = identity.rpartition("@")[0] + "@" + "0" * 16
     two = e | {"definitions": {other: entry, identity: entry}}
-    assert not any(row["kind"] == "config_applied" and row.get("change") for row in e["facts"])
+    assert not any(row["kind"] == "check_defined" for row in e["facts"])
     page = tree(episode_page(two, alert["chart"], ASSETS, unsent=()))
     assert [g for g in page.tagged("g") if "band" in g.classes()] == []
 
@@ -2648,7 +2652,7 @@ def test_a_version_change_at_the_windows_end_is_outside_it(tmp_path: Path) -> No
     [t] = [
         t
         for t, row in placed(found)
-        if row["kind"] == "config_applied" and row.get("change") is not None
+        if row["kind"] == "check_defined" and row["change"] is not None
     ]
 
     def lane(end: int) -> bool:

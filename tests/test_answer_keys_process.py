@@ -84,7 +84,7 @@ def test_every_answer_read_from_the_query_process_holds_its_documented_keys(
         killed(query, ingest)
     # An open episode, closed ones, transitions and a config among the facts.
     assert {"ReadShardAnswer", "CheckAnswer", "EvidenceAnswer", "SeriesAnswer"} <= set(seen.keys)
-    assert {"transition", "config_applied"} <= set(seen.keys)
+    assert {"transition", "check_defined"} <= set(seen.keys)
     wrong = [
         f"{name}: missing {sorted(part.required - keys)}, extra {sorted(keys - part.required - part.optional)}"
         for name, found in seen.keys.items()

@@ -146,7 +146,7 @@ def all_row_strips(served: Board) -> list[tuple[str, Node, Node]]:
     return [(where, row, strip) for where, page in pages for row, strip in row_strips(page)]
 
 
-OVERLAYS = ("quarantined", "dead")
+OVERLAYS = ("quarantined", "removed")
 """A check's states that lie over its series' strips: nothing decides for
 them, so a strip ends in the check's state, its row's badge in the
 series' own."""
@@ -154,7 +154,7 @@ series' own."""
 
 def test_a_row_strip_ends_in_its_state_now_wide_enough_to_see(board: Board) -> None:  # noqa: F811
     """A row's strip ends in its row's state, but a check page's series row
-    under a check that overlays it (quarantined, dead): there it ends in the
+    under a check that overlays it (quarantined, removed): there it ends in the
     overlay, and the row says the series' own state (firing or ok)."""
     seen = 0
     for where, row, strip in all_row_strips(board):
@@ -254,7 +254,7 @@ def test_a_longer_history_adds_no_bytes_to_the_checks_section() -> None:
 
 def test_a_row_strip_column_shows_the_worst_state_it_holds() -> None:
     """A column shows the worst state among the spans it touches (quarantined,
-    then firing, then ok), dead where none does: a flap shorter than a column
+    then firing, then ok), removed where none does: a flap shorter than a column
     still reads in it, a status board's whole point."""
     from gregoreo.query.application.row_strips import columns
     from gregoreo.query.application.strips import Span
@@ -268,7 +268,7 @@ def test_a_row_strip_column_shows_the_worst_state_it_holds() -> None:
     assert columns([firing_, ok], 0, 10, 1) == [(0, 10, "firing")]
     assert columns([ok, firing_, quarantined], 0, 10, 1) == [(0, 10, "quarantined")]
     assert columns([quarantined, firing_], 0, 10, 1) == [(0, 10, "quarantined")]
-    assert columns([], 0, 10, 1) == [(0, 10, "dead")]
+    assert columns([], 0, 10, 1) == [(0, 10, "removed")]
 
 
 def test_a_flapping_rows_every_history_column_reads_firing() -> None:

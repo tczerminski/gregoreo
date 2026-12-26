@@ -2,7 +2,7 @@
 
 The audit holds every definition a check ever had, in the order in which their identities were
 first named. The last of them is not the one in force: a definition comes back when an edit is
-undone, and it keeps its first place. For a check that no config runs, the page shows the rule
+undone, and it keeps its first place. For a removed check, the page shows the rule
 it last ran under. Where that identity has no definition here, or one of other semantics, the page
 shows no rule: that of another version is not what the check watches.
 """

@@ -2,7 +2,8 @@
 
 Random audits, built write by write as ingest writes them (a sample's phase
 entry and transition, a config with its removals and a version change's
-announcements, a drop with its closings, quarantines, deliveries, an
+announcements, a definition with the closing and the announcements it makes, a removal,
+a drop with its closings, quarantines, deliveries, an
 outage and its end, leader changes) with hostile shapes mixed in: a removal
 at a config's LSN that closes nothing, the same config written again with a
 removal of an identity no config lists, a version change of a firing alert,
@@ -68,6 +69,7 @@ from tests.audit_entries import (
     WEB,
     config,
     decided_in,
+    defined,
     delivered,
     delivery,
     firing,
@@ -79,10 +81,19 @@ from tests.audit_entries import (
     removed,
     resolved,
 )
+from tests.check_facts import CPU_80, CPU_80_IDENTITY, CPU_90, CPU_90_IDENTITY
 from tests.hypothesis_profiles import examples
 
-VERSIONS = {"cpu": ["v1", "v2"], "mem": ["m1"]}
+# The definitions that a fact may hold, by identity; the other checks are known by a config.
+DEFINITIONS = {CPU_90_IDENTITY: CPU_90, CPU_80_IDENTITY: CPU_80}
+DEFINED = "cpu_high"
+VERSIONS = {
+    "cpu": ["v1", "v2"],
+    "mem": ["m1"],
+    DEFINED: [identity.rpartition("@")[2] for identity in DEFINITIONS],
+}
 GROUPS = [WEB, DB]
+GROUPS_IN_ORDER = sorted(GROUPS, key=lambda group: group.pairs)
 # Weighted by repetition: samples and configs most, so alerts fire before a
 # config changes their version, a drop closes them, or delivery fails.
 KINDS = [
@@ -93,6 +104,9 @@ KINDS = [
     "config",
     "config",
     "config_again",
+    "define",
+    "define",
+    "remove",
     "drop",
     "ttl_drop",
     "quarantine",
@@ -199,6 +213,42 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
             event("a config written again with a removal of an identity no config lists")
             audit.decisions.append((name, version, None, lsn, Alert.State.OK))
             return [config(lsn, *sorted(listed)), removed(lsn, name, version)]
+        case "define":
+            # No config: the definition, the closing of the version before it, and the alerts
+            # that go on under it.
+            version = data.draw(st.sampled_from(VERSIONS[DEFINED]))
+            was = audit.live.get(DEFINED)
+            audit.live[DEFINED] = version
+            entries = [defined(lsn, DEFINITIONS[f"{DEFINED}@{version}"])]
+            if was == version:
+                event("a definition of what runs already")
+                return entries
+            if was is None:
+                return entries
+            entries.append(removed(lsn, DEFINED, was))
+            audit.decisions.append((DEFINED, was, None, lsn, Alert.State.OK))
+            for group in GROUPS_IN_ORDER:
+                if (DEFINED, was, group) not in audit.firing:
+                    continue
+                audit.firing.discard((DEFINED, was, group))
+                if data.draw(st.booleans()):
+                    event("an alert that goes on under a definition")
+                    audit.firing.add((DEFINED, version, group))
+                    entries.append(firing(lsn, DEFINED, version, group, cause=Cause.CONFIG))
+                    audit.decisions.append((DEFINED, version, group, lsn, Alert.State.FIRING))
+                else:
+                    event("an alert closed by a definition")
+            return entries
+        case "remove":
+            known = [(name, version) for name, versions in VERSIONS.items() for version in versions]
+            name, version = data.draw(st.sampled_from([*sorted(audit.live.items()), *known]))
+            if audit.live.get(name) != version:
+                event("a removal of what does not run")
+            else:
+                del audit.live[name]
+                audit.firing = {alert for alert in audit.firing if alert[0] != name}
+            audit.decisions.append((name, version, None, lsn, Alert.State.OK))
+            return [removed(lsn, name, version)]
         case "drop":
             groups = data.draw(st.sets(st.sampled_from(GROUPS), min_size=1))
             labels = tuple(sorted(groups, key=lambda g: g.pairs))

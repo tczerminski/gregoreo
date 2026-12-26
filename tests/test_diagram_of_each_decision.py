@@ -1,6 +1,6 @@
 """Each marble diagram of an alert is drawn by the check that made its decision.
 
-An alert goes on when a config changes its check, so the version that opened it need not be
+An alert goes on when its check is defined otherwise, so the version that opened it need not be
 the one that closed it. The opening's diagram tells the first one's rule and the resolving's
 the second one's, as the audit and `explain` do. Drawn by the other rule, a diagram tells a
 threshold that nobody used, or closes at another sample, or is withheld for a wait that the
@@ -402,7 +402,11 @@ def _opened_by_a_change(data: Path, waits: Waits, before: list[float], after: li
     _run(data, ([partial(_new, 0.9)], before), ([partial(_new, 0.8)], after))
     [(section, answer)] = alerts_of(data)
     opened = answer["opened"]
-    assert (opened["cause"], opened["at"], opened["inputs"]) == ("config", len(before) * 1_000, [])
+    assert (opened["cause"], opened["at"], opened["inputs"]) == (
+        "defined check",
+        len(before) * 1_000,
+        [],
+    )
     return section
 
 

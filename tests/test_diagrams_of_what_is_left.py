@@ -160,7 +160,7 @@ def test_an_opening_that_a_change_made_for_another_series_is_not_drawn(tmp_path:
             for at, core, value in samples:
                 store.append(CORES[core], at * 1_000, value)
     [(section, answer)] = alerts_of(data)
-    assert (answer["opened"]["cause"], answer["opened"]["at"]) == ("config", 1_000)
+    assert (answer["opened"]["cause"], answer["opened"]["at"]) == ("defined check", 1_000)
     assert_no_sample_opened_it(section)
     assert columns_in(section, "resolve") == "0.95 FIRE . | 0.2 OK ○"
 
@@ -345,7 +345,7 @@ def test_every_alert_has_a_page_and_every_mark_on_it_is_a_decision_of_the_audit(
         event(f"closed by {'nothing yet' if (end := answer['closed']) is None else end['cause']}")
         for why in withheld_in(section):
             event(f"withheld: {why[:60]}")
-        if answer["opened"]["cause"] == "config":
+        if answer["opened"]["cause"] == "defined check":
             assert drawn_in(section, "open") is None
         for column in section.having("data-value"):
             if column.attrs["data-notify"] != ".":

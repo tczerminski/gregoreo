@@ -12,7 +12,7 @@ import math
 import os
 import re
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import pytest
 
@@ -20,17 +20,19 @@ from gregoreo import query
 from gregoreo.__main__ import main
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.base import Cause
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.query.adapters.cli.explain_cli import (
-    changed_line,
     delivery_line,
     episode,
     parse_group,
 )
 from gregoreo.query.application.evidence import EpisodeDelivery, check, evidence
 from gregoreo.query.domain.episodes import Episode, group_key
+from tests.audit_entries import defined, firing, fold, removed
+from tests.check_facts import CPU_80, CPU_80_IDENTITY, CPU_90, CPU_90_IDENTITY
 from tests.explain_store import WALL, A, NanBuggy, Receipts, Switch, hot, shard_config
 from tests.readers import define, open_explorer
 from tests.stores import open_disk_store
@@ -577,7 +579,7 @@ def test_a_drop_closing_reads_with_its_reason_and_note(
     assert code == 0
     [closed] = [line for line in out.splitlines() if line.startswith("closed ")]
     assert closed.endswith(
-        ', wall time 2025-12-06T05:46:40.000Z, by series_dropped (operator: "decommissioned")'
+        ', wall time 2025-12-06T05:46:40.000Z, by dropped series (operator: "decommissioned")'
     )
 
 
@@ -607,37 +609,18 @@ def test_a_time_is_exact_to_the_millisecond() -> None:
     assert "wall time 2025-12-06T05:46:40.999Z" in delivery_line(row)
 
 
-def test_the_removal_a_config_made_is_a_sub_line_of_its_step(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    """A version change the alert goes on through: the old identity's removal is
-    the config's own effect, so it reads inside the change step, indented
-    under it, with no time of its own (the config's line has it), and the
-    announcement under the new identity follows as a row of its own."""
-    data = tmp_path / "data"
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
-        store.append(A, 1_000, 0.95)
-    moved = hot(0.8)
-    with open_disk_store(data, [moved], Receipts(), lambda: WALL):
-        pass
-    code, out, _ = run(capsys, "hot", "--group", KEY_A, "--data", str(data))
-    assert code == 0
-    lines = out.splitlines()
-    rows = lines[lines.index("facts") + 1 : lines.index("deliveries")]
-    old, new = f"hot@{hot().version}", f"hot@{moved.version}"
-    assert f"config changed {old} -> {new} (cause)" in rows[1]
-    assert rows[2] == f"      closed the alert under {old} (check_removed)"
-    assert f'identity="{new}"' in rows[3]
-    assert 'cause="config"' in rows[3]
-    assert " check_removed (" not in out  # never a row of its own
+def _facts(text: str) -> list[str]:
+    lines = text.splitlines()
+    end = lines.index("deliveries") if "deliveries" in lines else len(lines)
+    return lines[lines.index("facts") + 1 : end]
 
 
-def test_a_config_change_is_a_step_between_the_rows_it_separates(tmp_path: Path) -> None:
-    """hot(0.5) fires on 0.6; a config moves hot to 0.9, under which 0.6 fires
+def test_a_redefinition_is_a_step_between_the_rows_it_separates(tmp_path: Path) -> None:
+    """hot(0.5) fires on 0.6; hot is then defined with 0.9, under which 0.6 fires
     nothing. The text reads in order: the opening under hot@old, then the
-    change (saying the old definition is not recorded) with the removal it
-    made inside it, as its indented sub-line.
-    The 0.9 definition shows only under hot@new, in the change's line."""
+    definition (saying the old one is not recorded). The closing of the old version is what
+    the definition did, and no line of its own.
+    The 0.9 definition shows only under hot@new, in the definition's line."""
     data = tmp_path / "data"
     with open_disk_store(data, [hot(0.5)], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.6)
@@ -650,17 +633,14 @@ def test_a_config_change_is_a_step_between_the_rows_it_separates(tmp_path: Path)
         answer = evidence(explorer.view, "hot", KEY_A, opened, explorer.definition)
     assert answer is not None
     lines = episode(answer).splitlines()
-    rows = lines[lines.index("facts") + 1 : lines.index("deliveries")]
-    # The audit's order, which is the truth: the removal is the change's own
-    # effect, under `from`, so it reads inside the step, not after it.
-    assert [row.split("  ")[2] for row in rows[:2]] == [
+    rows = _facts(episode(answer))
+    assert [row.split("  ")[2] for row in rows] == [
         "transition (cause)",
-        f"config changed {old} -> {new} (cause)",
+        f"check defined {new}, was {old} (cause)",
     ]
     assert rows[0].startswith(f"  LSN {opened}  ")
     assert f'identity="{old}"' in rows[0]
     assert rows[1].endswith(f"definition before: not recorded ({old})")
-    assert rows[2:] == [f"      closed the alert under {old} (check_removed)"]
     under = [line for line in lines if line.startswith("            under ")]
     assert under == [
         f"            under {old}: definition not recorded: the log holds none for {old}",
@@ -672,57 +652,38 @@ def test_a_config_change_is_a_step_between_the_rows_it_separates(tmp_path: Path)
         f"  {old}  definition not recorded: the log holds none for {old}",
         f"  {new}  " + json.dumps(hot(0.9).definition(), separators=(", ", ": ")),
     ]
-    assert "0.9" not in "\n".join(line for line in lines if old in line and "->" not in line)
+    assert "0.9" not in "\n".join(line for line in lines if old in line and "check def" not in line)
 
 
-def test_the_text_of_a_change_says_what_changed_and_of_a_removal_to_nothing() -> None:
-    from_text = changed_line(
-        {
-            "kind": "config_applied",
-            "lsn": 300,
-            "at": WALL,
-            "clock": "wall",
-            "role": "cause",
-            "position": {"offset": 0, "index": 0},
-            "sha": "",
-            "identities": [],
-            "change": {
-                "from": "hot@a",
-                "to": "hot@b",
-                "difference": [
-                    {"key": "threshold", "before": 0.5, "after": 0.9, "absent": None},
-                    {"key": "max_gap", "before": None, "after": 60_000, "absent": None},
-                    {
-                        "key": "independent_by",
-                        "before": None,
-                        "after": ["host"],
-                        "absent": "before",
-                    },
-                    {"key": "debounce", "before": 3, "after": None, "absent": "after"},
-                ],
-                "note": None,
-            },
-        }
+def test_the_line_of_a_definition_says_what_changed_and_of_a_removal_what_ran() -> None:
+    cpu = "cpu_high"
+    v90, v80 = (named.rpartition("@")[2] for named in (CPU_90_IDENTITY, CPU_80_IDENTITY))
+    view = fold(
+        defined(1, CPU_90),
+        firing(2, cpu, v90),
+        defined(3, CPU_80),
+        removed(3, cpu, v90),
+        firing(3, cpu, v80, cause=Cause.CONFIG),
+        removed(9, cpu, v80),
     )
-    assert from_text == (
-        "  LSN 300  config changed hot@a -> hot@b (cause)  wall time 2025-12-06T05:46:40.000Z"
-        '  threshold 0.5 -> 0.9, max_gap null -> 60000, independent_by absent -> ["host"],'
-        " debounce 3 -> absent"
+    # Each way that a key of the two may differ, whatever these definitions really hold.
+    known: dict[str, Any] = {
+        CPU_90_IDENTITY: {"debounce": 3, "max_gap": None, "threshold": 0.5},
+        CPU_80_IDENTITY: {"max_gap": 60_000, "independent_by": ["host"], "threshold": 0.9},
+    }
+    [opened] = view.episodes("cpu_high")
+    answer = evidence(view, "cpu_high", opened.group_key, 2, known.get)
+    assert answer is not None
+    [_, change, _, gone] = [row for row in _facts(episode(answer)) if row.startswith("  LSN ")]
+    assert change == (
+        f"  LSN 3  check defined {CPU_80_IDENTITY}, was {CPU_90_IDENTITY} (cause)"
+        "  wall time 2025-12-06T05:46:40.000Z"
+        '  debounce 3 -> absent, independent_by absent -> ["host"], max_gap null -> 60000,'
+        " threshold 0.5 -> 0.9"
     )
-    gone = changed_line(
-        {
-            "kind": "config_applied",
-            "lsn": 300,
-            "at": WALL,
-            "clock": "wall",
-            "role": "cause",
-            "position": {"offset": 0, "index": 0},
-            "sha": "",
-            "identities": [],
-            "change": {"from": "hot@a", "to": None, "difference": None, "note": None},
-        }
+    assert gone == (
+        f"  LSN 9  check removed {CPU_80_IDENTITY} (cause)  wall time 1970-01-01T00:00:01.009Z"
     )
-    assert gone == "  LSN 300  config removed hot@a (cause)  wall time 2025-12-06T05:46:40.000Z"
 
 
 def test_a_quarantined_alert_that_closed_reads_quarantined_from_to(

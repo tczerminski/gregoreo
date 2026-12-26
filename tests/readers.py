@@ -43,18 +43,15 @@ AT = 1_765_000_000_000
 
 
 class DefinedOnly(AuditSource):
-    """`source`, with the definitions of `config`'s checks before its first entry, and none
-    of its own.
-
-    They stand at the first entry's LSN and one byte before it: the place of every entry of
-    `source` stays what it is on disk. An audit with nothing in it stays empty."""
+    """`source` without the definitions that are not of `config`'s checks. Every other entry
+    is there, at the place it has on disk."""
 
     last_offsets: Sequence[int] = ()
 
     def __init__(self, source: AuditSource, config: Config | None) -> None:
         self._source = source
         checks = () if config is None else config.checks
-        self._before = [canonical(check) for check in checks if isinstance(check, Check)]
+        self._kept = {check.identity for check in checks if isinstance(check, Check)}
 
     @property
     @override
@@ -74,18 +71,11 @@ class DefinedOnly(AuditSource):
     @override
     def poll(self, max_writes: int | None = None) -> list[AuditEntry]:
         entries = self._source.poll(max_writes)
-        found: list[tuple[AuditEntry, int]] = [
+        found = [
             (entry, offset)
             for entry, offset in zip(entries, self._source.last_offsets, strict=True)
-            if not isinstance(entry, CheckDefinedEntry)
+            if not isinstance(entry, CheckDefinedEntry) or entry.defined.identity in self._kept
         ]
-        if found:
-            first, offset = found[0]
-            found[:0] = [
-                (CheckDefinedEntry(first.lsn, CheckDefined.of(definition, AT)), offset - 1)
-                for definition in self._before
-            ]
-            self._before = []
         self.last_offsets = [offset for _, offset in found]
         return [entry for entry, _ in found]
 

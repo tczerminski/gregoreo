@@ -46,8 +46,8 @@ def _of(
 
 
 def _changed(before: bytes, after: bytes) -> tuple[Any, str]:
-    """The difference that the evidence gives when a config moves an open alert from one
-    definition to the other, and the same as `explain` prints it."""
+    """The difference that the evidence gives when an open alert goes on under another
+    definition, and the same as `explain` prints it."""
     old, new = CheckDefined.of(before, AT), CheckDefined.of(after, AT)
     explorer = Explorer(
         GivenAudit(
@@ -63,9 +63,10 @@ def _changed(before: bytes, after: bytes) -> tuple[Any, str]:
     explorer.refresh()
     answer = evidence(explorer.view, "cpu", group_key(WEB), 100, explorer.definition)
     assert answer is not None
-    [change] = [row["change"] for row in answer["facts"] if "change" in row]
+    [change] = [row["change"] for row in answer["facts"] if row["kind"] == "check_defined"]
+    assert change is not None
     assert (change["from"], change["to"], change["note"]) == (old.identity, new.identity, None)
-    [line] = [text for text in explain_cli.episode(answer).splitlines() if "config changed" in text]
+    [line] = [text for text in explain_cli.episode(answer).splitlines() if "check defined" in text]
     return change["difference"], line
 
 

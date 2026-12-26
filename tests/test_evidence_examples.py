@@ -4,7 +4,7 @@ Two examples are shown (tests/evidence_examples.py makes both):
 
 - the resolved episode: whole in tests/fixtures/evidence-example.json, and
   as an excerpt in gregoreo/query/application/evidence.py's docstring;
-- the episode whose version a config changed: docs/adr/0045's JSON block.
+- the episode whose version a definition changed: docs/adr/0045's JSON block.
 
 Why golden tests: an example written by hand, or generated once, drifts
 from the code the first time the shape changes, and a reader (an agent

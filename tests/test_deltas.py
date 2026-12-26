@@ -37,9 +37,11 @@ from tests.audit_entries import (
     writes,
 )
 from tests.board_tools import one, tree
+from tests.check_facts import UP_IDENTITY
 from tests.page_tools import apply_swaps, every_kind, shown
 from tests.test_fragments import folded, page_of, sections_in
 
+UP_VERSION = UP_IDENTITY.rpartition("@")[2]
 FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
 DEFINITIONS = {"cpu@v1": Check("cpu", {"__name__": "cpu"}, 0.9).definition()}
 
@@ -111,6 +113,11 @@ ALERTS_AND_BANNERS = frozenset({"open-alerts", "checks", "problems", "problem-co
             (config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=3), config(5)),
             {"lsn", "open-alerts", "checks", "problems", "problem-count"},
             id="config-ending-a-quarantine",
+        ),
+        pytest.param(
+            (config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=3), removed(5)),
+            {"lsn", "open-alerts", "checks", "problems", "problem-count"},
+            id="removal-alone-ending-a-quarantine",
         ),
         pytest.param(
             (config(1, "cpu@v1"), firing(2), FAILED),
@@ -191,12 +198,21 @@ def test_an_open_alert_held_by_a_quarantine_shows_firing_and_quarantined_on_its_
     assert "quarantined" not in by_check["cpu"].text()
 
 
-def test_a_definition_changes_no_section_but_the_position() -> None:
-    # Taken for what it is and shown nowhere: it has no row, and until a config lists it
-    # the page has no check to show it for.
+def test_a_definition_puts_its_check_on_the_open_page() -> None:
     page, fresh, delta = patched(config(1, "cpu@v1"), firing(2), defined(3))
-    assert sections_in(delta) == {"lsn"}
+    assert {"lsn", "checks"} <= sections_in(delta) <= {"lsn"} | ALERTS_AND_BANNERS
     assert page == fresh
+    # A check's own fact: on its page, never on the shard's timeline.
+    assert "up" in tree(page).by_id("checks").text()
+    assert "check defined" not in tree(page).by_id("timeline").text()
+
+
+def test_a_removal_takes_its_check_from_those_that_run_on_the_open_page() -> None:
+    page, fresh, delta = patched(defined(1), leader(2), removed(3, "up", UP_VERSION), last=1)
+    assert {"lsn", "checks"} <= sections_in(delta) <= {"lsn"} | ALERTS_AND_BANNERS
+    assert page == fresh
+    assert "removed" in tree(page).by_id("checks").text()
+    assert "check removed" not in tree(page).by_id("timeline").text()
 
 
 # The live list: at most PAGE_ROWS rows; what falls out is deleted by id.

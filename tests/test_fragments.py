@@ -44,7 +44,17 @@ from gregoreo.query.application.pages import check_page
 from gregoreo.query.application.timeline_html import timeline_page, timeline_rows
 from gregoreo.query.domain.episodes import Position
 from gregoreo.query.domain.shard_view import ShardView
-from tests.audit_entries import DOWN, WEB, config, firing, fold, leader, quarantined, writes
+from tests.audit_entries import (
+    DOWN,
+    WEB,
+    config,
+    defined,
+    firing,
+    fold,
+    leader,
+    quarantined,
+    writes,
+)
 from tests.board_tools import one, segment_states, strips, tree
 from tests.delivering import Unreachable
 from tests.explain_store import (
@@ -137,7 +147,7 @@ def test_the_status_page_renders_every_section_from_a_fixture_view() -> None:
 def test_every_fact_kind_has_its_words_glyph_and_title() -> None:
     view = every_kind()
     rows = [fact(e, Position(i, 0)) for i, e in enumerate(view.timeline(None, 100))]
-    for name in ("cpu", "mem"):
+    for name in ("cpu", "mem", "up"):
         rows += [fact(e, Position(0, 0)) for e in view.check_facts(name)]
         for episode in view.episodes(name):
             rows += [fact(e, p) for e, p in zip(episode.facts, episode.positions, strict=True)]
@@ -194,8 +204,8 @@ def test_a_doubt_says_retrying_and_why_never_stopped(
     assert "retrying" not in tree(reader_event(READER)).text()
 
 
-def test_a_subscribed_check_is_dead(tmp_path: Path) -> None:
-    """A check added with `subscribe` (test-only): no config runs it."""
+def test_a_subscribed_check_is_removed(tmp_path: Path) -> None:
+    """A check added with `subscribe` (test-only): no version of it runs."""
     data = tmp_path / "data"
     with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
         store.subscribe(hot())
@@ -203,9 +213,9 @@ def test_a_subscribed_check_is_dead(tmp_path: Path) -> None:
     with explored(data) as explorer:
         model = page_model(explorer.view)
     [row] = model["checks"]
-    assert (row["name"], row["section"]) == ("hot", "dead")
+    assert (row["name"], row["section"]) == ("hot", "removed")
     [shown_row] = tree(status_page(model, READER, "1-0")).having("data-check", "hot")
-    assert shown_row.attrs["data-state"] == "dead"
+    assert shown_row.attrs["data-state"] == "removed"
 
 
 # From a real store's audit.
@@ -292,8 +302,8 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path: 
 def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_no_pending(
     tmp_path: Path,
 ) -> None:
-    """Closed by a removal (no time of its own): the title chip and the status
-    card say `closed · removed`, the status card (headed "status", not "current
+    """Closed by a removal (its time is the wall's): the title chip and the status
+    card say `closed · removed check`, the status card (headed "status", not "current
     status") ends with the removal's LSN and says no duration; the page
     opens no stream; the strip draws no PENDING (no fact says it waited)."""
     data = tmp_path / "data"
@@ -311,10 +321,10 @@ def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_n
     page = tree(html)
     [h1] = page.tagged("h1")
     assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["closed"]
-    assert h1.having("data-badge")[0].text() == "closed · removed"
+    assert h1.having("data-badge")[0].text() == "closed · removed check"
     status = one(page.having("data-card", "status"), "status cards")
     assert [b.attrs["data-badge"] for b in status.having("data-badge")] == ["closed"]
-    assert status.having("data-badge")[0].text() == "closed · removed"
+    assert status.having("data-badge")[0].text() == "closed · removed check"
     # Closed: its state will not change again, so no "current", and no stream.
     assert one(status.tagged("h2"), "headings").text() == "status"
     assert page.having("sse-connect") == []
@@ -348,9 +358,9 @@ def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_nam
 
 
 def test_the_timeline_page_appends_rows_and_brings_its_own_next_button() -> None:
-    # The first config makes cpu live (the check's fact); each one after it,
-    # the same set again, is the shard's: on the timeline, LSN 2 to 6.
-    view = fold(*[config(lsn, "cpu@v1") for lsn in range(1, 7)])
+    # The definition is its check's fact; each one after it is the shard's: on the
+    # timeline, LSN 2 to 6.
+    view = fold(defined(1), *[leader(lsn) for lsn in range(2, 7)])
     page = timeline(view, 5, 2)
     html = timeline_page(page)
     # Its rows' element appends to the older list (its other attributes, such
@@ -796,8 +806,8 @@ def test_a_delta_renders_its_own_rows_whatever_the_history(monkeypatch: pytest.M
 
 def test_page_rows_bound_the_first_render() -> None:
     """More facts than a page: the first render holds the newest PAGE_ROWS, and
-    a button for the rest (the first config is cpu's, not the shard's)."""
-    view = fold(*[config(lsn, "cpu@v1") for lsn in range(1, PAGE_ROWS + 50)])
+    a button for the rest (the definition is up's, not the shard's)."""
+    view = fold(defined(1), *[leader(lsn) for lsn in range(2, PAGE_ROWS + 50)])
     page = page_of(view)
     lsns = [int(lsn) for lsn in re.findall(r'<li id="f-(\d+)-\d+"', page)]
     assert lsns == list(range(PAGE_ROWS + 49, 49, -1))

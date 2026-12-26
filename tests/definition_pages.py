@@ -1,9 +1,8 @@
 """One shard, and every answer `query` and `explain` give of it, as bytes.
 
-tests/fixtures/pages-with-a-config/ holds what commit cee81750 gave for this shard. It read
-the definitions from a config, not from the log. tests/test_definitions_from_the_log.py
-compares: where the log holds the definitions that the config held, no page may look
-different. That is a comparison of two versions. The files say what the pages were, and
+tests/fixtures/pages-with-a-config/ holds some of what commit cee81750 gave for this shard.
+It read the definitions from a config, not from the log. tests/test_definitions_from_the_log.py
+compares: no page of an alert that no definition touched may look different. That is a comparison of two versions. The files say what the pages were, and
 nothing here says that they were right: the tests of each page do.
 
 That version has no fact for a definition, so its log held, in the place of each, a sample

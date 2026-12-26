@@ -4,9 +4,9 @@
   minutes of data time later, read with the definition of that very version recorded.
   Whole in tests/fixtures/evidence-example.json; an excerpt of it may stand
   in gregoreo/query/application/evidence.py's docstring.
-- `version_changed`: the same, with a config that moved the open alert to
+- `version_changed`: the same, with a definition that moved the open alert to
   threshold 0.8 before 0.5 resolved it, with only the 0.8 definition in the
-  log (two identities, the config's row, `"definition": null` for the version
+  log (two identities, the definition's row, `"definition": null` for the version
   that has none there). In docs/adr/0045's JSON block.
 
 tests/test_evidence_examples.py holds the docs to what these give. After a

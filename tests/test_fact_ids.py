@@ -1,9 +1,8 @@
 """A fact's id on a page: `f-<lsn>-<index>`, its SOURCE_LSN and its place in
 the audit write that holds it (its position's index).
 
-One LSN may hold several facts: a config change writes the new
-definition's `config_applied` and the old one's `check_removed` at one
-LSN. With ids by LSN alone the page held two `id="f-<lsn>"`: invalid HTML,
+One LSN may hold several facts: a definition, the closing of the version
+before it and the alerts that go on under the new one. With ids by LSN alone the page held two `id="f-<lsn>"`: invalid HTML,
 a link to that id reached the first only, and the timeline's trim, which
 deletes the rows it pushes out by id, left the second behind.
 
@@ -40,7 +39,7 @@ from tests.board_tools import tree
 from tests.delivering import Receiver, Unreachable
 from tests.explain_store import TEMP, WALL, A, B, Receipts, Switch, hot, warm
 from tests.page_tools import answered, apply_swaps, shown
-from tests.readers import open_live_shard
+from tests.readers import open_live_shard, query_of
 from tests.stores import audit_writes, log_of, open_disk_store
 from tests.test_deltas import rows_after
 from tests.test_fragments import folded, page_of
@@ -51,15 +50,14 @@ FACT_ID = re.compile(r"f-(\d+)-(\d+)")
 
 @pytest.fixture(scope="module")
 def changed(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
-    """hot fires on host a, then its config changes (a new threshold): the
-    change's record holds two facts, the new version applied and the old
-    one removed. Every page of the board: status, the check, the alert."""
+    """hot fires on host a, then is defined again (a new threshold), and the
+    alert goes on. Every page of the board: status, the check, the alert."""
     data = tmp_path_factory.mktemp("changed") / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL + 1) as store:
         store.append(A, 2_000, 0.97)
-    with open_live_shard(data, None) as live:
+    with query_of(data) as live:
         while live.tick():
             pass
         status = answered(live, "GET", "/").body.decode()
@@ -101,13 +99,12 @@ def test_every_id_on_every_page_is_unique(changed: dict[str, str]) -> None:
 
 def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed: dict[str, str]) -> None:
     """On every page, every fact row's id is `f-<lsn>-<index>`, the LSN its
-    title says, the indices of one LSN's rows distinct; on the check page
-    the change's two facts, at one LSN, are indices 0 and 1. An alert
+    title says, the indices of one LSN's rows distinct. An alert
     page's decision rows (`k-transition`) keep `d-<lsn>`: a record decides
     one series of a check once, so the LSN is unique on its page, and a
     marble links to a decision by its LSN (the uniqueness of every id is
     the test above)."""
-    shared = 0
+    defined = 0
     for path, html in changed.items():
         by_lsn: dict[int, list[int]] = {}
         for row in fact_rows(html):
@@ -122,10 +119,8 @@ def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed: dict[str
             by_lsn.setdefault(lsn, []).append(int(found[2]))
         for lsn, indices in by_lsn.items():
             assert len(set(indices)) == len(indices), (path, lsn, indices)
-            if path == "/checks/hot" and len(indices) == 2:
-                assert sorted(indices) == [0, 1], (lsn, indices)
-                shared += 1
-    assert shared, "no record with two facts on the check page"
+        defined += sum("check defined" in row.text() for row in fact_rows(html))
+    assert defined == 3, "two definitions on the check's page, one in the alert"
 
 
 def test_the_timeline_trim_deletes_each_row_by_its_own_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -205,7 +200,7 @@ def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_p
         if isinstance(entry, CheckQuarantinedEntry)
     ]
     assert index > 0, "the quarantine is its write's first entry: nothing to prove"
-    with open_live_shard(data, None) as live:
+    with query_of(data) as live:
         while live.tick():
             pass
         status = answered(live, "GET", "/").body.decode()

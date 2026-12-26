@@ -1,20 +1,13 @@
 # What `query` and `explain` gave when they read a config
 
-Every page, answer and `explain` of one shard, from cee81750. That version took the definitions of the checks from
+Pages, answers and `explain` of one shard, from cee81750. That version took the definitions of the checks from
 `--config`; its log held none. `tests/test_definitions_from_the_log.py` compares byte for byte: where the log holds the
-definitions that the config held, no page looks different. The files are the output of a version, not a statement that
+definitions that the config held, no page of an alert that ran under one definition looks different. The files are the output of a version, not a statement that
 it was right. The tests of each page say that.
 
-Two parts of one page are not compared, both of `alert-hot-a.html`. That alert was opened under `threshold 0.9` and
-closed under `threshold 0.8`. The file is still the output of cee81750, faults included; the rest of the page is
-compared, and the tests say by hand what is in the place of each part.
-
-- The resolving diagram. cee81750 drew both diagrams by the rule that opened the alert. So the stored one says
-  "threshold 0.9" and resolves at 0.85, a sample at which the audit has no decision. Drawn by the rule that closed the
-  alert, it resolves at 0.2, at LSN 2761, as `closed` in `alert-hot-a.json` says.
-- The threshold lines of the chart, and the strip under it. cee81750 placed the change to 0.8 at the opening, the
-  decision before it. The change was made 75 s later, at the last sample there was, as its own transition in
-  `alert-hot-a.json` says (LSN 2156, cause `config`).
+The rest of what `make.py` writes is not kept. A definition is a fact of its check: a row of the check's page and of the
+alert that is open across it. cee81750 had a row for the config in its place. So the pages of the checks, of the alert of
+`hot` on host a and of the shard changed on purpose, and their files were deleted.
 
 `tests/definition_pages.py` writes the shard (`written`) and asks for the answers (`pages`, `EXPLAINED`). The `?v=` of
 each static file is cut to `?v=`.
@@ -127,5 +120,5 @@ with tempfile.TemporaryDirectory() as scratch:
 ## When a page changes on purpose
 
 Then these files are no longer what the pages should be, and the comparison has done its work for that page. Delete the
-file of that page here and its line in `tests/definition_pages.py`. Never write the output of the changed version over
-it: the test would then compare the code with itself.
+file of that page here; `tests/definition_pages.py` goes on asking for the page, which other tests compare between two
+readers. Never write the output of the changed version over it: the test would then compare the code with itself.

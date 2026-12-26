@@ -189,7 +189,7 @@ def test_an_answer_reads_only_what_was_folded_and_nothing_before_the_first_tick(
     with live_of(data) as live:
         before = live.shard()
         assert before["lsn"] == -1
-        assert before["checks"] == {"live": [], "quarantined": [], "dead": []}
+        assert before["checks"] == {"live": [], "quarantined": [], "removed": []}
         assert before["reader"]["caught_up"] is False  # nothing read yet
         live.tick()
         assert live.shard()["lsn"] == fresh(data).view.lsn
@@ -239,9 +239,9 @@ def test_a_query_runs_beside_an_ingest_holding_the_lock(tmp_path: Path) -> None:
         store.append(A, 2_000, 0.1)  # the store still writes: its lock was never touched
 
 
-def test_a_subscribed_check_reads_as_dead_and_answers(tmp_path: Path) -> None:
-    """A check added with `subscribe` (a test tool) is in no config: its delivery is
-    on the check, which no config lists, so it is dead. It must not break an
+def test_a_subscribed_check_reads_as_removed_and_answers(tmp_path: Path) -> None:
+    """A check added with `subscribe` (a test tool) has no definition: its delivery
+    is on the check, of which no version runs, so it is removed. It must not break an
     answer."""
     data = tmp_path / "data"
     with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
@@ -249,11 +249,11 @@ def test_a_subscribed_check_reads_as_dead_and_answers(tmp_path: Path) -> None:
         store.append(A, 1_000, 0.95)
     with live_of(data) as live:
         live.tick()
-        assert live.shard()["checks"] == {"live": [], "quarantined": [], "dead": ["hot"]}
-        dead = live.check("hot")
-        assert dead is not None
-        assert dead["section"] == "dead"
-        assert dead["episodes"] == []
+        assert live.shard()["checks"] == {"live": [], "quarantined": [], "removed": ["hot"]}
+        removed = live.check("hot")
+        assert removed is not None
+        assert removed["section"] == "removed"
+        assert removed["episodes"] == []
 
 
 def test_the_reader_says_when_the_audit_cannot_be_followed(tmp_path: Path) -> None:

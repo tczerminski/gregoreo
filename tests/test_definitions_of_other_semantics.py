@@ -290,7 +290,7 @@ def test_a_check_page_tells_no_older_rule_as_the_one_of_its_newest_definition(
 
     # The change between them is one of stored values, and both are stored.
     answer = answer_of(live, f"/api/{ALERT}")
-    [change] = [row["change"] for row in answer["facts"] if row["kind"] == "config_applied"]
+    [change] = [row["change"] for row in answer["facts"] if row["kind"] == "check_defined"]
     assert change == {
         "from": CPU_90_IDENTITY,
         "to": identity_of(foreign),
@@ -394,7 +394,7 @@ def test_explain_reads_one_shard_with_the_definitions_of_two_releases(
     }
     assert "semantics 1" in found["definitions"][old]["note"]
     assert found["definitions"][new]["note"] is None
-    [change] = [row["change"] for row in found["facts"] if row["kind"] == "config_applied"]
+    [change] = [row["change"] for row in found["facts"] if row["kind"] == "check_defined"]
     assert change["difference"] == [
         {"key": "semantics", "before": 1, "after": 2, "absent": None},
     ]

@@ -86,8 +86,7 @@ def assert_every_state_segment_has_text(svg: str) -> list[dict[str, Any]]:
 
 
 def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data: Path) -> None:
-    """hot fired under 0.9 (not recorded in the config given), a config moved it
-    to 0.8 (recorded), then 0.5 resolved it."""
+    """hot fired under 0.9 (not recorded), was defined again with 0.8 (recorded), then 0.5 resolved it."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
@@ -177,9 +176,9 @@ def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data: Path) -> None:
         receiver.up = False
         store.append(A, 2_000, 0.5)
         receiver.up = True
-        store.append(A, 3_000, 0.1)
+        store.append(A, 3_000, 0.95)
     with open_disk_store(data, [hot(0.8)], receiver, lambda: WALL) as store:
-        store.append(A, 4_000, 0.95)  # a version change, then a removal closing
+        store.append(A, 4_000, 0.95)  # a version change of the open alert, then its removal
     with open_disk_store(data, [], receiver, lambda: WALL):
         pass
     with explored(data, shard_config(hot(0.8))) as explorer:
@@ -203,7 +202,7 @@ def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data: Path) -> None:
 
 
 def test_a_wall_clock_fact_is_drawn_as_placed_and_says_where(data: Path) -> None:
-    """A config, a delivery, a failing delivery: no data time of their own. Each
+    """A definition, a delivery, a failing delivery: no data time of their own. Each
     is drawn apart (class `wall`, a dashed tick) and its title says it was
     placed in audit order; a decision is timed, not placed."""
     receiver = Switch(up=False)
@@ -218,7 +217,7 @@ def test_a_wall_clock_fact_is_drawn_as_placed_and_says_where(data: Path) -> None
     assert walls
     assert all("placed" in title for title in walls)
     assert all("wall clock" in title or "(no clock)" in title for title in walls)
-    assert any("config change" in title for title in walls)
+    assert any("check defined" in title for title in walls)
     # The tick under the icon, in the mark or in the SVG that places it.
     assert re.search(
         r'<g class="mark wall"[^>]*><title>[^<]*</title>(?:<svg [^>]*>)?<line [^>]*stroke-dasharray',
@@ -241,7 +240,8 @@ def test_a_quarantine_lays_frozen_over_the_firing_alert(data: Path) -> None:
     assert "(derived)" in states[-1]["title"]
 
 
-def test_a_frozen_alert_closed_by_its_removal_ends_removed(data: Path) -> None:
+def test_a_frozen_alert_closed_by_its_removal_ends_with_no_state(data: Path) -> None:
+    """Nothing evaluates the check from there on, so no state follows, and no word of one."""
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         store.append(A, 2_000, math.nan)
@@ -249,24 +249,25 @@ def test_a_frozen_alert_closed_by_its_removal_ends_removed(data: Path) -> None:
         pass
     found = explained(data, "nanny")
     spans = state_spans(found, placed(found), 0, 10_000)
-    assert [s.kind for s in spans] == ["ok", "firing", "quarantined", "removed"]
-    assert spans[2].end == spans[3].start  # frozen until the removal closed it
+    assert [s.kind for s in spans] == ["ok", "firing", "quarantined"]
+    # Quarantined until the removal, which has the place of the data time before it.
+    assert spans[2].end == 2_000
 
 
 def test_a_version_change_keeps_the_alert_firing_in_the_state_lane(data: Path) -> None:
-    """The removal a version change makes is not a closing: no "removed" segment."""
+    """A definition that leaves the alert on ends no state."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL):
         pass
-    found = explained(data)
+    found = explained(data, config=shard_config(hot(0.8)))
     spans = state_spans(found, placed(found), 0, 10_000)
     assert [s.kind for s in spans] == ["ok", "firing"]  # one segment: it never stopped
     bands = version_spans(found, placed(found), 10_000)
     assert [b.kind for b in bands] == [f"hot@{hot().version}", f"hot@{hot(0.8).version}"]
 
 
-def test_a_check_dropped_by_config_ends_its_last_band_at_the_closing(data: Path) -> None:
+def test_a_removed_check_ends_its_last_band_at_the_closing(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with open_disk_store(data, [], Receipts(), lambda: WALL):
@@ -455,7 +456,7 @@ def test_a_checks_history_is_ok_firing_ok_by_lsn(data: Path) -> None:
     assert (lo, hi) == (found["periods"][0]["from"], found["lsn"] + 1)
 
 
-def test_a_quarantined_check_is_frozen_to_now_and_a_dead_one_dead(data: Path) -> None:
+def test_a_quarantined_check_is_frozen_to_now_and_a_removed_one_removed(data: Path) -> None:
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         store.append(A, 2_000, math.nan)
@@ -466,16 +467,15 @@ def test_a_quarantined_check_is_frozen_to_now_and_a_dead_one_dead(data: Path) ->
         pass
     found = answer_of(data, "nanny")
     spans, _, _ = history_spans(found)
-    assert [s.kind for s in spans] == ["ok", "firing", "quarantined", "dead"]
+    assert [s.kind for s in spans] == ["ok", "firing", "quarantined", "removed"]
 
 
-def test_a_quarantine_closed_by_a_config_of_other_checks_is_an_instant() -> None:
-    """A quarantine whose closing config changed no check of this name (a
-    subscribed identity's) ends where its fact is: no fact of the check says
-    when it ended, and none is invented."""
+def test_a_quarantine_whose_end_no_fact_of_the_check_tells_is_an_instant() -> None:
+    """A subscribed identity's: no definition and no removal of the check follows it, so it
+    ends where its fact is, and no end is invented."""
     found = _history(
         20,
-        "dead",
+        "removed",
         [],
         [],
         [
@@ -493,7 +493,10 @@ def test_a_quarantine_closed_by_a_config_of_other_checks_is_an_instant() -> None
         ],
     )
     spans, _, _ = history_spans(found)
-    assert [(s.kind, s.start, s.end) for s in spans] == [("quarantined", 10, 11), ("dead", 11, 21)]
+    assert [(s.kind, s.start, s.end) for s in spans] == [
+        ("quarantined", 10, 11),
+        ("removed", 11, 21),
+    ]
 
 
 def test_a_version_change_is_one_live_period_and_a_marker(data: Path) -> None:
@@ -509,7 +512,7 @@ def test_a_version_change_is_one_live_period_and_a_marker(data: Path) -> None:
 
 def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two() -> None:
     """FROZEN from 200 to 300 laid over FIRING from 100 to 500: FIRING, FROZEN,
-    FIRING again, as a quarantine closed by a later config would read."""
+    FIRING again, as a quarantine closed by a later definition would read."""
     found = fixture_evidence(("ok", "firing", 100), ("firing", "ok", 500))
     quarantine: CheckQuarantinedRow = {
         "kind": "check_quarantined",
@@ -574,7 +577,7 @@ def test_a_check_firing_in_two_overlapping_groups_is_one_firing_span() -> None:
 
 
 def test_a_history_span_says_its_whole_range_and_the_groups_it_is_of() -> None:
-    """One config after another keeps the check live: one span, titled from the
+    """One definition after another keeps the check live: one span, titled from the
     first LSN to the last. Group b firing beside a is another span: its title
     names both."""
     found = _history(

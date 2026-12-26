@@ -7,14 +7,16 @@ of any damage, and exits with 65 and the audit's name.
 """
 
 import itertools
+import os
 import threading
 from pathlib import Path
 
 import pytest
 
 from gregoreo.__main__ import main
-from gregoreo.facts.domain.audit import AuditEntry
+from gregoreo.facts.domain.audit import AuditEntry, CheckRemovedEntry
 from gregoreo.facts.domain.checks.base import Cause
+from gregoreo.facts.domain.checks.definition import CheckRemoved
 from gregoreo.facts.domain.owed import Owed, audited
 from gregoreo.facts.infrastructure.audit_codec import write_records
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -23,9 +25,13 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from tests.answering_port import AnsweringPort, Said, ack
-from tests.audit_entries import config, firing, phase, removed
+from tests.audit_entries import config, defined, firing, phase, removed
+from tests.check_facts import CPU_80, CPU_80_IDENTITY, CPU_90, CPU_90_IDENTITY, UP_IDENTITY
+from tests.check_lives import MINUTE, Shard
 from tests.deliver_runs import NEWS, arguments, assert_journaled, config_in, written
+from tests.explain_store import WALL, Receipts
 from tests.port_client import socket_directory
+from tests.stores import audit_writes, disk_events, open_disk_store
 
 
 @pytest.mark.parametrize("again", [-1, -2], ids=["a decision twice", "an older one after it"])
@@ -57,6 +63,8 @@ def test_deliver_blames_the_audit_and_exits_65(
 
 
 def test_what_the_order_of_the_audit_allows_contradicts_nothing() -> None:
+    """A removal decides, whether it is a fact or a closing: in an audit of either, `Owed`
+    hears of a decision."""
     entries: list[AuditEntry] = []
     for n in (1, 2):
         entries += [config(n), removed(n), phase(n), firing(n), firing(n, cause=Cause.CONFIG)]
@@ -73,3 +81,131 @@ def test_what_the_order_of_the_audit_allows_contradicts_nothing() -> None:
             audited(owed, entry, lambda told: told)  # a ValueError for a contradiction
         assert len(owed) > 0
     assert accepted > 0
+
+
+# --- a removal: the fact itself, or the closing of the fact before it -----------------------
+
+
+def _read(*entries: AuditEntry) -> list[AuditEntry]:
+    [payload] = write_records(entries)
+    return AuditScanner().feed(100, RecordType.AUDIT, payload)
+
+
+def _at(lsn: int, identity: str) -> AuditEntry:
+    name, _, version = identity.rpartition("@")
+    return removed(lsn, name, version)
+
+
+def _announced(lsn: int, identity: str) -> AuditEntry:
+    name, _, version = identity.rpartition("@")
+    return firing(lsn, name, version, cause=Cause.CONFIG)
+
+
+def test_a_removal_alone_at_its_lsn_is_a_fact_and_one_after_a_definition_is_its_closing(
+    tmp_path: Path,
+) -> None:
+    """One entry says both: which one it is, is said by what stands before it at its LSN."""
+    alone: list[AuditEntry] = [defined(1, CPU_90), _at(2, CPU_90_IDENTITY)]
+    assert _read(*alone) == alone
+    first = [_at(0, CPU_90_IDENTITY)]  # of a definition that is no longer in the audit
+    assert _read(*first) == first
+    closing: list[AuditEntry] = [
+        defined(1, CPU_90),
+        defined(2, CPU_80),
+        _at(2, CPU_90_IDENTITY),
+        _announced(2, CPU_80_IDENTITY),
+    ]
+    assert _read(*closing) == closing
+    of_a_config: list[AuditEntry] = [config(3, CPU_80_IDENTITY), _at(3, CPU_90_IDENTITY)]
+    assert _read(*of_a_config) == of_a_config
+
+    # And as the log's own writer gives them to its audit.
+    shard = Shard(tmp_path / "data", "alone")
+    shard.define("hot", 0.9)
+    shard.define("hot", 0.8)
+    shard.remove("hot")
+    read = [entry for write in audit_writes(shard.data).values() for entry in write]
+    kinds = [(type(entry).__name__, entry.lsn) for entry in read]
+    [first_at, second_at] = [lsn for _, lsn, _ in shard.written()]
+    removed_at = kinds[-2][1]
+    assert [kind for kind in kinds if kind[0] != "DeliveredEntry"] == [
+        ("CheckDefinedEntry", first_at),
+        ("CheckDefinedEntry", second_at),
+        ("CheckRemovedEntry", second_at),
+        ("CheckRemovedEntry", removed_at),
+    ]
+    assert removed_at > second_at
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        pytest.param([defined(1, CPU_80), _at(1, UP_IDENTITY)], id="closes another check"),
+        pytest.param([defined(1, CPU_80), _at(1, CPU_80_IDENTITY)], id="closes what it defines"),
+        pytest.param(
+            [defined(1, CPU_80), _announced(1, CPU_90_IDENTITY)], id="announces another version"
+        ),
+        pytest.param(
+            [defined(1, CPU_80), _announced(1, UP_IDENTITY)], id="announces another check"
+        ),
+        pytest.param([defined(1, CPU_80), firing(1)], id="a definition decides no sample"),
+        pytest.param([_at(1, CPU_90_IDENTITY), _at(1, UP_IDENTITY)], id="two removals"),
+        pytest.param([_at(1, CPU_90_IDENTITY), _at(1, CPU_90_IDENTITY)], id="a removal twice"),
+        pytest.param(
+            [_at(1, CPU_90_IDENTITY), _announced(1, CPU_90_IDENTITY)], id="a removal announces"
+        ),
+        pytest.param([_at(1, CPU_90_IDENTITY), phase(1, "cpu_high")], id="a removal decides none"),
+        pytest.param([_at(1, CPU_90_IDENTITY), defined(1, CPU_80)], id="a closing before its fact"),
+        pytest.param([defined(1, CPU_90), defined(1, CPU_80)], id="two definitions"),
+    ],
+)
+def test_a_removal_or_a_definition_with_what_it_did_not_decide_is_damage(
+    entries: list[AuditEntry],
+) -> None:
+    with pytest.raises(WALCorrupted, match="audit"):
+        _read(*entries)
+
+
+def test_a_directory_whose_log_holds_a_removal_starts_twice(tmp_path: Path) -> None:
+    """The first start reads the removal that the log's writer gave the audit, and so does the
+    second, which reads what the first has kept."""
+    shard = Shard(tmp_path / "data", "alone")
+    shard.define("hot", 0.9)
+    shard.samples(0.1, 0.95)
+    shard.remove("hot")
+
+    def removals() -> list[tuple[int, int]]:
+        return [
+            (entry.lsn, entry.at)
+            for write in audit_writes(shard.data).values()
+            for entry in write
+            if isinstance(entry, CheckRemovedEntry)
+        ]
+
+    [(at, wall)] = removals()
+    assert wall == WALL + 2 * MINUTE
+    events = [(e.lsn, e.event) for e in disk_events(shard.data)]
+    assert [lsn for lsn, event in events if isinstance(event, CheckRemoved)] == [at]
+    kept = []
+    for _ in range(2):
+        with open_disk_store(shard.data, [], Receipts(), lambda: WALL + 10 * MINUTE):
+            pass
+        assert removals()[0] == (at, wall)
+        kept.append((shard.data / AUDIT).read_bytes())
+    assert kept[0] == kept[1]
+
+
+def test_a_removal_that_a_crash_kept_from_the_audit_is_given_to_it_by_the_next_start(
+    tmp_path: Path,
+) -> None:
+    """The log has the removal, the audit was cut before it: the start writes it as a fact."""
+    shard = Shard(tmp_path / "data", "alone")
+    shard.define("hot", 0.9)
+    size = (shard.data / AUDIT).stat().st_size
+    shard.remove("hot")
+    whole = [entry for write in audit_writes(shard.data).values() for entry in write]
+    os.truncate(shard.data / AUDIT, size)
+    with open_disk_store(shard.data, [], Receipts(), lambda: WALL + 10 * MINUTE):
+        pass
+    after = [entry for write in audit_writes(shard.data).values() for entry in write]
+    assert after[: len(whole)] == whole
