@@ -64,7 +64,7 @@ from gregoreo.facts.infrastructure.segments import (
 )
 from gregoreo.facts.infrastructure.wire import EntryType
 from gregoreo.ingest.infrastructure.catalog_writer import CatalogWriter, write_generation
-from gregoreo.ingest.infrastructure.compaction import Compaction, commit_refusal
+from gregoreo.ingest.infrastructure.compaction import Compaction
 
 
 # Which log a file belongs to (LOG_ID_SIZE, event_log): random, made with
@@ -359,7 +359,7 @@ class LogWriter:
         `pack_fact` splits and encodes everything first, so a fact that
         can't be written is a ValueError before anything is. So is a
         SegmentCompacted that doesn't commit the open, sealed compaction
-        exactly (commit_refusal), and a RetentionForced that doesn't name
+        exactly (Compaction.commit_refusal), and a RetentionForced that doesn't name
         exactly the oldest closed segment in the manifest. Once written,
         either changes the manifest (advance): a recovery derives it from
         the same facts the same way. `context`: the LSNs of the facts it cites;
@@ -368,11 +368,15 @@ class LogWriter:
         self._ready()
         if isinstance(event, SegmentCompacted | RetentionForced):
             # Checked before it is written, by the rules recovery holds the log to
-            # (manifest_refusal, commit_refusal): writing a fact it refuses would
-            # make a log that never starts again.
+            # (manifest_refusal, Compaction.commit_refusal): writing a fact it
+            # refuses would make a log that never starts again.
             refusal = manifest_refusal(self._manifest, event)
             if refusal is None and isinstance(event, SegmentCompacted):
-                refusal = commit_refusal(self._compaction, event)
+                refusal = (
+                    f"SegmentCompacted names segment {event.start}, which has no sealed compaction"
+                    if self._compaction is None
+                    else self._compaction.commit_refusal(event)
+                )
             if refusal is not None:
                 raise ValueError(refusal)
         out = []
