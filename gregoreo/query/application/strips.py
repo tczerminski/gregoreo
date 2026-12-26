@@ -200,7 +200,7 @@ def episode_strip(
     changed inside the window: one band that says the one version the
     header names is noise). `ident` names its title (a page with two
     layouts gives each its own)."""
-    facts = placed(evidence)
+    facts, took_over = placed(evidence), _took_over(evidence)
     decisions = {
         row["lsn"]: t for t, row in facts if row["kind"] in ("transition", "check_removed")
     }
@@ -292,7 +292,7 @@ def episode_strip(
         if "change" in row:
             change = row["change"]
             label = f"{_short(change['from'])}→{_short(change['to'])}"
-            title = _fact_title(row, "config change " + label, _took_over(evidence))
+            title = _fact_title(row, "config change " + label, took_over)
             parts.append(
                 f'<g class="mark change wall"><title>{esc(title)}</title>'
                 f'<text x="{at(x(t))}" y="{px(y + LANE + 10)}" fill="{TEXT}">▲ {esc(label)}</text>'
@@ -472,6 +472,7 @@ def events(
     """(time, symbol, colour, title, wall) of each event marker: `symbol` the
     sprite's, the facts list's for its kind; `wall` when its fact has no
     data time of its own (placed, not timed: the module docstring)."""
+    took_over = _took_over(evidence)
 
     def _marks() -> list[tuple[int, str, str, str, Row]]:
         out: list[tuple[int, str, str, str, Row]] = []
@@ -482,7 +483,7 @@ def events(
                 colour = STATE_COLOURS.get(row["to"], TEXT)
                 out.append((t, STATE_ICONS[row["to"]], colour, _fact_title(row, what), row))
             elif row["kind"] == "check_removed":
-                said = _fact_title(row, f"removed: {row['identity']}", _took_over(evidence))
+                said = _fact_title(row, f"removed: {row['identity']}", took_over)
                 out.append((t, KIND_ICONS[row["kind"]], TEXT, said, row))
             elif row["kind"] == "check_quarantined":
                 what = f"quarantined {row['identity']}: {row['error']}"
