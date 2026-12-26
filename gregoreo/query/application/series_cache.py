@@ -52,8 +52,10 @@ What is kept, and where:
 - The last samples before a fact (`last_sample`), an answer per question, the
   KEPT_LAST_SAMPLES asked for last: a few hundred bytes each, outside the
   budget. Nothing takes one back: what is before an LSN changes only by
-  retention, and the oldest segment is part of the question. A read is made
-  once for all who ask meanwhile, as a load is; one that fails is not kept.
+  retention, and the oldest segment is part of the question. A read that
+  fails is not kept. Two pages that ask at the same time may both read: the
+  answer is the same, and speed alone is no reason to make one wait for the
+  other (docs/adr/0072).
 - The catalog, as the log's newest whole generation holds it, plus the
   definitions and drops in the hot tail (the catalog may lag the WAL by its
   last write): which series labels name at an LSN (`series_selected`).
@@ -155,8 +157,6 @@ class SeriesCache:
         self._flights: Flights[tuple[State, int, None], Cold.Variant] = Flights()
         self._column_flights: Flights[tuple[State, int, object], Columns] = Flights()
         self._head_flights: Flights[tuple[State, int, str], Mapping[int, int]] = Flights()
-
-        self._place_flights: Flights[tuple[int, Selector, int], int | None] = Flights()
 
         def _last_sample(oldest: int, selector: Selector, lsn: int) -> int | None:
             """What `last_sample` answers, read: one segment up to `lsn`."""
@@ -289,11 +289,7 @@ class SeriesCache:
             oldest = next(iter(state.manifest), active)
         if lsn < oldest:
             return None
-        # What is kept is looked up inside the flight: who comes just after one has ended
-        # leads the next, and finds its answer.
-        return self._place_flights.once(
-            (oldest, selector, lsn), lambda: self._last_samples(oldest, selector, lsn)
-        )
+        return self._last_samples(oldest, selector, lsn)
 
     def read(self, selector: Selector, as_of_lsn: int | None, start: int, end: int) -> SeriesPass:
         """One pass, as `LogSeries.read` makes it over the log as of the last poll.
