@@ -337,6 +337,27 @@ def test_a_place_is_not_said_while_the_log_is_in_doubt() -> None:
     assert cache.last_sample(ANY, 120) == 3
 
 
+def test_the_read_of_a_place_holds_up_no_other_place() -> None:
+    """Two facts of one alert are two reads, and one answer is not the other's."""
+    script, cache = _placed()
+    go, inside = threading.Event(), threading.Event()
+
+    def _stops() -> None:
+        inside.set()
+        assert go.wait(5)
+
+    script.during["last before"] = _stops
+    after = in_background(cache.last_sample, ANY, 120)
+    try:
+        assert inside.wait(5)
+        assert in_background(cache.last_sample, ANY, 105).result(5) == 2
+        assert in_background(cache.last_sample, Selector(Labels.of(B)), 120).result(5) == 1
+        assert not after.done()
+    finally:
+        go.set()
+    assert after.result(5) == 3
+
+
 def test_a_place_that_could_not_be_read_is_read_again() -> None:
     script, cache = _placed()
     script.during["last before"] = LogMoved("wal/100.seg went")

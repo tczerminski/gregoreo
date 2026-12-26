@@ -70,6 +70,17 @@ def _pictures(page: Node) -> Iterator[tuple[Node, float]]:
                 yield svg, scale
 
 
+def _change_places(svg: Node, scale: float) -> dict[str, float]:
+    """Where each version of the lane begins, by the digits its label says, CSS px: a change
+    stands where the band of its version does."""
+    places = {}
+    for band in svg.having("class", "band"):
+        version = "".join(band.tagged("title")[0].children).split(" ")[0].rpartition("@")[2]
+        share, offset = placement(one(band.tagged("rect"), "a band"), "x")
+        places[version[:8]] = share * scale + offset
+    return places
+
+
 def _changes(svg: Node) -> list[Node]:
     return [
         one(mark.tagged("text"), "text of a change")
@@ -100,6 +111,55 @@ def test_no_two_labels_of_changes_overlap_and_none_leaves_the_picture(alert: Nod
 
 
 @forms
+@pytest.mark.parametrize("story", STORIES)
+def test_the_arrow_of_a_change_points_at_its_place_on_either_side(alert: Node, story: str) -> None:
+    """A label stands right of its place, or left of it where the right has no room. The arrow is
+    at the end that touches the place: at the other one it pointed as far before the change as the
+    label is long, on a phone before the alert had fired."""
+    turned = drawn = 0
+    for svg, scale in _pictures(alert):
+        places = _change_places(svg, scale)
+        for label in _changes(svg):
+            words = label.text()
+            left, right = extent(label, scale)
+            letter = (right - left) / len(words)
+            place = places[words.replace("▲", "").strip().rpartition("@")[2]]
+            drawn += 1
+            if words.startswith("▲ @"):
+                arrow = left, left + letter
+            else:
+                assert re.fullmatch(r"@[0-9a-f]{8}→@[0-9a-f]{8} ▲", words), words
+                arrow = right - letter, right
+                turned += 1
+            near = min(abs(edge - place) for edge in arrow)
+            assert near <= 1, (scale, words, arrow, place)
+            # And the words are on the side of the arrow that has room for them.
+            assert (left >= place - 1) is words.startswith("▲"), (scale, words)
+    assert drawn > 0
+    if story == "at the last sample":
+        # Of the wide layout at three widths and of the phone's.
+        assert turned == drawn == 4
+
+
+@forms
+@pytest.mark.parametrize("story", STORIES)
+def test_no_label_of_a_change_stands_on_a_band_or_a_state(alert: Node) -> None:
+    for svg, scale in _pictures(alert):
+        lanes = []
+        for group in svg.all(lambda node: bool(node.classes() & {"band", "seg"})):
+            for rect in group.tagged("rect"):
+                top = float(rect.attrs["y"])
+                lanes.append((top, top + float(rect.attrs["height"])))
+        assert lanes
+        words = {label.text() for label in _changes(svg)}
+        boxes = [box for box in text_boxes(svg, scale) if box[0] in words]
+        assert len(boxes) == len(_changes(svg))
+        for said, _, _, top, bottom in boxes:
+            for above, below in lanes:
+                assert bottom <= above + EPS or below <= top + EPS, (said, top, bottom)
+
+
+@forms
 @pytest.mark.parametrize("story", ["three versions apart"])
 def test_changes_that_stand_apart_are_all_labelled(alert: Node) -> None:
     """On the wide strip. A phone has room for one of the two."""
@@ -109,7 +169,7 @@ def test_changes_that_stand_apart_are_all_labelled(alert: Node) -> None:
         texts = [text.text() for text in _changes(svg)]
         assert len(texts) == 2
         # From the version that ran to the one that runs, eight digits of each.
-        found = [re.fullmatch(r"▲ @([0-9a-f]{8})→@([0-9a-f]{8})", text) for text in texts]
+        found = [re.search(r"@([0-9a-f]{8})→@([0-9a-f]{8})", text) for text in texts]
         assert found[0] is not None
         assert found[1] is not None
         assert found[0][2] == found[1][1]

@@ -29,6 +29,7 @@ from gregoreo.query.application.facts import (
     ScrapingLeaderChangedRow,
     TransitionRow,
 )
+from gregoreo.query.application.row_strips import COLUMNS, row_strip
 from gregoreo.query.application.strips import (
     episode_strip,
     history_spans,
@@ -39,6 +40,7 @@ from gregoreo.query.application.strips import (
 )
 from gregoreo.query.application.svg import GLYPH_WIDTH
 from tests.board_tools import tree
+from tests.check_lives import Shard
 from tests.explain_store import (
     TEMP,
     WALL,
@@ -52,6 +54,7 @@ from tests.explain_store import (
     shard_config,
 )
 from tests.page_tools import segments
+from tests.readers import caught_up, query_of
 from tests.stores import open_disk_store
 from tests.test_evidence import explored, only_episode
 
@@ -496,6 +499,58 @@ def test_a_quarantine_whose_end_no_fact_of_the_check_tells_is_an_instant() -> No
     assert [(s.kind, s.start, s.end) for s in spans] == [
         ("quarantined", 10, 11),
         ("removed", 11, 21),
+    ]
+
+
+def _of_hot(data: Path) -> CheckAnswer:
+    """The answer of `hot` with every definition that the log has of it."""
+    with query_of(data) as live:
+        found = caught_up(live).check("hot")
+    assert found is not None
+    return found
+
+
+def test_a_removal_of_an_older_version_ends_no_quarantine(data: Path) -> None:
+    """The version that raised still runs and still decides nothing."""
+    shard = Shard(data, "alone")
+    shard.define("hot", 0.9)
+    shard.define("hot", 0.8)
+    shard.samples(0.1)
+    shard.quarantine("hot")
+    shard.remove_old("hot", 0.9)
+    shard.samples(0.2)
+    found = _of_hot(data)
+    [fact, removal] = found["facts"][-2:]
+    assert (fact["kind"], removal["kind"]) == ("check_quarantined", "check_removed")
+    spans, _, hi = history_spans(found)
+    assert [(s.kind, s.start) for s in spans] == [
+        ("ok", found["facts"][0]["lsn"]),
+        ("quarantined", fact["lsn"]),
+    ]
+    assert spans[-1].end == hi
+
+
+@pytest.mark.parametrize("wide", [1, 40], ids=["an LSN a column", "forty"])
+def test_a_column_that_ends_where_the_check_began_says_that_no_version_ran(
+    data: Path, wide: int
+) -> None:
+    """The columns are cut by the axis, and an edge may fall on the first definition itself:
+    the column before it holds no LSN of any version."""
+    shard = Shard(data, "alone")
+    shard.define("first", 0.9)
+    shard.samples(*[0.1] * 9)
+    shard.define("hot", 0.9)
+    shard.samples(*[0.1] * 60)
+    found = _of_hot(data)
+    began = found["periods"][0]["from"]
+    axis = (began - 5 * wide, began + (COLUMNS - 5) * wide)
+    assert axis[0] > 0
+    titles = re.findall(
+        r'<g class="seg s-(\w+)"><title>([^<]*) · LSN (\d+)', row_strip(found, 300, axis)
+    )
+    assert titles[:2] == [
+        ("removed", "no version runs", str(axis[0])),
+        ("ok", "ok", str(began)),
     ]
 
 

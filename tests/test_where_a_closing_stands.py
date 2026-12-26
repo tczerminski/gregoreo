@@ -28,6 +28,9 @@ from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.checks import Check
 from gregoreo.query import open_series_cache
 from gregoreo.query.application.chart import Selector
+from gregoreo.query.application.evidence import EpisodeFact, EvidenceAnswer
+from gregoreo.query.application.placing import placed
+from gregoreo.query.application.strips import state_spans
 from tests.board_tools import Node, charts, one, placement, plotted, series_lines, tree
 from tests.check_lives import MINUTE, Form, Shard, forms, unrecorded
 from tests.explain_store import WALL, Receipts
@@ -38,6 +41,9 @@ SAMPLE = "placed in audit order, at the group's last sample before it"
 """What a mark says that stands at a sample later than any fact in data time."""
 FACT = "placed in audit order, at the data time of the data-time fact before it"
 """The same, of one with no such sample."""
+
+OWN = "placed at the data time of its own decision"
+"""What the mark of a definition says that opened the alert or left it on."""
 
 type Span = tuple[int, int]
 """From a minute to a minute."""
@@ -51,6 +57,8 @@ class Drawn:
     firing: list[Span]
     after: list[str]
     """The states that the strip has after the firing ones."""
+    ended: list[str]
+    """What the title of each of those says of its place."""
     bands: list[Span]
     thresholds: list[tuple[float, int, int]]
     marks: dict[str, tuple[int, str]] = field(default_factory=dict)
@@ -125,6 +133,7 @@ def _layout(chart: Node, strip: Node) -> Drawn:
         _span_of(one(chart.having("class", "firing-span"), "the region"), _minute),
         [_span(n) for n, state in zip(segments, states, strict=True) if state == "firing"],
         states[last + 1 :],
+        [_title(n).rpartition(" · ")[2] for n in segments[last + 1 :]],
         [_span(n) for n in strip.having("class", "band")],
         _lines(),
         _marks(),
@@ -155,10 +164,14 @@ def _mark(drawn: Drawn, begins: str) -> tuple[int, str]:
     return one([found for what, found in drawn.marks.items() if what.startswith(begins)], begins)
 
 
+def _grouped_by_nothing(threshold: float) -> Check:
+    return Check("hot", {"__name__": "temp"}, threshold)
+
+
 def _together(data: Path, threshold: float | None, *samples: tuple[str, int, float]) -> None:
     """A start with a check that groups by nothing (None: no check), and its samples: the host,
     the minute by the host's own clock, and the value."""
-    checks = [] if threshold is None else [Check("hot", {"__name__": "temp"}, threshold)]
+    checks = [] if threshold is None else [_grouped_by_nothing(threshold)]
     with open_disk_store(data, checks, Receipts(), lambda: WALL) as store:
         for host, minute, value in samples:
             store.append({"__name__": "temp", "host": host}, minute * MINUTE, value)
@@ -191,6 +204,7 @@ def _ends_at(data: Path, opened: int, place: int, ends: str, note: str) -> None:
         else:
             assert all(span == (opened, opened) for span in drawn.firing)
         assert drawn.after == (["ok"] if ends == "defined" else [])
+        assert drawn.ended == ([note] if ends == "defined" else [])
         assert drawn.thresholds == [(0.55, opened, place)]
         # One version ran until a removal: there is no lane of versions.
         assert drawn.bands == ([(opened, place)] if ends == "defined" else [])
@@ -261,6 +275,19 @@ def test_a_later_sample_of_another_group_moves_nothing(
     shard.samples(0.1, 0.2, 0.3, host="b")
     _end(shard, ends)
     _ends_at(shard.data, 2, 3, ends, SAMPLE)
+
+
+@pytest.mark.parametrize("ends", ENDS)
+def test_a_later_sample_of_another_metric_of_the_host_moves_nothing(
+    tmp_path: Path, ends: str
+) -> None:
+    """The check never saw it: the group is of the series that its matcher takes."""
+    data = tmp_path / "data"
+    _together(data, 0.55, ("a", 1, 0.1), ("a", 2, 0.6), ("a", 3, 0.62))
+    with open_disk_store(data, [_grouped_by_nothing(0.55)], Receipts(), lambda: WALL) as store:
+        store.append({"__name__": "load", "host": "a"}, 5 * MINUTE, 0.9)
+    _together(data, 0.85 if ends == "defined" else None)
+    _ends_at(data, 2, 3, ends, SAMPLE)
 
 
 @pytest.mark.parametrize("ends", ENDS)
@@ -348,7 +375,7 @@ def test_a_definition_that_the_alert_outlives_keeps_the_place_of_its_own_decisio
         assert drawn.thresholds == [(0.55, 2, 3), (0.5, 3, 5)]
         said = {what: at for what, at in drawn.marks.items() if what.startswith("check ")}
         own, last = said.values()
-        assert own == (3, "placed at the data time of its own decision")
+        assert own == (3, OWN)
         assert last == (5, SAMPLE)
 
 
@@ -384,6 +411,83 @@ def test_a_threshold_is_not_drawn_over_the_time_of_a_version_that_is_not_recorde
         assert drawn.thresholds == [(0.9, 2, 3)]
         assert drawn.bands == [(2, 3), (3, 6)]
         assert drawn.region == (2, 6)
+
+
+def test_a_version_that_is_not_recorded_takes_nothing_of_the_one_before_it(
+    tmp_path: Path,
+) -> None:
+    """The definition before has a decision of its own, at minute 3. The decision at minute 5 is
+    of the version that nobody can say, and moves neither the mark of the one before nor where
+    its band and its threshold begin."""
+    shard = Shard(tmp_path / "data", "with a config")
+    shard.define("hot", 0.8)
+    shard.samples(0.1, 0.85, 0.86)
+    shard.define("hot", 0.75)
+    shard.samples(0.87, 0.87)
+    missing = shard.define("hot", 0.7)
+    shard.samples(0.88, 0.89, 0.1)
+    unrecorded(shard.data, missing)
+    for drawn in _page(shard.data)[0]:
+        assert drawn.region == (2, 8)
+        assert drawn.firing == [(2, 8)]
+        assert drawn.bands == [(2, 3), (3, 5), (5, 8)]
+        assert drawn.thresholds == [(0.8, 2, 3), (0.75, 3, 5)]
+        assert _mark(drawn, "check defined") == (3, OWN)
+        assert drawn.changes in ([], [3])
+
+
+@forms
+@pytest.mark.parametrize("opened_by", ["sample", "defined"])
+def test_a_decision_is_no_place_of_a_definition_before_the_last_one(
+    tmp_path: Path, form: Form, opened_by: str
+) -> None:
+    """The same by the facts alone, with each decision at the LSN of its definition too (ALONE):
+    the row of the last definition is taken out of the answer."""
+    shard = Shard(tmp_path / "data", form)
+    shard.define("hot", 0.8 if opened_by == "sample" else 0.9)
+    shard.samples(0.1, 0.85)
+    if opened_by == "sample":
+        shard.samples(0.86)
+    before = shard.minute
+    shard.define("hot", 0.75)
+    shard.samples(0.87, 0.87)
+    missing = shard.define("hot", 0.7)
+    shard.samples(0.88, 0.1)
+    with query_of(shard.data) as live:
+        [episode] = answer_of(caught_up(live), "/api/checks/hot")["episodes"]
+        assert episode["opened"]["cause"].startswith(opened_by)
+        found = live.alert("hot", episode["group_key"], episode["opened"]["lsn"])
+    assert found is not None
+
+    def _defined_at(facts: list[EpisodeFact]) -> list[int]:
+        known: EvidenceAnswer = {**found, "facts": facts}
+        return [at // MINUTE for at, row in placed(known) if row["kind"] == "check_defined"]
+
+    assert _defined_at(found["facts"]) == [before, before + 2]
+    kept = [
+        row
+        for row in found["facts"]
+        if row["kind"] != "check_defined" or row["identity"] != missing
+    ]
+    assert _defined_at(kept) == [before]
+
+
+def test_the_definition_that_opened_an_alert_keeps_its_place_before_one_not_recorded(
+    tmp_path: Path,
+) -> None:
+    shard = Shard(tmp_path / "data", "with a config")
+    shard.define("hot", 0.9)
+    shard.samples(0.1, 0.85)
+    shard.define("hot", 0.8)
+    shard.samples(0.86, 0.87)
+    missing = shard.define("hot", 0.7)
+    shard.samples(0.88, 0.1)
+    unrecorded(shard.data, missing)
+    for drawn in _page(shard.data)[0]:
+        assert drawn.region == (2, 6)
+        assert drawn.bands == [(2, 4), (4, 6)]
+        assert drawn.thresholds == [(0.8, 2, 4)]
+        assert _mark(drawn, "check defined") == (2, OWN)
 
 
 def test_the_place_of_a_decision_is_not_the_one_of_the_group_s_last_sample(tmp_path: Path) -> None:
@@ -435,6 +539,34 @@ def test_a_closing_right_after_a_quarantine_names_the_sample_they_both_stand_at(
         assert drawn.region == (2, 4)
         assert _mark(drawn, "quarantined hot@") == (4, SAMPLE)
         assert _mark(drawn, "check defined") == (4, SAMPLE)
+
+
+def test_a_quarantine_ends_where_the_closing_stands_also_when_no_row_says_what_closed(
+    tmp_path: Path,
+) -> None:
+    """By the answer with the row of the definition taken out: no fact left has the closing's
+    place, which only its sample says."""
+    shard = Shard(tmp_path / "data", "alone")
+    shard.define("hot", 0.55)
+    shard.samples(0.1, 0.6, 0.62, 0.63)
+    shard.quarantine("hot")
+    shard.samples(0.64, 0.65)
+    shard.define("hot", 0.85)
+    with query_of(shard.data) as live:
+        [episode] = answer_of(caught_up(live), "/api/checks/hot")["episodes"]
+        found = live.alert("hot", episode["group_key"], episode["opened"]["lsn"])
+        assert found is not None
+        kept: list[EpisodeFact] = [row for row in found["facts"] if row["kind"] != "check_defined"]
+        assert len(kept) == len(found["facts"]) - 1
+        known: EvidenceAnswer = {**found, "facts": kept}
+        places = live.places(known)
+    spans = state_spans(known, placed(known, places), 0, 9 * MINUTE, places)
+    assert [(s.kind, s.start // MINUTE, s.end // MINUTE) for s in spans] == [
+        ("ok", 0, 2),
+        ("firing", 2, 4),
+        ("quarantined", 4, 6),
+        ("ok", 6, 9),
+    ]
 
 
 def test_a_quarantine_on_a_sample_begins_at_that_one(tmp_path: Path) -> None:

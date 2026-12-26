@@ -111,6 +111,16 @@ class Shard:
         if not self._restarted():
             self._remove_alone(check)
 
+    def remove_old(self, name: str, threshold: float) -> None:
+        """A removal that names a version before the one that runs. Of ALONE only."""
+        assert self.form == "alone"
+        self.now += MINUTE
+        old = check_of(name, threshold)
+        [cited] = [lsn for identity, lsn, _ in self.written(name) if identity == old.identity]
+        with self._log() as log:
+            fact = CheckRemoved(old.name, old.version, self.now)
+            log.audit([Audited(at.lsn, at.event) for at in log.append(fact, context=(cited,))])
+
     def samples(self, *values: float, host: str = "a") -> None:
         if self.form == "with a config":
             with self._store() as store:

@@ -1027,7 +1027,8 @@ def test_a_removal_of_the_version_before_closes_the_alert_that_was_still_its_own
     )
     [other, episode] = sorted(view.episodes("cpu_high"), key=lambda one: -one.opening_lsn)
     assert (episode.closing_lsn, episode.closed_by) == (15, "removed")
-    assert episode.facts[-1] == removed(15, "cpu_high", OLD)
+    # Nor does the definition of the version that runs explain it.
+    assert list(episode.facts) == [firing(7, "cpu_high", OLD), removed(15, "cpu_high", OLD)]
     assert (other.closing_lsn, other.closed_by) == (None, None)
     assert view.open_alerts() == [other]
     assert view.check_facts("cpu_high") == (
