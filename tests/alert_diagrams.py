@@ -1,5 +1,6 @@
 """The marble diagrams of an alert, as its page draws them."""
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -59,3 +60,12 @@ def columns_in(section: Node, edge: str) -> str:
     drawn = drawn_in(section, edge)
     assert drawn is not None
     return " | ".join(f"{value} {phase} {notify}" for value, _, phase, notify in drawn[1])
+
+
+def assert_no_sample_opened_it(section: Node) -> None:
+    """No diagram of the opening: a change of the check opened the alert, and the page says so."""
+    assert drawn_in(section, "open") is None
+    [why] = [said for said in withheld_in(section) if "resolving" not in said]
+    assert re.search("change|config", why)
+    assert "no sample did" in why
+    assert not re.search("series|retained|retention|start after|wait", why)

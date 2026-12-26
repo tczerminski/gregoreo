@@ -5,12 +5,16 @@ Every page, answer and `explain` of one shard, from cee81750. That version took 
 definitions that the config held, no page looks different. The files are the output of a version, not a statement that
 it was right. The tests of each page say that.
 
-One part of one page is not compared: the resolving diagram of `alert-hot-a.html`. That alert was opened under
-`threshold 0.9` and closed under `threshold 0.8`, and cee81750 drew both of its diagrams by the rule that opened it. So
-the stored one says "threshold 0.9" and resolves at 0.85, a sample at which the audit has no decision. Drawn by the rule
-that closed the alert, it resolves at 0.2, at LSN 2761, as `closed` in `alert-hot-a.json` says. The file is still the
-output of cee81750, fault included; the rest of the page is compared, and the test says by hand what is in the
-diagram's place.
+Two parts of one page are not compared, both of `alert-hot-a.html`. That alert was opened under `threshold 0.9` and
+closed under `threshold 0.8`. The file is still the output of cee81750, faults included; the rest of the page is
+compared, and the tests say by hand what is in the place of each part.
+
+- The resolving diagram. cee81750 drew both diagrams by the rule that opened the alert. So the stored one says
+  "threshold 0.9" and resolves at 0.85, a sample at which the audit has no decision. Drawn by the rule that closed the
+  alert, it resolves at 0.2, at LSN 2761, as `closed` in `alert-hot-a.json` says.
+- The threshold lines of the chart, and the strip under it. cee81750 placed the change to 0.8 at the opening, the
+  decision before it. The change was made 75 s later, at the last sample there was, as its own transition in
+  `alert-hot-a.json` says (LSN 2156, cause `config`).
 
 `tests/definition_pages.py` writes the shard (`written`) and asks for the answers (`pages`, `EXPLAINED`). The `?v=` of
 each static file is cut to `?v=`.

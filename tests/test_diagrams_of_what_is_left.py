@@ -20,7 +20,14 @@ from hypothesis import strategies as st
 
 from gregoreo.facts.domain.checks import Check, Debounce, Samples
 from gregoreo.ingest.application.config import Retention
-from tests.alert_diagrams import KEY, alerts_of, columns_in, drawn_in, withheld_in
+from tests.alert_diagrams import (
+    KEY,
+    alerts_of,
+    assert_no_sample_opened_it,
+    columns_in,
+    drawn_in,
+    withheld_in,
+)
 from tests.board_tools import Node
 from tests.explain_store import TEMP, WALL, A, B, Receipts, hot, shard_config
 from tests.hypothesis_profiles import examples
@@ -140,7 +147,7 @@ def test_the_series_that_closed_the_alert_it_opened_is_drawn(tmp_path: Path) -> 
     assert withheld_in(section) == []
 
 
-def test_an_opening_that_a_change_made_for_another_series_says_so(tmp_path: Path) -> None:
+def test_an_opening_that_a_change_made_for_another_series_is_not_drawn(tmp_path: Path) -> None:
     """Lowered to 0.8, the check is on for core 0. Core 1, at 0.1 then, joins the alert and
     closes it, so it is the one drawn: all its samples are there, and none of them opened it."""
     data = tmp_path / "data"
@@ -154,9 +161,7 @@ def test_an_opening_that_a_change_made_for_another_series_says_so(tmp_path: Path
                 store.append(CORES[core], at * 1_000, value)
     [(section, answer)] = alerts_of(data)
     assert (answer["opened"]["cause"], answer["opened"]["at"]) == ("config", 1_000)
-    assert drawn_in(section, "open") is None
-    [why] = withheld_in(section)
-    assert "another series" in why
+    assert_no_sample_opened_it(section)
     assert columns_in(section, "resolve") == "0.95 FIRE . | 0.2 OK ○"
 
 
@@ -309,6 +314,8 @@ def _marked(svg: Node) -> Node:
         Values(((0, 0.1),)),
     ]
 )
+# Opened by a change of the check, and closed by a sample.
+@example(steps=[Values(((0, 0.1),)), Values(((0, 0.85),)), Start(0.8), Values(((0, 0.1),), 2)])
 # Dropped by an operator, and by the minute.
 @example(
     steps=[
@@ -338,6 +345,8 @@ def test_every_alert_has_a_page_and_every_mark_on_it_is_a_decision_of_the_audit(
         event(f"closed by {'nothing yet' if (end := answer['closed']) is None else end['cause']}")
         for why in withheld_in(section):
             event(f"withheld: {why[:60]}")
+        if answer["opened"]["cause"] == "config":
+            assert drawn_in(section, "open") is None
         for column in section.having("data-value"):
             if column.attrs["data-notify"] != ".":
                 told = (column.attrs["data-notify"], column.attrs["data-t"])

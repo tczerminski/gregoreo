@@ -24,7 +24,15 @@ from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.query.application.evidence import evidence
 from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.marbles import diagrams
-from tests.alert_diagrams import KEY, Column, alerts_of, columns_in, drawn_in, withheld_in
+from tests.alert_diagrams import (
+    KEY,
+    Column,
+    alerts_of,
+    assert_no_sample_opened_it,
+    columns_in,
+    drawn_in,
+    withheld_in,
+)
 from tests.board_tools import Node, tree
 from tests.definitions_kept import Kept
 from tests.explain_store import TEMP, WALL, A, B, Receipts, warm
@@ -345,46 +353,80 @@ def test_the_resolvings_diagram_ends_where_the_check_changed(tmp_path: Path, sto
     assert columns_in(section, "resolve") == columns
 
 
-def test_the_samples_after_the_change_that_opened_an_alert_are_drawn(tmp_path: Path) -> None:
-    """That change is the decision itself, and not one that ends its diagram."""
-    _run(tmp_path / "data", *OPENED_BY_THE_CHANGE)
-    [(section, _)] = alerts_of(tmp_path / "data")
-    shown = "0.1 OK . | 0.85 FIRE . | 0.86 FIRE ● | 0.87 FIRE . | 0.1 OK ○"
-    assert columns_in(section, "open") == shown
+type Waits = tuple[Debounce | None, Debounce | None]
+"""The debounce and the resolve_debounce of a check."""
+
+# The waits, the samples under 0.9, and after the change to 0.8 the ones up to the closing; then
+# the resolving's diagram. By 0.8 the samples there were have fired, and some then wait to
+# resolve. Under 0.9 none did, so it is the change that opens the alert.
+OPENED_BY_A_CHANGE: dict[str, tuple[Waits, list[float], list[float], str]] = {
+    "firing": (
+        (None, None),
+        [0.1, 0.85, 0.86],
+        [0.87, 0.1],
+        "0.87 FIRE . | 0.1 OK ○",
+    ),
+    "resolving": (
+        (None, Samples(2)),
+        [0.1, 0.85, 0.1],
+        [0.2],
+        "0.85 FIRE . | 0.1 RESOLV ● | 0.2 OK ○",
+    ),
+    "resolving for two samples of three": (
+        (None, Samples(3)),
+        [0.1, 0.85, 0.1, 0.1],
+        [0.2],
+        "0.85 FIRE . | 0.1 RESOLV . | 0.1 RESOLV ● | 0.2 OK ○",
+    ),
+    "resolving for a second time": (
+        (None, Samples(2)),
+        [0.1, 0.85, 0.1, 0.85, 0.1],
+        [0.2],
+        "0.85 FIRE . | 0.1 RESOLV ● | 0.2 OK ○",
+    ),
+    "resolving for a second time, after a wait to fire": (
+        (Samples(2), Samples(2)),
+        [0.1, 0.85, 0.86, 0.1, 0.85, 0.1],
+        [0.2],
+        "0.85 FIRE . | 0.1 RESOLV ● | 0.2 OK ○",
+    ),
+}
 
 
-def test_the_closing_of_an_alert_that_a_change_opened_is_drawn(tmp_path: Path) -> None:
-    """Its opening has no sample of its own, so no other series can have decided it."""
-    _run(tmp_path / "data", *OPENED_BY_THE_CHANGE)
-    [(section, answer)] = alerts_of(tmp_path / "data")
-    assert (answer["opened"]["cause"], answer["opened"]["inputs"]) == ("config", [])
-    assert columns_in(section, "resolve") == "0.87 FIRE . | 0.1 OK ○"
-    assert withheld_in(section) == []
+def _opened_by_a_change(data: Path, waits: Waits, before: list[float], after: list[float]) -> Node:
+    """The diagrams of the alert that the change from 0.9 to 0.8 opened."""
+
+    def _new(threshold: float) -> Check:
+        return Check("hot", TEMP, threshold, *waits, independent_by=["host"])
+
+    _run(data, ([partial(_new, 0.9)], before), ([partial(_new, 0.8)], after))
+    [(section, answer)] = alerts_of(data)
+    opened = answer["opened"]
+    assert (opened["cause"], opened["at"], opened["inputs"]) == ("config", len(before) * 1_000, [])
+    return section
 
 
-@pytest.mark.parametrize(
-    ("later", "opening"),
-    [
-        ([], "0.1 OK . | 0.85 FIRE . | 0.1 RESOLV ●"),
-        ([0.2], "0.1 OK . | 0.85 FIRE . | 0.1 RESOLV ● | 0.2 OK ○"),
-        ([0.86, 0.87], "0.1 OK . | 0.85 FIRE . | 0.1 RESOLV ● | 0.86 FIRE . | 0.87 FIRE ."),
-    ],
-    ids=["no sample since", "closed by the next sample", "on again"],
-)
-def test_an_alert_that_a_change_opened_while_it_was_resolving_is_drawn(
-    tmp_path: Path, later: list[float], opening: str
+@pytest.mark.parametrize("story", OPENED_BY_A_CHANGE)
+def test_the_opening_of_an_alert_that_a_change_opened_is_not_drawn(
+    tmp_path: Path, story: str
 ) -> None:
-    """By 0.8 the samples there were have fired, and wait to resolve: the alert is on."""
-    waits = Samples(2)
-    _run(
-        tmp_path / "data",
-        ([partial(_hot, 0.9, waits)], [0.1, 0.85, 0.1]),
-        ([partial(_hot, 0.8, waits)], later),
-    )
-    [(section, answer)] = alerts_of(tmp_path / "data")
-    assert (answer["opened"]["cause"], answer["opened"]["at"]) == ("config", 3_000)
-    assert columns_in(section, "open") == opening
-    assert withheld_in(section) == []
+    """The diagram tells which samples made the check fire, and none did."""
+    waits, before, _, _ = OPENED_BY_A_CHANGE[story]
+    section = _opened_by_a_change(tmp_path / "data", waits, before, [])
+    assert_no_sample_opened_it(section)
+    assert len(withheld_in(section)) == 1
+    assert drawn_in(section, "resolve") is None
+
+
+@pytest.mark.parametrize("story", OPENED_BY_A_CHANGE)
+def test_the_closing_of_an_alert_that_a_change_opened_is_drawn(tmp_path: Path, story: str) -> None:
+    """A sample closed it. The diagram starts at the last one above the line, where the version
+    that closed the alert was firing whatever came before."""
+    waits, before, after, resolving = OPENED_BY_A_CHANGE[story]
+    section = _opened_by_a_change(tmp_path / "data", waits, before, after)
+    assert_no_sample_opened_it(section)
+    assert len(withheld_in(section)) == 1
+    assert columns_in(section, "resolve") == resolving
 
 
 @pytest.mark.parametrize(
@@ -442,16 +484,12 @@ def test_an_alerts_own_decision_is_drawn_where_another_alert_has_one_at_the_same
     _run(tmp_path / "data", *RESOLVED["lowered below the last sample"][0])
     (first, one), (second, two) = alerts_of(tmp_path / "data")
     assert one["closed"]["at"] == two["opened"]["at"] == 3_000
-    assert columns_in(second, "open") == (
-        "0.1 OK . | 0.95 FIRE ● | 0.85 FIRE ● | 0.84 FIRE . | 0.1 OK ○"
-    )
-    for section, edge, decision in (
-        (first, "resolve", one["closed"]),
-        (second, "open", two["opened"]),
-    ):
-        for svg in section.having("data-edge", edge):
-            [column] = svg.having("data-t", "3000")
-            assert column.attrs["data-lsn"] == str(decision["lsn"])
+    assert_no_sample_opened_it(second)
+    svgs = first.having("data-edge", "resolve")
+    assert len(svgs) == 2
+    for svg in svgs:
+        [column] = svg.having("data-t", "3000")
+        assert column.attrs["data-lsn"] == str(one["closed"]["lsn"])
 
 
 def test_another_groups_decision_at_the_same_time_is_not_drawn(tmp_path: Path) -> None:

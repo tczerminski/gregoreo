@@ -42,6 +42,28 @@ def _said(threshold: float) -> str:
     return f"{threshold} on temp, per host"
 
 
+@pytest.mark.parametrize(
+    ("threshold", "said"),
+    [
+        (0.9, "0.9"),
+        (90.0, "90"),
+        (0.0, "0"),
+        (-0.5, "-0.5"),
+        (0.123456789, "0.123456789"),
+        (90.0000001, "90.0000001"),
+        (1234567.0, "1234567"),
+        (0.1 + 0.2, "0.30000000000000004"),
+    ],
+)
+def test_a_checks_page_says_its_threshold_as_it_is_stored(
+    tmp_path: Path, threshold: float, said: str
+) -> None:
+    with open_disk_store(tmp_path / "data", [hot(threshold)], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, -1.0)
+    with query_of(tmp_path / "data") as live:
+        assert _rule(live) == f"{said} on temp, per host"
+
+
 class Shard:
     """A shard that is started again with another definition of `hot`, or without it."""
 

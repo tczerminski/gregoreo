@@ -6,6 +6,7 @@ as `ingest` writes them, and read with `gregoreo.query`'s own openers.
 
 import html
 import json
+import re
 import signal
 import socket
 from pathlib import Path
@@ -230,14 +231,15 @@ def test_no_page_looks_different_from_the_one_a_config_gave(
     rendered: dict[str, str], name: str
 ) -> None:
     found, stored = rendered[name], (FIXTURE / name).read_text()
-    if name == RESOLVED_BY_ANOTHER_RULE:
-        (found, _), (stored, _) = _resolving_cut(found), _resolving_cut(stored)
+    if name == EDITED_WHILE_OPEN:
+        found, stored = (_versions_cut(_resolving_cut(page)[0]) for page in (found, stored))
     assert found == stored
 
 
-# The one difference (the fixture's README): this alert was opened under 0.9 and closed under
-# 0.8, and cee81750 drew its resolving diagram by the 0.9 of the opening.
-RESOLVED_BY_ANOTHER_RULE = "alert-hot-a.html"
+# The one page that differs (the fixture's README): this alert was opened under 0.9 and closed
+# under 0.8. cee81750 drew its resolving diagram by the 0.9 of the opening, and the change to
+# 0.8 at the time of the opening.
+EDITED_WHILE_OPEN = "alert-hot-a.html"
 
 
 def _resolving_cut(page: str) -> tuple[str, str]:
@@ -247,12 +249,51 @@ def _resolving_cut(page: str) -> tuple[str, str]:
     return page[:start] + page[end:], page[start:end]
 
 
+def _versions_cut(page: str) -> str:
+    """The page without what is placed at a change: the chart's threshold lines, their labels,
+    and the strip under the chart."""
+    page, lines = re.subn(r'<g class="threshold(-label)?">.*?</g>', "", page, flags=re.DOTALL)
+    assert lines == 8  # two versions, each a line and a label, in two layouts
+    page, strips = re.subn(r'<section id="strip">.*?</section>', "", page, flags=re.DOTALL)
+    assert strips == 1
+    return page
+
+
+def test_the_change_that_differs_is_at_the_last_sample_before_it(
+    rendered: dict[str, str],
+) -> None:
+    """By hand: `written` starts with 0.8 after the sample at T0 + 90 s."""
+    page = tree(rendered[EDITED_WHILE_OPEN])
+    bands = [
+        "".join(title.children).split(" · ", 1)[1]
+        for band in page.by_id("strip").having("class", "band")
+        for title in band.tagged("title")
+    ]
+    day = "2025-11-24T"
+    assert (
+        bands
+        == [
+            f"LSN 993 to 2156 · data clock, {day}16:00:15Z to {day}16:01:30Z",
+            f"LSN 2156 to 2761 · data clock, {day}16:01:30Z to {day}16:02:00Z",
+        ]
+        * 2
+    )
+    for chart in (n for n in page.by_id("chart").walk() if n.classes() & {"wide", "narrow"}):
+        first, second = (
+            line for line in chart.tagged("line") if line.up().classes() == {"threshold"}
+        )
+        assert first.attrs["x2"] == second.attrs["x1"]
+        # 75 s of 0.9, then 30 s of 0.8.
+        wide = [float(n.attrs["x2"]) - float(n.attrs["x1"]) for n in (first, second)]
+        assert wide[0] == pytest.approx(wide[1] * 2.5, abs=0.5)
+
+
 def test_the_one_diagram_that_differs_is_drawn_by_the_rule_that_closed_the_alert(
     rendered: dict[str, str],
 ) -> None:
     """By hand, from the samples `written` gives and the closing in the audit's facts: LSN 2761,
     by the 0.2 at T0 + 120 s, under 0.8. The 0.85 before it is above that."""
-    _, diagram = _resolving_cut(rendered[RESOLVED_BY_ANOTHER_RULE])
+    _, diagram = _resolving_cut(rendered[EDITED_WHILE_OPEN])
     layouts = tree(diagram).having("data-edge")
     assert [svg.attrs["data-edge"] for svg in layouts] == ["resolve", "resolve"]
     for svg in layouts:

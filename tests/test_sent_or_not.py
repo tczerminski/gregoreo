@@ -202,10 +202,11 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
             ["deliveries none"],
         ),
     ),
-    # a's, which was told. An LSN alone does not say whose notification waits.
+    # a's, which was told. An LSN alone does not say whose notification waits. A config opened
+    # both, and no sample: its page has no diagram to mark.
     "delivered, another of its LSN owed": (
         one_of_two_of_one_lsn_failed,
-        Said(SENT, "hot 2 firing 1 of 2 sent", None, [ALICE], ["●"], ["deliveries"]),
+        Said(SENT, "hot 2 firing 1 of 2 sent", None, [ALICE], [], ["deliveries"]),
     ),
     # A diagram begins at the last sample below the threshold: here, the resolving of the
     # episode before, which waits too.
