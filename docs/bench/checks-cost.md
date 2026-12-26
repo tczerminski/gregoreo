@@ -6,42 +6,42 @@ definition in force and the state of every check. These are the costs of both wi
 100,000 checks, the most there may be, and of a restart with them.
 
 Measured on 2026-12-27, `gregoreo/` as at `335c825d`, where a check comes to a running store
-by `subscribe` and every definition is a record of its own. Bytes, reads and records hold on
-any machine. **Seconds are internal numbers of the reference container** (ADR
-[0046](../adr/0046-measure-what-transfers.md)): CPython 3.14.11 on one core of a Linux VM on
-an Apple laptop, other containers running beside it, the files in the page cache. They say
-which design question is worth asking, and nothing about another engine or another machine.
+by `subscribe` and every definition is a record of its own. Bytes, reads, writes and records
+are those of the log's segments alone, and hold on any machine. **Seconds are internal numbers
+of the reference container** (ADR [0046](../adr/0046-measure-what-transfers.md)): CPython
+3.14.11 on one core of a Linux VM on an Apple laptop, other containers running beside it, the
+files in the page cache. They say which design question is worth asking, and nothing about
+another engine or another machine.
 
 ```sh
 docker compose --profile dev run --rm dev uv run python -m bench checks-cost   # about 8 minutes
 ```
 
-`--bundles 10` and `--bundles 40` gave the other rows F.
+The other rows F are those of 10 and of 40 bundles (`--bundles`). W1 and W1 none are of a later
+run than the rest.
 
 ## Warm-ups on a full hot tail
 
-Two segments of 64 MiB, 1,000 series, one sample of each in a record. The check that comes
-matches every series, the dearest there is for one check, and makes no decision.
+Two segments of 64 MiB, 1,000 series, one sample of each in a record. The active segment is
+just short of its roll, so this is about the greatest hot tail there is. The check that comes matches
+every series, or none (`W1 none`), and makes no decision.
 
-| Row | Passes | Bytes read | Reads | Records | Seconds | Predicted |
-|---|---:|---:|---:|---:|---:|---|
-| W1 | 1 | 134,232,489 | 10,738 | 5,369 | 18.4 | 128 MiB, one pass |
-| W10 | 10 | 1,342,324,890 | 107,380 | 53,690 | 184.9 | 1.25 GiB |
-| W390 (worked out) | 390 | 52,350,670,710 | 4,187,820 | 2,093,910 | about 7,200 | 48.8 GiB |
+| Row | Passes | Bytes read | Reads | Records | Series held | Seconds | Predicted |
+|---|---:|---:|---:|---:|---:|---:|---|
+| W1 | 1 | 134,232,489 | 10,738 | 5,369 | 1,000 | 19.1 | 128 MiB, one pass |
+| W1 none | 1 | 134,232,489 | 10,738 | 5,369 | 0 | 6.7 | |
+| W10 | 10 | 1,342,324,890 | 107,380 | 53,690 | 1,000 | 184.9 | 1.25 GiB |
+| W390 (worked out) | 390 | 52,350,670,710 | 4,187,820 | 2,093,910 | 1,000 | about 7,200 | 48.8 GiB |
 
-A pass reads the hot tail exactly once, and ten read exactly ten times as much. So W390 is
-390 times W1: 48.8 GiB, and two hours at the 18.5 s a pass takes in W10.
+A pass reads the hot tail exactly once, and ten read exactly ten times as much. What the check
+matches changes no byte, only the time: 6.7 s is what reading and decoding 5.4 million samples
+takes, and the rest is the check applying them. A check that decides as it warms up does more
+than these, and has no row.
 
-What the check matches changes no byte, only the time. Measured once each, with the same
-shard and another matcher:
-
-| The check matches | Seconds of a pass |
-|---|---:|
-| no series | 6.6 |
-| one of the 1,000 | 6.9 |
-| every series | 18.4 |
-
-So 6.6 s is what reading and decoding 5.4 million samples takes, before any check applies one.
+Just after a roll the hot tail is one segment and a snapshot, and a pass about half as dear:
+some 3.4 s for a check that matches nothing and 9.5 s for one that matches every series, worked
+out as half of the rows, not measured. So W390, 390 times W1 or two hours, is an upper bound:
+the log rolls while the bundles come, and most passes meet a hot tail that is not full.
 
 ## Bundles on a shard with no sample
 
@@ -77,26 +77,54 @@ The definitions are as predicted. What the 417 payloads left out is the checks' 
 bytes a check, 6.8 MB for 100,000. The writes are the payloads, the segment's header and the
 snapshot's end.
 
-A state has 35 bytes for each series its check follows (in the phase `ok`), and here each follows one. **So the
-states, not the definitions, are what grows without a limit**: 100,000 checks add 3.5 MB to
-every snapshot for each further series they follow. The third row would pass 64 MiB at nine
-series a check on average. That is worked out from the layout, not measured.
+Two things in a snapshot grow with what the checks do, and no limit on definitions bounds them:
+
+- **Series.** A state has 35 bytes for each series its check follows, and here each follows
+  one. 100,000 checks add 3.5 MB to every snapshot for each further series they follow.
+- **Alerts.** A check that fires has its open alert in the snapshot, and the notification while
+  it is owed, with the labels of its series. Measured as the difference between the snapshots
+  of the same 200 checks, then 400, quiet and firing, with nothing delivered: 129 bytes a check
+  when the series' one label is `__name__="up"`, and 313 when it has the labels of the third
+  row, which are 184 bytes longer. It is the same with one, two and five series a check, as
+  each check has one alert here (no `independent_by`).
+
+So the third row, which is 40.6 MiB, is not the greatest snapshot of 32 MiB of definitions.
+Worked out from these sizes, 100,000 such checks pass 64 MiB:
+
+| The checks | Pass 64 MiB at |
+|---|---|
+| all quiet | nine series a check |
+| all firing and owed, 129 bytes each | five series a check |
+| all firing and owed, 313 bytes each | one series a check: 70.5 MiB |
 
 ## A restart
 
 The same three shards, opened again with the same checks.
 
-| Row | Bytes read | Reads | Records | Seconds | Predicted |
-|---|---:|---:|---:|---:|---|
-| R 100,000 × 250 bytes | 157,928,225 | 403,160 | 201,580 | 32.4 | the snapshot once |
-| R 2,048 × 16,384 bytes | 168,505,651 | 11,316 | 5,658 | 12.8 | the snapshot once |
-| R 100,000 × 335 bytes | 200,435,025 | 403,940 | 201,970 | 35.7 | the snapshot once |
+| Row | Bytes read | Reads | Records | Writes | Seconds | Predicted |
+|---|---:|---:|---:|---:|---:|---|
+| R 100,000 × 250 bytes | 157,928,225 | 403,160 | 201,580 | 0 | 32.4 | the snapshot once |
+| R 2,048 × 16,384 bytes | 168,505,651 | 11,316 | 5,658 | 0 | 12.8 | the snapshot once |
+| R 100,000 × 335 bytes | 200,435,025 | 403,940 | 201,970 | 0 | 35.7 | the snapshot once |
 
-The prediction was wrong. A start reads the hot tail twice, once to check every record and once
-to replay it, and the head of the active segment, its snapshot, once more. In the first row
-that is two times 27.8 MB of definitions' records and three times 34.1 MB of snapshot, which
-leaves 817 bytes for all the rest. So a start reads nothing but the hot tail, as ADR
-[0042](../adr/0042-local-recovery.md) asks. These shards have no older segment that could have
+The prediction was wrong. A start reads each segment of the hot tail twice, once to check every
+record and once to replay it, and the head of each, up to the end of its snapshot, once more.
+In the first row the closed segment has 27,800,326 bytes, 165 of them its head, and the active
+one, which is a head alone, 34,109,136: twice the first, 165, and three times the second.
+
+These are the log's segments only. A start also reads two other files, which are not in the
+rows: `audit.log`, whole, and the series catalog. The audit has an entry for each definition:
+
+| Shard | `audit.log`, read once | Catalog, read twice |
+|---|---:|---:|
+| 1,000 × 250 bytes | 292,034 | 237 |
+| 100,000 × 250 bytes | 29,200,034 | 237 |
+| 2,048 × 16,384 bytes | 33,640,482 | 16,127 |
+| 100,000 × 335 bytes | 37,700,034 | 322 |
+
+So of the segments a start reads the hot tail alone, as ADR
+[0042](../adr/0042-local-recovery.md) asks, and the audit grows with every definition there
+ever was, which that ADR leaves as it is. These shards have no older segment that could have
 been read; that a start does not grow with the closed segments is measured by
 `bench.recovery`, in that ADR.
 
@@ -104,11 +132,11 @@ been read; that a start does not grow with the closed segments is measured by
 
 | The question | The limit | Measured | Answer |
 |---|---|---|---|
-| Does one pass hold `ingest` too long? | 5 s, half of the 10 s a sender waits for an acknowledgement | 18.4 s; 6.6 s for a check that matches nothing | Over it, whatever the check matches. One pass on a full hot tail also outlasts the 10 s itself when the check matches every series. A pass taken in slices, between the frames of the stream, would not hold the senders |
-| Is a load of 100,000 checks on a full shard too long, where one pass is not? | an hour for 390 passes, if a pass is under 5 s | 2 hours, and a pass is over 5 s | The question falls with the one above: the pass is too long by itself |
+| Does one pass hold `ingest` too long? | 5 s, half of the 10 s a sender waits for an acknowledgement | 19.1 s on a full hot tail; 6.7 s for a check that matches nothing | On a nearly full hot tail over it, whatever the check matches. Just after a roll, at about half of that, over it for a check that matches every series and under it for one that matches nothing. A pass taken in slices, between the frames of the stream, would not hold the senders |
+| Is a load of 100,000 checks on a full shard too long, where one pass is not? | an hour for 390 passes, if a pass is under 5 s | 2 hours at most, and a pass can be over 5 s | The question falls with the one above: a pass can be too long by itself |
 | Is a pass worth making on a shard with no sample? | 1 GiB read in 390 passes, or any definition decoded | 5.07 GiB; 19.6 million decoded | Over both. The first bundle's pass already decodes its 257 definitions, and 1 GiB is passed at about 173 bundles |
-| Do 33,554,432 bytes of definitions fit? | a snapshot of 64 MiB, a roll of 5 s | 40.6 MiB, 0.27 s | Under both, with one series a check. With nine or more a check the snapshot passes 64 MiB, whatever the limit of the definitions says about them |
-| Does a start read more than the hot tail? | any byte of an older segment | none | No. It reads the hot tail twice and the newest snapshot three times |
+| Do 33,554,432 bytes of definitions fit? | a snapshot of 64 MiB, a roll of 5 s | 40.6 MiB, 0.27 s, for quiet checks of one series each | Under both there. Over 64 MiB with nine series a check, or with fewer when the checks fire: from one to five, by the labels of their series |
+| Does a start read more than the hot tail? | any byte of an older segment | none, in shards that have no older one | No. Of the segments it reads the hot tail twice and the snapshots in it three times; beside them, the audit and the catalog |
 
 Open: whether the pass is sliced, and whether it is left out while no segment of the hot tail
 holds a sample. Both are decided with the change that lets checks come to a running shard; these

@@ -5,7 +5,9 @@
 A check that comes to a running shard warms up: one pass over the hot tail, the newest
 closed segment and the active one. The rows:
 
-- `W<n>`: n passes over a full hot tail, a check that matches every series coming at each;
+- `W<n>`: n passes over a full hot tail, a check that matches every series and decides
+  nothing coming at each. Full is just before a roll, the most a pass ever reads;
+- `W1 none`: one such pass of a check that matches no series;
 - `F<n>`: n bundles of definitions on a shard with no sample, and a pass after each. The
   definitions are written by starts whose config has more checks each time, and neither
   those starts nor the writes are counted;
@@ -13,10 +15,13 @@ closed segment and the active one. The rows:
   defined in that many bytes, whose one series all of them match;
 - `R <count>x<bytes>`: a restart of that same shard.
 
-Reads are those of the log's segments, counted at the medium's `FileOps`: bytes, calls and
-records. A snapshot's sizes are taken from the bytes in its file. So every figure but
-`seconds` holds on any machine; `seconds` is that of the machine it ran on, with the files
-in the page cache (docs/adr/0046).
+Reads and writes are those of the log's segments alone, counted at the medium's `FileOps`:
+bytes, calls and records. A start also reads the whole of `audit.log` and the series catalog,
+which no row has. A snapshot's bytes and payloads are those in its file;
+`definitions_section_bytes` is not read there, but is what the same snapshot, decoded, is
+shorter by when it is encoded without its definitions. Every figure but `seconds` holds on
+any machine; `seconds` is that of the machine it ran on, with the files in the page cache
+(docs/adr/0046).
 
 A shard here has no segment older than its hot tail, so the rows cannot show that none is
 read: tests/test_checks_cost.py holds that for a pass, and `bench.recovery` measures a start
@@ -36,6 +41,7 @@ from bench.ingest_syncs import SegmentOps
 from bench.recovery import EPOCH, SCRAPE, TTL_MS, build, scrape
 from gregoreo.facts.domain import CheckDefined, DomainEvent, Recorded
 from gregoreo.facts.domain.checks import Check, canonical
+from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -59,12 +65,6 @@ _MAX_LABEL_VALUE = 255
 _COUNT = 4  # bytes of the number a snapshot's section begins with
 
 
-def shard(text: str) -> tuple[int, int]:
-    """`COUNTxBYTES`, as an argument gives a shard's checks."""
-    count, size = text.split("x")
-    return int(count), int(size)
-
-
 class SegmentReads(SegmentOps):
     """`SegmentOps`, counting what is read of the segments too."""
 
@@ -84,18 +84,6 @@ class SegmentReads(SegmentOps):
             # as a header; one that was would show as more than one record in two reads.
             self.records += n == HEADER_SIZE
         return data
-
-
-class DefinitionsMet:
-    """A projection that counts the definitions it is given, each decoded by then.
-
-    Not a check, which a warm-up tells of none, though it reads and decodes the same."""
-
-    def __init__(self) -> None:
-        self.count = 0
-
-    def apply(self, entry: Recorded[DomainEvent]) -> None:
-        self.count += isinstance(entry.event, CheckDefined)
 
 
 def _cost(ops: SegmentReads, work: Callable[[], object]) -> dict[str, Any]:
@@ -139,6 +127,18 @@ def _checks(count: int, matcher: Mapping[str, str]) -> list[Check]:
 
 def warm_ups(segment_size: int, series: int, passes: Sequence[int]) -> dict[str, dict[str, Any]]:
     """The rows W."""
+
+    class CountingCheck(Check):
+        """A check that counts its decisions: a warm-up takes them from it, and drops them."""
+
+        made = 0
+
+        @override
+        def decided(self) -> list[Decision]:
+            decisions = super().decided()
+            self.made += len(decisions)
+            return decisions
+
     with tempfile.TemporaryDirectory() as directory:
         data = Path(directory)
         at = build(data, 1, series, segment_size)
@@ -157,24 +157,46 @@ def warm_ups(segment_size: int, series: int, passes: Sequence[int]) -> dict[str,
                 size += grown
             hot_tail = sum(file.stat().st_size for file in (data / "wal").iterdir())
 
-            def _pass_over(count: int) -> None:
-                for n in range(count):
-                    # Every series, the dearest there is for one check; no value is over the
-                    # threshold, so no decision is made.
-                    store.subscribe(Check(f"w{count}-{n}", {"__name__": "cpu"}, 1_000.0))
+            def _row(name: str, count: int, metric: str) -> dict[str, Any]:
+                """`count` passes, a check that wants the series of `metric` coming at each."""
+                # Over every value (`scrape`), so that no check decides: decisions cost too.
+                checks = [
+                    CountingCheck(f"{name}-{n}", {"__name__": metric}, 1_000.0)
+                    for n in range(count)
+                ]
 
-            return {
-                f"W{count}": {
+                def _passes() -> None:
+                    for check in checks:
+                        store.subscribe(check)
+
+                return {
                     "passes": count,
                     "hot_tail_bytes": hot_tail,
-                    **_cost(ops, partial(_pass_over, count)),
+                    **_cost(ops, _passes),
+                    "series_held": len(checks[-1].states()),
+                    "decisions": sum(check.made for check in checks),
                 }
-                for count in passes
+
+            return {
+                "W1 none": _row("none", 1, "none"),
+                **{f"W{count}": _row(f"w{count}", count, "cpu") for count in passes},
             }
 
 
 def first_definitions(segment_size: int, bundles: int, per_bundle: int) -> dict[str, Any]:
     """The row F."""
+
+    class DefinitionsMet:
+        """A projection that counts the definitions it is given, each decoded by then.
+
+        Not a check, which a warm-up tells of none, though it reads and decodes the same."""
+
+        def __init__(self) -> None:
+            self.count = 0
+
+        def apply(self, entry: Recorded[DomainEvent]) -> None:
+            self.count += isinstance(entry.event, CheckDefined)
+
     matcher, met = _matcher(DEFINITION), DefinitionsMet()
     costs = []
     with tempfile.TemporaryDirectory() as data:
@@ -246,6 +268,7 @@ def snapshot_and_restart(count: int, size: int) -> tuple[dict[str, Any], dict[st
         config = _config(1, _checks(count, matcher))
         with DiskMedium(data, base_of, ops=ops) as medium:
             restart = _cost(ops, lambda: open_store(medium, config, lambda: EPOCH).close())
+        restart["writes"] = ops.writes
     return snapshot, restart
 
 
