@@ -2,7 +2,7 @@
 
 The process that hands notifications on (ADR 0065). It follows `audit.log`
 read-only, as `query` does, appends each notification owed (an alert's
-transition or a removed check's closing) to a journal on the host, one JSON
+transition or a check's closing) to a journal on the host, one JSON
 line each, and reports it to `ingest` through the ingest port. What is owed is said by
 `Owed`, the facts' machine that `ingest` and `query` use too, folded from the whole audit
 ([owed.md](../facts/docs/owed.md)). What was reported is in the audit as delivered, so a start

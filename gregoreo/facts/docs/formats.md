@@ -66,7 +66,7 @@ Then each delivery:
 
 | Field | Type | Meaning |
 |---|---|---|
-| ABOUT | `u8` | 0: an alert; 1: a removed check's closing |
+| ABOUT | `u8` | 0: an alert; 1: a check's closing |
 | LAST | `u8` | 1; 0 on a leading part of a delivery cut by its receipts |
 | STATE | `u8` | the state told: 0 OK, 2 FIRING. A closing's is OK |
 | LSN | `u64` | the fact that decided the notification; 2^63 or more is refused |

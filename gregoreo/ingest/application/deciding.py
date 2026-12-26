@@ -477,7 +477,7 @@ def closings(
 
 def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> list[Audited]:
     """Facts and decisions as the audit holds them: by SOURCE_LSN, at one LSN the
-    fact first, then its decisions: a removed check's closing, then per
+    fact first, then its decisions: a check's closing, then per
     identity its series' phase entries (by series), then its alert's
     transitions (by group), as AuditScanner refuses any other order.
 

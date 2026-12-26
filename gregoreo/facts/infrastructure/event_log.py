@@ -191,7 +191,7 @@ _DEFINITION = struct.Struct("<QB")
 # One delivery: ABOUT|LAST|STATE|LSN|AT, then CHECK, VERSION, for ABOUT 0 the
 # GROUP (labels), then RECEIPT_COUNT u16 and as many receipts, each RECIPIENT,
 # CHANNEL, TARGET, REFERENCE. ABOUT 0: a decision about one alert
-# (docs/adr/0028), STATE OK or FIRING; 1: a removed check's closing
+# (docs/adr/0028), STATE OK or FIRING; 1: a check's closing
 # (docs/adr/0026), no group and STATE OK. An ABOUT byte rather than an empty
 # group meaning "all": the empty group is a real one (a check without
 # independent_by), and a flag says what it means where it is read. LAST: 0 on
@@ -248,7 +248,7 @@ _CAUSE = struct.Struct("<QdQ")
 # DELIVERY_FAILED payload: AT i64 | LSN u64 | KIND u8, then CHECK, VERSION,
 # for KIND 0 the GROUP (encode_labels), then the error. KIND as ABOUT in a
 # delivery (_ALERT, _CHECK_CLOSING): 0 a notification about one alert, 1 a
-# removed check's closing, which has no group (DeliveryFailed.group None).
+# check's closing, which has no group (DeliveryFailed.group None).
 # A kind byte rather than an empty group meaning "none", for the reason a
 # delivery has ABOUT: the empty group is a real one (a check without
 # independent_by).

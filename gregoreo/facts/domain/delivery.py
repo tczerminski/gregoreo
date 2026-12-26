@@ -35,7 +35,7 @@ class NotificationName:
     notifications share a name. The state and the time follow from the name: they are what
     the notification says, not part of what it is called.
 
-    `group` is None for a removed check's closing, which is about every group. It is never
+    `group` is None for a check's closing, which is about every group. It is never
     the empty `Labels`: that is the one group of a check that groups by nothing.
     """
 

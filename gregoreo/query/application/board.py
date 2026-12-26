@@ -67,7 +67,7 @@ class CheckRow(TypedDict):
 
 class OldestOwed(TypedDict):
     """The oldest notification owed, as `#problems` names it: `group` is None for a
-    removed check's closing, `href` its alert's page, or its check's without one."""
+    check's closing, `href` its alert's page, or its check's without one."""
 
     check: str
     group: LabelsObject | None
@@ -227,7 +227,7 @@ def board_model(
 
     def _oldest() -> OldestOwed | None:
         """The oldest notification owed, linked to its alert's page when an episode
-        holds it. A removed check's closing is of every group at once, and an OK can
+        holds it. A check's closing is of every group at once, and an OK can
         be of an alert the audit never saw open: neither has an alert's page, so
         they link to their check's."""
         if (oldest := view.oldest_owed()) is None:

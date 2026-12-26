@@ -368,7 +368,7 @@ class DeliveryFailed:
     """Delivery failed: the first failure since delivery last worked, or since the
     start. Names the notification that failed: check, version, group and LSN.
 
-    `group` is None for a removed check's closing (docs/adr/0026), as in
+    `group` is None for a check's closing (docs/adr/0026), as in
     NotificationName.group. Not the empty Labels: that is a real group, the one of
     a check without independent_by, so it can't also mean "no group".
 

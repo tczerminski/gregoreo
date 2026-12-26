@@ -56,7 +56,7 @@ class AuditScanner:
 
         def _rank(entry: AuditEntry) -> tuple[object, ...]:
             """Where an entry goes among those of its SOURCE_LSN: the fact first, then the
-            decisions in the store's delivery order: a removed check's closing, then
+            decisions in the store's delivery order: a check's closing, then
             per identity its series' phase entries (by series), then its alert's
             transitions (by group). Phase before transition because a series' edge
             is what moves its group's alert (FIRED fires it, RESOLVED resolves it),

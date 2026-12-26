@@ -1,6 +1,6 @@
 # The lifecycle of a notification: `Owed`
 
-A notification is an alert's transition or a removed check's closing. `Owed`
+A notification is an alert's transition or a check's closing. `Owed`
 in [owed.py](../domain/owed.py) says which of them still have to go out. It
 is one machine per notification, with its states, events and table inside
 the class (`Owed.State`, `Owed.Event`, `Owed.TRANSITIONS`). The diagram draws

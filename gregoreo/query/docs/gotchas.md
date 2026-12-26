@@ -443,7 +443,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **What happens:** it shows for a fact of the page's episode (a decision,
   a failing delivery or a delivery of its group) and for a fact of every
   episode of its check, which names no group: a definition, a removal, a quarantine, a
-  delivery of a removed check's closing. It can also show for a fact the
+  delivery of a check's closing. It can also show for a fact the
   page already holds, when that fact was folded between the page's
   stream position and its evidence read. A scraping leader change or a
   restored delivery, which join an open episode's facts but name no

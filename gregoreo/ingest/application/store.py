@@ -1996,7 +1996,7 @@ class TimeSeriesStore:
                 self._routes[series_id] = tuple(route)
             case Delivered(deliveries):
                 for d in deliveries:
-                    # A leading part delivers nothing (Delivery.last). A removed
+                    # A leading part delivers nothing (Delivery.last). A
                     # check's closing names no group; the closing itself is
                     # recorded where the fact that ended the check is applied (_change).
                     if d.last and d.name.group is not None:

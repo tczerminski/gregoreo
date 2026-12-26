@@ -493,7 +493,7 @@ def delta_fragments(
         names, once, in its order. A fact of every episode of a check has
         no group (None): a definition, which changes them all, a removal, which
         closes them all, a quarantine, which freezes them all, and a delivery of a
-        removed check's closing. None for a fact of no check (drops, scraping
+        check's closing. None for a fact of no check (drops, scraping
         facts, compaction)."""
         match entry:
             case TransitionEntry():

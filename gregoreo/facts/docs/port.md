@@ -229,7 +229,7 @@ NOTIFICATION:
 
 | Field | Type | Meaning |
 |---|---|---|
-| ABOUT | `u8` | 0: an alert, 1: a removed check |
+| ABOUT | `u8` | 0: an alert, 1: a check's closing |
 | FACT | `u64` | the fact it tells of, as the audit names it |
 | CHECK | `str` | the check's name |
 | CHECK_VERSION | `str` | the version of its definition |

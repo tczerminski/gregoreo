@@ -459,7 +459,7 @@ class ShardView:
 
     def oldest_owed(self) -> tuple[NotificationName, int | None] | None:
         """The first decided of what is owed (None: nothing is), with the LSN that opened its
-        episode (None: a removed check's closing, or no episode in the audit). O(1)."""
+        episode (None: a check's closing, or no episode in the audit). O(1)."""
         if (oldest := next(iter(self._owed), None)) is None:
             return None
         episode = self._decisions.get(oldest[0])
