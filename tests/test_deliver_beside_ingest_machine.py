@@ -264,7 +264,7 @@ def _superseded(name: NotificationName, entries: list[AuditEntry]) -> bool:
 
     def takes_back(entry: AuditEntry) -> bool:
         match entry:
-            case CheckRemovedEntry(lsn, check, version):
+            case CheckRemovedEntry(lsn, check, version, _):
                 return (check, version) == (name.check, name.version) and lsn > name.lsn
             case CheckQuarantinedEntry(_, fact):
                 alert = name.group is not None

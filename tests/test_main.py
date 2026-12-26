@@ -41,7 +41,10 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention, load_config
 from gregoreo.verify import LogKeptMoving
 from tests.background import in_background
+from tests.check_facts import AT, UP, UP_IDENTITY
+from tests.definitions_in_force import InForce, append_fact, config_of
 from tests.ingest_process import ROOT, Gateway, IngestProcess, line_said, run_ingest, series
+from tests.log_tools import delete_first, recovered
 from tests.port_client import NO_FACTS, PortClient, labelled, socket_directory
 from tests.small_logs import without_record
 from tests.stores import disk_events, log_of, open_disk_store
@@ -678,6 +681,38 @@ def test_verify_reports_a_quarantine_its_facts_say_too(
     assert out.splitlines()[1:] == [
         f"{configured.identity} quarantined at LSN {failed}: ZeroDivisionError: bug in hot"
     ]
+
+
+def test_verify_says_which_definition_is_beyond_retention_and_exits_0(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+) -> None:
+    # Retention deleted the segment of a definition whose check is removed later: the cause
+    # cannot be looked up, which is no damage, and is said whether a config is given or not.
+    from gregoreo.facts.domain.checks.definition import CheckRemoved
+
+    name, version = UP_IDENTITY.split("@")
+    with DiskMedium(data, base_of) as medium:
+        log, live = recovered(medium, 1), InForce()
+        [definition] = append_fact(log, (UP, AT))
+        for at in (AT, AT + 1):
+            assert log.roll(live.snapshot)
+            [applied] = append_fact(log, config_of(at=at))
+            live.met(applied)
+        delete_first(log, 0)
+        [removal] = log.append(CheckRemoved(name, version, AT + 2), context=(definition.lsn,))
+        log.close()
+    before = contents(data)
+    for given in ([], ["--config", str(config)]):
+        assert main(["verify", "--data", str(data), *given]) == 0
+        out, err = capsys.readouterr()
+        first, *rest = out.splitlines()
+        assert first.startswith("verified 2 segments, LSN [")
+        assert rest == [
+            f"{UP_IDENTITY} removed at LSN {removal.lsn}: "
+            f"its definition at LSN {definition.lsn} is beyond retention"
+        ]
+        assert err == ""
+    assert contents(data) == before
 
 
 def test_verify_exits_65_naming_the_segment(capsys: pytest.CaptureFixture[str], data: Path) -> None:

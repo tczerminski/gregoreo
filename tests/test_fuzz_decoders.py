@@ -179,6 +179,7 @@ from gregoreo.query.adapters.http.query_http import Stream, respond
 from gregoreo.query.application.live_shard import LiveShard, event_id, parse_event_id
 from gregoreo.query.domain.episodes import group_key
 from tests import check_defined_bytes as check_bytes
+from tests import check_removed_bytes as removed_bytes
 from tests import definitions_section, gateway_serving
 from tests import port_deliveries as reports
 from tests.delivered_bytes import delivery_bytes, payload_of, text
@@ -249,7 +250,12 @@ def _decodes_exactly_or_refuses(payload: bytes, rtype: int) -> None:
         return
     # Decoding is exact: what came out encodes back to the same bytes, and
     # every event's LSN points inside the record it came from.
-    assert _encode([r.event for r in recorded]) == payload
+    if rtype == removed_bytes.CHECK_REMOVED:  # its cause is no part of the event
+        told = removed_bytes.told_by(payload)
+        assert told is not None
+        assert [r.context for r in recorded] == [(_LSN - told.back,)]
+    else:
+        assert _encode([r.event for r in recorded]) == payload
     assert all(_LSN <= r.lsn < _LSN + HEADER_SIZE + max(len(payload), 1) for r in recorded)
 
 
@@ -2215,7 +2221,7 @@ _AUDIT_ENTRIES = st.one_of(
         st.builds(DropCause, st.just(DropReason.TTL), st.just(""), _LABELS)
         | st.builds(DropCause, st.just(DropReason.OPERATOR), _NOTES, _LABELS),
     ),
-    st.builds(CheckRemovedEntry, _U64, _TEXT, _TEXT),
+    st.builds(CheckRemovedEntry, _U64, _TEXT, _TEXT, _I64),
     st.builds(ConfigEntry, _U64, st.builds(ConfigApplied, _TEXT, _IDENTITIES.map(tuple), _I64)),
     st.builds(
         OperatorDropEntry, _U64, _I64, _NOTES, st.lists(_LABELS, min_size=1, max_size=3).map(tuple)
@@ -4243,3 +4249,116 @@ def test_any_bytes_as_a_check_defined_decode_exactly_or_are_corruption(
     assert encode_check_defined(fact) == payload
     assert [r.event for r in decode_record(_LSN, RecordType.CHECK_DEFINED, payload)] == [fact]
     assert decode_write(check_bytes.entry_of(_LSN, payload)) == [CheckDefinedEntry(_LSN, fact)]
+
+
+# --- a check's removal, and the cause it names -----------------------------------------
+
+_BACKS = st.sampled_from([1, 2, 255, 256, 2**32, 2**63, 2**64 - 1]) | st.integers(1, 2**64 - 1)
+
+
+@given(_TEXT, _TEXT, _I64, _BACKS)
+def test_a_check_removed_decodes_to_what_was_encoded(
+    check: str, version: str, at: int, back: int
+) -> None:
+    from gregoreo.facts.domain.checks.definition import CheckRemoved
+    from gregoreo.facts.infrastructure.check_fact_codec import (
+        decode_check_removed,
+        encode_check_removed,
+    )
+
+    fact = CheckRemoved(check, version, at)
+    payload = encode_check_removed(fact, back)
+    assert payload == removed_bytes.payload_of(back, check, version, at)
+    assert decode_check_removed(payload) == (fact, back)
+
+
+@st.composite
+def _check_removed_payloads(draw: st.DrawFn) -> tuple[str, int, bytes]:
+    """What was done, the LSN of the record, and a CHECK_REMOVED payload after it."""
+    how = draw(
+        st.sampled_from(
+            [
+                "none",
+                "a distance of 0",
+                "a distance past the log's start",
+                "signature",
+                "a role too few",
+                "a role too many",
+                "length",
+                "no UTF-8",
+                "cut",
+                "bytes after",
+                "flip",
+                "random",
+            ]
+        )
+    )
+    lsn = draw(st.sampled_from([0, 1, _LSN, 2**63]) | st.integers(0, 2**63))
+    if how == "random":
+        return how, lsn, draw(st.binary(max_size=80))
+    check, version = draw(_TEXT), draw(_TEXT)
+    at = draw(_I64)
+    back = 0 if how == "a distance of 0" else draw(st.integers(1, max(1, lsn)))
+    if how == "a distance past the log's start":
+        back = lsn + draw(st.integers(1, 2**32))
+    data = bytearray(removed_bytes.payload_of(back, check, version, at))
+    match how:
+        case "signature":
+            data[0] = draw(st.integers(1, 255))
+        case "a role too few":
+            del data[1:9]
+        case "a role too many":
+            data[1:1] = struct.pack("<Q", draw(_BACKS))
+        case "length":
+            data[17:19] = struct.pack(
+                "<H", draw(st.sampled_from([0, 1, 0xFFFF]) | st.integers(0, 0xFFFF))
+            )
+        case "no UTF-8":
+            bad = draw(st.sampled_from([b"\xff", b"\xed\xa0\x80", b"\xc0\x80", b"\xc3"]))
+            if draw(st.booleans()):
+                data = bytearray(removed_bytes.payload_of(back, bad, version, at))
+            else:
+                data = bytearray(removed_bytes.payload_of(back, check, bad, at))
+        case "cut":
+            del data[draw(st.integers(0, len(data) - 1)) :]
+        case "bytes after":
+            data += draw(st.binary(min_size=1, max_size=9))
+        case "flip":
+            data[draw(st.integers(0, len(data) - 1))] ^= 1 << draw(st.integers(0, 7))
+        case _:
+            pass
+    return how, lsn, bytes(data)
+
+
+@settings(max_examples=examples(500))
+@given(_check_removed_payloads())
+def test_any_bytes_as_a_check_removed_decode_exactly_or_are_corruption(
+    drawn: tuple[str, int, bytes],
+) -> None:
+    from gregoreo.facts.domain.checks.definition import CheckRemoved
+    from gregoreo.facts.infrastructure.check_fact_codec import (
+        decode_check_removed,
+        encode_check_removed,
+    )
+
+    how, lsn, payload = drawn
+    told = removed_bytes.told_by(payload)
+    event(f"a CHECK_REMOVED payload, {how}: {'refused' if told is None else 'read'}")
+    if told is None:
+        with pytest.raises(WALCorrupted):
+            decode_check_removed(payload)
+        with pytest.raises(WALCorrupted):
+            list(decode_record(lsn, removed_bytes.CHECK_REMOVED, payload))
+        return
+    fact = CheckRemoved(told.check, told.version, told.at)
+    assert decode_check_removed(payload) == (fact, told.back)
+    assert encode_check_removed(fact, told.back) == payload
+    if told.back > lsn:
+        event("a definition before the log begins: refused")
+        with pytest.raises(WALCorrupted):
+            list(decode_record(lsn, removed_bytes.CHECK_REMOVED, payload))
+        return
+    event("a definition in the log: cited")
+    assert list(decode_record(lsn, removed_bytes.CHECK_REMOVED, payload)) == [
+        Recorded(lsn, fact, context=(lsn - told.back,))
+    ]

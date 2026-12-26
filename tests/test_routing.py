@@ -499,3 +499,32 @@ def test_a_definition_reaches_plain_projections_and_no_check() -> None:
     for untold in (observer, check, later_observer, later_check):
         assert sum(isinstance(entry.event, SampleAppended) for entry in untold.entries) == 2
         assert not any(isinstance(entry.event, CheckDefined) for entry in untold.entries)
+
+
+def test_a_removal_reaches_plain_projections_and_no_check() -> None:
+    # As the definition it ends, and with the cause it names, which a projection may show.
+    from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
+
+    m = MemoryMedium()
+    with open_memory_store(m) as store:
+        store.append(CPU_A, timestamp=0, value=1.0)
+    log = LogWriter(m)
+    list(log.recover()[1])
+    log.finish_recovery()
+    [definition] = log.append(CheckDefined.of(UP, AT))
+    fact = CheckRemoved(definition.event.check, definition.event.version, AT + 1)
+    [recorded] = log.append(fact, context=(definition.lsn,))
+    log.close()
+    assert recorded.context == (definition.lsn,)
+
+    plain, observer, check = Told(), ToldObserver(), ToldCheck("cpu")
+    later, later_observer, later_check = Told(), ToldObserver(), ToldCheck("later")
+    with open_memory_store(m, [plain, observer, check]) as store:
+        for projection in (later, later_observer, later_check):
+            store.subscribe(projection)
+        assert store.quarantined == ()
+    for told in (plain, later):
+        assert [e for e in told.entries if isinstance(e.event, CheckRemoved)] == [recorded]
+    for untold in (observer, check, later_observer, later_check):
+        assert sum(isinstance(entry.event, SampleAppended) for entry in untold.entries) == 1
+        assert not any(isinstance(entry.event, CheckRemoved) for entry in untold.entries)

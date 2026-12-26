@@ -168,7 +168,7 @@ PRAGMAS = [
     "gregoreo/facts/infrastructure/log_reader.py: if reader is None:  # pragma: no cover (`starts` holds the active segment at least)",
     "gregoreo/facts/infrastructure/wal.py: if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)",
     "gregoreo/ingest/adapters/port/serving.py: def exit_process() -> NoReturn:  # pragma: no cover (it would end the test run)",
-    "gregoreo/ingest/application/store.py: ):  # pragma: no branch (the fifteen kinds are every event)",
+    "gregoreo/ingest/application/store.py: ):  # pragma: no branch (the sixteen kinds are every event)",
     "gregoreo/ingest/domain/registry.py: case None:  # pragma: no branch (the two shapes and None are every case)",
     "gregoreo/ingest/infrastructure/build_child.py: def main(argv: Sequence[str]) -> int:  # pragma: no cover (runs in the child only)",
     'gregoreo/ingest/infrastructure/build_child.py: if __name__ == "__main__":  # pragma: no cover (runs in the child only)',

@@ -76,6 +76,7 @@ from tests.audit_entries import (
     owed_episodes,
     phase,
     quarantined,
+    removed,
     resolved,
 )
 from tests.hypothesis_profiles import examples
@@ -168,7 +169,7 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
             announced: list[TransitionEntry] = []
             for identity in gone:
                 name, _, version = identity.partition("@")
-                entries.append(CheckRemovedEntry(lsn, name, version))
+                entries.append(removed(lsn, name, version))
                 audit.decisions.append((name, version, None, lsn, Alert.State.OK))
                 closed = sorted(
                     (a for a in audit.firing if a[:2] == (name, version)),
@@ -197,7 +198,7 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
             name, _, version = identity.partition("@")
             event("a config written again with a removal of an identity no config lists")
             audit.decisions.append((name, version, None, lsn, Alert.State.OK))
-            return [config(lsn, *sorted(listed)), CheckRemovedEntry(lsn, name, version)]
+            return [config(lsn, *sorted(listed)), removed(lsn, name, version)]
         case "drop":
             groups = data.draw(st.sets(st.sampled_from(GROUPS), min_size=1))
             labels = tuple(sorted(groups, key=lambda g: g.pairs))

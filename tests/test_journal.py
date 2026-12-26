@@ -155,7 +155,7 @@ def test_a_dropped_series_closing_names_the_dropped_series(tmp_path: Path) -> No
 
 
 def test_a_check_removal_is_its_own_shape(tmp_path: Path) -> None:
-    entry = CheckRemovedEntry(900, "hot", VERSION)
+    entry = CheckRemovedEntry(900, "hot", VERSION, 1_900)
     raw = _one_line(tmp_path, entry, (45056, 1))
     assert json.loads(raw) == {
         "notification": "check_removed",

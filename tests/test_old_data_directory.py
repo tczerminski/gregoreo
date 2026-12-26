@@ -103,7 +103,8 @@ def test_the_audit_header_carries_its_format_version() -> None:
 
     # 2 since a `Delivered` names each notification: an entry of 1 has another layout.
     # 3 since a check's definition has an entry: a reader of 2 knows no such kind.
-    assert AUDIT_FORMAT_VERSION == 3
+    # 4 since a check's removal has its time: a body of 3 begins with the name instead.
+    assert AUDIT_FORMAT_VERSION == 4
     assert (
         encode_audit_header(restart_tools.LOG_A)
         == struct.pack("<B", AUDIT_FORMAT_VERSION) + restart_tools.LOG_A
@@ -121,9 +122,9 @@ def test_the_audit_header_carries_its_format_version() -> None:
 
 def test_an_audit_of_an_unknown_format_version_is_refused() -> None:
 
-    # Below, the two before, just above and at the top of the byte: only the one version
+    # Below, the three before, just above and at the top of the byte: only the one version
     # this code writes is read, an older number as much as a newer one.
-    unknown = (0, 1, 2, 4, 255)
+    unknown = (0, 1, 2, 3, 5, 255)
     for version in unknown:
         with pytest.raises(WALCorrupted, match=f"unknown audit format version {version}$"):
             decode_audit_header(

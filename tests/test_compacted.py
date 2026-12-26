@@ -29,6 +29,7 @@ from gregoreo.facts.domain import (
     ErrorValue,
     Labels,
     Receipt,
+    Recorded,
     RetentionForced,
     Sample,
     SampleAppended,
@@ -73,6 +74,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import SegmentReader, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests import check_removed_bytes
 from tests.check_facts import AT, UP, UP_DEFINED
 from tests.drawn_definitions import SOUND, Drawn, written
 from tests.hypothesis_profiles import examples
@@ -1520,6 +1522,25 @@ def test_a_compacted_segment_keeps_a_definition_verbatim() -> None:
     assert stream_items(streams).count((UP_DEFINED, False)) == 1
     [recorded] = [r for r in compacted.skim(col).events if r.event == fact]
     assert (recorded.lsn, 29, UP_DEFINED) in records
+
+
+def test_a_compacted_segment_keeps_a_removal_verbatim_with_its_cause() -> None:
+    # Its cause is a distance back, so it holds only while every record keeps its LSN.
+    from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
+
+    before = closed_segment([[defined(0)], CheckDefined.of(UP, AT), [sample_events(0, 2, 2.5)]])
+    [definition] = [lsn for lsn, rtype, _ in before if rtype == 29]
+    last, _, payload = before[-1]
+    end = last + HEADER_SIZE + len(payload)
+    removal = check_removed_bytes.payload_of(end - definition)
+    records = with_offsets([*((rtype, payload) for _, rtype, payload in before), (30, removal)])
+    assert records[-1] == (end, 30, removal)
+    col = _compacted(records)
+    assert list(expand(col)) == records
+    _, _, streams = sections(col)
+    assert stream_items(streams).count((removal, False)) == 1
+    fact = CheckRemoved("up", "e1b2d5cd41b197ca", AT)
+    assert compacted.skim(col).events[-1] == Recorded(end, fact, context=(definition,))
 
 
 @settings(deadline=None, max_examples=examples(60))

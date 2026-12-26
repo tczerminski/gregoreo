@@ -68,7 +68,7 @@ from tests.stores import events_from, forget, open_test_store, whole_records, wr
 from tests.test_quarantine import copy_of
 
 if TYPE_CHECKING:
-    from gregoreo.facts.domain.checks.definition import CheckDefined
+    from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 
 # --- segments -------------------------------------------------------------
 
@@ -167,10 +167,11 @@ def test_the_store_rolls_once_per_batch_after_its_facts_and_never_at_a_report() 
                 DeliveryRestored,
                 SegmentCompacted,
                 CheckDefined,
+                CheckRemoved,
             )
-        ](self, event: E) -> list[Recorded[E]]:
+        ](self, event: E, context: tuple[int, ...] = ()) -> list[Recorded[E]]:
             calls.append("fact")
-            return super().append(event)
+            return super().append(event, context=context)
 
         @override
         def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:

@@ -147,7 +147,8 @@ def phase(
 
 
 def removed(lsn: int, check: str = "cpu", version: str = "v1") -> CheckRemovedEntry:
-    return CheckRemovedEntry(lsn, check, version)
+    # At its config's time (`config`, above).
+    return CheckRemovedEntry(lsn, check, version, 1_000 + lsn)
 
 
 def delivery(

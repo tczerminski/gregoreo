@@ -1467,6 +1467,7 @@ def test_the_reader_s_public_names_are_these_and_none_writes(tmp_path: Path) -> 
         "Begun",
         "Found",
         "audited_to",
+        "beyond_retention",
         "catalog_entries",
         "close",
         "first_snapshot",
@@ -1488,7 +1489,8 @@ def test_the_reader_s_public_names_are_these_and_none_writes(tmp_path: Path) -> 
 
 
 @pytest.mark.parametrize(
-    "read", ["first_snapshot", "replay_starts", "catalog_entries", "replayed_to"]
+    "read",
+    ["first_snapshot", "replay_starts", "catalog_entries", "replayed_to", "beyond_retention"],
 )
 def test_a_reader_refuses_its_answers_before_it_read(tmp_path: Path, read: str) -> None:
     log = _reader(_rolled(tmp_path))

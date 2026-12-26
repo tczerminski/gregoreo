@@ -33,11 +33,15 @@ and the place of an audit write is in the pages too. `Moved` adds those bytes to
 Its snapshots have no section for definitions either. An empty one is a count of 4 bytes, and the log begins with a
 snapshot: the first of those samples is 4 bytes longer, so that every LSN after it is the one of a log with the section.
 
+The entry of a removed check has had its time since the audit's format 4: 8 bytes, which `Moved` adds to the place of
+each write after one.
+
 ```python
 import json, sys, tempfile
 from pathlib import Path
 
 from gregoreo.facts.domain import Labels, SampleAppended, SeriesDefined
+from gregoreo.facts.domain.audit import CheckRemovedEntry
 from gregoreo.facts.domain.series import Sample, SeriesId
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -86,6 +90,7 @@ def unwatched(data, check):
 class Moved(AuditFollower):
     def poll(self, max_writes=None):
         entries = super().poll(max_writes)
+        in_place.extend((e.lsn, 8) for e in entries if isinstance(e, CheckRemovedEntry))
         self.last_offsets = [
             offset + sum(size for lsn, size in in_place if lsn < entry.lsn)
             for entry, offset in zip(entries, self.last_offsets, strict=True)

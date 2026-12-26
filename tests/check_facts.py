@@ -57,3 +57,13 @@ AT = 1_765_000_000_000
 # (0x0000_019A_F232_B200, lowest byte first), then DEFINITION: its length as a u16
 # (145 is 0x0091) and its bytes.
 UP_DEFINED = bytes.fromhex("00 00b232f29a010000 9100") + UP
+
+# 39 bytes: the record of `UP`'s removal at `AT`, 300 bytes after its definition. SIGNATURE
+# u8 (0, reported), DEFINED u64 (300 is 0x012C), AT i64, then CHECK and VERSION, each its
+# length as a u16 and its bytes: 1 + 8 + 8 + 4 + 18.
+UP_REMOVED = bytes.fromhex("00 2c01000000000000 00b232f29a010000 0200 7570 1000") + (
+    b"e1b2d5cd41b197ca"
+)
+
+# 30 bytes: the same removal in the audit, AT, CHECK and VERSION: 8 + 4 + 18.
+UP_REMOVED_ENTRY = bytes.fromhex("00b232f29a010000 0200 7570 1000") + b"e1b2d5cd41b197ca"

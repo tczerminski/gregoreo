@@ -97,7 +97,7 @@ from tests import audit_entries as ae
 from tests import restart_tools
 from tests.audit_entries import delivered, delivery
 from tests.check_defined_bytes import entry_of, payload_of
-from tests.check_facts import AT, OTHER_SEMANTICS, UP, UP_DEFINED
+from tests.check_facts import AT, OTHER_SEMANTICS, UP, UP_DEFINED, UP_REMOVED_ENTRY
 from tests.delivering import report_all
 from tests.drawn_definitions import up_with
 from tests.faults import for_each_failure
@@ -132,9 +132,10 @@ def test_every_domain_event_type_is_audited_or_data(monkeypatch: pytest.MonkeyPa
     # avoid a cycle), so it is put in scope to evaluate the alias.
     monkeypatch.setattr(events, "Delivered", Delivered, raising=False)
     # So is a check's definition, whose module imports the checks (docs/adr/0085).
-    from gregoreo.facts.domain.checks.definition import CheckDefined
+    from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 
     monkeypatch.setattr(events, "CheckDefined", CheckDefined, raising=False)
+    monkeypatch.setattr(events, "CheckRemoved", CheckRemoved, raising=False)
     # A check's decisions are domain events too, recorded in their sample's
     # WAL record (docs/adr/0049): named here so that leaving them out of the
     # union, or out of AUDITED, fails. Put in scope as Delivered is, in case
@@ -145,8 +146,8 @@ def test_every_domain_event_type_is_audited_or_data(monkeypatch: pytest.MonkeyPa
     assert {SeriesPhaseChanged, AlertChanged} <= union
     assert {SeriesPhaseChanged, AlertChanged} <= set(AUDITED)
     assert not {SeriesPhaseChanged, AlertChanged} & DATA_EVENTS
-    assert CheckDefined in union
-    assert CheckDefined in AUDITED
+    assert {CheckDefined, CheckRemoved} <= union
+    assert {CheckDefined, CheckRemoved} <= set(AUDITED)
     members = union | {AlertTransition, CheckClosing}
     assert members <= set(AUDITED) | DATA_EVENTS
     assert set(AUDITED) | DATA_EVENTS == members
@@ -260,6 +261,7 @@ def test_config_check_removed_retention_forced_and_delivered_are_audited() -> No
         FIRING
     ]
     limit = Retention(ttl_ms=10**9, max_disk_bytes=1)
+    clock.now = 2_000
     with store_on(m.crash(), clock, [], receiver, segment_size=32, retention=limit) as s:
         s.append(host("a"), 1_001, 1.0)  # rolls: over the limit, a segment is forced out
         removed = _of(s, CheckRemovedEntry)
@@ -267,6 +269,8 @@ def test_config_check_removed_retention_forced_and_delivered_are_audited() -> No
         forced = _of(s, RetentionEntry)
     assert [(r.check, r.version) for r in removed] == [("hot", _hot().version)]
     assert removed[0].lsn == configs[1].lsn
+    # When the check was removed is when the config without it was applied.
+    assert removed[0].at == configs[1].config.at == 2_000
     assert configs[1].config.identities == ()
     # Every deletion audited: the limit of one byte forces out every closed
     # segment but the newest. (A restart rolls nothing, so its config and
@@ -647,7 +651,7 @@ def test_records_of_one_write_are_cut_at_the_chunk_size() -> None:
         None,
         DropCause(DropReason.OPERATOR, "x" * 0xFFFF, Labels(())),
     )
-    entries: list[AuditEntry] = [CheckRemovedEntry(5, "c", "v"), closing]
+    entries: list[AuditEntry] = [CheckRemovedEntry(5, "c", "v", 1), closing]
     stream = encode_write(entries)
     records = write_records(entries)
     assert [len(r) for r in records[:-1]] == [MAX_PAYLOAD_SIZE] * (len(records) - 1)
@@ -805,7 +809,7 @@ def test_a_record_of_another_type_in_the_audit_is_refused() -> None:
 
 def test_source_lsns_going_back_are_refused() -> None:
     m = _audited_medium()
-    entry = CheckRemovedEntry(1, "hot", "v")
+    entry = CheckRemovedEntry(1, "hot", "v", 1)
     _append_audit(m, *write_records([entry]))
     restart_tools.refuses(m, "out of order", checks=[_hot()])
 
@@ -834,7 +838,7 @@ def test_a_repeated_decision_is_refused() -> None:
 @pytest.mark.parametrize(
     "decision",
     [
-        CheckRemovedEntry(0, "hot", "v"),  # a closing of a removed check, no config
+        CheckRemovedEntry(0, "hot", "v", 1),  # a closing of a removed check, no config
         TransitionEntry(
             0, "hot", "v", Labels(()), OK, FIRING, 1, Cause.CONFIG, None, None
         ),  # an announcement, no config
@@ -1168,7 +1172,11 @@ def _patched(at: int, value: int) -> bytes:
         (AuditKind.TRANSITION, _patched(21, 9), "unknown drop reason"),
         (AuditKind.TRANSITION, _patched(11, STATE_CODE[FIRING]), "not as we write them"),
         (AuditKind.TRANSITION, bytes(_closing_body()[:15]), "truncated audit entry"),
-        (AuditKind.CHECK_REMOVED, encode_body(CheckRemovedEntry(0, "c", "v")) + b"x", "trailing"),
+        (
+            AuditKind.CHECK_REMOVED,
+            encode_body(CheckRemovedEntry(0, "c", "v", 1)) + b"x",
+            "trailing",
+        ),
         (AuditKind.SERIES_DROPPED_TTL, bytes(28), "not as we write them"),
         (AuditKind.SERIES_DROPPED_TTL, bytes(27), "bad TTL drop"),
         (99, b"x", "unknown audit kind"),
@@ -1979,6 +1987,37 @@ def test_a_definition_is_audited_with_its_bytes() -> None:
     assert encode_body(entry) == UP_DEFINED
     assert write_records([entry]) == [b"\0" + entry_of(4096, UP_DEFINED)]
     assert decode_body(14, UP_DEFINED, 4096) == entry
+
+
+def test_a_removal_is_audited_with_its_time() -> None:
+    from gregoreo.facts.domain.checks.definition import CheckRemoved
+
+    # The entry a config's closing has, whose time is that config's. The cause is not in it.
+    fact = CheckRemoved("up", "e1b2d5cd41b197ca", AT)
+    entry = encode_entry(Audited(4096, fact))
+    assert entry == CheckRemovedEntry(4096, "up", "e1b2d5cd41b197ca", AT)
+    assert encode_body(entry) == UP_REMOVED_ENTRY
+    assert write_records([entry]) == [b"\0" + entry_of(4096, UP_REMOVED_ENTRY, 1)]
+    assert decode_body(1, UP_REMOVED_ENTRY, 4096) == entry
+
+
+def test_a_closing_derived_again_at_a_later_start_keeps_its_config_s_time() -> None:
+    # A crash after the config was durable and before its audit write. The next start writes
+    # the entries again, and its own clock has nothing to do with when the check went.
+    m, clock = MemoryMedium(), Clock(1_000)
+    with store_on(m, clock, [_hot()]):
+        pass
+    m = m.crash()
+    whole = m.content(AUDIT)
+    clock.now = 2_000
+    with store_on(m, clock, []) as s:
+        written = _of(s, CheckRemovedEntry)
+    assert [(entry.check, entry.at) for entry in written] == [("hot", 2_000)]
+    m = m.crash()
+    m.replace(AUDIT, whole)
+    clock.now = 3_000
+    with store_on(m, clock, []) as s:
+        assert _of(s, CheckRemovedEntry) == written
 
 
 def test_an_audit_of_format_2_is_refused_by_its_number() -> None:
