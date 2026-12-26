@@ -33,7 +33,6 @@ import pytest
 
 from gregoreo.__main__ import main
 from gregoreo.facts.domain.audit import DeliveredEntry, DeliveryFailedEntry
-from gregoreo.query import open_live_shard
 from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.marbles import diagrams
 from gregoreo.query.application.page_parts import alert_href, check_href
@@ -41,6 +40,7 @@ from gregoreo.query.application.pages import check_page
 from tests.board_tools import Node, one, tree
 from tests.explain_store import Receipts, Switch, hot, shard_config
 from tests.page_tools import answered
+from tests.readers import open_live_shard
 from tests.sent_store import (
     closing_delivered,
     closing_on_its_way,
@@ -202,10 +202,11 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
             ["deliveries none"],
         ),
     ),
-    # a's, which was told. An LSN alone does not say whose notification waits.
+    # a's, which was told. An LSN alone does not say whose notification waits. A config opened
+    # both, and no sample: its page has no diagram to mark.
     "delivered, another of its LSN owed": (
         one_of_two_of_one_lsn_failed,
-        Said(SENT, "hot 2 firing 1 of 2 sent", None, [ALICE], ["●"], ["deliveries"]),
+        Said(SENT, "hot 2 firing 1 of 2 sent", None, [ALICE], [], ["deliveries"]),
     ),
     # A diagram begins at the last sample below the threshold: here, the resolving of the
     # episode before, which waits too.

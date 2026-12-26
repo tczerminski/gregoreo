@@ -35,6 +35,7 @@ from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.owed import NotOwed, Owed, audited
 from tests.audit_entries import (
     config,
+    defined,
     delivered,
     delivery,
     firing,
@@ -44,6 +45,7 @@ from tests.audit_entries import (
     removed,
     resolved,
 )
+from tests.check_facts import CPU_90
 from tests.page_tools import EVERY_KIND
 from tests.traced_memory import traced_peak
 
@@ -597,11 +599,23 @@ _PASSED_OVER: dict[type, AuditEntry] = {
 
 def test_every_other_kind_of_entry_is_asked_about() -> None:
     four = {TransitionEntry, CheckRemovedEntry, DeliveredEntry, CheckQuarantinedEntry}
-    assert _PASSED_OVER.keys() == set(get_args(AuditEntry.__value__)) - four
+    # A definition has a test of its own, below.
+    from gregoreo.facts.domain.audit import CheckDefinedEntry
+
+    asked = {*_PASSED_OVER, CheckDefinedEntry}
+    assert asked == set(get_args(AuditEntry.__value__)) - four
 
 
 @pytest.mark.parametrize("entry", [*_PASSED_OVER.values()], ids=lambda entry: type(entry).__name__)
 def test_an_entry_of_any_other_kind_changes_nothing(entry: AuditEntry) -> None:
+    _changes_nothing(entry)
+
+
+def test_a_definition_changes_nothing() -> None:
+    _changes_nothing(defined(20, CPU_90))
+
+
+def _changes_nothing(entry: AuditEntry) -> None:
     def never(told: TransitionEntry | CheckRemovedEntry) -> str:
         raise AssertionError(f"no notification to make of {told}")
 

@@ -9,6 +9,7 @@ gregoreo sends.
 import cProfile
 import json
 import shutil
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -17,10 +18,14 @@ import pytest
 
 from bench import ingest_profile
 from gregoreo.facts.domain import DomainEvent, SampleAppended
+from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.infrastructure import event_log
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest import open_store
 from gregoreo.ingest.application.store import TimeSeriesStore
-from tests.stores import disk_events
+from tests.disk_faults import CachingOps
+from tests.stores import disk_events, open_test_store
 
 
 def test_bodies_split_each_scrape_into_requests_of_the_asked_size() -> None:
@@ -279,3 +284,26 @@ def test_a_first_frame_that_the_port_can_hold_is_taken() -> None:
     frames = [_frame_by_labels(labels[n : n + size]) for n in range(0, len(labels), size)]
     assert max(frames) <= 8 + 262_144
     assert ingest_profile.parse(["--per-frame", str(size)]).per_frame == [size]
+
+
+# --- a sample beside the definitions ----------------------------------------------------
+
+
+@pytest.mark.parametrize("checks", [0, 1, 100])
+def test_a_sample_costs_what_it_cost_before_definitions(tmp_path: Path, checks: int) -> None:
+    # A definition costs its start a write, and a sample nothing: one write and one sync of
+    # the log a batch, whatever number of checks was defined. No sample here is of a series
+    # a check wants, as nothing is decided then and the audit has nothing to say.
+    ops = CachingOps(tmp_path / "data")
+    given = [Check(f"c{n:03}", {"job": f"j{n}"}, 1.0) for n in range(checks)]
+    with (
+        DiskMedium(ops.root, base_of, ops=ops) as medium,
+        open_test_store(medium, given, None, lambda: 1_000) as store,
+    ):
+        assert len(store.snapshot(1 << 40).definitions) == checks
+        store.append_batch([({"__name__": "m"}, 1, 0.5)])  # defines the series
+        opened = len(ops.calls)
+        for t in range(2, 12):
+            store.append_batch([({"__name__": "m"}, t, 0.5)])
+        calls = ops.calls[opened:]
+    assert Counter(calls) == {"fstat_size": 10, "write": 10, "fsync": 10}

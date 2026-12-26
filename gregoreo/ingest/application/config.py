@@ -47,6 +47,8 @@ from gregoreo.facts.domain.checks import (
     DecidingProjection,
     Duration,
     Samples,
+    canonical,
+    check_of,
 )
 from gregoreo.facts.domain.scraping import ScrapersConfig
 
@@ -330,7 +332,7 @@ def load_config(directory: str | Path) -> Config:
         ):
             raise ValueError(f"{path}: 'independent_by' has the wrong type")
         try:
-            return Check(
+            built = Check(
                 name,
                 matcher,
                 threshold,
@@ -339,7 +341,15 @@ def load_config(directory: str | Path) -> Config:
                 max_gap=max_gap,
                 independent_by=independent_by,
             )
-        # The check's own rules, e.g. a label listed twice in independent_by.
+            # The check of its canonical definition, so a file that loads is a
+            # definition the log may hold: `check_of` is stricter than `Check`
+            # (no empty name, no -0.0, at most 8 names in independent_by, at most
+            # 16,384 bytes). Options were the same rules a second time in this
+            # function, naming the file's key better, or the one validator every
+            # reader of a definition trusts (chosen, docs/adr/0085).
+            return check_of(canonical(built))
+        # The check's own rules, e.g. a label listed twice in independent_by,
+        # and the definition's.
         except ValueError as e:
             raise ValueError(f"{path}: {e}") from None
 

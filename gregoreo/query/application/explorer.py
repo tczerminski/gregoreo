@@ -1,5 +1,5 @@
 """The shard as a reader sees it: the audit followed into a `ShardView`, and the
-definitions a config gives (docs/adr/0031, 0032).
+definitions of its checks (docs/adr/0031, 0032, 0085).
 
 `gregoreo explain` and `query` each hold one. It writes nothing and takes no
 lock: its audit source reads audit.log read-only (AuditFollower over a
@@ -17,9 +17,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from gregoreo.facts.domain.audit import AuditEntry
-from gregoreo.facts.domain.checks import DecidingProjection
-from gregoreo.facts.domain.checks.check import Check
+from gregoreo.facts.domain.audit import AuditEntry, CheckDefinedEntry
+from gregoreo.query.application.definitions import ParsedDefinition, definition_in
 from gregoreo.query.domain.shard_view import ShardView
 
 
@@ -46,16 +45,6 @@ class AuditSource(Protocol):
     def poll(self, max_writes: int | None = None) -> list[AuditEntry]: ...
 
 
-class ConfiguredChecks(Protocol):
-    """The checks a config gives: what `ingest`'s `Config` has.
-
-    A read-only property, not a plain attribute: a protocol attribute is
-    read-write, which a frozen `Config` cannot satisfy."""
-
-    @property
-    def checks(self) -> Sequence[DecidingProjection]: ...
-
-
 @dataclass(frozen=True)
 class AuditRead:
     """Whole audit writes read and not applied yet: each entry with the offset of
@@ -65,34 +54,27 @@ class AuditRead:
     behind: bool
 
 
-def config_definitions(config: ConfiguredChecks | None) -> dict[str, Check.Definition]:
-    """Each check's identity (name@version) in `config` to its definition.
-    `definition()` is Check's, which every check a config builds is (one
-    kind of check, ADR 0066); the DecidingProjection protocol the config
-    holds doesn't name it, so the checks are taken as what they are. Options
-    were `definition()` on the protocol (a facts-wide contract for one
-    reader) or a cast (an unchecked claim); the filter keeps nothing out."""
-    checks = () if config is None else config.checks
-    return {check.identity: check.definition() for check in checks if isinstance(check, Check)}
-
-
 class Explorer:
-    """A `ShardView` kept up to date from `source`, and `config`'s definitions.
+    """A `ShardView` kept up to date from `source`, and the definitions it holds.
 
     `refresh` folds what was appended since the last one; `view` answers.
     `problem` is why following stopped (the source's), None while it follows:
     the view then holds what was whole before it, and nothing after.
     """
 
-    def __init__(self, source: AuditSource, config: ConfiguredChecks | None) -> None:
+    def __init__(self, source: AuditSource) -> None:
         self._source = source
         self.view = ShardView()
         self._caught_up = False
-        # identity -> definition, built once: the config is fixed for the
-        # reader's life, and a check's definition() is pure. Options were
-        # asking the config at each answer (a loop over every check per
-        # request) or this map.
-        self._definitions = config_definitions(config)
+        # identity -> definition, of every version there ever was: the audit is never
+        # deleted, so a check that is gone keeps its own. Options were the config beside
+        # the audit (a second source, which drifts from what decided), the newest snapshot
+        # (what is in force, not what was) or every definition folded (this,
+        # docs/adr/0085). Cost: all of them in memory, parsed: 10.7 MB for 10,000 of 243
+        # bytes, and of the largest size 171 MB for only 2,000, with 1,300 labels each
+        # (tracemalloc). Kept here and not in the view, which folds what happened: no row
+        # and no state of a check comes from its definition.
+        self._definitions: dict[str, ParsedDefinition] = {}
 
     @property
     def problem(self) -> str | None:
@@ -125,6 +107,8 @@ class Explorer:
         folded = []
         for entry, offset in read.entries:
             self.view.apply(entry, offset)
+            if isinstance(entry, CheckDefinedEntry):
+                self._definitions[entry.defined.identity] = definition_in(entry.defined)
             folded.append((self.view.position, entry))
         self._caught_up = not read.behind
         return folded
@@ -133,13 +117,14 @@ class Explorer:
         """`read`, then `apply`: the whole writes appended since the last read."""
         return self.apply(self.read(max_writes))
 
-    def definition(self, identity: str) -> Check.Definition | None:
-        """The definition of the config's check whose identity is `identity`
-        (name@version), None if the config has none (or there is no config).
+    def definition(self, identity: str) -> ParsedDefinition | None:
+        """The definition of the check whose identity is `identity` (name@version),
+        None if the audit read so far holds none. It may be of other semantics:
+        `interpreted` (definitions.py) tells.
 
         By identity, never by name: the version is the hash of the definition,
-        so a match is the definition that decided, and a config that drifted
-        (the same name, another definition) has no match. The evidence asks
+        so a match is the definition that decided, and another version of the
+        same name has no match. The evidence asks
         for every identity an episode names (each decision's, and the one a
         config change moved it to) and keeps the answers in its per-identity
         `definitions` map, each with its source or a note saying it is not

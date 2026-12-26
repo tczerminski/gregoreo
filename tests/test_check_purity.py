@@ -203,6 +203,11 @@ def test_the_scan_follows_the_domain_modules_a_check_imports() -> None:
     assert "gregoreo.facts.domain.series" in _scanned()
 
 
+def test_the_validator_of_a_definition_is_held_to_the_contract_too() -> None:
+    # A replay runs it on what the log holds: it may ask nothing of the world either.
+    assert "gregoreo.facts.domain.checks.definition" in _scanned()
+
+
 # --- the scanner on its own ---------------------------------------------------
 
 

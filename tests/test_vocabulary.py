@@ -50,7 +50,6 @@ import pytest
 from gregoreo.facts.domain.checks import SeriesPhase
 from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.checks.check import Check
-from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.static_files import DIRECTORY
 from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.page_parts import alert_href, check_href
@@ -59,6 +58,7 @@ from tests.board_tools import Node, badges, css_blocks, one, tree
 from tests.explain_store import WALL, A, B, NanBuggy, Receipts, hot, shard_config, warm
 from tests.marble import PHASE_WORDS as MARBLE_PHASES
 from tests.page_tools import answered
+from tests.readers import open_live_shard
 from tests.stores import open_disk_store
 from tests.test_status_board import Board, board, under_quarantine  # noqa: F401  (the board's module fixture)
 

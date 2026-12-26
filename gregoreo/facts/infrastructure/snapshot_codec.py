@@ -20,7 +20,7 @@ detecting damage inside one; this owns the whole.
 
 Body: LSN, CONFIG, CHECKS, LAST_TIMESTAMPS (each with its series'
 newest sample, if held), OPEN_ALERTS, OWED, SCRAPERS_CONFIG, SCRAPING_LEADERS,
-PROBLEMS, MANIFEST. Every collection is a u32 count and its items, written
+PROBLEMS, MANIFEST, DEFINITIONS. Every collection is a u32 count and its items, written
 sorted (owed: in the order of sending; the manifest: oldest segment first), and
 the decoder refuses anything unsorted or duplicated, so decoding is exact:
 what decodes encodes back to the same payloads.
@@ -34,6 +34,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from gregoreo.facts.domain import (
+    CheckDefined,
     CheckQuarantined,
     ConfigApplied,
     DeliveryFailed,
@@ -56,6 +57,11 @@ from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.problems import Opening
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.facts.infrastructure.check_fact_codec import (
+    check_definitions,
+    decode_check_defined,
+    encode_check_defined,
+)
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     decode_delivery_failed,
@@ -79,7 +85,8 @@ from gregoreo.facts.infrastructure.wire import (
 # running window (checks/series_phase_machine.py), 6 since a check's decisions are
 # entries of their sample's EVENTS record (decision_codec.py), 7 since a
 # Delivered names its notifications: record type 28, here no position after the
-# LSN, and what is owed in the order of sending (docs/adr/0082). 5 and 6
+# LSN, and what is owed in the order of sending (docs/adr/0082), 8 since the
+# definitions section (docs/adr/0085). 5 and 6
 # change no section of this codec: a check's state is bytes its own codec
 # writes inside the check section. Why bump on every format change, these two
 # included: an older snapshot is then refused by its number, plainly.
@@ -93,7 +100,7 @@ from gregoreo.facts.infrastructure.wire import (
 # second number for one job. No reader of an older version is kept (no
 # legacy formats, the project's rule); nothing is deployed, so no log with
 # one is meant to exist.
-_VERSION = 7
+_VERSION = 8
 _HEAD = struct.Struct("<BQI")  # VERSION|BODY_LENGTH|BODY_CRC32
 _COUNT = struct.Struct("<I")
 _FLAG = struct.Struct("<B")
@@ -133,7 +140,7 @@ _ALERT = struct.Struct("<BBBqQQBd")
 # or a snapshot. Options were a layout of the problem's own (a second
 # encoding of the same fact, to keep in step with the first) or this.
 _PROBLEM = struct.Struct("<QBI")
-# MANIFEST, the last section: COUNT, then per closed segment, oldest first and
+# MANIFEST: COUNT, then per closed segment, oldest first and
 # contiguous (one's END the next's START), START|END|CHAIN_HASH|FORM|
 # PHYSICAL_HASH|HAS_NEWEST|NEWEST|SIZE. FORM 0 is a `.seg`, 1 a `.col`
 # (docs/adr/0040). A `.seg` has no physical hash: 32 zero bytes. No newest
@@ -151,6 +158,10 @@ _PROBLEM = struct.Struct("<QBI")
 _MANIFEST_ENTRY = struct.Struct("<QQ32sB32sBQQ")
 _SEG_FORM, _COL_FORM = 0, 1
 _NO_HASH = bytes(32)
+# DEFINITIONS, the last section: COUNT, then per definition in force, ascending by
+# identity: LSN u64 (of its record) | LENGTH u32, then the payload its CHECK_DEFINED
+# record holds, as a problem's fact is held. The identity is read from the definition.
+_DEFINITION = struct.Struct("<QI")
 _ALERT_KIND, _REMOVED_KIND = 0, 1
 _ZERO = struct.pack("<d", 0.0)
 
@@ -270,7 +281,11 @@ def encode(snapshot: Snapshot) -> list[bytes]:
             raise ValueError(
                 f"manifest ends after its snapshot: {snapshot.manifest[-1].end} > {snapshot.lsn}"
             )
-        parts.append(encode_manifest(snapshot.manifest))
+        parts += [encode_manifest(snapshot.manifest), _COUNT.pack(len(snapshot.definitions))]
+        check_definitions(snapshot)
+        for _, defined in sorted(snapshot.definitions.items()):
+            payload = encode_check_defined(defined.event)
+            parts += [_DEFINITION.pack(defined.lsn, len(payload)), payload]
         return b"".join(parts)
 
     try:
@@ -382,6 +397,10 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
             case _:
                 raise WALCorrupted(f"unknown problem record type {rtype} in a snapshot")
 
+    def _decode_definition() -> Recorded[CheckDefined]:
+        written, length = r.unpack(_DEFINITION)
+        return Recorded(written, decode_check_defined(r.raw(length)))
+
     # The body, in the order `encode` wrote it.
     (lsn,) = r.unpack(_I64)
     config = _decode_config()
@@ -451,6 +470,9 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     manifest = _decode_manifest(r)
     if manifest and manifest[-1].end > lsn:
         raise WALCorrupted(f"manifest ends after its snapshot: {manifest[-1].end} > {lsn}")
+    defined = r.items(_decode_definition)
+    _strictly_ascending([entry.event.identity for entry in defined], "definitions")
+    definitions = {entry.event.identity: entry for entry in defined}
     snapshot = Snapshot(
         lsn,
         dict(checks),
@@ -463,7 +485,12 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
         tuple(problems),
         {SeriesId(series_id): held for series_id, _, held in timestamps if held is not None},
         manifest,
+        definitions,
     )
+    try:
+        check_definitions(snapshot)
+    except ValueError as error:
+        raise WALCorrupted(str(error)) from None
     if r.pos != len(stream):
         raise WALCorrupted("trailing bytes in snapshot")
     return snapshot
@@ -510,7 +537,7 @@ def encode_manifest(entries: Sequence[ManifestEntry]) -> bytes:
     """The MANIFEST section; ValueError for entries `decode_manifest` would refuse.
 
     Public, with `decode_manifest`, so the section can be fuzzed on its own;
-    `encode` writes it as the snapshot's last section.
+    `encode` writes it as a section of the snapshot.
     """
     for older, newer in itertools.pairwise(entries):
         if older.end != newer.start:

@@ -237,12 +237,20 @@ flowchart LR
 
 Config comes from the user's repo and is applied at start (ADR 0026). A
 check's identity is `name@hash`, so a changed check is a new identity.
+What each one is goes to the log as a `CheckDefined`, its whole definition
+(ADR 0085), before the `ConfigApplied` that lists the check. Definitions and
+removals through the ingest port are planned.
 
 ```mermaid
 flowchart LR
   dev([developer: commit to the config repo]):::actor --> start[start with a config]:::command
   start --> store[TimeSeriesStore]:::aggregate
   store --> applied[ConfigApplied]:::event
+  store --> defines{{"a configured check whose definition is not held → define it, before the ConfigApplied"}}:::policy
+  defines --> defined[CheckDefined]:::event
+  client([client of the ingest port]):::planned -.-> define[define a check, remove a check]:::planned
+  define -.-> defined
+  define -.-> removal[a check's removal, as a fact]:::planned
   applied --> gone{{"identity gone, or open but not configured → close all its alerts"}}:::policy
   gone --> removed[CheckRemoved]:::event
   applied --> came{{"new identity → warm up on the retained log, announce what fires"}}:::policy
@@ -287,7 +295,8 @@ flowchart LR
 
 Everything here happens at a roll, after the new segment's snapshot is
 durable (ADR 0027, 0029, 0030). The snapshot carries each series' newest
-sample and the manifest of the closed segments (ADR 0042). The registry
+sample and the manifest of the closed segments (ADR 0042), and the
+definitions in force (ADR 0085). The registry
 rolls first, then retention runs; the order inside one pass is the order
 of the policies below, top to bottom. Every deletion is a
 `RetentionForced` before its file goes, for the TTL as for the disk limit,
@@ -296,7 +305,8 @@ and it removes the oldest segment from the manifest.
 ```mermaid
 flowchart LR
   full{{"active segment full → roll"}}:::policy --> roll[roll]:::command
-  roll --> snap[snapshot: newest samples, manifest]:::read
+  roll --> snap[snapshot: newest samples, manifest, definitions in force]:::read
+  roll --> forget{{"a definition no config lists → forget it"}}:::policy
   roll --> registry[SeriesRegistry]:::aggregate
   registry --> position{{"a segment began → each series drops its samples older than the new hot tail, keeps its newest"}}:::policy
   roll --> log[LogWriter]:::aggregate
@@ -369,7 +379,7 @@ Every domain event except raw data outlives retention in `audit.log`:
 decisions with what decided them (the sample's labels and value, or the
 drop's reason and note), config changes, removed checks, drops, forced
 deletions, compactions (`SegmentCompacted`), deliveries, scraping leader changes with the sample that caused each
-(its stored labels and value), scrapers' configs, problem facts (a quarantine, delivery failed and
+(its stored labels and value), scrapers' configs, checks' definitions, problem facts (a quarantine, delivery failed and
 restored), and every
 event added later (`Escalated`, once it
 exists, is in by default). The store writes it after the WAL, synced,
@@ -392,7 +402,7 @@ Its progress comes back to `ingest` as a fact, and retention waits for it.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · ScrapingLeaderChanged · ScrapersConfigApplied · CheckQuarantined · DeliveryFailed · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
+  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · ScrapingLeaderChanged · ScrapersConfigApplied · CheckQuarantined · DeliveryFailed · DeliveryRestored · CheckDefined]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
   escalated[Escalated]:::planned --> keep
   decided[SeriesPhaseChanged · AlertChanged, recorded in the WAL: a PhaseEntry, audit kind 13, and the alert's TransitionEntry, at the sample's LSN]:::event --> keep
   keep --> auditlog[LogWriter: audit.log]:::aggregate
@@ -462,7 +472,8 @@ Recovery (ADR 0038, 0042) reads the hot tail twice (the newest closed
 segment and the active one), checks every older segment against the
 manifest without reading it, repairs the medium once nothing can refuse it
 any more, and only then writes: first what replay owes the audit and
-retention, then the missing facts, then this start's configs, then a
+retention, then the missing facts, then the scrapers' config, the definitions
+not held and the `ConfigApplied`, each only if there is something to say, then a
 `DeliveryRestored` if a delivery problem is open and nothing is owed, with no
 roll (`TimeSeriesStore.__init__`, in this order).
 `gregoreo verify` reads everything a start skips, read-only, beside `ingest`:
@@ -478,7 +489,8 @@ flowchart LR
   live --> settle[settle the checks, audit catch-up, a RetentionForced's deletes, evict past the TTL]:::command
   settle --> missing{{"a quarantined check with no fact in force at its L, also one that raised in warm-up or did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
   missing --> scrapersconfig[ScrapersConfigApplied, if the scrapers' config changed]:::event
-  scrapersconfig --> config[ConfigApplied, if the identities changed or something must close]:::event
+  scrapersconfig --> defined[CheckDefined, for each configured check whose definition is not held]:::event
+  defined --> config[ConfigApplied, if the identities changed or something must close]:::event
   config --> restored{{"nothing owed and a delivery problem open → append DeliveryRestored; no roll"}}:::policy
   operator([operator]):::actor --> verify[gregoreo verify: the full read, read-only, every segment, chain, .col hash, catalog, snapshots]:::command
   verify --> verdict{{"0 checks out; 65 a mismatch naming the segment; the log moved under it → read again"}}:::policy
@@ -531,13 +543,21 @@ That the oldest notification owed is overdue is none either: `query`'s own
 `OwedWatch` judges it, as the gateway's does for `/status` (section 8), and
 only the status page and the stream say it (ADR 0084).
 
+The rule of a check comes from the facts as well: the `Explorer` keeps the
+definition of each `CheckDefined` by identity, those of changed and removed
+checks included, and `query` takes no config (ADR 0085). A definition of other
+semantics is shown and not `interpreted`: no rule, threshold or diagram is
+derived from it. A `CheckDefined` changes no state in the `ShardView`: a check is
+listed once a `ConfigApplied` names it.
+
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailed · DeliveryRestored · ScrapingLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted]:::event --> auditlog[audit.log, written by ingest]:::aggregate
+  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailed · DeliveryRestored · ScrapingLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted · CheckDefined]:::event --> auditlog[audit.log, written by ingest]:::aggregate
   auditlog --> follower[AuditFollower: whole writes, by offset, read-only]:::read
   second{{"second look: damage believed when seen again at the same place, then problem; an OSError never (a doubt, retried every poll)"}}:::policy --> follower
   follower --> view[ShardView: checks live, quarantined, dead; episodes; deliveries; Owed; Problems; timeline]:::read
-  view --> explorer[Explorer: the view, plus definitions from a matching config]:::read
+  view --> explorer[Explorer: the view, plus each CheckDefined's definition by identity]:::read
+  semantics{{"interpreted: a definition of other semantics → shown as stored, no rule derived from it"}}:::policy --> explorer
   wal[WAL: segments + catalog]:::aggregate --> logf[LogFollower: active segment and catalog, by offset, read-only]:::read
   logf --> cache[SeriesCache: hot tail in memory, older segments in an LRU]:::read
   doubt{{"a series poll in doubt → a chart says the last poll could not read the log, not no series; a held series answers with a note"}}:::policy --> cache

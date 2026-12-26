@@ -64,6 +64,7 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.base import AlertTransition
 from gregoreo.facts.domain.checks.decisions import Decision
+from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 from gregoreo.facts.domain.events import DomainEvent
@@ -91,6 +92,7 @@ from tests.stores import (
 from tests.test_drop_series import store_on
 from tests.test_quarantine import copy_of, files_of
 from tests.test_retention import Clock
+from tests.wide_check import WideCheck
 
 CPU = {"__name__": "cpu"}
 OK, PENDING, FIRING, RESOLVING = (
@@ -438,7 +440,7 @@ def test_a_unit_too_big_for_a_record_refuses_the_sample() -> None:
     big = {**CPU, **{name: "v" * 250 for name in names}}
 
     def check() -> Check:
-        return Check("big", CPU, 50.0, independent_by=names)
+        return WideCheck("big", CPU, 50.0, independent_by=names)
 
     batch = [(big, 1, 99.0), (big, 2, 10.0), (host("a"), 1, 99.0)]
     m, twin = MemoryMedium(), MemoryMedium()
@@ -622,7 +624,7 @@ def _decisions_by_sample(m: MemoryMedium) -> list[tuple[Labels, float, list[Any]
             _WIDE,
             lambda: [
                 RaisesWhenDeciding("fragile", CPU, 50.0),
-                Check("wide", CPU, 50.0, independent_by=_WIDE_NAMES),
+                WideCheck("wide", CPU, 50.0, independent_by=_WIDE_NAMES),
             ],
         ),
     ],
@@ -853,7 +855,7 @@ def test_an_alert_change_without_its_phase_change_is_refused_with_its_sample() -
         assert s.quarantined == ()
         assert two.snapshot() == before
         assert s.owed == ()
-    assert [type(e.event) for e in _log(m)] == [ConfigApplied]
+    assert [type(e.event) for e in _log(m)] == [CheckDefined, ConfigApplied]
 
 
 class _Plain:

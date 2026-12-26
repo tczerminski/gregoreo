@@ -50,6 +50,9 @@ The ceilings:
   a store's reads: over the new-module bound,
   because the replay is one pass whose checks share its state, and closures
   of it (ADR 0066); about half of it is comments and docstrings;
+- `snapshot_codec.py`: 665: the 629 it had, over the new-module bound as one codec of
+  one body, and 36 for the definitions in force: their section, written and read by
+  closures of `encode` and `decode`;
 - `audit_log.py`: 600, the new-module bound, once the scanner moved to
   `gregoreo/facts/infrastructure/audit_scanner.py` and the codec to
   `gregoreo/facts/infrastructure/audit_codec.py` (it had reached 806);
@@ -62,6 +65,8 @@ The ceilings:
   added to the view next needs a split first;
 - every module of `gregoreo/` added with check decisions recorded in the
   WAL (ADR 0049), listed by name: 600 each;
+- `definition.py`, a check's canonical definition and its validator, and
+  `check_fact_codec.py`, the bytes of the fact that holds one: 600 each;
 - the modules the helpers around the log's class moved to (the segments, the
   catalog, the checks of a log as it is read, its opening, the check of its
   files), listed by name: 600 each;
@@ -71,6 +76,7 @@ The ceilings:
   oldest has been, listed by name: 600 each;
 - `board_watch.py`, that second machine as `query` keeps it for its board, and
   `banners.py`, the banners cut out of `fragments.py`: 600 each;
+- `marble_fold.py`, the fold of a diagram cut out of `marbles.py`: 600;
 - every module of `deliver`'s hexagon (ADR 0065), listed by name: 600 each;
 - every module of the gateway's hexagon, listed by name: 600 each.
 """
@@ -89,6 +95,7 @@ SPLIT_DUE = {
     "gregoreo/ingest/infrastructure/log_writer.py": 909 + 58 + 3,
     "gregoreo/facts/infrastructure/log_reader.py": 769,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
+    "gregoreo/facts/infrastructure/snapshot_codec.py": 665,
     # The series' state of the one kind of check, held at the size it had
     # when it moved to a module of its own.
     "gregoreo/facts/domain/checks/series_state.py": 161,
@@ -107,10 +114,12 @@ NEW_MODULES = [
     "gregoreo/facts/domain/checks/check.py",
     "gregoreo/facts/domain/checks/series_phase_machine.py",
     "gregoreo/facts/domain/checks/decisions.py",
+    "gregoreo/facts/domain/checks/definition.py",
     "gregoreo/facts/domain/checks/kinds.py",
     "gregoreo/facts/domain/checks/phases.py",
     "gregoreo/facts/infrastructure/audit_codec.py",
     "gregoreo/facts/infrastructure/audit_scanner.py",
+    "gregoreo/facts/infrastructure/check_fact_codec.py",
     "gregoreo/facts/infrastructure/decision_codec.py",
     "gregoreo/facts/infrastructure/phase_entry_codec.py",
     "gregoreo/facts/infrastructure/wire.py",
@@ -128,6 +137,8 @@ NEW_MODULES = [
     "gregoreo/query/application/board_watch.py",
     # The status page's banners, moved out of `fragments.py`.
     "gregoreo/query/application/banners.py",
+    # The fold of a marble diagram, moved out of `marbles.py`.
+    "gregoreo/query/application/marble_fold.py",
     # deliver's hexagon (ADR 0065).
     "gregoreo/deliver/domain/audit_position.py",
     "gregoreo/deliver/domain/lifecycle.py",

@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from gregoreo.facts.domain import (
+    CheckDefined,
     CheckQuarantined,
     CompactionFailed,
     ConfigApplied,
@@ -63,6 +64,7 @@ from gregoreo.ingest.application.deciding import (
     mismatched,
     wants,
 )
+from gregoreo.ingest.application.definitions import HeldDefinitions
 from gregoreo.ingest.application.ports import EventLog, Log, ReadableLog, Segment
 from gregoreo.ingest.domain.registry import RecordScratchpad, SeriesRegistry, UnknownSeries
 
@@ -245,6 +247,7 @@ class TimeSeriesStore:
         names = [c.name for c in self._checks]
         if duplicates := sorted({n for n in names if names.count(n) > 1}):
             raise ValueError(f"duplicate check names: {', '.join(duplicates)}")
+        self._definitions = HeldDefinitions(c for c in self._checks if isinstance(c, Check))
         self._quarantined: list[Quarantine] = []
         # Replaying the log, or running live: only live may append (the
         # replay loop never does). An explicit mode, set where the replay
@@ -328,6 +331,9 @@ class TimeSeriesStore:
         # be obeyed or shown on replay: a fact for an identity outside it is a
         # no-op (see _prepass), its check is not here to quarantine.
         self._configured = frozenset(configured)
+        if self._writer is not None:
+            # Refused at its turn, it would be so after its definitions are written (ADR 0085).
+            self._writer.check_fits(ConfigApplied(config_sha, configured, 0))
 
         def _prepass() -> tuple[list[CheckQuarantined], set[str], set[str], dict[str, int]]:
             """Before replay: the quarantine facts in force, of configured identities,
@@ -451,7 +457,7 @@ class TimeSeriesStore:
             while crossed < len(starts) and (lsn is None or lsn >= starts[crossed]):
                 at = starts[crossed]
                 if crossed:
-                    self._registry.roll(at)
+                    self._rolled(at)
                 else:
                     first = self._log.first_snapshot()
                     # The port's contract: a log with segments gives their first
@@ -754,6 +760,7 @@ class TimeSeriesStore:
         self._scraping_leaders = ScrapingLeaders(None)
         if (first := self._log.first_snapshot()) is not None:
             self._scraping_leaders.restore(first.scraping_leaders, first.scrapers_config)
+            self._definitions.restore(first)
         # docs/adr/0027. With a snapshot at LSN L, everything before L is
         # replayed only for what the snapshot doesn't hold: the registry,
         # projections that aren't checks, and checks it has no section for
@@ -954,6 +961,14 @@ class TimeSeriesStore:
             [entry] = writer.append(applied)
             self._dispatch(entry)
             self._audit([Audited(entry.lsn, applied)])
+
+        # docs/adr/0085. Before the config that lists them, each a record of its own: a
+        # crash in between leaves a definition no config lists, never the other way.
+        for definition in self._definitions.missing():
+            defined = CheckDefined.of(definition, self._clock())
+            [entry] = writer.append(defined)
+            self._dispatch(entry)
+            self._audit([Audited(entry.lsn, defined)])
 
         # Written whenever the set differs, so also on the first start with
         # checks and when the last check goes; two empty sets are equal, so a
@@ -1262,26 +1277,25 @@ class TimeSeriesStore:
             self._registry.evict_before(cutoff)
 
         log = self._writable()
-        # docs/adr/0027. Every batch ends here and a start does not (ADR 0042),
-        # so a segment that filled up rolls once, between batches, live and after
-        # a restart alike. A report of deliveries does not roll: what it
-        # fills, the next batch rolls.
-        #
-        # docs/adr/0029. Retention right after a roll: the new segment's
-        # snapshot is durable, so nothing before it is needed to start, and
-        # a roll is the only moment a segment can become deletable (only
-        # closed ones are). Options were a timer (a thread, which the store
-        # has none of, and a pass while a batch is half applied) or this.
-        rolled = log.roll(self.snapshot)
-        if rolled:
-            # Eviction by position (docs/adr/0042, "Memory is the hot tail"):
-            # memory is the hot tail, which this roll moved. Before
-            # retention, as replay does it before the facts this segment
-            # will hold: retention's deletion facts then trim a registry
-            # whose marks already name the new hot tail, live and on replay.
-            self._registry.roll(log.segments()[-1].start)
-        if rolled and self._retention is not None:
-            _retain(self._retention)
+        # docs/adr/0027. Every batch ends here and a start does not (ADR 0042), so a segment that
+        # filled up rolls once, between batches, live and after a restart alike. A report of
+        # deliveries does not roll: what it fills, the next batch rolls.
+        if log.roll(self.snapshot):
+            # Before retention, as on replay it is before the facts this segment will hold: those
+            # of retention's deletions then trim a registry whose marks name the new hot tail.
+            self._rolled(log.segments()[-1].start)
+            # docs/adr/0029. Retention right after a roll: the new segment's snapshot is durable,
+            # so nothing before it is needed to start, and a roll is the only moment a segment
+            # can become deletable (only closed ones are). Options were a timer (a thread, which
+            # the store has none of, and a pass while a batch is half applied) or this.
+            if self._retention is not None:
+                _retain(self._retention)
+
+    def _rolled(self, start: int) -> None:
+        """Segment `start` begins, live or on replay: memory is the hot tail, which moved
+        (docs/adr/0042), and a definition no config lists is forgotten (docs/adr/0085)."""
+        self._registry.roll(start)
+        self._definitions.rolled()
 
     def snapshot(self, lsn: int) -> Snapshot:
         """The state now, for a segment starting at `lsn` (see EventLog.roll).
@@ -1309,6 +1323,7 @@ class TimeSeriesStore:
             # A start that replays from here holds each series' newest from
             # these (SeriesRegistry.restore_newest), as live holds it.
             newest_samples=self._registry.newest_samples(),
+            definitions=self._definitions.table(),
         )
 
     def report_delivered(self, reports: Sequence[ReportedDelivery]) -> list[tuple[int, Exception]]:
@@ -1876,6 +1891,7 @@ class TimeSeriesStore:
                     | DeliveryRestored()
                     | SeriesPhaseChanged()
                     | AlertChanged()
+                    | CheckDefined()
                 ) if is_observer(projection) or isinstance(projection, DecidingProjection):
                     continue  # as live: to plain projections only, never to a check
                 case SeriesPhaseChanged() | AlertChanged() if inert(
@@ -1915,8 +1931,8 @@ class TimeSeriesStore:
     def _dispatch(self, entry: Recorded[DomainEvent]) -> None:
         def _bystanders() -> list[Projection]:
             """The projections a fact about the store itself goes to (a problem fact, a
-            SegmentCompacted): every one that is neither an Observer nor a check."""
-            # One list for both cases in _dispatch, so they can't drift apart.
+            SegmentCompacted, a CheckDefined): every one that is neither an Observer nor a check."""
+            # One list for every such case in _dispatch, so they can't drift apart.
             # Checks are excluded by id as well, not only as Observers: every
             # check is one today, but "never to a check" should not rest on that.
             return [
@@ -2078,18 +2094,27 @@ class TimeSeriesStore:
                 # not a check (this, as the problem facts above): the same
                 # set live and on replay, since both come here.
                 _apply_to(_bystanders())
-            # No case for "none of these": the fourteen are every kind of
+            case CheckDefined() as defined:
+                self._definitions.apply(defined, entry.lsn)
+                # docs/adr/0085. Never to a check, as the problem facts above:
+                # it would ignore the fact and be touched, so drained, for
+                # nothing. It decides by samples and series alone, and is told
+                # the same live and on replay.
+                _apply_to(_bystanders())
+            # No case for "none of these": the fifteen are every kind of
             # DomainEvent, the union every caller is typed against, and
             # every event comes from the log's decoders or the store's own
             # writes, which make nothing else. (The registry, which ran
             # first, ignores what it doesn't know: it guards nothing here.)
             case (
                 ConfigApplied() | RetentionForced()
-            ):  # pragma: no branch (the fourteen kinds are every event)
+            ):  # pragma: no branch (the fifteen kinds are every event)
                 # To every projection: rare (once per config change, once
                 # per forced deletion), and facts an audit projection may want.
                 # A config closes the quarantine of an identity it drops.
                 self._problems.apply(entry)
+                if isinstance(entry.event, ConfigApplied):
+                    self._definitions.apply(entry.event, entry.lsn)
                 _apply_to(list(self._projections))
 
     def _quarantine(

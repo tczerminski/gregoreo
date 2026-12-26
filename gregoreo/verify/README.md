@@ -24,6 +24,10 @@ through a `LogReader(full_read=True)` under a store that takes no writes, the
 layout through a local `LogReader`. No lock, no sync, no file created or
 deleted. So it runs beside `ingest`. It writes one line to stdout or stderr.
 
+The checks' definitions it compares are in the log (ADR
+[0085](../../docs/adr/0085-a-checks-definition-is-a-fact.md)). `--config` is only for
+restoring the checks' saved state in the newest snapshot.
+
 ## Ports and adapters
 
 None of its own: the command is wired in `gregoreo/__main__.py`. The

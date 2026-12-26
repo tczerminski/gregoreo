@@ -6,7 +6,9 @@
   start reads the hot tail; the oldest replayed `PREV_HASH` is checked);
   amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md) (what is owed,
   and no delivery position);
-  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): no round before the roll
+  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): no round before the roll;
+  amended 2026-12-25 by [0085](0085-a-checks-definition-is-a-fact.md): a section with the
+  definitions in force
 - Date: 2026-12-10
 - Refines: [0025](0025-segments-and-series-catalog.md) (what a segment
   holds, when it rolls, how recovery reads it)

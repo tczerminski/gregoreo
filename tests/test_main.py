@@ -549,15 +549,14 @@ def test_ingest_exits_65_on_a_catalog_that_lost_an_older_segment_s_drop(
     assert contents(data) == before
 
 
-@pytest.mark.parametrize("command", [["verify"], ["explain", "hot"], ["query", "--port", "0"]])
-def test_every_reader_refuses_the_settings_file_s_former_name_as_ingest_does(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path, command: list[str]
+def test_verify_refuses_the_settings_file_s_former_name_as_ingest_does(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
 ) -> None:
     _written(data)
     before, listed = contents(data), tree(data)
     former = config / "tenant.json"
     former.write_text("{}")
-    err = refused(capsys, [*command, "--config", str(config), "--data", str(data)])
+    err = refused(capsys, ["verify", "--config", str(config), "--data", str(data)])
     assert err == f"config directory {config}: {former}: was renamed, use 'shard.json'\n"
     assert contents(data) == before
     assert tree(data) == listed

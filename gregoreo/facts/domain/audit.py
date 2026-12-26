@@ -19,6 +19,7 @@ import math
 from dataclasses import dataclass, field
 
 from gregoreo.facts.domain.checks.base import Alert, AlertTransition, Cause, CheckRemoved
+from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window, check_window, edge_of
 from gregoreo.facts.domain.delivery import Delivered
 from gregoreo.facts.domain.events import (
@@ -332,6 +333,18 @@ class DeliveryRestoredEntry:
     fact: DeliveryRestored
 
 
+@dataclass(frozen=True, slots=True)
+class CheckDefinedEntry:
+    """A check was defined (docs/adr/0085): its identity and its whole definition.
+
+    The audit is never deleted, so the rule behind each decision it holds can be
+    read long after retention took the segment that defined it.
+    """
+
+    lsn: int
+    defined: CheckDefined
+
+
 type AuditEntry = (
     TransitionEntry
     | PhaseEntry
@@ -347,4 +360,5 @@ type AuditEntry = (
     | CheckQuarantinedEntry
     | DeliveryFailedEntry
     | DeliveryRestoredEntry
+    | CheckDefinedEntry
 )

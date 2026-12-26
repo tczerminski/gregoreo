@@ -227,8 +227,8 @@ def three_seconds_in(tmp_path_factory: pytest.TempPathFactory) -> Board.Alert:
     10:40:09. The chart ends half the episode after it, at 10:40:12. The
     start's label and the opening's would cross at the least width (672
     px), so the two are one tick, on the wide chart and on the phone."""
-    from gregoreo.query import open_live_shard
     from tests.explain_store import WALL, A, Receipts, hot, shard_config
+    from tests.readers import open_live_shard
     from tests.stores import open_disk_store
     from tests.test_status_board import Board
 
@@ -293,8 +293,8 @@ def over_midnight(tmp_path_factory: pytest.TempPathFactory) -> Board.Alert:
     00:05:20. The spacing leaves each label room at the least width (672 px
     of a 720 px screen): the start's and the opening's, dated, 33 px apart,
     the resolve's and the end's 9 px or more, with a clock word on the end's."""
-    from gregoreo.query import open_live_shard
     from tests.explain_store import WALL, A, Receipts, hot, shard_config
+    from tests.readers import open_live_shard
     from tests.stores import open_disk_store
     from tests.test_status_board import Board
 

@@ -26,7 +26,7 @@ import pytest
 
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.checks import Check
-from gregoreo.query import open_live_shard
+from gregoreo.ingest.application.config import Config
 from gregoreo.query.adapters.http.query_http import (
     Reply,
     Stream,
@@ -34,11 +34,11 @@ from gregoreo.query.adapters.http.query_http import (
     serve_query,
     sse_frame,
 )
-from gregoreo.query.application.explorer import ConfiguredChecks
 from gregoreo.query.application.live_shard import UNKNOWN, Event, LiveShard, event_id
 from gregoreo.query.domain.episodes import group_key
 from tests.explain_store import WALL, A, Receipts
 from tests.page_tools import answered
+from tests.readers import open_live_shard
 from tests.serving import WAIT
 from tests.stores import open_disk_store
 from tests.test_live_shard import KEEPALIVE, audit_writer, fired, lsns_of, restored, wait_until
@@ -57,7 +57,7 @@ def tree(path: Path) -> list[tuple[str, int, int]]:
 @contextmanager
 def serving(
     data: Path,
-    config: ConfiguredChecks | None = None,
+    config: Config | None = None,
     *,
     live_options: LiveShard.Options | None = None,
     **options: Any,

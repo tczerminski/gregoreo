@@ -12,6 +12,7 @@ page_parts.py's parts.
 import json
 from collections.abc import Collection
 
+from gregoreo.query.application.definitions import interpreted
 from gregoreo.query.application.evidence import (
     DefinitionEntry,
     DeliveryRow,
@@ -28,6 +29,7 @@ from gregoreo.query.application.page_parts import (
     firing_html,
     icon,
     screen_text,
+    threshold_text,
     time_html,
     timeline_href,
 )
@@ -48,28 +50,29 @@ def episode_badges(evidence: EvidenceAnswer) -> str:
 
 def opening_threshold(evidence: EvidenceAnswer) -> float | None:
     entry = evidence["definitions"].get(evidence["opened"]["identity"])
-    definition = None if entry is None else entry["definition"]
+    definition = interpreted(None if entry is None else entry["definition"])
     value = None if definition is None else definition.get("threshold")
     return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
 
 def definition_html(entry: DefinitionEntry) -> str:
-    """A definition's JSON, or the note saying why none is recorded."""
+    """A definition's JSON, with the note under it when it is of other semantics, or the
+    note alone, saying that none is recorded."""
     if entry["definition"] is None:
         return f'<p class="note" data-empty="">{esc(entry["note"])}</p>'
     text = json.dumps(entry["definition"], indent=2, ensure_ascii=False)
-    return f"<pre>{esc(text)}</pre>"
+    note = "" if entry["note"] is None else f'<p class="note">{esc(entry["note"])}</p>'
+    return f"<pre>{esc(text)}</pre>{note}"
 
 
 def identity_title(identity: str, entry: DefinitionEntry) -> str:
-    """An identity line's tooltip: the whole identity, and where its definition
-    came from when one is recorded (`hot@7f64… · definition from the config`).
+    """An identity line's tooltip: the whole identity, and where the check is
+    defined when its definition is recorded (`hot@7f64… · definition from the config`).
 
     Why in the tooltip and not on a line under the JSON: every definition
-    comes from the config today, so a line saying "config" under each said
-    nothing a reader needed. The evidence answer keeps `source`; once the
-    audit records definitions too (a second source), a visible mark is due
-    only where the source differs."""
+    comes from the config, so a line saying "config" under each said nothing
+    a reader needed. The evidence answer keeps `source`; with a second way
+    in for a definition, a visible mark is due only where the source differs."""
     if entry["definition"] is None:
         return identity
     return f"{identity} · definition from the {entry['source']}"
@@ -128,7 +131,9 @@ def why(evidence: EvidenceAnswer, page: str) -> str:
     opened = evidence["opened"]
     threshold = opening_threshold(evidence)
     values = [
-        f"{sample['value']} > {threshold:g}" if threshold is not None else str(sample["value"])
+        f"{sample['value']} > {threshold_text(threshold)}"
+        if threshold is not None
+        else str(sample["value"])
         for sample in opened["inputs"]
     ]
     said = "".join(f'<div class="v">{esc(v)}</div>' for v in values) or (

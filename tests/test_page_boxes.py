@@ -74,7 +74,6 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from gregoreo.facts.domain.checks import Check
-from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import Reply, respond
 from gregoreo.query.application.board_watch import BoardWatch
 from gregoreo.query.application.live_shard import LiveShard
@@ -85,6 +84,7 @@ from tests.delivering import report_all
 from tests.explain_store import TEMP, WALL, NanBuggy, hot, shard_config, warm
 from tests.gateway_peers import Clock
 from tests.page_tools import answered
+from tests.readers import open_live_shard
 from tests.stores import open_disk_store
 from tests.test_board_watch import Wall
 from tests.test_live_overdue import ticks_behind

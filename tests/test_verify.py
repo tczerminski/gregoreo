@@ -60,6 +60,8 @@ from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import LogKeptMoving, VerifyReport, verify_log
 from tests import medium_tools, restart_tools
+from tests.check_facts import CPU_80_IDENTITY, UP_IDENTITY
+from tests.definitions_kept import Kept, cpu, up
 from tests.stores import (
     compact_inline,
     copied,
@@ -1459,3 +1461,43 @@ def test_a_verify_pass_alone_writes_nothing_to_a_log_mid_creation(
     with pytest.raises(LogNotCreated):
         verify_log(m, None)
     assert medium_tools.files(m) == medium_tools.files(_mid_creation())
+
+
+def test_verify_reads_a_log_with_definitions_and_writes_nothing(tmp_path: Path) -> None:
+    # A definition below retention, that only the snapshots hold; one in a `.col`; and one in the
+    # active segment, of a check changed at the last start.
+    clock = Clock()
+    config = functools.partial(
+        Config, retention=Retention(ttl_ms=30), segment_size=SIZE, scrapers=None
+    )
+
+    def run(config: Config, samples: int) -> None:
+        with open_disk_store(
+            tmp_path,
+            config.checks,
+            clock=clock,
+            segment_size=config.segment_size,
+            retention=config.retention,
+        ) as store:
+            for _ in range(samples):
+                clock.now += 1
+                store.append({"__name__": "m"}, clock.now, 0.25)
+                store.roll_and_retain()
+                compact_inline(store)
+
+    run(config(checks=(up(),)), 80)
+    run(config(checks=(up(), cpu(90.0))), 12)
+    last = config(checks=(up(), cpu(80.0)))
+    run(last, 0)
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    assert any(path.suffix == ".col" for path in before)
+    for asked in (last, None):
+        with DiskMedium(tmp_path, base_of, read_only=True) as medium:
+            report = verify_log(medium, asked)
+        assert report.segments > 2
+        assert report.sections_restored == (asked is not None)
+    assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
+    with DiskMedium(tmp_path, base_of) as medium:
+        kept = Kept.of(medium)
+    assert list(kept.in_force) == [CPU_80_IDENTITY, UP_IDENTITY]
+    assert kept.in_force[UP_IDENTITY].lsn < kept.first.lsn

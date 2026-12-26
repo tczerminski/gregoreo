@@ -16,6 +16,7 @@ from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.status_json import ProblemRow
 from gregoreo.query.application.board_watch import BoardWatch, still_overdue
+from gregoreo.query.application.definitions import ParsedDefinition, interpreted
 from gregoreo.query.application.evidence import (
     CheckAnswer,
     OpenAlert,
@@ -36,7 +37,7 @@ from gregoreo.query.application.strips import history_spans
 from gregoreo.query.domain.episodes import group_key
 from gregoreo.query.domain.shard_view import ShardView
 
-type Definition = Callable[[str], Check.Definition | None]
+type Definition = Callable[[str], ParsedDefinition | None]
 """An identity's definition, None when not recorded (Explorer.definition)."""
 
 type OwedCase = Literal["failed", "waiting", "overdue"]
@@ -91,14 +92,16 @@ class BoardModel(TypedDict):
 
 
 def unknown(_identity: str) -> None:
-    """No definition recorded for any identity: a page without a config."""
+    """No definition recorded for any identity."""
 
 
-def threshold_of(definition: Check.Definition | None) -> float | None:
-    """The check's threshold, None when its definition is not recorded. Every
-    check is a threshold check (one kind of check, ADR 0066), its definition
-    typed (`Check.Definition`), so there is no other type to tell apart."""
-    return None if definition is None else definition["threshold"]
+def threshold_of(definition: ParsedDefinition | None) -> float | None:
+    """The check's threshold, None when its definition is not recorded or not
+    interpreted (definitions.py). Every check is a threshold check (one kind of
+    check, ADR 0066), its definition typed (`Check.Definition`), so there is no
+    other type to tell apart."""
+    known = interpreted(definition)
+    return None if known is None else known["threshold"]
 
 
 def board_alerts(

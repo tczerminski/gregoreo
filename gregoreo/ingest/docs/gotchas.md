@@ -199,7 +199,7 @@ recorded. A gotcha that spans packages stays in the root
 
 - **You might expect:** a file `ingest` doesn't use to be ignored, and settings
   it can't open to mean the defaults, as a missing `shard.json` does.
-- **What happens:** `ingest`, `query`, `verify` and `explain` exit 2 when the
+- **What happens:** `ingest` and `verify` exit 2 when the
   directory given to `--config` holds the name `tenant.json`: an empty file, a
   directory or a symlink to nothing, and also beside a good `shard.json`. They
   exit 2 as well when `shard.json` is a symlink to nothing, or when the
@@ -261,6 +261,53 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** `TimeSeriesStore.snapshot` in `gregoreo/ingest/application/store.py`,
   `LogWriter.roll` and `size` in `gregoreo/ingest/infrastructure/log_writer.py`,
   `tests/test_nobody_reports.py`.
+
+### Every segment repeats the definitions in force, and a roll syncs them in pieces
+
+- **You might expect:** a check's definition to cost its record, once.
+- **What happens:** every segment begins with a snapshot that holds the definition of each check
+  in force. The snapshot is written in payloads of 64 KiB, each synced by itself, on the one
+  thread. Definitions of 145 bytes cost nothing to speak of: 10,000 of them take 1.9 MB and 33
+  syncs. 10,000 of 16,384 bytes, the most one may have, take 164 MB and 2,512 syncs at each roll.
+  One config lists 1,680 checks with names of 20 bytes, 2,426 with names of 8, so about 40 MB and
+  some 600 syncs are what it can come to.
+- **And with a disk limit:** it counts whole files, so these repeats count against
+  `max_disk_bytes`, as what is owed does.
+- **What to do:** nothing, for ordinary checks. With matchers of thousands of labels, leave room
+  for the snapshots in the disk limit.
+- **Why:** retention deletes the segment a definition was written in, and past that only the
+  snapshot says what the check was (ADR
+  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)). One sync before the
+  snapshot's last record and one after it would be enough; that is not built.
+- **Where:** `LogWriter.roll` in `gregoreo/ingest/infrastructure/log_writer.py`,
+  `DefinitionsInForce` in `gregoreo/facts/domain/definitions_in_force.py`,
+  `tests/test_definitions_recorded.py`.
+
+### A config with too many checks is refused whole
+
+- **You might expect:** any number of check files to load, or the ones past a limit to be left out.
+- **What happens:** the start is refused (exit 2, `the applied config exceeds a record` with both
+  sizes), and the log and the audit stay byte for byte as they were. How many checks fit
+  depends on their names: 1,680 with names of 20 bytes, 239 with names of 255.
+- **What to do:** shorter names, or a second shard.
+- **Why:** a `ConfigApplied` lists every identity in one record of 64 KiB. It is asked before
+  anything is written, as the definitions go first (ADR
+  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md), "Consequences").
+- **Where:** `LogWriter.check_fits`, asked in `TimeSeriesStore.__init__`.
+
+### A check that comes back is defined again, with the same bytes
+
+- **You might expect:** one `CheckDefined` for each identity, ever.
+- **What happens:** a `ConfigApplied` that leaves a check out ends its held definition. So
+  does a roll, for one that no config lists yet: a crash fell between the `CheckDefined` and its
+  `ConfigApplied`. The start that lists the check writes the definition again, so the audit can
+  hold it twice, at two LSNs.
+- **Why:** a snapshot holds what its config lists. A definition kept in memory alone would go with
+  its segment at retention, and the config would then list a check that nothing defines (ADR
+  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)).
+- **Where:** `DefinitionsInForce` in `gregoreo/facts/domain/definitions_in_force.py`,
+  `HeldDefinitions` in `gregoreo/ingest/application/definitions.py`,
+  `tests/test_definitions_recorded.py`.
 
 ### A delivery that is owed can be refused, and stays owed
 

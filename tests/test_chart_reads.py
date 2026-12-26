@@ -35,7 +35,7 @@ from gregoreo.facts.infrastructure.wal import WALCorrupted, WriteAheadLog
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
-from gregoreo.query import open_explorer, open_series_log
+from gregoreo.query import open_series_log
 from gregoreo.query.application.chart import (
     DEFAULT_SPAN_MS,
     RETRIES,
@@ -49,6 +49,7 @@ from gregoreo.query.infrastructure.series_log import LogSeries
 from gregoreo.verify import verify_log
 from tests.explain_store import WALL, Receipts, hot, shard_config, warm
 from tests.explain_store import A as TEMP_A
+from tests.readers import open_explorer
 from tests.stores import (
     compact_inline,
     log_of,
@@ -926,7 +927,7 @@ def test_an_episode_whose_facts_name_no_series_has_a_note(data: Path) -> None:
         store.append(TEMP_A, 1_000, 0.95)
     with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
         pass
-    found = explained(data, None, "warm")  # no config: no matcher recorded
+    found = explained(data, None, "warm")  # no definition: no matcher recorded
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
     assert answer == {

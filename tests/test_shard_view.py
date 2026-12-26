@@ -47,6 +47,7 @@ from tests.audit_entries import (
     WEB,
     CheckedView,
     config,
+    defined,
     delivered,
     delivery,
     firing,
@@ -58,6 +59,7 @@ from tests.audit_entries import (
     resolved,
     writes,
 )
+from tests.check_facts import UP_IDENTITY
 
 
 def told(episode: Episode) -> list[tuple[int, NotificationName, str]]:
@@ -208,6 +210,22 @@ def test_a_config_that_changes_no_check_is_on_the_timeline() -> None:
     assert view.check_facts("cpu") == (first,)
     assert view.check_facts("probe") == (orphan,)
     assert view.timeline(None, 10) == [again]
+
+
+def test_a_definition_entry_folds_to_no_row() -> None:
+    view = fold(defined(1), config(2, UP_IDENTITY))
+    assert view.timeline(None, 10) == []  # a config that brings a check is that check's
+    assert view.check_facts("up") == (config(2, UP_IDENTITY),)
+    assert view.lsn == 2
+    assert view.position == (101, 0)  # the second write
+
+
+def test_a_definition_alone_moves_the_position_and_nothing_else() -> None:
+    # No config lists the check yet, so to the view there is none.
+    view = fold(defined(1))
+    assert (view.lsn, view.position) == (1, (100, 0))
+    assert view.checks() == {}
+    assert view.timeline(None, 10) == []
 
 
 def test_an_empty_first_config_is_on_the_timeline() -> None:

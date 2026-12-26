@@ -73,7 +73,7 @@ class ShardProcesses:
         arguments = {
             "gateway": (*socket, "--port", "0"),
             "deliver": (*data, *socket, "--journal", str(self.journal)),
-            "query": (*data, "--config", str(self.config), "--port", "0"),
+            "query": (*data, "--port", "0"),
         }[name]
         self.processes[name] = ServerProcess([*GREGOREO, name, *arguments])
 

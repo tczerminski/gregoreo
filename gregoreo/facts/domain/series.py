@@ -49,6 +49,11 @@ class TooLargeForTheLog(ValueError):
     """Events, or one string of them, larger than the place the log has for them."""
 
 
+class ConfigTooLarge(TooLargeForTheLog):
+    """A config that lists more checks than one record holds (docs/adr/0085). Of its own type,
+    as the config's directory is to blame for this one alone."""
+
+
 @dataclass(frozen=True, slots=True)
 class Sample:
     timestamp: int

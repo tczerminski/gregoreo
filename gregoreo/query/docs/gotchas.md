@@ -13,8 +13,12 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **You might expect:** each fact on an episode's time strip at its own time.
 - **What happens:** the strip's axis is the chart's, data time. A config, a
   delivery or a removal carries wall time (or none), so it is placed at the
-  data time of the last data-clocked fact before it in audit order; a
-  quarantine at its failing sample's time, or at that place when it is
+  data time of the last data-clocked fact before it in audit order. A config
+  that left the alert on is placed at the data time of its own transition, the
+  last sample there was when it was applied: its version's band and threshold
+  start there. One that closed the alert has none, so the samples between the
+  last decision and that closing have no band. A
+  quarantine is placed at its failing sample's time, or at that place when it is
   later. Such a mark is drawn with a dashed tick, and its title says
   "placed …" beside its own time and clock; a quarantine's also names its
   failing sample (labels, value, `at <ms>`).
@@ -128,8 +132,53 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   says firing, and the section says "no opening diagram" instead.
 - **Why:** a replay from the first sample reads the series' whole history
   for every page view.
-- **Where:** `fold`, `_start` and `diagrams` (the honesty guard) in
+- **Where:** `fold` in `gregoreo/query/application/marble_fold.py`, `diagrams`
+  (the honesty guard) in `gregoreo/query/application/marbles.py`.
+
+### A marble diagram may end at its edge
+
+- **You might expect:** every diagram to show two samples after its edge, when
+  the series has them.
+- **What happens:** it ends where a config changed the check. Opened under
+  0.9 and lowered to 0.8, then 0.85: the alert goes on, and the opening's
+  diagram ends at the opening. When the change itself closed the alert, the
+  samples between the opening and the change are not drawn either: a removal
+  has no data time.
+- **Why:** a diagram folds one version's rule. Past the change that rule would
+  tell "0.85 OK ○", a notification that nobody got.
+- **Not seen:** a change while no alert was open leaves no data time. The
+  diagram then ends at the first sample where its fold and the audit disagree
+  on a notification; until one does, it goes on by the old rule.
+- **With no edit at all** a diagram can end early too, and the page does not
+  say why:
+  - in a group of several series the diagram draws one. When it falls and
+    another keeps the alert on, its fold says ○ and the audit does not;
+  - a damaged log or audit disagrees with the fold the same way. The page
+    can't tell damage from an edit: `verify` does.
+- **Two decisions at one data time:** a config may open an alert at the time of
+  the sample that closed the one before. A column shows one of them, on an
+  alert's page its own; the other one is on its own alert's page.
+- **Where:** `diagrams` and `Decision` in
   `gregoreo/query/application/marbles.py`.
+
+### An alert keeps its page and loses its diagrams
+
+- **You might expect:** an alert's page to draw its opening for as long as the
+  page exists.
+- **What happens:** the audit is kept and the samples are not. Once retention
+  has deleted the sample of a decision, its diagram is not drawn, and the
+  section says that the series has no retained sample at that time. The
+  other decision's diagram is drawn while its sample is there. In a group of
+  several series, a closing by another series than the one drawn (the
+  opening's) is not drawn either, and the section says so. Nor is the opening
+  of an alert that a config opened: no sample did. Its closing by a sample is.
+- **Why:** a diagram says which samples made the decision. The nearest sample
+  left would be marked as a decision that it did not make.
+- **Known limit:** the phase row is folded again from the samples, by the
+  recorded definition, and not read from the audit's phase entries, which hold
+  each phase the check was in. So it needs a sample at which the phase is known,
+  and an end where the version changed. Reading the phase entries is the repair.
+- **Where:** `_rule` in `gregoreo/query/application/marbles.py`.
 
 ### A row's history strip shows each column's worst state, not every flap
 
@@ -610,6 +659,29 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   each version would list every edit as a dead check.
 - **Where:** `gregoreo/query/domain/shard_view.py`, ADR [0045](../../../docs/adr/0045-query-process-and-explain.md).
 
+### A changed check is a new check, and its old rule stays readable
+
+- **You might expect:** an old alert to be explained by the check as the config has it, or by
+  nothing once the check was edited.
+- **What happens:** an edit makes another identity, with a `CheckDefined` of its own. Each decision
+  is shown beside the definition of the identity that made it, so an alert opened under 0.9 says
+  0.9 after the threshold became 0.8. Under one name the check's page lists every version.
+- **Why:** the version is the hash of the definition, so a match is the rule that decided, and the
+  audit that holds it is never deleted (ADR
+  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)).
+- **Where:** `Explorer.definition` in `gregoreo/query/application/explorer.py`,
+  `tests/test_definitions_from_the_log.py`.
+
+### A definition is in the audit, and no page has a row for it
+
+- **You might expect:** a `CheckDefined` among a check's facts or on the timeline, with its LSN.
+- **What happens:** it moves the LSN that the pages are read to, and gives no row. A definition
+  that no config lists yet makes no check appear either.
+- **Why:** it changes no state of a check. What runs is said by the `ConfigApplied` after it, which
+  has a row, and the definition is shown with the version.
+- **Where:** `ShardView` in `gregoreo/query/domain/shard_view.py`,
+  `tests/test_definitions_from_the_log.py`.
+
 ### An episode a config opened has no chart
 
 - **You might expect:** every alert's page to chart the series that fired.
@@ -634,19 +706,19 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Where:** `gregoreo/query/application/live_shard.py` (`WRITES_PER_POLL`),
   ADR [0045](../../../docs/adr/0045-query-process-and-explain.md).
 
-### A check's definition is shown only when a config defines that very version
+### A definition of other semantics is shown and not interpreted
 
-- **You might expect:** the explorer to show what each check was, from the
-  audit.
-- **What happens:** the audit records a check's identity (`name@version`),
-  not its definition. A definition is shown when `--config` defines exactly
-  that identity (its definition hashes to the version); otherwise
-  "definition not recorded": a dead check, an old version, a config that
-  drifted, or no `--config` at all.
-- **Why:** a definition from a config that does not hash to the identity
-  would explain a decision with rules that did not make it. A fact that
-  records definitions is planned.
-- **Where:** `gregoreo/query/application/evidence.py` (`definitions`), ADR [0045](../../../docs/adr/0045-query-process-and-explain.md).
+- **You might expect:** an old alert to keep its threshold on every page,
+  since its definition is in the log.
+- **What happens:** after a release that raises `EVALUATION_SEMANTICS`, the
+  definitions written before it are shown as they are stored, keys sorted, with
+  a note that names their number. No rule stands on the check's page, no
+  threshold beside a value or on the chart, and there is no marble diagram. The
+  same is true of a later release's definitions, read after a step back.
+- **Why:** the number says that the same keys may decide differently. A rule
+  read from them could explain an alert by what did not decide it.
+- **Where:** `gregoreo/query/application/definitions.py` (`interpreted`),
+  ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md).
 
 ### A drop's closing is stamped in wall time
 
@@ -908,9 +980,12 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   (`PhaseEntry`) before the decisions it caused, and the edge takes an
   index in that write, but no row is built for it. A fact's `position.index`
   may therefore be above 0 with no visible fact before it, and a write of
-  edges alone is an empty live delta.
+  edges alone is an empty live delta. So is one of a check's definition
+  (`CheckDefinedEntry`), though the LSN moves.
 - **Why:** edges come at sample rate; as rows they would bury a check's own
   facts. The series-phase fold shows them as lanes, on the read side, later.
+  A definition belongs where its check is shown, and there is none until a
+  config lists it.
 - **Where:** `NOT_FACT_ROWS` in `gregoreo/query/application/facts.py`;
   `delta_text` in `gregoreo/query/application/live_shard.py`.
 

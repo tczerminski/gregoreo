@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from gregoreo.facts.domain import (
+    CheckDefined,
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -57,6 +58,7 @@ from gregoreo.facts.domain.audit import (
     DATA_EVENTS,
     Audited,
     AuditEntry,
+    CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
@@ -173,6 +175,10 @@ def _segment_compacted(audited: Audited, event: SegmentCompacted) -> SegmentComp
     return SegmentCompactedEntry(audited.lsn, event)
 
 
+def _check_defined(audited: Audited, event: CheckDefined) -> CheckDefinedEntry:
+    return CheckDefinedEntry(audited.lsn, event)
+
+
 # Every type the audit keeps, to what makes its entry. With DATA_EVENTS it
 # covers every DomainEvent, plus the store's decisions (a test checks it):
 # a type added later without an encoder here fails that test, and the write
@@ -236,6 +242,7 @@ AUDITED: Mapping[type, _Encoder] = _from_rows(
     _row(CheckQuarantined, _check_quarantined),
     _row(DeliveryFailed, _delivery_failed),
     _row(DeliveryRestored, _delivery_restored),
+    _row(CheckDefined, _check_defined),
 )
 
 __all__ = ["AUDIT", "AUDITED", "DATA_EVENTS", "AuditLog", "encode_entry"]

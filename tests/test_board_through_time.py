@@ -23,13 +23,13 @@ import pytest
 from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 
+from gregoreo import query
 from gregoreo.__main__ import main
 from gregoreo.facts.domain.audit import OperatorDropEntry
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery
 from gregoreo.facts.infrastructure.disk_medium import FileOps
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.query import open_live_shard
 from gregoreo.query.application.board_watch import BoardWatch
 from gregoreo.query.application.fragments import overdue_fragments, page_renderers, reader_event
 from gregoreo.query.application.live_shard import Event, LiveShard, event_id
@@ -55,6 +55,7 @@ from tests.explain_store import (
 from tests.hypothesis_profiles import examples
 from tests.ingest_process import line_said
 from tests.page_tools import answered, apply_swaps, shown
+from tests.readers import open_live_shard
 from tests.serving import WAIT
 from tests.stores import audit_writes, open_disk_store
 from tests.test_board_owed import (
@@ -941,7 +942,7 @@ def test_the_command_gives_its_stream_the_word(
         *args: Any, **options: Unpack[LiveShard.Options]
     ) -> Iterator[LiveShard]:
         options["watch"] = clocks.watch
-        with open_live_shard(*args, **options) as live:
+        with query.open_live_shard(*args, **options) as live:
             yield live
 
     monkeypatch.setattr("gregoreo.__main__.open_live_shard", on_the_test_s_clocks)

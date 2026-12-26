@@ -29,6 +29,7 @@ from collections.abc import Collection, Mapping
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import series_text
 from gregoreo.query.application.alert_cards import definition_html, identity_title
+from gregoreo.query.application.definitions import interpreted
 from gregoreo.query.application.evidence import CheckAnswer, EpisodeSummary
 from gregoreo.query.application.fact_text import title
 from gregoreo.query.application.facts import LabelsObject
@@ -53,6 +54,7 @@ from gregoreo.query.application.page_parts import (
     pager,
     path,
     screen_text,
+    threshold_text,
     time_html,
 )
 from gregoreo.query.application.row_strips import reach, row_strip
@@ -86,19 +88,28 @@ FLAP_MIN = 3
 
 def summary(check: CheckAnswer) -> str:
     """What the check watches, in a check file's terms: `> 0.9 on temp, per
-    host`, from its newest recorded threshold definition; nothing for
-    another type or none recorded."""
-    found = [
-        entry["definition"]
-        for entry in check["definitions"].values()
-        if entry["definition"] is not None
-    ]
-    if not found:
+    host`, from the definition in force, or for a removed check the one it last
+    ran under; nothing when that one is not recorded or not interpreted
+    (definitions.py): another version's rule is not what the check watches.
+
+    It is that of the newest config that lists the check. The last identity named is
+    not it: a definition that comes back (0.9, then 0.8, then 0.9) keeps its first place."""
+    definitions = check["definitions"]
+    ran = (
+        definitions[identity]["definition"]
+        for row in reversed(check["facts"])
+        if row["kind"] == "config_applied"
+        for identity in row["identities"]
+        if identity in definitions
+    )
+    definition = interpreted(next(ran, None))
+    if definition is None:
         return ""
-    definition = found[-1]
     selector = series_text(Labels.of(definition["matcher"]))
     per = ", ".join(definition.get("independent_by", ()))
-    said = f"> {definition['threshold']:g} on {selector}" + (f", per {per}" if per else "")
+    said = f"> {threshold_text(definition['threshold'])} on {selector}" + (
+        f", per {per}" if per else ""
+    )
     return f'<p class="sub">{esc(said)}</p>'
 
 

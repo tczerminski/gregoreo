@@ -15,20 +15,7 @@ import pytest
 from gregoreo.facts.domain import DeliveryRestored
 from gregoreo.facts.domain.audit import (
     Audited,
-    CheckQuarantinedEntry,
-    CheckRemovedEntry,
-    ConfigEntry,
-    DeliveredEntry,
-    DeliveryFailedEntry,
-    DeliveryRestoredEntry,
-    OperatorDropEntry,
-    PhaseEntry,
-    RetentionEntry,
-    ScrapersConfigEntry,
-    ScrapingLeaderEntry,
-    SegmentCompactedEntry,
-    TransitionEntry,
-    TTLDropEntry,
+    AuditEntry,
 )
 from gregoreo.facts.infrastructure.audit_codec import CHUNK, write_records
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
@@ -89,22 +76,7 @@ def _behind(follower: AuditFollower) -> bool:
 
 
 def _lsns(
-    entries: list[
-        TransitionEntry
-        | PhaseEntry
-        | CheckRemovedEntry
-        | ConfigEntry
-        | OperatorDropEntry
-        | TTLDropEntry
-        | RetentionEntry
-        | SegmentCompactedEntry
-        | DeliveredEntry
-        | ScrapingLeaderEntry
-        | ScrapersConfigEntry
-        | CheckQuarantinedEntry
-        | DeliveryFailedEntry
-        | DeliveryRestoredEntry
-    ],
+    entries: list[AuditEntry],
 ) -> list[int]:
     return [e.lsn for e in entries]
 

@@ -126,7 +126,13 @@ def test_scraping_cluster_of_prometheus_gives_one_stream(
         assert dict(series)["gregoreo_cluster"] == "it"
         assert "__replica__" not in dict(series)
     assert_events(
-        contents, {"ConfigApplied": 1, "ScrapersConfigApplied": 1, "ScrapingLeaderChanged": 1}
+        contents,
+        {
+            "CheckDefined": 1,
+            "ConfigApplied": 1,
+            "ScrapersConfigApplied": 1,
+            "ScrapingLeaderChanged": 1,
+        },
     )
     assert _changes(contents) == [(None, "p0")]
     # One stream, and it is the leader's: gregoreo's WAL equals p0's own TSDB,
@@ -164,7 +170,13 @@ def test_failover_when_the_leader_container_stops(
     assert gap <= TIMEOUT_MS + SCRAPE_MS, gap
     assert max(times) > last + TIMEOUT_MS, "the series does not go on after the takeover"
     assert_events(
-        contents, {"ConfigApplied": 1, "ScrapersConfigApplied": 1, "ScrapingLeaderChanged": 2}
+        contents,
+        {
+            "CheckDefined": 1,
+            "ConfigApplied": 1,
+            "ScrapersConfigApplied": 1,
+            "ScrapingLeaderChanged": 2,
+        },
     )
     _checks_of_the_log(gregoreo, contents)
 
@@ -204,6 +216,7 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
     assert_events(
         contents,
         {
+            "CheckDefined": 2,
             "ConfigApplied": 1,
             "ScrapersConfigApplied": 1,
             "ScrapingLeaderChanged": 2,
@@ -237,6 +250,6 @@ def test_misconfigured_replica_without_cluster_is_rejected_loudly(
 
     contents = gregoreo.read_back()
     assert contents.samples == {}
-    assert_events(contents, {"ConfigApplied": 1, "ScrapersConfigApplied": 1})
+    assert_events(contents, {"CheckDefined": 1, "ConfigApplied": 1, "ScrapersConfigApplied": 1})
     assert not gregoreo.acked_all()
     assert_audit_agrees_with_the_wal(contents)  # nothing to roll: no sample was written

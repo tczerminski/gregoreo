@@ -11,20 +11,9 @@ import pytest
 from gregoreo.facts.domain import DeliveryFailed, DeliveryRestored
 from gregoreo.facts.domain.audit import (
     AuditEntry,
-    CheckQuarantinedEntry,
-    CheckRemovedEntry,
-    ConfigEntry,
-    DeliveredEntry,
     DeliveryFailedEntry,
     DeliveryRestoredEntry,
-    OperatorDropEntry,
-    PhaseEntry,
-    RetentionEntry,
-    ScrapersConfigEntry,
     ScrapingLeaderEntry,
-    SegmentCompactedEntry,
-    TransitionEntry,
-    TTLDropEntry,
 )
 from gregoreo.facts.domain.checks import Check
 from gregoreo.query.application import fragments
@@ -37,6 +26,7 @@ from tests.audit_entries import (
     DOWN,
     WEB,
     config,
+    defined,
     delivered,
     delivery,
     firing,
@@ -77,20 +67,7 @@ def rows_after(
 ) -> list[
     tuple[
         tuple[int, int],
-        TransitionEntry
-        | PhaseEntry
-        | CheckRemovedEntry
-        | ConfigEntry
-        | OperatorDropEntry
-        | TTLDropEntry
-        | RetentionEntry
-        | SegmentCompactedEntry
-        | DeliveredEntry
-        | ScrapingLeaderEntry
-        | ScrapersConfigEntry
-        | CheckQuarantinedEntry
-        | DeliveryFailedEntry
-        | DeliveryRestoredEntry,
+        AuditEntry,
     ]
 ]:
     """The rows of every entry past the first `kept`, as the poller hands them."""
@@ -212,6 +189,14 @@ def test_an_open_alert_held_by_a_quarantine_shows_firing_and_quarantined_on_its_
     assert [b.attrs["data-badge"] for b in cells["name"].having("data-badge")] == ["quarantined"]
     assert by_check["cpu"].attrs["data-state"] == "firing"
     assert "quarantined" not in by_check["cpu"].text()
+
+
+def test_a_definition_changes_no_section_but_the_position() -> None:
+    # Taken for what it is and shown nowhere: it has no row, and until a config lists it
+    # the page has no check to show it for.
+    page, fresh, delta = patched(config(1, "cpu@v1"), firing(2), defined(3))
+    assert sections_in(delta) == {"lsn"}
+    assert page == fresh
 
 
 # The live list: at most PAGE_ROWS rows; what falls out is deleted by id.

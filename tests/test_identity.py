@@ -33,6 +33,7 @@ from gregoreo.facts.domain.checks import (
     Samples,
     SeriesPhase,
 )
+from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -410,7 +411,7 @@ def test_config_applied_reaches_every_projection() -> None:
         late = Recorder()
         s.subscribe(late)
     for r in (live, replayed, late):
-        assert [type(e) for e in r.seen] == [ConfigApplied]
+        assert [type(e) for e in r.seen] == [CheckDefined, ConfigApplied]
 
 
 def test_a_config_too_large_for_a_record_is_refused_before_anything_is_written() -> None:

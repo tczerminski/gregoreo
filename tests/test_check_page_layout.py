@@ -24,8 +24,8 @@ from typing import Any
 
 import pytest
 
-from gregoreo.query import open_live_shard
 from gregoreo.query.application.page_parts import timeline_href
+from tests.readers import open_live_shard
 from tests.test_check_page_pages import build, many
 from tests.test_page_boxes import (  # noqa: F401
     CHECK_SECTIONS,

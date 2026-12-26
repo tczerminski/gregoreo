@@ -11,6 +11,10 @@ if TYPE_CHECKING:
     # checks/base.py imports this module, so a run-time import is a cycle.
     from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
 
+    # Only for the alias: a definition is read by building its check, and checks
+    # import this module.
+    from gregoreo.facts.domain.checks.definition import CheckDefined
+
     # Only for the alias: Delivered refers to check states, and checks
     # import this module. A `type` alias is evaluated lazily, so this is enough.
     from gregoreo.facts.domain.delivery import Delivered
@@ -438,7 +442,8 @@ class DeliveryRestored:
 # DeliveryRestored with problems as facts: a problem a restart must find,
 # and a view (/status, the audit) must explain, is in the log.
 # SeriesPhaseChanged and AlertChanged with docs/adr/0049: what a check
-# decided is in its sample's record, not only recomputed.
+# decided is in its sample's record, not only recomputed. CheckDefined with
+# docs/adr/0085: a decision is explained by the rule that made it.
 type DomainEvent = (
     SeriesDefined
     | SampleAppended
@@ -454,6 +459,7 @@ type DomainEvent = (
     | DeliveryRestored
     | SeriesPhaseChanged
     | AlertChanged
+    | CheckDefined
 )
 
 

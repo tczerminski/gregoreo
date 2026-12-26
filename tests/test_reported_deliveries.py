@@ -39,6 +39,7 @@ from tests.delivering import Receiver, hand_on
 from tests.medium_tools import files
 from tests.restart_tools import down
 from tests.stores import copied, holds, memory_events, open_test_store
+from tests.wide_check import WideCheck
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 ALICE = Receipt("alice", "slack", "#oncall", "msg-1")
@@ -120,7 +121,7 @@ WIDE_ERROR = 65_536 - (8 + 8 + 1) - _WIDE_NAME - 2 * 2
 
 
 def grouped() -> Check:
-    return Check("cpu", {"__name__": "cpu"}, 0.9, independent_by=[*_WIDE, "host"])
+    return WideCheck("cpu", {"__name__": "cpu"}, 0.9, independent_by=[*_WIDE, "host"])
 
 
 def to_announce(

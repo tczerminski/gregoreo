@@ -49,6 +49,7 @@ from typing import Literal
 
 from gregoreo.facts.domain.audit import (
     AuditEntry,
+    CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
@@ -95,6 +96,7 @@ from gregoreo.query.application.page_parts import (
     icon,
     path,
     screen_text,
+    threshold_text,
     time_html,
 )
 from gregoreo.query.application.row_strips import row_strip
@@ -318,7 +320,7 @@ def open_alerts(alerts: Sequence[BoardAlert], newest: int | None = None) -> str:
         """Why it opened: each deciding value against its threshold when recorded."""
         values = [str(sample["value"]) for sample in opened["inputs"]]
         if threshold is not None:
-            values = [f"{value} > {threshold:g}" for value in values]
+            values = [f"{value} > {threshold_text(threshold)}" for value in values]
         return "; ".join(values) or opened["cause"]
 
     rows: list[str] = []
@@ -493,7 +495,7 @@ def delta_fragments(
         freezes them all, and a delivery of a removed check's closing. None for
         a config (it changes the checks it names by way of their decisions and
         removals, each a fact of its own) or a fact of no check (drops, scraping facts,
-        compaction)."""
+        compaction), or a definition, which no page shows as a fact."""
         match entry:
             case TransitionEntry():
                 return [(entry.check, entry.group)]
@@ -516,6 +518,7 @@ def delta_fragments(
                 | ScrapingLeaderEntry()
                 | ScrapersConfigEntry()
                 | PhaseEntry()
+                | CheckDefinedEntry()
             ):
                 return []
 

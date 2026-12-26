@@ -166,9 +166,8 @@ services:
   query:
     <<: *gregoreo
     depends_on: [ingest]
-    command: [query, --config, /config, --data, /data, --host, 0.0.0.0]
+    command: [query, --data, /data, --host, 0.0.0.0]
     volumes:
-      - ./config:/config:ro
       - data:/data:ro
     ports:
       - 127.0.0.1:9091:9091

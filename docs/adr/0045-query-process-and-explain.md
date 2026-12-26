@@ -28,7 +28,9 @@
   renamed symbols hold their shapes, its version carries its bytes' hash,
   and its Feather icons are all named ("The vendored files"). Amended
   2026-12-25: the status page says what is owed when no delivery problem is
-  open ("What the status page says of what is owed").
+  open ("What the status page says of what is owed"). Amended 2026-12-25 by
+  [0085](0085-a-checks-definition-is-a-fact.md): `query` and `explain` read
+  definitions from the audit and take no `--config`.
 - Date: 2026-12-14
 - Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
   query process exists: its first cut explains alerts; PromQL is still
@@ -83,8 +85,8 @@ Constraints that shape the answer:
 
 ### The process: `gregoreo query`
 
-`python -m gregoreo query --data DIR [--config DIR] [--host 127.0.0.1]
-[--port 9091] [--cache-bytes N]`. Standard library only: `http.server`
+`python -m gregoreo query --data DIR [--host 127.0.0.1] [--port 9091]
+[--cache-bytes N]`. Standard library only: `http.server`
 threads, as `ingest`'s HTTP is. It opens every file read-only
 (`DiskMedium(..., read_only=True)`), writes nothing, creates nothing and
 takes no lock, so it starts whether `ingest` runs or not, and before
@@ -93,7 +95,7 @@ authentication. A damaged audit or log is not an exit: `query` keeps what
 it folded and says why it stopped following.
 
 It holds one `LiveShard` (`application/live_shard.py`): an `Explorer` (the
-audit followed into a `ShardView`, plus the definitions a config gives)
+audit followed into a `ShardView`, plus the definitions it holds)
 and a `SeriesCache` (the WAL's series, followed, for charts). One poller
 thread calls `tick` every 200 ms; request handlers and stream clients
 read. `gregoreo explain` holds an `Explorer` alone, in-process, and prints
@@ -308,23 +310,22 @@ shape.
   `"wall"` (a config, a delivery, a drop's closing). NaN is the string
   `"NaN"`; labels are objects; every key is always there.
 - **`definitions`, by identity.** Each identity the episode's decisions
-  name gets an entry: the config's definition when the config given
-  hashes to exactly that identity, else `"definition": null` with a note.
-  Until a fact records definitions (a planned `CheckDefined`), a
-  definition comes only from a matching `--config`; a dead check, or a
-  config that drifted, says "definition not recorded". A decision is
-  never paired with another version's definition.
+  name gets an entry: the definition the audit holds for exactly that
+  identity (`CheckDefined`, ADR 0085), of a dead check too, else
+  `"definition": null` with a note, "definition not recorded". A decision is
+  never paired with another version's definition. One of another semantics
+  number is given as it is stored, with a note that names the number.
 - **`pending`** says `"recorded from the next release"`: no fact records a
   series over its threshold and waiting for its debounce, so nothing is
   shown and nothing is guessed from samples.
 
 An episode whose version a config changed while it was open, from a real
 store (`hot` over `temp` fired at 0.95 under threshold 0.9; a config moved
-it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
+it to 0.8; 0.5 resolved it), with only the definition of the 0.8 version in the log:
 
 ```json
 {
-  "lsn": 864,
+  "lsn": 1272,
   "check": "hot",
   "version": "a7bd412dd97dd2a3",
   "identity": "hot@a7bd412dd97dd2a3",
@@ -332,7 +333,7 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     "hot@fd981b52d3db3b2d": {
       "definition": null,
       "source": null,
-      "note": "definition not recorded: no config given here defines hot@fd981b52d3db3b2d (none was given, or it has drifted)"
+      "note": "definition not recorded: the log holds none for hot@fd981b52d3db3b2d"
     },
     "hot@a7bd412dd97dd2a3": {
       "definition": {
@@ -359,7 +360,7 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
   },
   "group_key": "a636c0d9d02440df",
   "opened": {
-    "lsn": 263,
+    "lsn": 469,
     "at": 1765000000000,
     "clock": "data",
     "cause": "sample",
@@ -376,7 +377,7 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     ]
   },
   "closed": {
-    "lsn": 742,
+    "lsn": 1150,
     "at": 1765000120000,
     "clock": "data",
     "cause": "sample",
@@ -398,12 +399,12 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
   "facts": [
     {
       "kind": "transition",
-      "lsn": 263,
+      "lsn": 469,
       "at": 1765000000000,
       "clock": "data",
       "role": "cause",
       "position": {
-        "offset": 101,
+        "offset": 317,
         "index": 1
       },
       "identity": "hot@fd981b52d3db3b2d",
@@ -424,12 +425,12 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     },
     {
       "kind": "config_applied",
-      "lsn": 492,
+      "lsn": 900,
       "at": 1765000060000,
       "clock": "wall",
       "role": "cause",
       "position": {
-        "offset": 434,
+        "offset": 866,
         "index": 0
       },
       "sha": "",
@@ -445,12 +446,12 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     },
     {
       "kind": "check_removed",
-      "lsn": 492,
+      "lsn": 900,
       "at": null,
       "clock": null,
       "role": "cause",
       "position": {
-        "offset": 434,
+        "offset": 866,
         "index": 1
       },
       "identity": "hot@fd981b52d3db3b2d",
@@ -458,12 +459,12 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     },
     {
       "kind": "transition",
-      "lsn": 492,
+      "lsn": 900,
       "at": 1765000000000,
       "clock": "data",
       "role": "cause",
       "position": {
-        "offset": 434,
+        "offset": 866,
         "index": 2
       },
       "identity": "hot@a7bd412dd97dd2a3",
@@ -475,12 +476,12 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     },
     {
       "kind": "transition",
-      "lsn": 742,
+      "lsn": 1150,
       "at": 1765000120000,
       "clock": "data",
       "role": "cause",
       "position": {
-        "offset": 791,
+        "offset": 1223,
         "index": 1
       },
       "identity": "hot@a7bd412dd97dd2a3",
@@ -502,72 +503,72 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
   ],
   "deliveries": [
     {
-      "lsn": 385,
+      "lsn": 591,
       "at": 1765000000000,
       "clock": "wall",
       "position": {
-        "offset": 313,
+        "offset": 529,
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 263,
+      "decision_lsn": 469,
       "identity": "hot@fd981b52d3db3b2d",
       "state": "firing",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-263"
+      "reference": "ref-469"
     },
     {
-      "lsn": 545,
+      "lsn": 953,
       "at": 1765000060000,
       "clock": "wall",
       "position": {
-        "offset": 597,
+        "offset": 1029,
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 492,
+      "decision_lsn": 900,
       "identity": "hot@fd981b52d3db3b2d",
       "state": "ok",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-492"
+      "reference": "ref-900"
     },
     {
-      "lsn": 545,
+      "lsn": 953,
       "at": 1765000060000,
       "clock": "wall",
       "position": {
-        "offset": 597,
+        "offset": 1029,
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 492,
+      "decision_lsn": 900,
       "identity": "hot@a7bd412dd97dd2a3",
       "state": "firing",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-492"
+      "reference": "ref-900"
     },
     {
-      "lsn": 864,
+      "lsn": 1272,
       "at": 1765000060000,
       "clock": "wall",
       "position": {
-        "offset": 1003,
+        "offset": 1435,
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 742,
+      "decision_lsn": 1150,
       "identity": "hot@a7bd412dd97dd2a3",
       "state": "ok",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-742"
+      "reference": "ref-1150"
     }
   ],
   "pending": "recorded from the next release"
@@ -625,7 +626,7 @@ true answers says what is known and what is not.
 ### The page: server-rendered HTML, htmx and SSE
 
 The page is HTML rendered by the server (`application/fragments.py`,
-`pages.py` (a check's page), `alert_page.py` (an alert's), `page_parts.py`, `marbles.py`, `strips.py`, `svg_parts.py`,
+`pages.py` (a check's page), `alert_page.py` (an alert's), `page_parts.py`, `marbles.py`, `marble_fold.py`, `strips.py`, `svg_parts.py`,
 `svg.py`) from the same answers the API gives.
 The live stream is Server-Sent Events: each tick that folded live changes
 keeps a delta; an event carries the page's fragments that the delta can
@@ -977,7 +978,32 @@ them) are the rows an alert's page draws around each edge (its opening,
 and its resolving when a sample closed it): the samples' values, the
 check as an operator in a check file's words, the window's count, the
 phase (OK, PEND, FIRE, RESOLV), and what was notified (● FIRING, ○ OK,
-✗ a decision not sent). The page folds the check's own `evaluate` over
+✗ a decision not sent). Each diagram is drawn by the version of the check
+that made its decision: an edit that leaves an alert on has one version
+open it and another close it. A version whose definition is not recorded,
+or is of other semantics, has no diagram, and the section says why. The
+notifications are the audit's decisions, never the fold's own, and of the up
+to two samples after the edge only those that its version decided are drawn:
+the diagram ends where a config changed the check. That is after the last
+sample folded before the change, where the audit has its time (the change
+left, opened or ended an alert), or at the first sample where the fold and
+the audit disagree on a notification. A change that leaves neither is not
+seen. A group of several series can end a diagram with no change (the series
+drawn falls, another keeps the alert on), and so can a damaged log, which
+`verify` tells. Of two decisions at one data time only the alert's own is
+drawn. A diagram is withheld, with the reason, when the series drawn has no
+sample at the decision's time (retention deleted it: the audit is kept, the
+samples are not) or when another series of the group decided: the nearest
+sample would be marked as a decision that it did not make. An opening that a
+config made has no diagram either, as no sample made it: the config's version
+had folded the samples there were from a start that no fact records, so any
+start drawn would be a guess. Known limit: the phase row is folded again from
+the samples and not read from the audit's phase entries (ADR 0049). Reading them
+is the repair: it needs no guessed start and no cut where the fold and the audit
+disagree. Options for the
+samples after the edge were none (what the machine did next is
+lost) or the new version's fold from the change on (two rules in one
+diagram). The page folds the check's own `evaluate` over
 the chart's samples, from a sample whose state is known without the
 series' history (the last one at or below the threshold before an
 opening, the last one above it before a resolving), and a test holds the
@@ -1384,9 +1410,8 @@ What this cut measured, by that rule:
 - A chart of a new series in an uncompacted `.seg` under a budget smaller
   than the segment decodes the whole segment (a `.seg` has no index);
   compaction bounds it.
-- Definitions come only from a matching `--config` until a fact records
-  them; a dead check's definition is "not recorded" unless the config
-  given still defines that very identity.
+- `query` holds every definition the audit has in memory, those of dead
+  checks too (ADR 0085).
 - A drop's closing is stamped in wall time (the TTL drop is decided by the
   wall clock at a roll, a temporary exception, ADR 0032's amendment):
   such a fact is *placed* on a data-time axis, never plotted at its own

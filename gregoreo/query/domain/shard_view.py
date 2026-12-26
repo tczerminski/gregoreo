@@ -67,6 +67,7 @@ from dataclasses import dataclass, field, replace
 
 from gregoreo.facts.domain.audit import (
     AuditEntry,
+    CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
@@ -479,12 +480,11 @@ class ShardView:
                 self._failing = []
                 self._outage = None
                 _place(entry)
-            case PhaseEntry():
-                # Not folded yet: a series' lifecycle is read from these once
-                # the view keeps it bounded per series (docs/adr/0049). Not
-                # placed on the timeline either: phase entries can come at
-                # sample rate, and a timeline row per edge is not the shard's
-                # story. The entry still takes its index in its write above.
+            case PhaseEntry() | CheckDefinedEntry():
+                # Only the position moves, above: nothing is folded or placed. Edges come
+                # at sample rate, no story of the shard's, and wait for a fold bounded per
+                # series (docs/adr/0049). A definition tells of a check only once a config
+                # lists it (docs/adr/0085).
                 pass
             case _:
                 # Drops, retention, compaction, scrapers' config, and a Delivered of

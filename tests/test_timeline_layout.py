@@ -28,9 +28,9 @@ from typing import Any
 import pytest
 
 from gregoreo.facts.domain import DeliveryFailed, SeriesDropped
-from gregoreo.query import open_live_shard
 from gregoreo.query.application.page_parts import PAGE_ROWS
 from tests.explain_store import WALL, A, Switch, hot
+from tests.readers import open_live_shard
 from tests.stores import log_of, open_disk_store
 from tests.test_page_boxes import (  # noqa: F401  (pytestmark: js, skipped without a browser)
     ZONES,

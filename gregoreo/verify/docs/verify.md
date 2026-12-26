@@ -10,7 +10,8 @@ So it accepts exactly what a full-read start accepts.
 - every segment's records and its chain hash, and each `.col`'s physical
   hash;
 - the series catalog against the segments;
-- every snapshot's scraping section and manifest against the replay up to it;
+- every snapshot's scraping section, config, definitions in force and manifest against the
+  replay up to it, but the oldest retained, which has nothing before it;
 - the audit not leading the log;
 - with `--config`, each check's section of the newest snapshot, restored
   as a start restores it. Older snapshots' sections are framed by the codec

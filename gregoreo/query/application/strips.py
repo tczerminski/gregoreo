@@ -22,6 +22,10 @@ and data time can lie far from wall time (a backfill, a skewed producer:
 chart.py, `chart_window`). So a fact without data time is placed at the
 data time of the last data-clocked fact before it in audit order, which
 is the truth about its order; its own time and clock are in its title.
+A config that left the alert on has a transition of its own, at its LSN, in
+data time: the config is placed there, where its version took over. At the
+fact before it, the version's band and threshold would start a decision too
+early, over samples that it did not judge.
 Options were plotting wall times on the data axis (a config hours away
 from the decisions it changed) or this. A delivery is placed at its
 decision. Such a mark is drawn apart from the data-time ones (class
@@ -44,7 +48,7 @@ Every segment and marker has a `<title>` with its LSN and its clock.
 """
 
 import itertools
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 
 from gregoreo.facts.domain.status_json import iso_time
@@ -84,6 +88,8 @@ FONT = 11
 GAP = 4
 WALL_NOTE = "placed in audit order, at the data time of the data-time fact before it"
 """What a wall-clock mark's title says of its place on a data-time axis."""
+OWN_NOTE = "placed at the data time of its config's own decision"
+"""The same, of a config that left the alert on (`_took_over`)."""
 _PLACES = {
     "check_quarantined": (
         "placed at its failing sample's data time, or at the data-time fact before it"
@@ -111,13 +117,24 @@ def when(at: int | None, clock: str | None) -> str:
     return f"{iso_time(at)} ({clock} clock)"
 
 
-def _fact_title(row: Row, what: str) -> str:
+def _took_over(evidence: EvidenceAnswer) -> dict[int, int]:
+    """Where each config that left the alert on is placed, by its LSN: the data
+    time of its own transition, which follows it in the audit's order."""
+    return {
+        row["lsn"]: row["at"]
+        for row in evidence["facts"]
+        if row["kind"] == "transition" and row["cause"] == "config" and row["at"] is not None
+    }
+
+
+def _fact_title(row: Row, what: str, took_over: Collection[int] = ()) -> str:
     """A mark's title: what it is, its LSN, its own time and clock, and, for a
-    fact without data time, where the data-time axis placed it."""
+    fact without data time, where the data-time axis placed it. `took_over`:
+    the LSNs of `_took_over`, for a mark of a config or of its removal."""
     text = f"{what} · LSN {row['lsn']} · {when(row['at'], row['clock'])}"
     if row["clock"] == "data":
         return text
-    place = WALL_NOTE
+    place = OWN_NOTE if row["lsn"] in took_over else WALL_NOTE
     if row["kind"] == "check_quarantined" and row["failure"] is not None:
         # The place names the sample it comes from, as a decision's inputs
         # say theirs: its labels name the group (maybe not this episode's)
@@ -153,11 +170,14 @@ def placed(evidence: EvidenceAnswer) -> list[tuple[int, EpisodeFact]]:
     is a fact after a quarantine placed ahead of it (a leading producer,
     then a re-arm), gregoreo/query/docs/gotchas.md.
     """
+    took_over = _took_over(evidence)
     last = evidence["opened"]["at"]
     out: list[tuple[int, EpisodeFact]] = []
     for row in evidence["facts"]:
         if row["clock"] == "data" and row["at"] is not None:
             last = row["at"]
+        elif row["lsn"] in took_over:
+            last = took_over[row["lsn"]]
         elif row["kind"] == "check_quarantined" and row["failure"] is not None:
             last = max(last, row["failure"]["timestamp"])
         out.append((last, row))
@@ -180,7 +200,7 @@ def episode_strip(
     changed inside the window: one band that says the one version the
     header names is noise). `ident` names its title (a page with two
     layouts gives each its own)."""
-    facts = placed(evidence)
+    facts, took_over = placed(evidence), _took_over(evidence)
     decisions = {
         row["lsn"]: t for t, row in facts if row["kind"] in ("transition", "check_removed")
     }
@@ -272,7 +292,7 @@ def episode_strip(
         if "change" in row:
             change = row["change"]
             label = f"{_short(change['from'])}→{_short(change['to'])}"
-            title = _fact_title(row, "config change " + label)
+            title = _fact_title(row, "config change " + label, took_over)
             parts.append(
                 f'<g class="mark change wall"><title>{esc(title)}</title>'
                 f'<text x="{at(x(t))}" y="{px(y + LANE + 10)}" fill="{TEXT}">▲ {esc(label)}</text>'
@@ -452,6 +472,7 @@ def events(
     """(time, symbol, colour, title, wall) of each event marker: `symbol` the
     sprite's, the facts list's for its kind; `wall` when its fact has no
     data time of its own (placed, not timed: the module docstring)."""
+    took_over = _took_over(evidence)
 
     def _marks() -> list[tuple[int, str, str, str, Row]]:
         out: list[tuple[int, str, str, str, Row]] = []
@@ -462,8 +483,8 @@ def events(
                 colour = STATE_COLOURS.get(row["to"], TEXT)
                 out.append((t, STATE_ICONS[row["to"]], colour, _fact_title(row, what), row))
             elif row["kind"] == "check_removed":
-                what = f"removed: {row['identity']}"
-                out.append((t, KIND_ICONS[row["kind"]], TEXT, _fact_title(row, what), row))
+                said = _fact_title(row, f"removed: {row['identity']}", took_over)
+                out.append((t, KIND_ICONS[row["kind"]], TEXT, said, row))
             elif row["kind"] == "check_quarantined":
                 what = f"quarantined {row['identity']}: {row['error']}"
                 out.append((t, KIND_ICONS[row["kind"]], YELLOW, _fact_title(row, what), row))

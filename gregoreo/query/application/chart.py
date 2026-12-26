@@ -85,10 +85,14 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Protocol, TypedDict
 
-from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.layout import Layout, went
 from gregoreo.facts.domain.status_json import number
+from gregoreo.query.application.definitions import (
+    ParsedDefinition,
+    interpreted,
+    why_not_interpreted,
+)
 from gregoreo.query.application.evidence import EvidenceAnswer
 from gregoreo.query.application.facts import LabelsObject, Number, labels_object
 
@@ -393,7 +397,7 @@ def chart_window(evidence: EvidenceAnswer, newest_ms: int | None) -> tuple[int, 
     the series had to stay over the threshold before it opened; 5 minutes
     (DEFAULT_SPAN_MS) when there is none in time. A `Duration(ms)` is one; a
     `Samples(n)` is not (n samples are n scrape intervals, which no fact
-    records), nor is no debounce, nor a definition not recorded. Options for
+    records), nor is no debounce, nor a definition not recorded or not interpreted. Options for
     `Samples(n)` were estimating the interval from the series' samples (a
     read before the window is known, and a guess from samples is a claim no
     fact backs) or the default (this).
@@ -452,14 +456,14 @@ def chart_window(evidence: EvidenceAnswer, newest_ms: int | None) -> tuple[int, 
     return start, newest
 
 
-def _definition(evidence: EvidenceAnswer) -> Check.Definition | None:
+def _stored(evidence: EvidenceAnswer) -> ParsedDefinition | None:
     """The definition of the identity that opened the episode, None if not recorded."""
     entry = evidence["definitions"].get(evidence["opened"]["identity"])
     return None if entry is None else entry["definition"]
 
 
 def _lead(evidence: EvidenceAnswer) -> int:
-    definition = _definition(evidence)
+    definition = interpreted(_stored(evidence))
     debounce = None if definition is None else definition.get("debounce")
     if isinstance(debounce, dict) and isinstance(ms := debounce.get("ms"), int):
         return ms
@@ -483,7 +487,8 @@ def chart_series(evidence: EvidenceAnswer) -> tuple[Selector, int] | None:
        nothing, or an older life of them). Options were the opening's LSN
        (what this did: a "no series" note, or another life's samples) or
        this;
-    3. when the opening identity's definition is recorded: its matcher
+    3. when the opening identity's definition is recorded and interpreted
+       (definitions.py): its matcher
        within the group (`Selector`, a check's own selection), at the
        opening's LSN. One series selected is charted; none or several
        answer with a note, never a guess.
@@ -502,7 +507,7 @@ def chart_series(evidence: EvidenceAnswer) -> tuple[Selector, int] | None:
     for row in evidence["facts"]:
         if row["kind"] == "transition" and (drop := row.get("drop")) is not None:
             return Selector(Labels.of(drop["series"])), row["lsn"]
-    definition = _definition(evidence)
+    definition = interpreted(_stored(evidence))
     matcher = None if definition is None else definition.get("matcher")
     if not isinstance(matcher, Mapping):
         return None
@@ -515,7 +520,7 @@ def lead_window(evidence: EvidenceAnswer, chart: ChartAnswer) -> tuple[int, int]
 
     Why: the chart reaches back one debounce's span before the opening, so a
     `Duration` debounce's window starts one sample into the wait, and the
-    diagram must start at the sample before it (marbles.py, `_start`).
+    diagram must start at the sample before it (marble_fold.py, `_start`).
     Options were widening the chart's own window (its answer, an API, would
     change for the diagram's sake) or reading this one more window for the
     page (this): one more read of the same size, and a diagram whose wait
@@ -536,9 +541,11 @@ def episode_chart(
     start, end = window or chart_window(evidence, newest_ms)
     named = chart_series(evidence)
     if named is None:
+        stored = _stored(evidence)
+        why = None if stored is None else why_not_interpreted(stored)
         note = (
             "the episode's facts name no series: no decision has inputs, "
-            "and no definition records the check's matcher"
+            f"and {why or "no definition records the check's matcher"}"
         )
         return {
             "series": None,

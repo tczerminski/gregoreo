@@ -28,6 +28,7 @@ from tests.restart_tools import down
 from tests.stores import open_test_store
 from tests.test_reported_deliveries import ALICE, cpu, names, opened, owing, refusals, sent
 from tests.test_stream_deliveries import delivered, refused, up_to
+from tests.wide_check import WideCheck
 
 LARGE = Receipt(*["x" * 1_024] * 4)  # the largest there is
 CPU = {"__name__": "cpu"}
@@ -48,11 +49,11 @@ def test_samples_alone_lead_to_a_delivery_too_large_for_the_log(medium: MemoryMe
     series = CPU | group
 
     def second() -> Check:  # a new one for each start: a check holds its state
-        return Check("cpu", CPU, 0.9, debounce=Samples(2), independent_by=list(group))
+        return WideCheck("cpu", CPU, 0.9, debounce=Samples(2), independent_by=list(group))
 
     # A record holds the group once with room to spare, and not twice. So the sample that
     # both defines the series and fires is refused, and its alert is never owed.
-    at_once = Check("cpu", CPU, 0.9, independent_by=list(group))
+    at_once = WideCheck("cpu", CPU, 0.9, independent_by=list(group))
     with opened(MemoryMedium(), [at_once]) as store:
         assert refusals(list(store.append_batch([(series, 1, 1.0)]).rejected)) == [(0, 12)]
         assert names(store) == []
@@ -82,7 +83,9 @@ def test_a_name_that_fills_a_record_is_refused_with_no_receipts_too(medium: Memo
     # head, the check, its version of 16, the group, RECEIPT_COUNT.
     rest = 4 + 19 + 2 + (2 + 16) + (4 + 248 * 263 + 2 + 1 + 2 + 5) + 2
     fits = 65_536 - rest
-    checks = [Check("c" * size, CPU, 0.9, independent_by=list(group)) for size in (fits, fits + 1)]
+    checks = [
+        WideCheck("c" * size, CPU, 0.9, independent_by=list(group)) for size in (fits, fits + 1)
+    ]
     with open_test_store(medium.crash(), checks) as store:  # nobody reports a failure of `over`
         full, over = sorted(names(store), key=lambda name: len(name.check))
         # The smallest receipt is four empty strings, and `full` has no room for it.
@@ -106,7 +109,7 @@ def test_a_name_no_record_bounds_can_be_owed_and_keeps_no_other_back(
     with opened(medium, []) as store:
         assert store.append_batch([(CPU, 1, 1.0)]).rejected == ()
     labels = [f"l{n:05}".ljust(length, "x") for n in range(count)]
-    checks = [Check("a", CPU, 0.9, independent_by=labels), Check("b", CPU, 0.9)]
+    checks = [WideCheck("a", CPU, 0.9, independent_by=labels), Check("b", CPU, 0.9)]
     with open_test_store(medium, checks) as store:
         huge, small = names(store)
         assert (huge.check, small.check) == ("a", "b")

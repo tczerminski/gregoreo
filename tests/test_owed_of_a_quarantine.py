@@ -100,7 +100,7 @@ def _run(
             return [q.lsn for q in store.quarantined], _owes(store)
 
 
-@pytest.mark.parametrize("segment_size", [_NEVER_FILLS, 450], ids=["unrolled", "rolled"])
+@pytest.mark.parametrize("segment_size", [_NEVER_FILLS, 620], ids=["unrolled", "rolled"])
 def test_a_check_failing_earlier_on_replay_owes_less_from_then_on(
     monkeypatch: pytest.MonkeyPatch, segment_size: int
 ) -> None:

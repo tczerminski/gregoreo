@@ -341,6 +341,37 @@ root [gotchas](../../../docs/gotchas.md).
   [0066](../../../docs/adr/0066-names-in-the-code-are-the-glossarys-terms.md)
   (amended 2026-12-21).
 
+### A check that can be built in code can be refused as a file
+
+- **You might expect:** a check file to load whenever `Check` takes its
+  values.
+- **What happens:** the file is refused, by its name, for an empty `"name"`, for
+  more than 8 names in `"independent_by"` (or one over 255 bytes), for
+  `"threshold": -0.0`, for half of a surrogate pair in the matcher or in
+  `"independent_by"`, and for a definition of over 16,384 bytes. `Check(...)`
+  takes all of these. Half of a pair in the name it refuses itself, with a
+  `UnicodeEncodeError`, as it counts the name's bytes.
+- **Why:** a file has to give a definition the log may hold, so
+  `load_config` returns what `check_of` makes of the check's canonical bytes,
+  and `check_of` is the stricter one.
+- **Where:** `check_of` in `gregoreo/facts/domain/checks/definition.py`,
+  `load_config` in `gregoreo/ingest/application/config.py`, ADR
+  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md).
+
+### `"threshold": -0` loads, `-0.0` is refused
+
+- **You might expect:** both spellings of a negative zero to be treated alike.
+- **What happens:** in a check file `-0` loads as `0.0`, while `-0.0` (and a
+  number that rounds to it, `-1e-999`) is refused. In the bytes of a
+  canonical definition both are refused.
+- **Why:** `-0` has no fraction and no exponent, so it is read as an integer,
+  and integers have one zero. `-0.0` is a float, and a float keeps the sign:
+  it decides as `0.0` does and is hashed as other bytes, so one check would have
+  two identities. Canonical bytes have one spelling for each value, and `-0` is
+  not how `0.0` is written.
+- **Where:** `check_of` in `gregoreo/facts/domain/checks/definition.py`, ADR
+  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md).
+
 ## Storage
 
 ### An older data directory is refused by the audit's format number
@@ -389,9 +420,13 @@ root [gotchas](../../../docs/gotchas.md).
   - a `.col` whose blocks don't hash to its fact, or that breaks the chain;
   - catalog entries for segments older than the hot tail that disagree with
     them;
-  - an older snapshot whose scraping leaders or manifest disagree with its log.
+  - an older snapshot whose scraping leaders, config, definitions or manifest disagree with
+    its log.
 - **What to do:** run `gregoreo verify` after anything that touched the disk
-  (a restore, a disk error, a copy).
+  (a restore, a disk error, a copy). Run it too when a start refuses a snapshot that disagrees with
+  the log, before looking at the segment it names: a start takes the first snapshot it reads at
+  its word, so when that one is wrong the start names the next. `verify` names the wrong one,
+  unless it is the oldest retained.
 - **Why:** start time and memory no longer grow with the TTL, and once old
   segments are in cold storage a start fetches none of them. Decided: option (b), on condition of exhaustive testing; a local start is
   held to a full read at every step of an equivalence machine.
@@ -537,7 +572,11 @@ root [gotchas](../../../docs/gotchas.md).
   a log would replay with every decision decided but not recorded.
   Since a `Delivered` names its notifications (ADR
   [0082](../../../docs/adr/0082-delivered-names-its-notifications.md)) the snapshot is
-  version 7 and the audit format 2.
+  version 7 and the audit format 2. Since a check's definition is a fact (ADR
+  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)) the snapshot is
+  version 8, as it holds the definitions in force, and the audit format is 3. Where the
+  audit's number is an older one too, the start names that and not the snapshot's, as it reads
+  it first ("An older data directory is refused by the audit's format number", above).
 - **What to do:** start such a shard from an empty data directory.
 - **Where:** `snapshot_codec._VERSION`, ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("Older logs are refused").

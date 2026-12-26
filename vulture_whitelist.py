@@ -22,7 +22,6 @@ request_version  # BaseHTTPRequestHandler.send_response reads it to choose the s
 # Keys of TypedDict answers: typing reads the class body as the dict's keys,
 # and the code writes and reads them as string keys, which vulture does not
 # see. Each is part of a versioned answer (ADR 0036).
-semantics  # Check.Definition's key: the evaluation-semantics number in a definition
 beyond_retention  # ChartAnswer's key: the chart reaches below the retention floor
 decision_lsn  # EpisodeDelivery's and DeliveredReceipt's key: the decision delivered
 dead  # Sections' key: the dead checks of the shard answer

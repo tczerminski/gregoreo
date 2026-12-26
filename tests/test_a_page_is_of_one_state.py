@@ -23,7 +23,7 @@ from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
-from gregoreo.query import open_live_shard, open_series_cache
+from gregoreo.query import open_series_cache
 from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.live_shard import LiveShard, Position
 from gregoreo.query.application.page_parts import check_href
@@ -31,6 +31,7 @@ from tests.background import in_background
 from tests.board_tools import tree
 from tests.explain_store import WALL, A, hot, shard_config
 from tests.page_tools import answered
+from tests.readers import DefinedOnly, open_live_shard
 from tests.sent_store import Copying, change_version, delivered, opening_href
 from tests.stores import audit_writes, open_disk_store
 
@@ -75,7 +76,7 @@ def test_a_page_is_of_one_state(
     (data / AUDIT).write_bytes((tmp_path / "data" / AUDIT).read_bytes())
     path = href(data)
     with DiskMedium(data, base_of, read_only=True) as medium, open_series_cache(data) as cache:
-        explorer = Folding(AuditFollower(medium), shard_config(hot()))
+        explorer = Folding(DefinedOnly(AuditFollower(medium), shard_config(hot())))
         live = LiveShard(explorer, cache)
         live.tick()
 
@@ -123,7 +124,7 @@ def test_nobody_else_is_answered_while_a_page_reads_the_view(
             return super().__getattribute__(name)
 
     with DiskMedium(data, base_of, read_only=True) as medium, open_series_cache(data) as cache:
-        explorer = Asked(AuditFollower(medium), shard_config(hot()))
+        explorer = Asked(DefinedOnly(AuditFollower(medium), shard_config(hot())))
         live = LiveShard(explorer, cache)
         live.tick()
         explorer.armed = True

@@ -162,13 +162,13 @@ PRAGMAS = [
     "gregoreo/facts/domain/checks/series_state.py: case SeriesPhase.RESOLVING:  # pragma: no branch (the three phases are every phase)",
     "gregoreo/facts/domain/scraping.py: case ():  # pragma: no branch (None, a pair and the empty pair are every undo)",
     "gregoreo/facts/domain/scraping.py: case ScrapersConfigApplied(config):  # pragma: no branch (the two events are every case)",
-    "gregoreo/facts/infrastructure/audit_codec.py: case DeliveryRestoredEntry():  # pragma: no branch (the fourteen kinds are every entry)",
+    "gregoreo/facts/infrastructure/audit_codec.py: case CheckDefinedEntry():  # pragma: no branch (the fifteen kinds are every entry)",
     "gregoreo/facts/infrastructure/audit_scanner.py: ):  # pragma: no branch (the three decision kinds are every decision)",
     "gregoreo/facts/infrastructure/column_codec.py: if not isinstance(exponent, int):  # pragma: no cover (finite: refused above)",
     "gregoreo/facts/infrastructure/log_reader.py: if reader is None:  # pragma: no cover (`starts` holds the active segment at least)",
     "gregoreo/facts/infrastructure/wal.py: if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)",
     "gregoreo/ingest/adapters/port/serving.py: def exit_process() -> NoReturn:  # pragma: no cover (it would end the test run)",
-    "gregoreo/ingest/application/store.py: ):  # pragma: no branch (the fourteen kinds are every event)",
+    "gregoreo/ingest/application/store.py: ):  # pragma: no branch (the fifteen kinds are every event)",
     "gregoreo/ingest/domain/registry.py: case None:  # pragma: no branch (the two shapes and None are every case)",
     "gregoreo/ingest/infrastructure/build_child.py: def main(argv: Sequence[str]) -> int:  # pragma: no cover (runs in the child only)",
     'gregoreo/ingest/infrastructure/build_child.py: if __name__ == "__main__":  # pragma: no cover (runs in the child only)',
@@ -407,6 +407,7 @@ def test_no_any_is_left_in_gregoreo_unlisted() -> None:
 # it one: an Observer is a projection whose `observes` is set), never only a
 # test of something else.
 NARROWINGS = [
+    "gregoreo/facts/domain/checks/definition.py: _is_int -> TypeIs[int]",
     "gregoreo/facts/domain/events.py: holds -> TypeIs[Recorded[E]]",
     "gregoreo/ingest/application/config.py: _is_int -> TypeIs[int]",
     "gregoreo/ingest/application/deciding.py: is_observer -> TypeIs[Observer]",

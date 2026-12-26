@@ -157,9 +157,11 @@ def episode(answer: EvidenceAnswer) -> str:
         return f"{name:<11} {value}"
 
     def _definition_text(entry: DefinitionEntry) -> str:
-        # The note is there exactly when the definition is not (evidence.py).
-        note = entry["note"]
-        return _inline(entry["definition"]) if note is None else note
+        # A note alone says why there is no definition; beside one, why it is not
+        # interpreted (evidence.py).
+        definition, note = entry["definition"], entry["note"]
+        said = [] if definition is None else [_inline(definition)]
+        return "  ".join(said if note is None else [*said, note])
 
     def _under(identity: str) -> str:
         return _field("", f"under {identity}: {_definition_text(definitions[identity])}")

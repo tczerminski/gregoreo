@@ -167,7 +167,7 @@ def test_a_sample_is_shown_by_query_and_journaled_by_deliver(
     journal = tmp_path / "journal.jsonl"
     ingest = IngestProcess(config, data, gateway.path)
     deliver = start_deliver(data, journal, gateway.path)
-    query = start("query", "--data", str(data), "--config", str(config), "--port", "0")
+    query = start("query", "--data", str(data), "--port", "0")
     try:
         url = listening(query)
         t = int(time.time() * 1000) - 60_000

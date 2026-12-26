@@ -14,6 +14,8 @@ shard per process, one `ingest` per data directory.
 - `application/`: the store (`store.py`, `TimeSeriesStore`), its port to the
   log (`ports.py`), a batch's
   admission (`admission.py`), the checks' decisions on it (`deciding.py`),
+  the checks' definitions it holds and those a start has to write
+  (`definitions.py`, `HeldDefinitions`),
   the ingest port's side of one connection, each frame one call of the store (`stream.py`,
   `Stream`), and the shard's config (`config.py`, `load_config`).
 - `infrastructure/`: the log's writer (`log_writer.py`, `LogWriter`),
@@ -43,7 +45,11 @@ It writes the shard's log in `--data` through `LogWriter`
 [0075](../../docs/adr/0075-a-log-reader-and-a-log-writer.md)): the WAL's segments, the series
 catalog, a snapshot at each segment's start, and `audit.log`, written
 after each WAL write and before the write is acknowledged. It reads its
-config from `--config`. At `--socket` it makes a socket file, which holds nothing
+config from `--config`, at a start: that is where the checks come from. A start writes
+the definition of each check that it does not hold, and then the `ConfigApplied` that
+lists them (ADR [0085](../../docs/adr/0085-a-checks-definition-is-a-fact.md)), so no
+reader of the log needs the config to know a check's rule. At `--socket` it makes
+a socket file, which holds nothing
 and stays after a stop. Every other process reads what it writes, read-only.
 
 `ingest` does not know the `.col` format (ADR 0065), with four

@@ -295,6 +295,8 @@ def test_a_delivery_to_nobody_is_a_fact_also_beside_a_failure_of_its_lsn() -> No
     # After the segment's header, snapshot and snapshot end:
     rtypes = [rtype for _, rtype, _ in medium.open(segment).recover()][3:]
     assert rtypes == [
+        RecordType.CHECK_DEFINED,
+        RecordType.CHECK_DEFINED,
         RecordType.CONFIG_APPLIED,
         RecordType.EVENTS,
         RecordType.DELIVERED,
@@ -471,6 +473,7 @@ def test_the_facts_are_audited_in_lsn_order_with_their_batch() -> None:
         entries = list(store.audit())
     kinds = [type(e).__name__ for e in entries]
     assert kinds == [
+        *["CheckDefinedEntry"] * 3,
         "ConfigEntry",
         "PhaseEntry",  # cpu_high's series fires at the poisoned sample
         "TransitionEntry",  # and its alert
@@ -481,8 +484,8 @@ def test_the_facts_are_audited_in_lsn_order_with_their_batch() -> None:
         "DeliveryFailedEntry",  # cpu_very_high did not
     ]
     assert [e.lsn for e in entries] == sorted(e.lsn for e in entries)
-    assert {e.lsn for e in entries[1:5]} == {poisoned}
-    assert poisoned < entries[5].lsn
+    assert {e.lsn for e in entries[4:8]} == {poisoned}
+    assert poisoned < entries[8].lsn
     # And a restart's catch-up leaves them as they are.
     with _shard_store(m.crash(), Clock(5), healthy(), FlakyReceiver(down=True)) as store:
         assert list(store.audit())[: len(entries)] == entries
@@ -531,8 +534,8 @@ def test_a_crash_appending_a_delivery_fact_stops_the_store() -> None:
         )
 
     # A new log's catalog (header, end), audit header and segment start
-    # (header, snapshot, end): 6. Then the config, two samples,
-    # DeliveryFailed, Delivered, DeliveryRestored: 6, plus the series'
-    # catalog entry and the audit's 5 appends, one after each write that
+    # (header, snapshot, end): 6. Then the check's definition, the config, two
+    # samples, DeliveryFailed, Delivered, DeliveryRestored: 7, plus the series'
+    # catalog entry and the audit's 6 appends, one after each write that
     # had something to audit (a Delivered and the DeliveryRestored after it are one).
-    assert for_each_failure(_failing_scenario, check) == 6 + 6 + 1 + 5
+    assert for_each_failure(_failing_scenario, check) == 6 + 7 + 1 + 6

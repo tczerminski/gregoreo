@@ -15,7 +15,7 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.query import open_explorer, open_live_shard, open_series_cache
+from gregoreo.query import open_series_cache
 from gregoreo.query.adapters.http import static_files
 from gregoreo.query.adapters.http.query_http import ASSETS, Stream, respond
 from gregoreo.query.adapters.http.static_files import COPIED, DIRECTORY, FILES, VENDORED
@@ -40,6 +40,7 @@ from tests.page_tools import (
     shown,
     timeline_lsns,
 )
+from tests.readers import open_explorer, open_live_shard
 from tests.stores import open_disk_store
 from tests.test_live_shard import KEEPALIVE, audit_writer, fired, live_of, restored, wait_until
 from tests.test_query_http import KEY_A, SseClient, get, serving

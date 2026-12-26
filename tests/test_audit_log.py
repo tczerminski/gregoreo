@@ -36,6 +36,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.audit import (
     Audited,
     AuditEntry,
+    CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
@@ -95,7 +96,10 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import audit_entries as ae
 from tests import restart_tools
 from tests.audit_entries import delivered, delivery
+from tests.check_defined_bytes import entry_of, payload_of
+from tests.check_facts import AT, OTHER_SEMANTICS, UP, UP_DEFINED
 from tests.delivering import report_all
+from tests.drawn_definitions import up_with
 from tests.faults import for_each_failure
 from tests.stores import definitions, events_from, forget, log_of, whole_records
 from tests.test_drop_series import host, store_on
@@ -127,6 +131,10 @@ def test_every_domain_event_type_is_audited_or_data(monkeypatch: pytest.MonkeyPa
     # only for type checkers (events.py imports it under TYPE_CHECKING, to
     # avoid a cycle), so it is put in scope to evaluate the alias.
     monkeypatch.setattr(events, "Delivered", Delivered, raising=False)
+    # So is a check's definition, whose module imports the checks (docs/adr/0085).
+    from gregoreo.facts.domain.checks.definition import CheckDefined
+
+    monkeypatch.setattr(events, "CheckDefined", CheckDefined, raising=False)
     # A check's decisions are domain events too, recorded in their sample's
     # WAL record (docs/adr/0049): named here so that leaving them out of the
     # union, or out of AUDITED, fails. Put in scope as Delivered is, in case
@@ -137,6 +145,8 @@ def test_every_domain_event_type_is_audited_or_data(monkeypatch: pytest.MonkeyPa
     assert {SeriesPhaseChanged, AlertChanged} <= union
     assert {SeriesPhaseChanged, AlertChanged} <= set(AUDITED)
     assert not {SeriesPhaseChanged, AlertChanged} & DATA_EVENTS
+    assert CheckDefined in union
+    assert CheckDefined in AUDITED
     members = union | {AlertTransition, CheckRemoved}
     assert members <= set(AUDITED) | DATA_EVENTS
     assert set(AUDITED) | DATA_EVENTS == members
@@ -582,11 +592,11 @@ def test_a_write_too_big_for_a_record_spans_several_and_reads_whole() -> None:
     assert isinstance(closing, TransitionEntry)
     assert closing.drop is not None
     assert closing.drop.note == _LONG_NOTE
-    # The header, the config's write, the trigger's write, its report's
+    # The header, the definition's write, the config's, the trigger's, its report's
     # (the receiver is down: DeliveryFailed), then the drop's write: the
     # drop, its series' phase closing (out of FIRING, docs/adr/0049) and its
     # alert's closing, each with the note, in four records.
-    assert len(_audit_records(m)) == 1 + 1 + 1 + 1 + 4
+    assert len(_audit_records(m)) == 1 + 1 + 1 + 1 + 1 + 4
 
 
 def test_an_unfinished_write_at_the_tail_is_cut_then_derived_again() -> None:
@@ -761,22 +771,7 @@ def _append_audit(m: MemoryMedium, *payloads: bytes, rtype: int = RecordType.AUD
 
 def _last_entry(
     m: MemoryMedium,
-) -> (
-    TransitionEntry
-    | PhaseEntry
-    | CheckRemovedEntry
-    | ConfigEntry
-    | OperatorDropEntry
-    | TTLDropEntry
-    | RetentionEntry
-    | SegmentCompactedEntry
-    | DeliveredEntry
-    | ScrapingLeaderEntry
-    | ScrapersConfigEntry
-    | CheckQuarantinedEntry
-    | DeliveryFailedEntry
-    | DeliveryRestoredEntry
-):
+) -> AuditEntry:
     """The last entry of the audit's last write."""
     return decode_write(_audit_records(m)[-1][2][1:])[-1]
 
@@ -1326,8 +1321,8 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
     from gregoreo.facts.domain.audit import PhaseEntry
 
     # Written by the store: the change at its own LSN, before the sample it
-    # let in and what that sample decided; the scrapers' config applied at the
-    # start before it; what was then reported last. Nothing else is needed to
+    # let in and what that sample decided; what the start wrote before it (the
+    # scrapers' config, the check's definition, the config); what was then reported last. Nothing else is needed to
     # read "a leads eu from 1 ms". The sample's decisions are its series'
     # phase entry, then its alert's transition (docs/adr/0049).
     store = store_on(MemoryMedium(), Clock(1_000), [_hot()], scrapers=ScrapersConfig())
@@ -1339,6 +1334,7 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
         entries = list(s.audit())
     assert [type(e) for e in entries] == [
         ScrapersConfigEntry,
+        CheckDefinedEntry,
         ConfigEntry,
         ScrapingLeaderEntry,
         PhaseEntry,
@@ -1348,7 +1344,7 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
     assert entries[0] == ScrapersConfigEntry(
         entries[0].lsn, ScrapersConfigApplied(ScrapersConfig(), 1_000)
     )
-    change = entries[2]
+    change = entries[3]
     # The sample that caused it: the stored labels (the cluster kept, the
     # replica label removed, ADR 0035) and its value.
     assert change == ScrapingLeaderEntry(
@@ -1356,7 +1352,7 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
         ScrapingLeaderChanged("eu", None, "a", 1),
         DecidingSample(Labels.of({**CPU, "gregoreo_cluster": "eu"}), 99.0),
     )
-    assert change.lsn < entries[3].lsn == entries[4].lsn == lsn
+    assert change.lsn < entries[4].lsn == entries[5].lsn == lsn
 
 
 # --- Problems as facts: quarantine, failing and restored delivery ---------------
@@ -1966,3 +1962,79 @@ def test_the_scanner_orders_phase_entries_before_their_transitions(name: str) ->
     assert _scanned(*control) == control
     with pytest.raises(WALCorrupted, match=match):
         _scanned(*damaged)
+
+
+# --- a check's definition ---------------------------------------------------------
+
+
+def test_a_definition_is_audited_with_its_bytes() -> None:
+    from gregoreo.facts.domain.audit import CheckDefinedEntry
+    from gregoreo.facts.domain.checks.definition import CheckDefined
+
+    fact = CheckDefined.of(UP, AT)
+    entry = encode_entry(Audited(4096, fact))
+    assert entry == CheckDefinedEntry(4096, fact)
+    # Stored code 14, the first one free: 12 and 13 have a meaning in an existing audit.
+    assert AuditKind.CHECK_DEFINED.value == 14
+    assert encode_body(entry) == UP_DEFINED
+    assert write_records([entry]) == [b"\0" + entry_of(4096, UP_DEFINED)]
+    assert decode_body(14, UP_DEFINED, 4096) == entry
+
+
+def test_an_audit_of_format_2_is_refused_by_its_number() -> None:
+    # Nobody reads a 2 as a 3 that happens to hold no definition: refused, as found.
+    m = MemoryMedium()
+    with restart_tools.open_restarted_store(m, [_hot()]) as s:
+        s.append(host("a"), 1, 99.0)
+    m = m.crash()
+    entries = m.content(AUDIT)
+    entries[0] = (0, RecordType.AUDIT_HEADER, b"\x02" + restart_tools.LOG_A)
+    m.replace(AUDIT, entries)
+    restart_tools.refuses(m, "unknown audit format version 2$", checks=[_hot()])
+
+
+def _log_with_definitions() -> tuple[MemoryMedium, list[Recorded[DomainEvent]]]:
+    """Two definitions in the log and in its audit, one write each."""
+    from gregoreo.facts.domain.checks.definition import CheckDefined
+
+    m = MemoryMedium()
+    log = LogWriter(m, 4096, new_log_id=lambda: restart_tools.LOG_A)
+    list(log.recover()[1])
+    log.finish_recovery()
+    recorded: list[Recorded[DomainEvent]] = []
+    for definition in (UP, OTHER_SEMANTICS):
+        [one] = log.append(CheckDefined.of(definition, AT))
+        log.audit([Audited(one.lsn, one.event)])
+        recorded.append(one)
+    log.close()
+    return m, recorded
+
+
+def test_a_log_holding_definitions_recovers_with_their_audit_entries() -> None:
+    from gregoreo.facts.domain.audit import CheckDefinedEntry
+
+    m, recorded = _log_with_definitions()
+    again = LogWriter(m.crash(), 4096, new_log_id=lambda: restart_tools.LOG_A)
+    try:
+        _, found = again.recover()
+        assert list(found) == recorded
+        entries = list(again.read_audit())
+        assert all(isinstance(entry, CheckDefinedEntry) for entry in entries)
+        assert [(entry.lsn, encode_body(entry)) for entry in entries] == [
+            (recorded[0].lsn, UP_DEFINED),
+            (recorded[1].lsn, payload_of(OTHER_SEMANTICS)),
+        ]
+        assert again.audited_to() == recorded[-1].lsn
+    finally:
+        again.close()
+
+
+def test_an_audit_with_a_definition_of_no_semantics_refuses_the_start() -> None:
+    # Whole records, so no CRC tells: the entry's own rule does.
+    m, recorded = _log_with_definitions()
+    entries = m.content(AUDIT)
+    last = whole_records(m, AUDIT)[-1]
+    body = payload_of(up_with(semantics=b"0"))
+    entries[-1] = (last[0], RecordType.AUDIT, b"\0" + entry_of(recorded[1].lsn, body))
+    m.replace(AUDIT, entries)
+    restart_tools.refuses(m, "semantics", checks=[])

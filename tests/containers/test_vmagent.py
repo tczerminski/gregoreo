@@ -70,7 +70,7 @@ def test_wal_counter_has_no_gap_and_no_repeat(
     contents = gregoreo.read_back()
     assert_acked_are_in_the_wal(gregoreo, contents)
     assert len(assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)) >= 8
-    assert_events(contents, {"ConfigApplied": 1})
+    assert_events(contents, {"CheckDefined": 1, "ConfigApplied": 1})
     assert sender.metric(DROPPED) == 0
 
 
@@ -92,7 +92,7 @@ def test_vmagent_stays_on_zstd(
     contents = gregoreo.read_back()
     assert_acked_are_in_the_wal(gregoreo, contents)
     assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
-    assert_events(contents, {"ConfigApplied": 1})
+    assert_events(contents, {"CheckDefined": 1, "ConfigApplied": 1})
 
 
 def test_vmagent_falls_back_to_remote_write(
@@ -119,7 +119,7 @@ def test_vmagent_falls_back_to_remote_write(
     contents = gregoreo.read_back()
     assert_acked_are_in_the_wal(gregoreo, contents)
     assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
-    assert_events(contents, {"ConfigApplied": 1})
+    assert_events(contents, {"CheckDefined": 1, "ConfigApplied": 1})
     assert sender.metric(DROPPED) == 0
 
 
@@ -139,7 +139,7 @@ def test_probing_vmagent_is_switched_to_zstd_by_the_probe(
     contents = gregoreo.read_back()
     assert_acked_are_in_the_wal(gregoreo, contents)
     assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
-    assert_events(contents, {"ConfigApplied": 1})
+    assert_events(contents, {"CheckDefined": 1, "ConfigApplied": 1})
 
 
 def test_vmagent_retries_are_idempotent(
@@ -168,7 +168,7 @@ def test_vmagent_retries_are_idempotent(
     assert_acked_are_in_the_wal(gregoreo, contents)
     values = assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
     assert set(range(held_at, held_at + 6)) <= set(values)
-    assert_events(contents, {"ConfigApplied": 1})
+    assert_events(contents, {"CheckDefined": 1, "ConfigApplied": 1})
     assert sender.metric(DROPPED) == 0
     assert sender.metric(RETRIES) > 0
 

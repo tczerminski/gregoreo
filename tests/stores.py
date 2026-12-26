@@ -8,7 +8,7 @@ import os
 import weakref
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from functools import partial
-from typing import Any, ClassVar, TypeIs, override
+from typing import TYPE_CHECKING, Any, ClassVar, TypeIs, override
 
 from gregoreo import ingest
 from gregoreo.facts.domain import (
@@ -46,6 +46,9 @@ from gregoreo.ingest.application.store import Quarantine
 from gregoreo.ingest.infrastructure.compaction import Compaction
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.delivering import Receiver, delivering
+
+if TYPE_CHECKING:
+    from gregoreo.facts.domain.checks.definition import CheckDefined
 
 # The log each store a test opened was built over. The store keeps its log
 # private: it is the port the composition root injected, and a public way
@@ -429,7 +432,7 @@ class FullReplay:
     def append_encoded(self, batch: Sequence[Encoded]) -> Iterator[tuple[int, list[int]]]:
         return self.log.append_encoded(batch)
 
-    def check_fits(self, event: Delivered | DeliveryFailed) -> None:
+    def check_fits(self, event: Delivered | DeliveryFailed | ConfigApplied) -> None:
         self.log.check_fits(event)
 
     def append[
@@ -443,6 +446,7 @@ class FullReplay:
             DeliveryFailed,
             DeliveryRestored,
             SegmentCompacted,
+            CheckDefined,
         )
     ](self, event: E) -> list[Recorded[E]]:
         return self.log.append(event)

@@ -27,7 +27,7 @@ import pytest
 
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.scraping import ScrapersConfig
-from gregoreo.query import open_live_shard, open_series_log
+from gregoreo.query import open_series_log
 from gregoreo.query.application.board import board_model
 from gregoreo.query.application.chart import episode_chart
 from gregoreo.query.application.evidence import (
@@ -40,6 +40,7 @@ from gregoreo.query.application.evidence import (
 from gregoreo.query.application.live_shard import LiveShard, delta_text
 from tests.explain_store import WALL, NanBuggy, Switch, hot, nanny, shard_config
 from tests.page_tools import EVERY_KIND, answered, every_kind
+from tests.readers import open_live_shard
 from tests.stores import open_disk_store
 
 # --- the expected keys, as documented ---------------------------------------

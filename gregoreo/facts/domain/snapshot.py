@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 
 from gregoreo.facts.domain.checks.base import Notification
+from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.events import CheckQuarantined, ConfigApplied, DeliveryFailed, Recorded
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.scraping import ScrapersConfig
@@ -111,6 +112,14 @@ class Snapshot:
 
     Both default to empty, what a store with no held sample and no closed
     segment holds; the store fills them at each roll.
+
+    `definitions`: per identity, the CheckDefined that defined it, recorded
+    below `lsn` (docs/adr/0085). Past retention only the snapshot says what
+    a check in force was. Only an identity that `config` lists may be here,
+    and one it lists that has a section in `checks` must be: nothing in the
+    log contradicts the oldest snapshot retained. One it lists without a
+    section may be missing, as a deciding projection that is no Check has
+    neither.
     """
 
     lsn: int
@@ -124,3 +133,4 @@ class Snapshot:
     problems: tuple[Recorded[CheckQuarantined] | Recorded[DeliveryFailed], ...] = ()
     newest_samples: dict[SeriesId, tuple[Sample, int]] = field(default_factory=dict)
     manifest: tuple[ManifestEntry, ...] = ()
+    definitions: dict[str, Recorded[CheckDefined]] = field(default_factory=dict)

@@ -1,8 +1,9 @@
-# A shard written by the release before
+# A shard written by another revision
 
-`data/` and `config/` were written on 2026-12-25 by the processes of e6f3cb92 (`master`), whose `ingest` told
-the alerts itself and had nobody to tell them to. So four notifications are owed and the delivery problem is open.
-Each format is there: the WAL with its snapshots (version 7), two `.col` files (1), the catalog and the audit (2).
+`data/` and `config/` were written on 2026-12-26 by the processes of e4a52607. Its `deliver` found no room for its first
+line and ended, and nobody started it again. So four notifications are owed and the delivery problem is open. Each format
+is there: the WAL with its snapshots (version 8), three `.col` files (1), the catalog and the audit (3). The check's
+definition is a fact of the log, and in the snapshots.
 
 `tests/test_directory_of_the_release_before.py` serves a copy of it. When a format's version is raised, that test fails
 on purpose, as no reader of an older one is kept (ADR 0042). Then replace `data/` by one that the first revision with the
@@ -15,25 +16,27 @@ host, in the order `a`, `b`, `c`: the LSNs in the test follow from it. The body 
 (with its own time):
 
 ```text
-temp{host="a"} 0.95 1798200000000
-temp{host="b"} 0.95 1798200000000
-temp{host="c"} 0.95 1798200000000
+temp{host="a"} 0.95 1798243200000
+temp{host="b"} 0.95 1798243200000
+temp{host="c"} 0.95 1798243200000
 ```
 
 ```text
-temp{host="a"} 0.5 1798200015000
-temp{host="b"} 0.95 1798200015000
-temp{host="c"} 0.95 1798200015000
+temp{host="a"} 0.5 1798243215000
+temp{host="b"} 0.95 1798243215000
+temp{host="c"} 0.95 1798243215000
 ```
+
+`deliver` runs once, between the first request and the second, and reports why it ended.
 
 The steps, in Python, at the root of a checkout of that revision, in its `dev` container, with `config/` copied to
 `/tmp/shard/config`. They leave `/tmp/shard/data`:
 
 ```python
-import signal, subprocess, sys, time, urllib.request
+import json, signal, subprocess, sys, time, urllib.request
 from pathlib import Path
 
-START = 1798200000000  # 2026-12-25T12:00:00Z
+START = 1798243200000  # 2026-12-26T00:00:00Z
 shard, gregoreo = Path("/tmp/shard"), [sys.executable, "-m", "gregoreo"]
 (shard / "data").mkdir()
 
@@ -44,12 +47,26 @@ while not Path("/tmp/port").exists():
 gateway = subprocess.Popen([*gregoreo, "gateway", "--socket", "/tmp/port", "--port", "18001"])
 time.sleep(1)
 
+
+def problem():
+    """What `ingest` says is wrong: it answers 503 while something is."""
+    try:
+        urllib.request.urlopen("http://127.0.0.1:18001/status")
+    except urllib.error.HTTPError as error:
+        return [row["kind"] for row in json.loads(error.read())["problems"]]
+
+
 for n in range(40):
     values = {"a": 0.95 if n == 0 else 0.5, "b": 0.95, "c": 0.95}
     lines = [f'temp{{host="{host}"}} {value} {START + n * 15000}' for host, value in values.items()]
     url = "http://127.0.0.1:18001/api/v1/import/prometheus"
     urllib.request.urlopen(urllib.request.Request(url, data="\n".join(lines).encode()))
-time.sleep(1)  # for the compactions
+    if n == 0:  # `deliver` finds no room for its first line, and ends
+        full = ["--data", shard / "data", "--socket", "/tmp/port", "--journal", "/dev/full"]
+        assert subprocess.run([*gregoreo, "deliver", *full]).returncode == 70
+        assert problem() == ["delivery_failed"]
+while len(list((shard / "data" / "wal").glob("*.seg"))) > 2:  # three of five are compacted
+    time.sleep(0.05)
 
 for process in (gateway, ingest):  # in this order
     process.send_signal(signal.SIGTERM)
@@ -64,4 +81,7 @@ for process in (gateway, ingest):  # in this order
 - `END` in the test: the start of the last segment, which is its name, and its size.
 - The LSNs in the test, if a record's layout changed, and `VERSION`, if the definition of a check did. Expect the same
   four facts: `a`, `b` and `c` fire at `START`, and `a` ends 15 s later.
+- Where the log rolls, if a record's size changed: after the first request with which the facts of a segment come to 1,024
+  bytes, without its header and snapshot. The number of `.seg` files the script waits for follows from it: the open
+  segment, and the closed one before it, which is never compacted.
 - The revision, the date and the format versions above.

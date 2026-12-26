@@ -427,6 +427,10 @@ def chart_svg(
         # A label that would overprint an earlier text (a decision's word,
         # the last sample's label, another version's label) is left out: its
         # line's title still says the value.
+        # Rounded to six digits, unlike the threshold in the page's text
+        # (page_parts.py, `threshold_text`): the label has little room beside
+        # the line, 17 digits would overprint or be left out, and the title has
+        # the whole value.
         said = f"> {value:g}"
         box = text_box(x1 - 2, 0, "end", said, y(value) - 4)
         if stands_clear(box, placed, width):

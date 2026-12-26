@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from enum import IntEnum
 
 from gregoreo.facts.domain import (
+    CheckDefined,
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -37,7 +38,12 @@ from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.scraping import ScrapersConfig
+from gregoreo.facts.domain.series import ConfigTooLarge
 from gregoreo.facts.infrastructure import decision_codec
+from gregoreo.facts.infrastructure.check_fact_codec import (
+    decode_check_defined,
+    encode_check_defined,
+)
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.facts.infrastructure.wire import (
     EntryType,
@@ -150,6 +156,9 @@ class RecordType(IntEnum):
     # own (we had a cursor file first): one durability mechanism, and delivery
     # in the same trace as the decisions it delivers.
     DELIVERED = 28
+    # A check was defined: its canonical definition, a record each
+    # (docs/adr/0085, check_fact_codec.py).
+    CHECK_DEFINED = 29
 
 
 # Inside an EVENTS payload, entries follow each other: TYPE u8, then the entry.
@@ -667,11 +676,14 @@ def pack_fact[
         DeliveryFailed,
         DeliveryRestored,
         SegmentCompacted,
+        CheckDefined,
     )
 ](event: E) -> list[tuple[int, bytes, E]]:
     """A fact the store appends on its own, as (record type, payload, event) per record."""
     if isinstance(event, SegmentCompacted):
         return [(RecordType.SEGMENT_COMPACTED, encode_segment_compacted(event), event)]
+    if isinstance(event, CheckDefined):
+        return [(RecordType.CHECK_DEFINED, encode_check_defined(event), event)]
     if isinstance(event, CheckQuarantined):
         return [(RecordType.CHECK_QUARANTINED, encode_check_quarantined(event), event)]
     if isinstance(event, DeliveryFailed):
@@ -704,15 +716,19 @@ def _decode_error(payload: bytes, pos: int) -> tuple[tuple[str, str], int]:
     return (type_, message), pos
 
 
-def _whole(payload: bytes, what: str) -> bytes:
-    """The payload, or TooLargeForTheLog, before anything is written, if it exceeds a record.
+def _whole(
+    payload: bytes, what: str, refusal: type[TooLargeForTheLog] = TooLargeForTheLog
+) -> bytes:
+    """The payload, or `refusal`, before anything is written, if it exceeds a record.
 
     One record, never split: a problem fact is one transition, and half of
     one would read as a different fact. Only labels or strings far past any
     real one get here (64 KiB of them).
     """
     if len(payload) > MAX_PAYLOAD_SIZE:
-        raise TooLargeForTheLog(f"WAL - the {what} exceeds a record")
+        raise refusal(
+            f"WAL - the {what} exceeds a record: {len(payload)} bytes, at most {MAX_PAYLOAD_SIZE}"
+        )
     return payload
 
 
@@ -836,7 +852,7 @@ def decode_delivery_restored(payload: bytes) -> DeliveryRestored:
 
 
 def encode_config(event: ConfigApplied) -> bytes:
-    """A CONFIG_APPLIED payload; ValueError, before anything is written, if it can't be one."""
+    """A CONFIG_APPLIED payload; ConfigTooLarge if it exceeds a record."""
     payload = b"".join(
         (
             encode_str(event.sha),
@@ -844,9 +860,7 @@ def encode_config(event: ConfigApplied) -> bytes:
             *(encode_str(i) for i in event.identities),
         )
     )
-    if len(payload) > MAX_PAYLOAD_SIZE:
-        raise ValueError("WAL - the applied config exceeds a record")
-    return payload
+    return _whole(payload, "applied config", ConfigTooLarge)
 
 
 def _decode_config(payload: bytes) -> ConfigApplied:
@@ -1004,6 +1018,8 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
             yield Recorded(lsn, decode_scrapers_config_applied(payload))
         case RecordType.CHECK_QUARANTINED:
             yield Recorded(lsn, decode_quarantine_at(lsn, payload))
+        case RecordType.CHECK_DEFINED:
+            yield Recorded(lsn, decode_check_defined(payload))
         case RecordType.DELIVERY_FAILED:
             yield Recorded(lsn, decode_delivery_failed(payload))
         case RecordType.DELIVERY_RESTORED:

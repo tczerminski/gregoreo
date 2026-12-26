@@ -16,7 +16,7 @@ segment's snapshot, which comes right after its header, is refused by
 | File | What it holds | Module | Version | Decided in |
 |---|---|---|---|---|
 | any record file | records: a header (length, CRC) and a payload of at most 64 KiB, synced one by one; a torn tail is cut at recovery | `facts/infrastructure/wal.py` | none: the record frame is fixed | ADR [0003](../../../docs/adr/0003-sync-every-record-and-torn-tail-recovery.md), [0013](../../../docs/adr/0013-group-commit-one-record-per-batch.md) |
-| `wal/<start>.seg` | a segment: its header, its snapshot, then the facts as EVENTS records | `facts/infrastructure/event_log.py`, `facts/infrastructure/wire.py`, `facts/infrastructure/decision_codec.py` | none in its header | ADR [0025](../../../docs/adr/0025-segments-and-series-catalog.md), [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md) |
+| `wal/<start>.seg` | a segment: its header, its snapshot, then the facts as EVENTS records | `facts/infrastructure/event_log.py`, `facts/infrastructure/wire.py`, `facts/infrastructure/decision_codec.py`, `facts/infrastructure/check_fact_codec.py` | none in its header | ADR [0025](../../../docs/adr/0025-segments-and-series-catalog.md), [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md) |
 | the snapshot at a segment's start | the state a start needs, cut into payloads | `facts/infrastructure/snapshot_codec.py` | `_VERSION` | ADR [0027](../../../docs/adr/0027-snapshot-at-the-start-of-each-segment.md) |
 | `wal/<start>.col` | a closed segment compacted to columns, expanded back byte for byte | `facts/infrastructure/compacted.py`, `facts/infrastructure/column_codec.py` | `FORMAT_VERSION` | ADR [0040](../../../docs/adr/0040-compacted-segments.md) |
 | `series.<lsn>.catalog` | the series catalog | `facts/infrastructure/catalog.py` | none in its header | ADR [0025](../../../docs/adr/0025-segments-and-series-catalog.md) |
@@ -84,9 +84,84 @@ over a record is cut into parts that repeat everything up to GROUP. Only the fin
 LAST 1, and only that part delivers the notification. One whose fields up to GROUP leave no
 room for its largest receipt is not written: `TooLargeForTheLog`.
 
+## The CHECK_DEFINED record
+
+Record type 29 in a segment, and the body of the audit's kind 14, byte for byte the same
+(ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)). Little endian.
+
+| Field | Type | Meaning |
+|---|---|---|
+| SIGNATURE | `u8` | what caused the fact: 0, `reported`, the only one |
+| AT | `i64` | when it was written, ms since the epoch, wall clock |
+| LENGTH | `u16` | how many bytes of definition follow, at most 16,384 |
+| DEFINITION | bytes | the stored definition (below), to the payload's end |
+
+The check's name and version are not stored: they are read from the definition, the version
+as the first 16 hexadecimal digits, in lower case, of its SHA-256. A payload is refused if its
+signature is another, if its length is not what follows, or if the bytes are no stored definition.
+
+### The stored definition
+
+One JSON object in its canonical bytes, by the rules of the check language, Section
+[7.4](check-language.md#74-canonical-bytes): keys sorted, no spaces, ASCII, one spelling for each
+number. It is checked in the order of Section
+[7.5](check-language.md#75-validation-in-two-places), whose "What is implemented" says where the
+check differs from that document. At most 16,384 bytes, nested at most 32 deep.
+
+Section 7.1 has the definition with an expression tree, which is planned. Under `semantics` 1 the
+stored one has a `matcher` in the place of `input` and `direction`, and these keys, no other:
+
+| Key | Type | Required | Value |
+|---|---|---|---|
+| `debounce` | object or null | yes | the wait before firing: `null`, `{"samples": n}` with n from 1 to 4,294,967,295, or `{"ms": d}` with d from 1 to 9,223,372,036,854,775,807 |
+| `independent_by` | list of strings | no | 1 to 8 label names, each 1 to 255 bytes of UTF-8, ascending by code points, none twice; left out when there is none, never empty |
+| `matcher` | object | yes | label names to values, all strings; none, and an empty name or value, are accepted |
+| `max_gap` | integer or null | yes | ms, from 1 to 9,223,372,036,854,775,807 |
+| `name` | string | yes | 1 to 255 bytes of UTF-8 |
+| `resolve_debounce` | object or null | yes | the wait before resolving, as `debounce` |
+| `semantics` | integer | yes | `1` |
+| `threshold` | float | yes | finite, written as a float (`90.0`, never `90`), never `-0.0`; the check is above it when a sample is greater |
+| `type` | string | yes | `"threshold"` |
+
+The smallest check, in 145 bytes. Their SHA-256 begins with `e1b2d5cd41b197ca`, so its identity
+is `up@e1b2d5cd41b197ca`:
+
+```text
+{"debounce":null,"matcher":{"__name__":"up"},"max_gap":null,"name":"up","resolve_debounce":null,"semantics":1,"threshold":0.5,"type":"threshold"}
+```
+
+A log may hold definitions of a `semantics` the reader does not implement. Of any other whole
+number from 1, a stored definition is an object with that `semantics` and a `name` of 1 to 255
+bytes, in the same spelling and within the same limits of size and nesting. Its other keys may be
+anything. Booleans (`true`, `false`) and `-0.0` may be there, and stay as they are written; a
+number that no float can hold is refused. Such a definition is shown and never run.
+
 ## What is owed, in a snapshot
 
-Version 7 of the snapshot begins with its LSN (`i64`) alone; up to 6 a delivery position
+Since version 7 the snapshot begins with its LSN (`i64`) alone; up to 6 a delivery position
 followed it. Its section of what is owed is a `u32` count and as many notifications, whole, in
 the order they are sent in: by LSN, at one LSN closings first, then by identity and group. Each
 is there once, and each was decided at an LSN of 0 or more, before the snapshot's. Any other section is refused.
+
+## The definitions in force, in a snapshot
+
+The last section of version 8 (ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)).
+Little endian: COUNT `u32`, then for each definition, ascending by identity, which is by the UTF-8
+bytes of `name@version` as one string (so `a-b@…` comes before `a@…`):
+
+| Field | Type | Meaning |
+|---|---|---|
+| LSN | `u64` | of its CHECK_DEFINED record, below the snapshot's |
+| LENGTH | `u32` | how many bytes of payload follow |
+| PAYLOAD | bytes | the payload of that record, byte for byte |
+
+Each identity is there once, each at an LSN of its own, and only one the snapshot's config
+lists. An identity it lists must be there if the snapshot has a section with that check's state.
+One without such a section may be missing: a deciding projection that is no `Check` has neither.
+A section that breaks one of these rules is refused by the writer, and by the reader whatever
+its CRC says.
+
+A section that keeps these rules can still say something else than the log, if a writer with a
+fault wrote it. So each reading of the log compares it, and the config beside it, with the facts
+from the first snapshot it reads. That first one has nothing before it, and is taken at its
+word: for `verify` it is the oldest one retained, for a start that of the newest closed segment.

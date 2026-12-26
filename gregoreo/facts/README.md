@@ -16,14 +16,16 @@ share only what is in this package.
   (`problems.py`), the machine that says which notifications are owed
   (`owed.py`), the one that says for how long the oldest of them has been the same
   (`owed_watch.py`), the frames of the ingest port as values (`port.py`), the
-  projections (`projection.py`, `open_alerts.py`),
+  projections (`projection.py`, `open_alerts.py`), the fold of the checks' definitions in
+  force (`definitions_in_force.py`),
   the snapshot's state (`snapshot.py`), the log's layout as a read sees it
   (`layout.py`) and the shared JSON shape (`status_json.py`). A pure
   domain: the standard library and itself, nothing else
   (`tests/test_architecture.py`, `tests/test_check_purity.py`).
 - `infrastructure/`: the log's formats and their versions (the record
-  file, the segment's EVENTS, the snapshot, the `.col`, the catalog, the
-  audit), the medium they are written on (`medium.py`, `disk_medium.py`),
+  file, the segment's EVENTS and the records of single facts, a check's definition
+  among them (`check_fact_codec.py`), the snapshot (version 8, with the definitions
+  in force), the `.col`, the catalog, the audit), the medium they are written on (`medium.py`, `disk_medium.py`),
   the log's one reading (`open_log.py`, `OpenLog`, the files opened, and
   `log_reader.py`, `LogReader`, the replay, and `files_check.py`,
   `FilesCheck`, the files held to what the replay said; over

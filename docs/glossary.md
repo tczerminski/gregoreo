@@ -140,14 +140,14 @@ place, then `problem`, sticky. → `facts/infrastructure/audit_follower.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Audit format version (`AUDIT_FORMAT_VERSION`).** The number the
-audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 2 today: the
-format whose `Delivered` names its notifications. An unknown number, or a header of the log id
+audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 3: the
+format that holds checks' definitions (`CheckDefined`). An unknown number, or a header of the log id
 alone, is refused by number, never as damage: by a start, `gregoreo
 verify` and the *audit follower*. → [ADR 0031](adr/0031-audit-log.md),
 [`audit_codec.py`](../gregoreo/facts/infrastructure/audit_codec.py)
 
 **Audit log (`audit.log`).** A second file beside the segments, holding
-every domain fact except raw data (samples, definitions), each decision
+every domain fact except raw data (samples, series' definitions), each decision
 with the sample that caused it. Written after the WAL, never deleted by
 retention, so the history outlives the TTL. Derived from the WAL, not a
 second source of truth: recovery appends what it lacks. Written by `ingest`
@@ -303,11 +303,20 @@ refuses a list out of it with `ValueError`, the decoder (`decode_record`)
 refuses a record out of it as `WALCorrupted`: the same decisions are
 always the same bytes. → [`decision_codec.py`](../gregoreo/facts/infrastructure/decision_codec.py)
 
-**Canonical validator (planned).** The part of `ingest` that takes bytes
+**Canonical definition (`canonical`, `check_of`).** A check's definition as
+bytes, in its one spelling: JSON with sorted keys, no spaces, all ASCII. They
+are what the version hashes (*check identity*) and what the log holds
+(*stored definition*).
+`canonical` writes them, `check_of` builds the check back or raises
+`InvalidDefinition`. → `facts/domain/checks/definition.py`,
+[ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
+
+**Canonical validator (`check_of`).** What takes bytes
 claiming to be the canonical form of a check definition and accepts or
 refuses them, changing nothing in them: bytes that are a second spelling
-of a valid definition are refused. One of the two conformance targets
-for definitions; the other is the compiler, which starts from the
+of a valid definition are refused. Planned: the *diagnostic* codes of its refusals, and
+definitions as expression trees. One of the two conformance targets
+for definitions; the other is the compiler (planned), which starts from the
 *source form*. Their agreement: every output of the compiler is accepted
 by the validator, and the compiler refuses, with the same code, what the
 validator would refuse for its value.
@@ -352,10 +361,23 @@ future Wasm plugins and the Rust port too. →
 "Decision 8: the check contract",
 [`tests/test_check_purity.py`](../tests/test_check_purity.py)
 
+**Check defined (`CheckDefined`).** The fact that a check was defined: its
+name, its version, its whole *canonical definition*, and the writer's clock
+(`at`, evidence only). A *root fact*, with one *signature*, `reported`: no
+earlier fact makes somebody define a check. A record of its own
+(`CHECK_DEFINED`), audited whole (`CheckDefinedEntry`), never shown as a
+*fact row*. Not the same as in force: see *definition in force*. `ingest`
+writes one at a start for each configured check without a *held definition*,
+before the `ConfigApplied` that lists it (`HeldDefinitions`).
+→ `facts/domain/checks/definition.py`, `facts/infrastructure/check_fact_codec.py`,
+`ingest/application/definitions.py`,
+[ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
+
 **Check identity (`name@version`).** What a running check is known by: its
 name, at most 255 bytes of UTF-8 (`MAX_NAME_BYTES`), and a 16-hex-char hash of
 its definition (`Check.identity`). Change any parameter and it is a new
-identity, which starts fresh. Not the name alone: two versions of `cpu_high`
+identity, which starts fresh; what the old one was stays in the audit
+(*check defined*). Not the name alone: two versions of `cpu_high`
 are two identities. The threshold is held as a float (`Check.threshold`), the
 one value the version hashes and `evaluate` compares; the config refuses an
 integer threshold a float cannot hold exactly (`2**53 + 1`), naming the
@@ -546,11 +568,6 @@ that match nothing, cost estimates, the backtest; its own process reading
 the logs). `ingest` refuses an invalid config through the same library.
 → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
-**Configured checks (`ConfiguredChecks`).** What `query` needs from a
-config: only its `checks`, a protocol `ingest`'s `Config` satisfies, so
-`query` gets definitions without depending on `ingest`. →
-[gregoreo/query/README.md](../gregoreo/query/README.md)
-
 **Conformance case (planned).** One block of the check language standard
 that is a test: a marble diagram, a step table, a canonical tree with its
 identity, a refusal with its diagnostic code, a warning, or a source for
@@ -577,7 +594,8 @@ it stops counting when it goes stale, and is forgotten when its series is
 dropped. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 9.3
 
 **`ConfigApplied`.** The fact that says which check identities the store
-runs from its LSN on (and the config repo's commit). Written when the set
+runs from its LSN on (and the config repo's commit). It names them only: what
+each one is, is in its `CheckDefined`, written before it. Written when the set
 changes. Identities that left get a `CheckRemoved`; new ones announce
 where their warm-up ended. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
@@ -745,6 +763,20 @@ firing reads fired, firing back to ok reads closed (the episode it
 ends). A resolving to firing dot would read fired. A state word (firing, ok) names what lasts, a strip's
 segment. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
+**Definition in force.** The *canonical definition* of a check that decides at
+an LSN: that of each identity the newest `ConfigApplied` at or before it
+lists. Not every definition in the log: one stays there after its check was
+changed or removed. A snapshot holds those in force at its LSN. Known by its
+identity, so it is payload of a fact and never its *cause*.
+→ `facts/domain/definitions_in_force.py` (`DefinitionsInForce`),
+[ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
+
+**Definition of other semantics (`OtherSemantics`).** A *stored definition* whose *evaluation
+semantics number* is not the one implemented. It is shown as it is stored, with
+a note, and never run or interpreted: no rule, threshold, chart line or diagram
+comes from it (`interpreted` gives None, `why_not_interpreted` the note).
+→ `query/application/definitions.py`, [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
+
 **Deliver (`gregoreo/deliver`).** The process that follows `audit.log`
 read-only and hands each *audited notification* to its *notification
 sink*, today the *journal*, and reports it through the *ingest port*.
@@ -882,7 +914,8 @@ is the second key of every check's definition (`"semantics"`,
 after `"type"`), so it is hashed into every version. Bumped by a change
 that decides differently for some input, it gives every check a new
 identity instead of a `DecisionMismatch`; kept by one that decides the
-same. Not a config key. → [ADR 0056](adr/0056-evaluation-semantics-number.md),
+same. Bumped too if `check_of` is to refuse a definition it accepted
+([ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)). Not a config key. → [ADR 0056](adr/0056-evaluation-semantics-number.md),
 [`check.py`](../gregoreo/facts/domain/checks/check.py)
 
 **Evidence (the evidence contract).** An episode explained from its facts,
@@ -920,13 +953,13 @@ local start expands no `.col`. Strict: any deviation is
 `WALCorrupted`. → [ADR 0040](adr/0040-compacted-segments.md), "Lossless, proven by the builder"
 
 **Explain (`gregoreo explain`).** `python -m gregoreo explain CHECK --data
-DIR [--group GROUP [--opened LSN]] [--config DIR] [--json]`: a check's
+DIR [--group GROUP [--opened LSN]] [--json]`: a check's
 episodes, or one episode's evidence, from the audit, read-only, beside
 `ingest`; as text, or with `--json` the answer `query`'s API serves. GROUP
 is a group key or the group's labels. → `gregoreo/query/adapters/cli/explain_cli.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Explorer (`Explorer`).** The shard as a reader holds it: an *audit
-follower* folded into a `ShardView`, plus the definitions a config gives
+follower* folded into a `ShardView`, plus the definitions it holds
 (`definition(identity)`). `gregoreo explain` and `query` each hold one;
 `gregoreo.query.open_explorer` builds it over a read-only medium.
 → `query/application/explorer.py`
@@ -939,7 +972,7 @@ check's identity. A text syntax, if one comes, compiles to it.
 **Fact (domain fact).** A domain event written to the WAL: something that
 happened and stays true, which replay must find, such as a sample,
 a *decision entry*, `ConfigApplied`, `RetentionForced`, `SegmentCompacted`,
-`CheckQuarantined`. Everything in the WAL is a fact, and its identity is
+`CheckQuarantined`, `CheckDefined`. Everything in the WAL is a fact, and its identity is
 its LSN, never reused and kept by a `.col`. A fact names what caused it
 (its *cause*), so facts form a causal graph. Not an alert transition:
 those are derived, not written. Every fact but raw data is also audited.
@@ -1042,6 +1075,14 @@ its strip's last segment.
 segment whose build fails every time holds back every newer one until
 retention deletes it. Accepted and made visible: each WARNING names the
 stuck segment and the backlog. → [ADR 0040](adr/0040-compacted-segments.md)
+
+**Held definition (`DefinitionsInForce.holds`).** A *canonical definition* that a
+start need not write again: from its `CheckDefined`, or the snapshot a replay starts
+from, until a `ConfigApplied` leaves its identity out or a roll finds it listed by none.
+Each *definition in force* is held. One that is held and not in force waits for its
+config, as after a crash between the two.
+→ `facts/domain/definitions_in_force.py`, `ingest/application/definitions.py`
+(`HeldDefinitions`), [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
 **Held samples (`TimeSeriesStore.held(matcher)`,
 `SeriesRegistry.held_samples`).** The samples the registry holds in memory,
@@ -1272,7 +1313,7 @@ stored inside; its own offsets are not LSNs.
 The closed segments retained at a snapshot's LSN, oldest first, each a
 `ManifestEntry`: `start`, `end`, `chain_hash`, `compacted` (its form),
 `physical_hash` (a `.col`'s), `newest_timestamp` (what TTL retention
-deletes by) and `size` (its file's bytes). The snapshot's last section,
+deletes by) and `size` (its file's bytes). A section of the snapshot,
 98 bytes per entry. At any LSN it is the snapshot's manifest advanced by
 the facts after it (`advance`: `SegmentCompacted` changes a form,
 `RetentionForced` removes the oldest); a fact that can't follow it is
@@ -1291,8 +1332,10 @@ the diagram claims something the check does not do. →
 [`tests/marble.py`](../tests/marble.py),
 [`tests/test_marble_docs.py`](../tests/test_marble_docs.py).
 The same rows are drawn on an alert's page around each edge (its opening,
-and its resolving when a sample closed it), folded from the check's own
-`evaluate` over the chart's samples (`query/application/marbles.py`); `✗` there
+and its resolving when a sample closed it), folded from the `evaluate` of the
+check's version that made the decision, over the chart's samples
+(`query/application/marbles.py`), and ended where a config changed the check;
+`✗` there
 is a decision not sent. Each edge's diagram comes in two layouts: the wide
 one (at most 12 columns, `MAX_COLUMNS`) and the **phone diagram**
 (`data-phone`, at most 5, `PHONE_COLUMNS`), whose text is 11 px on a
@@ -1641,7 +1684,7 @@ same place; its open alerts stay open and `firing`, quarantined (the
 carry on. → [ADR 0007](adr/0007-quarantine.md), [ADR 0038](adr/0038-problems-are-facts.md)
 
 **Query process (`gregoreo query`).** `python -m gregoreo query --data DIR
-[--config DIR] [--host 127.0.0.1] [--port 9091] [--cache-bytes N]`: the
+[--host 127.0.0.1] [--port 9091] [--cache-bytes N]`: the
 shard explorer's API, its page and its live stream, read-only over the
 audit and the segments, without a lock, with a looser SLA than `ingest`
 (`LiveShard`, `query_http.py`). The Prometheus query API is planned there
@@ -1903,13 +1946,6 @@ not a label; every change is a `ScrapingLeaderChanged` fact, decided from
 sample timestamps (another replica takes over after the leader is silent for
 `failover_timeout_ms`). → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md), [ADR 0073](adr/0073-scraping-clusters-not-ha-pairs.md)
 
-**Scraping succession (`ScrapingSuccession`).** The rule that each new
-*scraping leader* names its true predecessor. A start holds the log to it:
-a `ScrapingLeaderChanged` whose `previous` was not leading at that LSN, one
-to the replica that leads already, or a later snapshot with other leaders
-than the log gives, is corruption. Not the live table of leaders, which is
-`ScrapingLeaders`. → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md)
-
 **Scratchpad (`CheckScratchpad`, `RecordScratchpad`, `ScrapingScratchpad`).**
 Tentative decisions for the record about to be written, kept on the side
 and dropped after it: the aggregate it was made from is left as it was,
@@ -2139,7 +2175,8 @@ segment's writes. → [ADR 0040](adr/0040-compacted-segments.md)
 **Snapshot.** The store's derived state, written at the start of every
 segment: check states, the notifications *owed*, each
 series' newest time and newest sample, the last config, the scraping leaders, open
-problems, and the manifest of closed segments (codec version 7).
+problems, the manifest of closed segments, and the *definitions in force*
+(codec version 8).
 `TimeSeriesStore.snapshot(lsn)` takes one, for a roll to write. A restart
 restores checks from the newest one and replays the hot tail; no other
 sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
@@ -2200,6 +2237,14 @@ own script (`static/shard.js`) moves that URL to each event's id. The
 header counts the open problems, and a *delivery overdue* as one more.
 → `query/application/fragments.py`
 
+**Stored definition (`CheckDefined.definition`).** The definition that a `CheckDefined` holds,
+in the WAL, a snapshot or the audit: bytes in their canonical spelling, of whatever *evaluation
+semantics number*. Of the number implemented it is a *canonical definition*, which `check_of`
+accepts; of another it is a *definition of other semantics*. `query` keeps its keys and values,
+parsed (`ParsedDefinition`), and not the bytes.
+→ [`facts/docs/formats.md`](../gregoreo/facts/docs/formats.md#the-stored-definition),
+`query/application/definitions.py`, [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
+
 **Stream (of the check language, planned).** What an operator produces:
 updates `(key, time, value or none)`, with a key schema and a *clock*.
 Not the `.col` *stream* below, which is a storage term.
@@ -2228,6 +2273,16 @@ its x a share (%) of the width (an icon's plus an offset in px, so its
 centre stays on its fact). A wider screen draws the picture wider, never
 taller. → `query/application/svg_parts.py`,
 [gotcha](../gregoreo/query/docs/gotchas.md#an-svg-with-a-viewbox-scales-its-text-with-the-screen)
+
+**Succession (`Succession`).** The rule that each new *scraping leader*
+names its true predecessor, and that each snapshot says what the log before
+it came to. Every reading of the log holds it to that: a
+`ScrapingLeaderChanged` whose `previous` was not leading at that LSN, one to
+the replica that leads already, or a later snapshot with other leaders,
+another config or other *definitions in force* than the log gives, is
+corruption. Not the folds themselves, which are `ScrapingLeaders` and
+`DefinitionsInForce`. → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md),
+[ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
 **Table of ids (`IngestStream.Stream.ids`, `MAX_KNOWN`).** The *gateway*'s map from a series'
 labels, as the sender gave them, to the *series id* and replica number `ingest` told. One

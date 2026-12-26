@@ -640,9 +640,9 @@ def files_of(medium: MemoryMedium) -> dict[str, Any]:
 
 _SEGMENT = 200
 # Wide enough that a test's first three batches roll the log once, after the
-# last of them: their samples stay in the hot tail a restart warms checks up
+# last of them (the start's definition and config are in it too): their samples stay in the hot tail a restart warms checks up
 # from, and a check quarantined in them has no section in the snapshot.
-_WIDE = 450
+_WIDE = 620
 
 
 def _open(
@@ -684,13 +684,14 @@ def _of(medium: MemoryMedium, event_type: type[DomainEvent]) -> list[Any]:
 
 def _state(store: TimeSeriesStore) -> tuple[Any, ...]:
     """What live and recovered must agree on: quarantines, problems, decisions,
-    what is owed and what is open."""
+    what is owed, what is open and the definitions in force."""
     snapshot = restart_tools.snapshot_now(store)
     return (
         [(quarantined_check(q).identity, q.lsn, q.error) for q in store.quarantined],
         store.problems(),
         store.owed,
         snapshot.open_alerts,
+        snapshot.definitions,
     )
 
 
@@ -1262,13 +1263,13 @@ def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past: in
     assert files_of(medium) == before
 
 
-@pytest.mark.parametrize("old", [2, 3, 4, 5, 6])
+@pytest.mark.parametrize("old", [2, 3, 4, 5, 6, 7])
 def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old: int) -> None:
     # No legacy formats: a snapshot written before problems were in it (2),
     # before each series' newest sample and the manifest (3), before a
     # threshold state counted its window's samples (4), before decisions were
-    # entries of their sample's record (5), or before it named what is owed
-    # instead of a position (6).
+    # entries of their sample's record (5), before it named what is owed
+    # instead of a position (6), or before the definitions in force were in it (7).
     medium = MemoryMedium()
     store = _open("rolled", medium, [Check("cpu_high", CPU, 0.9)])
     for t in range(1, 6):
@@ -1280,7 +1281,7 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old: int)
     whole = whole_records(medium, newest)
     index = next(i for i, (_, rtype, _) in enumerate(whole) if rtype == RecordType.SNAPSHOT)
     lsn, rtype, payload = whole[index]
-    assert payload[0] == 7
+    assert payload[0] == 8
     entries[index] = (lsn, rtype, bytes([old]) + payload[1:])
     medium.replace(newest, entries, base_of(newest))
     before = files_of(medium)

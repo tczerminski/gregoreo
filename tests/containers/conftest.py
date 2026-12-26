@@ -33,6 +33,7 @@ sleep for a fixed time: `eventually` polls a condition with a deadline.
 
 import contextlib
 import functools
+import hashlib
 import http.client
 import itertools
 import json
@@ -57,6 +58,7 @@ from docker.errors import DockerException
 from testcontainers.core.container import DockerContainer
 
 from gregoreo.facts.domain import (
+    CheckDefined,
     CheckQuarantined,
     DeliveryFailed,
     DeliveryRestored,
@@ -66,6 +68,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
 )
 from gregoreo.facts.domain.audit import (
+    CheckDefinedEntry,
     CheckQuarantinedEntry,
     ConfigEntry,
     DeliveredEntry,
@@ -243,6 +246,7 @@ class WALContents:
     `sample_at`: LSN -> (labels, timestamp, value), for the audit's decisions.
     `audit`: the fresh store's `audit()`.
     `segments`: how many segment files the log has.
+    `checks`: the checks of the test's config, as its files hold them.
     """
 
     samples: dict[LabelKey, list[tuple[int, float]]]
@@ -250,12 +254,13 @@ class WALContents:
     sample_at: dict[int, tuple[LabelKey, int, float]]
     audit: list[Any]
     segments: int = 1
+    checks: tuple[dict[str, Any], ...] = ()
 
     def named(self, name: str) -> dict[LabelKey, list[tuple[int, float]]]:
         return {k: v for k, v in self.samples.items() if dict(k)["__name__"] == name}
 
     def kinds(self) -> Counter[str]:
-        """How many of each kind of event, definitions left out."""
+        """How many of each kind of event, the definitions of series left out."""
         return Counter(
             type(r.event).__name__ for r in self.events if not isinstance(r.event, SeriesDefined)
         )
@@ -299,7 +304,7 @@ class Recorder:
 
 
 # A check in every scenario, so the write path always runs one and every log
-# starts with a ConfigApplied. It never fires: up_test is always 1.
+# starts with its CheckDefined and a ConfigApplied. It never fires: up_test is always 1.
 NEVER = {"type": "threshold", "name": "never", "matcher": {"__name__": "up_test"}, "threshold": 2}
 
 
@@ -353,7 +358,8 @@ class Gregoreo:
             shard["scrapers"] = scrapers
         (directory / "shard.json").write_text(json.dumps(shard))
         (directory / "checks").mkdir()
-        for check in (NEVER, *checks):
+        self.checks = (NEVER, *checks)
+        for check in self.checks:
             (directory / "checks" / f"{check['name']}.json").write_text(json.dumps(check))
         self.config: Config = load_config(directory)
         self.data = directory / "data"
@@ -509,6 +515,7 @@ class Gregoreo:
         assert again == first, "opening a store to read back wrote to the log"
         contents = _contents(iter(first), audit)
         contents.segments = segments
+        contents.checks = self.checks
         return contents
 
     def _events(self) -> list[Recorded]:
@@ -818,13 +825,45 @@ def assert_one_definition_per_series(contents: WALContents) -> None:
     assert set(defined) >= set(contents.samples), "a sample of a series never defined"
 
 
+def assert_each_check_is_defined_before_its_config(contents: WALContents) -> None:
+    """The log defines each check of the test's config, once and as its file has it, before
+    the one `ConfigApplied`, which lists exactly these (docs/adr/0085).
+
+    A log that was started twice with one config has no second definition. What is expected
+    is told from the file: the canonical JSON, its hash and the identity are worked out here,
+    not asked of gregoreo."""
+
+    def canonical(check: dict[str, Any]) -> bytes:
+        left_out = dict.fromkeys(("debounce", "max_gap", "resolve_debounce"))
+        whole = {**left_out, "semantics": 1, **check, "threshold": float(check["threshold"])}
+        assert whole.keys() == {*left_out, "matcher", "name", "semantics", "threshold", "type"}, (
+            "a key that this does not know how to spell"
+        )
+        return json.dumps(whole, sort_keys=True, separators=(",", ":")).encode()
+
+    expected = {
+        f"{check['name']}@{hashlib.sha256(canonical(check)).hexdigest()[:16]}": canonical(check)
+        for check in contents.checks
+    }
+    [(applied_at, config)] = [
+        (r.lsn, e) for r in contents.events if isinstance(e := r.event, ConfigApplied)
+    ]
+    assert config.identities == tuple(sorted(expected))
+    defined = [(r.lsn, e) for r in contents.events if isinstance(e := r.event, CheckDefined)]
+    assert [(e.identity, e.definition) for _, e in defined] == sorted(expected.items())
+    assert all(lsn < applied_at for lsn, _ in defined), "a check defined after its config"
+
+
 def assert_events(contents: WALContents, expected: dict[str, int]) -> None:
-    """The non-sample events are exactly `expected` (definitions checked apart)."""
+    """The non-sample events are exactly `expected`; the definitions of series and those of
+    checks are looked into as well."""
     assert_one_definition_per_series(contents)
+    assert_each_check_is_defined_before_its_config(contents)
     assert contents.kinds() == Counter(expected), contents.kinds()
 
 
 _FACTS = {
+    CheckDefined: (CheckDefinedEntry, "defined"),
     ConfigApplied: (ConfigEntry, "config"),
     Delivered: (DeliveredEntry, "delivered"),
     ScrapingLeaderChanged: (ScrapingLeaderEntry, "change"),

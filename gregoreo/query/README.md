@@ -16,7 +16,8 @@ delay an alert.
   (`ShardView.unsent`), and every page says it by that one; the status page
   says "owed" of an unsent alert while what is owed waits.
 - `application/`: the explorer that keeps a `ShardView` up to date
-  (`explorer.py`, `Explorer`), the evidence contract every answer is
+  (`explorer.py`, `Explorer`), which definitions are interpreted
+  (`definitions.py`, `interpreted`), the evidence contract every answer is
   built from (`evidence.py`), the series kept in memory for charts
   (`series_cache.py`, `SeriesCache`, over the `LogFeed` port in
   `series_feed.py`), a chart's rule (`chart.py`, over the `SeriesLog`
@@ -46,9 +47,10 @@ formats in [gregoreo/facts](../facts/README.md).
 It reads `audit.log` (through `AuditFollower`) and the WAL's segments and
 catalog (through `LogFollower`, and `.col` for older charts), all through a
 read-only `DiskMedium` in `--data`: no lock, nothing created, written or
-synced. It reads the config from `--config` only for the checks'
-definitions; `ingest`'s `Config` is passed in, and the explorer asks of it
-only its `checks` (`ConfiguredChecks`). It writes nothing but its answers.
+synced. It takes no config, and neither does `explain`: the checks' definitions are in
+the audit, those of changed and removed checks too
+([ADR 0085](../../docs/adr/0085-a-checks-definition-is-a-fact.md)). It writes
+nothing but its answers.
 
 ## Ports and adapters
 
@@ -90,7 +92,7 @@ The exit codes and output:
 ## Running and testing
 
 ```sh
-uv run python -m gregoreo query --data data --config config   # http://127.0.0.1:9091
+uv run python -m gregoreo query --data data   # http://127.0.0.1:9091
 uv run python -m gregoreo explain cpu_high --data data
 ```
 

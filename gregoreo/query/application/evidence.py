@@ -19,11 +19,11 @@ An episode's evidence, as a real store's audit gives it (built by
 tests/evidence_examples.py on the store of tests/explain_store.py: `hot`
 over `temp` at 0.9, a receiver that tells alice on Slack): 0.95 fired it,
 0.5 resolved it two minutes of data time later, each decision delivered
-once; read with the config that defines that very version. The head of the
+once; the definition of that very version is in the log. The head of the
 answer and its first fact:
 
     {
-      "lsn": 631,
+      "lsn": 837,
       "check": "hot",
       "version": "fd981b52d3db3b2d",
       "identity": "hot@fd981b52d3db3b2d",
@@ -31,12 +31,12 @@ answer and its first fact:
       "facts": [
         {
           "kind": "transition",
-          "lsn": 263,
+          "lsn": 469,
           "at": 1765000000000,
           "clock": "data",
           "role": "cause",
           "position": {
-            "offset": 101,
+            "offset": 317,
             "index": 1
           },
           "identity": "hot@fd981b52d3db3b2d",
@@ -49,7 +49,7 @@ answer and its first fact:
 The whole example is tests/fixtures/evidence-example.json, kept equal to
 what a store gives by tests/test_evidence_examples.py. docs/adr/0045 shows
 one whose version a config changed while it was open (two identities, the
-config's row, `"definition": null` for a version no config given defines).
+config's row, `"definition": null` for a version the log holds none for).
 
 `role`, on an episode's facts, is one of two, and says why the fold joined
 the fact to this episode:
@@ -68,6 +68,7 @@ which a reader must learn to know which rows are about the alert) or two
 roles from the reason for joining (this): a new fact kind picks one of two.
 """
 
+import json
 from collections.abc import Callable, Iterable
 from typing import Literal, TypedDict, final
 
@@ -83,6 +84,7 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.status_json import ProblemRow, problem_object
+from gregoreo.query.application.definitions import ParsedDefinition, why_not_interpreted
 from gregoreo.query.application.facts import (
     NOBODY,
     Change,
@@ -129,10 +131,10 @@ is guessed from samples (the pending facts come with the next release)."""
 
 
 class DefinitionEntry(TypedDict):
-    """An identity's definition, where it came from, and why there is none
-    when there is none (`_definitions`)."""
+    """An identity's definition, where it came from, and a note when there is none
+    or it is not interpreted (`_definitions`)."""
 
-    definition: Check.Definition | None
+    definition: ParsedDefinition | None
     source: Literal["config"] | None
     note: str | None
 
@@ -325,8 +327,8 @@ class TimelineAnswer(TypedDict):
     next: int | None
 
 
-type Definitions = Callable[[str], Check.Definition | None]
-"""An identity (name@version) to its check's `definition()`, None when unknown
+type Definitions = Callable[[str], ParsedDefinition | None]
+"""An identity (name@version) to its check's definition, None when not recorded
 (Explorer.definition)."""
 
 
@@ -382,8 +384,9 @@ def evidence(
 
     def _moved_to(config: ConfigEntry) -> str | None:
         """The identity of the episode's check that `config` runs, None if none."""
-        prefix = f"{episode.check}@"
-        return next((i for i in config.config.identities if i.startswith(prefix)), None)
+        # The name is all before the last "@": a version holds none, a name may (`hot@b`).
+        name = episode.check
+        return next((i for i in config.config.identities if i.rpartition("@")[0] == name), None)
 
     def _change(config: ConfigEntry) -> Change:
         """What a config in the episode changed for it: a step of its chronology,
@@ -421,7 +424,7 @@ def evidence(
                 difference = [
                     _differs(key, before.get(key, _ABSENT), after.get(key, _ABSENT))
                     for key in sorted(before.keys() | after.keys())
-                    if before.get(key, _ABSENT) != after.get(key, _ABSENT)
+                    if _spelling(before, key) != _spelling(after, key)
                 ]
             elif before is None and after is None:
                 note = f"definitions before and after: not recorded ({before_id}, {after_id})"
@@ -430,6 +433,15 @@ def evidence(
             else:
                 note = f"definition after: not recorded ({after_id})"
         return {"from": before_id, "to": after_id, "difference": difference, "note": note}
+
+    def _spelling(definition: ParsedDefinition, key: str) -> str | None:
+        """The key's value as JSON; None when the definition has no such key (an explicit
+        null is "null"). Compared by it, since two definitions are two identities by
+        their bytes: to Python `true` is 1, 90 is 90.0 and -0.0 is 0.0, and the change
+        would name nothing that differs. Both sides have an object's keys in the order
+        of their names (`definition_in`), so that order is never a difference."""
+        value = definition.get(key, _ABSENT)
+        return None if value is _ABSENT else json.dumps(value)
 
     def _differs(key: str, before: object, after: object) -> Difference:
         # Both absent never differ, so at most one side is.
@@ -474,32 +486,32 @@ def evidence(
 
 
 def _definitions(identities: Iterable[str], definitions: Definitions) -> dict[str, DefinitionEntry]:
-    """Each identity to its definition, where that came from, and why there is
-    none when there is none.
+    """Each identity to its definition, where that came from, and a note that says
+    why there is none, or why one of other semantics is not interpreted
+    (definitions.py).
 
     By identity, so each decision reads beside the definition that made it:
     an alert opened under hot@old and continued under hot@new shows both,
     each under its own name. Options were one `definition` for the episode
     (the newest: an opening decided under 0.5 would read beside the 0.9 that
-    came later, which never judged it) or this map. A definition comes only
-    from a config that hashes to the identity (Explorer.definition); the
-    identity is the hash of the definition, so a match is exact even for an
-    identity that no longer runs, and a config that drifted (the same name,
-    another definition) matches nothing. The audit holds no definitions yet,
-    so `source` is "config" or null; the fact that will hold them adds a
-    source of its own.
+    came later, which never judged it) or this map. The definition is read
+    from the log (Explorer.definition); the identity is its hash, so a match
+    is exact even for an identity that no longer runs. `source` says where a
+    check is defined, not where its definition was read: the config, the one
+    place there is, or null with no definition.
     """
     answer: dict[str, DefinitionEntry] = {}
     for identity in identities:
         found = definitions(identity)
         if found is None:
-            note = (
-                f"definition not recorded: no config given here defines {identity}"
-                " (none was given, or it has drifted)"
-            )
+            note = f"definition not recorded: the log holds none for {identity}"
             answer[identity] = {"definition": None, "source": None, "note": note}
         else:
-            answer[identity] = {"definition": found, "source": "config", "note": None}
+            answer[identity] = {
+                "definition": found,
+                "source": "config",
+                "note": why_not_interpreted(found),
+            }
     return answer
 
 

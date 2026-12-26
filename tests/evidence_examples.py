@@ -1,13 +1,13 @@
 """The two evidence examples the docs show, made from real stores.
 
 - `resolved`: `hot` over `temp` at 0.9 fired at 0.95 and resolved at 0.5 two
-  minutes of data time later, read with the config of that very version.
+  minutes of data time later, read with the definition of that very version recorded.
   Whole in tests/fixtures/evidence-example.json; an excerpt of it may stand
   in gregoreo/query/application/evidence.py's docstring.
 - `version_changed`: the same, with a config that moved the open alert to
-  threshold 0.8 before 0.5 resolved it, read with the 0.8 config (two
-  identities, the config's row, `"definition": null` for the version no
-  config given defines). In docs/adr/0045's JSON block.
+  threshold 0.8 before 0.5 resolved it, with only the 0.8 definition in the
+  log (two identities, the config's row, `"definition": null` for the version
+  that has none there). In docs/adr/0045's JSON block.
 
 tests/test_evidence_examples.py holds the docs to what these give. After a
 change to the evidence's shape, regenerate both with
@@ -24,9 +24,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from gregoreo.query import open_explorer
 from gregoreo.query.application.evidence import EvidenceAnswer, evidence
 from tests.explain_store import WALL, A, Receipts, hot, shard_config
+from tests.readers import open_explorer
 from tests.stores import open_disk_store
 
 FIXTURE = Path(__file__).parent / "fixtures" / "evidence-example.json"
@@ -34,8 +34,8 @@ FIXTURE = Path(__file__).parent / "fixtures" / "evidence-example.json"
 
 def example(data: Path, threshold: float) -> EvidenceAnswer:
     """`hot` fired at 0.95; `ingest` restarted with `hot(threshold)` a minute of
-    wall time later; 0.5 resolved it; the episode's evidence, read with the
-    second config."""
+    wall time later; 0.5 resolved it; the episode's evidence, with only the
+    second definition recorded."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, WALL, 0.95)
     with open_disk_store(data, [hot(threshold)], Receipts(), lambda: WALL + 60_000) as store:

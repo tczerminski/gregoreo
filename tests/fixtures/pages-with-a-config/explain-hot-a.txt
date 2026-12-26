@@ -1,0 +1,23 @@
+alert hot{host="a"}, opened at LSN 993, closed at LSN 2761 by sample
+identity    hot@a7bd412dd97dd2a3
+group key   a636c0d9d02440df
+audit       read to LSN 3532
+opened      LSN 993, data time 2025-11-24T16:00:15.000Z, by sample temp{host="a"} = 0.95
+            under hot@fd981b52d3db3b2d: {"type": "threshold", "semantics": 1, "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null, "independent_by": ["host"]}
+closed      LSN 2761, data time 2025-11-24T16:02:00.000Z, by sample temp{host="a"} = 0.2
+            under hot@a7bd412dd97dd2a3: {"type": "threshold", "semantics": 1, "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.8, "debounce": null, "resolve_debounce": null, "max_gap": null, "independent_by": ["host"]}
+definitions
+  hot@fd981b52d3db3b2d  {"type": "threshold", "semantics": 1, "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null, "independent_by": ["host"]}
+  hot@a7bd412dd97dd2a3  {"type": "threshold", "semantics": 1, "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.8, "debounce": null, "resolve_debounce": null, "max_gap": null, "independent_by": ["host"]}
+facts
+  LSN 993  transition (cause)  data time 2025-11-24T16:00:15.000Z  identity="hot@fd981b52d3db3b2d" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "temp", "host": "a"}, "value": 0.95, "timestamp": 1764000015000}] drop=null
+  LSN 2156  config changed hot@fd981b52d3db3b2d -> hot@a7bd412dd97dd2a3 (cause)  wall time 2025-12-06T05:46:44.000Z  threshold 0.9 -> 0.8
+      closed the alert under hot@fd981b52d3db3b2d (check_removed)
+  LSN 2156  transition (cause)  data time 2025-11-24T16:01:30.000Z  identity="hot@a7bd412dd97dd2a3" from="ok" to="firing" cause="config" inputs=[] drop=null
+  LSN 2761  transition (cause)  data time 2025-11-24T16:02:00.000Z  identity="hot@a7bd412dd97dd2a3" from="firing" to="ok" cause="sample" inputs=[{"labels": {"__name__": "temp", "host": "a"}, "value": 0.2, "timestamp": 1764000120000}] drop=null
+deliveries
+  LSN 1215  wall time 2025-12-06T05:46:41.000Z  alice via slack to #ops (ref ref-993) for the decision at LSN 993 (firing)
+  LSN 2257  wall time 2025-12-06T05:46:45.000Z  alice via slack to #ops (ref ref-2156) for the decision at LSN 2156 (ok)
+  LSN 2257  wall time 2025-12-06T05:46:46.000Z  alice via slack to #ops (ref ref-2156) for the decision at LSN 2156 (firing)
+  LSN 2982  wall time 2025-12-06T05:46:48.000Z  alice via slack to #ops (ref ref-2761) for the decision at LSN 2761 (ok)
+pending     recorded from the next release

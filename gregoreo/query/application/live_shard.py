@@ -98,7 +98,6 @@ from dataclasses import dataclass
 from typing import Literal, NamedTuple, Protocol, TypedDict
 
 from gregoreo.facts.domain.audit import AuditEntry
-from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.board_watch import BoardWatch, still_overdue
@@ -109,6 +108,7 @@ from gregoreo.query.application.chart import (
     episode_chart,
     lead_window,
 )
+from gregoreo.query.application.definitions import ParsedDefinition
 from gregoreo.query.application.evidence import (
     CheckAnswer,
     EvidenceAnswer,
@@ -129,7 +129,10 @@ logger = logging.getLogger(__name__)
 WRITES_PER_POLL = 1000
 """Whole audit writes folded per tick at most. A write is a store batch's
 entries, a handful; 1000 of them fold in a few ms, which is how long a reader
-may wait for the lock during a catch-up."""
+may wait for the lock during a catch-up. A check's definition takes longer, as it is
+parsed there: 29 us for a small one, up to 1.7 ms for one of 16 KB, so 1.7 s for 1000
+writes of the largest. Accepted: definitions are few and small. Parsing them before the
+lock is taken (`Explorer.read`) is what would change it."""
 
 KEPT_DELTAS = 1000
 """Deltas kept for reconnects: at one per 200 ms tick with news, over three
@@ -524,8 +527,9 @@ class LiveShard:
             view = self._explorer.view
             return build(view), self._reader(), view.position
 
-    def definition(self, identity: str) -> Check.Definition | None:
-        """An identity's definition from the config, None when not recorded."""
+    def definition(self, identity: str) -> ParsedDefinition | None:
+        """An identity's definition from the audit, None when not recorded. For the
+        renderers, as `overdue` is: they run while the lock is held, so it takes none."""
         return self._explorer.definition(identity)
 
     def check(self, name: str) -> CheckAnswer | None:

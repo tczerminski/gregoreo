@@ -421,7 +421,10 @@ what decided it (the sample's labels and value, or the drop's reason, note
 and series), configs and removed checks, drops (an operator's with every
 series' labels, a TTL sweep as a count and an ID range), forced deletions,
 deliveries, scraping leader changes with the sample that caused each (its stored
-labels and value) and scrapers' configs. Written after the WAL, one synced
+labels and value), scrapers' configs and checks' definitions (`CheckDefined`,
+ADR [0085](adr/0085-a-checks-definition-is-a-fact.md): `ingest` writes one at
+a start for each check whose definition it does not hold).
+Written after the WAL, one synced
 record per write, before the caller hears; a crash in between is caught up
 at the next start. `store.audit()` reads it, in order (ADR
 [0031](adr/0031-audit-log.md)).
@@ -434,6 +437,14 @@ at the next start. `store.audit()` reads it, in order (ADR
 [0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)):
 reviewed, in git. Every file is strict: an unknown key, a wrong type or an
 unknown check type refuses the whole config and names the file.
+
+Only `ingest` runs what the config says, and it reads it at a start. It writes the
+definition of each check that it does not hold to the log (`CheckDefined`), and then
+the list of the checks that run (`ConfigApplied`). `query` and `explain` take the
+definitions from there and no config (ADR
+[0085](adr/0085-a-checks-definition-is-a-fact.md)). An edited check is another check,
+with a definition of its own, and the alerts decided before the edit are still
+explained by the rule that decided them.
 
 `shard.json`, every key optional:
 
@@ -543,7 +554,7 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | 0 | after SIGTERM or SIGINT: the frame in hand is finished, the log closes |
-| 2 | it can't start with what it was given: a usage error, a missing or invalid `--config`, a missing, unreadable or unwritable `--data`, a data directory in use, a `--socket` that cannot be used; one line on stderr. Nothing is created, with one exception: the file of `--socket` is made before the log is opened, so it stays whenever the start is refused after it, with 65 and 70 too |
+| 2 | it can't start with what it was given: a usage error, a missing or invalid `--config` (one that lists more checks than a record of the log holds included), a missing, unreadable or unwritable `--data`, a data directory in use, a `--socket` that cannot be used; one line on stderr. Nothing is created, with one exception: the file of `--socket` is made before the log is opened, so it stays whenever the start is refused after it, with 65 and 70 too |
 | 70 | after a log failure (fail-stop; a supervisor restarts it and recovery replays the log), also when the log can't be opened for a disk error such as ENOSPC |
 | 65 | `EX_DATAERR`: the log is corrupted. A restart can't fix it, so tell the supervisor not to restart on 65 (systemd: `RestartPreventExitStatus=65`) and look at the data directory (ADR [0039](adr/0039-the-disk-medium.md)). A log that lost acknowledged data is refused with it too (ADR [0078](adr/0078-a-log-that-lost-data-is-refused.md)). At `segment N, the active one, is gone from the medium`, put the file back in `wal/` before any restart: the next start would accept the log without it |
 | 1 | anything else, with a traceback |
@@ -605,7 +616,8 @@ delivery problem closes at the next accepted delivery, also in an idle store (AD
 
 A start reads only the hot tail ([Local recovery](#local-recovery));
 `verify` reads every retained segment, its records, its chain hash, each
-`.col`'s physical hash, the catalog, every snapshot, and with `--config`
+`.col`'s physical hash, the catalog, every snapshot (the checks' definitions in
+force, which it reads from the log, included), and with `--config`
 each check's saved state in the newest snapshot (older snapshots' are
 framed by the codec and covered by the chain hash; without `--config` the
 newest's are only framed too, and the output says so), and changes
@@ -642,13 +654,14 @@ and nothing it does can delay an alert (ADR
 [0032](adr/0032-serve-and-query-are-separate-processes.md)):
 
 ```sh
-uv run python -m gregoreo query --data data --config config
+uv run python -m gregoreo query --data data
 ```
 
 It prints `gregoreo listening on 127.0.0.1:9091`; open that address for
-the page. `--config` gives the definitions of what runs (a definition is
-shown only when the config defines that very version); `--cache-bytes`
-bounds the decoded older segments kept for charts (256 MiB by default;
+the page. A check's definition comes from the log, for each version there
+ever was, removed ones too (ADR [0085](adr/0085-a-checks-definition-is-a-fact.md));
+one of other evaluation semantics is shown as it is stored, and no rule is told from it.
+`--cache-bytes` bounds the decoded older segments kept for charts (256 MiB by default;
 the two newest segments are always in memory, about 16 bytes a sample).
 `--host` and `--port` choose where it listens: 127.0.0.1 by default, since
 there is no authentication.
