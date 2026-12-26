@@ -85,7 +85,7 @@ closing has none: it stays a derived `AlertTransition`. → [`checks/decisions.p
 
 **Alert transition (`AlertTransition`).** A decision: an alert went ok →
 firing or back, at the LSN of the record that caused it (a sample, a
-config, a drop: its `cause`). Derived from the log, never written to it;
+definition, a drop: its `cause`). Derived from the log, never written to it;
 replay makes the same ones again. One kind of *notification*.
 → [ADR 0028](adr/0028-a-check-is-one-alert.md),
 [`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
@@ -386,7 +386,8 @@ earlier fact makes somebody define a check. A record of its own
 (`CHECK_DEFINED`), audited whole (`CheckDefinedEntry`). The pages, the
 answers and `explain` show it as a *fact row*, `check_defined`, with the
 *change of a check* it made. It closes the alerts of the version before, if there was one, and
-announces those of its own. Not the same as in force: see *definition in force*. `ingest`
+announces those of its own that fire, with the cause `Cause.CHECK_DEFINED` (`check_defined`;
+`defined check` on the pages). Not the same as in force: see *definition in force*. `ingest`
 writes one at a start for each configured check whose definition is not in force.
 → `facts/domain/checks/definition.py`, `facts/infrastructure/check_fact_codec.py`,
 `ingest/domain/defined_checks.py`,
@@ -902,12 +903,12 @@ deleted. Its ID is never reused. → [ADR 0030](adr/0030-dropping-series.md)
 
 **Episode (`Episode`).** One alert of a check, (check name, group), from
 the firing that opens it to the transition or removal that closes it
-(`closed_by`: `sample`, `drop` or `removed`), addressed by (check,
-`group_key`, opening LSN). A version change while it is open (the old
-identity removed, the new one announcing firing at the config's LSN)
-continues it. `group_key` is the first 16 hex digits of the sha256 of the
-group's labels. It carries its `opening`, the firing that opened it, from
-the moment it is made. → `query/domain/episodes.py`, `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+(`closed_by`: `sample`, `drop`, `defined` or `removed`), addressed by (check,
+`group_key`, opening LSN). A definition of another version while it is open
+continues it, if the new version announces firing at that definition's LSN.
+`group_key` is the first 16 hex digits of the sha256 of the group's labels. It
+carries its `opening`, the firing that opened it, from the moment it is made.
+→ `query/domain/episodes.py`, `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Episode timeline (`alert_cards.episode_timeline`).** An alert page's list of
 its episode's facts in audit order (`#episode-timeline`), each row with
@@ -1123,7 +1124,7 @@ machine's table has no row for. It is refused, never ignored, and is a
 `ValueError`. Two uses: in facts, a move of a series between phases that
 the *transition table* has no row for (ok → resolving, pending →
 resolving, firing → pending, resolving → pending, staying in ok or firing,
-or any move a config causes): `edge_of` raises it, and so does a check's
+or any move a definition causes): `edge_of` raises it, and so does a check's
 `evaluate` if its match ever produced such a move, which quarantines the
 check. In `deliver`, its two machines (`Deliverer.TRANSITIONS`,
 `Journal.TRANSITIONS`): `step` raises it, and the object changes nothing.
@@ -1437,7 +1438,7 @@ which is what it sends. → [ADR 0059](adr/0059-notification-adapters-on-call-an
 
 **Notification name (`NotificationName`).** What tells one *notification*
 from every other: the check, its version, the group and the LSN of the fact
-that decided it. The group is None for a removed check's closing, never the
+that decided it. The group is None for a *check closing*, never the
 empty group, which is a real one. The state and the time are what the
 notification says, not part of its name. `order` sorts names for sending: by
 LSN, closings first, then by identity and group.
@@ -2203,9 +2204,9 @@ segment's writes. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **Snapshot.** The store's derived state, written at the start of every
 segment: check states, the notifications *owed*, each
-series' newest time and newest sample, the last config, the scraping leaders, open
+series' newest time and newest sample, the *scrapers' config*, the scraping leaders, open
 problems, the manifest of closed segments, and the *definitions in force*
-(codec version 8).
+(codec version 9).
 `TimeSeriesStore.snapshot(lsn)` takes one, for a roll to write. A restart
 restores checks from the newest one and replays the hot tail; no other
 sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
@@ -2464,8 +2465,9 @@ it in another form. Today the segments in `wal/`.
 **Warm-up.** A check that starts without a snapshot section (a new
 identity, a subscribe, a restart with no section for it) replays the hot
 tail's samples to build its state. Decisions made during warm-up are
-discarded, not delivered; a config-added check then announces where it
-ended. → [ADR 0040](adr/0040-compacted-segments.md), "The hot tail";
+discarded, not delivered; the check's definition then announces where it
+ended, and a check only subscribed announces nothing.
+→ [ADR 0040](adr/0040-compacted-segments.md), "The hot tail";
 [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
 **Wall-clock tick (`WallClockTicked`, planned).** A fact in the log that says "the wall clock

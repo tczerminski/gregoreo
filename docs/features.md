@@ -418,12 +418,10 @@ is inconsistent (ADR [0007](adr/0007-quarantine.md)).
 `audit.log`, next to the segments, keeps every domain fact but raw data
 past retention, and gregoreo never deletes it: every FIRING and OK with
 what decided it (the sample's labels and value, or the drop's reason, note
-and series), removed checks, drops (an operator's with every
+and series), checks' definitions and removals, drops (an operator's with every
 series' labels, a TTL sweep as a count and an ID range), forced deletions,
 deliveries, scraping leader changes with the sample that caused each (its stored
-labels and value), scrapers' configs and checks' definitions (`CheckDefined`,
-ADR [0085](adr/0085-a-checks-definition-is-a-fact.md): `ingest` writes one at
-a start for each check whose definition it does not hold).
+labels and value) and scrapers' configs.
 Written after the WAL, one synced
 record per write, before the caller hears; a crash in between is caught up
 at the next start. `store.audit()` reads it, in order (ADR
@@ -758,8 +756,7 @@ uv run python -m gregoreo deliver --data data --journal journal.jsonl --socket r
 
 `deliver` follows `audit.log` in `--data` read-only, without a lock, as
 `query` does, and appends each notification owed (an alert's transition or a
-removed check's closing) to the
-journal, one compact JSON line each, synced line by line. One that was
+check's closing) to the journal, one compact JSON line each, synced line by line. One that was
 superseded or delivered by the time it is read is left out. It polls every
 200 ms, hands on at most 100 notifications at a time, and reports them to `ingest` through
 the socket at `--socket`. Until `ingest` has acknowledged them it hands on nothing more, nor

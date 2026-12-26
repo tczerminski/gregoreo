@@ -235,28 +235,31 @@ flowchart LR
 
 ## 3. Change the checks
 
-Config comes from the user's repo and is applied at start (ADR 0026). A
-check's identity is `name@hash`, so a changed check is a new identity.
-What runs is said by two facts: `CheckDefined`, a check's whole definition
-(ADR 0085), and `CheckRemoved`, which cites the definition it ends (ADR 0086).
-`DefinedChecks`, the lifecycle of a check's name, decides which of them a start
-writes: the removals by name, then the definitions by name, each only where the
-config differs from what is in force. Definitions and removals through the ingest
-port are planned.
+Checks come from the config repo, read at a start (ADR 0026). A check's identity
+is `name@version`, the version a hash of its definition, so a changed check is a
+new identity. What runs is said by two facts: `CheckDefined`, a check's whole
+definition (ADR 0085), and `CheckRemoved`, which cites the definition it ends
+(ADR 0086). `DefinedChecks`, the lifecycle of a check's name, decides which of
+them a start writes (`changes`): the removals by name, then the definitions by
+name, each only where the config differs from what is in force. A name that gets
+another version has the definition alone. Its commands for one check, `define`
+and `remove`, are there; a client's way to them, through the ingest port, is
+planned.
 
 ```mermaid
 flowchart LR
-  dev([developer: commit to the config repo]):::actor --> start[start with a config]:::command
+  dev([developer: commit to the config repo]):::actor --> start[start with a config: changes]:::command
   start --> store[TimeSeriesStore]:::aggregate
   store --> names[DefinedChecks: which definition of each name is in force]:::aggregate
   client([client of the ingest port]):::planned -.-> define[define a check, remove a check]:::planned
   define -.-> names
+  names --> toomany{{"more than 100,000 checks wanted, one of them a new name → TooManyChecks: the start is refused, nothing written"}}:::policy
   names --> removed[CheckRemoved, cites the CheckDefined it ends]:::event
   names --> defined[CheckDefined]:::event
-  removed --> gone{{"identity gone → close all its alerts, end its quarantine"}}:::policy
-  defined --> gone
+  removed --> gone{{"identity ended → close all its alerts, end its quarantine"}}:::policy
+  defined -->|another version ran| gone
   gone --> closing[CheckClosing]:::event
-  defined --> came{{"new identity → warm up on the retained log, announce what fires"}}:::policy
+  defined --> came{{"identity begun → announce where its warm-up on the hot tail ended: the alerts that fire"}}:::policy
   came --> announce[AlertTransition, cause = check_defined]:::event
   closing --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
   announce --> owed
@@ -379,7 +382,7 @@ flowchart LR
 
 Every domain event except raw data outlives retention in `audit.log`:
 decisions with what decided them (the sample's labels and value, or the
-drop's reason and note), checks' definitions, removed checks, drops, forced
+drop's reason and note), checks' definitions and removals, drops, forced
 deletions, compactions (`SegmentCompacted`), deliveries, scraping leader changes with the sample that caused each
 (its stored labels and value), scrapers' configs, problem facts (a quarantine, delivery failed and
 restored), and every
@@ -440,13 +443,13 @@ flowchart LR
   check[check] -. apply raised, store live .-> quarantined[CheckQuarantined]:::event
   check -. decided other than its record, DecisionMismatch .-> quarantined
   quarantined --> held{{"its open alerts stay open and firing, quarantined: nothing closes them"}}:::policy
-  reportfailed[report_delivery_failed] -. of something owed, none open .-> failing[DeliveryFailed]:::event
-  reportdelivered[report_delivered] --> restored[DeliveryRestored]:::event
+  reportfailed[report_delivery_failed]:::command -. of something owed, none open .-> failing[DeliveryFailed]:::event
+  reportdelivered[report_delivered]:::command --> restored[DeliveryRestored]:::event
   restored --> okround{{"any delivery accepted, or a start that owes nothing, a problem open → restored"}}:::policy
   quarantined --> problems[Problems]:::aggregate
   failing --> problems
   restored --> problems
-  ended[CheckRemoved, or a CheckDefined of another version] --> closeq{{"identity not in force any more → its quarantine closes"}}:::policy
+  ended[CheckRemoved, or a CheckDefined of another version]:::event --> closeq{{"identity not in force any more → its quarantine closes"}}:::policy
   closeq --> problems
   problems --> snapshot[snapshot]:::read
   problems --> view[StatusView, built by the store for each frame]:::read
@@ -485,7 +488,7 @@ flowchart LR
   start([start]):::actor --> local[read the catalog and the hot tail; older segments: name, form and size against the manifest, unread]:::command
   local --> prepass[pre-pass over the hot tail and the snapshot's problems: the CheckQuarantined in force, earliest failed LSN per identity]:::command
   prepass --> replay[replay from the hot tail, the registry seeded with each series' newest sample: quarantine each check at its L before dispatching L, never append]:::command
-  replay -. the store refuses .-> refused{{"refused log: nothing was repaired, the medium is as found"}}:::policy
+  replay -. the store refuses .-> refused{{"refused log, or too many checks: nothing was repaired, the medium is as found"}}:::policy
   replay --> finish[finish_recovery: cut torn tails, complete the catalog, delete stale files]:::command
   finish --> live[live mode: the store may write from here on]:::aggregate
   live --> settle[settle the checks, audit catch-up, a RetentionForced's deletes, evict past the TTL]:::command
