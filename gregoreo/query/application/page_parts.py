@@ -176,6 +176,13 @@ def group_text(labels: LabelsObject) -> str:
     return ", ".join(f"{k}={v}" for k, v in labels.items()) or "(one group)"
 
 
+def threshold_text(threshold: float) -> str:
+    """A threshold as it is stored, every digit, a whole number without its `.0`.
+    `:g` rounds to six digits: "0.1234567 > 0.123457" is false, and names a rule
+    that nobody wrote."""
+    return repr(float(threshold)).removesuffix(".0")
+
+
 def check_name(identity: str) -> str:
     """The check an identity (name@version) is a version of."""
     return identity.rpartition("@")[0]

@@ -29,6 +29,7 @@ from gregoreo.query.application.page_parts import (
     firing_html,
     icon,
     screen_text,
+    threshold_text,
     time_html,
     timeline_href,
 )
@@ -130,7 +131,9 @@ def why(evidence: EvidenceAnswer, page: str) -> str:
     opened = evidence["opened"]
     threshold = opening_threshold(evidence)
     values = [
-        f"{sample['value']} > {threshold:g}" if threshold is not None else str(sample["value"])
+        f"{sample['value']} > {threshold_text(threshold)}"
+        if threshold is not None
+        else str(sample["value"])
         for sample in opened["inputs"]
     ]
     said = "".join(f'<div class="v">{esc(v)}</div>' for v in values) or (

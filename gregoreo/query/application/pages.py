@@ -54,6 +54,7 @@ from gregoreo.query.application.page_parts import (
     pager,
     path,
     screen_text,
+    threshold_text,
     time_html,
 )
 from gregoreo.query.application.row_strips import reach, row_strip
@@ -106,7 +107,9 @@ def summary(check: CheckAnswer) -> str:
         return ""
     selector = series_text(Labels.of(definition["matcher"]))
     per = ", ".join(definition.get("independent_by", ()))
-    said = f"> {definition['threshold']:g} on {selector}" + (f", per {per}" if per else "")
+    said = f"> {threshold_text(definition['threshold'])} on {selector}" + (
+        f", per {per}" if per else ""
+    )
     return f'<p class="sub">{esc(said)}</p>'
 
 
