@@ -1,5 +1,5 @@
-"""A data directory that the release before wrote is served: `ingest` starts on it, and what
-that release owed goes out.
+"""A data directory that another revision wrote is served: `ingest` starts on it, and what
+was owed there goes out.
 
 tests/fixtures/before-deliver-reported/ holds the bytes, and its README how they were made
 and what to do when a format's version is raised. The tests of the codecs pin the bytes of
@@ -21,6 +21,7 @@ from gregoreo.deliver.adapters.port.reports import PortReports
 from gregoreo.deliver.application.deliverer import Deliverer
 from gregoreo.facts.domain import Delivered, DeliveryRestored, ErrorValue, Labels
 from gregoreo.facts.domain.checks.base import Alert
+from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.port_connection import connect
@@ -34,19 +35,19 @@ from tests.port_serving import Loop
 from tests.stores import disk_events
 
 FIXTURE = Path(__file__).parent / "fixtures" / "before-deliver-reported"
-START = 1_798_200_000_000  # 2026-12-25T12:00:00Z
+START = 1_798_243_200_000  # 2026-12-26T00:00:00Z
 STEP = 15_000
 NEXT = START + 40 * STEP  # after the 40 requests
-END = 5_948 + 2_538  # the last segment's start and size
+END = 8_953 + 2_079  # the last segment's start and size
 VERSION = "fd981b52d3db3b2d"  # of the check, by its definition
 
 type Told = tuple[int, str, str, str, int, float]  # LSN, host, from, to, time, value
 
 OWED: list[Told] = [
-    (263, "a", "ok", "firing", START, 0.95),
-    (416, "b", "ok", "firing", START, 0.95),
-    (569, "c", "ok", "firing", START, 0.95),
-    (826, "a", "firing", "ok", START + STEP, 0.5),
+    (469, "a", "ok", "firing", START, 0.95),
+    (622, "b", "ok", "firing", START, 0.95),
+    (775, "c", "ok", "firing", START, 0.95),
+    (1_029, "a", "firing", "ok", START + STEP, 0.5),
 ]
 
 
@@ -83,14 +84,20 @@ def test_what_the_release_before_owed_goes_out_and_closes_its_problem(tmp_path: 
         DiskMedium(data, base_of, read_only=True) as beside,
     ):
         [problem] = store.problems()
-        assert (problem.kind, problem.since_lsn) == ("delivery_failed", 691)
-        assert problem.error == ErrorValue("NotifierUnavailable", "no notifier is configured")
+        assert (problem.kind, problem.since_lsn) == ("delivery_failed", 897)
+        assert problem.error == ErrorValue("OSError", "[Errno 28] No space left on device")
+
+        # The check was defined where the log began, in a segment no start reads: the
+        # snapshots have held it since.
+        assert {name: one.lsn for name, one in store.snapshot(END).definitions.items()} == {
+            f"hot@{VERSION}": 166
+        }
 
         # Where each host's alert stood last, which only the snapshot still says to a start.
         assert store.snapshot(END).open_alerts.decided == (
-            (f"hot@{VERSION}", Labels.of({"host": "a"}), 826, Alert.State.OK),
-            (f"hot@{VERSION}", Labels.of({"host": "b"}), 416, Alert.State.FIRING),
-            (f"hot@{VERSION}", Labels.of({"host": "c"}), 569, Alert.State.FIRING),
+            (f"hot@{VERSION}", Labels.of({"host": "a"}), 1_029, Alert.State.OK),
+            (f"hot@{VERSION}", Labels.of({"host": "b"}), 622, Alert.State.FIRING),
+            (f"hot@{VERSION}", Labels.of({"host": "c"}), 775, Alert.State.FIRING),
         )
 
         def turn() -> float:
@@ -122,9 +129,11 @@ def test_what_the_release_before_owed_goes_out_and_closes_its_problem(tmp_path: 
             sink.close()
 
     _verified(data, config)
+    events = disk_events(data)
+    assert [one.lsn for one in events if isinstance(one.event, CheckDefined)] == [166]
     reported = [
         [one.name.lsn for one in event.deliveries] if isinstance(event, Delivered) else "restored"
-        for event in (recorded.event for recorded in disk_events(data))
+        for event in (recorded.event for recorded in events)
         if isinstance(event, Delivered | DeliveryRestored)
     ]
-    assert reported == [[263, 416, 569, 826], "restored", [ended]]
+    assert reported == [[469, 622, 775, 1_029], "restored", [ended]]
