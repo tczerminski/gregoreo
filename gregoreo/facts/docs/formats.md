@@ -94,14 +94,47 @@ Record type 29 in a segment, and the body of the audit's kind 14, byte for byte 
 | SIGNATURE | `u8` | what caused the fact: 0, `reported`, the only one |
 | AT | `i64` | when it was written, ms since the epoch, wall clock |
 | LENGTH | `u16` | how many bytes of definition follow, at most 16,384 |
-| DEFINITION | bytes | the check's canonical definition, to the payload's end |
+| DEFINITION | bytes | the stored definition (below), to the payload's end |
 
 The check's name and version are not stored: they are read from the definition, the version
-as the first 16 hexadecimal digits of its SHA-256. A payload is refused if its signature is
-another, if its length is not what follows, or if the bytes are no stored definition. Of the
-`semantics` implemented, that is what `check_of` accepts. Of another whole number from 1, it is
-canonical JSON within the same limits of size and nesting: an object with that `semantics` and
-a `name` of 1 to 255 bytes.
+as the first 16 hexadecimal digits, in lower case, of its SHA-256. A payload is refused if its
+signature is another, if its length is not what follows, or if the bytes are no stored definition.
+
+### The stored definition
+
+One JSON object in its canonical bytes, by the rules of the check language, Section
+[7.4](check-language.md#74-canonical-bytes): keys sorted, no spaces, ASCII, one spelling for each
+number. It is checked in the order of Section
+[7.5](check-language.md#75-validation-in-two-places), whose "What is implemented" says where the
+check differs from that document. At most 16,384 bytes, nested at most 32 deep.
+
+Section 7.1 has the definition with an expression tree, which is planned. Under `semantics` 1 the
+stored one has a `matcher` in the place of `input` and `direction`, and these keys, no other:
+
+| Key | Type | Required | Value |
+|---|---|---|---|
+| `debounce` | object or null | yes | the wait before firing: `null`, `{"samples": n}` with n from 1 to 4,294,967,295, or `{"ms": d}` with d from 1 to 9,223,372,036,854,775,807 |
+| `independent_by` | list of strings | no | 1 to 8 label names, each 1 to 255 bytes of UTF-8, ascending by code points, none twice; left out when there is none, never empty |
+| `matcher` | object | yes | label names to values, all strings; none, and an empty name or value, are accepted |
+| `max_gap` | integer or null | yes | ms, from 1 to 9,223,372,036,854,775,807 |
+| `name` | string | yes | 1 to 255 bytes of UTF-8 |
+| `resolve_debounce` | object or null | yes | the wait before resolving, as `debounce` |
+| `semantics` | integer | yes | `1` |
+| `threshold` | float | yes | finite, written as a float (`90.0`, never `90`), never `-0.0`; the check is above it when a sample is greater |
+| `type` | string | yes | `"threshold"` |
+
+The smallest check, in 145 bytes. Their SHA-256 begins with `e1b2d5cd41b197ca`, so its identity
+is `up@e1b2d5cd41b197ca`:
+
+```text
+{"debounce":null,"matcher":{"__name__":"up"},"max_gap":null,"name":"up","resolve_debounce":null,"semantics":1,"threshold":0.5,"type":"threshold"}
+```
+
+A log may hold definitions of a `semantics` the reader does not implement. Of any other whole
+number from 1, a stored definition is an object with that `semantics` and a `name` of 1 to 255
+bytes, in the same spelling and within the same limits of size and nesting. Its other keys may be
+anything. Booleans (`true`, `false`) and `-0.0` may be there, and stay as they are written; a
+number that no float can hold is refused. Such a definition is shown and never run.
 
 ## What is owed, in a snapshot
 
@@ -113,7 +146,8 @@ is there once, and each was decided at an LSN of 0 or more, before the snapshot'
 ## The definitions in force, in a snapshot
 
 The last section of version 8 (ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)).
-Little endian: COUNT `u32`, then for each definition, ascending by identity:
+Little endian: COUNT `u32`, then for each definition, ascending by identity, which is by the UTF-8
+bytes of `name@version` as one string (so `a-b@…` comes before `a@…`):
 
 | Field | Type | Meaning |
 |---|---|---|

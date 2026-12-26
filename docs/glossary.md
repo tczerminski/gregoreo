@@ -305,7 +305,8 @@ always the same bytes. → [`decision_codec.py`](../gregoreo/facts/infrastructur
 
 **Canonical definition (`canonical`, `check_of`).** A check's definition as
 bytes, in its one spelling: JSON with sorted keys, no spaces, all ASCII. They
-are what the version hashes (*check identity*) and what the log holds.
+are what the version hashes (*check identity*) and what the log holds
+(*stored definition*).
 `canonical` writes them, `check_of` builds the check back or raises
 `InvalidDefinition`. → `facts/domain/checks/definition.py`,
 [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
@@ -770,7 +771,7 @@ identity, so it is payload of a fact and never its *cause*.
 → `facts/domain/definitions_in_force.py` (`DefinitionsInForce`),
 [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
-**Definition of other semantics (`OtherSemantics`).** A definition in the log whose *evaluation
+**Definition of other semantics (`OtherSemantics`).** A *stored definition* whose *evaluation
 semantics number* is not the one implemented. It is shown as it is stored, with
 a note, and never run or interpreted: no rule, threshold, chart line or diagram
 comes from it (`interpreted` gives None, `why_not_interpreted` the note).
@@ -2235,6 +2236,14 @@ out. Rendered at a position its stream starts from (`/events?after=`); its
 own script (`static/shard.js`) moves that URL to each event's id. The
 header counts the open problems, and a *delivery overdue* as one more.
 → `query/application/fragments.py`
+
+**Stored definition (`CheckDefined.definition`).** The definition that a `CheckDefined` holds,
+in the WAL, a snapshot or the audit: bytes in their canonical spelling, of whatever *evaluation
+semantics number*. Of the number implemented it is a *canonical definition*, which `check_of`
+accepts; of another it is a *definition of other semantics*. `query` keeps its keys and values,
+parsed (`StoredDefinition`), and not the bytes.
+→ [`facts/docs/formats.md`](../gregoreo/facts/docs/formats.md#the-stored-definition),
+`query/application/definitions.py`, [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
 **Stream (of the check language, planned).** What an operator produces:
 updates `(key, time, value or none)`, with a key schema and a *clock*.

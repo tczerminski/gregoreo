@@ -30,11 +30,12 @@ class OtherSemantics(dict[str, object]):
 
 
 type StoredDefinition = Check.Definition | OtherSemantics
-"""A definition's keys and values: a check's, or one of other semantics."""
+"""A stored definition's keys and values, parsed: a check's, or those of other semantics.
+The stored definition itself is the bytes in the `CheckDefined`."""
 
 
 def definition_in(defined: CheckDefined) -> StoredDefinition:
-    """The definition in the fact: with a check file's order of keys (`Check.definition`)
+    """The fact's stored definition, parsed: with a check file's order of keys (`Check.definition`)
     when it is interpreted here, else its JSON as it is stored, the keys sorted."""
     members: dict[str, object] = json.loads(defined.definition)
     # Read when it runs, as `check_of` does, so the two never answer with different numbers.

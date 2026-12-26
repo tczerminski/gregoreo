@@ -122,10 +122,11 @@ writes anything, to start with a check whose bytes `check_of` refuses.
 
 ### A stored definition outlives its semantics
 
-A definition carries the number of the semantics it was written under (ADR 0056), and `check_of`
-accepts only the number the release implements. That is right for the way in: `ingest` cannot run
-a check whose semantics it does not have. It is wrong for what is stored already. The definitions
-in the WAL, the snapshots and the audit were sound when they were written.
+A stored definition is the one a `CheckDefined` holds, of whatever semantics. It carries the
+number of the semantics it was written under (ADR 0056), and `check_of` accepts only the number
+the release implements. That is right for the way in: `ingest` cannot run a check whose semantics
+it does not have. It is wrong for what is stored already. The definitions in the WAL, the
+snapshots and the audit were sound when they were written.
 
 - **Read stored definitions with `check_of` alone.** One rule for everything. But after a release
   that raises `EVALUATION_SEMANTICS`, every stored definition would read as corruption: `ingest`
