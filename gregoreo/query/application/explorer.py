@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from gregoreo.facts.domain.audit import AuditEntry, CheckDefinedEntry
-from gregoreo.query.application.definitions import StoredDefinition, definition_in
+from gregoreo.query.application.definitions import ParsedDefinition, definition_in
 from gregoreo.query.domain.shard_view import ShardView
 
 
@@ -74,7 +74,7 @@ class Explorer:
         # bytes, and of the largest size 171 MB for only 2,000, with 1,300 labels each
         # (tracemalloc). Kept here and not in the view, which folds what happened: no row
         # and no state of a check comes from its definition.
-        self._definitions: dict[str, StoredDefinition] = {}
+        self._definitions: dict[str, ParsedDefinition] = {}
 
     @property
     def problem(self) -> str | None:
@@ -117,7 +117,7 @@ class Explorer:
         """`read`, then `apply`: the whole writes appended since the last read."""
         return self.apply(self.read(max_writes))
 
-    def definition(self, identity: str) -> StoredDefinition | None:
+    def definition(self, identity: str) -> ParsedDefinition | None:
         """The definition of the check whose identity is `identity` (name@version),
         None if the audit read so far holds none. It may be of other semantics:
         `interpreted` (definitions.py) tells.

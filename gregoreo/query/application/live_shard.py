@@ -108,7 +108,7 @@ from gregoreo.query.application.chart import (
     episode_chart,
     lead_window,
 )
-from gregoreo.query.application.definitions import StoredDefinition
+from gregoreo.query.application.definitions import ParsedDefinition
 from gregoreo.query.application.evidence import (
     CheckAnswer,
     EvidenceAnswer,
@@ -527,7 +527,7 @@ class LiveShard:
             view = self._explorer.view
             return build(view), self._reader(), view.position
 
-    def definition(self, identity: str) -> StoredDefinition | None:
+    def definition(self, identity: str) -> ParsedDefinition | None:
         """An identity's definition from the audit, None when not recorded. For the
         renderers, as `overdue` is: they run while the lock is held, so it takes none."""
         return self._explorer.definition(identity)

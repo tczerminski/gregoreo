@@ -2241,7 +2241,7 @@ header counts the open problems, and a *delivery overdue* as one more.
 in the WAL, a snapshot or the audit: bytes in their canonical spelling, of whatever *evaluation
 semantics number*. Of the number implemented it is a *canonical definition*, which `check_of`
 accepts; of another it is a *definition of other semantics*. `query` keeps its keys and values,
-parsed (`StoredDefinition`), and not the bytes.
+parsed (`ParsedDefinition`), and not the bytes.
 → [`facts/docs/formats.md`](../gregoreo/facts/docs/formats.md#the-stored-definition),
 `query/application/definitions.py`, [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 

@@ -89,7 +89,7 @@ from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.layout import Layout, went
 from gregoreo.facts.domain.status_json import number
 from gregoreo.query.application.definitions import (
-    StoredDefinition,
+    ParsedDefinition,
     interpreted,
     why_not_interpreted,
 )
@@ -456,7 +456,7 @@ def chart_window(evidence: EvidenceAnswer, newest_ms: int | None) -> tuple[int, 
     return start, newest
 
 
-def _stored(evidence: EvidenceAnswer) -> StoredDefinition | None:
+def _stored(evidence: EvidenceAnswer) -> ParsedDefinition | None:
     """The definition of the identity that opened the episode, None if not recorded."""
     entry = evidence["definitions"].get(evidence["opened"]["identity"])
     return None if entry is None else entry["definition"]

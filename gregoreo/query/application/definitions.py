@@ -29,12 +29,12 @@ class OtherSemantics(dict[str, object]):
     this. A dict, so it is JSON as a `Check.Definition` is."""
 
 
-type StoredDefinition = Check.Definition | OtherSemantics
-"""A stored definition's keys and values, parsed: a check's, or those of other semantics.
-The stored definition itself is the bytes in the `CheckDefined`."""
+type ParsedDefinition = Check.Definition | OtherSemantics
+"""A stored definition, parsed into its keys and values: a check's, or those of other
+semantics. The stored definition itself is the bytes in the `CheckDefined`."""
 
 
-def definition_in(defined: CheckDefined) -> StoredDefinition:
+def definition_in(defined: CheckDefined) -> ParsedDefinition:
     """The fact's stored definition, parsed: with a check file's order of keys (`Check.definition`)
     when it is interpreted here, else its JSON as it is stored, the keys sorted."""
     members: dict[str, object] = json.loads(defined.definition)
@@ -44,7 +44,7 @@ def definition_in(defined: CheckDefined) -> StoredDefinition:
     return check_of(defined.definition).definition()
 
 
-def why_not_interpreted(definition: StoredDefinition) -> str | None:
+def why_not_interpreted(definition: ParsedDefinition) -> str | None:
     """Why the definition is shown and not interpreted, in words; None when it is interpreted."""
     if not isinstance(definition, OtherSemantics):
         return None
@@ -54,7 +54,7 @@ def why_not_interpreted(definition: StoredDefinition) -> str | None:
     )
 
 
-def interpreted(definition: StoredDefinition | None) -> Check.Definition | None:
+def interpreted(definition: ParsedDefinition | None) -> Check.Definition | None:
     """The definition when its keys mean what they mean here; None when they do not, or when
     none is recorded."""
     return None if isinstance(definition, OtherSemantics) else definition

@@ -84,7 +84,7 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.status_json import ProblemRow, problem_object
-from gregoreo.query.application.definitions import StoredDefinition, why_not_interpreted
+from gregoreo.query.application.definitions import ParsedDefinition, why_not_interpreted
 from gregoreo.query.application.facts import (
     NOBODY,
     Change,
@@ -134,7 +134,7 @@ class DefinitionEntry(TypedDict):
     """An identity's definition, where it came from, and a note when there is none
     or it is not interpreted (`_definitions`)."""
 
-    definition: StoredDefinition | None
+    definition: ParsedDefinition | None
     source: Literal["config"] | None
     note: str | None
 
@@ -327,7 +327,7 @@ class TimelineAnswer(TypedDict):
     next: int | None
 
 
-type Definitions = Callable[[str], StoredDefinition | None]
+type Definitions = Callable[[str], ParsedDefinition | None]
 """An identity (name@version) to its check's definition, None when not recorded
 (Explorer.definition)."""
 
@@ -434,7 +434,7 @@ def evidence(
                 note = f"definition after: not recorded ({after_id})"
         return {"from": before_id, "to": after_id, "difference": difference, "note": note}
 
-    def _spelling(definition: StoredDefinition, key: str) -> str | None:
+    def _spelling(definition: ParsedDefinition, key: str) -> str | None:
         """The key's value as JSON; None when the definition has no such key (an explicit
         null is "null"). Compared by it, since two definitions are two identities by
         their bytes: to Python `true` is 1, 90 is 90.0 and -0.0 is 0.0, and the change
