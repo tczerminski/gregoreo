@@ -232,10 +232,18 @@ def test_a_start_cut_and_begun_again_cut_too_leaves_the_two_equal(start: Start) 
 type _Said = list[tuple[str, str]]  # (the kind, the check) of each fact or entry
 
 
-def _started(data: Path, start: Start) -> tuple[_Said, list[_Said]]:
+def _told(data: Path, start: Start) -> tuple[_Said, list[_Said]]:
     """The facts of the checks that the start writes, by LSN, and its writes to the audit. An
-    entry is at the LSN of the fact it is of, and the entries are in the order of the LSNs."""
+    entry is at the LSN of the fact it is of, the entries are in the order of the LSNs, and
+    they are of the facts that the audit lacked."""
     kinds = {CheckDefined: "defined", CheckRemoved: "removed", CheckQuarantined: "quarantined"}
+
+    def _facts(kept: Kept) -> dict[int, tuple[str, str]]:
+        return {
+            recorded.lsn: (kinds[type(recorded.event)], recorded.event.identity.partition("@")[0])
+            for recorded in kept.events
+            if isinstance(recorded.event, CheckDefined | CheckRemoved | CheckQuarantined)
+        }
 
     def _of(entry: AuditEntry) -> tuple[str, str]:
         match entry:
@@ -250,23 +258,24 @@ def _started(data: Path, start: Start) -> tuple[_Said, list[_Said]]:
             case _:
                 raise AssertionError(entry)
 
-    with DiskMedium(data, base_of) as medium:
-        start.seed(medium)
-        before = {recorded.lsn for recorded in Kept.of(medium).events}
+    with DiskMedium(data, base_of, ops=Unsynced()) as medium:
+        before = Kept.of(medium)
         held = len(audit_writes(data))
         start.run(medium)
-        written = [r for r in Kept.of(medium).events if r.lsn not in before]
-    at = {
-        recorded.lsn: (kinds[type(recorded.event)], recorded.event.identity.partition("@")[0])
-        for recorded in written
-        if isinstance(recorded.event, CheckDefined | CheckRemoved | CheckQuarantined)
-    }
-    assert list(at) == sorted(at) == [recorded.lsn for recorded in written]
+        at = _facts(Kept.of(medium))
+    assert list(at) == sorted(at)
     writes = list(audit_writes(data).values())[held:]
     lsns = [entry.lsn for write in writes for entry in write]
     assert lsns == sorted(lsns)
-    assert set(lsns) == set(at)
-    return list(at.values()), [[_of(entry) for entry in write] for write in writes]
+    assert set(lsns) == at.keys() - {entry.lsn for entry in before.audit}
+    new = [fact for lsn, fact in at.items() if lsn not in _facts(before)]
+    return new, [[_of(entry) for entry in write] for write in writes]
+
+
+def _started(data: Path, start: Start) -> tuple[_Said, list[_Said]]:
+    with DiskMedium(data, base_of) as medium:
+        start.seed(medium)
+    return _told(data, start)
 
 
 def test_a_quarantine_is_written_and_audited_with_the_definition_it_is_about(
@@ -324,3 +333,53 @@ def test_one_in_force_and_one_that_comes_are_each_quarantined_in_their_place(
         [("defined", "c"), ("announced", "c")],
         [("quarantined", "a")],
     ]
+
+
+def test_a_definition_that_a_cut_left_alone_is_audited_with_its_quarantine(tmp_path: Path) -> None:
+    """The check raises again in the start after the cut. The audit had nothing of the
+    definition, and gets it, what it decided and the quarantine in one write, the first."""
+    start = STARTS[ALL_IN_ONE]
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    with DiskMedium(seed, base_of) as medium:
+        start.seed(medium)
+
+    def _left_alone(root: Path) -> str | None:
+        """The check whose definition is the last fact of the log, and not in the audit."""
+        with DiskMedium(root, base_of, ops=Unsynced()) as medium:
+            kept = Kept.of(medium)
+        [*_, last] = kept.events
+        if isinstance(last.event, CheckDefined) and last.lsn > max(e.lsn for e in kept.audit):
+            return last.event.check
+        return None
+
+    told: dict[str, tuple[_Said, list[_Said]]] = {}
+    n, crashed = 0, True
+    while crashed:
+        n += 1
+        ops = CachingOps(tmp_path / f"{n}", seed=seed)
+        ops.fail_after(n)
+        try:
+            with DiskMedium(ops.root, base_of, ops=ops) as medium:
+                start.run(medium)
+        except OSError:
+            assert not ops.failure_pending
+        else:
+            crashed = False
+        root = ops.crash()
+        name = _left_alone(root)
+        if name in start.raising and name not in told:
+            told[name] = _told(root, start)
+    after_a = [("defined", "b"), ("defined", "c"), ("defined", "d"), ("quarantined", "d")]
+    assert told == {
+        "a": (
+            [("quarantined", "a"), *after_a],
+            [
+                [("defined", "a"), ("closed", "a"), ("quarantined", "a")],
+                [("defined", "b"), ("announced", "b")],
+                [("defined", "c"), ("announced", "c")],
+                [("defined", "d"), ("quarantined", "d")],
+            ],
+        ),
+        "d": ([("quarantined", "d")], [[("defined", "d"), ("quarantined", "d")]]),
+    }
