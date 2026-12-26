@@ -15,7 +15,6 @@ from typing import Protocol
 
 from gregoreo.facts.domain import DomainEvent, Labels, Recorded
 from gregoreo.facts.domain.snapshot import ManifestEntry
-from gregoreo.query.application.chart import LogRefused
 
 type Columns = tuple[array[int], array[float]]
 """A series' samples in one segment: timestamps ("Q", the WAL's u64) and values
@@ -113,6 +112,4 @@ class LogFeed(Protocol):
     def last_before(self, start: int, lsn: int, series_ids: Collection[int]) -> Mapping[int, int]:
         """The time of the newest sample before record `lsn` of segment `start`, of each of
         `series_ids` that has one: in the segment, else before it (its snapshot's)."""
-        raise LogRefused(  # pragma: no cover (for a fake that never reads so; the follower does)
-            f"no read by the log's order: {len(series_ids)} series before LSN {lsn} of {start}"
-        )
+        ...
