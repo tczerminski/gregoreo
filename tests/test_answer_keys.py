@@ -174,13 +174,16 @@ PARTS = {
     "BoardAlert": _part(
         "query.application.board",
         "BoardAlert",
-        "check group_key group identity opened closed threshold sent quarantined",
+        "check group_key group identity opened closed threshold sent told quarantined",
     ),
     "CheckRow": _part(
         "query.application.board", "CheckRow", "name section answer axis state open sent"
     ),
+    "OldestOwed": _part("query.application.board", "OldestOwed", "check group lsn href"),
     "BoardModel": _part(
-        "query.application.board", "BoardModel", "lsn shard alerts problems owed newest checks"
+        "query.application.board",
+        "BoardModel",
+        "lsn shard alerts problems owed owed_case oldest overdue_since newest checks",
     ),
 }
 
@@ -234,6 +237,7 @@ NESTED: dict[str, dict[str, tuple[str, str]]] = {
         "shard": ("ShardAnswer", "one"),
         "alerts": ("BoardAlert", "list"),
         "checks": ("CheckRow", "list"),
+        "oldest": ("OldestOwed", "one"),
     },
     "CheckRow": {"answer": ("CheckAnswer", "one")},
 }

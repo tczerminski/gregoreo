@@ -81,6 +81,11 @@ one a browser's own reconnect (which keeps only the last event's id)
 missed. Options were a token of the state the page shows, sent only when it
 differs (a reconnect made by the browser carries no token, so a stale
 "catching up" could stay) or always one (this: a few dozen bytes a connect).
+
+The watch (`BoardWatch`, docs/adr/0084). A tick that read the audit soundly to its end tells
+it what is owed. No entry says that the oldest turned overdue, so that is an event of its own,
+`overdue`, which moves nothing. Its end has none: an entry carries it, but for
+a restart of `query`, which an open page does not hear of (the ADR says why that is accepted).
 """
 
 import json
@@ -94,6 +99,9 @@ from typing import Literal, NamedTuple, Protocol, TypedDict
 
 from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.domain.checks.check import Check
+from gregoreo.facts.domain.owed import Owed
+from gregoreo.facts.domain.status_json import iso_time
+from gregoreo.query.application.board_watch import BoardWatch, still_overdue
 from gregoreo.query.application.chart import (
     Point,
     SeriesAnswer,
@@ -175,11 +183,10 @@ def parse_event_id(text: str) -> Position | None:
 
 @dataclass(frozen=True)
 class Event:
-    """What the stream sends: `delta` (entries folded after the client's
-    position) or `reset` (the shard whole), up to `position`; or `reader` (the
-    reader state, at the client's position)."""
+    """What the stream sends: `delta` (entries folded after the client's position) or `reset`
+    (the shard whole), up to `position`; or, at it, the `reader` state or the `overdue` word."""
 
-    kind: Literal["delta", "reset", "reader"]
+    kind: Literal["delta", "reset", "reader", "overdue"]
     position: Position
     data: str
 
@@ -227,6 +234,7 @@ class PolledLog(SeriesLog, Protocol):
 type RenderDelta = Callable[[ShardView, Sequence[Row]], str]
 type RenderReset = Callable[[ShardView], str]
 type RenderReader = Callable[[Reader], str]
+type RenderOverdue = Callable[[ShardView, BoardWatch.Overdue], str]
 
 
 def _line(answer: object) -> str:
@@ -253,6 +261,11 @@ def reset_text(view: ShardView) -> str:
 def reader_text(reader: Reader) -> str:
     """The reader state, on one line."""
     return _line(reader)
+
+
+def overdue_text(view: ShardView, word: BoardWatch.Overdue) -> str:
+    """How many are owed, the oldest one and since when it is, on one line."""
+    return _line({"count": view.owed(), "oldest_lsn": word.oldest, "since": iso_time(word.since)})
 
 
 class LiveShard:
@@ -285,6 +298,8 @@ class LiveShard:
         render_delta: RenderDelta
         render_reset: RenderReset
         render_reader: RenderReader
+        render_overdue: RenderOverdue
+        watch: BoardWatch
         coalescing_wait: Callable[[float], object]
 
     def __init__(
@@ -298,6 +313,8 @@ class LiveShard:
         render_delta: RenderDelta = delta_text,
         render_reset: RenderReset = reset_text,
         render_reader: RenderReader = reader_text,
+        render_overdue: RenderOverdue = overdue_text,
+        watch: BoardWatch | None = None,
         coalescing_wait: Callable[[float], object] | None = None,
     ) -> None:
         self._explorer = explorer
@@ -306,8 +323,10 @@ class LiveShard:
         self._render_delta = render_delta
         self._render_reset = render_reset
         self._render_reader = render_reader
+        self._render_overdue = render_overdue
+        self._watch = BoardWatch() if watch is None else watch
         self._lock = threading.Lock()
-        # Notified by every tick that folded something, and by stop.
+        # Notified by every tick that folded something or turned the oldest overdue, and by stop.
         self._changed = threading.Condition(self._lock)
         # Each delta is the rows one tick folded, oldest first; `_base` is the
         # position the oldest kept one follows (START while none was dropped).
@@ -363,6 +382,11 @@ class LiveShard:
         coalesced. Once parked, a follower is woken by the next change."""
         with self._lock:
             return self._parked
+
+    @property
+    def overdue(self) -> BoardWatch.Overdue | None:
+        """As last judged: `still_overdue` checks it. No lock: the renderers ask under it."""
+        return self._watch.overdue
 
     # The poller.
 
@@ -429,6 +453,12 @@ class LiveShard:
                     # which a reset serves as well.
                     _forget()
                 self._changed.notify_all()
+            explorer = self._explorer
+            # A read stopped by damage or an error is `caught_up` as well: hence all three.
+            if explorer.caught_up and explorer.problem is None and explorer.doubt is None:
+                lsn = oldest[0].lsn if (oldest := explorer.view.oldest_owed()) else 0
+                if self._watch.told(Owed.Summary(explorer.view.owed(), lsn)):
+                    self._changed.notify_all()
             return not self._explorer.caught_up
 
     def run(self, interval: float = POLL_INTERVAL_S) -> None:
@@ -588,6 +618,18 @@ class LiveShard:
             rows = [row for delta in reversed(missed) for row in delta if row[0] > position]
             return Event("delta", now, self._render_delta(view, rows))
 
+    def overdue_at(self, position: Position, seen: int) -> tuple[int, Event | None]:
+        """The crossings a client at `position` has seen after this, and the event it lacks. One
+        that ended counts as seen, or `follow` would spin; a client behind gets its delta first."""
+        with self._lock:
+            view, crossings = self._explorer.view, self._watch.crossings
+            word = still_overdue(view, self._watch.overdue)
+            if word is None or crossings == seen:
+                return crossings, None
+            if view.position != position:
+                return seen, None
+            return crossings, Event("overdue", position, self._render_overdue(view, word))
+
     def follow(
         self,
         after: Position | None,
@@ -618,12 +660,12 @@ class LiveShard:
         or this.
 
         The reader state is sent once the client caught up, on every connect,
-        and each change of it after (module docstring).
+        and each change of it after (module docstring); then `overdue`, if it is.
         """
         with self._lock:
             self._followers += 1
             position = self._explorer.view.position if after is None else after
-            told = -1  # nothing told yet: the current state goes first
+            told = crossed = -1  # nothing told yet: the current state goes first
         try:
             while not self._halt.is_set():
                 event = self.changes_after(position)
@@ -637,14 +679,18 @@ class LiveShard:
                     send(Event("reader", position, self._render_reader(state)))
                     told = changes
                     continue
+                crossed, overdue = self.overdue_at(position, crossed)
+                if overdue is not None:
+                    send(overdue)
+                    continue
 
-                # Defaults bind this pass's position and count: the predicate
-                # compares with what this pass saw, not what the loop rebinds.
-                def _moved(at: Position = position, seen: int = told) -> bool:
+                # Defaults bind what this pass saw: the loop rebinds the names.
+                def _moved(at: Position = position, seen: int = told, past: int = crossed) -> bool:
                     return (
                         self._halt.is_set()
                         or self._explorer.view.position != at
                         or self._reader_changes != seen
+                        or self._watch.crossings != past
                     )
 
                 with self._changed:

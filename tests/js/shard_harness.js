@@ -15,7 +15,8 @@
 // Steps:
 //   ["new", name, id?]          an element in the document, #timeline-more unless
 //                               `id` says another; a #timeline-more is the one
-//                               `getElementById("timeline-more")` returns
+//                               `getElementById("timeline-more")` returns; any
+//                               other id finds the last element made with it
 //   ["button", href|null]       what the shown button's hx-get is (null: none)
 //   ["request", name]           htmx:beforeRequest for a request whose target is
 //                               `name` (fired on the document, as it bubbles there)
@@ -33,8 +34,11 @@
 //   ["count", name]             answers {"target": listeners on `name`,
 //                               "document": listeners on the document}, of the
 //                               htmx events shard.js may listen to
-//   ["sse", id]                 htmx:sseMessage with lastEventId `id`; answers the
-//                               body's sse-connect
+//   ["attrs", name, attrs]      sets `name`'s attributes ({name: value}); an element
+//                               with a `hidden` one is hidden
+//   ["sse", id, type?, data?]   htmx:sseMessage with lastEventId `id`, the event's type
+//                               and its data; answers the body's sse-connect
+//   ["hidden", name]            answers whether `name` is hidden
 //
 // Why real EventTargets: node's EventTarget implements { once }, { signal }
 // and removeEventListener as a browser does, and `events.getEventListeners`
@@ -90,7 +94,8 @@ function run(source, steps) {
     },
     // The page has one "older facts" button at most, inside #timeline-more.
     querySelector: () => (href === null ? null : button),
-    getElementById: (id) => (id === "timeline-more" ? shown : null),
+    getElementById: (id) =>
+      id === "timeline-more" ? shown : [...elements.values()].findLast((e) => e.id === id) || null,
   };
   vm.runInNewContext(source, { document });
 
@@ -113,6 +118,12 @@ function run(source, steps) {
       element.isConnected = true;
       elements.set(args[0], element);
       if (element.id === "timeline-more") shown = element;
+    } else if (op === "attrs") {
+      const element = elements.get(args[0]);
+      element.getAttribute = (name) => (name in args[1] ? args[1][name] : null);
+      element.hidden = "hidden" in args[1];
+    } else if (op === "hidden") {
+      results.push(elements.get(args[0]).hidden);
     } else if (op === "button") {
       href = args[0];
     } else if (op === "request") {
@@ -132,7 +143,8 @@ function run(source, steps) {
     } else if (op === "count") {
       results.push({ target: listeners(elements.get(args[0])), document: listeners(doc) });
     } else if (op === "sse") {
-      doc.dispatchEvent(event("htmx:sseMessage", { lastEventId: args[0] }));
+      const [lastEventId, type, data] = args;
+      doc.dispatchEvent(event("htmx:sseMessage", { lastEventId, type, data }));
       results.push(document.body.getAttribute("sse-connect"));
     } else {
       throw new Error("unknown step " + op);

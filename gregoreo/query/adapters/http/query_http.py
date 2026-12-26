@@ -82,8 +82,8 @@ The live stream, and why SSE. Options were:
   but GETs), and a handshake and framing the standard library lacks.
 
 The stream's framing (`sse_frame`), per the SSE spec: `event:` is `delta`,
-`reset` or `reader` (the first of every stream: live_shard.py, `follow`),
-`id:` the event's position, then the data, one `data:` line per
+`reset`, `reader` (the first of every stream: live_shard.py, `follow`) or
+`overdue`, `id:` the event's position, then the data, one `data:` line per
 line of it (split at CR LF, CR or LF, which a client joins back with LF), a
 blank line to end the event. A comment line (`: keepalive`) every 15 s of
 quiet keeps proxies from timing the stream out and finds a client that went
@@ -233,7 +233,7 @@ def respond(
     def _page() -> Reply:
         """The status page, rendered at the position its stream then starts from."""
         model, reader, position = live.snapshot(
-            lambda view: page_model(view, live.definition, live.newest())
+            lambda view: page_model(view, live.definition, live.newest(), live.overdue)
         )
         return _html(status_page(model, reader, event_id(position), ASSETS))
 

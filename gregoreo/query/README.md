@@ -13,14 +13,16 @@ delay an alert.
   `ShardView`) and its episodes (`episodes.py`). What is owed is not a rule of
   its own: the view folds the facts' `Owed`, as `ingest` does
   ([owed.md](../facts/docs/owed.md)). Whether an alert was sent is one
-  (`ShardView.unsent`), and every page says it by that one.
+  (`ShardView.unsent`), and every page says it by that one; the status page
+  says "owed" of an unsent alert while what is owed waits.
 - `application/`: the explorer that keeps a `ShardView` up to date
   (`explorer.py`, `Explorer`), the evidence contract every answer is
   built from (`evidence.py`), the series kept in memory for charts
   (`series_cache.py`, `SeriesCache`, over the `LogFeed` port in
   `series_feed.py`), a chart's rule (`chart.py`, over the `SeriesLog`
   port), the live shard a `query` process serves (`live_shard.py`,
-  `LiveShard`), and the page: fragments, pages, cards, strips, marble
+  `LiveShard`), the watch that says when what is owed is overdue
+  (`board_watch.py`, `BoardWatch`, over the facts' `OwedWatch`), and the page: fragments, pages, cards, strips, marble
   diagrams and SVG.
 - `infrastructure/`: the log followed read-only for the series cache
   (`series_follower.py`, `LogFollower`) and read fresh as the cache's
@@ -52,6 +54,18 @@ only its `checks` (`ConfiguredChecks`). It writes nothing but its answers.
 
 - In: HTTP, read-only (`GET` only): the page, the API and the stream
   ([api.md](docs/api.md)); and `explain` in a terminal, in-process.
+  The stream's events, each named by an audit position:
+
+  | Event | Sent when | The client's position |
+  |---|---|---|
+  | `delta` | entries were folded | moves to the last of them |
+  | `reset` | the client's position is unknown, or too old for the deltas kept | moves to the view's |
+  | `reader` | once a client caught up, then at each change of the reader state | stays |
+  | `overdue` | the oldest notification owed turned overdue and is still the oldest, and on connect while it is overdue | stays |
+
+  `page_renderers` (`fragments.py`) makes their data, HTML fragments, and gives them to
+  `open_live_shard` as options. It takes the overdue word as a function asked at each render
+  (`lambda: live.overdue`): without it, a delta or a reset says "waiting" of what is overdue.
 - Out: none. Planned: the Prometheus query API for Grafana and an MCP
   server that explains alerts to agents, both from the same answers.
 
@@ -61,7 +75,16 @@ An answer is as fresh as the last poll: the audit and the log are followed,
 so `query` is stale by at most a poll, and folds the whole audit at start,
 a bounded chunk per tick. A damaged audit or log is not an exit: it keeps
 what it folded and says why it stopped following in `/api/shard`'s
-`reader`. The exit codes and output:
+`reader`.
+
+With a `deliver` that does not run, the status page says "delivery overdue" once the oldest
+notification owed has been the same one for 60 seconds, as this `query` saw it
+([ADR 0084](../../docs/adr/0084-query-judges-what-is-owed-by-its-own-watch.md)). It can
+[differ from `/status`](docs/gotchas.md#the-status-page-and-status-can-call-a-delivery-overdue-at-different-moments),
+starts again with the process, and
+[is not judged while the audit cannot be read](docs/gotchas.md#a-status-page-that-cannot-read-the-audit-does-not-call-a-delivery-overdue).
+
+The exit codes and output:
 [The shard explorer](../../docs/features.md#the-shard-explorer-query-and-explain).
 
 ## Running and testing

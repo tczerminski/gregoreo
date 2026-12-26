@@ -1,8 +1,10 @@
 """The explorer's pages, laid out by a real browser, keep every text in its
 box, keep sibling boxes apart and keep the path on one line where there is
 room: the status page, every check page and an alert page of each check,
-at 320, 375, 720 (where columns begin), 1440, 1920 and 2560 px, in UTC
-and in the widest local zone.
+and the status page of shards that owe or owed notifications, while they
+wait, beside a banner too, once they are overdue and once they are delivered,
+at 320, 375, 720 (where columns begin), 1440, 1920 and 2560 px, in UTC and in
+the widest local zone.
 
 The model of tests/test_page_width.py measured the path's crumbs only, so
 the fix it asked for broke what it never looked at: the h1's cap
@@ -71,14 +73,21 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from gregoreo.facts.domain.checks import Check
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import Reply, respond
+from gregoreo.query.application.board_watch import BoardWatch
 from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.page_parts import alert_href
 from tests.board_store import LONG, D, E, Pager, board_config, board_store, minute, patient, slow
 from tests.board_tools import tree
-from tests.explain_store import WALL, NanBuggy, hot, warm
+from tests.delivering import report_all
+from tests.explain_store import TEMP, WALL, NanBuggy, hot, shard_config, warm
+from tests.gateway_peers import Clock
+from tests.page_tools import answered
 from tests.stores import open_disk_store
+from tests.test_board_watch import Wall
+from tests.test_live_overdue import ticks_behind
 from tests.test_status_board import Board, contrast
 
 MAC_CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -140,13 +149,14 @@ ZONES = (
 )
 
 
-def serve(live: LiveShard) -> HTTPServer:
-    """`respond`'s answers over HTTP on a free port; the live stream (which
-    the pages open) is answered 204, so the browser lets it go."""
+def serve(live: LiveShard, others: Mapping[str, Reply] | None = None) -> HTTPServer:
+    """`respond`'s answers over HTTP on a free port, and those of `others`, by
+    their paths; the live stream (which the pages open) is answered 204, so
+    the browser lets it go."""
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            reply = respond(live, "GET", self.path)
+            reply = (others or {}).get(self.path) or respond(live, "GET", self.path)
             if not isinstance(reply, Reply):
                 self.send_response(204)
                 self.end_headers()
@@ -162,6 +172,51 @@ def serve(live: LiveShard) -> HTTPServer:
             pass
 
     return HTTPServer(("127.0.0.1", 0), Handler)
+
+
+WAITING, OVERDUE, SETTLED, HELD = "/waiting", "/overdue", "/settled", "/held"
+"""Where the status pages of `owed_pages` are served: before and after the
+wait turns overdue, once all is delivered, and, of another shard, while one
+waits and a quarantine has a banner."""
+LONG_CHECK = "free_space_left_on_the_volume_of_the_write_ahead_log_of_the_primary_database"
+"""A check's name with nowhere to break, wider than a phone (75 characters)."""
+
+
+def owed_pages(data: Path, newest: int) -> dict[str, Reply]:
+    """The status page of a shard that owes two notifications, the oldest of a
+    long check for a long group, by `WAITING`, `OVERDUE` and `SETTLED`, and
+    of one with a quarantine beside what it owes, by `HELD`. `newest`: the
+    time of their samples, so that their data times are of the board's day."""
+    clock, wall = Clock(), Wall(WALL + 20_000_000)
+    held = [hot(), NanBuggy()]
+    with (
+        open_disk_store(data / "held", held, clock=wall) as store,
+        open_live_shard(data / "held", shard_config(*held)) as live,
+    ):
+        store.append(E, newest, 0.95)
+        store.append(E, newest + 1, math.nan)
+        for _ in ticks_behind(live):
+            pass
+        pages = {HELD: answered(live, "GET", "/")}
+    checks = [Check(LONG_CHECK, TEMP, 0.9, independent_by=["host"])]
+    with (
+        open_disk_store(data / "owed", checks, clock=wall) as store,
+        open_live_shard(
+            data / "owed", shard_config(*checks), watch=BoardWatch(clock, wall)
+        ) as live,
+    ):
+        store.append(LONG, newest, 0.95)
+        store.append(E, newest, 0.95)
+        for _ in ticks_behind(live):
+            pass
+        pages[WAITING] = answered(live, "GET", "/")
+        clock.now = 60.0
+        live.tick()
+        pages[OVERDUE] = answered(live, "GET", "/")
+        report_all(store, at=wall.now)
+        live.tick()
+        pages[SETTLED] = answered(live, "GET", "/")
+        return pages
 
 
 LATER = 400 * 86_400_000
@@ -298,7 +353,8 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
             in (("slow", LONG["host"]), ("hot", "b"))
         ]
         assert len(extra) == 2, extra
-        paths = ["/", *checks, *alerts.values(), *extra]
+        owed = owed_pages(tmp_path_factory.mktemp("owed"), board.newest)
+        paths = ["/", *owed, *checks, *alerts.values(), *extra]
         evidence = {}
         for alert in board.alerts:
             found = alert["evidence"]
@@ -309,7 +365,7 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
         readout = {
             path: hovered(board.by_path[path], found, written) for path, found in evidence.items()
         }
-        server = serve(live)
+        server = serve(live, owed)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -346,9 +402,81 @@ def laid_out(run: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 def test_every_kind_of_page_is_laid_out(laid_out: list[dict[str, Any]]) -> None:
     paths = {m["path"] for m in laid_out}
-    assert "/" in paths
+    assert {"/", WAITING, OVERDUE, SETTLED, HELD} <= paths
     assert any(p.count("/") == 2 and p.startswith("/checks/") for p in paths)
     assert any(p.count("/") > 2 for p in paths)
+
+
+def test_the_pages_of_what_is_owed_show_the_line_and_the_banner(
+    laid_out: list[dict[str, Any]],
+) -> None:
+    """What the boxes of the two pages are measured for is on them, at every width."""
+    count = len(WIDTHS) * len(ZONES)
+    shown = {
+        path: [m["owed"] for m in laid_out if m["path"] == path] for path in (WAITING, OVERDUE)
+    }
+    assert [owed["banner"] for owed in shown[WAITING]] == [None] * count
+    assert [owed["line"]["text"] for owed in shown[WAITING]] == ["2 notifications owed"] * count
+    assert [owed["line"] for owed in shown[OVERDUE]] == [None] * count
+    for owed in shown[OVERDUE]:
+        assert f"oldest: {LONG_CHECK} · host=l" in owed["banner"]
+
+
+def test_the_quiet_line_is_muted_its_link_included(laid_out: list[dict[str, Any]]) -> None:
+    """A wait that is not overdue asks for nothing: a link in the links' own
+    colour would be the brightest thing in the section. The underline says
+    that it is one."""
+    pages = [m for m in laid_out if m["path"] == WAITING]
+    assert pages
+    for m in pages:
+        line = m["owed"]["line"]
+        assert line["color"] == m["tokens"]["muted"]
+        assert line["link"] == line["color"], (m["zone"], m["width"])
+        assert line["decoration"] == "underline"
+
+
+def test_a_banners_link_keeps_the_links_colour(laid_out: list[dict[str, Any]]) -> None:
+    """Only the quiet line's link is muted: a banner's leads to what is wrong."""
+    for path in ("/", OVERDUE):
+        pages = [m for m in laid_out if m["path"] == path]
+        assert pages
+        for m in pages:
+            assert set(m["owed"]["links"]) == {m["tokens"]["link"]}, (path, m["zone"], m["width"])
+
+
+def test_the_quiet_line_has_a_margin_of_10_px_above_and_none_below(
+    laid_out: list[dict[str, Any]],
+) -> None:
+    """The computed margins, not the distance to what is above: the grid's gap
+    comes on top of them."""
+    waiting = [m["owed"] for m in laid_out if m["path"] == WAITING]
+    assert waiting
+    assert {owed["line"]["margin"] for owed in waiting} == {"10px 0px 0px"}
+
+
+def test_no_open_problems_alone_keeps_a_paragraph_s_margins(
+    laid_out: list[dict[str, Any]],
+) -> None:
+    """1em of 13 px above and below: what is said of the quiet line is not said
+    of the section when nothing is owed."""
+    settled = [m["owed"] for m in laid_out if m["path"] == SETTLED]
+    assert settled
+    assert [owed["line"] for owed in settled] == [None] * len(settled)
+    assert {owed["nothing"] for owed in settled} == {"13px 0px"}
+
+
+def test_the_quiet_line_is_as_far_from_no_open_problems_as_from_a_banner(
+    laid_out: list[dict[str, Any]],
+) -> None:
+    """16 px, its margin and the grid's gap. Two muted lines about one subject,
+    with the first one's own margin between them too, read as two blocks."""
+    above = {
+        (path, m["owed"]["line"]["above"])
+        for path in (HELD, WAITING)
+        for m in laid_out
+        if m["path"] == path
+    }
+    assert above == {(HELD, 16), (WAITING, 16)}
 
 
 def test_no_text_runs_out_of_its_box(laid_out: list[dict[str, Any]]) -> None:
@@ -1596,10 +1724,14 @@ def test_a_check_pages_sections_stack_in_one_column_one_gap_apart(
 
 
 def test_the_status_pages_sections_stack_one_gap_apart(laid_out: list[dict[str, Any]]) -> None:
-    """The board's status page (problems and open alerts) at STACKED_AT, in
+    """The status pages (problems and open alerts) at STACKED_AT, in
     every view: each section one SECTION_GAP under the one above it, ruled
     and headed as on every page (`stacking_found`)."""
-    pages = [m for m in laid_out if m["path"] == "/" and m["width"] in STACKED_AT]
+    pages = [
+        m
+        for m in laid_out
+        if m["path"] in ("/", WAITING, OVERDUE, SETTLED, HELD) and m["width"] in STACKED_AT
+    ]
     assert pages
     assert all("open-alerts" in {s["id"] for s in m["sections"]} for m in pages)
     found = [f for m in pages for f in stacking_found(m)]

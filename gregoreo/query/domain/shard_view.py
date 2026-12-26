@@ -33,9 +33,9 @@ What it holds, and the rule for each:
   holds) is on its check.
 - **What is owed, through `Owed` itself** (`audited`): a notification is owed
   from its decision until a `Delivered` names it whole, or a closing or a
-  quarantine of its check supersedes it, whether delivery fails or not. Options
-  were a rule of the view's own (a second answer to what `/status` counts, and
-  the two did differ) or the machine `ingest` keeps what it owes in (this).
+  quarantine of its check supersedes it, whether delivery fails or not. The oldest is
+  the first one decided. Options were a rule of the view's own (a second answer to what
+  `/status` counts, and the two did differ) or the machine `ingest` keeps what it owes in (this).
 - **Problems, through `Problems` itself** (see `_problem_fact`).
 - **Evidence in the episode.** Besides its transitions, an episode holds
   the facts that explain it: the scraping leader changes while it was open (often
@@ -553,6 +553,14 @@ class ShardView:
     def owed(self) -> int:
         """How many notifications are owed, whether delivery fails or not."""
         return len(self._owed)
+
+    def oldest_owed(self) -> tuple[NotificationName, int | None] | None:
+        """The first decided of what is owed (None: nothing is), with the LSN that opened its
+        episode (None: a removed check's closing, or no episode in the audit). O(1)."""
+        if (oldest := next(iter(self._owed), None)) is None:
+            return None
+        episode = self._decisions.get(oldest[0])
+        return oldest[0], None if episode is None else episode.opening_lsn
 
     def owed_decisions(self, episode: Episode) -> list[int]:
         """The LSNs of `episode`'s decisions whose notification is owed, ascending.

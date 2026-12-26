@@ -10,6 +10,13 @@ and the notify row of the marble diagram. They agree on an episode whether deliv
 failed or not. The diagram marks decisions: ✗ is one that is owed, or the latest of its
 episode with no delivery. An opening superseded by its closing keeps its ●.
 
+One place tells two kinds of not sent apart. While something is owed, no delivery problem is
+open and the wait is not overdue, the status page's row says "owed" of an alert that has a
+decision owed: a notification on its way is no fault, and that page is patched when it goes
+out, fails or waits for too long. The other pages are not, so what they said would stay as a
+minute passes: they say "not sent ✗" at once. The row's mark and the count are the same in
+both.
+
 `explain` and the evidence answer have no such statement. They list the deliveries there
 were, and say why a notification waits (`blocked_by`) while a delivery problem is open.
 
@@ -122,13 +129,14 @@ def _said(data: Path, capsys: pytest.CaptureFixture[str]) -> Said:
 
 
 NOT_SENT = ("no", "not sent ✗")
+OWED = ("no", "owed")
 SENT = ("yes", "sent ✓")
 ALICE = "alice · slack 05:46:40 UTC wall"
 CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
     "owed, delivery never failed": (
         on_its_way,
         Said(
-            NOT_SENT,
+            OWED,
             "hot 1 firing 0 of 1 sent",
             "not sent ✗",
             ["not sent ✗ 00:00:01 UTC data"],
@@ -186,7 +194,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
     "one of a check's two owed": (
         one_of_two_on_its_way,
         Said(
-            NOT_SENT,
+            OWED,
             "hot 2 firing 1 of 2 sent",
             "not sent ✗",
             ["not sent ✗ 00:00:02 UTC data"],
@@ -335,7 +343,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
     "continued under a new version, the old one's closing owed": (
         continued_and_its_closing_owed,
         Said(
-            NOT_SENT,
+            OWED,
             "hot 1 firing 0 of 1 sent",
             "not sent ✗",
             [ALICE, ALICE, "not sent ✗ 05:46:40 UTC wall"],
@@ -358,7 +366,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
     "delivered in part": (
         told_in_part,
         Said(
-            NOT_SENT,
+            OWED,
             "hot 1 firing 0 of 1 sent",
             "not sent ✗",
             [ALICE, "not sent ✗ 00:00:01 UTC data"],

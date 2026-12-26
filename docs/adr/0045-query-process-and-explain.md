@@ -24,7 +24,11 @@
   2026-12-25 by [0038](0038-problems-are-facts.md): `DeliveryFailing` is now `DeliveryFailed`.
   Amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md): what is
   owed is folded with `ingest`'s own machine, with an outage or without
-  ("Notifications owed").
+  ("Notifications owed"). Amended 2026-12-25: the icon sprite's three
+  renamed symbols hold their shapes, its version carries its bytes' hash,
+  and its Feather icons are all named ("The vendored files"). Amended
+  2026-12-25: the status page says what is owed when no delivery problem is
+  open ("What the status page says of what is owed").
 - Date: 2026-12-14
 - Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
   query process exists: its first cut explains alerts; PromQL is still
@@ -660,25 +664,46 @@ held to these hashes by a test:
 |---|---|---|---|---|
 | `htmx.min.js` | `htmx.org` | 2.0.11 | `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717` | 0BSD |
 | `sse.js` | `htmx-ext-sse` | 2.2.4 | `3b5992a541619babefc4c169505af474df5c3039da51e59b96ccf9241ecd61d2` | 0BSD |
-| `icons.svg` | `lucide-static` | 1.91.0 | `eb84ca6825cc14b5df3416405aa981c76bac3c8cbe807ffc32eeee8272e57053` | ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) for `check`, `clock`, `server`, `trash-2`, `x` |
+| `icons.svg` | `lucide-static` | 1.91.0-80e6eba4 | `80e6eba4c664b8a6f166a2eb463796c9384a63f7b9c08a2eae92b9bfec838536` | ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) for `check`, `circle-pause`, `circle-x`, `clock`, `server`, `trash-2`, `triangle-alert` |
 | `icons.LICENSE` | `lucide-static` | 1.91.0 | `b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57` | ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) |
 
-`icons.svg` is a subset of the release's `package/sprite.svg`: the 23
-symbols the pages use, each copied unchanged, under a licence comment
-naming both licences (the release's own said ISC alone) and a line naming
-them. The hash is the subset's. Lucide is ISC;
-five of the symbols used (`check`, `clock`, `server`, `trash-2`, `x`) are
-derived from Feather and stay under its MIT licence. The release's
+`icons.svg` is a subset of the release's `package/sprite.svg`: the 22
+symbols the pages use, their shapes unchanged, under a licence comment
+naming both licences (the release's own said ISC alone) and a comment
+saying what the subset is. The hash is the subset's. Lucide is ISC;
+seven of the symbols used (`check`, `circle-pause`, `circle-x`, `clock`,
+`server`, `trash-2`, `triangle-alert`) are derived from Feather and
+stay under its MIT licence; the release's LICENSE lists three of them by
+their old names (`pause-circle`, `x-circle`, `alert-triangle`). The release's
 LICENSE (`package/LICENSE`), holding both texts, ships unchanged beside
 the sprite as `static/icons.LICENSE`, pinned like the others (not
 served: the server serves only the types a page loads). An icon is
-`<svg class="i" aria-hidden="true"><use href="/static/icons.svg?v=1.91.0#name"/></svg>`,
+`<svg class="i" aria-hidden="true"><use href="/static/icons.svg?v=1.91.0-80e6eba4#name"/></svg>`,
 always beside the words it stands for. Its URL is one constant
 (`page_parts.ICONS`), not the page's versioned assets: an icon sits inside
 fragments the stream sends, and a delta must equal a fresh render byte for
 byte, while the stream's renderers are built without the page's assets.
 `query` serves the sprite under its vendored version, the one in the
 constant.
+
+Amended 2026-12-25: three of the symbols, `file-warning`, `trash-2` and
+`triangle-alert`, are in the release only as old names, each a `<use>` of
+another symbol (`file-exclamation-point`, `trash`,
+`triangle-exclamation-point`). Copied as they stood, without those targets,
+they drew nothing: a gap on the page, with no request failing. Decided: each
+holds the shapes of the symbol it points at. The other option, adding the
+three targets to the subset, leaves a browser one more reference to resolve
+inside a sprite it already reaches through a `<use>`, for symbols nothing
+else uses. `x`, which no page used, is dropped: a test holds every symbol to
+one the code names.
+
+Decided with it: the sprite's version is the release's followed by the first
+8 digits of the file's sha256. The file is a subset, so its bytes can change
+while the release stays the same, as they did here; under `1.91.0` alone a
+browser holding the empty icons would have kept them for the year they were
+cached. The cost is that a change to the sprite changes the hash and the
+version in `static_files.py`, the constant and the table above; tests hold
+them together.
 
 Vendored, not fetched from a CDN: the page must work on a host with no way
 out, and must run exactly the bytes that were reviewed. The page's
@@ -702,7 +727,7 @@ tells the truth about the model.
   read is a banner too, right after them (`log_unreadable`), carried by
   the reader's own event. Then the open alerts, the page's whole width
   (each with its value against its threshold, since when, how long it
-  has fired so far, and "sent ✓" or "not sent ✗"), and under them, side
+  has fired so far, and "sent ✓", "owed" or "not sent ✗"), and under them, side
   by side where the screen holds both, a checks table (a row per check:
   its state as a badge with its count of open alerts, its history strip,
   how many of its open alerts were sent) and the shard timeline,
@@ -1036,6 +1061,43 @@ apart by group and opening LSN, since two groups' episodes can open at
 one LSN. A delta costs what `Owed` costs for one fact: O(1), and for a removal or
 a quarantine what is owed of its check. The view holds one entry per
 notification owed, as `ingest` does.
+
+**What the status page says of what is owed** (amended 2026-12-25). A `deliver`
+that does not run reports no failure, so no delivery problem opens, and the page
+said "no open problems" for as long as nobody was told of anything. Decided: the
+page says what is owed in one of three cases, or nothing when nothing is owed.
+
+| what is owed | when | under the problems | the header | an open alert with a decision owed |
+|---|---|---|---|---|
+| failed | a delivery problem is open | nothing more: its banner counts what is owed | counts the problem | "not sent ✗" |
+| waiting | no delivery problem, and the oldest is not overdue | a quiet line, "2 notifications owed", linked to the oldest | says nothing of it | "owed" |
+| overdue | no delivery problem, and the oldest has been the oldest for 60 s or more | a banner, "delivery overdue": how many, since when, which is the oldest | counts one more | "not sent ✗" |
+
+An alert that a quarantine superseded is "not sent ✗" in every case: it is owed no
+more, and nobody will be told of it.
+
+- **Why a quiet line first.** Every notification is owed for a moment, until its
+  delivery is recorded. A banner from the first moment would come and go with each
+  alert, and teach a reader to pass over banners. Nothing at all would leave a page
+  that says "not sent" on a row and never why.
+- **Why a failed delivery comes first.** Its banner counts the same notifications and
+  has the error. A second banner would tell one outage twice.
+- **Why the header counts an overdue delivery**, though no fact opened it and
+  `/api/shard` lists no problem for it: the header counts what the page shows as
+  wrong, and "no problems" above that banner would deny it. The banner has
+  `data-overdue` and no `data-problem`, so the banners with `data-problem` still match
+  the answer's problems, but for the reader's own (`log_unreadable`).
+- **Why only the status page says "owed".** Its stream patches it when the wait turns
+  overdue. A check's page and an alert's page are not patched live: an "owed" there
+  would stay on the screen after it stopped being true, so they say "not sent ✗" from
+  the start, which is true in every case.
+
+The case is decided in one place (`board.board_model`), from the view and from the
+overdue word of the process's own watch (`BoardWatch.Overdue`). The word counts only while
+it is about the view's own oldest (`still_overdue`): the view may have moved on since. Options
+were each renderer deciding for itself (the line, the header and the rows could then
+disagree) or this. The oldest links to its alert's page; a removed check's closing, and
+a decision of an alert the audit never saw open, have none and link to their check's.
 
 **Durations: FIRING only, on the data clock.** An open alert's row and a
 check page's episode say how long it fired (`firing 4 min so far`,

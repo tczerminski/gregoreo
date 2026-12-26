@@ -56,18 +56,31 @@ VENDORED = (
         license="0BSD (BSD Zero Clause License)",
     ),
     # A subset of the release's `package/sprite.svg`: only the symbols the
-    # pages use, each copied unchanged (the file's header comment names
-    # them). The sha256 is the subset's; the release's own file is the
-    # tarball's. Lucide is ISC; five of the symbols used (check, clock,
-    # server, trash-2, x) are derived from Feather, under MIT: the release's
-    # LICENSE, both texts, sits beside it (icons.LICENSE, below).
+    # pages use, their shapes unchanged. Three (file-warning, trash-2,
+    # triangle-alert) are in the release only as old names that point at
+    # another symbol (`<use href="#trash" />`); copied as they stand they
+    # would point at nothing here and draw nothing, so each holds the shapes
+    # of the symbol it points at. The other option, the three targets added
+    # to the subset, leaves a browser one more reference to resolve inside a
+    # sprite it already reaches through a `<use>`.
+    #
+    # The sha256 is the subset's; the release's own file is the tarball's.
+    # The version is the release's and the first 8 digits of that sha256: a
+    # subset can change within one release, and under the release's version
+    # alone a browser would keep the old bytes for the year they are cached.
+    #
+    # Lucide is ISC; seven of the symbols used (check, circle-pause, circle-x,
+    # clock, server, trash-2, triangle-alert) are derived from Feather,
+    # under MIT. The release's LICENSE, both texts, sits beside it
+    # (icons.LICENSE, below); it lists three of them by their old names:
+    # pause-circle, x-circle, alert-triangle.
     Vendored(
         name="icons.svg",
-        version="1.91.0",
+        version="1.91.0-80e6eba4",
         url="https://registry.npmjs.org/lucide-static/-/lucide-static-1.91.0.tgz",
-        sha256="eb84ca6825cc14b5df3416405aa981c76bac3c8cbe807ffc32eeee8272e57053",
+        sha256="80e6eba4c664b8a6f166a2eb463796c9384a63f7b9c08a2eae92b9bfec838536",
         license="ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) for check,"
-        " clock, server, trash-2, x",
+        " circle-pause, circle-x, clock, server, trash-2, triangle-alert",
     ),
     # The release's `package/LICENSE`, unchanged: the sprite's two licences'
     # texts, kept beside it. Not served (no page loads it: `_TYPES`).

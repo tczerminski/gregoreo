@@ -13,7 +13,7 @@ Its time is what it is given: no clock is read.
 import pytest
 
 from gregoreo.facts.domain.owed import Owed
-from gregoreo.gateway.domain.owed_watch import LIMIT_SECONDS, OwedWatch
+from gregoreo.facts.domain.owed_watch import LIMIT_SECONDS, OwedWatch
 
 NOTHING = OwedWatch.State.NOTHING_OWED
 WAITING = OwedWatch.State.WAITING

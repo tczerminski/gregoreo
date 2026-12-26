@@ -258,6 +258,11 @@ replica*, in columns: values, then *series ids*. Not a `COL_BLOCK`, which
 holds one series over many times.
 → [`port.md`](../gregoreo/facts/docs/port.md)
 
+**Board watch (`BoardWatch`).** `query`'s own `OwedWatch`, for its status page: besides
+whether the oldest notification owed is *overdue*, it knows since when by the wall clock (the
+*overdue word*) and how often a wait turned overdue (`crossings`). In memory, gone with the
+process. → `query/application/board_watch.py`
+
 **Bucketed strip (`row_strips.columns`, `COLUMNS`).** A row strip cut into at
 most 63 columns of whole LSNs, each drawn in the worst state of its LSNs
 (`SEVERITY`: quarantined, firing, ok, dead), neighbours of one state joined: a
@@ -768,6 +773,14 @@ each. A restart owes what was decided and no `Delivered` names.
 to nobody). A delivery too big for a record is cut by its receipts into parts, and
 only the final one (`last`) delivers the notification.
 → [`delivery.py`](../gregoreo/facts/domain/delivery.py)
+
+**Delivery overdue (`data-overdue`).** The status page's banner while what is owed is
+*overdue* and no *delivery problem* is open: how many notifications are owed, since when the
+oldest has been the oldest for this `query`, and which one it is, with a link to its alert's
+page, or to its check's when it has none. No fact opened it, so it is not a *problem*, and
+`/api/shard` lists none; the header counts it all the same, since the header counts what the
+page shows as wrong.
+→ `query/application/banners.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Delivery problem (`DeliveryFailed`, `DeliveryRestored`).** Facts written
 when a delivery of something *owed* fails and no such problem is open, and
@@ -1347,7 +1360,9 @@ quarantine takes an alert off what is owed, and nobody was told of it. *Sent*
 otherwise, whether delivery fails or not. An earlier decision that a closing
 superseded does not count. `ShardView.unsent` answers with the LSNs of the
 decisions, which a marble diagram marks `✗`; a page says "not sent ✗", and the
-status page "sent ✓" of an open alert that is, and "n of m sent" of a check's.
+status page "sent ✓" of an open alert that is, and "n of m sent" of a check's. The status
+page alone says "owed" in place of "not sent ✗" while the *owed case* is `waiting` and a
+decision of the alert is *owed*.
 → [`query/domain/shard_view.py`](../gregoreo/query/domain/shard_view.py), [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Notification (`Notification`).** What `ingest` owes until it is reported delivered: an
@@ -1413,9 +1428,10 @@ the LSN of the oldest one's fact: what OWED tells a client of the *ingest port*.
 `audited` applies the audit's entries to it. `ingest` keeps what it owes in it
 (`store.owed`, in the order of sending, and `Snapshot.owed`, so a restart still
 owes them). `query` folds it from the audit, and so does `deliver`.
-In `query` it is the count of the failing delivery's banner (`ShardView.owed`;
+In `query` it is the count the status page shows (`ShardView.owed`;
 `N notifications owed`, `data-owed`), and an episode with a decision owed
-(`ShardView.owed_decisions`) is *not sent*. While it runs, `deliver` also takes out what `ingest` acknowledged or refused, before the audit
+(`ShardView.owed_decisions`) is *not sent*. The oldest owed is the first decided
+(`ShardView.oldest_owed`; `OldestOwed` on the page). While it runs, `deliver` also takes out what `ingest` acknowledged or refused, before the audit
 shows it or without its ever doing so.
 → [`facts/domain/owed.py`](../gregoreo/facts/domain/owed.py), [gregoreo/facts/docs/owed.md](../gregoreo/facts/docs/owed.md), [ADR 0082](adr/0082-delivered-names-its-notifications.md)
 
@@ -1460,12 +1476,35 @@ laid on top of an *on-call schedule*. A fact in the WAL, never an edit of
 the schedule. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 
 **Overdue (`OwedWatch.State.OVERDUE`, `LIMIT_SECONDS`).** The oldest notification
-*owed* has been the same one for 60 seconds or more, as the *gateway* sees it, whether others
-went out or not. `/status` is then 503, with `owed.waited_seconds`. Not a
-*problem*, as no fact opened it. `OwedWatch` is the machine that knows (`NOTHING_OWED`,
-`WAITING`, `OVERDUE`); it starts anew with the gateway.
+*owed* has been the same one for 60 seconds or more, whether others went out or not. Two
+processes judge it by the one rule, each with its own watch and its own clock: the *gateway*,
+whose `/status` is then 503, with `owed.waited_seconds`, and `query`, for its status page
+(the *board watch*). Not a *problem*, as no fact opened it. `OwedWatch` is the machine that
+knows (`NOTHING_OWED`, `WAITING`, `OVERDUE`). Each wait starts when its
+own process first sees the oldest, and again when that process restarts, so the two can differ
+by as much as those moments do.
 → [gateway/README.md](../gregoreo/gateway/README.md#how-long-something-has-been-owed),
 [ADR 0038](adr/0038-problems-are-facts.md)
+
+**Overdue event (`Event.kind` `overdue`, `LiveShard.overdue_at`).** A stream event saying that the
+oldest notification owed is *overdue*: how many are owed, which is the oldest, and since when.
+A stream gets one each time a wait turns overdue, unless the oldest has changed by the time the
+stream looks, and one on connect while it is overdue, after its catch-up and its *reader event*.
+It is named by the position the client is at, and moves nothing. There is none for the end, which a
+delta or a reset carries, but for a restart of `query`, which an open page does not hear of.
+→ `query/application/live_shard.py`,
+[ADR 0084](adr/0084-query-judges-what-is-owed-by-its-own-watch.md)
+
+**Overdue word (`BoardWatch.Overdue`, `still_overdue`).** What the *board watch* says while the
+oldest notification owed is *overdue*: the LSN of the one it judged (`oldest`) and the wall time
+at which this `query` first saw it as the oldest (`since`), which is not when it was decided.
+It holds only while the `ShardView`'s oldest is that same one; `still_overdue` drops it
+otherwise. → `query/application/board_watch.py`
+
+**Owed case (`board.OwedCase`).** What the status page says of the notifications *owed*, one of
+three; none when nothing is owed. `failed`: a *delivery problem* is open, and its banner counts
+them. `waiting`: a quiet line counts them. `overdue`: the *delivery overdue* banner does.
+`board_model` decides it. → [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Pager (`page_parts.pager`, `nav.pager`).** Under each of a check
 page's lists that grow with history, its series, its episodes and its
@@ -1565,7 +1604,7 @@ last (no hash for the log's first segment): the oldest link of the chain,
 anchored though the segment before it is gone or not read.
 → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md), amendment
 
-**Problem banner (`fragments.problems_section`).** The status page's first
+**Problem banner (`banners.problems_section`).** The status page's first
 section, under its path: one banner per open problem, with its impact
 (`data-owed`: how many notifications are *owed* while delivery fails;
 `data-quarantined`: the open alerts a quarantine holds, counted from the rows
@@ -1573,7 +1612,7 @@ the page lists below it),
 its age with its clock, its error, and a link that lands on its fact. A
 log the reader can't read is a banner too (`fragments.log_banner`,
 `data-problem="log_unreadable"`), after them, carried by the `reader`
-event.
+event. The *delivery overdue* banner stands last in the section and is not one of these.
 → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
 **Problem (`/status`).** Something that keeps gregoreo from doing its job,
@@ -2158,7 +2197,8 @@ new timeline rows prepended. The live timeline holds the newest
 `PAGE_ROWS` (50) rows; a delta deletes, by id (`f-<lsn>-<index>`), the rows it pushes
 out. Rendered at a position its stream starts from (`/events?after=`); its
 own script (`static/shard.js`) moves that URL to each event's id. The
-header counts the open problems. → `query/application/fragments.py`
+header counts the open problems, and a *delivery overdue* as one more.
+→ `query/application/fragments.py`
 
 **Stream (of the check language, planned).** What an operator produces:
 updates `(key, time, value or none)`, with a key schema and a *clock*.

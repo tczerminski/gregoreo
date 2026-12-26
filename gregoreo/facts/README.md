@@ -14,7 +14,8 @@ share only what is in this package.
   `scraping.py`, `series.py`), the audit's entries (`audit.py`), the check
   language and its one check (`checks/`), the problem fold
   (`problems.py`), the machine that says which notifications are owed
-  (`owed.py`), the frames of the ingest port as values (`port.py`), the
+  (`owed.py`), the one that says for how long the oldest of them has been the same
+  (`owed_watch.py`), the frames of the ingest port as values (`port.py`), the
   projections (`projection.py`, `open_alerts.py`),
   the snapshot's state (`snapshot.py`), the log's layout as a read sees it
   (`layout.py`) and the shared JSON shape (`status_json.py`). A pure

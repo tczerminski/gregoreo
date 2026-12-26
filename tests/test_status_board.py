@@ -2417,10 +2417,10 @@ def test_a_reader_event_swaps_without_a_view_transition(board: Board) -> None:
     by_event = {
         event.strip(): node for node in swappers for event in node.attrs["sse-swap"].split(",")
     }
-    assert set(by_event) == {"delta", "reset", "reader"}, set(by_event)
+    assert set(by_event) == {"delta", "reset", "overdue", "reader"}, set(by_event)
     assert "transition:false" in by_event["reader"].attrs.get("hx-swap", "")
     assert by_event["reader"].attrs["sse-swap"].strip() == "reader"
-    for event in ("delta", "reset"):
+    for event in ("delta", "reset", "overdue"):
         assert "transition:false" not in by_event[event].attrs.get("hx-swap", "")
 
 

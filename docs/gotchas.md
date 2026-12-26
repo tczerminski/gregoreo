@@ -308,7 +308,8 @@ entry that spans packages stays here.
 - **What happens:** that is so only once `ingest` has acknowledged `deliver`'s report. Until then
   the notification is owed in `ingest`, and `query`'s pages say "not sent ✗", while the journal
   holds its line. As a rule that is a moment. It lasts while `ingest` is away, when the
-  sync of the line failed, and when no record can hold the delivery.
+  sync of the line failed, and when no record can hold the delivery. The status page says "owed"
+  first, and "not sent ✗" only once a delivery failed or is overdue.
 - **Why:** `deliver` sends first and reports after, and only a `Delivered` in the log counts for
   the others. The two processes each tell the truth about their own side.
 - **Where:** ADR [0083](adr/0083-deliver-goes-on-from-what-is-owed.md),

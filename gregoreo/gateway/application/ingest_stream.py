@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from gregoreo.facts.domain.owed import Owed
+from gregoreo.facts.domain.owed_watch import OwedWatch
 from gregoreo.facts.domain.port import (
     BLAMING_CODES,
     Acknowledged,
@@ -22,7 +23,6 @@ from gregoreo.facts.domain.port import (
     StreamEnded,
 )
 from gregoreo.gateway.application.ports import Connect, Connection
-from gregoreo.gateway.domain.owed_watch import OwedWatch
 from gregoreo.gateway.domain.packing import LabelPairs, ReportedSample, pack
 
 # The most entries the table of ids holds. One more clears it, and every series then goes

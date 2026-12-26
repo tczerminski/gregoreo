@@ -136,9 +136,9 @@ def test_the_status_page_renders_every_section_from_a_fixture_view() -> None:
     # The board's events on one element; the reader's on its own, swapped
     # without a view transition (tests/test_status_board.py).
     swaps = {n.attrs["sse-swap"]: n.attrs.get("hx-swap", "") for n in found.having("sse-swap")}
-    assert set(swaps) == {"delta,reset", "reader"}, swaps
+    assert set(swaps) == {"delta,reset,overdue", "reader"}, swaps
     assert "transition:false" in swaps["reader"]
-    assert "transition:false" not in swaps["delta,reset"]
+    assert "transition:false" not in swaps["delta,reset,overdue"]
     # Every timeline fact has its row, by id, newest first (a collapsed run's
     # rows included).
     rows = re.findall(r'<li id="f-(\d+)-\d+"', page)

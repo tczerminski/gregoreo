@@ -420,8 +420,8 @@ replay, and part of the snapshot), `StatusView` is its read model, and
 the audit keeps them past retention. A client of the ingest port is told that
 view in its stream, before each acknowledgement that follows a change (ADR 0079). The
 gateway makes `/status` of it, "unknown" when `ingest` does not answer. That a notification
-does not go out is no fact: the gateway's `OwedWatch` sees it, when the oldest one owed has been
-the same for 60 seconds.
+does not go out is no fact: an `OwedWatch` sees it, when the oldest one owed has been
+the same for 60 seconds. The gateway has one, drawn here, and `query` another (section 10).
 
 ```mermaid
 flowchart LR
@@ -527,6 +527,9 @@ Every answer (`evidence`, the check, the shard, the timeline) is built
 once from that read model and shown alike by the page, the API,
 `gregoreo explain` and, later, the MCP server. Facts flow one way: from
 the files `ingest` writes, into read models; nothing here becomes a fact.
+That the oldest notification owed is overdue is none either: `query`'s own
+`OwedWatch` judges it, as the gateway's does for `/status` (section 8), and
+only the status page and the stream say it (ADR 0084).
 
 ```mermaid
 flowchart LR
@@ -540,6 +543,11 @@ flowchart LR
   doubt{{"a series poll in doubt → a chart says the last poll could not read the log, not no series; a held series answers with a note"}}:::policy --> cache
   order{{"tick: read the audit, poll the series, apply the audit read → every series the view names is held"}}:::policy --> live[LiveShard]:::read
   explorer --> live
+  explorer --> owedwatch{{"OwedWatch (query): told at each tick that read the audit soundly to its end; the same oldest owed for 60 s → overdue, and no fact"}}:::policy
+  owedwatch --> boardwatch[BoardWatch: the oldest judged, since when, how often it turned overdue]:::read
+  boardwatch --> live
+  live --> overdue[the status page's banner, the overdue event of /events]:::read
+  operator --> overdue
   cache --> live
   live --> evidence[evidence: an episode's facts, roles, derived claims, definitions; its chart]:::read
   evidence --> api[GET /api/shard, /api/alerts/…, /api/series, /events]:::read

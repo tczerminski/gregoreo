@@ -8,17 +8,18 @@ timeline_html.py's.
 The page answers one question: is anything wrong, and does anyone know? Top
 to bottom (docs/adr/0045, the status board):
 
-- `#problems`: a banner per open problem, with its impact counted from the
-  same rows the page lists below it (how many notifications are
+- `#problems` (banners.py): a banner per open problem, with its impact counted
+  from the same rows the page lists below it (how many notifications are
   owed, how many open alerts a quarantine holds), its age, its error, and a link
-  to its fact;
+  to its fact; with no delivery problem open, what is owed: a quiet line
+  while it waits, a banner once it is overdue;
 - `#reader-problem`: a banner when this process can't read the shard's
   logs (`log_banner`), carried by the `reader` event;
 - `#checks`: a row per check, its state as a badge (with the count of its
   open alerts), its history strip (bucketed, on one axis for every row),
   and how many of its open alerts were sent;
 - `#open-alerts`: a row per open alert, its state, its value against its
-  threshold, since when, and whether anyone was told (✓ or ✗);
+  threshold, since when, and whether anyone was told (✓, owed, or ✗);
 - `#timeline`: the facts that belong to no one check or alert (ShardView),
   newest first, `PAGE_ROWS` of them, older pages on demand
   (`/fragments/timeline?before=LSN`); a run of delivery failed and
@@ -44,6 +45,7 @@ event), so a page never shows one older than its stream's.
 """
 
 from collections.abc import Callable, Sequence
+from typing import Literal
 
 from gregoreo.facts.domain.audit import (
     AuditEntry,
@@ -63,6 +65,7 @@ from gregoreo.facts.domain.audit import (
     TTLDropEntry,
 )
 from gregoreo.facts.domain.labels import Labels
+from gregoreo.query.application.banners import problems_section
 from gregoreo.query.application.board import (
     BoardAlert,
     BoardModel,
@@ -71,6 +74,7 @@ from gregoreo.query.application.board import (
     board_model,
     unknown,
 )
+from gregoreo.query.application.board_watch import BoardWatch
 from gregoreo.query.application.evidence import Opened, ShardAnswer, TimelineAnswer, timeline
 from gregoreo.query.application.facts import fact
 from gregoreo.query.application.live_shard import LiveShard, Reader
@@ -110,6 +114,7 @@ __all__ = [
     "Assets",
     "checks_section",
     "delta_fragments",
+    "overdue_fragments",
     "page_model",
     "page_renderers",
     "problem_count",
@@ -160,10 +165,13 @@ class PageModel(BoardModel):
 
 
 def page_model(
-    view: ShardView, definition: Definition = unknown, newest: int | None = None
+    view: ShardView,
+    definition: Definition = unknown,
+    newest: int | None = None,
+    overdue: BoardWatch.Overdue | None = None,
 ) -> PageModel:
     """What the status page shows, as of the view's LSN."""
-    model = board_model(view, definition, newest)
+    model = board_model(view, definition, newest, overdue)
     return {**model, "timeline": timeline(view, None, PAGE_ROWS)}
 
 
@@ -174,9 +182,11 @@ def lsn_fragment(lsn: int) -> str:
     return f'<span id="lsn" title="the last audit entry folded">LSN {esc(lsn)}</span>'
 
 
-def problem_count(answer: ShardAnswer) -> str:
-    """The header's count of open problems, a link to them."""
-    count = len(answer["problems"])
+def problem_count(answer: ShardAnswer, *, overdue: bool) -> str:
+    """The header's count of open problems, a link to them. An overdue delivery
+    counts as one, though no fact opened it: the header counts what the board
+    shows as wrong, and "no problems" over its banner would deny it."""
+    count = len(answer["problems"]) + overdue
     said = "no problems" if count == 0 else f"{count} problem{'s' if count > 1 else ''}"
     tone = "none" if count == 0 else "problem"
     return (
@@ -251,57 +261,6 @@ def log_banner(reader: Reader) -> str:
     return f'<div id="reader-problem">{banner}</div>'
 
 
-# The banners: one per open problem, its impact counted from the rows.
-
-
-def problems_section(model: BoardModel) -> str:
-    """The open problems, oldest first, as banners, each with its impact: the
-    notifications a failing delivery owes (the view's count, over open and
-    closed episodes alike: an alert that resolved with nobody told is owed
-    too), or the open alerts a quarantine holds, counted from the same rows
-    `#open-alerts` lists."""
-    alerts = model["alerts"]
-    banners: list[str] = []
-    for answer, problem, page, index in model["problems"]:
-        since = time_html(problem.since_at, "wall")
-        key = f' data-key="p-{esc(answer["id"])}"'
-        error = f'<div class="err">{esc(answer["error"])}</div>'
-        if answer["kind"] == "delivery_failed":
-            owed = model["owed"]
-            banners.append(
-                f'<div class="banner failed" data-problem="delivery_failed"{key}'
-                f' data-owed="{owed}">'
-                f'<div class="what">{icon("bell-off")}delivery failed</div>'
-                f'<div class="impact"><b>{owed}</b> notification{"" if owed == 1 else "s"}'
-                " owed</div>"
-                f'<div class="since">since {since}</div>{error}'
-                f'<a class="act" href="{esc(page)}#{fact_id(answer["since"]["lsn"], index)}">'
-                f"LSN {esc(answer['since']['lsn'])}</a></div>"
-            )
-            continue
-        held = sum(1 for a in alerts if a["quarantined"] and a["identity"] == answer["subject"])
-        name = check_name(answer["subject"])
-        cause = answer["cause"]
-        on = (
-            ""
-            if cause is None
-            else f'<div class="err">on {esc(cause["series"])} = {cause["value"]}</div>'
-        )
-        banners.append(
-            f'<div class="banner quarantined" data-problem="check_quarantined"{key}'
-            f' data-quarantined="{held}" title="{esc(answer["subject"])}">'
-            f'<div class="what">{icon("circle-pause")}{esc(name)} quarantined</div>'
-            f'<div class="impact"><b>{held}</b> quarantined</div>'
-            f'<div class="since">since {since}</div>{error}{on}'
-            # The fact itself, on its check's page (its facts have ids there):
-            # the quarantine, its error and its failing sample.
-            f'<a class="act" href="{esc(page)}#{fact_id(answer["since"]["lsn"], index)}">'
-            f"LSN {esc(answer['since']['lsn'])}</a></div>"
-        )
-    body = "".join(banners) or '<p class="none" data-empty="">no open problems</p>'
-    return f'<section id="problems" aria-label="problems">{body}</section>'
-
-
 # The checks table.
 
 
@@ -336,10 +295,14 @@ def checks_section(rows: Sequence[CheckRow]) -> str:
 # The open alerts.
 
 
-def told_html(*, sent: bool) -> str:
-    """Whether anyone was told: sent ✓, or not sent ✗. The mark once: a check
-    icon beside the ✓ read as "✓ ✓"."""
-    return '<div class="told yes">sent ✓</div>' if sent else '<div class="told no">not sent ✗</div>'
+def told_html(told: Literal["sent", "owed", "not sent"]) -> str:
+    """Whether anyone was told: sent ✓, owed, or not sent ✗. The mark once: a check
+    icon beside the ✓ read as "✓ ✓". None on "owed": nothing is wrong yet."""
+    if told == "owed":
+        return '<div class="told sub">owed</div>'
+    if told == "sent":
+        return '<div class="told yes">sent ✓</div>'
+    return '<div class="told no">not sent ✗</div>'
 
 
 def open_alerts(alerts: Sequence[BoardAlert], newest: int | None = None) -> str:
@@ -372,7 +335,7 @@ def open_alerts(alerts: Sequence[BoardAlert], newest: int | None = None) -> str:
             f'<div class="value">{esc(_value_text(opened, alert["threshold"]))}</div>'
             f'<div class="since">{time_html(opened["at"], opened["clock"])}'
             f" {firing_html(opened, None, newest)}</div>"
-            f"{told_html(sent=alert['sent'])}</li>"
+            f"{told_html(alert['told'])}</li>"
         )
     body = (
         f'<ul class="rows alerts">{"".join(rows)}</ul>'
@@ -389,12 +352,12 @@ def stream_url(position: str) -> str:
 
 def status_page(model: PageModel, reader: Reader, position: str, assets: Assets = BARE) -> str:
     """The status page, whole, rendered at `position` (an event id)."""
-    answer = model["shard"]
+    count = problem_count(model["shard"], overdue=model["owed_case"] == "overdue")
     body = (
         header(
             assets,
             f'<span class="where">shard explorer</span> {lsn_fragment(model["lsn"])}'
-            f" {problem_count(answer)} {reader_status(reader)}",
+            f" {count} {reader_status(reader)}",
         )
         # The path, the page's heading, as on every page: here its one crumb.
         + f'<main class="board">{path()}{problems_section(model)}{log_banner(reader)}'
@@ -414,8 +377,9 @@ def status_page(model: PageModel, reader: Reader, position: str, assets: Assets 
         # Two swappers: the board's deltas run as a view transition (a row
         # that moves is seen moving, shard.css); the reader's state, every few
         # seconds while catching up, swaps without one: nothing on the board
-        # moved, and a transition would freeze the page for its length.
-        '<div id="stream" sse-swap="delta,reset" hx-swap="none" hidden></div>'
+        # moved, and a transition would freeze the page for its length. `overdue`
+        # goes with the deltas: it changes the board as they do.
+        '<div id="stream" sse-swap="delta,reset,overdue" hx-swap="none" hidden></div>'
         '<div id="reader-stream" sse-swap="reader" hx-swap="none transition:false" hidden></div>'
     )
     live = f' hx-ext="sse" sse-connect="{esc(stream_url(position))}"'
@@ -435,11 +399,29 @@ def _oob(fragment: str) -> str:
 _RUN_KIND = {DeliveryFailedEntry: "delivery_failed", DeliveryRestoredEntry: "delivery_restored"}
 
 
+def board_fragments(
+    view: ShardView,
+    definition: Definition,
+    newest: int | None,
+    overdue: BoardWatch.Overdue | None,
+) -> list[str]:
+    """The board's sections, rendered from the view as it is: the banners and
+    their count, the checks, the open alerts."""
+    model = board_model(view, definition, newest, overdue)
+    return [
+        _oob(problems_section(model)),
+        _oob(problem_count(model["shard"], overdue=model["owed_case"] == "overdue")),
+        _oob(checks_section(model["checks"])),
+        _oob(open_alerts(model["alerts"], model["newest"])),
+    ]
+
+
 def delta_fragments(
     view: ShardView,
     rows: Sequence[tuple[tuple[int, int], AuditEntry]],
     definition: Definition = unknown,
     newest: int | None = None,
+    overdue: BoardWatch.Overdue | None = None,
 ) -> str:
     """The `delta` event: the board's sections when `rows` (the entries folded
     since the client's position) can have moved them (`_BOARD`), rendered
@@ -451,17 +433,6 @@ def delta_fragments(
         # The timeline holds at most one entry per LSN (ShardView._page): the one
         # just below LSN + 1 is this entry exactly when it is on it.
         return view.timeline_positions(entry.lsn + 1, 1) == [position]
-
-    def _board() -> list[str]:
-        """The board's sections, rendered from the view as it is: the banners and
-        their count, the checks, the open alerts."""
-        model = board_model(view, definition, newest)
-        return [
-            _oob(problems_section(model)),
-            _oob(problem_count(model["shard"])),
-            _oob(checks_section(model["checks"])),
-            _oob(open_alerts(model["alerts"], model["newest"])),
-        ]
 
     def _timeline_delta() -> list[str]:
         """The new rows prepended, and the rows they push past PAGE_ROWS deleted, so
@@ -480,14 +451,18 @@ def delta_fragments(
         sent instead. Options were a run's rows kept flat in the live list
         (the run collapsed only on a reload: the live page and the reloaded one
         tell a flapping delivery differently) or this: the common delta stays a
-        prepend, and the rare one is a list of PAGE_ROWS rows.
+        prepend, and the rare one is a list of PAGE_ROWS rows. So it is when the
+        new rows hold a run of their own: prepended, each is a flat row, and the
+        page would show four of them where a fresh one shows a run "×2".
         """
         entries = view.timeline(None, PAGE_ROWS + len(new))
         kept = {entry.lsn for entry in entries[:PAGE_ROWS]}
-        patched = _shape(entries[: len(new)]) + [
+        added = _shape(entries[: len(new)])
+        holds_run = any(collapsed for collapsed, _ in added)
+        patched = added + [
             block for block in _shape(entries[len(new) :]) if block[0] or block[1][0] in kept
         ]
-        if len(new) >= PAGE_ROWS or patched != _shape(entries[:PAGE_ROWS]):
+        if len(new) >= PAGE_ROWS or holds_run or patched != _shape(entries[:PAGE_ROWS]):
             return [_oob(timeline_section(timeline(view, None, PAGE_ROWS)))]
         patch = [f'<ol hx-swap-oob="afterbegin:#timeline-rows">{"".join(new)}</ol>']
         gone = entries[PAGE_ROWS:]
@@ -563,7 +538,7 @@ def delta_fragments(
     # row (the trim would have to know the problems) or this: a board render
     # per timeline fact during a problem, a rare pair.
     if any(isinstance(entry, _BOARD) for _, entry in rows) or (new and view.problems()):
-        parts += _board()
+        parts += board_fragments(view, definition, newest, overdue)
     if new:
         parts += _timeline_delta()
     # Each fact's episode (its check, and its group key when it is one
@@ -581,16 +556,30 @@ def delta_fragments(
     return "".join(parts)
 
 
+def overdue_fragments(
+    view: ShardView,
+    overdue: BoardWatch.Overdue,
+    definition: Definition = unknown,
+    newest: int | None = None,
+) -> str:
+    """The `overdue` event: the board's sections alone. A wait that turns overdue is
+    no entry, so there is no LSN to move to and no row to add."""
+    return "".join(board_fragments(view, definition, newest, overdue))
+
+
 def reset_fragments(
-    view: ShardView, definition: Definition = unknown, newest: int | None = None
+    view: ShardView,
+    definition: Definition = unknown,
+    newest: int | None = None,
+    overdue: BoardWatch.Overdue | None = None,
 ) -> str:
     """The `reset` event: every section the stream keeps, whole."""
-    model = page_model(view, definition, newest)
+    model = page_model(view, definition, newest, overdue)
     return "".join(
         _oob(fragment)
         for fragment in (
             lsn_fragment(model["lsn"]),
-            problem_count(model["shard"]),
+            problem_count(model["shard"], overdue=model["owed_case"] == "overdue"),
             problems_section(model),
             checks_section(model["checks"]),
             open_alerts(model["alerts"], model["newest"]),
@@ -606,16 +595,25 @@ def reader_event(reader: Reader) -> str:
 
 
 def page_renderers(
-    definition: Definition = unknown, newest: Callable[[], int | None] = lambda: None
+    definition: Definition = unknown,
+    newest: Callable[[], int | None] = lambda: None,
+    overdue: Callable[[], BoardWatch.Overdue | None] = lambda: None,
 ) -> LiveShard.Options:
     """What `query`'s stream sends, as the page swaps it (LiveShard's renderers),
     with `definition` for the alert rows' thresholds and `newest` for how
     long they have fired (the series log's newest sample time, asked at
-    each render, as a fresh page asks it)."""
+    each render, as a fresh page asks it).
+
+    `overdue` gives the overdue word, asked at each render too. The other option was a
+    parameter of each renderer: the JSON ones would take a word they ignore. Cost: without
+    it, a delta or a reset says "waiting" of what is overdue."""
     return {
-        "render_delta": lambda view, rows: delta_fragments(view, rows, definition, newest()),
-        "render_reset": lambda view: reset_fragments(view, definition, newest()),
+        "render_delta": lambda view, rows: delta_fragments(
+            view, rows, definition, newest(), overdue()
+        ),
+        "render_reset": lambda view: reset_fragments(view, definition, newest(), overdue()),
         "render_reader": reader_event,
+        "render_overdue": lambda view, word: overdue_fragments(view, word, definition, newest()),
     }
 
 

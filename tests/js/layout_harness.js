@@ -56,7 +56,7 @@
 //     "referenced": [{"fill", "target"}],
 //     "main": [left, top, right, bottom] (a page without one fails the run),
 //     "sections": [{"id", "rect", "rule", "heading"}],
-//     "tokens": {"text", "grid", "background"},
+//     "tokens": {"text", "grid", "background", "muted", "link"},
 //     "markers": [{"where", "name", "letter", "marker"}]
 //   }
 // - `overflows`: every element whose overflow is visible and whose content
@@ -97,11 +97,17 @@
 //   id inside it, its box, its top border (`rule`: {"width" px, "style",
 //   "colour"}) and its own h2 (`heading`: {"colour", "weight", "size",
 //   "transform", "top"}, null with none), as computed.
-// - `tokens`: the colours `var(--text)`, `var(--grid)` and
-//   `var(--background)` compute to, in the form a computed colour takes.
+// - `tokens`: the colours `var(--text)`, `var(--grid)`, `var(--muted)`,
+//   `var(--link)` and `var(--background)` compute to, in the form a computed colour takes.
 // - `markers`: each shown `quarantined` marker beside a check's name (in an
 //   open alert's `.name` cell or a crumb): `where` ("name" or "crumb"), the
 //   name's text, the box of its last letter and the marker's box.
+// - `owed`: what the status page says of what is owed: its quiet line
+//   (`line`, null with none: its words, its colour, its margins, its link's
+//   colour and underline, and the space between it and what is above it) and its overdue banner's words (`banner`,
+//   null with none); and what stands beside those: the margins of "no open
+//   problems" (`nothing`, null with none) and the colour of every banner's
+//   link (`links`).
 // Every script the page runs is bounded (30 s): a page that never returns
 // fails the run at once.
 
@@ -448,18 +454,40 @@ function measure(slack) {
         marker: box(badge),
       }];
     });
+  const quiet = document.querySelector("#problems > p.owed");
+  const nothing = document.querySelector("#problems > p.none:not(.owed)");
+  const late = document.querySelector("#problems > [data-overdue]");
+  const words = (el) => el.textContent.replace(/\s+/g, " ").trim();
+  const owed = {
+    line:
+      quiet && visible(quiet)
+        ? {
+            text: words(quiet),
+            color: getComputedStyle(quiet).color,
+            margin: getComputedStyle(quiet).margin,
+            above: box(quiet)[1] - box(quiet.previousElementSibling)[3],
+            link: getComputedStyle(quiet.querySelector("a")).color,
+            decoration: getComputedStyle(quiet.querySelector("a")).textDecorationLine,
+          }
+        : null,
+    banner: late && visible(late) ? words(late) : null,
+    nothing: nothing && visible(nothing) ? getComputedStyle(nothing).margin : null,
+    links: [...document.querySelectorAll("#problems > .banner a")]
+      .filter(visible)
+      .map((a) => getComputedStyle(a).color),
+  };
   // A token as a computed colour takes it: a probe's colour set to it.
   const probe = document.createElement("span");
   document.body.append(probe);
   const tokens = {};
-  for (const name of ["text", "grid", "background"]) {
+  for (const name of ["text", "grid", "background", "muted", "link"]) {
     probe.style.color = `var(--${name})`;
     tokens[name] = getComputedStyle(probe).color;
   }
   probe.remove();
   return {
     overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments, pagers, lastSamples,
-    alertRows, referenced, main: box(main), sections, tokens, markers,
+    alertRows, referenced, main: box(main), sections, tokens, markers, owed,
   };
 }
 

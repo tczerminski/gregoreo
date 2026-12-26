@@ -81,12 +81,14 @@ gateway holds no sample, and what is not settled is still with its sender.
 ```mermaid
 flowchart LR
   subgraph core["gregoreo/gateway"]
-    D["domain: pack(), OwedWatch"]
+    D["domain: pack()"]
     A["application: IngestStream<br/>(IngestStream.Stream)"]
     P(["port Connection, Connect"])
     A --> D
     A --> P
   end
+  W["facts' domain: OwedWatch"]
+  A --> W
   C["facts' infrastructure: PortConnection<br/>(a Unix domain socket)"] -. implements .-> P
   C --> I[ingest]
   S([senders, monitors]) --> H["adapters/http: GatewayServer, serve"]
@@ -95,12 +97,12 @@ flowchart LR
 
 - `domain/packing.py`: `pack` turns the samples of a request into frames, and refuses
   what no frame can carry.
-- `domain/owed_watch.py`: `OwedWatch` knows for how long the oldest notification owed
-  has been the same ([below](#how-long-something-has-been-owed)).
 - `application/ingest_stream.py`: `IngestStream`, the use case. `settle` reports a
   request, `state` asks how `ingest` is. What holds only as long as one connection does
-  (the ids, the count of facts, the state told) is in the inner `Stream`. The `OwedWatch` is
-  outside it, as a restart of `ingest` delivers nothing.
+  (the ids, the count of facts, the state told) is in the inner `Stream`. The `OwedWatch`
+  (`facts/domain/owed_watch.py`), which knows for how long the oldest notification owed has
+  been the same ([below](#how-long-something-has-been-owed)), is outside it, as a restart of
+  `ingest` delivers nothing.
 - `application/ports.py`: `Connection` and `Connect`, the port the application owns. The socket
   behind it is `PortConnection` in `facts/infrastructure/port_connection.py`, which `deliver`
   uses too.
@@ -134,6 +136,9 @@ stateDiagram-v2
 
 The count matters only when it is 0. When it goes down, something was delivered or superseded,
 which need not be the oldest. A time before the last one is refused.
+
+`query` keeps a watch of its own by the same rule, for its status page, and
+[the two can differ](../query/docs/gotchas.md#the-status-page-and-status-can-call-a-delivery-overdue-at-different-moments).
 
 ## Reads and writes
 
@@ -195,7 +200,7 @@ body over 32 MiB, or over 64 MiB decompressed) or 415, and nothing of it is writ
   - A frame given up may still be written, once `ingest` goes on. The sender's repeat is
     then a duplicate.
 - **A notification that does not go out is seen after 60 seconds** (`LIMIT_SECONDS`
-  in `domain/owed_watch.py`), as a 503 of `/status`. `/health` stays 200: samples can be written, and restarting the
+  in `facts/domain/owed_watch.py`), as a 503 of `/status`. `/health` stays 200: samples can be written, and restarting the
   gateway would deliver nothing.
 - **`ingest` may restart between two requests** and nobody notices: a stream that is over
   is found before the next request, and a new one opened.

@@ -36,7 +36,7 @@ from gregoreo.query.application.fact_text import CLOCKS, Row, glyph, parts, titl
 from gregoreo.query.application.facts import LabelsObject
 from gregoreo.query.application.svg import esc
 
-ICONS = "/static/icons.svg?v=1.91.0"
+ICONS = "/static/icons.svg?v=1.91.0-80e6eba4"
 """The icon sprite's URL (static/icons.svg, Lucide 1.91.0).
 
 One constant, not the page's `Assets`: an icon sits inside fragments the
@@ -46,8 +46,9 @@ stream's renderers are made without the page's assets (`page_renderers`),
 so an icon whose URL came from the assets would differ between the two.
 Options were passing the assets to every renderer (the renderers are built
 where the application layer can't import infrastructure's versions) or
-this constant. The version is the vendored release's, which is what
-`query` serves the sprite under (query/adapters/http/static_files.py pins it);
+this constant. The version is the vendored release's with the start of the
+file's sha256, which is what `query` serves the sprite under
+(query/adapters/http/static_files.py pins it and says why);
 were the two ever to differ, the sprite is served `no-store` at this URL:
 the right bytes, only not cached.
 """
@@ -274,10 +275,10 @@ def clock_text(at: int) -> str:
     return iso_time(at)[11:19]
 
 
-def time_html(at: int | None, clock: str | None) -> str:
+def time_html(at: int | None, clock: str | None, meaning: str | None = None) -> str:
     """A time on screen: HH:MM:SS, its zone (UTC) and its clock's word, the
-    whole ISO time and the clock's meaning in its title; "—" for a fact
-    with no time.
+    whole ISO time and the clock's meaning in its title (`meaning`, for a time
+    that is not a fact's); "—" for a fact with no time.
 
     Why UTC, labelled, and not the reader's zone: a stream's delta is the
     same markup whoever reads it (`delta_fragments` renders it once, for
@@ -290,10 +291,10 @@ def time_html(at: int | None, clock: str | None) -> str:
     if at is None or clock is None:
         return '<span class="sub" title="no time of its own">—</span>'
     iso = iso_time(at)
-    meaning = CLOCKS.get(clock, clock)
+    said = CLOCKS.get(clock, clock) if meaning is None else meaning
     return (
         f'<time data-clock="{esc(clock)}" datetime="{esc(iso)}"'
-        f' title="{esc(iso)} · {esc(meaning)}">'
+        f' title="{esc(iso)} · {esc(said)}">'
         f"{icon(CLOCK_ICONS.get(clock, 'clock'))}{esc(clock_text(at))} UTC {esc(clock)}</time>"
     )
 
