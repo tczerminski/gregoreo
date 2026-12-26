@@ -125,7 +125,7 @@ def _transition(audited: Audited, t: AlertTransition) -> TransitionEntry:
 
 def _check_closing(audited: Audited, closing: CheckClosing) -> CheckRemovedEntry:
     if audited.at is None:
-        raise ValueError(f"a check's closing at LSN {audited.lsn} without its config's time")
+        raise ValueError(f"a check's closing at LSN {audited.lsn} without its definition's time")
     return CheckRemovedEntry(audited.lsn, closing.check, closing.version, audited.at)
 
 
