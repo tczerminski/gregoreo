@@ -485,8 +485,9 @@ class Recorded[E = DomainEvent]:
     # The earlier facts this one cites, by LSN, one for each context role of its
     # signature, in the signature's order (docs/adr/0067): a removal's definition. Empty
     # for a kind with no such role. Beside `cause`, the trigger, and not one tuple with
-    # it: a trigger lies in the same record and is decided again on replay, while a role
-    # of the context lies in an earlier record and is only checked. Here and not on the
+    # it: a trigger lies in the same record, a role of the context in an earlier one, or
+    # earlier in it. A removal is a reported fact, so its context is checked on replay;
+    # that of a derived fact is decided again there, with the trigger. Here and not on the
     # event for the reason `cause` is: in the record it is a distance back, which is an
     # LSN only once the record has its place.
     context: tuple[int, ...] = ()

@@ -211,7 +211,10 @@ def withheld(event: DomainEvent, projection: Projection) -> bool:
     """Whether a warm-up passes a fact by, as the live dispatch never told the projection
     of it: the facts of delivery and of the scrapers go to no Observer, and those about the
     store itself, a check's recorded decisions, and its definition and removal go to
-    neither an Observer nor a check."""
+    neither an Observer nor a check.
+
+    Both are asked: a DecidingProjection need not declare `observes`, and the live dispatch
+    tells such a check none of the latter either."""
     match event:
         case Delivered() | ScrapingLeaderChanged() | ScrapersConfigApplied():
             return is_observer(projection)

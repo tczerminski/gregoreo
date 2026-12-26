@@ -781,7 +781,8 @@ definition of each check's name is in force, and the name's lifecycle. A `CheckD
 makes a name `DEFINED` or replaces its definition, a `CheckRemoved` makes it `UNDEFINED`
 again. It refuses a removal of what is not in force (`NotDefined`) and the name over
 100,000 (`TooManyChecks`, `MAX_CHECKS`). A *quarantined* check is `DEFINED`. Nothing in
-`ingest` calls it yet.
+`ingest` calls it yet. In force here means defined and not removed since, by the facts of the
+name alone; until the store uses it, a *definition in force* is one a `ConfigApplied` lists.
 → `ingest/domain/defined_checks.py`,
 [ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
 
@@ -789,7 +790,8 @@ again. It refuses a removal of what is not in force (`NotDefined`) and the name 
 an LSN: that of each identity the newest `ConfigApplied` at or before it
 lists. Not every definition in the log: one stays there after its check was
 changed or removed. A snapshot holds those in force at its LSN. Known by its
-identity, so it is payload of a fact and never its *cause*.
+identity, so it is payload of a fact and never its *cause*. Not what *defined checks* hold in
+force, which no `ConfigApplied` decides; the two become one when the store uses `DefinedChecks`.
 → `facts/domain/definitions_in_force.py` (`DefinitionsInForce`),
 [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 

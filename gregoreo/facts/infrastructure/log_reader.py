@@ -657,12 +657,12 @@ class LogReader:
         self.replayed_to()  # refused until the read is whole; a take-over changes nothing here
         return dict(self._gone)
 
-    def beyond_retention(self) -> list[Recorded[CheckRemoved]]:
+    def beyond_retention(self) -> tuple[Recorded[CheckRemoved], ...]:
         """Once a full read was read whole: the removals whose definition's segment
         retention deleted, in LSN order. No damage, and nothing is left to check the LSN
         against. In a local start they are those of every segment it left unread."""
         self.replayed_to()  # refused until the read is whole, as in `gone`
-        return list(self._beyond)
+        return tuple(self._beyond)
 
     def first_snapshot(self) -> Snapshot:
         """Once recover was called: the first replayed segment's snapshot, H's in a
