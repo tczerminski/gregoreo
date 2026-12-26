@@ -286,8 +286,8 @@ recorded. A gotcha that spans packages stays in the root
 ### A config with too many checks is refused whole
 
 - **You might expect:** any number of check files to load, or the ones past a limit to be left out.
-- **What happens:** with more than 100,000 checks the start is refused (exit 2, `100000 checks are
-  defined, no room for '<name>'`), and the log and the audit stay byte for byte as they were. The
+- **What happens:** with more than 100,000 checks the start is refused (exit 2, `100000 checks may be
+  defined, 100001 are wanted`), and the log and the audit stay byte for byte as they were. The
   very first start may leave a log that is empty: one is made before the checks are counted. The
   checks that the config drops make room for the ones it brings.
 - **What to do:** a second shard.
@@ -296,6 +296,22 @@ recorded. A gotcha that spans packages stays in the root
   100,000 checks"). A log with more, written under a higher limit, is still read.
 - **Where:** `DefinedChecks.changes` in `gregoreo/ingest/domain/defined_checks.py`, asked in
   `TimeSeriesStore.__init__`.
+
+### A quarantine too large for a record stops every start until its check leaves the config
+
+- **You might expect:** a start that fails to leave the log as it was, or the next one to pass.
+- **What happens:** a check is new in the config, and it raises on a sample of the hot tail as it
+  warms up. The start writes its definition, then its quarantine. The quarantine holds the labels
+  of that sample's series, the check's identity and the error, and labels that just fit a record
+  of 64 KiB leave no room for the other two. The start fails with `quarantine exceeds a record`.
+  The definition stays in the log. Each later start replays it, meets the same sample, writes
+  nothing more and fails in the same way.
+- **What to do:** take the check out of the config. The next start writes its removal and runs.
+- **Why:** a quarantine names a check, so its definition is written first, and each is a record of
+  its own. Taking the definition back would take a removal of a check that nobody removed. A
+  series with labels of nearly 64 KiB is rare enough for the shard to stop and say so.
+- **Where:** `TimeSeriesStore.__init__` in `gregoreo/ingest/application/store.py`,
+  `tests/test_too_many_checks.py`.
 
 ### A check that comes back is defined again, with the same bytes
 

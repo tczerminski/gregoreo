@@ -4,6 +4,7 @@
   stands beside it
 - Date: 2026-12-26
 - Amends: [0031](0031-audit-log.md) (a removed check's entry has a time, format 4),
+  [0040](0040-compacted-segments.md) (a check subscribed again gets no older section back),
   [0026](0026-config-from-the-repo-identity-and-config-applied.md),
   [0045](0045-query-process-and-explain.md) and
   [0085](0085-a-checks-definition-is-a-fact.md) (what the pages tell a check by)
@@ -145,6 +146,30 @@ one. A shard over the limit keeps its checks, and each can be redefined or remov
 
 A definition that is both invalid and over the limit is refused as invalid. That is the fault its
 sender can mend, and it stays when there is room again.
+
+### What a start with many checks costs
+
+Counted on a disk medium, with definitions of 166 bytes, for 1, 100 and 1,000 checks. The counts
+stay in proportion:
+
+| A start | Writes | Fsyncs | Log, bytes per check | Audit, bytes per check |
+|---|---|---|---|---|
+| with the checks in force | 0 | 3 | 0 | 0 |
+| that defines n checks, the first | 2n | 2n + 3 | 194 | 208 |
+| that gives n checks another version | 2n | 2n + 3 | 194 | 259 |
+| that removes n checks | 2n | 2n + 3 | 64 | 69 |
+
+Each fact is a record and an audit entry, each written and synced by itself. So a first start with
+100,000 checks makes 200,000 fsyncs, and `ingest` serves nobody until they are done. That stays so
+until definitions that arrive together share one. Accepted: a first start pays it, and one that
+changes many checks; every other start writes nothing.
+
+The steps of the program stay in proportion to the checks too. At 100,000 checks a walk over all
+of them for each fact would be 10,000,000,000 steps, so none is made: not at a definition, a
+removal or a quarantine, live or at a replay. For that the store keeps the few projections that are
+no Observer in a list of their own, finds a check by its identity, and leaves a quarantined check in
+the routes of its series, where each sample passes it by. `Problems` keeps the open quarantines by
+the check's name.
 
 ### The audit's entry has a time
 
