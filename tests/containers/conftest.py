@@ -522,8 +522,9 @@ class Gregoreo:
         with DiskMedium(self.data, base_of) as medium:
             # A full read: a local start replays only the hot tail (the newest
             # closed segment and the active one, ADR 0042), so the events of
-            # older segments, the config and scrapers' config facts written at
-            # the first start among them, would be missing from what the test counts.
+            # older segments, the definitions of the checks and the scrapers'
+            # config fact written at the first start among them, would be
+            # missing from what the test counts.
             log = LogWriter(
                 medium, self.config.segment_size, new_reader=locked_reader(full_read=True)
             )
@@ -928,7 +929,7 @@ def assert_audit_agrees_with_the_wal(contents: WALContents) -> None:
     ]
     both: list[PhaseEntry | TransitionEntry] = [*phases, *decisions]
     for decision in both:
-        assert decision.cause is Cause.SAMPLE  # no config announced and nothing dropped here
+        assert decision.cause is Cause.SAMPLE  # no definition announced, nothing dropped
         series, timestamp, value = contents.sample_at[decision.lsn]
         assert decision.sample is not None
         assert decision.sample.labels.pairs == series

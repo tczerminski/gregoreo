@@ -710,8 +710,8 @@ def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_s
 def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(
     tmp_path: Path,
 ) -> None:
-    """warm arrives with a config while hosts a and b are over its threshold:
-    both its episodes open at the config's LSN. The first announcement is
+    """warm is defined while hosts a and b are over its threshold: both its
+    episodes open at the definition's LSN. The first announcement is
     told, the second fails. On warm's page the told episode carries no ✗;
     the other one does (each as its evidence says)."""
     data = tmp_path / "data"
