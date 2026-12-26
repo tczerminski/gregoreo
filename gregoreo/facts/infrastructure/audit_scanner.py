@@ -9,6 +9,7 @@ there.
 from gregoreo.facts.domain import DropReason
 from gregoreo.facts.domain.audit import (
     AuditEntry,
+    CheckDefinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
     OperatorDropEntry,
@@ -30,8 +31,11 @@ class AuditScanner:
     Order (docs/adr/0031): SOURCE_LSN never goes down. At one LSN there is
     at most one fact, first, then only the decisions it caused, each
     after the one before in delivery order: several decisions of one
-    sample, a drop's closings, a config's closings and announcements. So a
-    repeated entry, a fact twice, or a decision without its cause is damage.
+    sample, a drop's closings, a config's closings and announcements, a
+    definition's closing of the version before it and its announcements. A
+    removal that stands first at its LSN is the fact itself, and decides
+    nothing more. So a repeated entry, a fact twice, or a decision without
+    its cause is damage.
 
     Public because the follower reads with it too (audit_follower.py): one
     definition of what a valid audit is, for the recovery that cuts and the
@@ -85,7 +89,8 @@ class AuditScanner:
             if entry.lsn < self._lsn or (entry.lsn == self._lsn and rank <= self._rank):
                 raise WALCorrupted(f"audit entries out of order at LSN {entry.lsn}")
             if entry.lsn != self._lsn:
-                self._fact = None if rank[0] else entry
+                alone = isinstance(entry, CheckRemovedEntry)
+                self._fact = entry if alone or not rank[0] else None
             self._lsn, self._rank = entry.lsn, rank
             if isinstance(entry, CheckRemovedEntry | PhaseEntry | TransitionEntry) and not _caused(
                 entry
@@ -123,7 +128,16 @@ class AuditScanner:
             """Whether the fact at a decision's LSN (None: none, a sample's) is what decided it."""
             fact = self._fact
             match decision:
-                case CheckRemovedEntry() | TransitionEntry(cause=Cause.CONFIG):
+                case CheckRemovedEntry():
+                    if isinstance(fact, CheckDefinedEntry):
+                        defined = fact.defined
+                        return (
+                            decision.check == defined.check and decision.version != defined.version
+                        )
+                    return fact is decision or isinstance(fact, ConfigEntry)
+                case TransitionEntry(cause=Cause.CONFIG):
+                    if isinstance(fact, CheckDefinedEntry):
+                        return f"{decision.check}@{decision.version}" == fact.defined.identity
                     return isinstance(fact, ConfigEntry)
                 case TransitionEntry(cause=Cause.SAMPLE) | PhaseEntry(cause=Cause.SAMPLE):
                     return fact is None
