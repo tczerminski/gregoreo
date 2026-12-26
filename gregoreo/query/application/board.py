@@ -107,8 +107,9 @@ def threshold_of(definition: ParsedDefinition | None) -> float | None:
 def board_alerts(
     view: ShardView, answer: ShardAnswer, definition: Definition, *, waiting: bool
 ) -> list[BoardAlert]:
-    """Each open alert, as the answer has it, with what its row shows: its
-    identity's threshold (None when not recorded), whether it was
+    """Each open alert, as the answer has it, with what its row shows: the
+    threshold of the version it was opened under, which judged the value beside
+    it (None when not recorded; the check may have another since), whether it was
     sent (`ShardView.unsent` has none of its decisions, the rule
     every page says it by), and whether a quarantine holds it
     (`quarantined`, evidence.py's `quarantined_since`). The same derivations as its
@@ -135,7 +136,7 @@ def board_alerts(
         out.append(
             {
                 **alert,
-                "threshold": threshold_of(definition(alert["identity"])),
+                "threshold": threshold_of(definition(alert["opened"]["identity"])),
                 "sent": sent,
                 "told": "sent" if sent else "owed" if owed else "not sent",
                 "quarantined": quarantined_since(episode) is not None,
