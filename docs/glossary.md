@@ -1165,8 +1165,8 @@ drops), each validated its own way. Its client for the senders' HTTP is the *gat
 "Decision 7: one ingest port", [ADR 0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md)
 
 **Ingest (`python -m gregoreo ingest`; code name `_ingest` in `__main__.py`).** The process that ingests, writes,
-runs checks, delivers and compacts, for one shard. The *write* side of
-ADR 0032; the query process is the other. Called `serve` before 2026-12-13
+runs checks and compacts, for one shard, and records what `deliver` reports as
+delivered. The *write* side of ADR 0032; the query process is the other. Called `serve` before 2026-12-13
 (ADR 0032's amendment); `serve` is still the name of its loop (*serve loop*).
 Its memory is meant to be O(series + checks) with no samples: check
 states, the registry, routing and each series' newest sample. The hot
@@ -2260,7 +2260,8 @@ will not change again.
 the timeline. Server-rendered HTML; its
 sections carry stable ids, and a `delta` event re-sends only the sections
 its entries can change (`delta_fragments`), swapped by htmx out of band,
-new timeline rows prepended. The live timeline holds the newest
+new timeline rows prepended (the first ones bring the whole section, in the place of
+"no facts"). The live timeline holds the newest
 `PAGE_ROWS` (50) rows; a delta deletes, by id (`f-<lsn>-<index>`), the rows it pushes
 out. Rendered at a position its stream starts from (`/events?after=`); its
 own script (`static/shard.js`) moves that URL to each event's id. The

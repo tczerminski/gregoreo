@@ -277,12 +277,12 @@ entry that spans packages stays here.
 - **Where:** `Owed.decided` in `gregoreo/facts/domain/owed.py`,
   `ShardView.owed_decisions` in `gregoreo/query/domain/shard_view.py`.
 
-### What `ingest` owes is not always what its audit says, in two cases
+### What `ingest` owes is not always what its audit says, in three cases
 
 - **You might expect:** what `query` folds from the audit to be exactly what `ingest` owes
   (`store.owed`), as both keep it in `Owed`. (`deliver` owes less by design:
   [owed.md](../gregoreo/facts/docs/owed.md).)
-- **What happens:** of a sound log, two kinds of check break that. (An audit that lost
+- **What happens:** of a sound log, three kinds of check break that. (An audit that lost
   entries is damage, and owes less without a word:
   [Entries lost from an audit log are noticed by nobody](../gregoreo/facts/docs/gotchas.md#entries-lost-from-an-audit-log-are-noticed-by-nobody).)
   - One given to a running store with `subscribe` (tests, embedding): `ingest` owes its
@@ -293,6 +293,9 @@ entry that spans packages stays here.
     decided live. So `deliver` can hand on an alert that `ingest` does not owe, or leave
     out one that it does. That is a defect of the check, or a release that changed its
     decisions without a new `EVALUATION_SEMANTICS`.
+  - One that raised once in the warm-up of the start that defined it, where the power was cut
+    before its quarantine was written: `ingest` owes an alert that the audit never gets
+    ([how](../gregoreo/facts/docs/gotchas.md#an-environmental-error-and-a-crash-before-its-fact-can-quarantine-at-the-next-start)).
 - **Why:** the audit holds what the defined checks decided, when they decided it. Of
   the two decisions of the second kind nothing in the log says which was right. Where the
   decision is recorded in the WAL with its sample, a replay that differs is seen, and

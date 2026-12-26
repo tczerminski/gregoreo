@@ -154,12 +154,14 @@ sender can mend, and it stays when there is room again.
 ### What a start with many checks costs
 
 Counted on a disk medium, with definitions of 166 bytes, for 1, 100 and 1,000 checks. The counts
-stay in proportion:
+stay in proportion. Fsyncs are those of files; a start syncs its directories 3 times more, or 6
+where it makes the files:
 
 | A start | Writes | Fsyncs | Log, bytes per check | Audit, bytes per check |
 |---|---|---|---|---|
 | with the checks in force | 0 | 3 | 0 | 0 |
-| that defines n checks, the first | 2n | 2n + 3 | 194 | 208 |
+| on an empty directory, that makes the files and defines n checks | 2n + 6 | 2n + 10 | 194 | 208 |
+| on a log that has none, that defines n checks | 2n | 2n + 3 | 194 | 208 |
 | that gives n checks another version | 2n | 2n + 3 | 194 | 259 |
 | that removes n checks | 2n | 2n + 3 | 64 | 69 |
 

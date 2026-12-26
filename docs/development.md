@@ -230,7 +230,8 @@ Four more markers are left out of the plain run too:
   torn last line. `tests/test_gateway_process.py` runs the gateway before an
   `ingest` that is killed and stopped. `tests/test_processes_together.py` and
   `tests/test_processes_killed.py` run all four together and kill them, at chosen points and at
-  random ones.
+  random ones. `tests/test_config_changed_while_running.py` starts `ingest` again with other checks
+  while samples come.
 - `js` runs the status page's script (`gregoreo/query/adapters/http/static/shard.js`)
   in node, through `tests/js/shard_harness.js`: the stale older page rule
   against the Python one, and the listeners each request leaves (about
@@ -251,6 +252,8 @@ Four more markers are left out of the plain run too:
   of the gate, which keeps the short ones: they run in the final review of a
   branch, in the `dev` service, and nightly or on demand in CI, in
   [.github/workflows/nightly.yml](../.github/workflows/nightly.yml).
+  `tests/test_check_lives_timelapse.py`, checks that come, change, go and come back, runs one week in
+  the gate and four here.
 
 The machines run a few dozen examples each in the plain run, to keep it
 a gate run before each commit. The deep run is the same tests with 300

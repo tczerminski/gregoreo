@@ -110,7 +110,9 @@ class CheckDefined:
     def of(cls, definition: bytes, at: int) -> Self:
         """The fact that holds these bytes, named by them; `InvalidDefinition` if they are
         no definition. They are parsed here for the name and once more where the fact
-        checks itself: definitions are few, and no way in goes past that check."""
+        checks itself, as it does however it is made. Options were a way past that check for
+        this one caller, or the second parse (this). Cost: about a third of a start with the
+        checks in force (8,000 of them: 1.8 to 2.1 s, and 1.2 to 1.4 s parsed once)."""
         return cls(_name_in(definition), version_of(definition), definition, at)
 
     @property

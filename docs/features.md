@@ -360,7 +360,8 @@ labels. Explained with marble diagrams in [gregoreo/facts/docs/checks.md](../gre
 
 **Unique check names.** Decisions identify a check by name, so a second
 check with a name already taken (including by a quarantined check) is
-refused, both at construction and in `subscribe()`.
+refused, both at construction and in `subscribe()`. So is a quarantined
+projection that is subscribed again.
 
 ### Notifications, at least once
 
