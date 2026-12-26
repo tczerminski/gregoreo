@@ -246,7 +246,8 @@ def _line(answer: object) -> str:
 
 
 def delta_text(_view: ShardView, rows: Sequence[Row]) -> str:
-    """The folded entries as fact rows (facts.py), one JSON object per line.
+    """The folded entries as fact rows (facts.py), one JSON object per line. A
+    definition's says nothing of what it changed: the view has gone on since.
     Entries that are no fact row (NOT_FACT_ROWS) are skipped, so a write of
     those alone is an empty delta."""
     return "\n".join(

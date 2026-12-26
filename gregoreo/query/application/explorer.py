@@ -126,7 +126,7 @@ class Explorer:
         so a match is the definition that decided, and another version of the
         same name has no match. The evidence asks
         for every identity an episode names (each decision's, and the one a
-        config change moved it to) and keeps the answers in its per-identity
+        definition moved it to) and keeps the answers in its per-identity
         `definitions` map, each with its source or a note saying it is not
         recorded (evidence.py, `_definitions`).
         """

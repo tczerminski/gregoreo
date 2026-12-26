@@ -163,7 +163,7 @@ class Selector:
 
     Why a check's selection and not equality with matcher plus group: a
     check matches by subset (Check.observes), so the series a
-    config-opened alert is about usually carries labels neither names (job,
+    definition-opened alert is about usually carries labels neither names (job,
     instance). Options were exact labels (a "no series" note for a series
     that exists) or this, the check's own rule.
     """
@@ -404,8 +404,8 @@ def chart_window(evidence: EvidenceAnswer, newest_ms: int | None) -> tuple[int, 
 
     End: an axis in data time never takes its end from the wall clock.
     Times come in two clocks: `"data"`, sample time, what a chart's axis
-    is, and `"wall"`, the writer's clock, which a config, a drop's closing
-    and a delivery carry (a removal has none). Data time can lie far from
+    is, and `"wall"`, the writer's clock, which a definition, a removal, a
+    drop's closing and a delivery carry. Data time can lie far from
     wall time (a backfill, a producer's skewed clock): a chart of
     year-old data ending at today's wall clock draws every sample in its
     first pixel. So:
@@ -430,7 +430,7 @@ def chart_window(evidence: EvidenceAnswer, newest_ms: int | None) -> tuple[int, 
     `newest_ms` None (a log that holds no sample yet): the facts alone.
     """
     opened = evidence["opened"]
-    # An opening is a firing, decided by a sample or announced by a config,
+    # An opening is a firing, decided by a sample or announced by a definition,
     # both in data time: a drop only ever closes.
     data_times = [opened["at"]]
     inputs: list[int] = []
@@ -493,7 +493,7 @@ def chart_series(evidence: EvidenceAnswer) -> tuple[Selector, int] | None:
        opening's LSN. One series selected is charted; none or several
        answer with a note, never a guess.
 
-    A config-opened episode has no inputs until a sample decides again.
+    A definition-opened episode has no inputs until a sample decides again.
     Never free-form: a series is what a fact says decided, or what the
     check's own definition selects for that group. The first input only: a
     decision has one today; an aggregate's chart per input comes with

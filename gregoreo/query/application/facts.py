@@ -9,11 +9,11 @@ The rules every row keeps:
   a name in that set), nothing else.
 - **Times say their clock.** `at` is ms since the epoch, and `clock` says
   which: `"data"`, a sample's timestamp (checks decide in data time), or
-  `"wall"`, the writer's clock when a fact was recorded (a config, a
-  delivery, a quarantine, a drop). A drop's closing is stamped with the
-  drop's wall time. `at` and `clock` are null for a fact that carries no
-  time (a removal, whose config does; a compaction; a `Delivered`,
-  whose deliveries each have one). Options were one key per clock
+  `"wall"`, the writer's clock when a fact was recorded (a definition, a
+  removal, a delivery, a quarantine, a drop). A drop's closing is stamped
+  with the drop's wall time. `at` and `clock` are null for a fact that
+  carries no time (a compaction; a `Delivered`, whose deliveries each have
+  one). Options were one key per clock
   (`data_at`, `wall_at`, most rows with one of them null) or a bare `at` (a
   reader would put a drop's wall time on a chart's data axis); `clock`
   beside `at` keeps one key for the time.
@@ -51,6 +51,7 @@ from gregoreo.facts.domain.audit import (
     TTLDropEntry,
 )
 from gregoreo.facts.domain.checks.base import Cause
+from gregoreo.facts.domain.checks.definition import DEFINED
 from gregoreo.facts.domain.delivery import Delivery, Receipt
 from gregoreo.facts.domain.events import QuarantineCause
 from gregoreo.facts.domain.labels import Labels
@@ -144,7 +145,7 @@ class FailedNotification(TypedDict):
 
 
 class Difference(TypedDict):
-    """A definition key whose value a config changed (evidence.py, `_change`)."""
+    """A definition key whose value a definition changed (evidence.py, `change_of`)."""
 
     key: str
     before: object
@@ -154,9 +155,9 @@ class Difference(TypedDict):
 
 Change = TypedDict(
     "Change",
-    {"from": str, "to": str | None, "difference": list[Difference] | None, "note": str | None},
+    {"from": str, "to": str, "difference": list[Difference] | None, "note": str | None},
 )
-"""What a config in an episode changed for it (evidence.py, `_change`)."""
+"""What a definition changed of its check (evidence.py, `change_of`)."""
 
 
 class FactHead(TypedDict):
@@ -172,11 +173,8 @@ class FactHead(TypedDict):
 _FromTo = TypedDict("_FromTo", {"from": str, "to": str})
 
 
-# Every row type is final: `"change" in row` then tells an episode's
-# config row (evidence.py, EpisodeConfigRow, the same kind with its change)
-# from all of these, as only final TypedDicts narrow by a key. By kind it
-# can't: mypy narrows `row["kind"] == "config_applied"` to the first type
-# of that kind alone.
+# Every row type is final, so that a key a row lacks narrows it as its kind does
+# (`"position" in row`, fact_text.py).
 @final
 class TransitionRow(FactHead, _FromTo):
     kind: Literal["transition"]
@@ -187,17 +185,20 @@ class TransitionRow(FactHead, _FromTo):
 
 
 @final
-class CheckRemovedRow(FactHead):
-    kind: Literal["check_removed"]
+class CheckDefinedRow(FactHead):
+    """A check's definition. `change`: what it changed of the version that ran before, None
+    when none ran. `again`: a removed check gets a definition it had before."""
+
+    kind: Literal["check_defined"]
     identity: str
-    cause: str
+    change: Change | None
+    again: bool
 
 
 @final
-class ConfigAppliedRow(FactHead):
-    kind: Literal["config_applied"]
-    sha: str
-    identities: list[str]
+class CheckRemovedRow(FactHead):
+    kind: Literal["check_removed"]
+    identity: str
 
 
 @final
@@ -276,8 +277,8 @@ class DeliveryRestoredRow(FactHead):
 
 type FactRow = (
     TransitionRow
+    | CheckDefinedRow
     | CheckRemovedRow
-    | ConfigAppliedRow
     | OperatorDropRow
     | TTLDropRow
     | RetentionForcedRow
@@ -291,9 +292,9 @@ type FactRow = (
 )
 """An audit entry as a row: one type per kind, told apart by `kind`."""
 
-NOT_FACT_ROWS: frozenset[type] = frozenset({PhaseEntry, CheckDefinedEntry})
+NOT_FACT_ROWS: frozenset[type] = frozenset({PhaseEntry, ConfigEntry})
 """The audit entry kinds that are no fact row: a series' lifecycle edges and
-checks' definitions.
+configs.
 
 An edge is written for every change of a series' phase, so edges come at
 sample rate and, as rows, would bury a check's own facts (its transitions,
@@ -301,37 +302,41 @@ quarantines, deliveries). The series-phase fold shows them as lanes, on the
 read side, later. Options were a row per edge or a named exclusion; the
 exclusion was chosen.
 
-A definition is shown where its check is, not as a row (docs/adr/0085): the
-config that puts the check in force is the row that says something changed.
+A config lists the checks that run, and says of none what became of it: the
+definitions and the removals do, each a row of its one check (docs/adr/0086).
 
 A reader that walks entries skips these kinds."""
 
 # What decided a decision, the one vocabulary of every `cause` the answers
-# show: "sample" (a sample moved a series), "config" (a config announced
-# where a new identity stands), "series_dropped" (the group's last firing
-# series was dropped) or "removed" (the check, that identity, was removed).
-# A transition's `Cause` and an episode's `ClosedBy` both map into it, here
-# and only here (`cause_of`, `cause_of_closing`). Options were the fold's
-# own words in each place (a transition's cause "series_dropped", the
-# episode's `closed_by` "drop" for the same thing: two names a reader must
-# learn are one) or one closed set (this), which a new cause joins on
+# show: "sample" (a sample moved a series), "defined check" (a definition
+# gave the check another version, or a first one), "dropped series" (the
+# group's last firing series was dropped) or "removed check". Each names
+# the fact, a participle and its noun, so a page reads "closed by removed
+# check". A transition's `Cause` and an episode's `ClosedBy` both map into
+# it, here and only here (`cause_of`, `cause_of_closing`). Options were the
+# fold's own words in each place (a transition's cause "series_dropped",
+# the episode's `closed_by` "drop" for the same thing: two names a reader
+# must learn are one) or one closed set (this), which a new cause joins on
 # purpose, with its test.
+DEFINED_CHECK = f"{DEFINED.name} check"
+"""The cause of what a definition decided, by the name its role has in a removal's cause."""
+DROPPED_SERIES = "dropped series"
+REMOVED_CHECK = "removed check"
 _TRANSITION_CAUSES: dict[Cause, str] = {
     Cause.SAMPLE: "sample",
-    Cause.CONFIG: "config",
-    Cause.SERIES_DROPPED: "series_dropped",
+    Cause.CONFIG: DEFINED_CHECK,
+    Cause.SERIES_DROPPED: DROPPED_SERIES,
 }
 _CLOSINGS: dict[ClosedBy, str] = {
     "sample": "sample",
-    "drop": "series_dropped",
-    "removed": "removed",
+    "drop": DROPPED_SERIES,
+    "defined": DEFINED_CHECK,
+    "removed": REMOVED_CHECK,
 }
 
 
-def cause_of(entry: TransitionEntry | CheckRemovedEntry) -> str:
-    """The cause of a decision: a transition's, or "removed" for a removal."""
-    if isinstance(entry, CheckRemovedEntry):
-        return "removed"
+def cause_of(entry: TransitionEntry) -> str:
+    """The cause of a transition."""
     return _TRANSITION_CAUSES[entry.cause]
 
 
@@ -349,13 +354,23 @@ def labels_object(labels: Labels) -> LabelsObject:
     return dict(labels.pairs)
 
 
-def fact(entry: AuditEntry, position: Position, role: str | None = None) -> FactRow:
+def fact(
+    entry: AuditEntry,
+    position: Position,
+    role: str | None = None,
+    *,
+    change: Change | None = None,
+    again: bool = False,
+) -> FactRow:
     """An audit entry as a row: `kind`, `lsn`, `at`, `clock`, then `role` when
     given (an episode's facts have a role, see evidence.py) and `position`
     (every answer reads its rows with their place in the file), then the
     kind's own fields. Every
     kind the audit holds has a row except those in `NOT_FACT_ROWS`; a new
     kind is a new row type here (and its test), or a name in that set.
+
+    `change` and `again` are a definition's: what ran before it is not in the
+    entry, so the caller says it (evidence.py, `check_fact`).
     """
 
     def _head(at: int | None, clock: Clock | None) -> FactHead:
@@ -405,19 +420,19 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
                 "inputs": inputs(entry),
                 "drop": drop_object(entry.drop),
             }
+        case CheckDefinedEntry(defined=defined):
+            return {
+                "kind": "check_defined",
+                **_head(defined.at, "wall"),
+                "identity": defined.identity,
+                "change": change,
+                "again": again,
+            }
         case CheckRemovedEntry():
             return {
                 "kind": "check_removed",
-                **_head(None, None),
+                **_head(entry.at, "wall"),
                 "identity": identity(entry.check, entry.version),
-                "cause": cause_of(entry),
-            }
-        case ConfigEntry(config=applied):
-            return {
-                "kind": "config_applied",
-                **_head(applied.at, "wall"),
-                "sha": applied.sha,
-                "identities": list(applied.identities),
             }
         case OperatorDropEntry():
             return {
@@ -459,14 +474,14 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
                     row for delivery in delivered.deliveries for row in _delivered_rows(delivery)
                 ],
             }
-        case ScrapingLeaderEntry(change=change):
+        case ScrapingLeaderEntry(change=changed):
             return {
                 "kind": "scraping_leader_changed",
-                **_head(change.at, "data"),
-                "cluster": change.cluster,
-                "previous": change.previous,
-                "leader": change.leader,
-                "sample": _sample(entry.sample, change.at),
+                **_head(changed.at, "data"),
+                "cluster": changed.cluster,
+                "previous": changed.previous,
+                "leader": changed.leader,
+                "sample": _sample(entry.sample, changed.at),
             }
         case ScrapersConfigEntry(applied=applied):
             scrapers = applied.config
@@ -508,14 +523,14 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
             # A DeliveryRestored says when, and nothing else.
             return {"kind": "delivery_restored", **_head(entry.fact.at, "wall")}
         # Refused, not shown: neither is a fact row (NOT_FACT_ROWS).
-        case CheckDefinedEntry():
-            raise ValueError("a check's definition is no fact row")
+        case ConfigEntry():
+            raise ValueError("a config is no fact row")
         case PhaseEntry():  # pragma: no branch (every entry kind is a case)
             raise ValueError("a phase entry is no fact row")
 
 
 def transition_clock(entry: TransitionEntry) -> Clock:
-    # A sample's decision and a config's announcement are stamped in data
+    # A sample's decision and a definition's announcement are stamped in data
     # time (the sample's, the series' newest); a drop's closing with the
     # drop's own wall time (Check.apply), since no sample decided it.
     return "wall" if entry.drop is not None else "data"
@@ -525,7 +540,7 @@ def inputs(entry: TransitionEntry) -> list[InputSample]:
     """The samples that decided, each {labels, value, timestamp}.
 
     A list though today it holds one sample for a sample's decision and none
-    otherwise (a config's announcement, a drop's closing): an aggregate
+    otherwise (a definition's announcement, a drop's closing): an aggregate
     operator decides from several series, and a debounce window from several
     samples, and their evidence will list them here without a new key or a
     second shape. Options were one `deciding_sample` (null or one: a

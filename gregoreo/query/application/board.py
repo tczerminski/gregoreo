@@ -150,7 +150,7 @@ def check_rows(
     """Every check as a row: its section, its answer (evidence.py's `check`,
     drawn as its strip on the axis every row shares, row_strips.py's
     `shared_axis`), its state (the strip's last segment: quarantined while
-    quarantined, dead when no config runs it, firing with an open alert,
+    quarantined, removed when no version runs, firing with an open alert,
     else ok), its open alerts and how many of them were sent."""
     summaries = view.checks()
     answers = {name: check_of(view, summary, definition) for name, summary in summaries.items()}

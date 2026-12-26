@@ -48,15 +48,16 @@ answer and its first fact:
 
 The whole example is tests/fixtures/evidence-example.json, kept equal to
 what a store gives by tests/test_evidence_examples.py. docs/adr/0045 shows
-one whose version a config changed while it was open (two identities, the
-config's row, `"definition": null` for a version the log holds none for).
+one whose version a definition changed while it was open (two identities, the
+definition's row, `"definition": null` for a version the log holds none for).
 
 `role`, on an episode's facts, is one of two, and says why the fold joined
 the fact to this episode:
 
 - `"cause"`: because of this alert. It names it (its transitions, its
-  removal, the config of its version change, a quarantine of its identity,
-  a DeliveryFailed naming one of its decisions) or ends a problem that
+  check's removal, the definition that opened it, closed it or changed its
+  version, a quarantine of its identity, a DeliveryFailed naming one of its
+  decisions) or ends a problem that
   named it (the DeliveryRestored after that DeliveryFailed).
 - `"context"`: because it happened while the alert was open. A scraping leader
   change joins every open episode of the shard; it is often why an alert
@@ -74,9 +75,9 @@ from typing import Literal, TypedDict, final
 
 from gregoreo.facts.domain.audit import (
     AuditEntry,
+    CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
-    ConfigEntry,
     DeliveredEntry,
     ScrapingLeaderEntry,
     TransitionEntry,
@@ -88,27 +89,13 @@ from gregoreo.query.application.definitions import ParsedDefinition, why_not_int
 from gregoreo.query.application.facts import (
     NOBODY,
     Change,
-    CheckQuarantinedRow,
-    CheckRemovedRow,
     Clock,
-    ConfigAppliedRow,
-    DeliveredRow,
-    DeliveryFailedRow,
-    DeliveryRestoredRow,
     Difference,
     DropObject,
-    FactHead,
     FactRow,
     InputSample,
     LabelsObject,
-    OperatorDropRow,
     PositionObject,
-    RetentionForcedRow,
-    ScrapersConfigAppliedRow,
-    ScrapingLeaderChangedRow,
-    SegmentCompactedRow,
-    TransitionRow,
-    TTLDropRow,
     cause_of,
     cause_of_closing,
     drop_object,
@@ -156,11 +143,11 @@ class Opened(TypedDict):
 # Final, as Opened: `"drop" in side` tells a closing from an opening.
 @final
 class Closed(TypedDict):
-    """The decision that closed an episode (`_closed`): a removal has no time."""
+    """The decision that closed an episode (`_closed`)."""
 
     lsn: int
-    at: int | None
-    clock: Clock | None
+    at: int
+    clock: Clock
     cause: str
     identity: str
     inputs: list[InputSample]
@@ -211,40 +198,8 @@ class DeliveryRow(EpisodeDelivery):
     kind: Literal["delivery"]
 
 
-@final
-class EpisodeConfigRow(FactHead):
-    """A config among an episode's facts: a `config_applied` row with the
-    change it made to the episode (`_change`), always. Its own type, not
-    ConfigAppliedRow with an optional `change`: the key is there exactly
-    on these rows. Final, as ConfigAppliedRow: `"change" in row` tells them
-    apart."""
-
-    kind: Literal["config_applied"]
-    sha: str
-    identities: list[str]
-    change: Change
-
-
-# Every row type spelled out, not `FactRow | EpisodeConfigRow`: mypy narrows
-# `"change" in row` only over a flat union, and an alias inside one is not
-# expanded for it.
-type EpisodeFact = (
-    TransitionRow
-    | CheckRemovedRow
-    | ConfigAppliedRow
-    | EpisodeConfigRow
-    | OperatorDropRow
-    | TTLDropRow
-    | RetentionForcedRow
-    | SegmentCompactedRow
-    | DeliveredRow
-    | ScrapingLeaderChangedRow
-    | ScrapersConfigAppliedRow
-    | CheckQuarantinedRow
-    | DeliveryFailedRow
-    | DeliveryRestoredRow
-)
-"""A row among an episode's facts: a config there is an EpisodeConfigRow."""
+type EpisodeFact = FactRow
+"""A fact row of an episode, with the role that it has there."""
 
 
 class EvidenceAnswer(TypedDict):
@@ -306,7 +261,7 @@ class Sections(TypedDict):
 
     live: list[str]
     quarantined: list[str]
-    dead: list[str]
+    removed: list[str]
 
 
 class ShardAnswer(TypedDict):
@@ -370,69 +325,85 @@ def evidence(
 
     def _identities() -> list[str]:
         """Every identity the episode names, in the order it first does: those that
-        decided (transitions, removals) and those a config moved it to."""
+        decided or ended (transitions, closings) and those that a definition gave it."""
         found: dict[str, None] = {}
         for entry in episode.facts:
             if isinstance(entry, TransitionEntry | CheckRemovedEntry):
                 found.setdefault(identity_of(entry.check, entry.version))
-            elif isinstance(entry, ConfigEntry) and (to := _moved_to(entry)) is not None:
-                found.setdefault(to)
+            elif isinstance(entry, CheckDefinedEntry):
+                found.setdefault(entry.defined.identity)
         return list(found)
 
     def _role(entry: AuditEntry) -> str:
         return "context" if isinstance(entry, ScrapingLeaderEntry) else "cause"
 
-    def _moved_to(config: ConfigEntry) -> str | None:
-        """The identity of the episode's check that `config` runs, None if none."""
-        # The name is all before the last "@": a version holds none, a name may (`hot@b`).
-        name = episode.check
-        return next((i for i in config.config.identities if i.rpartition("@")[0] == name), None)
+    def _is_row(entry: AuditEntry) -> bool:
+        """Every fact but the closing of a version by a definition: that is what the
+        definition did, and the definition is the row that says it. A check's removal
+        always closes the episode, so it is the one that did."""
+        return not isinstance(entry, CheckRemovedEntry) or episode.closing == (entry.lsn, "removed")
 
-    def _change(config: ConfigEntry) -> Change:
-        """What a config in the episode changed for it: a step of its chronology,
-        from the identity it removed to the one it runs, or to none.
+    return {
+        "lsn": view.lsn,
+        "check": episode.check,
+        "version": episode.version,
+        "identity": identity_of(episode.check, episode.version),
+        "definitions": _definitions(_identities(), definitions),
+        "group": labels_object(episode.group),
+        "group_key": episode.group_key,
+        "opened": _opened(episode),
+        "closed": _closed(episode),
+        "quarantined_since": quarantined_since(episode),
+        "blocked_by": blocked_by(view, episode),
+        "facts": [
+            check_fact(view, entry, position, definitions, _role(entry))
+            for entry, position in zip(episode.facts, episode.positions, strict=True)
+            if _is_row(entry)
+        ],
+        "deliveries": [
+            _delivery(entry, position)
+            for entry, position in zip(episode.deliveries, episode.delivery_positions, strict=True)
+        ],
+        "pending": PENDING,
+    }
 
-        A config is in an episode only with the removal it made at its LSN, right
-        after it (ShardView.apply's case for a removal), and the facts keep the audit's order,
-        which is the truth. So: rows before the change read under `from`; the
-        removal the change makes names `from` (it is the change's own effect,
-        closing the alert under the old identity); rows after it read under
-        `to`. The text shows that removal inside the step (explain_cli).
 
-        `difference` lists the definition's keys whose values differ, when both
-        definitions are known: `{key, before, after, absent}`, `absent` naming
+def check_fact(
+    view: ShardView,
+    entry: AuditEntry,
+    position: Position,
+    definitions: Definitions,
+    role: str | None = None,
+) -> FactRow:
+    """A fact of a check or of its alert as a row (facts.py, `fact`). A definition's says
+    what it changed: the view knows which version ran before it, `definitions` what each
+    says."""
+
+    def _change(before_id: str, after_id: str) -> Change:
+        """What the definition changed: a step from the version that ran to its own.
+
+        `difference` lists the definition's keys whose values differ, when the
+        definition before is known: `{key, before, after, absent}`, `absent` naming
         the side ("before" or "after") that has no such key, whose value then
         reads null, or null when both have it. An absent key is not an explicit
         null (a check grouping by no label omits `independent_by`; the hashes
         differ), and a bare null would say they are the same. Options were
         leaving the absent side's key out (a key that is sometimes there) or a
         marker string in the value (a string a definition could hold);
-        `absent` beside them keeps both values one shape. `note` says which
-        definition is not recorded when one isn't.
+        `absent` beside them keeps both values one shape. `note` says that the
+        definition before is not recorded, when it is not.
         """
-        removal = next(
-            entry
-            for entry in episode.facts
-            if isinstance(entry, CheckRemovedEntry) and entry.lsn == config.lsn
-        )
-        before_id = identity_of(removal.check, removal.version)
-        after_id = _moved_to(config)
-        difference = note = None
-        if after_id is not None:
-            before, after = definitions(before_id), definitions(after_id)
-            if before is not None and after is not None:
-                difference = [
-                    _differs(key, before.get(key, _ABSENT), after.get(key, _ABSENT))
-                    for key in sorted(before.keys() | after.keys())
-                    if _spelling(before, key) != _spelling(after, key)
-                ]
-            elif before is None and after is None:
-                note = f"definitions before and after: not recorded ({before_id}, {after_id})"
-            elif before is None:
-                note = f"definition before: not recorded ({before_id})"
-            else:
-                note = f"definition after: not recorded ({after_id})"
-        return {"from": before_id, "to": after_id, "difference": difference, "note": note}
+        before, after = definitions(before_id), definitions(after_id)
+        # The one after is this very fact's, so only the one before may be missing.
+        if before is None or after is None:
+            note = f"definition before: not recorded ({before_id})"
+            return {"from": before_id, "to": after_id, "difference": None, "note": note}
+        difference = [
+            _differs(key, before.get(key, _ABSENT), after.get(key, _ABSENT))
+            for key in sorted(before.keys() | after.keys())
+            if _spelling(before, key) != _spelling(after, key)
+        ]
+        return {"from": before_id, "to": after_id, "difference": difference, "note": None}
 
     def _spelling(definition: ParsedDefinition, key: str) -> str | None:
         """The key's value as JSON; None when the definition has no such key (an explicit
@@ -455,34 +426,11 @@ def evidence(
             "absent": absent,
         }
 
-    rows: list[EpisodeFact] = []
-    for entry, position in zip(episode.facts, episode.positions, strict=True):
-        row = fact(entry, position, _role(entry))
-        # Both tests say the same (a config entry is a config_applied row):
-        # the kind narrows the row's type, the isinstance the entry's.
-        if row["kind"] == "config_applied" and isinstance(entry, ConfigEntry):
-            rows.append({**row, "change": _change(entry)})
-        else:
-            rows.append(row)
-    return {
-        "lsn": view.lsn,
-        "check": episode.check,
-        "version": episode.version,
-        "identity": identity_of(episode.check, episode.version),
-        "definitions": _definitions(_identities(), definitions),
-        "group": labels_object(episode.group),
-        "group_key": episode.group_key,
-        "opened": _opened(episode),
-        "closed": _closed(episode),
-        "quarantined_since": quarantined_since(episode),
-        "blocked_by": blocked_by(view, episode),
-        "facts": rows,
-        "deliveries": [
-            _delivery(entry, position)
-            for entry, position in zip(episode.deliveries, episode.delivery_positions, strict=True)
-        ],
-        "pending": PENDING,
-    }
+    if not isinstance(entry, CheckDefinedEntry):
+        return fact(entry, position, role)
+    before = view.before(entry.lsn)
+    change = None if before.identity is None else _change(before.identity, entry.defined.identity)
+    return fact(entry, position, role, change=change, again=before.again)
 
 
 def _definitions(identities: Iterable[str], definitions: Definitions) -> dict[str, DefinitionEntry]:
@@ -536,27 +484,24 @@ def _opened(episode: Episode) -> Opened:
 def _closed(episode: Episode) -> Closed | None:
     if episode.closed_by is None:
         return None
-    # The closing fact: the transition or removal at the closing LSN. Not
+    # The closing fact: the transition, or the closing of its version, at the closing LSN. Not
     # simply the last fact: a closed episode still takes the DeliveryFailed
     # that names its closing decision, and the DeliveryRestored after it.
-    # Searched from the end, where it is; a removal and a transition never
-    # share a closing LSN (a version change at a removal's LSN reopens it).
+    # Searched from the end, where it is; a version's closing and a transition
+    # never share a closing LSN (an announcement at that LSN reopens it).
     last = next(
         entry
         for entry in reversed(episode.facts)
         if isinstance(entry, TransitionEntry | CheckRemovedEntry)
         and entry.lsn == episode.closing_lsn
     )
-    at: int | None
-    clock: Clock | None
+    clock: Clock
     drop: DropObject | None
     if isinstance(last, TransitionEntry):
         at, clock = last.timestamp, transition_clock(last)
         samples, drop = inputs(last), drop_object(last.drop)
     else:
-        # A removal carries no time of its own (facts.py).
-        at = clock = drop = None
-        samples = []
+        at, clock, samples, drop = last.at, "wall", [], None
     return {
         "lsn": last.lsn,
         "at": at,
@@ -668,7 +613,7 @@ def check_of(view: ShardView, summary: CheckSummary, definitions: Definitions) -
         "definitions": _definitions(summary.identities, definitions),
         "episodes": [episode_summary(e) for e in reversed(view.episodes(name))],
         "facts": [
-            fact(entry, position)
+            check_fact(view, entry, position, definitions)
             for entry, position in zip(
                 view.check_facts(name), view.check_positions(name), strict=True
             )
@@ -691,7 +636,7 @@ def shard(view: ShardView) -> ShardAnswer:
         (`ShardView.owed`), on the status page's banner."""
         return problem_object(problem)
 
-    sections: Sections = {"live": [], "quarantined": [], "dead": []}
+    sections: Sections = {"live": [], "quarantined": [], "removed": []}
     for name, summary in view.checks().items():
         sections[summary.section].append(name)
     return {
