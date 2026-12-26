@@ -49,6 +49,11 @@ What is kept, and where:
   for it (single-flight, single_flight.py), and share its answer or its
   failure. While a load decodes, its arrays are not counted yet: at most
   one decode per segment wanted is in flight, a transient beside the budget.
+- The last samples before a fact (`last_sample`), an answer per question, the
+  KEPT_LAST_SAMPLES asked for last: a few hundred bytes each, outside the
+  budget. Nothing takes one back: what is before an LSN changes only by
+  retention, and the oldest segment is part of the question. A read is made
+  once for all who ask meanwhile, as a load is; one that fails is not kept.
 - The catalog, as the log's newest whole generation holds it, plus the
   definitions and drops in the hot tail (the catalog may lag the WAL by its
   last write): which series labels name at an LSN (`series_selected`).
@@ -97,6 +102,7 @@ from functools import lru_cache, partial
 from gregoreo.facts.domain.layout import Layout
 from gregoreo.query.application.chart import (
     LogInDoubt,
+    LogMoved,
     LogRefused,
     Selector,
     SeriesPass,
@@ -150,15 +156,19 @@ class SeriesCache:
         self._column_flights: Flights[tuple[State, int, object], Columns] = Flights()
         self._head_flights: Flights[tuple[State, int, str], Mapping[int, int]] = Flights()
 
+        self._place_flights: Flights[tuple[int, Selector, int], int | None] = Flights()
+
         def _last_sample(oldest: int, selector: Selector, lsn: int) -> int | None:
             """What `last_sample` answers, read: one segment up to `lsn`."""
             with self._lock:
                 state, active = self._check()
                 # As of just before the fact: a drop's series are the ones it is about.
                 wanted = {i for i, _ in state.selected(selector, lsn - 1)}
-                segment = max(start for start in (*state.manifest, active) if start <= lsn)
+                starts = [start for start in (*state.manifest, active) if start <= lsn]
+                if not starts:
+                    raise LogMoved(f"LSN {lsn} is below the oldest segment")
                 compacted = oldest in state.manifest and state.manifest[oldest].compacted
-            found = self._feed.last_before(segment, lsn, wanted)
+            found = self._feed.last_before(max(starts), lsn, wanted)
             deleted = self._deleted(state, oldest, compacted=compacted)
             return max((t for i, t in found.items() if t > deleted.get(i, -1)), default=None)
 
@@ -270,15 +280,20 @@ class SeriesCache:
         `read`.
 
         By the log's order, which the columns held here do not say: one segment read up to
-        `lsn` (`LogFeed.last_before`), and the answer kept, since what is before an LSN never
-        changes but by retention (`oldest` in the key). Bounded, at a few hundred bytes an
-        answer. A page of an alert asks for one or two."""
+        `lsn` (`LogFeed.last_before`), and the answer kept (the module docstring). A page of an
+        alert asks for one or two."""
         with self._lock:
             state, active = self._check()
             if self._doubt is not None:
                 raise LogInDoubt(self._doubt)  # what is held may stop short of `lsn`
             oldest = next(iter(state.manifest), active)
-        return None if lsn < oldest else self._last_samples(oldest, selector, lsn)
+        if lsn < oldest:
+            return None
+        # What is kept is looked up inside the flight: who comes just after one has ended
+        # leads the next, and finds its answer.
+        return self._place_flights.once(
+            (oldest, selector, lsn), lambda: self._last_samples(oldest, selector, lsn)
+        )
 
     def read(self, selector: Selector, as_of_lsn: int | None, start: int, end: int) -> SeriesPass:
         """One pass, as `LogSeries.read` makes it over the log as of the last poll.
