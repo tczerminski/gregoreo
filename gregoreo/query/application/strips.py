@@ -410,21 +410,18 @@ def events(
                 what = f"decision {row['from']} → {row['to']} ({row['cause']}): {inputs}"
                 colour = STATE_COLOURS.get(row["to"], TEXT)
                 out.append((t, STATE_ICONS[row["to"]], colour, placed_title(row, what), row))
-            elif row["kind"] in ("check_defined", "check_removed"):
-                said = placed_title(row, words(row), own)
-                out.append((t, KIND_ICONS[row["kind"]], TEXT, said, row))
             elif row["kind"] == "check_quarantined":
                 what = f"quarantined {row['identity']}: {row['error']}"
                 out.append((t, KIND_ICONS[row["kind"]], YELLOW, placed_title(row, what), row))
             elif row["kind"] == "delivery_failed":
                 what = f"delivery failed: {row['error']}"
                 out.append((t, KIND_ICONS[row["kind"]], PROBLEM, placed_title(row, what), row))
-            elif row["kind"] == "delivery_restored":
-                said = placed_title(row, "delivery restored")
-                out.append((t, KIND_ICONS[row["kind"]], TEXT, said, row))
             elif row["kind"] == "scraping_leader_changed":
                 what = f"scraping leader {row['previous']} → {row['leader']} (context)"
                 out.append((t, KIND_ICONS[row["kind"]], MUTED, placed_title(row, what), row))
+            else:  # A definition, a removal, a delivery restored: as the timeline says them.
+                said = placed_title(row, words(row), own)
+                out.append((t, KIND_ICONS[row["kind"]], TEXT, said, row))
         for delivery in evidence["deliveries"]:
             t = decisions.get(delivery["decision_lsn"], evidence["opened"]["at"])
             times = 1 + len(delivery["also_at"])
