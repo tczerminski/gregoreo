@@ -1,16 +1,18 @@
 """The rules a log obeys, held by what reads it and by the live append.
 
-As a log is read: its series' lives (`Lineage`) and the succession of its
-scraping leaders (`ScrapingSuccession`) hold what it has said so far and
-refuse the event that contradicts it. As it is read and as it is written:
-`manifest_refusal` says which fact may change the manifest, and `advance`
-makes the change. None of them reads a file.
+As a log is read: its series' lives (`Lineage`), and the succession of its
+scraping leaders and its definitions in force (`Succession`), hold what it has
+said so far and refuse the event, or the snapshot, that contradicts it. As it
+is read and as it is written: `manifest_refusal` says which fact may change the
+manifest, and `advance` makes the change. None of them reads a file.
 """
 
 from collections.abc import Sequence
 from dataclasses import replace
 
 from gregoreo.facts.domain import (
+    CheckDefined,
+    ConfigApplied,
     DomainEvent,
     Labels,
     Recorded,
@@ -23,6 +25,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
     SeriesId,
 )
+from gregoreo.facts.domain.definitions_in_force import DefinitionsInForce
 from gregoreo.facts.domain.scraping import ScrapingLeaders
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure.wal import WALCorrupted
@@ -118,29 +121,36 @@ class Lineage:
         return self._alive[series_id]
 
 
-class ScrapingSuccession:
-    """Each new scraping leader must name its true predecessor (docs/adr/0034).
+class Succession:
+    """Each new scraping leader must name its true predecessor (docs/adr/0034), and each
+    snapshot must say what the log came to: its leaders, its config and the checks'
+    definitions in force (docs/adr/0085).
 
-    Holds each scraping cluster's leader at each point of the log, to refuse a
-    log whose leader changes contradict it. Seeded from the oldest retained
-    snapshot and fed every event recovery yields after it, the
-    same `apply` and `observe` the store makes, so it holds what the store
-    will. A log we wrote never fails these:
+    Holds these at each point of the log, to refuse a log that contradicts
+    them. Seeded from the first snapshot replayed and fed every event
+    recovery yields after it, the same folds the store makes, so it holds
+    what the store will. A log we wrote never fails these:
       - a change whose `previous` is not the cluster's leader at that point
         (None while it has one, or a replica that isn't it);
       - a change to the leader the cluster has already;
-      - a later snapshot whose scrapers' config or leaders are not the replay's.
+      - a later snapshot whose scrapers' config or leaders are not the replay's;
+      - a later snapshot whose config or definitions are not the replay's. Its CRC
+        and the chain are right when a writer with a fault wrote it, and once
+        retention deletes the segments before it nothing is left to contradict it.
 
     Why here, as Lineage is for series, and not in ScrapingLeaders.apply: this
     knows the events came from a medium and reports WALCorrupted before the
     store acted on any of them, and the domain keeps `apply` a plain
     function of what it is told. The cost: the leaders are replayed twice
-    per start, here and in the store, a dict lookup per sample.
+    per start, here and in the store, a dict lookup per sample; the
+    definitions too, by config and by roll.
     """
 
     def __init__(self, first: Snapshot, lineage: Lineage) -> None:
         self._leaders = ScrapingLeaders(first.scrapers_config)
         self._leaders.restore(first.scraping_leaders, first.scrapers_config)
+        self._definitions = DefinitionsInForce()
+        self._definitions.restore(first)
         self._lineage = lineage
 
     def check(self, entry: Recorded[DomainEvent]) -> None:
@@ -165,11 +175,15 @@ class ScrapingSuccession:
             case SampleAppended(series_id, sample):
                 # Checked by Lineage first: the series is alive.
                 self._leaders.observe(self._lineage.labels(series_id), sample.timestamp)
+            case CheckDefined() | ConfigApplied() as event:
+                self._definitions.apply(event, entry.lsn)
             case _:
-                pass  # no other fact moves a leader
+                pass  # no other fact moves a leader or a definition
 
     def agree(self, start: int, snapshot: Snapshot) -> None:
-        """WALCorrupted if segment `start`'s snapshot disagrees with the replay to it."""
+        """The log rolled to segment `start`: WALCorrupted if its snapshot disagrees with
+        the replay to it."""
+        self._definitions.rolled()
         if snapshot.scrapers_config != self._leaders.config:
             raise WALCorrupted(
                 f"the scrapers' config in segment {start}'s snapshot disagrees with the log "
@@ -178,6 +192,15 @@ class ScrapingSuccession:
         if snapshot.scraping_leaders != self._leaders.table():
             raise WALCorrupted(
                 f"the scraping leaders in segment {start}'s snapshot disagree with the log "
+                "replayed up to it"
+            )
+        if snapshot.config != self._definitions.config:
+            raise WALCorrupted(
+                f"the config in segment {start}'s snapshot disagrees with the log replayed up to it"
+            )
+        if snapshot.definitions != self._definitions.table():
+            raise WALCorrupted(
+                f"the definitions in segment {start}'s snapshot disagree with the log "
                 "replayed up to it"
             )
 

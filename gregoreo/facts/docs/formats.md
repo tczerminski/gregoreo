@@ -121,11 +121,13 @@ Little endian: COUNT `u32`, then for each definition, ascending by identity:
 | LENGTH | `u32` | how many bytes of payload follow |
 | PAYLOAD | bytes | the payload of that record, byte for byte |
 
-Each identity is there once, and only one the snapshot's config lists. An identity it lists
-must be there if the snapshot has a section with that check's state. One without such a section
-may be missing: a deciding projection that is no `Check` has neither. A section that breaks one
-of these rules is refused by the writer, and by the reader whatever its CRC says.
+Each identity is there once, each at an LSN of its own, and only one the snapshot's config
+lists. An identity it lists must be there if the snapshot has a section with that check's state.
+One without such a section may be missing: a deciding projection that is no `Check` has neither.
+A section that breaks one of these rules is refused by the writer, and by the reader whatever
+its CRC says.
 
-A section that keeps the rules and says something else than the log before it is not refused:
-no reader compares the two. Damage gives none (the CRC, and in a closed segment the chain of
-hashes, find it); a writer with a fault could.
+A section that keeps these rules can still say something else than the log, if a writer with a
+fault wrote it. So each reading of the log compares it, and the config beside it, with the facts
+from the first snapshot it reads. That first one has nothing before it, and is taken at its
+word: for `verify` it is the oldest one retained, for a start that of the newest closed segment.

@@ -55,17 +55,21 @@ def decode_check_defined(payload: bytes) -> CheckDefined:
 
 def check_definitions(snapshot: Snapshot) -> None:
     """ValueError unless the snapshot's definitions are what it can hold: each under its own
-    identity, of a check its config lists, from a record before it; and one of every check
-    the config lists that has a section.
+    identity, of a check its config lists, from a record of its own before it; and one of
+    every check the config lists that has a section.
 
     That last rule is all that holds the oldest snapshot retained, which nothing in the log
     contradicts. A deciding projection that is no `Check` has no section, and needs no
     definition. The encoder and the decoder both ask, so that what encodes decodes."""
     listed = frozenset(() if snapshot.config is None else snapshot.config.identities)
+    at: set[int] = set()
     for identity, defined in snapshot.definitions.items():
         if identity != defined.event.identity or identity not in listed:
             raise ValueError(f"a definition as {identity}, not its own or not in the config")
         if defined.lsn >= snapshot.lsn:
             raise ValueError(f"a definition written after its snapshot, at LSN {defined.lsn}")
+        if defined.lsn in at:
+            raise ValueError(f"two definitions at LSN {defined.lsn}")
+        at.add(defined.lsn)
     if undefined := listed & snapshot.checks.keys() - snapshot.definitions.keys():
         raise ValueError(f"no definition of {min(undefined)}, a check the config lists")

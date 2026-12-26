@@ -68,8 +68,8 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     A start reads the hot tail and checks every older segment by name, form
     and size only; this reads every one: its records, its chain hash, a
     `.col`'s physical hash, the catalog against them, every snapshot's scraping
-    section and manifest against the replay up to it, the audit not leading
-    the log, and, with `config`, each check's section of the newest
+    section, config, definitions in force and manifest against the replay up
+    to it, the audit not leading the log, and, with `config`, each check's section of the newest
     snapshot (the store restores them; an older snapshot's are framed by
     the codec and held by the chain hash). With None no check decodes its
     section: the sections are checked at the codec level only (their

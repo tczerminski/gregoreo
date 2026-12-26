@@ -344,7 +344,7 @@ tested, and are unchanged by it.
 | `TenantLog.read_series` | the same method of either |
 | `TenantLog(full_read=True)` | `LogReader(full_read=True)` |
 | `TenantLog._predecessor` | a closure of `LogReader.recover` |
-| `TenantLog.Leaders` | `ScrapingSuccession` in `log_checks.py` |
+| `TenantLog.Leaders` | `Succession` in `log_checks.py` |
 | `tenant_log.py` | the modules in the table above |
 
 What would change this: a second kind of writer. ADR 0032 rules it out, and

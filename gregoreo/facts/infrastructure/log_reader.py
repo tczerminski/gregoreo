@@ -38,7 +38,7 @@ from gregoreo.facts.infrastructure.event_log import decode_record
 from gregoreo.facts.infrastructure.files_check import FilesCheck
 from gregoreo.facts.infrastructure.log_checks import (
     Lineage,
-    ScrapingSuccession,
+    Succession,
     advance,
     manifest_refusal,
 )
@@ -231,9 +231,9 @@ class LogReader:
         where the next begins, and its hash is the next one's PREV_HASH; the
         first one's PREV_HASH is the chain hash its own snapshot's manifest
         lists last (_predecessor). The scraping leader changes are held to the
-        leaders replayed from the first snapshot (ScrapingSuccession), and every later
-        replayed segment's snapshot is decoded in full and its scraping section
-        and manifest compared with that replay. A compacted segment is read
+        leaders replayed from the first snapshot (Succession), and every later
+        replayed segment's snapshot is decoded in full and its scraping section, config,
+        definitions in force and manifest compared with that replay. A compacted segment is read
         through its `.col` (expanded, its hashes checked) when it is
         replayed and has no `.seg`; once every segment was read, the
         SegmentCompacted facts, and the manifest for the segments not read,
@@ -284,8 +284,8 @@ class LogReader:
         # its chain hash, a `.col`'s physical hash), so one replaced by
         # another of the same size passes the start; the catalog against
         # the older segments (docs/adr/0042, "What a local start trusts");
-        # and every older snapshot's scraping section and manifest against the
-        # replay (docs/adr/0034). The hot tail's are checked as before.
+        # and every older snapshot's scraping section, definitions and manifest against
+        # the replay (docs/adr/0034, 0085). The hot tail's are checked as before.
         retained = segments.starts()
         self._replayed = retained if self._full_read else retained[-2:]
         unread = set(retained) - set(self._replayed)
@@ -334,7 +334,7 @@ class LogReader:
                 WALCorrupted, and it doesn't see records: a change at the end of one
                 record would take the first sample of the next as its cause) or the
                 log, which sees each record whole (this), before the store acts on any
-                of it, as ScrapingSuccession does. For every change, not only those the audit
+                of it, as Succession does. For every change, not only those the audit
                 lacks: a log we wrote never fails it, and damage is damage wherever.
                 """
                 for i, r in enumerate(events):
@@ -399,7 +399,7 @@ class LogReader:
                     )
                 return cataloged == logged
 
-            succession = ScrapingSuccession(first_snapshot, lineage)
+            succession = Succession(first_snapshot, lineage)
             # Leading segments may be gone (retention deleted them), or not read
             # (a local start's older ones); their series are known from the
             # catalog alone. Every entry there is held to the same rules as the
@@ -459,9 +459,10 @@ class LogReader:
                     if segment_head.header.prev_hash != previous:
                         raise WALCorrupted(f"segment {start} does not follow the one before it")
                     if number:
-                        # docs/adr/0034. Every later snapshot's scraping section against
-                        # the replay up to it. Not for damaged bytes: the hash chain
-                        # and the frame CRCs catch those already. This catches a
+                        # docs/adr/0034. Every later snapshot's scraping section, and its
+                        # config and definitions (docs/adr/0085), against the replay
+                        # up to it. Not for damaged bytes: the hash chain and
+                        # the frame CRCs catch those already. This catches a
                         # writer bug: a well-formed snapshot whose leaders disagree
                         # with its own log. A store restarting from it would lead
                         # differently than the live store did, and once retention

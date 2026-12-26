@@ -229,16 +229,28 @@ A projection that decides and is no `Check` (a test's double) gets no definition
 ### What outlives retention
 
 Retention deletes the segment a definition was written in, so the snapshot at the start of each
-segment has a section with the definitions in force: the LSN of each fact and its payload, in the
-order of the identities. Only an identity that the snapshot's config lists may be there. One it lists
-must be there if the snapshot also has a section with the check's state, as nothing in the log
-contradicts the oldest snapshot retained. Both rules are held by the writer and by the reader. An
-identity with no such section may be missing: a projection that is no `Check` has neither. The
-snapshot's version is 8.
+segment has a section with the definitions in force: the LSN of each fact and its payload, in
+the order of the identities. No two have one LSN, as no two records do. Only an identity that
+the snapshot's config lists may be there. One it lists must be there if the snapshot also has a
+section with the check's state, as nothing in the log contradicts the oldest snapshot retained.
+These rules are held by the writer and by the reader. An identity with no such section may be
+missing: a projection that is no `Check` has neither. The snapshot's version is 8.
 
 A restart takes the definitions from the first snapshot it reads and moves them by every fact
 after it. The newest snapshot would be nearer, but those facts are replayed anyway, and a
 definition taken from both would bring back what a config has dropped.
+
+Every reading of the log makes the same fold, and holds the config and the definitions of each
+later snapshot it reads to it, as it does the scraping leaders and the manifest. Damaged bytes are
+found without that, by the CRCs and the chain of hashes. A snapshot written by an `ingest` with a
+fault is not: its bytes are right, and what they say is wrong. The options were:
+
+- **Trust it:** once retention deletes the segments before such a snapshot, it is what each start
+  begins with, and nothing is left to contradict it. The checks it leaves out would then have no
+  definition, without a word.
+- **Compare each one while the log behind it is there (chosen).** A start compares the newest,
+  `verify` all but the oldest retained. Cost: the oldest one, and the one a start begins with,
+  are taken at their word.
 
 Compaction needs nothing: a `.col` keeps every record that is no sample as it was.
 

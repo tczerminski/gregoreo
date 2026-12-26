@@ -420,7 +420,8 @@ root [gotchas](../../../docs/gotchas.md).
   - a `.col` whose blocks don't hash to its fact, or that breaks the chain;
   - catalog entries for segments older than the hot tail that disagree with
     them;
-  - an older snapshot whose scraping leaders or manifest disagree with its log.
+  - an older snapshot whose scraping leaders, config, definitions or manifest disagree with
+    its log.
 - **What to do:** run `gregoreo verify` after anything that touched the disk
   (a restore, a disk error, a copy).
 - **Why:** start time and memory no longer grow with the TTL, and once old

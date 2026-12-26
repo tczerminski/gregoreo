@@ -1932,13 +1932,6 @@ not a label; every change is a `ScrapingLeaderChanged` fact, decided from
 sample timestamps (another replica takes over after the leader is silent for
 `failover_timeout_ms`). → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md), [ADR 0073](adr/0073-scraping-clusters-not-ha-pairs.md)
 
-**Scraping succession (`ScrapingSuccession`).** The rule that each new
-*scraping leader* names its true predecessor. A start holds the log to it:
-a `ScrapingLeaderChanged` whose `previous` was not leading at that LSN, one
-to the replica that leads already, or a later snapshot with other leaders
-than the log gives, is corruption. Not the live table of leaders, which is
-`ScrapingLeaders`. → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md)
-
 **Scratchpad (`CheckScratchpad`, `RecordScratchpad`, `ScrapingScratchpad`).**
 Tentative decisions for the record about to be written, kept on the side
 and dropped after it: the aggregate it was made from is left as it was,
@@ -2258,6 +2251,16 @@ its x a share (%) of the width (an icon's plus an offset in px, so its
 centre stays on its fact). A wider screen draws the picture wider, never
 taller. → `query/application/svg_parts.py`,
 [gotcha](../gregoreo/query/docs/gotchas.md#an-svg-with-a-viewbox-scales-its-text-with-the-screen)
+
+**Succession (`Succession`).** The rule that each new *scraping leader*
+names its true predecessor, and that each snapshot says what the log before
+it came to. Every reading of the log holds it to that: a
+`ScrapingLeaderChanged` whose `previous` was not leading at that LSN, one to
+the replica that leads already, or a later snapshot with other leaders,
+another config or other *definitions in force* than the log gives, is
+corruption. Not the folds themselves, which are `ScrapingLeaders` and
+`DefinitionsInForce`. → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md),
+[ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
 **Table of ids (`IngestStream.Stream.ids`, `MAX_KNOWN`).** The *gateway*'s map from a series'
 labels, as the sender gave them, to the *series id* and replica number `ingest` told. One
