@@ -18,10 +18,14 @@ from pathlib import Path
 
 import pytest
 
+from gregoreo.query.application.alert_page import CHART_WIDTH
+from gregoreo.query.application.strips import episode_strip
+from gregoreo.query.application.svg import plot_edges
 from tests.board_tools import Node, charts, one, placement, tree, view_box
-from tests.check_lives import Form, Shard, forms
+from tests.check_lives import MINUTE, Form, Shard, forms
 from tests.readers import answer_of, caught_up, page_of, query_of
 from tests.test_chart_words import EPS, WIDTHS, extent, text_boxes
+from tests.test_status_board import SCALES
 
 # What happens to one alert: (threshold, the samples under it). It opens at the second sample.
 type Runs = list[tuple[float, list[float]]]
@@ -48,14 +52,19 @@ STORIES: dict[str, Runs] = {
 }
 
 
-@pytest.fixture
-def alert(tmp_path: Path, form: Form, story: str) -> Node:
-    """The page of the story's one alert."""
-    shard = Shard(tmp_path / "data", form)
+def _told(data: Path, form: Form, story: str) -> Shard:
+    shard = Shard(data, form)
     for threshold, values in STORIES[story]:
         shard.define("hot", threshold)
         if values:
             shard.samples(*values)
+    return shard
+
+
+@pytest.fixture
+def alert(tmp_path: Path, form: Form, story: str) -> Node:
+    """The page of the story's one alert."""
+    shard = _told(tmp_path / "data", form, story)
     with query_of(shard.data) as live:
         [episode] = answer_of(caught_up(live), "/api/checks/hot")["episodes"]
         where = f"/alerts/hot/{episode['group_key']}/{episode['opened']['lsn']}"
@@ -108,6 +117,46 @@ def test_no_two_labels_of_changes_overlap_and_none_leaves_the_picture(alert: Nod
             assert right <= left, (scale, boxes)
         seen += 1
     assert seen == 4  # the wide layout on a laptop and on two larger screens, and the phone's
+
+
+@forms
+@pytest.mark.parametrize(
+    ("story", "minutes", "first", "second"),
+    [
+        # Both changes at one place, 172 before the edge: one label, left of it.
+        pytest.param("two at one place", (3, 3), 800 - 172, 800 - 172, id="right edge"),
+        # The first label right of its place, and no room for the second right of its own...
+        pytest.param("three versions apart", (10, 19), 50, 222, id="right of a neighbour"),
+        # ...or left of its own, by the right edge, where the two need twice the room.
+        pytest.param("three versions apart", (10, 19), 407, 750, id="left, to a neighbour"),
+    ],
+)
+def test_a_label_with_no_room_for_its_arrow_is_left_out(
+    tmp_path: Path, form: Form, story: str, minutes: tuple[int, int], first: int, second: int
+) -> None:
+    """A label is 21 letters, `▲ ` among them: 151 px at most. On the narrowest screen of the
+    wide layout, 672 px for 800 units, 172 units are 144 px: room for the versions, 137 px, and
+    not for the arrow too. Each case has that room on one side of a change at least, so a label
+    measured without its arrow would be drawn there, over the edge or the other label. One of
+    the two has room. The left edge is no case: a label turns left only by the right edge, too
+    far from it. `first` and `second` are where the changes stand, in units."""
+    data = _told(tmp_path / "data", form, story).data
+    with query_of(data) as live:
+        [episode] = answer_of(caught_up(live), "/api/checks/hot")["episodes"]
+        found = live.alert("hot", episode["group_key"], episode["opened"]["lsn"])
+    assert found is not None
+    # The window that puts the two changes there.
+    left, right = plot_edges(CHART_WIDTH)
+    a, b = (minute * MINUTE for minute in minutes)
+    unit = (b - a) / (second - first) if b > a else MINUTE / 60
+    start = round(a - (first - left) * unit)
+    end = round(start + (right - left) * unit)
+    svg = tree(episode_strip(found, start, end, CHART_WIDTH, places={})).tagged("svg")[0]
+    for scale in SCALES:
+        boxes = sorted(extent(text, scale) for text in _changes(svg))
+        assert all(low >= 0 and high <= CHART_WIDTH * scale for low, high in boxes), boxes
+        assert all(high <= low for (_, high), (low, _) in itertools.pairwise(boxes)), boxes
+    assert len(_changes(svg)) == 1
 
 
 @forms

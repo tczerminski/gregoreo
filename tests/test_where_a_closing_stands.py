@@ -237,6 +237,22 @@ def test_an_alert_that_fired_steadily_ends_at_the_last_sample_before_what_closed
         assert drawn.points[-3:] == [34, 35, 36]
 
 
+@pytest.mark.parametrize("ends", ENDS)
+def test_a_closing_that_is_the_last_record_of_the_log_has_its_place(
+    tmp_path: Path, ends: str
+) -> None:
+    """Nobody was told yet, and no sample came after it: the log ends with the fact itself."""
+    shard = Shard(tmp_path / "data", "alone")
+    shard.delivers = False
+    shard.define("hot", 0.55)
+    shard.samples(0.1, 0.6, 0.62)
+    begins = _end(shard, ends)
+    for drawn in _page(shard.data)[0]:
+        assert drawn.region == (2, 3)
+        assert drawn.firing == [(2, 3)]
+        assert _mark(drawn, begins) == (3, SAMPLE)
+
+
 @forms
 @pytest.mark.parametrize("ends", ENDS)
 def test_a_chart_reaches_the_place_of_a_closing_long_after_the_opening(
