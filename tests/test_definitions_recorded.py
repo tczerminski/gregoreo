@@ -41,7 +41,7 @@ from tests.check_facts import (
 )
 from tests.definitions_kept import Kept, cpu, up
 from tests.medium_tools import files, segments, snapshot_of
-from tests.stores import copied, open_disk_store, open_test_store, quarantined_check
+from tests.stores import copied, holds, open_disk_store, open_test_store, quarantined_check
 from tests.test_retention import Clock
 
 # A record's header is 17 bytes, and before the definition there are 11: `UP` has 145 bytes,
@@ -628,6 +628,35 @@ def test_a_start_parses_each_definition_a_fixed_number_of_times(
     assert parses(60) == few
     assert few["first"] <= first
     assert few["next"] <= following
+
+
+def test_each_of_300_checks_is_defined_over_two_rolls_and_a_restart() -> None:
+    checks = [Check(f"c{n:03}", {"job": "api"}, float(n)) for n in range(300)]
+    medium, clock = MemoryMedium(), Clock(AT)
+    with _start(medium, *checks, at=clock, segment_size=1) as store:
+        written = {
+            entry.event.check: entry
+            for entry in Kept.of(medium).facts
+            if holds(entry, CheckDefined)
+        }
+        _rolled(store, clock, partial(_has_segments, medium, 3))
+        live = store.snapshot(1 << 40).definitions
+    assert sorted(written) == [f"c{n:03}" for n in range(300)]
+    assert len({entry.lsn for entry in written.values()}) == 300
+    for name in segments(medium)[1:]:
+        found = snapshot_of(medium, name).definitions
+        assert {entry.event.check: entry for entry in found.values()} == written, name
+        assert found == live
+    before = files(medium)
+    with _start(medium, *checks, at=clock, segment_size=1) as store:
+        assert files(medium) == before
+        assert store.snapshot(1 << 40).definitions == live
+        _rolled(store, clock, partial(_has_segments, medium, 4))
+    assert snapshot_of(medium, segments(medium)[-1]).definitions == live
+    kept = Kept.of(medium)
+    assert kept.in_force == kept.in_force_by_audit == live
+    assert kept.undefined == []
+    verify_log(medium, None)
 
 
 @pytest.mark.parametrize(
