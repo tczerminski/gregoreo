@@ -47,7 +47,8 @@ formats in [gregoreo/facts](../facts/README.md).
 It reads `audit.log` (through `AuditFollower`) and the WAL's segments and
 catalog (through `LogFollower`, and `.col` for older charts), all through a
 read-only `DiskMedium` in `--data`: no lock, nothing created, written or
-synced. It takes no config: the checks' definitions are in the audit
+synced. It takes no config, and neither does `explain`: the checks' definitions are in
+the audit, those of changed and removed checks too
 ([ADR 0085](../../docs/adr/0085-a-checks-definition-is-a-fact.md)). It writes
 nothing but its answers.
 

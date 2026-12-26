@@ -627,6 +627,29 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   each version would list every edit as a dead check.
 - **Where:** `gregoreo/query/domain/shard_view.py`, ADR [0045](../../../docs/adr/0045-query-process-and-explain.md).
 
+### A changed check is a new check, and its old rule stays readable
+
+- **You might expect:** an old alert to be explained by the check as the config has it, or by
+  nothing once the check was edited.
+- **What happens:** an edit makes another identity, with a `CheckDefined` of its own. Each decision
+  is shown beside the definition of the identity that made it, so an alert opened under 0.9 says
+  0.9 after the threshold became 0.8. Under one name the check's page lists every version.
+- **Why:** the version is the hash of the definition, so a match is the rule that decided, and the
+  audit that holds it is never deleted (ADR
+  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)).
+- **Where:** `Explorer.definition` in `gregoreo/query/application/explorer.py`,
+  `tests/test_definitions_from_the_log.py`.
+
+### A definition is in the audit, and no page has a row for it
+
+- **You might expect:** a `CheckDefined` among a check's facts or on the timeline, with its LSN.
+- **What happens:** it moves the LSN that the pages are read to, and gives no row. A definition
+  that no config lists yet makes no check appear either.
+- **Why:** it changes no state of a check. What runs is said by the `ConfigApplied` after it, which
+  has a row, and the definition is shown with the version.
+- **Where:** `ShardView` in `gregoreo/query/domain/shard_view.py`,
+  `tests/test_definitions_from_the_log.py`.
+
 ### An episode a config opened has no chart
 
 - **You might expect:** every alert's page to chart the series that fired.

@@ -375,7 +375,8 @@ hold, before the `ConfigApplied` that lists it (`HeldDefinitions`).
 **Check identity (`name@version`).** What a running check is known by: its
 name, at most 255 bytes of UTF-8 (`MAX_NAME_BYTES`), and a 16-hex-char hash of
 its definition (`Check.identity`). Change any parameter and it is a new
-identity, which starts fresh. Not the name alone: two versions of `cpu_high`
+identity, which starts fresh; what the old one was stays in the audit
+(*check defined*). Not the name alone: two versions of `cpu_high`
 are two identities. The threshold is held as a float (`Check.threshold`), the
 one value the version hashes and `evaluate` compares; the config refuses an
 integer threshold a float cannot hold exactly (`2**53 + 1`), naming the
@@ -592,7 +593,8 @@ it stops counting when it goes stale, and is forgotten when its series is
 dropped. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 9.3
 
 **`ConfigApplied`.** The fact that says which check identities the store
-runs from its LSN on (and the config repo's commit). Written when the set
+runs from its LSN on (and the config repo's commit). It names them only: what
+each one is, is in its `CheckDefined`, written before it. Written when the set
 changes. Identities that left get a `CheckRemoved`; new ones announce
 where their warm-up ended. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 

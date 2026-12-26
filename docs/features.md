@@ -438,6 +438,14 @@ at the next start. `store.audit()` reads it, in order (ADR
 reviewed, in git. Every file is strict: an unknown key, a wrong type or an
 unknown check type refuses the whole config and names the file.
 
+Only `ingest` runs what the config says, and it reads it at a start. It writes the
+definition of each check that it does not hold to the log (`CheckDefined`), and then
+the list of the checks that run (`ConfigApplied`). `query` and `explain` take the
+definitions from there and no config (ADR
+[0085](adr/0085-a-checks-definition-is-a-fact.md)). An edited check is another check,
+with a definition of its own, and the alerts decided before the edit are still
+explained by the rule that decided them.
+
 `shard.json`, every key optional:
 
 | Key | Default | Meaning |
@@ -608,7 +616,8 @@ delivery problem closes at the next accepted delivery, also in an idle store (AD
 
 A start reads only the hot tail ([Local recovery](#local-recovery));
 `verify` reads every retained segment, its records, its chain hash, each
-`.col`'s physical hash, the catalog, every snapshot, and with `--config`
+`.col`'s physical hash, the catalog, every snapshot (the checks' definitions in
+force, which it reads from the log, included), and with `--config`
 each check's saved state in the newest snapshot (older snapshots' are
 framed by the codec and covered by the chain hash; without `--config` the
 newest's are only framed too, and the output says so), and changes

@@ -472,7 +472,8 @@ Recovery (ADR 0038, 0042) reads the hot tail twice (the newest closed
 segment and the active one), checks every older segment against the
 manifest without reading it, repairs the medium once nothing can refuse it
 any more, and only then writes: first what replay owes the audit and
-retention, then the missing facts, then this start's configs, then a
+retention, then the missing facts, then the scrapers' config, the definitions
+not held and the `ConfigApplied`, each only if there is something to say, then a
 `DeliveryRestored` if a delivery problem is open and nothing is owed, with no
 roll (`TimeSeriesStore.__init__`, in this order).
 `gregoreo verify` reads everything a start skips, read-only, beside `ingest`:
@@ -488,7 +489,8 @@ flowchart LR
   live --> settle[settle the checks, audit catch-up, a RetentionForced's deletes, evict past the TTL]:::command
   settle --> missing{{"a quarantined check with no fact in force at its L, also one that raised in warm-up or did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
   missing --> scrapersconfig[ScrapersConfigApplied, if the scrapers' config changed]:::event
-  scrapersconfig --> config[ConfigApplied, if the identities changed or something must close]:::event
+  scrapersconfig --> defined[CheckDefined, for each configured check whose definition is not held]:::event
+  defined --> config[ConfigApplied, if the identities changed or something must close]:::event
   config --> restored{{"nothing owed and a delivery problem open → append DeliveryRestored; no roll"}}:::policy
   operator([operator]):::actor --> verify[gregoreo verify: the full read, read-only, every segment, chain, .col hash, catalog, snapshots]:::command
   verify --> verdict{{"0 checks out; 65 a mismatch naming the segment; the log moved under it → read again"}}:::policy
@@ -541,13 +543,21 @@ That the oldest notification owed is overdue is none either: `query`'s own
 `OwedWatch` judges it, as the gateway's does for `/status` (section 8), and
 only the status page and the stream say it (ADR 0084).
 
+The rule of a check comes from the facts as well: the `Explorer` keeps the
+definition of each `CheckDefined` by identity, those of changed and removed
+checks included, and `query` takes no config (ADR 0085). A definition of other
+semantics is shown and not `interpreted`: no rule, threshold or diagram is
+derived from it. A `CheckDefined` changes no state in the `ShardView`: a check is
+listed once a `ConfigApplied` names it.
+
 ```mermaid
 flowchart LR
   facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailed · DeliveryRestored · ScrapingLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted · CheckDefined]:::event --> auditlog[audit.log, written by ingest]:::aggregate
   auditlog --> follower[AuditFollower: whole writes, by offset, read-only]:::read
   second{{"second look: damage believed when seen again at the same place, then problem; an OSError never (a doubt, retried every poll)"}}:::policy --> follower
   follower --> view[ShardView: checks live, quarantined, dead; episodes; deliveries; Owed; Problems; timeline]:::read
-  view --> explorer[Explorer: the view, plus the definitions in the audit]:::read
+  view --> explorer[Explorer: the view, plus each CheckDefined's definition by identity]:::read
+  semantics{{"interpreted: a definition of other semantics → shown as stored, no rule derived from it"}}:::policy --> explorer
   wal[WAL: segments + catalog]:::aggregate --> logf[LogFollower: active segment and catalog, by offset, read-only]:::read
   logf --> cache[SeriesCache: hot tail in memory, older segments in an LRU]:::read
   doubt{{"a series poll in doubt → a chart says the last poll could not read the log, not no series; a held series answers with a note"}}:::policy --> cache

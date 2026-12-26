@@ -283,6 +283,20 @@ recorded. A gotcha that spans packages stays in the root
   `DefinitionsInForce` in `gregoreo/facts/domain/definitions_in_force.py`,
   `tests/test_definitions_recorded.py`.
 
+### A check that comes back is defined again, with the same bytes
+
+- **You might expect:** one `CheckDefined` for each identity, ever.
+- **What happens:** `ingest` holds the definitions in force only. A `ConfigApplied` that leaves a
+  check out forgets its definition. So does a roll, for one that no config lists yet: a crash fell
+  between the `CheckDefined` and its `ConfigApplied`. The start that lists the check writes the
+  definition again, so the audit can hold it twice, at two LSNs.
+- **Why:** a snapshot holds what its config lists. A definition kept in memory alone would go with
+  its segment at retention, and the config would then list a check that nothing defines (ADR
+  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)).
+- **Where:** `DefinitionsInForce` in `gregoreo/facts/domain/definitions_in_force.py`,
+  `HeldDefinitions` in `gregoreo/ingest/application/definitions.py`,
+  `tests/test_definitions_recorded.py`.
+
 ### A delivery that is owed can be refused, and stays owed
 
 - **You might expect:** a delivery the port's page allows to be recorded, or the notification

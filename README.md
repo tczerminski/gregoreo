@@ -182,8 +182,9 @@ uv run python -m gregoreo ingest --config config --data data --socket run/port
 uv run python -m gregoreo gateway --socket run/port   # in a second terminal
 ```
 
-`ingest` writes the log and runs the checks. It listens on the Unix socket `run/port`
-only. `gateway` takes the HTTP of the senders and prints
+`ingest` writes the log and runs the checks. It reads them from `config` at its start and
+writes each one's definition to the log. It listens on the Unix socket `run/port` only.
+`gateway` takes the HTTP of the senders and prints
 `gregoreo listening on 127.0.0.1:8428`. In a third terminal, send one sample above the
 threshold and ask for the status:
 
@@ -204,7 +205,7 @@ first, and with 503 and `"degraded"` once the oldest one has waited for 60 secon
   "problems": [],
   "owed": {
     "count": 1,
-    "oldest_lsn": 267,
+    "oldest_lsn": 451,
     "waited_seconds": 4
   }
 }
@@ -242,31 +243,33 @@ uv run python -m gregoreo explain cpu_high --data data
 ```
 
 ```
-check cpu_high (live), audit read to LSN 390
-e3b0c44298fc1c14  {}  opened at LSN 267 by sample, open
+check cpu_high (live), audit read to LSN 574
+e3b0c44298fc1c14  {}  opened at LSN 451 by sample, open
 ```
 
 Each line is an alert (an *episode*): its group's key, its group, what
-opened it. Explain one, with the check's definition from the log:
+opened it. Explain one. The rule that decided it comes from the log too, so no
+config is given, and it is still told after the check was changed or removed
+([ADR 0085](docs/adr/0085-a-checks-definition-is-a-fact.md)):
 
 ```sh
 uv run python -m gregoreo explain cpu_high --data data --group e3b0c44298fc1c14
 ```
 
 ```
-alert cpu_high{}, opened at LSN 267, open
+alert cpu_high{}, opened at LSN 451, open
 identity    cpu_high@8b615c7d2c33f3ed
 group key   e3b0c44298fc1c14
-audit       read to LSN 390
-opened      LSN 267, data time 2026-12-25T10:53:44.000Z, by sample cpu{host="a"} = 0.95
+audit       read to LSN 574
+opened      LSN 451, data time 2026-12-25T10:53:44.000Z, by sample cpu{host="a"} = 0.95
             under cpu_high@8b615c7d2c33f3ed: {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 closed      not yet
 definitions
   cpu_high@8b615c7d2c33f3ed  {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 facts
-  LSN 267  transition (cause)  data time 2026-12-25T10:53:44.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1798196024000}] drop=null
+  LSN 451  transition (cause)  data time 2026-12-25T10:53:44.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1798196024000}] drop=null
 deliveries
-  LSN 390  wall time 2026-12-25T10:53:51.204Z  journal via journal to journal.jsonl for the decision at LSN 267 (firing)
+  LSN 574  wall time 2026-12-25T10:53:51.204Z  journal via journal to journal.jsonl for the decision at LSN 451 (firing)
 pending     recorded from the next release
 ```
 

@@ -571,7 +571,9 @@ root [gotchas](../../../docs/gotchas.md).
   [0082](../../../docs/adr/0082-delivered-names-its-notifications.md)) the snapshot is
   version 7 and the audit format 2. Since a check's definition is a fact (ADR
   [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)) the snapshot is
-  version 8, as it holds the definitions in force, and the audit format is 3.
+  version 8, as it holds the definitions in force, and the audit format is 3. Where the
+  audit's number is an older one too, the start names that and not the snapshot's, as it reads
+  it first ("An older data directory is refused by the audit's format number", above).
 - **What to do:** start such a shard from an empty data directory.
 - **Where:** `snapshot_codec._VERSION`, ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("Older logs are refused").
