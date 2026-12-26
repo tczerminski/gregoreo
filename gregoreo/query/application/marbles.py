@@ -193,7 +193,8 @@ def decisions_of(check_answer: CheckAnswer, group_key: str) -> dict[int, Decisio
 
 EXPECTED = {"open": "FIRE", "resolve": "OK"}
 """The phase a diagram's edge column must reach, as the audit recorded the
-edge: else the diagram is not drawn (`diagrams`)."""
+edge: else the diagram is not drawn (`diagrams`, which also takes RESOLV at an
+opening that a config made)."""
 
 
 def diagrams(
@@ -445,10 +446,15 @@ def diagrams(
         # the wait reaches it later, or not at all; so does one of a series that
         # was not firing when a config opened the alert for another (such an
         # opening names no series).
-        if columns[edge]["phase"] != EXPECTED[name]:
+        # A config opens an alert for a series that is on by its version, and one
+        # that waits to resolve is on too: RESOLVING is then the audit's phase.
+        reached = columns[edge]["phase"]
+        resolving = decision["cause"] == "config" and reached == "RESOLV"
+        if reached != EXPECTED[name] and not resolving:
             out.append(
-                f'<p class="none" data-empty="">no {said} diagram: samples read start'
-                " after its wait, or another series of the group decided it</p>"
+                f'<p class="none" data-empty="">no {said} diagram: the samples folded do not'
+                " reach it (they may start after its wait began, or another series of the"
+                " group may have decided it)</p>"
             )
             continue
         figures: list[str] = []
