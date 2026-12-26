@@ -36,6 +36,7 @@ from tests.audit_entries import (
     resolved,
     running,
 )
+from tests.uncollected import uncollected
 
 TWO = (running(1), firing(2), firing(3, group=DB))
 
@@ -168,6 +169,7 @@ def _long(count: int) -> ShardView:
     return fold(running(1), firing(2), *changes)
 
 
+@uncollected()
 def _instructions(call: Callable[[], object]) -> int:
     """The bytecode instructions `call` takes in the thread that calls it. The events are of
     the whole interpreter, so those of a thread another test left running are passed over."""

@@ -32,6 +32,7 @@ from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from tests.definitions_kept import Kept
 from tests.stores import holds, open_test_store
+from tests.uncollected import uncollected
 
 SIZES = (100, 200, 300)
 WATCHED, OTHER = {"job": "api"}, {"__name__": "watched_by_none"}
@@ -151,6 +152,7 @@ def counted() -> Iterator[Callable[[Callable[[], object]], int]]:
         nonlocal steps
         steps += 1
 
+    @uncollected()
     def _count(act: Callable[[], object]) -> int:
         nonlocal steps
         steps = 0

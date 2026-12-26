@@ -1096,3 +1096,19 @@ test here, and to the Rust port, which is tested against this version.
   do the work, and subtract. `traced_peak` does that, and leaves a run that
   was tracing still tracing.
 - **Where:** `tests/traced_memory.py` and its callers.
+
+### A count of steps also counts what the garbage collector runs
+
+- **You might expect:** the number of steps the interpreter takes in a piece of
+  work, by `sys.monitoring`, is the same at each run, unlike a time.
+- **What happens instead:** a collection that comes due during the work runs
+  finalisers and the callbacks of weak references, and their steps are counted
+  too. The garbage is that of earlier tests of the same worker. `tests/stores.py`
+  keeps its stores in two `WeakKeyDictionary`s, so each dead store costs two
+  steps; what one test file left, collected at once, took 30,000.
+- **How it shows:** a bound on operations fails in one full run and never alone.
+  `test_a_start_costs_each_check_the_same_however_many_there_are` was off by
+  1,032 where 1,000 is allowed, and a start itself is off by about 120.
+- **Rule:** hold the collector off while anything is counted, with
+  `uncollected`. Don't widen the bound: it would hide what it is there to find.
+- **Where:** `tests/uncollected.py` and its callers.
