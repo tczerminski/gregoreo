@@ -16,8 +16,8 @@ from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.medium_tools import segment_start, segments
 from tests.stores import copied, holds, locked_reader
 
 type InForce = dict[str, Recorded[CheckDefined]]
@@ -56,7 +56,7 @@ class Kept:
             _, replay = log.recover()
             first = log.first_snapshot()
             events = list(replay)
-            heads = [base_of(name) for name in medium.names() if name.startswith("wal/")]
+            heads = [segment_start(name) for name in segments(medium)]
             return cls(first, sorted(heads), events, list(log.read_audit()))
         finally:
             log.close()
