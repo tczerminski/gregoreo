@@ -1012,6 +1012,69 @@ def test_a_removal_of_another_version_leaves_the_one_that_runs() -> None:
     assert [episode.version for episode in view.open_alerts()] == ["v2"]
 
 
+OLD, RUNS = (identity.rpartition("@")[2] for identity in (CPU_90_IDENTITY, CPU_80_IDENTITY))
+
+
+def test_a_removal_of_the_version_before_closes_the_alert_that_was_still_its_own() -> None:
+    """No closing of it is in the audit beside the definition of the version that runs, so what
+    ended its alert is the removal, and not the definition before."""
+    view = fold(
+        defined(3, CPU_90),
+        firing(7, "cpu_high", OLD),
+        defined(12, CPU_80),
+        firing(13, "cpu_high", RUNS, DB),
+        removed(15, "cpu_high", OLD),
+    )
+    [other, episode] = sorted(view.episodes("cpu_high"), key=lambda one: -one.opening_lsn)
+    assert (episode.closing_lsn, episode.closed_by) == (15, "removed")
+    assert episode.facts[-1] == removed(15, "cpu_high", OLD)
+    assert (other.closing_lsn, other.closed_by) == (None, None)
+    assert view.open_alerts() == [other]
+    assert view.check_facts("cpu_high") == (
+        defined(3, CPU_90),
+        defined(12, CPU_80),
+        removed(15, "cpu_high", OLD),
+    )
+    assert view.checks()["cpu_high"].periods == ((3, None),)
+
+
+def test_a_removal_of_the_version_before_leaves_what_a_definition_closed() -> None:
+    view = fold(
+        defined(3, CPU_90),
+        firing(7, "cpu_high", OLD),
+        defined(12, CPU_80),
+        removed(12, "cpu_high", OLD),
+        removed(15, "cpu_high", OLD),
+    )
+    [episode] = view.episodes("cpu_high")
+    assert (episode.closing_lsn, episode.closed_by) == (12, "defined")
+    assert removed(15, "cpu_high", OLD) not in episode.facts
+    # The closing is no fact of the check, and the removal is one.
+    assert view.check_facts("cpu_high")[-1] == removed(15, "cpu_high", OLD)
+    summary = view.checks()["cpu_high"]
+    assert (summary.section, summary.live_identity) == ("live", CPU_80_IDENTITY)
+
+
+@pytest.mark.parametrize("closed", [True, False], ids=["closed before", "never closed"])
+def test_a_removal_of_the_version_before_leaves_the_quarantine_of_the_one_that_runs(
+    *, closed: bool
+) -> None:
+    closing = [removed(12, "cpu_high", OLD)] if closed else []
+    view = fold(
+        defined(3, CPU_90),
+        defined(12, CPU_80),
+        *closing,
+        firing(13, "cpu_high", RUNS),
+        quarantined(14, CPU_80_IDENTITY),
+        removed(15, "cpu_high", OLD),
+    )
+    assert [problem.subject for problem in view.problems()] == [CPU_80_IDENTITY]
+    summary = view.checks()["cpu_high"]
+    assert (summary.section, summary.live_identity) == ("quarantined", CPU_80_IDENTITY)
+    assert [episode.version for episode in view.open_alerts()] == [RUNS]
+    assert view.check_facts("cpu_high")[-1] == removed(15, "cpu_high", OLD)
+
+
 def test_a_definition_written_again_while_its_check_runs_is_no_second_fact() -> None:
     view = fold(defined(1), config(2, UP_IDENTITY), defined(5, at=AT + 9), config(6, UP_IDENTITY))
     assert view.check_facts("up") == (defined(1),)

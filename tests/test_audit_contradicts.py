@@ -9,12 +9,21 @@ of any damage, and exits with 65 and the audit's name.
 import itertools
 import os
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from gregoreo.__main__ import main
-from gregoreo.facts.domain.audit import AuditEntry, CheckRemovedEntry
+from gregoreo.facts.domain import DropReason, SeriesId
+from gregoreo.facts.domain.audit import (
+    AuditEntry,
+    CheckRemovedEntry,
+    DropCause,
+    OperatorDropEntry,
+    TransitionEntry,
+    TTLDropEntry,
+)
 from gregoreo.facts.domain.checks.base import Cause
 from gregoreo.facts.domain.checks.definition import CheckRemoved
 from gregoreo.facts.domain.owed import Owed, audited
@@ -25,8 +34,8 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from tests.answering_port import AnsweringPort, Said, ack
-from tests.audit_entries import config, defined, firing, phase, removed
-from tests.check_facts import CPU_80, CPU_80_IDENTITY, CPU_90, CPU_90_IDENTITY, UP_IDENTITY
+from tests.audit_entries import DB, WEB, config, defined, firing, phase, removed, resolved
+from tests.check_facts import CPU_80, CPU_80_IDENTITY, CPU_90, CPU_90_IDENTITY, UP, UP_IDENTITY
 from tests.check_lives import MINUTE, Shard
 from tests.deliver_runs import NEWS, arguments, assert_journaled, config_in, written
 from tests.explain_store import WALL, Receipts
@@ -135,6 +144,76 @@ def test_a_removal_alone_at_its_lsn_is_a_fact_and_one_after_a_definition_is_its_
         ("CheckRemovedEntry", removed_at),
     ]
     assert removed_at > second_at
+
+
+def _caused() -> dict[AuditEntry | None, list[AuditEntry]]:
+    """The model: what each fact may decide at its LSN, in the audit's order. None is a sample,
+    which the audit does not hold. The versions of `cpu_high` sort 80 before 90, and both before
+    `up`; of one version, the hosts sort db before web."""
+    old, runs = (name.rpartition("@")[2] for name in (CPU_90_IDENTITY, CPU_80_IDENTITY))
+    up = UP_IDENTITY.rpartition("@")[2]
+    closings = [_at(1, identity) for identity in (CPU_80_IDENTITY, CPU_90_IDENTITY, UP_IDENTITY)]
+    of_80: list[AuditEntry] = [
+        firing(1, "cpu_high", runs, DB, Cause.CONFIG),
+        _announced(1, CPU_80_IDENTITY),
+    ]
+    of_90, of_up = _announced(1, CPU_90_IDENTITY), _announced(1, UP_IDENTITY)
+
+    def _drops(reason: DropReason) -> list[AuditEntry]:
+        operator = resolved(1, "cpu_high", old, cause=Cause.SERIES_DROPPED)
+        cause = DropCause(reason, "gone" if reason is DropReason.OPERATOR else "", WEB)
+        return [phase(1, "cpu_high", old, dropped=reason), replace(operator, drop=cause)]
+
+    return {
+        None: [
+            phase(1, "cpu_high", old),
+            firing(1, "cpu_high", old),
+            phase(1, "up", up),
+            firing(1, "up", up),
+        ],
+        defined(1, CPU_80): [closings[1], *of_80],
+        defined(1, CPU_90): [closings[0], of_90],
+        defined(1, UP): [of_up],
+        config(1): [*closings, *of_80, of_90, of_up],
+        OperatorDropEntry(1, 10, "gone", (WEB,)): _drops(DropReason.OPERATOR),
+        OperatorDropEntry(1, 10, "", (WEB,)): [],
+        TTLDropEntry(1, 10, 1, SeriesId(4), SeriesId(4)): _drops(DropReason.TTL),
+        **{removal: [] for removal in closings},
+    }
+
+
+def test_the_order_of_the_audit_is_the_one_of_a_small_model() -> None:
+    """Every sequence of up to three entries at one LSN: the scanner takes a fact with some of
+    what it may decide, in order, and refuses the rest. An alert that a sample moved comes right
+    after its series' phase."""
+    caused = _caused()
+    allowed: set[tuple[AuditEntry, ...]] = set()
+    for fact, decided in caused.items():
+        head = () if fact is None else (fact,)
+        for count in range(4 - len(head)):
+            for some in itertools.combinations(decided, count):
+                moved = [i for i, entry in enumerate(some) if isinstance(entry, TransitionEntry)]
+                if fact is None and any(
+                    i == 0 or some[i - 1] is not decided[decided.index(some[i]) - 1] for i in moved
+                ):
+                    continue
+                allowed.add(head + some)
+    allowed.remove(())
+
+    entries = list({entry: None for of in caused.values() for entry in of} | dict.fromkeys(caused))
+    given = [entry for entry in entries if entry is not None]
+    assert len(given) == 22
+    taken: set[tuple[AuditEntry, ...]] = set()
+    for count in (1, 2, 3):
+        for some in itertools.product(given, repeat=count):
+            try:
+                read = _read(*some)
+            except WALCorrupted:
+                continue
+            assert tuple(read) == some
+            taken.add(some)
+    assert taken - allowed == set()
+    assert allowed - taken == set()
 
 
 @pytest.mark.parametrize(
