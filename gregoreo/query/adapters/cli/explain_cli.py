@@ -29,6 +29,7 @@ from gregoreo.query.application.evidence import (
     Opened,
     QuarantinedSince,
 )
+from gregoreo.query.application.fact_text import value_text
 from gregoreo.query.application.facts import CheckDefinedRow, Difference, LabelsObject
 from gregoreo.query.domain.episodes import group_key
 
@@ -149,7 +150,7 @@ def episode(answer: EvidenceAnswer) -> str:
         if side["inputs"]:
             text += " " + ", ".join(samples)
         if "drop" in side and (drop := side["drop"]) is not None:
-            text += f" ({drop['reason']}: {_inline(drop['note'])})"
+            text += f" ({drop['reason']}: {value_text(drop['note'])})"
         return text
 
     def _field(name: str, value: str) -> str:
@@ -159,7 +160,7 @@ def episode(answer: EvidenceAnswer) -> str:
         # A note alone says why there is no definition; beside one, why it is not
         # interpreted (evidence.py).
         definition, note = entry["definition"], entry["note"]
-        said = [] if definition is None else [_inline(definition)]
+        said = [] if definition is None else [value_text(definition)]
         return "  ".join(said if note is None else [*said, note])
 
     def _under(identity: str) -> str:
@@ -178,7 +179,7 @@ def episode(answer: EvidenceAnswer) -> str:
 
     def _fact_line(row: EpisodeFact) -> str:
         rest = " ".join(
-            f"{key}={_inline(value)}" for key, value in row.items() if key not in _HEADER
+            f"{key}={value_text(value)}" for key, value in row.items() if key not in _HEADER
         )
         head = _step(row, row["kind"])
         return f"{head}  {rest}" if rest else head
@@ -250,7 +251,7 @@ def defined_line(row: CheckDefinedRow) -> str:
     recorded), `absent` for a key one definition doesn't have."""
 
     def _side(difference: Difference, side: Literal["before", "after"]) -> str:
-        return "absent" if difference["absent"] == side else _inline(difference[side])
+        return "absent" if difference["absent"] == side else value_text(difference[side])
 
     change = row["change"]
     said = f"check defined {row['identity']}"
@@ -295,7 +296,3 @@ def _time(at: int, clock: str | None) -> str:
     except OverflowError, ValueError, OSError:
         iso = f"{at} ms"
     return f"{clock} time {iso}"
-
-
-def _inline(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(", ", ": "))

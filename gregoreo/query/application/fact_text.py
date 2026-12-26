@@ -10,6 +10,8 @@ and LSN, for a fact a later release adds; a later release adds its words
 with the kind, in the same change.
 """
 
+import json
+
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.evidence import (
     DeliveryRow,
@@ -90,13 +92,20 @@ def receiver_words(row: DeliveredReceipt | EpisodeDelivery) -> list[str]:
     return said if said or row["reference"] else ["to nobody"]
 
 
+def value_text(value: object) -> str:
+    """A definition's value as JSON, in one line: what the definition holds. A Python value's
+    own text says None for null, and does not tell "5" from 5."""
+    return json.dumps(value, ensure_ascii=False)
+
+
 def changes(row: CheckDefinedRow) -> list[str]:
     """What a definition changed, a key each, or that it defined the check again. A key is
     in words: on a page `resolve_debounce` reads as code."""
     said = []
     change = row["change"]
     for diff in (None if change is None else change["difference"]) or ():
-        text = f"{diff['key'].replace('_', ' ')} {diff['before']} → {diff['after']}"
+        key = diff["key"].replace("_", " ")
+        text = f"{key} {value_text(diff['before'])} → {value_text(diff['after'])}"
         said.append(text if diff["absent"] is None else f"{text} (absent {diff['absent']})")
     return [*said, "defined again"] if row["again"] else said
 
