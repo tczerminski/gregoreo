@@ -520,7 +520,7 @@ def lead_window(evidence: EvidenceAnswer, chart: ChartAnswer) -> tuple[int, int]
 
     Why: the chart reaches back one debounce's span before the opening, so a
     `Duration` debounce's window starts one sample into the wait, and the
-    diagram must start at the sample before it (marbles.py, `_start`).
+    diagram must start at the sample before it (marble_fold.py, `_start`).
     Options were widening the chart's own window (its answer, an API, would
     change for the diagram's sake) or reading this one more window for the
     page (this): one more read of the same size, and a diagram whose wait

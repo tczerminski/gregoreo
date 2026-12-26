@@ -128,8 +128,8 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   says firing, and the section says "no opening diagram" instead.
 - **Why:** a replay from the first sample reads the series' whole history
   for every page view.
-- **Where:** `fold`, `_start` and `diagrams` (the honesty guard) in
-  `gregoreo/query/application/marbles.py`.
+- **Where:** `fold` in `gregoreo/query/application/marble_fold.py`, `diagrams`
+  (the honesty guard) in `gregoreo/query/application/marbles.py`.
 
 ### A marble diagram may end at its edge
 

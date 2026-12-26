@@ -31,30 +31,13 @@ resolving) through the edge and a few after, at most MAX_COLUMNS, the
 middle elided as one marble that says how many it skips; a gap past the
 check's `max_gap` breaks the input line (`_stream`).
 
-The rows are the check's own machine, not a picture of it: `fold` runs the
-check's `evaluate` (the series phase machine,
-facts/domain/checks/series_phase_machine.py), built from the recorded
-definition of the version that made the edge's decision (an edit of a check
-that leaves an alert on has one version open it and another close it), over
-the chart's samples, exactly as the check folded them
-(a NaN is no sample: Check.apply drops it). A test holds them equal
-to the docs' marble engine over the series' every sample. The fold starts
-where the machine's state is known without its history: at the last
-sample at or below the threshold before an opening (between two episodes
-the phase is OK or PENDING, and such a sample leaves it OK: no window, its
-own time the last seen), or at the last one above it before a resolving
-(inside an episode the phase is FIRING or RESOLVING, and such a sample
-leaves it FIRING).
-
+The rows are the check's own machine, not a picture of it (marble_fold.py).
 The notify row is the audit's, not the fold's: the decision recorded at the
 sample's time, if any. So a diagram can't show a notification that nobody
 got, and the fold's first sample, whose own decision the fold can't see the
 cause of, needs no rule of its own. The samples after the edge are drawn
 only while the edge's version decided them, for the fold is that version's
 (`diagrams`): past an edit of the check it would tell what did not happen.
-Options were a replay from the series' first sample (a read of its whole
-history for every page) or seeding the fold from the facts (they record
-the edges, not the window's count in between).
 
 Decisions link to their facts (`#d-LSN`, on the episode's page, or on the
 neighbour episode's for a decision before or after it) and every marble
@@ -68,18 +51,15 @@ import bisect
 import itertools
 import math
 from collections.abc import Collection, Mapping, Sequence
-from typing import NamedTuple, NotRequired, TypedDict
+from typing import NamedTuple
 
 from gregoreo.facts.domain.checks.check import Check
-from gregoreo.facts.domain.checks.debounce import Debounce, Duration, Samples
 from gregoreo.facts.domain.checks.phases import SeriesPhase
-from gregoreo.facts.domain.checks.series_state import SeriesState
-from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.chart import Point
 from gregoreo.query.application.definitions import interpreted, why_not_interpreted
 from gregoreo.query.application.evidence import CheckAnswer, Closed, EvidenceAnswer, Opened
-from gregoreo.query.application.facts import Number
+from gregoreo.query.application.marble_fold import PHASES, Column, fold
 from gregoreo.query.application.page_parts import alert_href, icon
 from gregoreo.query.application.svg import (
     BACKGROUND,
@@ -121,14 +101,6 @@ LABELS = 80
 SLOT = 52
 """One column's width: a value's text, four or five characters at FONT."""
 
-PHASES = {
-    SeriesPhase.OK: "OK",
-    SeriesPhase.PENDING: "PEND",
-    SeriesPhase.FIRING: "FIRE",
-    SeriesPhase.RESOLVING: "RESOLV",
-}
-"""Each phase by its code in the docs' notation (tests/marble.py)."""
-
 WORDS = {code: phase.value for phase, code in PHASES.items()}
 """Each phase code's domain word: `SeriesPhase`'s value (`PEND`: pending)."""
 
@@ -143,40 +115,6 @@ in the destination's colour, as the strips hatch it; the glyph says it
 without colour."""
 
 NOTIFY_COLOURS = {"●": RED, "○": GREEN, "✗": PROBLEM, ".": MUTED}
-
-
-class Column(TypedDict):
-    """One sample's column of a diagram (`fold`): `lsn` and `href`, the
-    decision it links to, added once the decisions are known (`diagrams`)."""
-
-    t: int
-    value: str
-    above: bool
-    count: str
-    phase: str
-    notify: str
-    lsn: NotRequired[int | None]
-    href: NotRequired[str | None]
-
-
-def machine(definition: Check.Definition) -> Check:
-    """The check a recorded definition describes."""
-
-    def _debounce(described: Check.DurationObject | Check.SamplesObject | None) -> Debounce | None:
-        if described is None:
-            return None
-        if "ms" in described:
-            return Duration(described["ms"])
-        return Samples(described["samples"])
-
-    return Check(
-        definition["name"],
-        definition["matcher"],
-        definition["threshold"],
-        _debounce(definition["debounce"]),
-        _debounce(definition["resolve_debounce"]),
-        definition["max_gap"],
-    )
 
 
 def spec_parts(definition: Check.Definition) -> list[str]:
@@ -203,51 +141,6 @@ def spec_parts(definition: Check.Definition) -> list[str]:
     ]
     parts += [f"max_gap {gap}ms" for gap in [definition["max_gap"]] if gap]
     return parts
-
-
-def _value(raw: Number) -> float:
-    """A chart point's value as a float: a number, or "NaN", "+Inf", "-Inf"."""
-    return float(raw)
-
-
-def fold(check: Check, points: Sequence[Point], first: int, phase: SeriesPhase) -> list[Column]:
-    """The check folded over `points[first:]` (the chart's [t, value]), from a
-    state in `phase` with no window: a column per sample, as
-    `Check.apply` and the docs' engine make them."""
-
-    def _column(
-        before: SeriesState.Variant, state: SeriesState.Variant, t: int, raw: Number
-    ) -> Column:
-        """One sample's column: the state after it and the decision it made, sent or not."""
-        value = _value(raw)
-        was, now = before.firing, state.firing
-        return {
-            "t": t,
-            "value": raw if isinstance(raw, str) else repr(value),
-            "above": value > check.threshold,
-            "count": (
-                str(state.window.count)
-                if isinstance(state, SeriesState.Pending | SeriesState.Resolving)
-                else "."
-            ),
-            "phase": PHASES[state.phase],
-            "notify": "●" if now and not was else "○" if was and not now else ".",
-        }
-
-    # FIRING is entered by a sample, so its state names one: the fold's first
-    # point stands in. Its value is never read: the gap rule measures only a
-    # running window, and out of OK or FIRING a sample opens a new one.
-    state: SeriesState.Variant = (
-        SeriesState.OK() if phase is SeriesPhase.OK else SeriesState.Firing(points[first][0])
-    )
-    out: list[Column] = []
-    for t, raw in points[first:]:
-        value = _value(raw)
-        before = state
-        if not math.isnan(value):
-            state = check.evaluate(state, Sample(t, value))
-        out.append(_column(before, state, t, raw))
-    return out
 
 
 def window(columns: list[Column], edge: int, most: int) -> tuple[list[int], int]:
@@ -324,7 +217,7 @@ def diagrams(
     PEND where the audit says FIRING. Such a diagram would contradict the
     page's own facts, so it is not drawn, and the section says why. Options
     were drawing it anyway (a picture that disagrees with the audit) or
-    seeding the fold from the facts (the module docstring: they hold the
+    seeding the fold from the facts (marble_fold.py: they hold the
     edges, not the count in between).
 
     One rule for what follows the edge: no sample is drawn that another version
@@ -352,18 +245,6 @@ def diagrams(
         if definition is None or not points:
             return "no threshold definition recorded, or no samples"
         return definition
-
-    def _start(at: int, threshold: float, *, above: bool) -> int:
-        """The index of the last sample before data time `at` with a finite value on
-        the `above` side of the threshold: where the fold's state is known (the
-        module docstring). 0 when there is none: the chart's first sample, in
-        the phase the series had when its data began (OK)."""
-        found = [
-            i
-            for i, (t, raw) in enumerate(points)
-            if t < at and not math.isnan(_value(raw)) and (_value(raw) > threshold) == above
-        ]
-        return found[-1] if found else 0
 
     # The edge's values, its version's definition among them, and the layout's
     # are passed: the loops below rebind them per diagram.
@@ -469,7 +350,7 @@ def diagrams(
         lsn = column["lsn"]
         fill = RED if column["above"] else MUTED
         # On the marble, four significant digits; the whole value is in its tooltip.
-        shown = f"{_value(column['value']):.4g}"
+        shown = f"{float(column['value']):.4g}"
         tip = f"{iso_time(column['t'])} data · value {column['value']} · {WORDS[column['phase']]}"
         tip += f" · count {column['count']}" if column["count"] != "." else ""
         tip += f" · LSN {lsn} decision {column['notify']}" if lsn is not None else ""
@@ -521,11 +402,11 @@ def diagrams(
             if row["kind"] == "transition" and row["cause"] == "config" and row["at"] is not None
         }
     )
-    edges: list[tuple[str, Opened | Closed, int, bool, SeriesPhase, str]] = [
-        ("open", opened, opened["at"], False, SeriesPhase.OK, "firing")
+    edges: list[tuple[str, Opened | Closed, int, SeriesPhase, str]] = [
+        ("open", opened, opened["at"], SeriesPhase.OK, "firing")
     ]
     if closed is not None and closed["clock"] == "data" and closed["at"] is not None:
-        edges.append(("resolve", closed, closed["at"], True, SeriesPhase.FIRING, "ok"))
+        edges.append(("resolve", closed, closed["at"], SeriesPhase.FIRING, "ok"))
     rules = [_rule(decision["identity"]) for _, decision, *_ in edges]
     # A reason that holds for every edge is said once, for the section.
     if isinstance(rules[0], str) and all(rule == rules[0] for rule in rules):
@@ -534,15 +415,14 @@ def diagrams(
     # by side where the screen holds both (shard.css, `.columns`).
     out: list[str] = []
     drawn: list[str] = []
-    for (name, decision, at, side, phase, after), rule in zip(edges, rules, strict=True):
+    for (name, decision, at, phase, after), rule in zip(edges, rules, strict=True):
         said = "opening" if name == "open" else "resolving"
         if isinstance(rule, str):
             out.append(f'<p class="none" data-empty="">no {said} diagram: {esc(rule)}</p>')
             continue
-        check = machine(rule)
         last = next((t for lsn, t in changes if lsn > decision["lsn"]), math.inf)
         columns: list[Column] = []
-        for column in fold(check, points, _start(at, check.threshold, above=side), phase):
+        for column in fold(rule, points, at, phase):
             lsn, mark, href = told.get(column["t"], (None, ".", None))
             if column["t"] > at and (column["t"] > last or column["notify"] != mark):
                 break
