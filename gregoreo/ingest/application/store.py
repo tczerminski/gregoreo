@@ -917,8 +917,8 @@ class TimeSeriesStore:
         else:
             # A definition the audit lacks gets its quarantine first (see "The missing fact"
             # below). It is in force, unless the audit lost more than its last write. Then a
-            # version that ended may get one too: harmless, as this start has the check in its
-            # config and defines that version again.
+            # version that ended may get one too, and this start defines that version again.
+            # Cut before that, with the check then gone, `query` alone lists the problem on.
             _write_missing(f.event.identity for f in facts if isinstance(f.event, CheckDefined))
             self._audit(facts, [n for n in decided if n.lsn > audited_to])
         # A RetentionForced is written before its segment is deleted, so a
