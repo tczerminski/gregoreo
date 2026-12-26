@@ -322,8 +322,9 @@ class TimeSeriesStore:
         self._routes: dict[SeriesId, tuple[Projection, ...]] = {}
 
         # docs/adr/0026, 0028. What is open per identity and alert, to close
-        # what goes and to know where an announcement starts from. Fed by the decisions kept of applied identities, live
-        # and replayed, by every Delivered, and by every closing.
+        # what goes and to know where an announcement starts from. Fed by the
+        # decisions kept of applied identities, live and replayed, by every
+        # Delivered, and by every closing.
         self._open = OpenAlerts()
         # The applied identities: those whose decisions count. The ones in force
         # (`_definitions`), but none while a replay is before the snapshot it takes
