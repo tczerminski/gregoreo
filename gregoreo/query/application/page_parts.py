@@ -165,10 +165,9 @@ def fact_id(lsn: int, index: int = 0) -> str:
     sample write's index 0 may be a lifecycle edge (PhaseEntry), which has no
     row.
 
-    Why the index: one record may hold several facts (a config change
-    writes the new version's `config_applied` and the old one's
-    `check_removed` at one LSN), and by LSN alone a page held two equal
-    ids: invalid HTML, a link reaching the first only."""
+    Why the index: one record may hold several facts (a definition and the
+    alerts that go on under it, at one LSN), and by LSN alone a page held two
+    equal ids: invalid HTML, a link reaching the first only."""
     return f"f-{lsn}-{index}"
 
 
@@ -224,14 +223,13 @@ STATE_ICONS: dict[str, str] = {
     "pending": "hourglass",
     "resolving": "timer",
     "closed": "check-check",
-    "removed": "circle-x",
-    "dead": "circle-off",
+    "removed": "circle-off",
 }
 """Each state's Lucide symbol in static/icons.svg."""
 
 KIND_ICONS: dict[str, str] = {
-    "check_removed": "circle-x",
-    "config_applied": "settings",
+    "check_defined": "settings",
+    "check_removed": "circle-off",
     "operator_drop": "scissors",
     "ttl_drop": "scissors",
     "retention_forced": "trash-2",

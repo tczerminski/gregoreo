@@ -43,7 +43,8 @@ from gregoreo.query.application.page_parts import (
     screen_text,
     time_html,
 )
-from gregoreo.query.application.strips import episode_strip, placed, version_spans
+from gregoreo.query.application.placing import placed, redefinitions
+from gregoreo.query.application.strips import episode_strip, version_spans
 from gregoreo.query.application.svg import chart_svg, defs, esc
 
 CHART_WIDTH = 800
@@ -71,17 +72,14 @@ def fitted(
     and a tail of D/2 (a second at least) past the closing; an open
     episode's ends at the newest sample the log holds (`newest`; the
     answer's end, which may reach past it, when not given). Never past the
-    answer's own window. An episode closed by a removal (no data time) keeps the
-    answer's window: there is no closing to fit to.
+    answer's own window. An episode closed in wall time (a definition, a
+    removal, a drop) keeps the answer's window: its closing is no place on this axis.
     """
     opened, closed = evidence["opened"]["at"], evidence["closed"]
     if closed is not None and closed["clock"] != "data":
         return chart["start"], chart["end"]
-    # A closing in data time has a time (a sample's), so `closed_at` is None
-    # exactly when the episode is open; `at` is typed for every closing.
-    closed_at = None if closed is None else closed["at"]
     now = chart["end"] - 1 if newest is None else newest
-    until = now if closed_at is None else closed_at
+    until = now if closed is None else closed["at"]
     lasted = until - opened
     threshold = opening_threshold(evidence)
     waits = [
@@ -134,13 +132,11 @@ def episode_page(
     page opens no stream."""
 
     def _changed_inside() -> bool:
-        """Whether a config changed the episode's version inside [start, end): the
+        """Whether a definition changed the episode's version inside [start, end): the
         only case its strip draws a version lane. Two definitions known is not
         enough (one may be the identity before the window)."""
         return any(
-            start <= t < end
-            for t, row in placed(evidence)
-            if "change" in row and row["change"]["from"] != row["change"]["to"]
+            start <= t < end for t, _ in redefinitions(placed(evidence), evidence["opened"]["lsn"])
         )
 
     def _strips() -> str:
@@ -235,11 +231,7 @@ def episode_page(
             for s, row in decided
         }
         closed = evidence["closed"]
-        until = (
-            end
-            if closed is None or closed["clock"] != "data" or closed["at"] is None
-            else closed["at"]
-        )
+        until = end if closed is None or closed["clock"] != "data" else closed["at"]
         return thresholds, markers, readouts, (evidence["opened"]["at"], until)
 
     href = alert_href(evidence["check"], evidence["group_key"], evidence["opened"]["lsn"])

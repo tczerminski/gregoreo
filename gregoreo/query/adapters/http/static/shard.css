@@ -167,7 +167,7 @@ svg.i {
    hue, only a muted outline (green said "all is well", which a closing by a
    removal or a dropped series is not). */
 .badge.st-closed { background: none; border: 1px solid var(--muted); color: var(--muted); padding: 0 5px; }
-.badge.st-removed, .badge.st-dead { background: var(--panel); color: var(--muted); }
+.badge.st-removed { background: var(--panel); color: var(--muted); }
 
 .g.st-firing, .g.st-pending { color: var(--red); }
 .g.st-ok, .g.st-resolving { color: var(--green); }

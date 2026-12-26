@@ -73,10 +73,10 @@ two read as two lines; past that, a flapping series fills the page."""
 
 def check_state(check: CheckAnswer) -> tuple[str, int]:
     """The check's state and its open alerts: quarantined while quarantined,
-    dead when no config runs it, else firing with any open, else ok."""
+    removed when no version runs, else firing with any open, else ok."""
     count = sum(1 for e in check["episodes"] if e["closed"] is None)
     section = check["section"]
-    state = section if section in ("quarantined", "dead") else "firing" if count else "ok"
+    state = section if section in ("quarantined", "removed") else "firing" if count else "ok"
     return state, count
 
 
@@ -88,21 +88,20 @@ FLAP_MIN = 3
 
 def summary(check: CheckAnswer) -> str:
     """What the check watches, in a check file's terms: `> 0.9 on temp, per
-    host`, from the definition in force, or for a removed check the one it last
-    ran under; nothing when that one is not recorded or not interpreted
+    host`, from the definition in force, or for a removed check the one it ran
+    last; nothing when that one is not recorded or not interpreted
     (definitions.py): another version's rule is not what the check watches.
 
-    It is that of the newest config that lists the check. The last identity named is
-    not it: a definition that comes back (0.9, then 0.8, then 0.9) keeps its first place."""
-    definitions = check["definitions"]
-    ran = (
-        definitions[identity]["definition"]
+    A removed check ran last what its removal names, or its newest definition. The last
+    identity named is not it: a definition that comes back (0.9, then 0.8, then 0.9) keeps
+    its first place."""
+    ended = (
+        row["identity"]
         for row in reversed(check["facts"])
-        if row["kind"] == "config_applied"
-        for identity in row["identities"]
-        if identity in definitions
+        if row["kind"] in ("check_defined", "check_removed")
     )
-    definition = interpreted(next(ran, None))
+    ran = check["live_identity"] or next(ended, None)
+    definition = interpreted(None if ran is None else check["definitions"][ran]["definition"])
     if definition is None:
         return ""
     selector = series_text(Labels.of(definition["matcher"]))
@@ -133,7 +132,7 @@ def check_page(
     left out); None where one is past its list's last page.
 
     The definitions are not paged: they grow only with this check's own
-    config versions (a changed definition is a new check, ADR 0026, so a
+    versions (a changed definition is a new check, ADR 0026, so a
     version per edit of its file), not with its history."""
 
     # The phases: the series and definitions' closures; the pages asked for,
@@ -146,9 +145,7 @@ def check_page(
         ends += [
             closed["at"]
             for e in episodes
-            if (closed := e["closed"]) is not None
-            and closed["clock"] == "data"
-            and closed["at"] is not None
+            if (closed := e["closed"]) is not None and closed["clock"] == "data"
         ]
         return max(ends)
 
@@ -200,7 +197,7 @@ def check_page(
     def _series_rows(number: int, link: str) -> str:
         """A row per series the check fired for, page `number` of them: its
         own state (firing while it has an open episode, else ok; a quarantined
-        or dead check says so on the check axis, its h1, while its strip's
+        or removed check says so on the check axis, its h1, while its strip's
         overlay ends the row's strip) and for how long (its age: from its
         last edge to `now`, in data time), whether it flaps, and its history
         strip, on the axis every row shares (from the check's first fact to the
@@ -233,7 +230,7 @@ def check_page(
     def _flapping(episodes: list[EpisodeSummary]) -> str:
         """`×N / 10 min` when the series opened FLAP_MIN or more episodes in the ten
         minutes of data time up to its last opening; an empty cell otherwise. Data
-        time: openings are decided by samples (a config's announcement carries
+        time: openings are decided by samples (a definition's announcement carries
         one too), and a backfill's ten minutes are its samples' own."""
         opened = [e["opened"]["at"] for e in episodes if e["opened"]["clock"] == "data"]
         recent = [t for t in opened if t >= max(opened, default=0) - FLAP_WINDOW]
@@ -250,7 +247,7 @@ def check_page(
         one line that opens to them all.
 
         Closed by their closing's LSN, not its time: a closing by a sample is
-        on the data clock and one by a config's removal on the wall clock, two
+        on the data clock and one by a definition or a removal on the wall clock, two
         times that do not compare; the log's order is the order they were
         decided in. Why one order across series and not each series' run: the
         list then reads as time, newest first, and a page boundary falls at one
@@ -317,9 +314,7 @@ def check_page(
         lasted = sorted(
             end["at"] - e["opened"]["at"]
             for e in closed
-            if (end := e["closed"]) is not None
-            and e["opened"]["clock"] == end["clock"] == "data"
-            and end["at"] is not None
+            if (end := e["closed"]) is not None and e["opened"]["clock"] == end["clock"] == "data"
         )
         said = " to ".join(dict.fromkeys(duration_text(ms) for ms in lasted[:1] + lasted[-1:]))
         return f'<div class="lasted">each {esc(said)}</div>' if said else ""
@@ -327,7 +322,7 @@ def check_page(
     first = (shown["facts_page"] - 1) * PAGE_ROWS
     facts = list(reversed(check["facts"]))[first : first + PAGE_ROWS]
     state, count = check_state(check)
-    runs = check["live_identity"] or "no config runs it"
+    runs = check["live_identity"] or "no version runs"
     episodes = check["episodes"]
     now = max((_last_change([e]) for e in episodes), default=0)
     now = max(newest or 0, now)
