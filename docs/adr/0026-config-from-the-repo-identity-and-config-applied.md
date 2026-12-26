@@ -12,7 +12,11 @@
   definition, which "Check definitions in ConfigApplied (or `CheckDefined`
   events ...)" below had rejected; amended 2026-12-26: the check-level
   closing is named `CheckClosing` (it was `CheckRemoved`), for a redefined
-  check closes its old version's alerts too, and nothing is removed there
+  check closes its old version's alerts too, and nothing is removed there;
+  amended 2026-12-26 by
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): the
+  pages, the answers and `explain` tell a check by its definitions and
+  removals, and show no `ConfigApplied`
 - Date: 2026-12-10
 - Refines: [0006](0006-at-least-once-delivery.md) (what is owed after a
   config change), [0017](0017-delivered-is-a-domain-event.md) (Delivered is

@@ -27,7 +27,21 @@ the terms in the [glossary](../../../docs/glossary.md).
 Every JSON answer carries `lsn`, the last audit entry folded. A chart is
 named by its episode, never by labels. Of the facts' kinds, `delivery_failed`
 and `delivery_restored` open and close the delivery problem, whose `kind` is
-`delivery_failed` too. A static file asked for by its
+`delivery_failed` too.
+
+A check is told by two kinds, each at the wall-clock time of its fact:
+
+- `check_defined`: the `identity` defined; `change`, what it did to the version that ran before
+  (`from`, `to`, `difference`: a list of `key`, `before`, `after`, `absent`; `note`), null where none
+  ran; and `again`, true where the check had this definition before it was removed;
+- `check_removed`: the `identity` removed. A version that another one replaced has no such row.
+
+A decision's `cause`, and a closed episode's, is `sample`, `defined check`, `dropped series` or
+`removed check`. A check's state is `live`, `quarantined` or `removed`. A `ConfigApplied` is in no
+answer. An alert's `facts` have `role` too
+([ADR 0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)).
+
+A static file asked for by its
 current version is sent with a year's `immutable` cache; asked without it,
 or by another version, it is sent `no-store`. Each HTML answer carries a
 Content-Security-Policy that allows only this server's own files and no

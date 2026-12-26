@@ -265,7 +265,7 @@ process. → `query/application/board_watch.py`
 
 **Bucketed strip (`row_strips.columns`, `COLUMNS`).** A row strip cut into at
 most 63 columns of whole LSNs, each drawn in the worst state of its LSNs
-(`SEVERITY`: quarantined, firing, ok, dead), neighbours of one state joined: a
+(`SEVERITY`: quarantined, firing, ok, removed), neighbours of one state joined: a
 row is at most 64 segments however long its history.
 
 **Build (compaction).** Making a `.col`'s records from a closed `.seg`, and
@@ -338,6 +338,13 @@ segment changed, lost or reordered breaks the chain. A `.col` carries its
 hash to it. Integrity, not authentication (unkeyed). Not the physical hash.
 → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md), [ADR 0040](adr/0040-compacted-segments.md)
 
+**Change of a check (`change`; `Change`).** What a definition did to the version
+that ran before it: `from` and `to`, the keys of the definition that differ,
+and a note where one of the two is not recorded. On a `check_defined` row. It is null
+where no version ran, for a check's first definition and for one *defined
+again*. → `query/application/facts.py`, `query/application/evidence.py`
+(`check_fact`)
+
 **Check (`Check`).** A projection that decides (a *deciding
 projection*): it follows the series its matcher selects, keeps a *series
 state* per series and emits alert transitions. It judges each sample in
@@ -356,7 +363,9 @@ alert of an identity a config no longer lists, at the LSN of that
 `ConfigApplied`: of a check that was removed, and of the old version of one
 that was redefined. A receiver closes whatever it holds open for it. A check
 added back later is a new check. The audit holds it as a `CheckRemovedEntry`, with the
-config's time. Not the fact *check removed*.
+config's time. The pages tell the two apart by what stands at its LSN: beside
+the definition of another version it is what that definition did, and no row
+of its own. Not the fact *check removed*.
 → [`checks/base.py`](../gregoreo/facts/domain/checks/base.py),
 [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
@@ -374,8 +383,9 @@ future Wasm plugins and the Rust port too. →
 name, its version, its whole *canonical definition*, and the writer's clock
 (`at`, evidence only). A *root fact*, with one *signature*, `reported`: no
 earlier fact makes somebody define a check. A record of its own
-(`CHECK_DEFINED`), audited whole (`CheckDefinedEntry`), never shown as a
-*fact row*. Not the same as in force: see *definition in force*. `ingest`
+(`CHECK_DEFINED`), audited whole (`CheckDefinedEntry`). The pages, the
+answers and `explain` show it as a *fact row*, `check_defined`, with the
+*change of a check* it made. Not the same as in force: see *definition in force*. `ingest`
 writes one at a start for each configured check without a *held definition*,
 before the `ConfigApplied` that lists it (`HeldDefinitions`).
 → `facts/domain/checks/definition.py`, `facts/infrastructure/check_fact_codec.py`,
@@ -413,20 +423,22 @@ pass. A draft: its open issues are its Appendix A.
 **Check removed (`CheckRemoved`).** The fact that a check was removed: its name and
 version, and the writer's clock (`at`, evidence only). Its cause has one *signature*,
 `reported`, with one *role*, `defined`: the `CheckDefined` it ends. A record of its own
-(`CHECK_REMOVED`), audited as a `CheckRemovedEntry`. The store does not write it yet: a check
-goes when a `ConfigApplied` leaves it out, which gives a *check closing*.
+(`CHECK_REMOVED`), audited as a `CheckRemovedEntry` and shown as a *fact row*,
+`check_removed`. The store does not write it yet: a check
+goes when a `ConfigApplied` leaves it out, which gives a *check closing*, and the pages
+show that one as the removal.
 → `facts/domain/checks/definition.py`, `facts/infrastructure/check_fact_codec.py`,
 [ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
 
-**Check state (`Check.State`; `live`, `quarantined`, `dead`; `removed` for a dropped version).** The
-state of a check as the pages show it: `live` (a config runs it),
-`quarantined` (a *quarantine* holds its identity: nothing decides for it),
-`dead` (a *dead check*), and `removed` for a version a config dropped
-(`CheckClosing`). An open alert of a `quarantined` check stays `firing`,
+**Check state (`Check.State`; `live`, `quarantined`, `removed`).** The
+state of a check as the pages show it: `live` (a version of it runs),
+`quarantined` (a *quarantine* holds its identity: nothing decides for it) and
+`removed` (a *removed check*). A version is in no state: another one took over,
+which is a *change of a check*. An open alert of a `quarantined` check stays `firing`,
 with a `quarantined` marker beside its check's name, never beside the
 alert's state: the quarantine is the check's state, not the alert's. `quarantined` is filled yellow, the palette's
-quarantine-only colour; `removed` and `dead` are muted. The check page's
-badge says `quarantined`, `dead`, `firing` with its count, or `ok`.
+quarantine-only colour; `removed` is muted. The check page's
+badge says `quarantined`, `removed`, `firing` with its count, or `ok`.
 → `facts/domain/checks/check.py` (`Check.State`), [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
 
 **Check type.** The rule a check follows, the `"type"` of a check's JSON
@@ -468,25 +480,22 @@ reads a clock. An operator never mixes the two. → [gregoreo/facts/docs/check-l
 episode's closing ([ADR 0067](adr/0067-facts-form-a-causal-dag.md); the
 code name stays). What closed an episode:
 the sample that moved its last firing series back to ok (`sample`), the
-drop of that series (`drop`, shown as the cause `series_dropped`), or the
+drop of that series (`drop`), a definition that gave the check another version
+(`defined`), or the
 removal of the check (`removed`). The answers carry it in the one cause
-vocabulary (`facts.cause_of_closing`); the page writes it as
-"closed by sample", "closed by dropped series" or "closed by removed
-check", the same "<fact> by <what caused it>" form as "acknowledged by
-hana". Decided: the cause reads as a noun phrase, what did the closing;
-the cause words `series_dropped` and `removed` are renamed `dropped_series`
-and `removed_check` in the answers when the page changes, so the page and
-the answers keep one word. It names
-what did the closing, not a label beside it, which is why the page does
-not write "closed · sample". → `query/domain/episodes.py`, `query/application/facts.py`
+vocabulary (`facts.cause_of_closing`): `sample`, `dropped series`,
+`defined check` and `removed check`. So `explain` reads "closed by dropped series",
+the same "<fact> by <what caused it>" form as "acknowledged by
+hana". Decided: the cause reads as a noun phrase, what did the closing,
+and is one text in the answers and on the page. → `query/domain/episodes.py`, `query/application/facts.py`
 
 **Closed episode (`closed`, `closed_by`).** An *episode* that ended: its
 badge says `closed` and its cause, `closed · <cause>`, the cause in the
 words a transition's cause already uses (`facts.cause_of_closing`):
-`closed_by` `sample` reads `sample`, `drop` reads `series_dropped`, and
-`removed` reads `removed`. A muted outline, no fill: it is past, no state
+`closed_by` `sample` reads `sample`, `drop` reads `dropped series`,
+`defined` reads `defined check` and `removed` reads `removed check`. A muted outline, no fill: it is past, no state
 that lasts, and green would say "all is well", which a closing by a
-removal or a dropped series is not. The chart's word at a decision back
+definition, a removal or a dropped series is not. The chart's word at a decision back
 to ok is `closed` too. Not "resolved", which was the pages' word alone.
 → `alert_cards.episode_badges`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
 
@@ -646,13 +655,6 @@ struct-of-arrays in an entity-component-system style, not a map of objects
 per series. Not how the Python version is written: that one is for human
 readers. → [ADR 0036](adr/0036-target-language-rust.md), amendment
 
-**Dead check.** A check name that existed once and is in no current config:
-some `ConfigApplied` listed an identity of it and the newest lists none
-(or only a fact outside any config named it). It stays listed, in the
-`dead` section, with its whole history, since the audit outlives
-retention. Not a removed *version*: a name with a newer version live is a
-live check. → `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
-
 **Dead-code whitelist (`vulture_whitelist.py`).** The names the dead-code
 gate (vulture over `gregoreo/`, in the gates) reports with no caller in
 `gregoreo/` but keeps on purpose, one `name  # reason` line each: names the
@@ -776,6 +778,11 @@ firing reads fired, firing back to ok reads closed (the episode it
 ends). A resolving to firing dot would read fired. A state word (firing, ok) names what lasts, a strip's
 segment. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
+**Defined again (`again`).** Said of a `CheckDefined` that gives a
+removed check a definition it had before. The check is the same one, by name, with a gap in its life,
+and the definition changes nothing: no version ran. → `query/domain/check_lives.py`,
+[ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
+
 **Defined checks (`DefinedChecks`; `UNDEFINED`, `DEFINED`).** The aggregate that holds which
 definition of each check's name is in force, and the name's lifecycle. A `CheckDefined`
 makes a name `DEFINED` or replaces its definition, a `CheckRemoved` makes it `UNDEFINED`
@@ -896,7 +903,7 @@ one *cause* vocabulary. → `facts/domain/audit.py`, [ADR 0067](adr/0067-facts-f
 good: by an operator (`store.drop_series(matcher, note)`) or by retention
 once it has had no sample within the TTL. It leaves the registry, every
 check and every read at the drop's LSN; alerts it held open close with
-cause `series_dropped`. Its samples stay in their segments until those are
+cause `dropped series`. Its samples stay in their segments until those are
 deleted. Its ID is never reused. → [ADR 0030](adr/0030-dropping-series.md)
 
 **Episode (`Episode`).** One alert of a check, (check name, group), from
@@ -1006,9 +1013,8 @@ those are derived, not written. Every fact but raw data is also audited.
 
 **Fact id (`page_parts.fact_id`).** A fact row's id on every page:
 `f-<lsn>-<index>`, its record's LSN and its place in that record (the
-audit's `position.index`). One record may hold several facts (a config
-change: the new version's `config_applied` and the old one's
-`check_removed`). A problem banner links to its fact's real place
+audit's `position.index`). One record may hold several facts (a definition,
+and the alerts that go on under it). A problem banner links to its fact's real place
 (`board.board_model`'s `_fact_place`: a quarantine may be index 1 or more); an alert
 card's link to the shard timeline targets index 0; the live timeline's
 trim deletes by the full id. On an alert page a decision's row is `d-<lsn>`. →
@@ -1017,10 +1023,10 @@ trim deletes by the full id. On an alert page a decision's row is `d-<lsn>`. →
 **Fact row (`FactRow`).** One fact as an answer shows it: the head every row
 has (`lsn`, `at`, `clock`, `position`, and `role` on an episode's facts),
 then `kind` and the kind's own keys, one `TypedDict` per kind
-(`TransitionRow`, `ConfigAppliedRow`, `CheckQuarantinedRow`, …), `@final`,
-in one flat union so a reader narrows a row by its keys. An episode's
-config row is `EpisodeConfigRow` (evidence.py), which always has its `change`. Built by
-`fact`, from decoded facts of the same release only.
+(`TransitionRow`, `CheckDefinedRow`, `CheckRemovedRow`, …), `@final`,
+in one flat union so a reader narrows a row by its keys. Built by
+`fact`, from decoded facts of the same release only. A `ConfigApplied` and a
+series' lifecycle edge give none (`NOT_FACT_ROWS`).
 → `query/application/facts.py`, [ADR 0068](adr/0068-types-are-checked-at-the-strictest-level.md)
 
 **Fail-stop.** What `ingest` does when the log fails at runtime (a failed
@@ -1087,7 +1093,7 @@ batch of its own.
 
 **History strip (`row_strips.row_strip`, `row_strips.shared_axis`, `strips.history_spans`).** A check's
 state by LSN (audit order, no clock): quarantined where a quarantine held
-it, firing where an alert was open, ok where a config ran it, else dead. The
+it, firing where an alert was open, ok where a version of it ran, else removed. The
 status page draws one per check row, a check's page one per series row;
 every row strip of a page shares one axis (`data-from`, `data-to`; the
 status page's to just past the checks' newest fact, so an entry of no
@@ -1358,7 +1364,7 @@ the diagram claims something the check does not do. →
 The same rows are drawn on an alert's page around each edge (its opening,
 and its resolving when a sample closed it), folded from the `evaluate` of the
 check's version that made the decision, over the chart's samples
-(`query/application/marbles.py`), and ended where a config changed the check;
+(`query/application/marbles.py`), and ended where a definition changed the check;
 `✗` there
 is a decision not sent. Each edge's diagram comes in two layouts: the wide
 one (at most 12 columns, `MAX_COLUMNS`) and the **phone diagram**
@@ -1808,8 +1814,8 @@ read model the timeline, the debugger and the lanes render, never in the
 WAL or the audit. The field and its values are renamed together when
 those answers next change, because a *role* is a position of a *cause*
 and the old values collide with *cause* and *context*. Not the
-decision's `cause` key (`sample`, `config`, `series_dropped`,
-`removed`), which says what decided, and not a cause's *context*.
+decision's `cause` key (`sample`, `defined check`, `dropped series`,
+`removed check`), which says what decided, and not a cause's *context*.
 → `query/application/evidence.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
@@ -1822,6 +1828,14 @@ vmagent may send it, one zstd frame) POSTed to `/api/v1/write`, version
 standard library only.
 → [`gateway/adapters/http/`](../gregoreo/gateway/adapters/http/),
 [ADR 0033](adr/0033-remote-write-ingestion.md)
+
+**Removed check (`Check.State`'s `removed`).** A check name no version of which
+runs. It stays listed, in the
+`removed` section, with its whole history, since the audit outlives
+retention, and one *defined again* is live again. Not a version that another one
+replaced: that is a *change of a check*. The word for it as a cause is
+`removed check`. → `query/domain/check_lives.py`, `query/domain/shard_view.py`,
+[ADR 0064](adr/0064-a-check-has-no-type-and-a-removed-check-is-removed.md)
 
 **Replay (marble diagram, `static/chart.js`).** On an alert's page, the
 button under a marble diagram that reveals its columns (`data-step`) one
@@ -2148,7 +2162,7 @@ permalink: the log below an LSN never changes).
 → `query/application/fragments.py`
 
 **`ShardView`.** The shard as its audit tells it: checks by name (live,
-quarantined, dead), alert *episodes*, deliveries, problems (through
+quarantined, removed; their lives are folded by `CheckLives`), alert *episodes*, deliveries, problems (through
 `Problems` itself) and the shard timeline, each entry with its position in
 `audit.log`. A pure fold of the audit entries applied so far: no clock, no
 file, no store, so a view followed live and one folded at a restart are
@@ -2169,7 +2183,7 @@ elsewhere today `Cause`, `closed_by`, the answers' string
 closed list of them in one table, which sits on its state machine's
 transition rows; a fact carries exactly one tag, and the tag fixes the
 count, and whether the first role is a *trigger*. The `Cause` enum
-(`sample`, `config`, `series_dropped`) and `closed_by` are today's
+(`Cause.SAMPLE`, `Cause.CONFIG`, `Cause.SERIES_DROPPED`) and `closed_by` are today's
 signature tags, under their kept code names; the answers' string
 `cause` key carries the tag until those answers next change, when it
 becomes `cause.signature`. The page reads "closed by <signature>" from

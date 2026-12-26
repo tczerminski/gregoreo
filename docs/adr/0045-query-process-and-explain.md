@@ -30,7 +30,11 @@
   2026-12-25: the status page says what is owed when no delivery problem is
   open ("What the status page says of what is owed"). Amended 2026-12-25 by
   [0085](0085-a-checks-definition-is-a-fact.md): `query` and `explain` read
-  definitions from the audit and take no `--config`.
+  definitions from the audit and take no `--config`. Amended 2026-12-26 by
+  [0064](0064-a-check-has-no-type-and-a-removed-check-is-removed.md) and
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): a check's life is told
+  by its definitions and removals, its state "dead" is `removed`, and the causes are `sample`,
+  `defined check`, `dropped series` and `removed check`.
 - Date: 2026-12-14
 - Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
   query process exists: its first cut explains alerts; PromQL is still
@@ -49,7 +53,7 @@ problem, and nothing that reads them back for a person or an agent.
 
 What was wanted: a view of one shard that answers, at a glance, what is
 burning (open alerts), what is broken in gregoreo itself (problems), which
-checks run, which are blind (quarantined) and which are gone (dead), and,
+checks run, which are blind (quarantined) and which were taken away (removed), and,
 for each alert, why: the facts that opened and closed it, its deliveries,
 and a chart of the series that decided it. The same answers must serve a
 command line (`gregoreo explain`) now and an MCP server for agents later,
@@ -114,20 +118,20 @@ as recovery's state is of the WAL. `ShardView` (`domain/shard_view.py`)
 reads no clock, file or store:
 
 - **Checks, by name.** A name is *live* while some identity of it
-  (`name@version`) is in the newest `ConfigApplied`, *dead* when none is
+  (`name@version`) is defined and not removed since, *removed* when none is
   and one was, *quarantined* while some identity of it has an open
   quarantine. A name removed and added again is one check, with a gap
   between its live `periods`. A new version is the same check with a new
   definition: a page listing each version as its own check would list
-  every edit as a dead check.
+  every edit as a removed check.
 - **Alerts, as episodes.** An episode (`domain/episodes.py`, `Episode`) is
   one alert, (check name, group), from the FIRING that opens it to the
-  transition or removal that closes it (`closed_by`: `sample`, `drop` or
-  `removed`), addressed by (check, `group_key`, opening LSN). `group_key`
+  transition or removal that closes it (`closed_by`: `sample`, `drop`,
+  `defined` or `removed`), addressed by (check, `group_key`, opening LSN). `group_key`
   is the first 16 hex digits of the sha256 of the group's labels, length
   prefixed: URL-safe, fixed length, the same at every restart. A version
   change inside an episode (the old identity's `CheckRemovedEntry`, then
-  the new one announcing FIRING with `Cause.CONFIG`, at the config's LSN)
+  the new one announcing FIRING with `Cause.CONFIG`, at the same LSN)
   continues it: the alert never stopped firing, only its definition
   changed.
 - **Deliveries, matched exactly** by (check, version, group, lsn), and
@@ -300,8 +304,8 @@ shape.
   would read a leader change as something this alert did) or one role per
   kind (a vocabulary that grows with every kind). A new fact kind picks
   one of two.
-- **One `cause` vocabulary** on decisions: `sample`, `config`,
-  `series_dropped`, `removed`.
+- **One `cause` vocabulary** on decisions: `sample`, `defined check`,
+  `dropped series`, `removed check`.
 - **`inputs`, a list**, on every decision: the samples that decided, each
   `labels`, `value`, `timestamp`. One today for a sample's decision, none
   for a config's announcement or a drop's closing; an aggregate operator
@@ -311,7 +315,7 @@ shape.
   `"NaN"`; labels are objects; every key is always there.
 - **`definitions`, by identity.** Each identity the episode's decisions
   name gets an entry: the definition the audit holds for exactly that
-  identity (`CheckDefined`, ADR 0085), of a dead check too, else
+  identity (`CheckDefined`, ADR 0085), of a removed check too, else
   `"definition": null` with a note, "definition not recorded". A decision is
   never paired with another version's definition. One of another semantics
   number is given as it is stored, with a note that names the number.
@@ -424,38 +428,23 @@ it to 0.8; 0.5 resolved it), with only the definition of the 0.8 version in the 
       "drop": null
     },
     {
-      "kind": "config_applied",
-      "lsn": 900,
+      "kind": "check_defined",
+      "lsn": 698,
       "at": 1765000060000,
       "clock": "wall",
       "role": "cause",
       "position": {
-        "offset": 866,
+        "offset": 650,
         "index": 0
       },
-      "sha": "",
-      "identities": [
-        "hot@a7bd412dd97dd2a3"
-      ],
+      "identity": "hot@a7bd412dd97dd2a3",
       "change": {
         "from": "hot@fd981b52d3db3b2d",
         "to": "hot@a7bd412dd97dd2a3",
         "difference": null,
         "note": "definition before: not recorded (hot@fd981b52d3db3b2d)"
-      }
-    },
-    {
-      "kind": "check_removed",
-      "lsn": 900,
-      "at": null,
-      "clock": null,
-      "role": "cause",
-      "position": {
-        "offset": 866,
-        "index": 1
       },
-      "identity": "hot@fd981b52d3db3b2d",
-      "cause": "removed"
+      "again": false
     },
     {
       "kind": "transition",
@@ -470,7 +459,7 @@ it to 0.8; 0.5 resolved it), with only the definition of the 0.8 version in the 
       "identity": "hot@a7bd412dd97dd2a3",
       "from": "ok",
       "to": "firing",
-      "cause": "config",
+      "cause": "defined check",
       "inputs": [],
       "drop": null
     },
@@ -738,7 +727,7 @@ tells the truth about the model.
   the width a row is one line, its since a second.
 - **A check's page: how is this check behaving?** Its path, `status ›
   <check>`, the check's name its h1 with its state's badge (firing with
-  its count, quarantined, dead, ok), and under it what it watches (`> 0.9 on
+  its count, quarantined, removed, ok), and under it what it watches (`> 0.9 on
   temp, per host`), a row per series it fired for (its
   state, for how long, `×N / 10 min` when it flaps, and its history
   strip, agreeing by construction: the badge is the strip's last
@@ -776,8 +765,8 @@ tells the truth about the model.
   stay JSON, since no link a page writes makes them.
 - **A fact's id is its record's LSN and its place in it.** Every fact row
   is `f-<lsn>-<index>` (the audit's `position.index`), a decision's row on
-  an alert page `d-<lsn>`. One record may hold several facts (a config
-  change: the new version applied, the old one removed), and by LSN alone
+  an alert page `d-<lsn>`. One record may hold several facts (a
+  definition, and the alerts that go on under it), and by LSN alone
   a page held two equal ids, a link reaching the first only. A problem
   banner links to its fact's real place, read from the audit (a quarantine
   is its own record but shares the audit write of the batch that raised
@@ -930,7 +919,7 @@ The rules every page keeps:
   strip of a page shares [lo, hi) of LSNs (the status page's ends just past
   the checks' last fact, a check page's at its answer's LSN), cut into at
   most 63 columns, each its worst state (quarantined over firing over ok
-  over dead), and a cap at the end, 12 units wide, in the state now: at most
+  over removed), and a cap at the end, 12 units wide, in the state now: at most
   64 segments whatever the history. Measured before: the checks section
   of two checks was 21 KB at 6 flaps, 96 KB at 60 and 342 KB at 240,
   re-sent with every decision; bucketed it stays under 16 KB, a
@@ -984,7 +973,7 @@ open it and another close it. A version whose definition is not recorded,
 or is of other semantics, has no diagram, and the section says why. The
 notifications are the audit's decisions, never the fold's own, and of the up
 to two samples after the edge only those that its version decided are drawn:
-the diagram ends where a config changed the check. That is after the last
+the diagram ends where a definition changed the check. That is after the last
 sample folded before the change, where the audit has its time (the change
 left, opened or ended an alert), or at the first sample where the fold and
 the audit disagree on a notification. A change that leaves neither is not
@@ -1410,7 +1399,7 @@ What this cut measured, by that rule:
 - A chart of a new series in an uncompacted `.seg` under a budget smaller
   than the segment decodes the whole segment (a `.seg` has no index);
   compaction bounds it.
-- `query` holds every definition the audit has in memory, those of dead
+- `query` holds every definition the audit has in memory, those of removed
   checks too (ADR 0085).
 - A drop's closing is stamped in wall time (the TTL drop is decided by the
   wall clock at a roll, a temporary exception, ADR 0032's amendment):

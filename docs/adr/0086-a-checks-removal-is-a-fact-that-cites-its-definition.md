@@ -2,7 +2,10 @@
 
 - Status: Accepted
 - Date: 2026-12-26
-- Amends: [0031](0031-audit-log.md) (a removed check's entry has a time, format 4)
+- Amends: [0031](0031-audit-log.md) (a removed check's entry has a time, format 4),
+  [0026](0026-config-from-the-repo-identity-and-config-applied.md),
+  [0045](0045-query-process-and-explain.md) and
+  [0085](0085-a-checks-definition-is-a-fact.md) (what the pages tell a check by)
 - Builds on: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (a check's
   identity), [0067](0067-facts-form-a-causal-dag.md) (a fact names its causes),
   [0079](0079-the-ingest-port-is-a-stream-of-facts.md) (a reported fact may be sent twice),
@@ -26,10 +29,11 @@ says which of them are in force, and a removed check's alerts are still closed b
 exists is the fact, its record, its audit entry, its checks when the log is read, and the
 aggregate, which nothing in `ingest` calls.
 
-The audit's scanner still refuses a removal that stands alone at its LSN, as only a config's
-closing may be there. A log with one would pass the first start, which writes the entry, and then
-be refused by every later start and by `verify`. So the scanner has to change no later than the
-store writes its first `CheckRemoved`.
+The audit's scanner takes the entries of both forms: a config with its closings, and the two
+facts alone. After a definition it accepts at the same LSN a closing of the same name with another
+version, and the alerts announced under the defined identity. A removal that stands alone is the
+fact itself, and nothing else may be at its LSN. A scanner that refused it would let a log pass the
+start that writes the entry, and fail every later start and `verify`.
 
 ### A name's life is a state machine
 
@@ -159,6 +163,54 @@ kept back is derived again at the next start, and has to come out the same.
   before it.
 
 `AUDIT_FORMAT_VERSION` is 4. An audit of format 3 is refused by its number (ADR 0031).
+
+### What the pages show
+
+The pages, the JSON answers and `explain` tell a check by these two facts. A `ConfigApplied` has no
+row: "the config lists forty checks" is no answer to "what happened to this one".
+
+| Row | Holds |
+|---|---|
+| `check_defined` | the `identity` defined; `change`, null or `{from, to, difference, note}`; `again` |
+| `check_removed` | the `identity` removed |
+
+Both have the head of every row (`lsn`, `at`, `clock`, `position`, and in an alert's evidence
+`role`), with the time of the fact by the wall clock. A changed threshold reads:
+
+```json
+{
+  "from": "hot@fd981b52d3db3b2d",
+  "to": "hot@a7bd412dd97dd2a3",
+  "difference": [
+    {
+      "key": "threshold",
+      "before": 0.9,
+      "after": 0.8,
+      "absent": null
+    }
+  ],
+  "note": null
+}
+```
+
+- **`change` is what the definition did to the version that ran.** It is null for a check's first
+  definition and for one after a removal, where no version ran. `again` tells those two apart: it
+  is true for a definition the check had before it was removed. Compared with the version before the
+  gap, a check that stood removed for a month would read as edited.
+- **One edit is one row.** The audit has a removed-check entry for the version that a definition
+  replaced as well, because its alerts are closed there. Options: a row for it (the check reads as
+  removed and defined at one moment, which never happened), or its telling left to the definition
+  (chosen). Which of the two an entry is follows from what else stands at its LSN.
+- **What closed an alert is worded by the fact that did it:** `sample`, `defined check`,
+  `dropped series`, `removed check`. The first word of `defined check` is the name of the role that
+  a removal cites.
+- **The view keeps lives by name** (`CheckLives`), so a check removed and defined again is one
+  check with two lives.
+
+Both forms of log are told alike: the two facts alone, and the definitions with the config that
+lists them, which `ingest` writes. In the second a check left out of the config is told as removed at
+that config's LSN. Cost: until `ingest` writes the two facts alone, a crash between a
+definition and its config leaves the page saying that the check runs, up to the next start.
 
 ## Consequences
 

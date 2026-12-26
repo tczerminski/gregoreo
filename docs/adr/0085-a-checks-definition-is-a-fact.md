@@ -1,6 +1,7 @@
 # 85. A check's definition is a fact in the WAL
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-26 by
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): a definition has a row on the pages
 - Date: 2026-12-25
 - Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (it had rejected
   definitions in the log), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the
@@ -273,7 +274,7 @@ included. `query` and `explain` take no `--config`.
   each take 171 MB. They are parsed while the answers wait: 29 µs for a small one, up to 1.7 ms
   for one of 16 KB.
 
-The entry gives no row on the pages: they show the definition where they show the check. An
+The entry has a row on the pages (ADR 0086), and the definition itself is shown where the check is. An
 identity with no definition in the log reads "definition not recorded".
 
 A definition of another semantics number is shown as it is stored, its keys sorted, with a note
@@ -287,13 +288,13 @@ chart, no series picked by its matcher, no diagram.
 - **Show it and interpret nothing (chosen).** Cost: once a release raises the number, the pages of
   older alerts have their facts and samples, and no rule.
 
-What a config changed between two definitions of a check is told by the spelling of their values,
+What changed between two definitions of a check is told by the spelling of their values,
 as their identities differ by it: `true` is not `1`, `90` is not `90.0`, and `-0.0` is not `0.0`.
 Compared as Python compares, such a change would be explained by no difference at all.
 
 An alert may run under several versions, and its page draws each by its own definition. A band and
-a threshold line start at the data time of the config's own transition, the last sample there was.
-A marble diagram is drawn by the version that made its decision, and an alert that a config opened
+a threshold line start at the data time of the transition at the change, the last sample there was.
+A marble diagram is drawn by the version that made its decision, and an alert that a definition opened
 has none of its opening (ADR 0045).
 
 ## Consequences

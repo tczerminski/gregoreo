@@ -67,7 +67,7 @@ the retained window (ADR [0029](adr/0029-retention-ttl-per-tenant.md)).
 
 Series can be dropped, by an operator (`store.drop_series(matcher, note)`)
 or by retention once they are quiet past the TTL; an alert a dropped series
-held open is closed with cause `series_dropped`. The catalog shrinks with
+held open is closed with cause `dropped series`. The catalog shrinks with
 them: it is a sequence of generation files, `series.<LSN>.catalog`, and once
 a drop's segment is gone the next generation is written without its series.
 Series IDs are never reused (ADR [0030](adr/0030-dropping-series.md)).
@@ -441,7 +441,7 @@ unknown check type refuses the whole config and names the file.
 Only `ingest` runs what the config says, and it reads it at a start. It writes the
 definition of each check that it does not hold to the log (`CheckDefined`), and then
 the list of the checks that run (`ConfigApplied`). `query` and `explain` take the
-definitions from there and no config (ADR
+definitions from there, not from the config (ADR
 [0085](adr/0085-a-checks-definition-is-a-fact.md)). An edited check is another check,
 with a definition of its own, and the alerts decided before the edit are still
 explained by the rule that decided them.
@@ -646,7 +646,7 @@ the log moved under in another way is read again, at most three times, then
 ### The shard explorer: `query` and `explain`
 
 `query` explains one shard from its audit: which checks run (live), which
-are blind (quarantined), which are gone (dead), which alerts are open and
+are blind (quarantined), which were taken away (removed), which alerts are open and
 which problems, and for each alert why, from the facts that decided it,
 with a chart of the series that did. It reads the files `ingest` writes,
 read-only and without a lock, so it runs beside `ingest` (or without it),
@@ -672,7 +672,9 @@ there is no authentication.
   checks by section beside the shard's own timeline (scraping leaders, drops, retention, compaction). A page per check: its
   series, each with its history strip by LSN, firing ones first; its
   episodes, open ones first, then closed ones newest first; its
-  definitions; its own facts, newest first. The timeline has a page of
+  definitions; its own facts, newest first: when it was defined, what each
+  later definition changed (`0.9 → 0.8`), when it was removed and defined
+  again, each with the time it was said. The timeline has a page of
   its own below any LSN (`/timeline?before=LSN`), where a failing
   delivery's banner links once newer facts pushed its row off the status
   page. With no delivery problem open, the status page still says what is owed: a quiet
@@ -743,7 +745,7 @@ in `audit.log`, and a claim computed from facts (`quarantined_since`,
 `/status`'s rows without `impact` and `remedy`, which are `ingest`'s live
 queue state. Pending (a series over its threshold, waiting for its
 debounce) is not shown until a fact records it. What surprises:
-[gregoreo/query/docs/gotchas.md](../gregoreo/query/docs/gotchas.md#a-dead-check-keeps-its-history).
+[gregoreo/query/docs/gotchas.md](../gregoreo/query/docs/gotchas.md#a-removed-check-keeps-its-history).
 
 ### Handing notifications on: `deliver`
 

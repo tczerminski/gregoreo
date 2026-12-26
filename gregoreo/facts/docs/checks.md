@@ -484,6 +484,11 @@ cpu_high@9b1c…     ───────────────────�
                                                          where warm-up ended)
 ```
 
+The pages of `query` tell the first as "removed" and the edit as one definition with what it changed
+(`threshold 0.9 → 0.8`), not as a check that ended and another that began
+([ADR 0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)).
+A receiver is told of both closings alike.
+
 ## An alert closed by a dropped series
 
 An operator can drop whole series (`drop_series(matcher, note)`, ADR

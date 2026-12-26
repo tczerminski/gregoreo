@@ -72,7 +72,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Why:** the two clocks can lie a year apart on a backfilled shard (the
   board's own test store does this). A list sorted by "time" across both,
   or a time shown without its clock, reads as one timeline and puts a
-  config applied today before samples written for last year.
+  check defined today before samples written for last year.
 - **Where:** `time_html` in `gregoreo/query/application/page_parts.py`; a test
   reads every `<time>` and every visible run for an unlabelled time.
 
@@ -139,7 +139,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 
 - **You might expect:** every diagram to show two samples after its edge, when
   the series has them.
-- **What happens:** it ends where a config changed the check. Opened under
+- **What happens:** it ends where a definition changed the check. Opened under
   0.9 and lowered to 0.8, then 0.85: the alert goes on, and the opening's
   diagram ends at the opening. When the change itself closed the alert, the
   samples between the opening and the change are not drawn either: a removal
@@ -155,7 +155,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
     another keeps the alert on, its fold says ○ and the audit does not;
   - a damaged log or audit disagrees with the fold the same way. The page
     can't tell damage from an edit: `verify` does.
-- **Two decisions at one data time:** a config may open an alert at the time of
+- **Two decisions at one data time:** a definition may open an alert at the time of
   the sample that closed the one before. A column shows one of them, on an
   alert's page its own; the other one is on its own alert's page.
 - **Where:** `diagrams` and `Decision` in
@@ -186,10 +186,10 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   counting its red segments counts its flaps.
 - **What happens:** the strip is bucketed: at most 63 columns over the
   page's shared axis, each the worst state of its LSNs (quarantined, then
-  firing, then ok, then dead), and a 12-unit cap at the end in the state
+  firing, then ok, then removed), and a 12-unit cap at the end in the state
   now. A check that flapped 240 times in a stretch shows that stretch red
   throughout. Every row of a page shares one axis, so a row that began
-  later starts with dead columns (no config ran it yet). On the status
+  later starts with `removed` columns (it was not defined yet). On the status
   page the axis ends just past the checks' newest fact, not at the
   header's LSN: an entry that touches no check (a leader change, a
   compaction) moves no strip. The strip fills its cell, stretched, so it
@@ -346,7 +346,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   name cell, the alert page's crumb to the check); `/status` counts it as "1 open alert
   quarantined", and its evidence says `quarantined_since`. A closed
   episode's badge is a muted outline, `closed · <cause>` (`sample`,
-  `series_dropped` or `removed`), whatever closed it.
+  `defined check`, `dropped series` or `removed check`), whatever closed it.
 - **Why:** an alert is ok or firing, never anything else (ADR 0028). A
   quarantine changes the check, not the alert: nothing decides for it, so
   it is still firing, and the check's state (`quarantined`) says why. A
@@ -355,19 +355,19 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Where:** [ADR 0061](../../../docs/adr/0061-one-word-per-state-one-colour-per-word.md);
   `alert_cards.episode_badges`, `fragments.open_alerts`.
 
-### A quarantined or dead check's series rows say the series' own state
+### A quarantined or removed check's series rows say the series' own state
 
 - **You might expect:** a quarantined check's page to badge every series
-  row `quarantined` (and a dead check's `dead`), as each row's strip ends
+  row `quarantined` (and a removed check's `removed`), as each row's strip ends
   in the check's overlay.
 - **What happens:** a row's badge and its `data-state` are the series'
   own state: `firing` while it has an open episode, else `ok`. The check's
   state stands on the check axis (the page's h1, the crumb, the
   `quarantined` marker beside its name); the strip keeps its overlay, so
-  its last segment can say `quarantined` or `dead` beside a `firing` or
+  its last segment can say `quarantined` or `removed` beside a `firing` or
   `ok` badge.
 - **Why:** one word per axis (ADR 0061): a series is ok or firing, and
-  quarantined or dead is what the check is. A row that said the check's
+  quarantined or removed is what the check is. A row that said the check's
   state would hide which series still fire while nothing decides for
   them.
 - **Where:** `check_page`'s `_series_rows` in `pages.py`; `strips.history_spans` for the strip.
@@ -636,11 +636,11 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   [0045](../../../docs/adr/0045-query-process-and-explain.md) ("The vendored
   files").
 
-### A dead check keeps its history
+### A removed check keeps its history
 
-- **You might expect:** a check removed from the config to disappear from
+- **You might expect:** a check that was removed to disappear from
   the explorer.
-- **What happens:** it moves to the `dead` section of the status page and
+- **What happens:** it moves to the `removed` section of the status page and
   `/api/shard`, with every episode, delivery and quarantine it ever had;
   `gregoreo explain` still explains its alerts.
 - **Why:** the audit outlives retention (ADR [0031](../../../docs/adr/0031-audit-log.md)),
@@ -652,16 +652,16 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **You might expect:** the re-added check to start a fresh history, and
   each version of a check to be a check of its own.
 - **What happens:** the explorer lists checks by name. A name is live
-  while some identity of it is in the newest config; removed and re-added,
+  from a definition to its removal; removed and defined again,
   it is the same check, with a gap between its live `periods`; a new
   version continues its history (and an open alert's episode).
 - **Why:** a new version is the same check with a new definition; listing
-  each version would list every edit as a dead check.
+  each version would list every edit as a removed check.
 - **Where:** `gregoreo/query/domain/shard_view.py`, ADR [0045](../../../docs/adr/0045-query-process-and-explain.md).
 
 ### A changed check is a new check, and its old rule stays readable
 
-- **You might expect:** an old alert to be explained by the check as the config has it, or by
+- **You might expect:** an old alert to be explained by the check as it is defined last, or by
   nothing once the check was edited.
 - **What happens:** an edit makes another identity, with a `CheckDefined` of its own. Each decision
   is shown beside the definition of the identity that made it, so an alert opened under 0.9 says
@@ -672,20 +672,48 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Where:** `Explorer.definition` in `gregoreo/query/application/explorer.py`,
   `tests/test_definitions_from_the_log.py`.
 
-### A definition is in the audit, and no page has a row for it
+### One removal in the audit is a row, and another is none
 
-- **You might expect:** a `CheckDefined` among a check's facts or on the timeline, with its LSN.
-- **What happens:** it moves the LSN that the pages are read to, and gives no row. A definition
-  that no config lists yet makes no check appear either.
-- **Why:** it changes no state of a check. What runs is said by the `ConfigApplied` after it, which
-  has a row, and the definition is shown with the version.
-- **Where:** `ShardView` in `gregoreo/query/domain/shard_view.py`,
-  `tests/test_definitions_from_the_log.py`.
+- **You might expect:** every `CheckRemovedEntry` of the audit to be a `check_removed` row, or
+  none that belongs to a changed check to be there at all.
+- **What happens:** beside a definition of another version, the entry says what that definition did
+  to the version before. The row `check_defined` tells it, with its `change`, and the alert that
+  ended there is closed by `defined check`. Only a removal that stands for itself is a row.
+- **Why:** one edit is one fact. Told as a removal as well, a check that never stopped running
+  would read as taken away.
+- **Where:** `CheckLives.removed` in `gregoreo/query/domain/check_lives.py`, ADR
+  [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md).
 
-### An episode a config opened has no chart
+### A check defined at a start that crashed runs, by the page
+
+- **You might expect:** the page to say what `ingest` runs.
+- **What happens:** `ingest` writes a check's definition and then the list of what runs, two
+  writes. A crash between them leaves the definition alone, and until the next start the page says
+  that the check is live, or has its new version. If the check is taken out of the config before
+  that start, no closing names it: its life ends at the next list, with no `check_removed` row.
+- **Why:** a definition says by itself that a check runs, and in the log no reader can tell this
+  one from a definition that nothing has to follow. It lasts until `ingest` writes the definitions
+  and removals alone, one fact for one change.
+- **Where:** `CheckLives.defined` and `CheckLives.configured` in
+  `gregoreo/query/domain/check_lives.py`.
+
+### A label with no room is left out of the picture
+
+- **You might expect:** every version's name in the time strip's band, and every version's
+  threshold beside its line in the chart.
+- **What happens:** a version that ran for a moment has a band of a few pixels and no word on it,
+  and a threshold's label is left out where its line is too short for it or it would stand on
+  another label. The band and the line stay, and their titles have the whole words. The `?` of a
+  version whose definition is not recorded is always drawn.
+- **Why:** a label over another one can be read as neither. Moved to where there is room, it would
+  name another version's stretch.
+- **Where:** `beside` in `gregoreo/query/application/chart_text.py`, the version lane in
+  `strips.py`; `tests/test_change_labels.py`.
+
+### An episode a definition opened has no chart
 
 - **You might expect:** every alert's page to chart the series that fired.
-- **What happens:** an alert announced firing by a config (a new check
+- **What happens:** an alert announced firing by a definition (a new check
   meeting a series already over its threshold) names no sample: its
   `inputs` are empty, and its page has facts and no chart.
 - **Why:** the chart shows the series the facts name, never one guessed
@@ -915,9 +943,9 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 
 ### Two facts at one LSN gave a page two equal ids
 
-- **What happens:** a fact row's id was `f-<lsn>`. A config change writes
-  two facts in one record, the new version's `config_applied` and the old
-  one's `check_removed`, so a check page held two `id="f-<lsn>"`: invalid
+- **What happens:** a fact row's id was `f-<lsn>`. One record can hold
+  two facts of a check, as of a config that takes two of its versions away
+  or of a definition an alert goes on under, so a check page held two `id="f-<lsn>"`: invalid
   HTML, and a link to that id reached the first only. The alert page's
   strip, drawn twice (wide and phone), also wrote every hatch's pattern
   id twice.
