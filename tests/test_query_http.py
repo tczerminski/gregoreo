@@ -14,6 +14,7 @@ import json
 import re
 import socket
 import threading
+import time
 import urllib.parse
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager
@@ -347,9 +348,13 @@ class SseClient:
             self.close()  # the caller gets no client to close
             raise
 
-    def event(self) -> dict[str, Any]:
+    def event(self, within: float = WAIT) -> dict[str, Any]:
+        """The next event, at most `within` seconds from here: the keepalives keep the
+        socket's own timeout from ever firing on a stream that is quiet."""
         fields: dict[str, list[str]] = {}
+        deadline = time.monotonic() + within
         while True:
+            assert time.monotonic() < deadline, f"no event in {within} s"
             raw = self.file.readline()
             assert raw, "the stream ended"
             line = raw.decode().rstrip("\n")

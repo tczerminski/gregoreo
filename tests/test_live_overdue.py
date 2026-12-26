@@ -31,6 +31,7 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Config
 from gregoreo.query.adapters.http.query_http import sse_frame
 from gregoreo.query.application import live_shard
 from gregoreo.query.application.board_watch import BoardWatch, still_overdue
@@ -42,7 +43,7 @@ from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.audit_entries import DB, config, firing, fold
 from tests.explain_store import WALL, A, B, hot
 from tests.gateway_peers import Clock
-from tests.readers import open_live_shard
+from tests.readers import DefinedOnly, open_live_shard
 from tests.stores import audit_writes, open_disk_store
 from tests.test_board_watch import Wall
 from tests.test_live_shard import KEEPALIVE, wait_until
@@ -99,6 +100,15 @@ def deliver(store: TimeSeriesStore, lsn: int) -> None:
 def tick_at(live: LiveShard, clocks: Clocks, seconds: float) -> None:
     clocks.at(seconds)
     live.tick()
+
+
+def ticks_behind(live: LiveShard) -> Iterator[None]:
+    """Ticks until one reads the audit to its end; yields after each that did not."""
+    for _ in range(10_000):
+        if not live.tick():
+            return
+        yield
+    raise AssertionError("the audit's end is never reached")
 
 
 def word(live: LiveShard) -> BoardWatch.Overdue | None:
@@ -230,7 +240,7 @@ def test_no_word_while_a_long_history_is_folded_and_the_wait_counts_from_its_end
         for host in "bcdef":
             alert(store, {"__name__": "temp", "host": host})
         end = 0
-        while live.tick():
+        for _ in ticks_behind(live):
             assert word(live) is None
             end += 100
             clocks.at(end)
@@ -257,17 +267,24 @@ class Unreadable(FileOps):
 
 @contextmanager
 def read_through(
-    data: Path, clocks: Clocks, audit: FileOps, series: FileOps
+    data: Path,
+    clocks: Clocks,
+    audit: FileOps,
+    series: FileOps,
+    config: Config | None = None,
+    **options: Unpack[LiveShard.Options],
 ) -> Iterator[LiveShard]:
-    """The shard in `data`, its audit read through `audit` and its series log through `series`."""
+    """The shard in `data`, its audit read through `audit` and its series log through `series`,
+    with the definitions of `config`'s checks and no others (tests/readers.py)."""
+    settings: LiveShard.Options = {"watch": clocks.watch, "coalescing_wait": woken, **options}
     with (
         DiskMedium(data, base_of, read_only=True, ops=audit) as audit_medium,
         DiskMedium(data, base_of, read_only=True, ops=series) as series_medium,
     ):
         cache = SeriesCache(LogFollower(series_medium))
         cache.poll()
-        explorer = Explorer(AuditFollower(audit_medium))
-        yield LiveShard(explorer, cache, watch=clocks.watch, coalescing_wait=woken)
+        explorer = Explorer(DefinedOnly(AuditFollower(audit_medium), config))
+        yield LiveShard(explorer, cache, **settings)
 
 
 def test_an_audit_that_cannot_be_read_stops_the_wait(tmp_path: Path) -> None:
@@ -426,7 +443,7 @@ def test_a_tick_that_folds_without_telling_leaves_no_word_about_another_oldest(
     with owing(tmp_path / "data", writes_per_poll=1) as (store, live, clocks):
         first, second = alert(store, A), alert(store, B)
         clocks.at(0)
-        while live.tick():
+        for _ in ticks_behind(live):
             pass
         tick_at(live, clocks, 60)
         assert shown(live) == BoardWatch.Overdue(first, 1_000)
@@ -440,7 +457,7 @@ def test_a_tick_that_folds_without_telling_leaves_no_word_about_another_oldest(
         assert live.overdue_at(live.position, -1) == (1, None)
         # The wait of `second` counts from the end of the burst.
         clocks.at(80)
-        while live.tick():
+        for _ in ticks_behind(live):
             pass
         assert word(live) is None
         tick_at(live, clocks, 139.999)

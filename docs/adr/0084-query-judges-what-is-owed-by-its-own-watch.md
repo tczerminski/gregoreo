@@ -40,7 +40,7 @@ When the oldest turns overdue, the stream sends an event of its own, `overdue`.
 
 - **At every tick.** During a catch-up the oldest is one of long ago, delivered further on in the
   audit. And a reader that met damage, or an error it retries, gives no entries, tick after tick. The
-  watch would be told the same summary each time and call `deliver` late after 60 seconds, while
+  watch would be told the same summary each time and call the delivery overdue after 60 seconds, while
   `deliver` may be delivering all along.
 - **At a tick that is caught up, with no problem and no doubt of the audit (this).** All three are
   asked, since a read stopped by damage or by an error counts as caught up too. A series log that
@@ -61,9 +61,23 @@ waited for no time.
 - **Compare it with the view when it is asked for (this).** `still_overdue` drops a word that is not
   about the view's own oldest. Cost: whoever shows the word has to ask it.
 
-So the word ends only when the view's oldest changes. The status page stops saying "overdue" then, and
-also when a delivery problem opens, whose banner comes first (ADR 0045). Both take an entry, and
-its delta (or a reset) carries the change: there is no event for the end.
+So within one `query` the word ends only when the view's oldest changes. The status page stops saying
+"overdue" then, and also when a delivery problem opens, whose banner comes first (ADR 0045). Both take
+an entry, and its delta (or a reset) carries the change: there is no event for the end.
+
+A restart of `query` is the one end without an entry. The next `query` starts the wait again, so it has
+no word for a minute. A browser that reconnects once the audit is folded lacks no entry and is sent
+nothing about it: its page goes on saying "delivery overdue", while a page loaded then says
+that the notification waits. The options:
+
+- **The board's sections at every connect, when nothing is overdue.** Every page load would pay for one
+  more event, and it would put a weaker word in the place of a true one.
+- **The page names its state in the stream's URL,** and only one that says "overdue" is sent them. A
+  mechanism, on the page and on the server, for one minute after a restart.
+- **Nothing (this).** What the page says is true: the notification is still owed, and since then. It is
+  the new watch that does not know yet. Cost: two tabs can differ for up to a minute,
+  or longer while the new `query` cannot read the audit soundly to its end. The next entry that can move the board ends that, a delivery above all, and so does the next crossing. An entry
+  that changes the timeline only does not.
 
 ### How an open page hears of it
 
@@ -112,7 +126,8 @@ on the condition they had.
   either process, or for a notification decided without a frame of this gateway. "Since" on the
   page is the moment `query` first saw it, not when it was decided.
 - A restart of `query` starts the wait again, from the end of its catch-up. A file for it would be state
-  to keep for one minute's gain.
+  to keep for one minute's gain. A page that was open says "overdue" all through it ("Whether the
+  overdue word still holds").
 - An audit that cannot be read turns nothing overdue. A word judged before stays, as the page
   stays as of the last entry that could be read. The reader state says why.
 - A poller that stopped on a bug judges nothing more. The reader state says that too.

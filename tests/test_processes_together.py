@@ -67,7 +67,7 @@ from tests.test_end_to_end import (
     start_deliver,
     terminate,
 )
-from tests.test_live_overdue import Clocks
+from tests.test_live_overdue import Clocks, ticks_behind
 from tests.test_query_http import get
 
 pytestmark = pytest.mark.process
@@ -321,7 +321,7 @@ def test_the_board_says_overdue_when_deliver_does_not_run(shard: Shard) -> None:
             assert shown(open_page.html) == shown(page)
             return front.ask("GET", "/status").status, page_tree(page)
 
-        while board.tick():
+        for _ in ticks_behind(board):
             pass
         assert case(loaded(board)) == "nothing"
         move(shard.gateway, ["a"])

@@ -7,7 +7,7 @@ monotonic, whose numbers mean nothing outside the process), and how often a wait
 overdue, so that an open page hears of each time once. No fact marks that moment.
 
 The watch must be told only when the audit was read soundly to its end. Told the same summary
-while the audit cannot be read, it would call `deliver` late when `deliver` may be delivering.
+while the audit cannot be read, it would call the delivery overdue when `deliver` may be delivering.
 A silence costs nothing: the wait goes on from its start, and is judged at the next summary.
 """
 
