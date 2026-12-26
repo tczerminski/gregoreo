@@ -9,6 +9,7 @@ What stays unseen has its tests too: the first snapshot of a reading is taken at
 is the oldest one retained for `verify`, and the one of the newest closed segment for a start.
 """
 
+import re
 from collections.abc import Callable, Collection
 from functools import partial
 from typing import NamedTuple
@@ -18,6 +19,7 @@ import pytest
 from gregoreo.facts.domain import Recorded
 from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
 from tests.check_facts import AT, CPU_90, CPU_90_IDENTITY, UP, UP_IDENTITY
@@ -86,6 +88,53 @@ def test_the_log_without_a_lie_is_read() -> None:
     recovered(copied(m), full_read=True).close()
     recovered(copied(m)).close()
     assert files(m) == before
+
+
+def _up_moved(said: Said) -> Said | None:
+    config, definitions = said
+    entry = definitions[UP_IDENTITY]
+    return config, definitions | {UP_IDENTITY: Recorded(entry.lsn - 1, entry.event)}
+
+
+# The first identity, in their order, of which the snapshot and the log say something else.
+DIFFERS: dict[str, tuple[Lie, str]] = {
+    name: (LIES[name], CPU_90_IDENTITY)
+    for name in (
+        "one definition missing",
+        "none at all",
+        "an LSN one byte lower",
+        "an LSN one byte higher",
+        "the LSNs of two exchanged",
+        "another time",
+    )
+} | {"the second one, an LSN one byte lower": (_up_moved, UP_IDENTITY)}
+
+
+@pytest.mark.parametrize(("lie", "identity"), DIFFERS.values(), ids=DIFFERS.keys())
+def test_the_refusal_names_the_identity_that_differs(lie: Lie, identity: str) -> None:
+    """And no other. A lie that changes the config too is refused before, for its config."""
+    m, starts, truth = _write(lie, (4,))
+    with pytest.raises(WALCorrupted, match=_names(starts[4])) as refusal:
+        verify_log(m, None)
+    said = str(refusal.value)
+    assert [one for one in truth[1] if one in said] == [identity]
+
+
+@pytest.mark.parametrize(
+    ("lie", "identity", "by"),
+    [
+        (LIES["an LSN one byte lower"], CPU_90_IDENTITY, -1),
+        (LIES["an LSN one byte higher"], CPU_90_IDENTITY, 1),
+        (_up_moved, UP_IDENTITY, -1),
+    ],
+    ids=["lower", "higher", "the second one"],
+)
+def test_the_refusal_tells_both_lsns(lie: Lie, identity: str, by: int) -> None:
+    m, starts, truth = _write(lie, (4,))
+    lsn = truth[1][identity].lsn
+    with pytest.raises(WALCorrupted, match=_names(starts[4])) as refusal:
+        verify_log(m, None)
+    assert {str(lsn), str(lsn + by)} <= set(re.findall(r"\d+", str(refusal.value)))
 
 
 @pytest.mark.parametrize("number", [1, 2, 3, 4])
