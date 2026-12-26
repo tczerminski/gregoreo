@@ -87,13 +87,12 @@ again; the facts of the next poll say why. Decoded samples of a segment no
 longer retained, or of a state swapped out, are not kept.
 """
 
-import itertools
 import sys
 import threading
 from array import array
 from bisect import bisect_left
 from collections.abc import Callable, Mapping
-from functools import partial
+from functools import lru_cache, partial
 
 from gregoreo.facts.domain.layout import Layout
 from gregoreo.query.application.chart import (
@@ -101,7 +100,6 @@ from gregoreo.query.application.chart import (
     LogRefused,
     Selector,
     SeriesPass,
-    series_selected,
 )
 from gregoreo.query.application.series_feed import Block, Columns, LogFeed, Reset
 from gregoreo.query.application.series_state import Cold, State, block_bytes, columns_bytes
@@ -111,6 +109,9 @@ DEFAULT_CACHE_BYTES = 256 << 20
 """The budget for decoded cold segments when none is given (`--cache-bytes`):
 256 MiB, about five decoded 64 MiB `.seg` segments of scraped samples, or the
 blocks of a month of `.col` windows. Beside the hot tail's two segments."""
+
+KEPT_LAST_SAMPLES = 1024
+"""Answers of `last_sample` kept, the least recently asked for dropped first."""
 
 NOT_CREATED = "the log is not created yet"
 
@@ -148,6 +149,20 @@ class SeriesCache:
         self._flights: Flights[tuple[State, int, None], Cold.Variant] = Flights()
         self._column_flights: Flights[tuple[State, int, object], Columns] = Flights()
         self._head_flights: Flights[tuple[State, int, str], Mapping[int, int]] = Flights()
+
+        def _last_sample(oldest: int, selector: Selector, lsn: int) -> int | None:
+            """What `last_sample` answers, read: one segment up to `lsn`."""
+            with self._lock:
+                state, active = self._check()
+                # As of just before the fact: a drop's series are the ones it is about.
+                wanted = {i for i, _ in state.selected(selector, lsn - 1)}
+                segment = max(start for start in (*state.manifest, active) if start <= lsn)
+                compacted = oldest in state.manifest and state.manifest[oldest].compacted
+            found = self._feed.last_before(segment, lsn, wanted)
+            deleted = self._deleted(state, oldest, compacted=compacted)
+            return max((t for i, t in found.items() if t > deleted.get(i, -1)), default=None)
+
+        self._last_samples = lru_cache(KEPT_LAST_SAMPLES)(_last_sample)
 
     @property
     def problem(self) -> str | None:
@@ -230,6 +245,41 @@ class SeriesCache:
             state, active = self._check()
             return Layout(tuple((e.start, e.compacted) for e in state.manifest.values()), active)
 
+    def _deleted(self, state: State, oldest: int, *, compacted: bool) -> Mapping[int, int]:
+        """The oldest retained segment's snapshot's newest time per series, so what retention
+        deleted: read once per oldest segment (a retention changes it), then from memory.
+        Empty while the log's first segment is there."""
+        if oldest == 0:
+            return {}
+        with self._lock:
+            if state.lost is not None and state.lost[0] == oldest:
+                return state.lost[1]
+
+        def load() -> Mapping[int, int]:
+            found = self._feed.last_timestamps(oldest, compacted=compacted)
+            with self._lock:
+                if self._state is state:
+                    state.lost = (oldest, found)
+            return found
+
+        return self._head_flights.once((state, oldest, "head"), load)
+
+    def last_sample(self, selector: Selector, lsn: int) -> int | None:
+        """The time of the newest retained sample that the log holds before LSN `lsn`, of the
+        series `selector` selects there; None when there is none. LogMoved or LogRefused, as
+        `read`.
+
+        By the log's order, which the columns held here do not say: one segment read up to
+        `lsn` (`LogFeed.last_before`), and the answer kept, since what is before an LSN never
+        changes but by retention (`oldest` in the key). Bounded, at a few hundred bytes an
+        answer. A page of an alert asks for one or two."""
+        with self._lock:
+            state, active = self._check()
+            if self._doubt is not None:
+                raise LogInDoubt(self._doubt)  # what is held may stop short of `lsn`
+            oldest = next(iter(state.manifest), active)
+        return None if lsn < oldest else self._last_samples(oldest, selector, lsn)
+
     def read(self, selector: Selector, as_of_lsn: int | None, start: int, end: int) -> SeriesPass:
         """One pass, as `LogSeries.read` makes it over the log as of the last poll.
 
@@ -256,13 +306,7 @@ class SeriesCache:
         with self._lock:
             state, active = self._check()
             doubt = self._doubt
-            hot = list(state.hot.values())
-            matches = series_selected(
-                itertools.chain(state.catalog_definitions, *(h.definitions for h in hot)),
-                itertools.chain(state.catalog_drops, *(h.drops for h in hot)),
-                selector,
-                as_of_lsn,
-            )
+            matches = state.selected(selector, as_of_lsn)
             if not matches and doubt is not None:
                 # The last poll stopped short of a failure it doesn't believe
                 # yet: a series defined past it is not held, so "no series"
@@ -413,25 +457,7 @@ class SeriesCache:
             if found[1] is not None and found[1] >= end:
                 break
 
-        def _last_timestamps() -> Mapping[int, int]:
-            """The oldest retained segment's snapshot's newest time per series: read
-            once per oldest segment (a retention changes it), then from memory."""
-            with self._lock:
-                if state.lost is not None and state.lost[0] == oldest:
-                    return state.lost[1]
-
-            def load() -> Mapping[int, int]:
-                found = self._feed.last_timestamps(oldest, compacted=oldest_compacted)
-                with self._lock:
-                    if self._state is state:
-                        state.lost = (oldest, found)
-                return found
-
-            return self._head_flights.once((state, oldest, "head"), load)
-
-        lost_up_to = None
-        if oldest > 0:
-            lost_up_to = _last_timestamps().get(series_id)
+        lost_up_to = self._deleted(state, oldest, compacted=oldest_compacted).get(series_id)
         # A held series answers what is held, with why it may end short: a page
         # is a snapshot, and a chart drawn in the doubt stays on screen.
         note = None

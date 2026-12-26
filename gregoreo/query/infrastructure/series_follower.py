@@ -51,6 +51,7 @@ read (frames, CRCs, header, whole), as a local start's first read of it is.
 """
 
 import contextlib
+import itertools
 from array import array
 from collections.abc import Collection, Generator, Iterable, Iterator, Mapping
 
@@ -430,6 +431,45 @@ class LogFollower:
             finally:
                 file.close()
         return array("Q", [t for _, t, _ in samples]), array("d", [v for _, _, v in samples])
+
+    def last_before(self, start: int, lsn: int, series_ids: Collection[int]) -> Mapping[int, int]:
+        """The segment read by the log's order, from its head to the record `lsn`.
+
+        What it costs: every record of the segment before `lsn` read and decoded, so one
+        segment at most (`segment_size`), whatever the length of the log; of a `.col` the
+        whole file, since only its frame says the order (`compacted.expand`). Why so:
+        nothing else says which samples came before a fact. A series' column has their
+        times and no LSNs, and a `.col`'s index neither. Options were:
+        - an LSN kept with each sample of the hot tail: 8 bytes beside 16, half as much
+          memory again for every sample, for the few alerts that a fact in wall time
+          closed, and none for the older segments;
+        - the segment read backwards from `lsn`: the sample is near it, but a record does
+          not say where the one before it begins;
+        - the `.col`'s frame walked for a count of the series' samples, then one block:
+          the same bytes read and less decoded, for a second reader of the format;
+        - this, once per fact: the cache keeps the answer (series_cache.py).
+
+        The `.seg` while it is there: a `.col` beside it may be unfinished, and the `.seg`
+        goes only once the `.col` is whole."""
+        name = segment_name(start)
+        with _translated():
+            hot = name in self._medium.names()
+            file = (
+                self._medium.open(name, start) if hot else self._medium.open(compacted_name(start))
+            )
+            try:
+                records = file.follow(start) if hot else compacted.expand(file.follow(0))
+                reader, head = self._head_of(records, start)
+                before = snapshot_codec.decode(head.snapshot).last_timestamps
+                found = {int(i): t for i, t in before.items() if i in series_ids}
+                for record in itertools.takewhile(lambda r: r[0] < lsn, reader.rest()):
+                    for recorded in decode_record(*record):
+                        event = recorded.event
+                        if isinstance(event, SampleAppended) and event.series_id in series_ids:
+                            found[event.series_id] = event.sample.timestamp
+                return found
+            finally:
+                file.close()
 
     def last_timestamps(self, start: int, *, compacted: bool) -> Mapping[int, int]:
         """Segment `start`'s snapshot's newest sample time per series before it,
