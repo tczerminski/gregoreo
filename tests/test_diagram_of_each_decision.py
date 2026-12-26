@@ -353,6 +353,63 @@ def test_the_samples_after_the_change_that_opened_an_alert_are_drawn(tmp_path: P
     assert columns_in(section, "open") == shown
 
 
+def test_the_closing_of_an_alert_that_a_change_opened_is_drawn(tmp_path: Path) -> None:
+    """Its opening has no sample of its own, so no other series can have decided it."""
+    _run(tmp_path / "data", *OPENED_BY_THE_CHANGE)
+    [(section, answer)] = alerts_of(tmp_path / "data")
+    assert (answer["opened"]["cause"], answer["opened"]["inputs"]) == ("config", [])
+    assert columns_in(section, "resolve") == "0.87 FIRE . | 0.1 OK ○"
+    assert withheld_in(section) == []
+
+
+@pytest.mark.parametrize(
+    ("edge", "debounce", "resolve", "samples", "columns"),
+    [
+        (
+            "open",
+            Samples(2),
+            None,
+            [(1, 0.1), (2, 0.95), (7, 0.96), (8, 0.97)],
+            [
+                ("0.1", ".", "OK", "."),
+                ("0.95", "1", "PEND", "."),
+                ("0.96", "1", "PEND", "."),
+                ("0.97", ".", "FIRE", "●"),
+            ],
+        ),
+        (
+            "resolve",
+            None,
+            Samples(2),
+            [(1, 0.1), (2, 0.95), (3, 0.1), (8, 0.2), (9, 0.3)],
+            [
+                ("0.95", ".", "FIRE", "●"),
+                ("0.1", "1", "RESOLV", "."),
+                ("0.2", "1", "RESOLV", "."),
+                ("0.3", ".", "OK", "○"),
+            ],
+        ),
+    ],
+    ids=["to open", "to resolve"],
+)
+def test_a_gap_inside_a_wait_starts_the_count_again(
+    tmp_path: Path,
+    edge: str,
+    debounce: Debounce | None,
+    resolve: Debounce | None,
+    samples: list[tuple[int, float]],
+    columns: list[Column],
+) -> None:
+    check = Check("hot", TEMP, 0.9, debounce, resolve, max_gap=2_000, independent_by=["host"])
+    with open_disk_store(tmp_path / "data", [check], Receipts(), lambda: WALL) as store:
+        for at, value in samples:
+            store.append(A, at * 1_000, value)
+    [(section, _)] = alerts_of(tmp_path / "data")
+    drawn = drawn_in(section, edge)
+    assert drawn is not None
+    assert drawn[1] == columns
+
+
 def test_an_alerts_own_decision_is_drawn_where_another_alert_has_one_at_the_same_time(
     tmp_path: Path,
 ) -> None:

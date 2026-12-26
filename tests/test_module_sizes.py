@@ -76,6 +76,7 @@ The ceilings:
   oldest has been, listed by name: 600 each;
 - `board_watch.py`, that second machine as `query` keeps it for its board, and
   `banners.py`, the banners cut out of `fragments.py`: 600 each;
+- `marble_fold.py`, the fold of a diagram cut out of `marbles.py`: 600;
 - every module of `deliver`'s hexagon (ADR 0065), listed by name: 600 each;
 - every module of the gateway's hexagon, listed by name: 600 each.
 """
@@ -136,6 +137,8 @@ NEW_MODULES = [
     "gregoreo/query/application/board_watch.py",
     # The status page's banners, moved out of `fragments.py`.
     "gregoreo/query/application/banners.py",
+    # The fold of a marble diagram, moved out of `marbles.py`.
+    "gregoreo/query/application/marble_fold.py",
     # deliver's hexagon (ADR 0065).
     "gregoreo/deliver/domain/audit_position.py",
     "gregoreo/deliver/domain/lifecycle.py",

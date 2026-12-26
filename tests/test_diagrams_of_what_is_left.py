@@ -140,6 +140,26 @@ def test_the_series_that_closed_the_alert_it_opened_is_drawn(tmp_path: Path) -> 
     assert withheld_in(section) == []
 
 
+def test_an_opening_that_a_change_made_for_another_series_says_so(tmp_path: Path) -> None:
+    """Lowered to 0.8, the check is on for core 0. Core 1, at 0.1 then, joins the alert and
+    closes it, so it is the one drawn: all its samples are there, and none of them opened it."""
+    data = tmp_path / "data"
+    for threshold, samples in (
+        (0.9, [(1, 0, 0.85), (1, 1, 0.1)]),
+        (0.8, [(2, 1, 0.95), (3, 0, 0.1), (4, 1, 0.2)]),
+    ):
+        check = Check("hot", TEMP, threshold, independent_by=["host"])
+        with open_disk_store(data, [check], Receipts(), lambda: WALL) as store:
+            for at, core, value in samples:
+                store.append(CORES[core], at * 1_000, value)
+    [(section, answer)] = alerts_of(data)
+    assert (answer["opened"]["cause"], answer["opened"]["at"]) == ("config", 1_000)
+    assert drawn_in(section, "open") is None
+    [why] = withheld_in(section)
+    assert "another series" in why
+    assert columns_in(section, "resolve") == "0.95 FIRE . | 0.2 OK ○"
+
+
 # --- any story ------------------------------------------------------------------------
 
 SERIES: tuple[Mapping[str, str], ...] = (*CORES, B)
