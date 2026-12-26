@@ -537,7 +537,7 @@ def _redefined(known: dict[str, Any]) -> EvidenceAnswer:
         firing(2, cpu, V_90),
         defined(3, CPU_80),
         removed(3, cpu, V_90),
-        firing(3, cpu, V_80, cause=Cause.CONFIG),
+        firing(3, cpu, V_80, cause=Cause.CHECK_DEFINED),
     )
     [episode] = view.episodes("cpu_high")
     found = evidence(view, "cpu_high", episode.group_key, 2, known.get)
@@ -778,7 +778,7 @@ def test_causes_are_one_closed_vocabulary() -> None:
     transitions = {cause: cause_of(resolved(1, cause=cause)) for cause in Cause}
     assert transitions == {
         Cause.SAMPLE: "sample",
-        Cause.CONFIG: "defined check",
+        Cause.CHECK_DEFINED: "defined check",
         Cause.SERIES_DROPPED: "dropped series",
     }
     closings = {by: cause_of_closing(by) for by in get_args(ClosedBy.__value__)}
@@ -1499,7 +1499,7 @@ def test_an_episode_carries_the_transition_that_opened_it() -> None:
         opening,
         running(3, threshold=0.8),
         removed(3),
-        firing(3, version=V2, cause=Cause.CONFIG),
+        firing(3, version=V2, cause=Cause.CHECK_DEFINED),
     )
     [episode] = view.episodes("cpu")
     assert episode.opening == opening

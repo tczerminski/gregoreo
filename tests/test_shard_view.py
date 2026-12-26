@@ -346,7 +346,7 @@ def test_a_definition_announcing_ok_with_no_episode_open_is_on_the_check() -> No
     # A subscribed check's FIRING went out (Delivered) but its decision was
     # never audited; its definition announces OK at its LSN.
     told = delivered(6, delivery(5, check="probe"))
-    announced = resolved(9, check="probe", cause=Cause.CONFIG)
+    announced = resolved(9, check="probe", cause=Cause.CHECK_DEFINED)
     view = fold(running(3), told, running(9, "probe"), announced)
     assert view.episodes("probe") == []
     assert view.check_facts("probe")[-1] == announced
@@ -374,7 +374,7 @@ def test_a_removal_with_nothing_open_is_on_the_check_only() -> None:
 def test_a_resolve_with_no_episode_open_is_on_the_check() -> None:
     # A subscribed check told receivers of a FIRING the audit never held;
     # its definition announces OK.
-    announced = resolved(9, check="probe", cause=Cause.CONFIG)
+    announced = resolved(9, check="probe", cause=Cause.CHECK_DEFINED)
     view = fold(running(9, "probe"), announced)
     assert view.episodes("probe") == []
     assert view.check_facts("probe") == (running(9, "probe"), announced)
@@ -427,7 +427,7 @@ def test_a_version_change_continues_the_episode() -> None:
         firing(7),
         running(12, threshold=0.8),
         removed(12),
-        firing(12, version=V2, cause=Cause.CONFIG),
+        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
     )
     view = fold(*entries)
     (episode,) = view.episodes("cpu")
@@ -442,7 +442,7 @@ def test_a_version_change_continues_the_episode() -> None:
             firing(7),
             running(12, threshold=0.8),
             removed(12),
-            firing(12, version=V2, cause=Cause.CONFIG),
+            firing(12, version=V2, cause=Cause.CHECK_DEFINED),
         ),
         # The definition, its closing and its announcement: one write.
         (Position(101, 0), Position(102, 0), Position(102, 1), Position(102, 2)),
@@ -481,7 +481,7 @@ def test_a_firing_at_a_removals_lsn_after_a_sample_close_is_a_new_episode() -> N
         resolved(12),
         running(14, threshold=0.8),
         removed(14),
-        firing(14, version=V2, cause=Cause.CONFIG),
+        firing(14, version=V2, cause=Cause.CHECK_DEFINED),
     )
     assert [(e.opening_lsn, e.closed_by) for e in view.episodes("cpu")] == [
         (7, "sample"),
@@ -618,7 +618,7 @@ def test_a_removal_delivery_lands_on_the_episode_a_version_change_continued() ->
         firing(7),
         running(12, threshold=0.8),
         removed(12),
-        firing(12, version=V2, cause=Cause.CONFIG),
+        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
         delivered(13, closing),
     )
     assert view.episodes("cpu")[0].deliveries == (delivered(13, closing),)
@@ -721,7 +721,7 @@ def test_applying_in_any_split_gives_the_same_view() -> None:
         removed(11, check="disk"),
         running(12, threshold=0.8),
         removed(12),
-        firing(12, version=V2, cause=Cause.CONFIG),
+        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
         delivered(13, delivery(12, version=V2), delivery(7)),
         resolved(14, version=V2),
         RetentionEntry(15, RetentionForced(0, 5, "ttl", 1)),
@@ -864,7 +864,7 @@ def test_a_version_change_in_a_write_of_several_lsns_keeps_each_place() -> None:
     view.apply(leader(11), 60)
     view.apply(running(12, threshold=0.8), 60)
     view.apply(removed(12), 60)
-    view.apply(firing(12, version=V2, cause=Cause.CONFIG), 60)
+    view.apply(firing(12, version=V2, cause=Cause.CHECK_DEFINED), 60)
     view.apply(delivered(13, delivery(12, group=None, state=Alert.State.OK)), 64)
     (episode,) = view.episodes("cpu")
     assert episode.facts == (
@@ -872,7 +872,7 @@ def test_a_version_change_in_a_write_of_several_lsns_keeps_each_place() -> None:
         leader(11),
         running(12, threshold=0.8),
         removed(12),
-        firing(12, version=V2, cause=Cause.CONFIG),
+        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
     )
     assert episode.positions == (
         Position(51, 0),
@@ -919,7 +919,7 @@ def test_a_definition_closes_the_version_before_it_and_continues_its_alert() -> 
         firing(8, cpu, old, DB),
         after,
         removed(12, cpu, old),
-        firing(12, cpu, new, cause=Cause.CONFIG),
+        firing(12, cpu, new, cause=Cause.CHECK_DEFINED),
     )
     view = fold(*entries)
     assert view.checks()["cpu_high"] == CheckSummary(

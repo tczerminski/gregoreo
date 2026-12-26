@@ -663,7 +663,7 @@ def test_the_line_of_a_definition_says_what_changed_and_of_a_removal_what_ran() 
         firing(2, cpu, v90),
         defined(3, CPU_80),
         removed(3, cpu, v90),
-        firing(3, cpu, v80, cause=Cause.CONFIG),
+        firing(3, cpu, v80, cause=Cause.CHECK_DEFINED),
         removed(9, cpu, v80),
     )
     # Each way that a key of the two may differ, whatever these definitions really hold.

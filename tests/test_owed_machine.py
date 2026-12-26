@@ -187,7 +187,7 @@ class OwedMachine(RuleBasedStateMachine):
         new = [place for place in firing if place[0] in applied - self.applied]
         closings: list[Notification] = [CheckClosing(*identity, self.lsn) for identity in gone]
         announced: list[Notification] = [
-            self._transition(place, self.lsn, Cause.CONFIG) for place in new
+            self._transition(place, self.lsn, Cause.CHECK_DEFINED) for place in new
         ]
         standing = self._in(Owed.State.OWED)
         for check, version in gone:

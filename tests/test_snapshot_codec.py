@@ -683,6 +683,13 @@ def test_a_crafted_owed_alert_is_valid() -> None:
     assert (decided.to_state, decided.value) == (FIRING, 1.0)
 
 
+def test_the_cause_of_an_owed_announcement_is_the_code_1() -> None:
+    announced = _owed(_alert(cause=1, has_value=0, value=0.0))
+    [decided] = snapshot_codec.decode(_stream(_body(owed=announced))).owed
+    assert isinstance(decided, AlertTransition)
+    assert (decided.cause, decided.cause.value) == (Cause.CHECK_DEFINED, "check_defined")
+
+
 @pytest.mark.parametrize(
     "payloads",
     [
@@ -725,7 +732,7 @@ def test_a_crafted_owed_alert_is_valid() -> None:
         _stream(_body(owed=_owed(_alert(), group=_n(1, _str("x"))))),  # group cut
         _stream(_body(owed=_owed(_alert(cause=3)))),  # unknown cause
         _stream(_body(owed=_owed(_alert(has_value=0, value=0.0)))),  # a sample, no value
-        _stream(_body(owed=_owed(_alert(cause=1)))),  # a config, yet a value
+        _stream(_body(owed=_owed(_alert(cause=1)))),  # a definition, yet a value
         _stream(_body(owed=_owed(_alert(has_value=0, value=0.0, cause=2)))),  # a drop to FIRING
     ],
 )
@@ -803,10 +810,10 @@ def test_a_stream_of_exactly_whole_payloads_round_trips(k: int) -> None:
 
 
 def test_an_owed_announcement_has_no_value_and_round_trips() -> None:
-    # A config's announcement has no causing sample: value None, not a NaN
+    # A definition's announcement has no causing sample: value None, not a NaN
     # (docs/adr/0028), and it can be owed when a snapshot is taken.
     # A sample's decision keeps whatever finite or infinite value it had.
-    announced = _transition("a", "v1", 1, 100, FIRING, value=None, cause=Cause.CONFIG)
+    announced = _transition("a", "v1", 1, 100, FIRING, value=None, cause=Cause.CHECK_DEFINED)
     sampled = [
         dataclasses.replace(announced, value=v, cause=Cause.SAMPLE)
         for v in (float("inf"), -0.0, 0.0)
@@ -822,7 +829,7 @@ def test_an_owed_alert_round_trips_with_each_cause() -> None:
     closed = _transition("a", "v1", 1, 100, OK, value=None, cause=Cause.SERIES_DROPPED)
     for owed in (
         _transition("a", "v1", 1, 100, FIRING),
-        _transition("a", "v1", 1, 100, FIRING, value=None, cause=Cause.CONFIG),
+        _transition("a", "v1", 1, 100, FIRING, value=None, cause=Cause.CHECK_DEFINED),
         closed,
     ):
         snapshot = _snapshot(owed=(owed,))

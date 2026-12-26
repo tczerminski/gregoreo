@@ -287,7 +287,7 @@ def test_a_definition_s_announcement_is_audited_without_a_sample() -> None:
         [announced] = _of(s, TransitionEntry)
     assert announced.lsn == definition.lsn
     assert (announced.cause, announced.to_state, announced.sample, announced.drop) == (
-        Cause.CONFIG,
+        Cause.CHECK_DEFINED,
         FIRING,
         None,
         None,
@@ -826,7 +826,7 @@ def test_a_repeated_decision_is_refused() -> None:
     "decision",
     [
         TransitionEntry(
-            0, "hot", "v", Labels(()), OK, FIRING, 1, Cause.CONFIG, None, None
+            0, "hot", "v", Labels(()), OK, FIRING, 1, Cause.CHECK_DEFINED, None, None
         ),  # an announcement, no definition
         TransitionEntry(
             0,
@@ -1167,6 +1167,14 @@ def _closing_body() -> bytearray:
     return bytearray(encode_body(entry))
 
 
+def test_the_cause_of_a_transition_is_one_byte_of_its_own() -> None:
+    announced = TransitionEntry(
+        0, "c", "v", Labels(()), OK, FIRING, 1, Cause.CHECK_DEFINED, None, None
+    )
+    assert encode_body(announced)[12] == 1
+    assert _closing_body()[12] == 2
+
+
 def _patched(at: int, value: int) -> bytes:
     body = _closing_body()
     body[at] = value
@@ -1197,7 +1205,9 @@ def test_a_damaged_entry_body_is_corruption(kind: int, body: bytes, match: str) 
 
 
 def test_an_entry_a_layout_can_t_hold_is_refused_before_it_is_written() -> None:
-    entry = TransitionEntry(0, "c", "v", Labels(()), FIRING, OK, -1, Cause.CONFIG, None, None)
+    entry = TransitionEntry(
+        0, "c", "v", Labels(()), FIRING, OK, -1, Cause.CHECK_DEFINED, None, None
+    )
     with pytest.raises(ValueError, match="can't be encoded"):
         encode_body(entry)
     with pytest.raises(ValueError, match="wrong size"):
@@ -1211,7 +1221,7 @@ def test_an_entry_a_layout_can_t_hold_is_refused_before_it_is_written() -> None:
             FIRING,
             OK,
             1,
-            Cause.CONFIG,
+            Cause.CHECK_DEFINED,
             None,
             DropCause(DropReason.TTL, "", Labels(())),
         )
@@ -1696,8 +1706,8 @@ def test_a_phase_entry_refuses_what_no_check_decides() -> None:
         ("OK -> RESOLVING caused by SAMPLE", dict(from_phase=_P_OK, to_phase=_RESOLVING)),
         # staying in FIRING is no fact
         ("FIRING -> FIRING caused by SAMPLE", dict(from_phase=_P_FIRING, to_phase=_P_FIRING)),
-        # a config moves no series
-        ("PENDING -> FIRING caused by CONFIG", dict(cause=Cause.CONFIG, sample=None)),
+        # a definition moves no series
+        ("PENDING -> FIRING caused by CHECK_DEFINED", dict(cause=Cause.CHECK_DEFINED, sample=None)),
         # a sample's edge always has its window
         ("FIRED out of PENDING has the wrong window", dict(window=None)),
         # opened: one sample

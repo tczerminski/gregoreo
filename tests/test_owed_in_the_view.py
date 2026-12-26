@@ -125,7 +125,11 @@ def test_a_closing_supersedes_an_earlier_closing_of_its_identity() -> None:
 
 
 def test_a_changed_version_is_owed_as_a_closing_and_an_announcement() -> None:
-    changed = (running(12, threshold=0.8), removed(12), firing(12, version=V2, cause=Cause.CONFIG))
+    changed = (
+        running(12, threshold=0.8),
+        removed(12),
+        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
+    )
     view = fold(running(3), firing(7), *changed)
     assert view.owed() == 2
     assert owed_episodes(view, "cpu") == {(group_key(WEB), 7)}
@@ -139,7 +143,7 @@ def test_an_announcement_of_an_alert_the_audit_never_saw_firing_is_owed() -> Non
     # its alert is OK by then. `ingest` owes that, and no episode holds it.
     told = delivered(8, delivery(7, "probe"))
     applied = running(9, "probe")
-    view = fold(told, applied, resolved(9, "probe", cause=Cause.CONFIG))
+    view = fold(told, applied, resolved(9, "probe", cause=Cause.CHECK_DEFINED))
     assert view.owed() == 1
     assert owed_episodes(view, "probe") == set()
 
@@ -225,7 +229,11 @@ def test_what_is_owed_does_not_hide_a_latest_decision_nobody_was_told_of() -> No
 def test_a_delivered_closing_does_not_send_the_announcement_of_its_lsn() -> None:
     # The new version's check raised on the definition that announced its alert, so nobody will
     # be told of it. Both notifications are of LSN 12: the name tells which one was sent.
-    changed = (running(12, threshold=0.8), removed(12), firing(12, version=V2, cause=Cause.CONFIG))
+    changed = (
+        running(12, threshold=0.8),
+        removed(12),
+        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
+    )
     failed_there = quarantined(13, CPU_V2, failed_lsn=12, sampled=False)
     closing = delivery(12, group=None, state=OK)
     view = fold(running(3), firing(7), *changed, failed_there, delivered(14, closing))

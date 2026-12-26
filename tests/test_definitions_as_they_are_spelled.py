@@ -55,7 +55,7 @@ def _changed(before: bytes, after: bytes) -> tuple[Any, str]:
             firing(100, "cpu", old.version),
             defined(200, after),
             removed(200, "cpu", old.version),
-            firing(200, "cpu", new.version, cause=Cause.CONFIG),
+            firing(200, "cpu", new.version, cause=Cause.CHECK_DEFINED),
         )
     )
     explorer.refresh()

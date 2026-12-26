@@ -15,12 +15,17 @@ import json
 import re
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 from urllib.parse import quote
 
 import pytest
 
+from gregoreo.__main__ import main
 from gregoreo.facts.domain import Labels
+from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.definition import CheckDefined
+from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query import open_series_cache
 from gregoreo.query.application.explorer import Explorer
@@ -29,8 +34,17 @@ from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.domain.episodes import group_key
 from tests.audit_entries import removed
 from tests.board_tools import Node, badges, one, segment_states, tree
-from tests.check_lives import FORMS, MINUTE, Form, Shard, check_of, forms, rows_of
-from tests.explain_store import WALL, shard_config
+from tests.check_lives import (
+    FORMS,
+    MINUTE,
+    Form,
+    Shard,
+    check_of,
+    forms,
+    rows_of,
+    unrecorded,
+)
+from tests.explain_store import WALL, Receipts, shard_config
 from tests.readers import (
     GivenAudit,
     answer_of,
@@ -40,7 +54,7 @@ from tests.readers import (
     page_of,
     query_of,
 )
-from tests.stores import audit_writes, disk_events
+from tests.stores import audit_writes, disk_events, holds, open_disk_store
 
 KEY = group_key(Labels.of({"host": "a"}))
 
@@ -631,6 +645,120 @@ def test_the_time_of_a_version_that_is_not_recorded_is_not_the_one_s_before_it(
             ]
             texts = [text.text() for text in strip.tagged("text")]
             assert any(text == "?" or "definition not recorded" in text for text in texts), texts
+
+
+# --- a definition that the audit lost -------------------------------------------------------
+#
+# An audit does not notice that an entry is missing. The log has the definition still, but a
+# page is made of the audit: it says less then.
+
+
+@forms
+def test_an_alert_that_a_lost_definition_closed_is_told_as_closed_by_a_removal(
+    shard: Shard, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What is left at the LSN is that the version before ended, which is what a removal says."""
+    first = shard.define("hot", 0.9)
+    shard.samples(0.1, 0.95)
+    second = shard.define("hot", 0.99)
+    unrecorded(shard.data, second)
+    with query_of(shard.data) as live:
+        told = Told(live)
+        assert told.facts() == [f"check defined {_cut(first)}", f"check removed {_cut(first)}"]
+        assert list(told.answer["definitions"]) == [first]
+        evidence, page = told.alert(0)
+    closed = evidence["closed"]
+    assert (closed["cause"], closed["identity"]) == ("removed check", first)
+    assert (closed["at"], closed["clock"]) == (WALL + 2 * MINUTE, "wall")
+    [badge] = badges(_card(page, "status"))
+    assert badge.text() == "closed · removed check"
+    text = explained(capsys, shard.data, "hot", "--group", "host=a")
+    assert f"closed at LSN {closed['lsn']} by removed check" in text
+    assert second not in text
+
+
+@forms
+@pytest.mark.parametrize("before", [None, 0.9], ids=["the first one", "a later one"])
+def test_an_alert_under_a_lost_definition_says_that_it_is_not_recorded(
+    shard: Shard, capsys: pytest.CaptureFixture[str], before: float | None
+) -> None:
+    """Samples decided under it, so its identity is known, and what it asked for is not."""
+    if before is not None:
+        shard.define("hot", before)
+    lost = shard.define("hot", 0.8)
+    shard.samples(0.1, 0.85, 0.2)
+    unrecorded(shard.data, lost)
+    with query_of(shard.data) as live:
+        told = Told(live)
+        assert told.answer["definitions"][lost]["definition"] is None
+        evidence, page = told.alert(0)
+        board = tree(page_of(live, "/"))
+    assert board.by_id("checks").having("data-check", "hot")
+    assert (evidence["identity"], evidence["closed"]["identity"]) == (lost, lost)
+    assert (evidence["opened"]["cause"], evidence["closed"]["cause"]) == ("sample", "sample")
+    assert list(evidence["definitions"]) == [lost]
+    entry = evidence["definitions"][lost]
+    assert (entry["definition"], entry["source"]) == (None, None)
+    assert entry["note"].startswith("definition not recorded")
+    for shown in (told.page, page):
+        assert f"{_cut(lost)} definition not recorded" in shown.text()
+    text = explained(capsys, shard.data, "hot", "--group", "host=a")
+    assert f"  {lost}  definition not recorded" in text
+    assert text.count(f"under {lost}: definition not recorded") == 2  # opened, closed
+
+
+@forms
+def test_an_alert_that_a_lost_definition_left_open_is_damage(
+    shard: Shard, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A definition announces the alert that it leaves open, and nothing else can have."""
+    first = shard.define("hot", 0.9)
+    shard.samples(0.1, 0.95)
+    lost = shard.define("hot", 0.8)
+    [announced] = [entry.lsn for entry in disk_events(shard.data) if holds(entry, CheckDefined)][1:]
+    unrecorded(shard.data, lost)
+    refused = f"an audit decision at LSN {announced} without the record that caused it"
+    assert main(["explain", "hot", "--group", "host=a", "--data", str(shard.data)]) == 65
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == f"data directory {shard.data}: audit.log can't be followed: {refused}\n"
+    with query_of(shard.data) as live:
+        told = Told(live)
+        assert told.facts() == [f"check defined {_cut(first)}"]
+        assert told.answer["episodes"][0]["closed"] is None
+        assert refused in json.dumps(answer_of(live, "/api/shard")["reader"])
+
+
+# --- a check that raises as it warms up -----------------------------------------------------
+
+
+class _Raises(Check):
+    """Raises at every sample."""
+
+    @override
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
+        raise ValueError("no sample is good enough")
+
+
+@pytest.mark.parametrize("before", [None, 0.9], ids=["the first one", "a later one"])
+def test_a_quarantine_found_in_a_warm_up_is_told_after_the_definition(
+    tmp_path: Path, before: float | None
+) -> None:
+    data = tmp_path / "data"
+    known = [] if before is None else [check_of("hot", before)]
+    with open_disk_store(data, known, Receipts(), lambda: WALL) as store:
+        store.append({"__name__": "temp", "host": "a"}, MINUTE, 0.1)
+    raises = _Raises("hot", {"__name__": "temp"}, 0.8, independent_by=["host"])
+    with open_disk_store(data, [raises], Receipts(), lambda: WALL + MINUTE):
+        pass
+    with query_of(data) as live:
+        told = Told(live)
+    defined, quarantined = told.facts()[-2:]
+    assert defined.startswith(f"check defined {_cut(raises.identity)}")
+    assert quarantined.startswith(f"quarantined {_cut(raises.identity)}")
+    assert told.kinds()[-2:] == ["check_defined", "check_quarantined"]
+    assert told.answer["section"] == "quarantined"
+    assert told.answer["live_identity"] == raises.identity
 
 
 # --- hostile names, labels and audits ----------------------------------------------------

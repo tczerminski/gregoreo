@@ -484,9 +484,9 @@ def test_the_audit_folded_entry_by_entry() -> None:
     mem = NotificationName("mem", version_of("mem"), EMPTY, 10)
     steps: list[tuple[AuditEntry, list[NotificationName]]] = [
         (running(9, "disk"), []),
-        (firing(9, "disk", None, EMPTY, Cause.CONFIG), [disk]),
+        (firing(9, "disk", None, EMPTY, Cause.CHECK_DEFINED), [disk]),
         (running(10, "mem"), [disk]),
-        (firing(10, "mem", None, EMPTY, Cause.CONFIG), [disk, mem]),
+        (firing(10, "mem", None, EMPTY, Cause.CHECK_DEFINED), [disk, mem]),
         (phase(20, "cpu", "a1", A), [disk, mem]),
         (firing(20, "cpu", "a1", A), [disk, mem, cpu(20)]),
         (

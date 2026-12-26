@@ -131,7 +131,7 @@ def test_an_alert_announced_by_another_version_has_the_opening_of_its_episode() 
         firing(2),
         running(3, threshold=0.8),
         removed(3),
-        firing(3, version=V2, cause=Cause.CONFIG),
+        firing(3, version=V2, cause=Cause.CHECK_DEFINED),
         delivered(4, delivery(3, group=None, state=Alert.State.OK)),
     )
     assert view.oldest_owed() == (NotificationName("cpu", V2, WEB, 3), 2)

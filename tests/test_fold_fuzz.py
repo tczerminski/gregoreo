@@ -193,7 +193,7 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
                 if data.draw(st.booleans()):
                     event("an alert that goes on under a definition")
                     audit.firing.add((name, version, group))
-                    entries.append(firing(lsn, name, version, group, cause=Cause.CONFIG))
+                    entries.append(firing(lsn, name, version, group, cause=Cause.CHECK_DEFINED))
                     audit.decisions.append((name, version, group, lsn, Alert.State.FIRING))
                 else:
                     event("an alert closed by a definition")

@@ -13,8 +13,13 @@ from typing import Any, override
 
 import pytest
 
-from gregoreo.facts.domain import Labels, Recorded
-from gregoreo.facts.domain.audit import Audited, CheckDefinedEntry, CheckRemovedEntry
+from gregoreo.facts.domain import CheckQuarantined, Labels, Recorded
+from gregoreo.facts.domain.audit import (
+    Audited,
+    CheckDefinedEntry,
+    CheckQuarantinedEntry,
+    CheckRemovedEntry,
+)
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks import check as check_module
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
@@ -259,8 +264,9 @@ class _Raises(Check):
         raise ValueError("no sample is good enough")
 
 
-def test_a_check_quarantined_while_it_warms_up_is_defined_too() -> None:
-    # A quarantine is a problem's lifecycle, not the name's: the check is in force.
+def test_a_check_quarantined_while_it_warms_up_is_defined_first() -> None:
+    # A quarantine is a problem's lifecycle, not the name's: the check is in force. And no
+    # fact speaks of a check before the one that defines it, in the log and in the audit.
     medium = MemoryMedium()
     with _start(medium) as store:
         store.append(SERIES, AT, 1.0)
@@ -269,6 +275,12 @@ def test_a_check_quarantined_while_it_warms_up_is_defined_too() -> None:
         assert list(store.snapshot(1 << 40).definitions) == ["up"]
     kept = Kept.of(medium)
     assert _events(kept.facts) == [CheckDefined.of(UP, AT + 1)]
+    [quarantine] = [entry for entry in kept.events if holds(entry, CheckQuarantined)]
+    assert kept.facts[0].lsn < quarantine.lsn
+    assert [(type(entry), entry.lsn) for entry in kept.audit[-2:]] == [
+        (CheckDefinedEntry, kept.facts[0].lsn),
+        (CheckQuarantinedEntry, quarantine.lsn),
+    ]
 
 
 class _Told:

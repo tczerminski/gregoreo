@@ -528,9 +528,10 @@ def test_a_fact_written_between_two_records_of_a_batch_is_seen_between_them(
 
 
 def test_a_check_raising_in_the_warm_up_of_a_start_has_its_fact_seen_in_order() -> None:
-    # The start writes the quarantine, the definitions and, for the check that goes, a
-    # removal. A plain projection, listed after the check that raised, sees each once, in
-    # the order of the log, live and at the next start's replay.
+    # The start writes a removal for the check that goes, the definition of the one that
+    # raised, and only then its quarantine: no fact speaks of a check that is not defined. A
+    # plain projection, listed after the check that raised, sees each once, in the order of
+    # the log, live and at the next start's replay.
     medium, seen = MemoryMedium(), Seen()
     gone = Check("gone", CPU, 0.9)
     write(_memory_store([gone], medium=medium))
@@ -540,7 +541,7 @@ def test_a_check_raising_in_the_warm_up_of_a_start_has_its_fact_seen_in_order() 
         _of(medium, kind) for kind in (CheckQuarantined, CheckDefined, CheckRemoved)
     )
     assert seen.lsns == [r.lsn for r in _events(medium)]
-    assert {fact.lsn, defined.lsn, removed.lsn} == set(seen.lsns[-3:])
+    assert seen.lsns[-3:] == [removed.lsn, defined.lsn, fact.lsn]
     medium = medium.crash()
     replayed = Seen()
     store = _memory_store([BuggyCheck(), replayed], medium=medium)
@@ -1291,13 +1292,21 @@ def _warm_up_quarantine(medium: MemoryMedium) -> None:
         pass
 
 
+def _redefined_quarantine(medium: MemoryMedium) -> None:
+    """The same, in place of a version of the check that took the poison."""
+    with _open("rolled", medium, [Check("buggy", CPU, 0.5)], RecordingReceiver()) as store:
+        write(store)
+    with _open("rolled", medium, _shard_checks(), RecordingReceiver()):
+        pass
+
+
 def _audit_of_a_restart(medium: MemoryMedium) -> tuple[list[Any], list[Any], TimeSeriesStore]:
     """(audit, log, store) after a restart with the buggy check configured."""
     with _open("rolled", medium, _shard_checks(), RecordingReceiver()) as store:
         return list(store.audit()), _logged(medium), store
 
 
-@pytest.mark.parametrize("scenario", [_live_quarantine, _warm_up_quarantine])
+@pytest.mark.parametrize("scenario", [_live_quarantine, _warm_up_quarantine, _redefined_quarantine])
 def test_a_crash_around_a_quarantine_fact_recovers_to_one_fact_audited_once(
     scenario: Callable[[MemoryMedium], None],
 ) -> None:
@@ -1306,7 +1315,8 @@ def test_a_crash_around_a_quarantine_fact_recovers_to_one_fact_audited_once(
     # recovery's own append of a missing fact. Whatever the crash kept, the
     # restart ends with exactly one fact if L is durable (none if not), the
     # store quarantined at L with its problem open, and the fact in the audit
-    # exactly once: caught up if the crash came before its entry.
+    # exactly once: caught up if the crash came before its entry. A crash that left the
+    # fact of a check that is not defined would have its definition written after it.
     whole = MemoryMedium()
     scenario(whole)
     every, _, _ = _audit_of_a_restart(whole.crash())
@@ -1335,6 +1345,12 @@ def test_a_crash_around_a_quarantine_fact_recovers_to_one_fact_audited_once(
         assert [q.lsn for q in store.quarantined] == poisoned
         assert [p.id for p in store.problems()] == [r.lsn for r in facts]
         assert [r.event.failed_lsn for r in facts] == poisoned
+        [defined] = [
+            r.lsn
+            for r in logged
+            if isinstance(r.event, CheckDefined) and r.event.identity == BuggyCheck().identity
+        ]
+        assert all(defined < r.lsn for r in facts)
 
     assert for_each_failure(scenario, check) > 5
 

@@ -82,7 +82,7 @@ def test_what_the_order_of_the_audit_allows_contradicts_nothing() -> None:
             removed(n),
             phase(n),
             firing(n),
-            firing(n, cause=Cause.CONFIG),
+            firing(n, cause=Cause.CHECK_DEFINED),
         ]
     accepted = 0
     for some in itertools.product(entries, repeat=4):
@@ -114,7 +114,7 @@ def _at(lsn: int, identity: str) -> AuditEntry:
 
 def _announced(lsn: int, identity: str) -> AuditEntry:
     name, _, version = identity.rpartition("@")
-    return firing(lsn, name, version, cause=Cause.CONFIG)
+    return firing(lsn, name, version, cause=Cause.CHECK_DEFINED)
 
 
 def test_a_removal_alone_at_its_lsn_is_a_fact_and_one_after_a_definition_is_its_closing(
@@ -159,7 +159,7 @@ def _caused() -> dict[AuditEntry | None, list[AuditEntry]]:
     up = UP_IDENTITY.rpartition("@")[2]
     closings = [_at(1, identity) for identity in (CPU_80_IDENTITY, CPU_90_IDENTITY, UP_IDENTITY)]
     of_80: list[AuditEntry] = [
-        firing(1, "cpu_high", runs, DB, Cause.CONFIG),
+        firing(1, "cpu_high", runs, DB, Cause.CHECK_DEFINED),
         _announced(1, CPU_80_IDENTITY),
     ]
     of_90, of_up = _announced(1, CPU_90_IDENTITY), _announced(1, UP_IDENTITY)

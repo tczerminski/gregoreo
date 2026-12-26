@@ -258,7 +258,7 @@ def test_the_chart_of_a_check_of_other_semantics_does_not_use_its_matcher(
     live = serving(
         series,
         defined(FIRED, definition),
-        firing(FIRED, "cpu_high", version, cause=Cause.CONFIG),
+        firing(FIRED, "cpu_high", version, cause=Cause.CHECK_DEFINED),
     )
     chart = answer_of(live, SERIES)
     assert (chart["series"], chart["points"]) == (None, [])
@@ -279,7 +279,7 @@ def test_a_check_page_tells_no_older_rule_as_the_one_of_its_newest_definition(
         firing(FIRED, "cpu_high", old),
         defined(FIRED + 100, foreign),
         removed(FIRED + 100, "cpu_high", old),
-        firing(FIRED + 100, "cpu_high", new, cause=Cause.CONFIG),
+        firing(FIRED + 100, "cpu_high", new, cause=Cause.CHECK_DEFINED),
     )
     assert '<p class="sub">&gt;' not in page_of(live, "/checks/cpu_high")
 

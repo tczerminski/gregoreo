@@ -279,7 +279,7 @@ def test_a_removal_and_a_redefinition_of_one_start_are_each_told_once(
         ] == [
             ("check_removed", "mem", removal.event.version, None),
             ("check_removed", "hot", old, None),
-            ("alert_transition", "hot", new, "config"),
+            ("alert_transition", "hot", new, "check_defined"),
         ]
         assert [line["lsn"] for line in said[:2]] == [removal.lsn, definition.lsn]
         end = found.audit[-1].lsn

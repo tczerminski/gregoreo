@@ -1520,7 +1520,7 @@ _ALERTS = _ALERT_STATES.flatmap(
             _U64.map(SeriesId),
             _LABELS,
             st.just(None),
-            st.just(Cause.CONFIG),
+            st.just(Cause.CHECK_DEFINED),
         )
         | st.builds(
             AlertTransition,
@@ -2175,7 +2175,7 @@ _AUDIT_ENTRIES = st.one_of(
                 else (Alert.State.FIRING, Alert.State.OK)
             ),
             t[5],
-            Cause.CONFIG,
+            Cause.CHECK_DEFINED,
             None,
             None,
         )

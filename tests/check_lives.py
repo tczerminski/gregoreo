@@ -15,7 +15,7 @@ debounce, one series a host.
 """
 
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
@@ -37,7 +37,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.facts.domain.audit import Audited, DecidingSample
+from gregoreo.facts.domain.audit import Audited, CheckDefinedEntry, DecidingSample
 from gregoreo.facts.domain.checks import Check, canonical
 from gregoreo.facts.domain.checks.base import Alert, AlertTransition, Cause, CheckClosing
 from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
@@ -46,13 +46,16 @@ from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.audit_codec import write_records
+from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.board_tools import Node
 from tests.definitions_in_force import InForce
 from tests.explain_store import WALL, Receipts
-from tests.stores import disk_events, open_disk_store, read_segment
+from tests.stores import audit_writes, disk_events, open_disk_store, read_segment
 
 type Form = Literal["by ingest", "by hand"]
 
@@ -282,7 +285,7 @@ class Shard:
                     self._id(host),
                     Labels.of(_series(host)),
                     None,
-                    Cause.CONFIG,
+                    Cause.CHECK_DEFINED,
                 )
                 entries.append(Audited(at.lsn, announced))
                 name = NotificationName(check.name, check.version, _group(host), at.lsn)
@@ -351,6 +354,27 @@ class Shard:
     def _report(self, log: LogWriter, told: Sequence[Delivery]) -> None:
         if told and self.delivers:
             log.audit([Audited(e.lsn, e.event) for e in log.append(Delivered(tuple(told)))])
+
+
+def unrecorded(data: Path, identity: str) -> None:
+    """The audit loses one entry, the definition of `identity`. The rest is as it was written,
+    and the log still has the fact."""
+    writes = list(audit_writes(data).values())
+    with DiskMedium(data) as medium, closing(medium.open(AUDIT)) as audit:
+        _, kind, header = next(iter(audit.recover()))
+    with DiskMedium(data) as medium:
+        medium.delete(AUDIT)
+    with DiskMedium(data) as medium, closing(medium.open(AUDIT)) as audit:
+        assert list(audit.recover()) == []
+        audit.append(kind, header)
+        for write in writes:
+            kept = [
+                entry
+                for entry in write
+                if not isinstance(entry, CheckDefinedEntry) or entry.defined.identity != identity
+            ]
+            for payload in write_records(kept) if kept else ():
+                audit.append(RecordType.AUDIT, payload)
 
 
 def rows_of(section: Node) -> list[str]:
