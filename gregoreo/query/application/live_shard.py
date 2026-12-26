@@ -95,9 +95,10 @@ import threading
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Literal, NamedTuple, Protocol, TypedDict
 
-from gregoreo.facts.domain.audit import AuditEntry
+from gregoreo.facts.domain.audit import AuditEntry, CheckDefinedEntry, CheckRemovedEntry
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.board_watch import BoardWatch, still_overdue
@@ -111,16 +112,18 @@ from gregoreo.query.application.chart import (
 from gregoreo.query.application.definitions import ParsedDefinition
 from gregoreo.query.application.evidence import (
     CheckAnswer,
+    Definitions,
     EvidenceAnswer,
     ShardAnswer,
     TimelineAnswer,
     check,
+    check_fact,
     evidence,
     shard,
     timeline,
 )
 from gregoreo.query.application.explorer import Explorer
-from gregoreo.query.application.facts import NOT_FACT_ROWS, fact
+from gregoreo.query.application.facts import NOT_FACT_ROWS
 from gregoreo.query.domain.episodes import Position as Place
 from gregoreo.query.domain.shard_view import ShardView
 
@@ -245,15 +248,33 @@ def _line(answer: object) -> str:
     return json.dumps(answer, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
-def delta_text(_view: ShardView, rows: Sequence[Row]) -> str:
-    """The folded entries as fact rows (facts.py), one JSON object per line. A
-    definition's says nothing of what it changed: the view has gone on since.
-    Entries that are no fact row (NOT_FACT_ROWS) are skipped, so a write of
-    those alone is an empty delta."""
+def delta_text(
+    view: ShardView, rows: Sequence[Row], definitions: Definitions = lambda _: None
+) -> str:
+    """The folded entries as fact rows (evidence.py, `check_fact`), one JSON object per line.
+    Entries that are no fact row (NOT_FACT_ROWS) are skipped, so a write of those alone is an
+    empty delta. So are a definition written again and the closing of a version by a
+    definition: they are none of the check's facts, and no page has a row of them. The view
+    knows which those are, however far it has gone on since. `definitions` says what each
+    version is; left out, a change says that the one before is not recorded."""
+
+    def _named(entry: AuditEntry) -> str | None:
+        """The check that a definition or a removal is of; None for any other entry."""
+        match entry:
+            case CheckDefinedEntry():
+                return entry.defined.check
+            case CheckRemovedEntry():
+                return entry.check
+            case _:
+                return None
+
+    # Each check's facts looked through once, not once per entry of it.
+    names = {name for _, entry in rows if (name := _named(entry)) is not None}
+    own = {entry for name in names for entry in view.check_facts(name)}
     return "\n".join(
-        _line(fact(entry, Place(*position)))
+        _line(check_fact(view, entry, Place(*position), definitions))
         for position, entry in rows
-        if type(entry) not in NOT_FACT_ROWS
+        if type(entry) not in NOT_FACT_ROWS and (_named(entry) is None or entry in own)
     )
 
 
@@ -314,7 +335,7 @@ class LiveShard:
         writes_per_poll: int = WRITES_PER_POLL,
         kept_deltas: int = KEPT_DELTAS,
         kept_rows: int = KEPT_ROWS,
-        render_delta: RenderDelta = delta_text,
+        render_delta: RenderDelta | None = None,
         render_reset: RenderReset = reset_text,
         render_reader: RenderReader = reader_text,
         render_overdue: RenderOverdue = overdue_text,
@@ -324,7 +345,7 @@ class LiveShard:
         self._explorer = explorer
         self._series = series
         self._writes_per_poll = writes_per_poll
-        self._render_delta = render_delta
+        self._render_delta = render_delta or partial(delta_text, definitions=explorer.definition)
         self._render_reset = render_reset
         self._render_reader = render_reader
         self._render_overdue = render_overdue
