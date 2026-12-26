@@ -211,8 +211,16 @@ Both have the head of every row (`lsn`, `at`, `clock`, `position`, and in an ale
   sample does too. An alert that fires steadily has no fact for as long as it does: by the facts alone
   it ended where it opened. Options: the fact's own time (another clock), an LSN kept with every
   sample in memory (half as much again for the hot tail), or a read of one segment by the log's order
-  when the page is asked for, its answer kept (chosen). Cost: the first page of such an alert waits
-  for that read, and the picture changes when retention deletes the sample.
+  when the page is asked for, its answer kept (chosen). Cost: the picture changes when retention
+  deletes the sample, and the first page of such an alert waits for that read. With the closing in
+  the middle of a 64 MiB segment of 100 series, a `.seg` gave 13,271 records and 33.4 MB (8 MiB:
+  1,666 records, 4.18 MB). A `.col` is read and expanded whole, wherever the closing is: 9 records
+  and 39.6 kB of the file (the values were constant, so real ones take more), but every sample of
+  the segment is decoded, which takes the reference several times as long as the half `.seg`.
+  Accepted: it is paid once per closing while the answer is kept, for few alerts. A cheaper reader
+  would walk only the frame of the `.col`, count the series' samples before the closing, and decode
+  the one block that holds the last of them. That is a second reader of the format, worth it if
+  such pages are opened often.
 - **The view keeps lives by name** (`CheckLives`), so a check removed and defined again is one
   check with two lives.
 
