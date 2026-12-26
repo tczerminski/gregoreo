@@ -34,13 +34,15 @@ ROOT = Path(__file__).parent.parent
 # --- what differs between two definitions ------------------------------------------------
 
 
-def _of(semantics: bytes, *, max_gap: bytes = b"1", threshold: bytes = b"90.0") -> bytes:
+def _of(
+    semantics: bytes, *, max_gap: bytes = b"1", threshold: bytes = b"90.0", job: bytes = b"api"
+) -> bytes:
     """Two labels in the matcher: one interpreted here has them in a check's order, one that is
     not in that of its bytes, which is no difference."""
     return (
-        b'{"debounce":{"samples":%s},"matcher":{"az":"a","job":"api"},"max_gap":%s,"name":"cpu",'
+        b'{"debounce":{"samples":%s},"matcher":{"az":"a","job":"%s"},"max_gap":%s,"name":"cpu",'
         b'"resolve_debounce":null,"semantics":%s,"threshold":%s,"type":"threshold"}'
-    ) % (max_gap, max_gap, semantics, threshold)
+    ) % (max_gap, job, max_gap, semantics, threshold)
 
 
 def _changed(before: bytes, after: bytes) -> tuple[Any, str]:
@@ -103,6 +105,12 @@ SPELLED: dict[str, tuple[bytes, bytes, list[str], str]] = {
         _of(b"1"),
         [_row("semantics", "2", "1"), _row("threshold", "90", "90.0")],
         "semantics 2 -> 1, threshold 90 -> 90.0",
+    ),
+    "a capital letter in a label's value": (
+        _of(b"1"),
+        _of(b"1", job=b"API"),
+        [_row("matcher", '{"az": "a", "job": "api"}', '{"az": "a", "job": "API"}')],
+        'matcher {"az": "a", "job": "api"} -> {"az": "a", "job": "API"}',
     ),
     "two of one other number": (
         _of(b"2", threshold=b"90"),
