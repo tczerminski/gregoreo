@@ -1815,8 +1815,7 @@ class TimeSeriesStore:
         # Its old place stays in the routes (see _take_out), so taken again it would get each
         # later sample twice. By `is`: another that compares equal has no such place.
         if any(q.projection is projection for q in self._quarantined):
-            name = getattr(projection, "name", type(projection).__name__)
-            raise ValueError(f"projection {name} is quarantined")
+            raise ValueError(f"this {type(projection).__name__} is quarantined")
         # A check added here is not defined: no fact, its warm-up decisions
         # discarded, its live ones owed from now on. Options were writing a
         # CheckDefined here too (then a runtime add would announce, and the next
