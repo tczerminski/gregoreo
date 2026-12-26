@@ -4,7 +4,8 @@ Run here at sizes that a test affords. The full sizes are its defaults, for a ru
 What is expected is worked out from the layouts, never from what gregoreo writes: a record is
 a header of 17 bytes and its payload, and is read in two reads, the header and the payload.
 
-The rows, by name: `W<n>`, n warm-ups on a full hot tail; `F<n>`, n bundles of definitions on
+The rows, by name: `W<n>`, n warm-ups on a full hot tail, each of a check that matches every
+series and decides nothing; `W1 none`, one of a check that matches no series; `F<n>`, n bundles of definitions on
 a shard with no sample and a warm-up after each; `S <count>x<bytes>`, the snapshot of a shard
 with that many checks, each defined in that many bytes, whose one series all of them match and
 whose one sample is under every threshold; `R <count>x<bytes>`, a restart of that shard.
@@ -39,6 +40,19 @@ SERIES = 10
 SHARDS = {"10x250": (10, 250), "5x16384": (5, 16_384)}
 
 
+def _series_and_sample(size: int) -> int:
+    """The record of a shard's series and its one sample. The series has the labels a definition
+    of `size` bytes has in its matcher: `__name__`, `up`, then as few as hold the padding,
+    named `l000` and on, with values of at most 255 bytes."""
+    # `UP` (tests/check_facts.py) is 145 bytes; this name has 4 more. In the definition a label
+    # is `"l000":"",` and its value, in the record a LENGTH u8 before each of the two.
+    padding = size - (145 + 4)
+    labels = -(-padding // (10 + 255))
+    pairs = (1 + 8 + 1 + 2) + padding - labels * (10 - (1 + 4 + 1))
+    # TYPE, the series' id and a COUNT of its labels; then the sample.
+    return RECORD + (1 + 8 + 1) + pairs + SAMPLE
+
+
 def _rows(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
     """What a small run prints, without its times."""
     argv = ["bench", "checks-cost", "--segment-size", str(SEGMENT), "--series", str(SERIES)]
@@ -57,20 +71,26 @@ def test_a_small_run_prints_every_row(
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     rows = _rows(monkeypatch, capsys)
     assert not list(tmp_path.iterdir())  # the shards are gone
-    assert set(rows) == {"W1", "W3", "F3", "S 10x250", "R 10x250", "S 5x16384", "R 5x16384"}
+    shards = {"S 10x250", "R 10x250", "S 5x16384", "R 5x16384"}
+    assert set(rows) == {"W1", "W3", "W1 none", "F3"} | shards
 
     # Two full segments: the closed one passed its size by a scrape at most, the active one is
     # a scrape or two short of it. Their snapshots are under 1,000 bytes each.
     scrape = RECORD + SERIES * SAMPLE
     once = rows["W1"]
     assert 2 * (SEGMENT - scrape) <= once["hot_tail_bytes"] <= 2 * SEGMENT + scrape + 2_000
-    for passes in (1, 3):
-        assert rows[f"W{passes}"] == {
+    # What a check matches changes none of the reads, and the time threefold. So a row says how
+    # many series its last check holds a state of, and how many decisions its checks made: both
+    # counted, of the checks that warmed up.
+    for name, passes, held in (("W1", 1, SERIES), ("W3", 3, SERIES), ("W1 none", 1, 0)):
+        assert rows[name] == {
             "passes": passes,
             "hot_tail_bytes": once["hot_tail_bytes"],
             "bytes_read": passes * once["hot_tail_bytes"],
             "reads": passes * once["reads"],
             "records": passes * once["records"],
+            "series_held": held,
+            "decisions": 0,
         }
     assert once["reads"] == 2 * once["records"]
 
@@ -98,17 +118,21 @@ def test_a_small_run_prints_every_row(
             "payloads": payloads,
             "writes": 1 + payloads + 1,  # the segment's header, and the snapshot's end
         }
-        # A restart reads the hot tail: here the segment that has every definition, and the
-        # one that begins with the snapshot. Each at least once and, with its head read again,
-        # under four times: how often is what the row is there to say.
-        first = EMPTY_SEGMENT + count * (RECORD + DEFINED + size)
-        # The series' record: its labels are in every definition.
-        series = size + 200
+        # A restart reads each segment of the hot tail twice, and its head, up to the end of its
+        # snapshot, once more. The first has the series and its sample, then every definition;
+        # the second is a head alone.
+        records = 3 + 1 + count
+        head = 1 + payloads + 1
+        in_first = _series_and_sample(size) + count * (RECORD + DEFINED + size)
         second = SEGMENT_HEADER + payloads * RECORD + snapshot + SNAPSHOT_END
-        restart = rows[f"R {name}"]
-        assert set(restart) == {"bytes_read", "reads", "records"}
-        assert first + second <= restart["bytes_read"] < 4 * (first + series + second)
-        assert restart["reads"] == 2 * restart["records"]
+        assert rows[f"R {name}"] == {
+            "bytes_read": 3 * EMPTY_SEGMENT + 2 * in_first + 3 * second,
+            "reads": 2 * (2 * records + 3 + 3 * head),
+            "records": 2 * records + 3 + 3 * head,
+            # Nothing: the checks are those the log defines. Other ones, or fewer, would be read
+            # for the same bytes, and written.
+            "writes": 0,
+        }
 
 
 def test_every_count_is_the_same_in_another_run(
