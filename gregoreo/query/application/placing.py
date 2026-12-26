@@ -123,6 +123,9 @@ def sample_places(
     closed = evidence["closed"]
     if closed is not None and closed["clock"] != "data":
         stopped.append((closing_lsn(evidence, closed), closed["identity"]))
+    # Each against the facts alone, not against the places found here: a closing right after a
+    # quarantine stands at the same sample, and its title has to say so too.
+    facts = placed(evidence)
     places: dict[int, int] = {}
     for lsn, identity in stopped:
         definition = interpreted(evidence["definitions"][identity]["definition"])
@@ -130,7 +133,7 @@ def sample_places(
             continue
         group = Selector(Labels.of(definition["matcher"]), Labels.of(evidence["group"]))
         at = last_sample(group, lsn)
-        if at is not None and at > place_at(lsn, placed(evidence, places)):
+        if at is not None and at > place_at(lsn, facts):
             places[lsn] = at
     return places
 
