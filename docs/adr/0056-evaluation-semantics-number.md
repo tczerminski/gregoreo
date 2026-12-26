@@ -1,7 +1,8 @@
 # 56. Evaluation semantics number: a change of what `threshold` decides is a new identity for every check
 
 - Status: Accepted; amended 2026-12-26 by
-  [0085](0085-a-checks-definition-is-a-fact.md) (a second reason to raise the number)
+  [0085](0085-a-checks-definition-is-a-fact.md) (a second reason to raise the number) and
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) (a bump redefines each check)
 - Date: 2026-12-16
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
   (what a check's version hashes),
@@ -93,6 +94,9 @@ Option 3.
   tail and its firing alerts are announced again. Nothing is quarantined,
   and nothing shows in the problems. Cost: every check's state before the
   hot tail is lost, and receivers hear every firing alert again, once.
+  Amended 2026-12-26: there is no `ConfigApplied`; that start writes a
+  `CheckDefined` for each check, which ends the identity before and begins
+  the new one.
 - Forgetting the bump is what it was before: a `DecisionMismatch` for each
   check that meets a differing sample in its active segment.
 - Every identity's hash moved once with this change. Nothing is deployed,

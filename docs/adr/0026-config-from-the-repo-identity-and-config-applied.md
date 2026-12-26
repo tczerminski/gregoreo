@@ -14,10 +14,9 @@
   closing is named `CheckClosing` (it was `CheckRemoved`), for a redefined
   check closes its old version's alerts too, and nothing is removed there;
   amended 2026-12-26 by
-  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): the
-  pages, the answers and `explain` tell a check by its definitions and
-  removals, and show no `ConfigApplied`; amended 2026-12-26: there is no
-  `ConfigApplied`; a definition and a removal say what runs, each at its own LSN
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): there is
+  no `ConfigApplied`; a definition and a removal say what runs, each at its own
+  LSN, and the pages, the answers and `explain` tell a check by them
 - Date: 2026-12-10
 - Refines: [0006](0006-at-least-once-delivery.md) (what is owed after a
   config change), [0017](0017-delivered-is-a-domain-event.md) (Delivered is

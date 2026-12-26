@@ -4,7 +4,9 @@
   changed); amended 2026-12-24 by
   [0079](0079-the-ingest-port-is-a-stream-of-facts.md): the port exists, and
   "reported" is the one word for what comes through it; amended 2026-12-25 by
-  [0082](0082-delivered-names-its-notifications.md): the delivery facts carry no cause yet
+  [0082](0082-delivered-names-its-notifications.md): the delivery facts carry no cause yet;
+  amended 2026-12-26 by [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md):
+  the first fact with a role, and no `ConfigApplied`
 - Date: 2026-12-18
 - Amends: [0045](0045-query-process-and-explain.md) (the answers' `"role"`
   field becomes `"relation"`, its values `"about"` and `"during"`; a
@@ -430,3 +432,16 @@ that requires a decision would find a config there.
 `DeliveryRestored` is caused by the `Delivered` before it, but it is an append of its own, not
 part of that record. A crash between the two leaves the problem open until the next delivery, or
 until a start that owes nothing.
+
+## Amended 2026-12-26: the first role, and no `ConfigApplied`
+
+`CheckRemoved` is the first fact with a context role: `defined`, the `CheckDefined` it ends (ADR
+[0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). It is a distance back in a
+`u64` on the wire and an LSN in `Recorded.context`.
+
+There is no `ConfigApplied` (ADR
+[0026](0026-config-from-the-repo-identity-and-config-applied.md)). What the text above says of it
+holds for the two facts in its place. The value `config` of `Cause` is `check_defined`. The trigger
+of an announcement, once it is an entry, is the `CheckDefined`, and that of a closing the
+`CheckDefined` or the `CheckRemoved`. Neither is an entry yet: they stay derived at the LSN of that
+fact, so a role that requires a decision would find a definition or a removal there.

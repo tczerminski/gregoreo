@@ -1,6 +1,8 @@
 # 49. Decisions are facts in the WAL: every edge of a series' lifecycle, in its sample's record
 
-- Status: Accepted (the read side, the explorer's lanes, is planned)
+- Status: Accepted (the read side, the explorer's lanes, is planned); amended 2026-12-26 by
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): a returning check is
+  compared past the last fact that ended it
 - Date: 2026-12-15
 - Refines: [0001](0001-wal-is-the-source-of-truth.md) (a decision is now a
   record, not only a replay's result), [0031](0031-audit-log.md) (the audit
@@ -292,3 +294,11 @@ the audit), or this reuse. Decided: reuse, because the audit's language
 already names it.
 
 Amended 2026-12-21: `RecordBatch` is `RecordScratchpad`, ADR 0066.
+
+Amended 2026-12-26: there is no `ConfigApplied` (ADR
+[0026](0026-config-from-the-repo-identity-and-config-applied.md)). Decisions are compared past the
+last fact in the retained log that ended the identity: its `CheckRemoved`, or a `CheckDefined` of
+another version of its name. Both are dispatched, so a sample's comparison ends at them as at any
+other entry. On the way back from a quarantine the first restart writes the removal, which closes the
+alerts, and the second a definition, which announces those that fire. A definition's announcements
+are still no entries.

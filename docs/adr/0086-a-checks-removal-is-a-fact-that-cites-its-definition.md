@@ -1,13 +1,17 @@
 # 86. A check's removal is a fact that cites the definition it ends
 
-- Status: Accepted; amended 2026-12-26: `ingest` writes the fact and decides by it, and no list
-  stands beside it
+- Status: Accepted; amended 2026-12-26: `ingest` writes the fact and decides by it, and
+  `ConfigApplied` is gone
 - Date: 2026-12-26
 - Amends: [0031](0031-audit-log.md) (a removed check's entry has a time, format 4),
   [0040](0040-compacted-segments.md) (a check subscribed again gets no older section back),
   [0026](0026-config-from-the-repo-identity-and-config-applied.md),
   [0045](0045-query-process-and-explain.md) and
-  [0085](0085-a-checks-definition-is-a-fact.md) (what the pages tell a check by)
+  [0085](0085-a-checks-definition-is-a-fact.md) (what the pages tell a check by),
+  [0038](0038-problems-are-facts.md) (what closes a quarantine, and when a start writes one),
+  [0049](0049-decisions-are-facts-in-the-wal.md), [0056](0056-evaluation-semantics-number.md),
+  [0064](0064-a-check-has-no-type-and-a-removed-check-is-removed.md) and
+  [0067](0067-facts-form-a-causal-dag.md) (these two facts where they named `ConfigApplied` or a list)
 - Builds on: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (a check's
   identity), [0067](0067-facts-form-a-causal-dag.md) (a fact names its causes),
   [0079](0079-the-ingest-port-is-a-stream-of-facts.md) (a reported fact may be sent twice),
@@ -171,6 +175,25 @@ no Observer in a list of their own, finds a check by its identity, and leaves a 
 the routes of its series, where each sample passes it by. `Problems` keeps the open quarantines by
 the check's name.
 
+### A quarantine comes after the definition it is about
+
+A check that is new in the config can raise on a sample of the hot tail as it warms up. The start
+then has two facts to write, its `CheckDefined` and its `CheckQuarantined`.
+
+- **The quarantine first,** as when one config record listed the checks. The log and the audit are
+  read in order, so a problem would name a check that nothing has defined yet.
+- **The definition first (chosen).** Cost: a crash between the two leaves a check defined and not
+  quarantined. The next start replays it, meets the same sample and writes the quarantine then. And
+  a quarantine too large for a record stops every start until its check leaves the config, as its
+  definition is written by then.
+
+### An announcement's cause is the definition
+
+A definition announces the alerts that fire where the check's warm-up ended, and an ok where the
+receivers were last told firing. No sample decided them, so their cause is `Cause.CHECK_DEFINED`,
+stored as `check_defined` with code 1. It was `config`, which names where a check comes from and
+not the fact that decided. The pages say `defined check`.
+
 ### The audit's entry has a time
 
 Kind 1, the removed check, begins with AT: `AT i64, CHECK str, VERSION str`. Two facts give it,
@@ -256,7 +279,6 @@ Both have the head of every row (`lsn`, `at`, `clock`, `position`, and in an ale
   formats is kept (ADR 0042).
 - `gregoreo verify` may print lines after its first one without `--config` too. A script that reads
   the first line is not affected.
-- Every reader that matches the log's events has one more kind. A removal reaches the projections
-  a definition reaches: neither an observer nor a check.
+- A removal reaches the projections a definition reaches: neither an observer nor a check.
 - Reading a log keeps the name and version of each `CheckDefined` it met, in memory, until it
   ends.
