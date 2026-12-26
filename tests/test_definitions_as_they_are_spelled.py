@@ -23,7 +23,7 @@ from gregoreo.query.adapters.cli import explain_cli
 from gregoreo.query.application.evidence import evidence
 from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.domain.episodes import group_key
-from tests.audit_entries import WEB, config, defined, firing, removed
+from tests.audit_entries import WEB, defined, firing, removed
 from tests.check_facts import AT
 from tests.explain_store import WALL, Receipts
 from tests.readers import GivenAudit, define
@@ -52,10 +52,8 @@ def _changed(before: bytes, after: bytes) -> tuple[Any, str]:
     explorer = Explorer(
         GivenAudit(
             defined(10, before),
-            config(20, old.identity),
             firing(100, "cpu", old.version),
-            defined(150, after),
-            config(200, new.identity),
+            defined(200, after),
             removed(200, "cpu", old.version),
             firing(200, "cpu", new.version, cause=Cause.CONFIG),
         )

@@ -46,13 +46,14 @@ from gregoreo.query.domain.episodes import Position
 from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import (
     DOWN,
+    V1,
     WEB,
-    config,
     defined,
     firing,
     fold,
     leader,
     quarantined,
+    running,
     writes,
 )
 from tests.board_tools import one, segment_states, strips, tree
@@ -646,9 +647,9 @@ def _placed(
 
 def test_a_restored_delivery_changes_only_the_problems_and_the_timeline() -> None:
     view, rows = folded(
-        config(1, "cpu@v1"),
+        running(1),
         firing(2),
-        DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30)),
+        DeliveryFailedEntry(3, DeliveryFailed("cpu", V1, WEB, 2, DOWN, 30)),
         DeliveryRestoredEntry(4, DeliveryRestored(40)),
     )
     # The alert it blocked is sent now: its row (✓) and its check's count
@@ -658,7 +659,7 @@ def test_a_restored_delivery_changes_only_the_problems_and_the_timeline() -> Non
 
 
 def test_a_decision_changes_the_alerts_and_checks_and_no_timeline_row() -> None:
-    view, rows = folded(config(1, "cpu@v1"), firing(2))
+    view, rows = folded(running(1), firing(2))
     sent = sections_in(delta_fragments(view, rows))
     # The banners may come with it (a decision while a delivery fails is one
     # more not sent); no timeline row does.
@@ -670,23 +671,23 @@ def test_a_decision_changes_the_alerts_and_checks_and_no_timeline_row() -> None:
 
 
 def test_a_leader_change_changes_only_the_lsn_and_the_timeline() -> None:
-    view, rows = folded(config(1, "cpu@v1"), firing(2), leader(3))
+    view, rows = folded(running(1), firing(2), leader(3))
     assert sections_in(delta_fragments(view, rows)) == {"lsn", "+timeline-rows"}
 
 
 def test_a_quarantine_changes_alerts_checks_and_problems() -> None:
-    view, rows = folded(config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=3))
+    view, rows = folded(running(1), firing(2), quarantined(4, failed_lsn=3))
     assert sections_in(delta_fragments(view, rows)) == {
         *("lsn", "open-alerts", "checks", "problems", "problem-count")
     }
 
 
 def test_an_empty_delta_moves_only_the_lsn() -> None:
-    assert sections_in(delta_fragments(fold(config(1, "a@1")), [])) == {"lsn"}
+    assert sections_in(delta_fragments(fold(running(1, "a")), [])) == {"lsn"}
 
 
 def test_a_reset_patches_any_page_into_the_current_one() -> None:
-    old = page_of(fold(config(1, "cpu@v1")))
+    old = page_of(fold(running(1)))
     view = every_kind()
     patched = apply_swaps(old, reset_fragments(view))
     assert shown(patched) == shown(page_of(view))
@@ -793,7 +794,7 @@ def test_a_delta_renders_its_own_rows_whatever_the_history(monkeypatch: pytest.M
     )
     sizes = []
     for history in (PAGE_ROWS + 10, 2_000):  # both past a page: each delta trims one row
-        entries = [config(1, "cpu@v1")] + [leader(lsn) for lsn in range(2, history + 2)]
+        entries = [running(1)] + [leader(lsn) for lsn in range(2, history + 2)]
         view, rows = folded(*entries)
         rendered.clear()
         delta = delta_fragments(view, rows)

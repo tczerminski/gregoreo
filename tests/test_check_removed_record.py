@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
 
-from gregoreo.facts.domain import ConfigApplied, Delivered, DomainEvent, Recorded
+from gregoreo.facts.domain import Delivered, DeliveryRestored, DomainEvent, Recorded
 from gregoreo.facts.infrastructure.audit_codec import (
     AuditKind,
     decode_body,
@@ -55,7 +55,7 @@ from tests.check_removed_bytes import (
     told_by,
     told_by_body,
 )
-from tests.definitions_in_force import config_of, defined
+from tests.definitions_in_force import defined
 from tests.deliver_runs import tree
 from tests.log_tools import recovered, refused_as_found, segment_file, verify_refuses
 from tests.medium_tools import append_record, files
@@ -362,22 +362,23 @@ class Facts(NamedTuple):
     cpu: int
     delivered: int
     up: int
-    config: int
+    restored: int
     end: int
 
 
 def _log() -> tuple[MemoryMedium, Facts]:
-    """A log of one segment: two definitions with a delivery between them, and a config."""
+    """A log of one segment: two definitions with a delivery between them, and a fact that is
+    no check's."""
     m = MemoryMedium()
     log = recovered(m)
     told = Delivered((ae.delivery(1),))
     [cpu] = log.append(defined(CPU_90))
     [delivered] = log.append(told)
     [up] = log.append(defined(UP))
-    [config] = log.append(config_of(CPU_90, UP))
+    [restored] = log.append(DeliveryRestored(AT))
     end = m.size(segment_file(0))
     log.close()
-    return m, Facts(cpu.lsn, delivered.lsn, up.lsn, config.lsn, end)
+    return m, Facts(cpu.lsn, delivered.lsn, up.lsn, restored.lsn, end)
 
 
 def _read(m: MemoryMedium, *, full_read: bool = False) -> list[Recorded[Any]]:
@@ -405,7 +406,7 @@ def test_a_removal_is_written_with_the_distance_to_its_definition() -> None:
 WRONG_CAUSES: dict[str, Callable[[Facts], tuple[int, ...]]] = {
     "none": lambda _: (),
     "two": lambda at: (at.up, at.up),
-    "a definition and a config": lambda at: (at.up, at.config),
+    "a definition and a fact that is no check's": lambda at: (at.up, at.restored),
     "itself": lambda at: (at.end,),
     "a later fact": lambda at: (at.end + 1,),
     "before the log": lambda _: (-1,),
@@ -447,7 +448,7 @@ ELSEWHERE: dict[str, Callable[[Facts], int]] = {
     "the last byte of the definition": lambda at: at.up + DEFINITION_SIZE - 1,
     "a byte before the definition": lambda at: at.up - 1,
     "a delivery": lambda at: at.delivered,
-    "a config": lambda at: at.config,
+    "a fact that is no check's": lambda at: at.restored,
     "another check's definition": lambda at: at.cpu,
     "the segment's header": lambda _: 0,
     "the byte before the removal": lambda at: at.end - 1,
@@ -513,10 +514,10 @@ def test_a_removal_of_what_it_cites_is_read() -> None:
 
 # --- a log on a disk, damaged ----------------------------------------------------------
 
-AFTER = ConfigApplied("", (), AT)
+AFTER = DeliveryRestored(AT)
 
 
-def _written(directory: Path, *after: ConfigApplied) -> list[int]:
+def _written(directory: Path, *after: DeliveryRestored) -> list[int]:
     """A log with `UP` defined, removed, and what comes after; their LSNs."""
     fact = removed()
     directory.mkdir()

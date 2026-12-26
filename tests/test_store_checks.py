@@ -412,7 +412,7 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh() -> None
     newest = _segments(m)[-1].start
     other = Check("other", CPU, threshold=0.9)
     with open_test_store(m, [other], RecordingReceiver(), segment_size=_NO_ROLL) as store:
-        assert store.owed == ()  # a ConfigApplied without X: X's CheckClosing, which went out
+        assert store.owed == ()  # X's CheckRemoved: its CheckClosing, which went out
     receiver, back = RecordingReceiver(), SeenCheck()
     with open_test_store(m, [back], receiver, segment_size=_NO_ROLL):
         pass
@@ -536,9 +536,7 @@ def _model(log_events: Iterable[Recorded], hot: int, checkpoint: int) -> list[An
 
 def _sampled(receiver: RecordingReceiver) -> list[tuple[Any, ...]]:
     """What the samples decided, without LSNs: a recovered twin's log holds its
-    own ConfigApplied, so its LSNs run ahead of the subscribing store's. A closing
-    is not one: a check subscribed at the checkpoint before told of an alert, and a
-    start without the check closes it."""
+    own definitions, so its LSNs run ahead of the subscribing store's."""
     return [
         (t.check, t.group, t.from_state, t.to_state, t.timestamp, t.series_id, t.value)
         for t in receiver.sent
@@ -603,7 +601,7 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(*, compacting: bool) -> 
         # The hot tail the restart replays from, derived here from the
         # medium's file names, not asked of the log: the newest closed
         # segment's start. Taken before any start below, since the twin's
-        # own start writes a ConfigApplied (its checks are new), and the
+        # own start writes their definitions (its checks are new), and the
         # next batch after it may roll (a start itself never does).
         starts = sorted({int(name[4:24]) for name in m.names() if name.startswith("wal/")})
         hot = starts[-2] if len(starts) > 1 else starts[-1]

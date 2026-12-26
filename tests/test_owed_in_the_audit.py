@@ -8,7 +8,7 @@ are the two exceptions, each with what the two sides owe, and a delivery cut in 
 
 import pytest
 
-from gregoreo.facts.domain import ConfigApplied, Labels, Receipt
+from gregoreo.facts.domain import CheckDefined, Labels, Receipt
 from gregoreo.facts.domain.audit import DeliveredEntry
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.delivery import NotificationName
@@ -41,7 +41,7 @@ def test_a_subscribed_check_s_decision_is_owed_live_and_is_not_in_the_audit() ->
 def test_a_check_that_replays_otherwise_without_raising_owes_two_things(
     *, numb_first: bool
 ) -> None:
-    # A config announces an alert that the samples before it raised. That decision is in the
+    # A definition announces an alert that the samples before it raised. That decision is in the
     # audit but not in the WAL, where a replay decides it anew, so nothing there can say
     # that the check now decides otherwise. The contract forbids it; no quarantine sees it.
     first, then = (hot(), double(Numb77))[:: -1 if numb_first else 1]
@@ -49,7 +49,7 @@ def test_a_check_that_replays_otherwise_without_raising_owes_two_things(
     with opened(medium, []) as store:
         store.append(host("a"), 1, 77.0)
     with opened(medium := medium.crash(), [first]) as store:
-        [*_, at] = [r.lsn for r in memory_events(copied(medium)) if holds(r, ConfigApplied)]
+        [*_, at] = [r.lsn for r in memory_events(copied(medium)) if holds(r, CheckDefined)]
         fired = [NotificationName("hot", hot().version, Labels.of({"host": "a"}), at)]
         assert in_store(store) == in_audit(copied(medium)) == ([] if numb_first else fired)
     for _ in range(2):  # a start changes nothing of it, however many there are

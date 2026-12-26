@@ -35,12 +35,16 @@ from gregoreo.ingest.application.config import Config
 from gregoreo.query.adapters.http.query_http import sse_frame
 from gregoreo.query.application import live_shard
 from gregoreo.query.application.board_watch import BoardWatch, still_overdue
-from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.live_shard import UNKNOWN, Event, LiveShard
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.domain.shard_view import ShardView
 from gregoreo.query.infrastructure.series_follower import LogFollower
-from tests.audit_entries import DB, config, firing, fold
+from tests.audit_entries import (
+    DB,
+    firing,
+    fold,
+    running,
+)
 from tests.explain_store import WALL, A, B, hot
 from tests.gateway_peers import Clock
 from tests.readers import DefinedOnly, open_live_shard
@@ -283,7 +287,7 @@ def read_through(
     ):
         cache = SeriesCache(LogFollower(series_medium))
         cache.poll()
-        explorer = Explorer(DefinedOnly(AuditFollower(audit_medium), config))
+        explorer = DefinedOnly(AuditFollower(audit_medium), config)
         yield LiveShard(explorer, cache, **settings)
 
 
@@ -409,7 +413,7 @@ def test_leaving_overdue_comes_as_a_delta_and_a_second_crossing_sends_again(
 
 
 def test_the_json_stream_s_overdue_line() -> None:
-    view = fold(config(1, "cpu@v1"), firing(2), firing(3, group=DB))
+    view = fold(running(1), firing(2), firing(3, group=DB))
     line = live_shard.overdue_text(view, BoardWatch.Overdue(2, WALL))
     assert line == '{"count":2,"oldest_lsn":2,"since":"2025-12-06T05:46:40Z"}'
 

@@ -86,7 +86,13 @@ from gregoreo.query.application.alert_page import (
 from gregoreo.query.application.chart import ChartAnswer, Point
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.application.svg import chart_svg
-from tests.audit_entries import DOWN, WEB, config, firing
+from tests.audit_entries import (
+    DOWN,
+    V1,
+    WEB,
+    firing,
+    running,
+)
 from tests.board_tools import AGE, Node, charts, one, tree, view_box
 from tests.hypothesis_profiles import examples
 from tests.test_chart_axis import (  # noqa: F401  (the module's fixtures)
@@ -227,7 +233,7 @@ def test_every_moment_on_every_page_says_its_utc_time_and_the_zone(board: Board)
     assert seen > len(board.pages()), seen
 
 
-FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
+FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", V1, WEB, 2, DOWN, 30))
 
 
 def test_every_delta_says_its_moments_as_the_page_does() -> None:
@@ -235,8 +241,8 @@ def test_every_delta_says_its_moments_as_the_page_does() -> None:
     (a failed delivery, the open alert's since) and new timeline rows."""
     seen = 0
     for entries in (
-        (config(1, "cpu@v1"), firing(2)),
-        (config(1, "cpu@v1"), firing(2), FAILED),
+        (running(1), firing(2)),
+        (running(1), firing(2), FAILED),
     ):
         fragments = delta_fragments(*folded(*entries))
         seen += assert_moments_say_utc(tree(fragments), entries[-1])

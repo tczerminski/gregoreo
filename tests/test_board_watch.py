@@ -26,7 +26,6 @@ from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.owed_watch import OwedWatch
 from tests.audit_entries import (
     DB,
-    config,
     delivered,
     delivery,
     firing,
@@ -34,6 +33,7 @@ from tests.audit_entries import (
     quarantined,
     removed,
     resolved,
+    running,
 )
 from tests.gateway_peers import Clock
 from tests.hypothesis_profiles import examples
@@ -293,7 +293,7 @@ def test_the_steps_reach_every_way_into_overdue_and_out_of_it(board_watch: Modul
 
 # The word and the view.
 
-TWO = (config(1, "cpu@v1"), firing(2), firing(3, group=DB))
+TWO = (running(1), firing(2), firing(3, group=DB))
 
 
 def test_a_word_about_the_view_s_oldest_stands(board_watch: ModuleType) -> None:
@@ -305,9 +305,9 @@ def test_the_word_is_about_the_decision_and_not_the_opening_of_its_alert(
     board_watch: ModuleType,
 ) -> None:
     # The alert opened at LSN 2, and people were told; its closing at LSN 4 is what is owed.
-    closing = fold(config(1, "cpu@v1"), firing(2), delivered(3, delivery(2)), resolved(4))
+    closing = fold(running(1), firing(2), delivered(3, delivery(2)), resolved(4))
     # A removed check's closing has no opening at all.
-    closed_by_removal = fold(config(1, "cpu@v1"), firing(2), config(3), removed(3))
+    closed_by_removal = fold(running(1), firing(2), removed(3))
     for view, oldest, other in ((closing, 4, 2), (closed_by_removal, 3, 2)):
         word = board_watch.BoardWatch.Overdue(oldest, WALL)
         assert board_watch.still_overdue(view, word) is word
@@ -325,7 +325,7 @@ def test_a_word_about_another_oldest_is_no_word(board_watch: ModuleType) -> None
 
 
 def test_no_word_with_nothing_owed(board_watch: ModuleType) -> None:
-    superseded = fold(config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=2))
+    superseded = fold(running(1), firing(2), quarantined(4, failed_lsn=2))
     word = board_watch.BoardWatch.Overdue(2, WALL)
     assert board_watch.still_overdue(superseded, word) is None
     assert board_watch.still_overdue(superseded, None) is None

@@ -1,21 +1,18 @@
 """What a log and its audit say of the checks' definitions, read and folded without a store.
 
 The oracle of the tests about the definitions `ingest` holds: a plain fold of the facts, by
-the rule of docs/adr/0085. A definition is held from its record until a `ConfigApplied`
-leaves its identity out, and it is in force while the last `ConfigApplied` lists it. One that
-no config lists yet is forgotten where the log rolls: the snapshot there has only those in
-force. The
-bytes are read by gregoreo's own reader of a whole log, the rule is written again here.
+the rule of docs/adr/0086. A definition is in force from its `CheckDefined` until another of
+its name, or its `CheckRemoved`. The bytes are read by gregoreo's own reader of a whole log,
+the rule is written again here.
 """
 
-from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from gregoreo.facts.domain import ConfigApplied, DomainEvent, Recorded
-from gregoreo.facts.domain.audit import AuditEntry, CheckDefinedEntry, ConfigEntry
+from gregoreo.facts.domain import DomainEvent, Recorded
+from gregoreo.facts.domain.audit import AuditEntry, CheckDefinedEntry, CheckRemovedEntry
 from gregoreo.facts.domain.checks import Check, Duration
-from gregoreo.facts.domain.checks.definition import CheckDefined
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -24,7 +21,7 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.stores import copied, holds, locked_reader
 
 type InForce = dict[str, Recorded[CheckDefined]]
-type Fact = Recorded[CheckDefined] | Recorded[ConfigApplied]
+type Fact = Recorded[CheckDefined] | Recorded[CheckRemoved]
 
 
 def up() -> Check:
@@ -66,67 +63,74 @@ class Kept:
 
     @property
     def facts(self) -> list[Fact]:
-        """The definitions and the configs retained, in the order of the log."""
+        """The definitions and the removals retained, in the order of the log."""
         return [
             entry
             for entry in self.events
-            if holds(entry, CheckDefined) or holds(entry, ConfigApplied)
+            if holds(entry, CheckDefined) or holds(entry, CheckRemoved)
         ]
 
     @property
-    def audited(self) -> list[Fact]:
-        """The same facts as the audit has them, of the whole life of the log."""
-        found: list[Fact] = []
+    def said(self) -> list[tuple[int, DomainEvent]]:
+        """`facts` without the LSN each removal cites, to compare with the audit's."""
+        return [(entry.lsn, entry.event) for entry in self.facts]
+
+    @property
+    def audited(self) -> list[tuple[int, DomainEvent]]:
+        """The same facts as the audit has them, of the whole life of the log. The audit
+        does not keep what a removal cites. A version that another took the place of is no
+        fact of its own: `ended` has those."""
+        found: list[tuple[int, DomainEvent]] = []
+        definitions = {entry.lsn for entry in self.audit if isinstance(entry, CheckDefinedEntry)}
         for entry in self.audit:
             match entry:
                 case CheckDefinedEntry(lsn, defined):
-                    found.append(Recorded(lsn, defined))
-                case ConfigEntry(lsn, config):
-                    found.append(Recorded(lsn, config))
+                    found.append((lsn, defined))
+                case CheckRemovedEntry(lsn, check, version, at) if lsn not in definitions:
+                    found.append((lsn, CheckRemoved(check, version, at)))
                 case _:
                     pass
         return found
 
     @property
-    def in_force(self) -> InForce:
-        """By the log alone: what the oldest snapshot still says, then every fact."""
-        return in_force(self.facts, self.heads, self.first.definitions, self.first.config)
+    def ended(self) -> list[tuple[int, str]]:
+        """The identities the audit says are gone, each with the LSN of the fact that ended
+        it: its removal, or the definition that took its place."""
+        return [
+            (entry.lsn, f"{entry.check}@{entry.version}")
+            for entry in self.audit
+            if isinstance(entry, CheckRemovedEntry)
+        ]
 
     @property
-    def undefined(self) -> list[tuple[int, str]]:
-        """Each retained config's LSN, with an identity it lists that nothing before it
-        defines: neither a record nor the oldest snapshot."""
-        held = set(self.first.definitions)
-        missing = []
-        for entry in self.facts:
-            if holds(entry, CheckDefined):
-                held.add(entry.event.identity)
-            elif holds(entry, ConfigApplied):
-                missing += [(entry.lsn, one) for one in entry.event.identities if one not in held]
-                held &= set(entry.event.identities)
-        return missing
+    def in_force(self) -> InForce:
+        """By the log alone: what the oldest snapshot still says, then every fact."""
+        return in_force(self.facts, self.first.definitions)
 
     @property
     def in_force_by_audit(self) -> InForce:
-        return in_force(self.audited, self.heads)
+        """By the audit alone, which has every definition's LSN."""
+        held: InForce = {}
+        for entry in self.audit:
+            match entry:
+                case CheckDefinedEntry(lsn, defined):
+                    held[defined.check] = Recorded(lsn, defined)
+                case CheckRemovedEntry(_, check, version, _):
+                    if check in held and held[check].event.version == version:
+                        del held[check]
+                case _:
+                    pass
+        return dict(sorted(held.items()))
 
 
-def in_force(
-    facts: Iterable[Fact],
-    heads: Iterable[int],
-    held: InForce | None = None,
-    config: ConfigApplied | None = None,
-) -> InForce:
-    """By identity, in ascending order."""
-    held, ahead = dict(held or {}), deque(heads)
-    listed = frozenset(config.identities if config else ())
+def in_force(facts: Iterable[Fact], held: InForce | None = None) -> InForce:
+    """By name, in ascending order. A removal that ends anything but what is in force, by its
+    version and by the LSN it cites, is a fault of the log and fails here."""
+    held = dict(held or {})
     for entry in facts:
-        while ahead and ahead[0] <= entry.lsn:
-            ahead.popleft()
-            held = {identity: held[identity] for identity in listed & held.keys()}
         if holds(entry, CheckDefined):
-            held[entry.event.identity] = entry
-        elif holds(entry, ConfigApplied):
-            listed = frozenset(entry.event.identities)
-            held = {identity: held[identity] for identity in listed & held.keys()}
-    return {identity: held[identity] for identity in sorted(listed & held.keys())}
+            held[entry.event.check] = entry
+        elif holds(entry, CheckRemoved):
+            ended = held.pop(entry.event.check)
+            assert (ended.event.version, (ended.lsn,)) == (entry.event.version, entry.context)
+    return dict(sorted(held.items()))

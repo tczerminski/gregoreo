@@ -2,9 +2,9 @@
 
 `gregoreo.query`'s own openers read whatever the audit has. Many tests are about a page or
 an answer of a check whose definition is recorded, or is not, and not about how it came
-there. They open the shard with these two and name the checks: a reader then finds the
-definitions of those checks in the audit, and no others, whatever `ingest` wrote. The rest
-of the audit is the one on disk.
+there. They open the shard with these two and name the checks: a page then finds the
+definitions of those checks, and reads "not recorded" of any other. What the definitions did
+is folded all the same, each at its place: the audit is the one on disk.
 
 What a reader makes of the definitions that are on disk is tested with `gregoreo.query`'s
 openers (`query_of`), in tests/test_definitions_from_the_log.py. `define` puts them there.
@@ -21,7 +21,7 @@ import pytest
 
 from gregoreo import query
 from gregoreo.__main__ import main
-from gregoreo.facts.domain.audit import Audited, AuditEntry, CheckDefinedEntry
+from gregoreo.facts.domain.audit import Audited, AuditEntry
 from gregoreo.facts.domain.checks import Check, canonical
 from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
@@ -30,6 +30,7 @@ from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application.config import Config
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.query import open_series_cache
+from gregoreo.query.application.definitions import ParsedDefinition
 from gregoreo.query.application.explorer import AuditSource, Explorer
 from gregoreo.query.application.fragments import page_renderers
 from gregoreo.query.application.live_shard import Event, LiveShard, Position
@@ -42,50 +43,25 @@ from tests.serving import WAIT
 AT = 1_765_000_000_000
 
 
-class DefinedOnly(AuditSource):
-    """`source` without the definitions that are not of `config`'s checks. Every other entry
-    is there, at the place it has on disk."""
-
-    last_offsets: Sequence[int] = ()
+class DefinedOnly(Explorer):
+    """An explorer that finds the definitions of `config`'s checks and no others."""
 
     def __init__(self, source: AuditSource, config: Config | None) -> None:
-        self._source = source
+        super().__init__(source)
         checks = () if config is None else config.checks
-        self._kept = {check.identity for check in checks if isinstance(check, Check)}
-
-    @property
-    @override
-    def behind(self) -> bool:
-        return self._source.behind
-
-    @property
-    @override
-    def problem(self) -> str | None:
-        return self._source.problem
-
-    @property
-    @override
-    def doubt(self) -> str | None:
-        return self._source.doubt
+        self._found = {check.identity for check in checks if isinstance(check, Check)}
 
     @override
-    def poll(self, max_writes: int | None = None) -> list[AuditEntry]:
-        entries = self._source.poll(max_writes)
-        found = [
-            (entry, offset)
-            for entry, offset in zip(entries, self._source.last_offsets, strict=True)
-            if not isinstance(entry, CheckDefinedEntry) or entry.defined.identity in self._kept
-        ]
-        self.last_offsets = [offset for _, offset in found]
-        return [entry for entry, _ in found]
+    def definition(self, identity: str) -> ParsedDefinition | None:
+        return super().definition(identity) if identity in self._found else None
 
 
 @contextmanager
 def open_explorer(data: str | os.PathLike[str], config: Config | None) -> Iterator[Explorer]:
-    """`gregoreo.query.open_explorer`, the audit holding the definitions of `config`'s
-    checks and no others."""
+    """`gregoreo.query.open_explorer`, finding the definitions of `config`'s checks and no
+    others."""
     with DiskMedium(data, base_of, read_only=True) as medium:
-        yield Explorer(DefinedOnly(AuditFollower(medium), config))
+        yield DefinedOnly(AuditFollower(medium), config)
 
 
 @contextmanager
@@ -102,8 +78,7 @@ def open_live_shard(
 
 def define(data: Path, *definitions: Check | bytes, at: int = AT) -> list[int]:
     """Writes each definition to the log and the audit in `data` (made if missing), a write
-    each, as `ingest` does before the config that first lists its check; their LSNs. No store
-    may have `data` open."""
+    each, as `ingest` does; their LSNs. No store may have `data` open."""
     data.mkdir(exist_ok=True)
     lsns = []
     with DiskMedium(data, base_of) as medium:

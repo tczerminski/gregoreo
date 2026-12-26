@@ -15,20 +15,21 @@ from typing import Any
 
 import pytest
 
-from gregoreo.facts.domain import CheckDefined
+from gregoreo.facts.domain import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.checks import Alert
-from gregoreo.facts.domain.events import ConfigApplied, Recorded
+from gregoreo.facts.domain.events import DomainEvent, Recorded
 from tests.containers.conftest import (
     Gregoreo,
     WALContents,
     assert_acked_are_in_the_wal,
     assert_audit_agrees_with_the_wal,
-    assert_each_check_is_defined_before_its_config,
+    assert_each_check_is_defined_once,
     assert_events,
     eventually,
 )
 from tests.containers.targets import GAUGE
 from tests.ingest_process import Gateway, series, write
+from tests.stores import holds
 
 pytestmark = pytest.mark.process
 
@@ -69,13 +70,13 @@ def test_a_start_again_with_the_same_check_defines_it_once(
     contents = gregoreo.read_back()
     assert contents.segments > 1
     assert assert_acked_are_in_the_wal(gregoreo, contents) == 120
-    assert_events(contents, {"CheckDefined": 1, "ConfigApplied": 1})
+    assert_events(contents, {"CheckDefined": 1})
     assert_audit_agrees_with_the_wal(contents)
 
 
 def test_a_log_with_no_sample_has_its_checks(serving: Callable[..., Gregoreo]) -> None:
     contents = serving(scrapers=SCRAPERS).read_back()
-    assert_events(contents, {"CheckDefined": 1, "ConfigApplied": 1, "ScrapersConfigApplied": 1})
+    assert_events(contents, {"CheckDefined": 1, "ScrapersConfigApplied": 1})
     assert_audit_agrees_with_the_wal(contents)
 
 
@@ -101,7 +102,6 @@ def test_a_failover_with_an_alert_open_has_each_fact_and_its_audit(
         contents,
         {
             "CheckDefined": 2,
-            "ConfigApplied": 1,
             "ScrapersConfigApplied": 1,
             "ScrapingLeaderChanged": 2,
             "SeriesPhaseChanged": 2,
@@ -115,8 +115,8 @@ def test_a_failover_with_an_alert_open_has_each_fact_and_its_audit(
 # --- what they refuse -----------------------------------------------------------------
 
 
-def _of(events: list[Recorded], kind: type) -> list[Recorded]:
-    return [entry for entry in events if isinstance(entry.event, kind)]
+def _of[E: DomainEvent](events: list[Recorded], kind: type[E]) -> list[Recorded[E]]:
+    return [entry for entry in events if holds(entry, kind)]
 
 
 def _without_one(events: list[Recorded]) -> list[Recorded]:
@@ -129,27 +129,18 @@ def _twice(events: list[Recorded]) -> list[Recorded]:
     return [again, *events]
 
 
-def _after_the_config(events: list[Recorded]) -> list[Recorded]:
-    [config] = _of(events, ConfigApplied)
-    last = _of(events, CheckDefined)[-1]
-    return [Recorded(config.lsn + 1, entry.event) if entry is last else entry for entry in events]
+def _and_removed(events: list[Recorded]) -> list[Recorded]:
+    defined = _of(events, CheckDefined)[-1]
+    removal = CheckRemoved(defined.event.check, defined.event.version, defined.event.at)
+    return [*events, Recorded(events[-1].lsn + 1, removal, context=(defined.lsn,))]
 
 
 def _of_another_threshold(events: list[Recorded]) -> list[Recorded]:
-    """Both the definition and the config's identity, as if the file had said 3."""
+    """As if the file had said 3."""
     old = next(e.event for e in events if isinstance(e.event, CheckDefined))
     new = CheckDefined.of(old.definition.replace(b'"threshold":1.0', b'"threshold":3.0'), old.at)
     assert new.identity != old.identity
-    out = []
-    for entry in events:
-        event = entry.event
-        if event is old:
-            event = new
-        elif isinstance(event, ConfigApplied):
-            identities = {new.identity, *event.identities} - {old.identity}
-            event = dataclasses.replace(event, identities=tuple(sorted(identities)))
-        out.append(Recorded(entry.lsn, event))
-    return out
+    return [Recorded(entry.lsn, new) if entry.event is old else entry for entry in events]
 
 
 @pytest.fixture
@@ -157,12 +148,10 @@ def told(serving: Callable[..., Gregoreo]) -> WALContents:
     return serving(checks=(HOT,)).read_back()
 
 
-@pytest.mark.parametrize("wrong", [_without_one, _twice, _after_the_config, _of_another_threshold])
+@pytest.mark.parametrize("wrong", [_without_one, _twice, _and_removed, _of_another_threshold])
 def test_a_log_that_defines_its_checks_wrongly_is_refused(
     told: WALContents, wrong: Callable[[list[Recorded]], list[Recorded]]
 ) -> None:
-    assert_each_check_is_defined_before_its_config(told)
+    assert_each_check_is_defined_once(told)
     with pytest.raises(AssertionError):
-        assert_each_check_is_defined_before_its_config(
-            dataclasses.replace(told, events=wrong(told.events))
-        )
+        assert_each_check_is_defined_once(dataclasses.replace(told, events=wrong(told.events)))

@@ -14,7 +14,7 @@ from typing import Any, override
 import pytest
 
 from gregoreo.facts.domain import (
-    ConfigApplied,
+    CheckRemoved,
     Delivered,
     Delivery,
     DeliveryFailed,
@@ -250,7 +250,7 @@ def test_the_state_written_is_the_one_that_was_owed(medium: MemoryMedium) -> Non
         assert store.report_delivered([sent(resolved), sent(fired)]) == []
     with opened(medium := medium.crash(), [mem()]) as store:
         [closing] = names(store)
-        [*_, removal] = [r.lsn for r in memory_events(copied(medium)) if holds(r, ConfigApplied)]
+        [*_, removal] = [r.lsn for r in memory_events(copied(medium)) if holds(r, CheckRemoved)]
         assert closing == NotificationName("cpu", cpu().version, None, removal)
         assert store.report_delivered([sent(closing, BOB)]) == []
     told = [one for fact in facts(medium) if isinstance(fact, Delivered) for one in fact.deliveries]

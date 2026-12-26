@@ -1,4 +1,4 @@
-"""The definitions in force in a snapshot (docs/adr/0085): the section's bytes, damaged
+"""The definitions in force in a snapshot (docs/adr/0085, docs/adr/0086): the section's bytes, damaged
 everywhere under a right CRC, and the logs that start from it.
 
 A start trusts its snapshot instead of the log before it, so what the section says must be
@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.facts.domain import ConfigApplied, Recorded
+from gregoreo.facts.domain import DeliveryRestored, Recorded
 from gregoreo.facts.domain.checks import check
 from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.snapshot import Snapshot
@@ -35,11 +35,8 @@ from tests.check_facts import (
     AT,
     CPU_80,
     CPU_90,
-    CPU_90_IDENTITY,
     ESCAPED,
-    EVERY_KEY,
     OTHER_SEMANTICS,
-    OTHER_SEMANTICS_IDENTITY,
     UP,
     UP_DEFINED,
     UP_IDENTITY,
@@ -48,13 +45,13 @@ from tests.definition_reference import is_stored
 from tests.definitions_in_force import (
     Definitions,
     Fact,
+    Gone,
     InForce,
     append_fact,
-    config_of,
     defined,
     state_of,
 )
-from tests.definitions_section import LSN, body, identity_of, item, sealed, section, told_by
+from tests.definitions_section import LSN, body, item, sealed, section, told_by
 from tests.deliver_runs import tree
 from tests.disk_faults import ALLOCATING, CachingOps, for_each_syscall_failure
 from tests.drawn_definitions import STRUCTURE, up_of_size, up_with
@@ -65,42 +62,42 @@ from tests.stores import copied, whole_records
 from tests.test_check_defined_record import SPOILT
 
 UP_SECTION = section(item(100, UP_DEFINED))
-# In the order of their identities, which is not that of their names: "up2@" comes before
-# "up@", as "2" is 0x32 and "@" is 0x40.
-UP2 = up_with(name=b'"up2"')
-SEVERAL = sorted([UP, UP2, CPU_90, CPU_80, EVERY_KEY, ESCAPED, OTHER_SEMANTICS], key=identity_of)
+# In the order of their names, which is not that of their identities: "up@" comes after
+# "up2@", as "2" is 0x32 and "@" is 0x40.
+SEVERAL = {
+    "cpu_high": CPU_90,
+    "up": UP,
+    "up-b": up_with(name=b'"up-b"'),
+    "up2": up_with(name=b'"up2"'),
+    "\u00e9\U0001f600": ESCAPED,
+}
 
 
-def _by_identity(*entries: Recorded[CheckDefined]) -> Definitions:
-    return {entry.event.identity: entry for entry in entries}
+def _snapshot(*entries: Recorded[CheckDefined], lsn: int = LSN) -> Snapshot:
+    """At `lsn`, with these definitions, each under its name."""
+    return _with({entry.event.check: entry for entry in entries}, lsn)
 
 
-def _snapshot(
-    definitions: Definitions, listed: tuple[str, ...] | None = None, lsn: int = LSN
-) -> Snapshot:
-    """At `lsn`, with these definitions and a config that lists them, or `listed`."""
-    config = ConfigApplied("", tuple(sorted(definitions)) if listed is None else listed, AT)
-    return Snapshot(
-        lsn, {}, (), empty_snapshot(lsn).open_alerts, {}, config, definitions=definitions
-    )
+def _with(definitions: Definitions, lsn: int = LSN) -> Snapshot:
+    return Snapshot(lsn, {}, (), empty_snapshot(lsn).open_alerts, {}, definitions=definitions)
 
 
-def _held(data: bytes, listed: tuple[str, ...], lsn: int = LSN) -> bool:
+def _held(data: bytes, lsn: int = LSN) -> bool:
     """Whether a snapshot with this section is read, held to the judge: exactly what it says,
     or refused as corruption, by no other error."""
-    payloads = sealed(body(listed, data, lsn))
-    told = told_by(data, listed, lsn)
+    payloads = sealed(body(data, lsn))
+    told = told_by(data, lsn)
     if told is None:
         with pytest.raises(WALCorrupted):
             snapshot_codec.decode(payloads)
         return False
     snapshot = snapshot_codec.decode(payloads)
     assert {
-        identity: (entry.lsn, entry.event.at, entry.event.definition)
-        for identity, entry in snapshot.definitions.items()
+        name: (entry.lsn, entry.event.at, entry.event.definition)
+        for name, entry in snapshot.definitions.items()
     } == told
     assert list(snapshot.definitions) == list(told)
-    assert all(entry.event.identity == key for key, entry in snapshot.definitions.items())
+    assert all(entry.event.check == name for name, entry in snapshot.definitions.items())
     assert snapshot_codec.encode(snapshot) == payloads
     return True
 
@@ -109,79 +106,69 @@ def _held(data: bytes, listed: tuple[str, ...], lsn: int = LSN) -> bool:
 
 
 def test_the_section_is_a_count_and_each_fact_as_its_record() -> None:
-    snapshot = _snapshot({UP_IDENTITY: Recorded(100, defined())})
+    snapshot = _snapshot(Recorded(100, defined()))
     [payload] = snapshot_codec.encode(snapshot)
     literal = bytes.fromhex("01000000 6400000000000000 9c000000") + UP_DEFINED
     assert payload[-172:] == literal == UP_SECTION
-    assert payload[0] == 8  # the snapshot's version
-    assert [payload] == sealed(body([UP_IDENTITY], literal))
+    assert payload[0] == 9  # the snapshot's version
+    assert [payload] == sealed(body(literal))
     assert snapshot_codec.decode([payload]) == snapshot
 
 
 def test_a_snapshot_without_definitions_ends_in_a_count_of_zero() -> None:
-    for snapshot in (empty_snapshot(LSN), _snapshot({}, (UP_IDENTITY,))):
-        assert snapshot.definitions == {}
-        [payload] = snapshot_codec.encode(snapshot)
-        assert snapshot_codec.decode([payload]) == snapshot
-        listed = None if snapshot.config is None else snapshot.config.identities
-        assert [payload] == sealed(body(listed, bytes(4)))
+    snapshot = empty_snapshot(LSN)
+    assert snapshot.definitions == {}
+    [payload] = snapshot_codec.encode(snapshot)
+    # Every byte there is, by hand: no config, whose place an earlier version had.
+    assert payload[13:] == bytes.fromhex("0010000000000000") + bytes(4 * 5 + 1 + 4 * 3 + 4)
+    assert [payload] == sealed(body(bytes(4)))
+    assert snapshot_codec.decode([payload]) == snapshot
 
 
-def test_definitions_are_written_in_the_order_of_their_identities() -> None:
-    entries = [Recorded(900 - i, defined(d, AT + i)) for i, d in enumerate(SEVERAL)]
-    snapshot = _snapshot(_by_identity(*entries))
-    names = ["cpu_high"] * 3 + ["up2", "up", "up", "\u00e9\U0001f600"]
-    assert [entry.event.check for entry in snapshot.definitions.values()] == names
+def test_definitions_are_written_in_the_order_of_their_names() -> None:
+    entries = [Recorded(900 - i, defined(d, AT + i)) for i, d in enumerate(SEVERAL.values())]
+    snapshot = _snapshot(*entries)
+    assert list(snapshot.definitions) == list(SEVERAL)
     payloads = snapshot_codec.encode(snapshot)
-    items = [item(900 - i, payload_of(d, AT + i)) for i, d in enumerate(SEVERAL)]
-    assert payloads == sealed(body(list(snapshot.definitions), section(*items)))
-    assert snapshot_codec.encode(_snapshot(_by_identity(*reversed(entries)))) == payloads
+    items = [item(900 - i, payload_of(d, AT + i)) for i, d in enumerate(SEVERAL.values())]
+    assert payloads == sealed(body(section(*items)))
+    assert snapshot_codec.encode(_snapshot(*reversed(entries))) == payloads
     back = snapshot_codec.decode(payloads)
     assert back == snapshot
-    assert list(back.definitions) == [identity_of(d) for d in SEVERAL]
+    assert list(back.definitions) == list(SEVERAL)
 
 
 @pytest.mark.parametrize("semantics", [b"1", b"2"])
 def test_definitions_of_the_most_bytes_go_over_several_payloads(semantics: bytes) -> None:
     longest = up_of_size(16_384).replace(b'"semantics":1', b'"semantics":' + semantics)
     definitions = [longest.replace(b'"name":"up', b'"name":"' + b"%02d" % i) for i in range(12)]
-    snapshot = _snapshot(
-        _by_identity(*(Recorded(i, defined(d)) for i, d in enumerate(definitions)))
-    )
+    snapshot = _snapshot(*(Recorded(i, defined(d)) for i, d in enumerate(definitions)))
     payloads = snapshot_codec.encode(snapshot)
-    assert len(payloads) == 4  # 12 x 16,407 bytes and the config
-    items = sorted((identity_of(d), item(i, payload_of(d))) for i, d in enumerate(definitions))
-    assert payloads == sealed(body([i for i, _ in items], section(*(one for _, one in items))))
+    assert len(payloads) == 4  # 12 x 16,407 bytes
+    items = [item(i, payload_of(d)) for i, d in enumerate(definitions)]
+    assert payloads == sealed(body(section(*items)))
     assert snapshot_codec.decode(payloads) == snapshot
 
 
 @pytest.mark.parametrize("lsn", [0, 1, LSN - 1])
 def test_a_definition_written_anywhere_before_the_snapshot_is_held(lsn: int) -> None:
-    snapshot = _snapshot({UP_IDENTITY: Recorded(lsn, defined())})
-    assert snapshot_codec.encode(snapshot) == sealed(
-        body([UP_IDENTITY], section(item(lsn, UP_DEFINED)))
-    )
-    assert _held(section(item(lsn, UP_DEFINED)), (UP_IDENTITY,))
-
-
-def test_an_identity_the_config_lists_may_have_no_definition() -> None:
-    # A projection that decides and is no check is listed, and has nothing to define it.
-    listed = (CPU_90_IDENTITY, "plain@v", UP_IDENTITY)
-    snapshot = _snapshot({UP_IDENTITY: Recorded(100, defined())}, listed)
-    assert snapshot_codec.decode(snapshot_codec.encode(snapshot)) == snapshot
-    assert _held(UP_SECTION, listed)
+    snapshot = _snapshot(Recorded(lsn, defined()))
+    assert snapshot_codec.encode(snapshot) == sealed(body(section(item(lsn, UP_DEFINED))))
+    assert _held(section(item(lsn, UP_DEFINED)))
 
 
 def test_a_definition_is_held_whatever_semantics_the_release_implements(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    both = sorted([UP, OTHER_SEMANTICS], key=identity_of)
-    snapshot = _snapshot(_by_identity(*(Recorded(i, defined(d)) for i, d in enumerate(both))))
-    payloads = snapshot_codec.encode(snapshot)
+    both = _snapshot(Recorded(0, defined(CPU_90)), Recorded(1, defined(OTHER_SEMANTICS)))
+    payloads = snapshot_codec.encode(both)
     monkeypatch.setattr(check, "EVALUATION_SEMANTICS", 3)
     back = snapshot_codec.decode(payloads)
-    assert back == snapshot
-    assert set(back.definitions) == {UP_IDENTITY, OTHER_SEMANTICS_IDENTITY}
+    assert back == both
+    assert [entry.event.definition for entry in back.definitions.values()] == [
+        CPU_90,
+        OTHER_SEMANTICS,
+    ]
     assert snapshot_codec.encode(back) == payloads
 
 
@@ -191,45 +178,21 @@ def test_a_definition_is_held_whatever_semantics_the_release_implements(
 @pytest.mark.parametrize(
     ("snapshot", "says"),
     [
-        (lambda: _snapshot({UP_IDENTITY: Recorded(1, defined())}, ()), UP_IDENTITY),
+        (lambda: _with({"cpu_high": Recorded(1, defined())}), "cpu_high"),
+        # An identity is no name.
+        (lambda: _with({UP_IDENTITY: Recorded(1, defined())}), UP_IDENTITY),
+        (lambda: _snapshot(Recorded(LSN, defined())), str(LSN)),
+        (lambda: _snapshot(Recorded(LSN + 1, defined())), str(LSN + 1)),
         (
-            lambda: _snapshot({UP_IDENTITY: Recorded(1, defined())}, (CPU_90_IDENTITY,)),
-            UP_IDENTITY,
-        ),
-        (
-            lambda: Snapshot(
-                LSN,
-                {},
-                (),
-                empty_snapshot(LSN).open_alerts,
-                {},
-                None,
-                definitions={UP_IDENTITY: Recorded(1, defined())},
-            ),
-            UP_IDENTITY,
-        ),
-        (
-            lambda: _snapshot(
-                {CPU_90_IDENTITY: Recorded(1, defined())}, (CPU_90_IDENTITY, UP_IDENTITY)
-            ),
-            CPU_90_IDENTITY,
-        ),
-        (lambda: _snapshot({UP_IDENTITY: Recorded(LSN, defined())}), str(LSN)),
-        (lambda: _snapshot({UP_IDENTITY: Recorded(LSN + 1, defined())}), str(LSN + 1)),
-        (
-            lambda: _snapshot(
-                _by_identity(Recorded(100, defined()), Recorded(100, defined(CPU_90)))
-            ),
+            lambda: _snapshot(Recorded(100, defined()), Recorded(100, defined(CPU_90))),
             "two definitions at LSN 100",
         ),
-        (lambda: _snapshot({UP_IDENTITY: Recorded(-1, defined())}), "can't be encoded"),
-        (lambda: _snapshot({UP_IDENTITY: Recorded(1, defined(at=2**63))}), "can't be encoded"),
+        (lambda: _snapshot(Recorded(-1, defined())), "can't be encoded"),
+        (lambda: _snapshot(Recorded(1, defined(at=2**63))), "can't be encoded"),
     ],
     ids=[
-        "an identity an empty config does not list",
-        "an identity the config does not list",
-        "without a config",
-        "under another identity",
+        "under another name",
+        "under its identity",
         "at the snapshot's own LSN",
         "after the snapshot",
         "two at one LSN",
@@ -246,207 +209,175 @@ def test_what_a_snapshot_cannot_hold_is_refused_before_a_roll_writes(
 
     m = MemoryMedium()
     log = recovered(m, 1)
-    fact = defined()
-    log.append(fact)
+    log.append(defined())
     before = files(m)
 
     def moved(lsn: int) -> Snapshot:
         # The same fault in the snapshot the log asks for, at the LSN it asks for.
-        spoilt = snapshot()
-        entries = {
-            key: Recorded(entry.lsn - LSN + lsn if entry.lsn >= LSN else entry.lsn, entry.event)
-            for key, entry in spoilt.definitions.items()
-        }
-        return Snapshot(
-            lsn, {}, (), empty_snapshot(lsn).open_alerts, {}, spoilt.config, definitions=entries
+        return _with(
+            {
+                key: Recorded(entry.lsn - LSN + lsn if entry.lsn >= LSN else entry.lsn, entry.event)
+                for key, entry in snapshot().definitions.items()
+            },
+            lsn,
         )
 
-    with pytest.raises(ValueError, match=r"up@|cpu_high@|LSN|can't be encoded"):
+    with pytest.raises(ValueError, match=r"up@|cpu_high|LSN|can't be encoded"):
         log.roll(moved)
     assert files(m) == before
     log.close()
 
 
-BOTH = (CPU_90_IDENTITY, UP_IDENTITY)
 CPU_ITEM, UP_ITEM = item(300, payload_of(CPU_90)), item(100, UP_DEFINED)
 
-# A section, what the config lists, and what the refusal says.
-DAMAGED: dict[str, tuple[bytes, tuple[str, ...], str]] = {
-    "an identity the config does not list": (UP_SECTION, (CPU_90_IDENTITY,), UP_IDENTITY),
-    "an identity an empty config does not list": (UP_SECTION, (), UP_IDENTITY),
-    "at the snapshot's own LSN": (section(item(LSN, UP_DEFINED)), BOTH, "after its snapshot"),
-    "after the snapshot": (section(item(LSN + 1, UP_DEFINED)), BOTH, "after its snapshot"),
-    "at the last LSN there is": (
-        section(item(2**64 - 1, UP_DEFINED)),
-        BOTH,
-        "after its snapshot",
+# A section, and what the refusal says.
+DAMAGED: dict[str, tuple[bytes, str]] = {
+    "at the snapshot's own LSN": (section(item(LSN, UP_DEFINED)), "after its snapshot"),
+    "after the snapshot": (section(item(LSN + 1, UP_DEFINED)), "after its snapshot"),
+    "at the last LSN there is": (section(item(2**64 - 1, UP_DEFINED)), "after its snapshot"),
+    "out of order": (section(UP_ITEM, CPU_ITEM), "definitions not sorted or not unique"),
+    "in the order of the identities": (
+        section(item(50, payload_of(SEVERAL["up2"])), UP_ITEM),
+        "definitions not sorted or not unique",
     ),
-    "out of order": (section(UP_ITEM, CPU_ITEM), BOTH, "definitions not sorted or not unique"),
-    "one twice": (section(UP_ITEM, UP_ITEM), BOTH, "definitions not sorted or not unique"),
+    "one twice": (section(UP_ITEM, UP_ITEM), "definitions not sorted or not unique"),
     "one twice, at two LSNs and two times": (
         section(UP_ITEM, item(101, payload_of(UP, AT + 1))),
-        BOTH,
+        "definitions not sorted or not unique",
+    ),
+    # A name has one definition in force, though the two are different checks.
+    "two versions of one name": (
+        section(CPU_ITEM, item(400, payload_of(CPU_80))),
+        "definitions not sorted or not unique",
+    ),
+    "two versions of one name, by their identities": (
+        section(item(400, payload_of(CPU_80)), CPU_ITEM),
         "definitions not sorted or not unique",
     ),
     # Two records cannot begin at one place in the log.
     "two at one LSN": (
         section(item(100, payload_of(CPU_90)), UP_ITEM),
-        BOTH,
         "two definitions at LSN 100",
     ),
-    "a count of one over": (section(CPU_ITEM, UP_ITEM, count=3), BOTH, "truncated"),
-    "a count of one under": (section(CPU_ITEM, UP_ITEM, count=1), BOTH, "trailing bytes"),
-    "a count of none": (section(CPU_ITEM, UP_ITEM, count=0), BOTH, "trailing bytes"),
-    "the greatest count": (section(CPU_ITEM, UP_ITEM, count=2**32 - 1), BOTH, "truncated"),
-    "no section": (b"", BOTH, "truncated"),
-    "a length of one over": (section(item(100, UP_DEFINED, length=157)), BOTH, "truncated"),
-    "a length of one under": (
-        section(item(100, UP_DEFINED, length=155)),
-        BOTH,
-        "check defined",
-    ),
-    "a length of none": (section(item(100, UP_DEFINED, length=0)), BOTH, "check defined"),
-    "the greatest length": (section(item(100, UP_DEFINED, length=2**32 - 1)), BOTH, "truncated"),
+    "a count of one over": (section(CPU_ITEM, UP_ITEM, count=3), "truncated"),
+    "a count of one under": (section(CPU_ITEM, UP_ITEM, count=1), "trailing bytes"),
+    "a count of none": (section(CPU_ITEM, UP_ITEM, count=0), "trailing bytes"),
+    "the greatest count": (section(CPU_ITEM, UP_ITEM, count=2**32 - 1), "truncated"),
+    "no section": (b"", "truncated"),
+    "a length of one over": (section(item(100, UP_DEFINED, length=157)), "truncated"),
+    "a length of one under": (section(item(100, UP_DEFINED, length=155)), "check defined"),
+    "a length of none": (section(item(100, UP_DEFINED, length=0)), "check defined"),
+    "the greatest length": (section(item(100, UP_DEFINED, length=2**32 - 1)), "truncated"),
     "a length over the next one's head": (
         section(item(300, payload_of(CPU_90), length=len(payload_of(CPU_90)) + 1), UP_ITEM),
-        BOTH,
         "check defined",
     ),
-    "bytes after": (UP_SECTION + b"\0", BOTH, "trailing bytes"),
+    "bytes after": (UP_SECTION + b"\0", "trailing bytes"),
 }
 
 
 @pytest.mark.parametrize("case", DAMAGED)
 def test_a_damaged_section_is_corruption(case: str) -> None:
-    data, listed, says = DAMAGED[case]
-    assert not _held(data, listed)
+    data, says = DAMAGED[case]
+    assert not _held(data)
     with pytest.raises(WALCorrupted, match=says):
-        snapshot_codec.decode(sealed(body(listed, data)))
-
-
-def test_definitions_without_a_config_are_corruption() -> None:
-    with pytest.raises(WALCorrupted, match=UP_IDENTITY):
-        snapshot_codec.decode(sealed(body(None, UP_SECTION)))
-    assert snapshot_codec.decode(sealed(body(None, section()))) == empty_snapshot(LSN)
+        snapshot_codec.decode(sealed(body(data)))
 
 
 @pytest.mark.parametrize("case", SPOILT)
 def test_a_definition_no_record_could_hold_is_corruption(case: str) -> None:
     payload, says = SPOILT[case]
     for items in ([item(100, payload)], [CPU_ITEM, item(100, payload)]):
-        assert not _held(section(*items), BOTH)
+        assert not _held(section(*items))
         with pytest.raises(WALCorrupted, match=rf"(?i){says}"):
-            snapshot_codec.decode(sealed(body(BOTH, section(*items))))
+            snapshot_codec.decode(sealed(body(section(*items))))
 
 
 # --- the section, damaged everywhere under a right CRC ----------------------------------
 
 
 def test_the_section_cut_anywhere_or_with_any_bit_flipped() -> None:
-    listed = (UP_IDENTITY,)
-    assert _held(UP_SECTION, listed)
-    assert not any([_held(cut, listed) for cut in cuts(UP_SECTION)])
+    assert _held(UP_SECTION)
+    assert not any([_held(cut) for cut in cuts(UP_SECTION)])
 
-    held = [_held(flipped, listed) for flipped in bits_flipped(UP_SECTION)]
+    held = [_held(flipped) for flipped in bits_flipped(UP_SECTION)]
     assert len(held) == 1_376
     # COUNT; LSN, 100, still below 4,096 with any of its 12 lowest bits flipped; LENGTH;
-    # SIGNATURE; AT, every value of which is a time; the definition's length and its bytes,
-    # any other of which is another identity, that the config does not list.
+    # SIGNATURE; AT, every value of which is a time; the definition's length; and its bytes,
+    # any other of which is another check, which nothing but the log can contradict, as long
+    # as it is a definition.
     expected = [False] * 32 + [True] * 12 + [False] * 52 + [False] * 32 + [False] * 8
-    expected += [True] * 64 + [False] * 16 + [False] * 1_160
+    expected += [True] * 64 + [False] * 16 + [is_stored(flipped) for flipped in bits_flipped(UP)]
     assert held == expected
+    assert 0 < sum(expected[-1_160:]) < 1_160
 
 
 def test_the_section_with_any_byte_inserted_anywhere() -> None:
-    assert not any([_held(longer, (UP_IDENTITY,)) for longer in bytes_inserted(UP_SECTION)])
+    assert not any([_held(longer) for longer in bytes_inserted(UP_SECTION)])
 
 
-def test_a_definition_damaged_and_listed_as_what_it_became() -> None:
-    # The identity is listed, so the definition's own rule is what is left to refuse it.
-    def held(definition: bytes) -> bool:
-        listed = (identity_of(definition),) if is_stored(definition) else (UP_IDENTITY,)
-        return _held(section(item(100, payload_of(definition))), listed)
-
-    flips = [held(flipped) for flipped in bits_flipped(UP)]
-    assert flips == [is_stored(flipped) for flipped in bits_flipped(UP)]
+def test_a_definition_with_a_byte_inserted_and_its_lengths_right() -> None:
+    # The lengths are true, so the definition's own rule is what is left to refuse it.
     longer = [
         UP[:at] + bytes([byte]) + UP[at:] for at in range(len(UP) + 1) for byte in b"a1" + STRUCTURE
     ]
-    assert [held(one) for one in longer] == [is_stored(one) for one in longer]
-    assert any(flips)
+    held = [_held(section(item(100, payload_of(one)))) for one in longer]
+    assert held == [is_stored(one) for one in longer]
+    assert any(held)
 
 
 def test_several_definitions_with_any_bit_flipped_or_cut_anywhere() -> None:
-    listed = tuple(identity_of(d) for d in (CPU_90, OTHER_SEMANTICS, UP))
-    entries = zip(
-        (300, 200, 100), sorted([CPU_90, OTHER_SEMANTICS, UP], key=identity_of), strict=True
-    )
+    entries = zip((300, 200, 100), (CPU_90, UP, ESCAPED), strict=True)
     whole = section(*(item(lsn, payload_of(d)) for lsn, d in entries))
-    assert _held(whole, listed)
-    assert not any([_held(cut, listed) for cut in cuts(whole)])
-    # Of each of the three: 12 bits of the LSN and 64 of the time.
-    assert sum([_held(flipped, listed) for flipped in bits_flipped(whole)]) == 3 * 76
+    assert _held(whole)
+    assert not any([_held(cut) for cut in cuts(whole)])
+    # The judge says of each flip what `_held` holds the codec to. Of each of the three it
+    # takes 12 bits of the LSN and 64 of the time at least, and a name out of its place not.
+    assert sum([_held(flipped) for flipped in bits_flipped(whole)]) > 3 * 76
 
 
 def test_the_whole_body_with_any_bit_flipped_is_read_exactly_or_refused() -> None:
-    whole = body([UP_IDENTITY], UP_SECTION)
-    names = range(whole.index(b"up@"), whole.index(b"up@") + len(UP_IDENTITY))
-    for at, flipped in enumerate(bits_flipped(whole)):
+    read = 0
+    for flipped in bits_flipped(body(UP_SECTION)):
         payloads = sealed(flipped)
         try:
             snapshot = snapshot_codec.decode(payloads)
         except WALCorrupted:
             continue
-        # The config lists another identity, or none: the definition would be nobody's.
-        assert at // 8 not in names
+        read += 1
         assert snapshot_codec.encode(snapshot) == payloads
-        assert set(snapshot.definitions) == {UP_IDENTITY}
+        assert len(snapshot.definitions) == 1
+    assert read > 76
 
 
 # --- the logs that start from it --------------------------------------------------------
 
 
 # What comes and goes: one alone, a second, the second changed, one gone, back again with a
-# later time, one of other semantics, and none at all.
+# later time, one of other semantics in its place, and none at all.
 HISTORY: list[Fact] = [
     (UP, AT),
-    config_of(UP),
     (CPU_90, AT + 1),
-    config_of(CPU_90, UP),
     (CPU_80, AT + 2),
-    config_of(CPU_80, UP),
-    config_of(CPU_80),
-    (UP, AT + 3),
-    (OTHER_SEMANTICS, AT + 4),
-    config_of(CPU_80, UP, OTHER_SEMANTICS),
-    config_of(),
-    (UP, AT + 5),
-    config_of(UP),
+    Gone("up", AT + 3),
+    (UP, AT + 4),
+    (OTHER_SEMANTICS, AT + 5),
+    Gone("cpu_high", AT + 6),
+    Gone("up", AT + 7),
+    (UP, AT + 8),
 ]
 
 
-@pytest.mark.parametrize("rolls", ["every config", "every other config", "never"])
-def test_a_start_from_a_snapshot_is_one_from_the_whole_log(rolls: str) -> None:
+@pytest.mark.parametrize("rolls", [1, 2, 3, 99], ids=["every", "other", "third", "never"])
+def test_a_start_from_a_snapshot_is_one_from_the_whole_log(rolls: int) -> None:
+    # A roll may come between any two facts, also between two of one start.
     m = MemoryMedium()
     log = recovered(m, 1)
     live = InForce()
-    said: dict[int, tuple[ConfigApplied | None, Definitions]] = {}
-    configs = 0
-    for fact in HISTORY:
-        for entry in append_fact(log, fact):
-            live.met(entry)
-        # Never between a definition and the config that lists it: a snapshot holds what a
-        # config lists, so the definition would be in no snapshot.
-        configs += isinstance(fact, ConfigApplied)
-        due = (
-            isinstance(fact, ConfigApplied)
-            and {
-                "every config": True,
-                "every other config": configs % 2 == 0,
-                "never": False,
-            }[rolls]
-        )
-        if due:
+    said: dict[int, Definitions] = {}
+    for number, fact in enumerate(HISTORY, 1):
+        append_fact(log, live, fact)
+        if number % rolls == 0:
             assert log.roll(live.snapshot)
             said[log.segments()[-1].start] = live.said()
         assert state_of(copied(m)) == state_of(copied(m), full_read=True) == live.said()
@@ -459,7 +390,7 @@ def test_a_start_from_a_snapshot_is_one_from_the_whole_log(rolls: str) -> None:
     facts = {entry.lsn: entry for entry in events}
     for start in starts[1:]:
         snapshot = reader.snapshot_of(start)
-        assert (snapshot.config, snapshot.definitions) == said[start]
+        assert snapshot.definitions == said[start]
         assert all(facts[entry.lsn] == entry for entry in snapshot.definitions.values())
     reader.close()
     assert reader.first_snapshot() == empty_snapshot(0)
@@ -475,19 +406,13 @@ def test_compaction_and_retention_leave_what_is_in_force() -> None:
     m = MemoryMedium()
     log = recovered(m, 1)
     live = InForce()
-    for fact in HISTORY:
-        for entry in append_fact(log, fact):
-            live.met(entry)
-        if isinstance(fact, ConfigApplied):
-            assert log.roll(live.snapshot)
-    # More segments of facts that define nothing, so that the hot tail holds no record
+    # And more segments of facts that define nothing, so that the hot tail holds no record
     # of a definition.
-    for at in (AT + 6, AT + 7, AT + 8):
-        for entry in append_fact(log, config_of(UP, at=at)):
-            live.met(entry)
+    for fact in [*HISTORY, *(DeliveryRestored(at) for at in (AT + 9, AT + 10, AT + 11))]:
+        append_fact(log, live, fact)
         assert log.roll(live.snapshot)
-    [held] = live.said()[1].values()
-    assert held.event == defined(UP, AT + 5)
+    [held] = live.said().values()
+    assert held.event == defined(UP, AT + 8)
 
     def asked() -> None:
         assert state_of(copied(m)) == state_of(copied(m), full_read=True) == live.said()
@@ -508,13 +433,12 @@ def test_compaction_and_retention_leave_what_is_in_force() -> None:
     newest, events = log.recover()
     list(events)
     log.finish_recovery()
-    assert newest.definitions == {UP_IDENTITY: held}
-    assert log.first_snapshot().definitions == {UP_IDENTITY: held}
-    for entry in append_fact(log, config_of(UP, at=AT + 9)):
-        live.met(entry)
+    assert newest.definitions == {"up": held}
+    assert log.first_snapshot().definitions == {"up": held}
+    append_fact(log, live, DeliveryRestored(AT + 12))
     assert log.roll(live.snapshot)
     log.close()
-    assert state_of(m)[1] == {UP_IDENTITY: held}
+    assert state_of(m) == {"up": held}
 
 
 # --- a damaged one in a log: refused, and nothing changes -------------------------------
@@ -529,9 +453,7 @@ def _rolled_on_disk(directory: Path) -> int:
         contextlib.closing(recovered(medium, 1)) as log,
     ):
         live = InForce()
-        for fact in ((UP, AT), config_of(UP)):
-            for entry in append_fact(log, fact):
-                live.met(entry)
+        append_fact(log, live, (UP, AT))
         assert log.roll(live.snapshot)
         return log.segments()[-1].start
 
@@ -557,7 +479,7 @@ def _reseal(path: Path, start: int, change: Callable[[bytes], list[bytes]]) -> N
     path.write_bytes(written)
 
 
-def _started(directory: Path) -> tuple[ConfigApplied | None, Definitions]:
+def _started(directory: Path) -> Definitions:
     with (
         DiskMedium(directory, base_of) as medium,
         contextlib.closing(LogWriter(medium)) as log,
@@ -577,9 +499,7 @@ def test_a_snapshot_with_a_definition_is_what_a_disk_holds(tmp_path: Path) -> No
     _reseal(active, start, sealed)
     assert active.read_bytes() == sound
     before = tree(tmp_path / "log")
-    config, definitions = _started(tmp_path / "log")
-    assert config == config_of(UP)
-    [entry] = definitions.values()
+    [entry] = _started(tmp_path / "log").values()
     assert entry.event == defined()
     assert entry.lsn < start
     assert tree(tmp_path / "log") == before
@@ -590,14 +510,14 @@ def test_a_damaged_section_under_right_crcs_refuses_the_start(tmp_path: Path, ca
     # Every CRC is right, of the record and of the snapshot: nothing but the section's own
     # rules is left to refuse it. Never taken for a roll cut short, which a start deletes.
     start = _rolled_on_disk(tmp_path / "log")
-    data, listed, says = DAMAGED[case]
+    data, says = DAMAGED[case]
     # The case's LSNs are said of a snapshot at 4,096; this one is elsewhere.
     data = data.replace(LSN.to_bytes(8, "little"), start.to_bytes(8, "little"))
     data = data.replace((LSN + 1).to_bytes(8, "little"), (start + 1).to_bytes(8, "little"))
     _reseal(
         tmp_path / "log" / segment_file(start),
         start,
-        lambda _: sealed(body(listed, data, start)),
+        lambda _: sealed(body(data, start)),
     )
     _refuses_untouched(tmp_path / "log", says)
 
@@ -609,20 +529,37 @@ def test_a_spoilt_definition_in_a_snapshot_refuses_the_start(tmp_path: Path, cas
     _reseal(
         tmp_path / "log" / segment_file(start),
         start,
-        lambda _: sealed(body((UP_IDENTITY,), section(item(1, payload)), start)),
+        lambda _: sealed(body(section(item(1, payload)), start)),
     )
     _refuses_untouched(tmp_path / "log", rf"(?i){says}")
 
 
-def test_a_log_of_the_snapshot_before_definitions_is_refused_by_its_number(tmp_path: Path) -> None:
+# The config that lists `up`, as the versions before this one had it after the LSN: that it is
+# there, its SHA's length, the time, a count, and the identity with its length.
+CONFIG = (
+    b"\1\0\0"
+    + AT.to_bytes(8, "little")
+    + b"\1\0\0\0"
+    + len(UP_IDENTITY).to_bytes(2, "little")
+    + UP_IDENTITY.encode()
+)
+
+
+@pytest.mark.parametrize("version", [7, 8, 10])
+def test_a_log_of_another_snapshot_version_is_refused_by_its_number(
+    tmp_path: Path, version: int
+) -> None:
     start = _rolled_on_disk(tmp_path / "log")
-    # Version 7 as it was: this body without the section.
-    _reseal(
-        tmp_path / "log" / segment_file(start),
-        start,
-        lambda whole: sealed(whole[: -len(UP_SECTION)], version=7),
-    )
-    _refuses_untouched(tmp_path / "log", "unknown snapshot version 7")
+
+    def as_it_was(whole: bytes) -> list[bytes]:
+        if version == 10:
+            return sealed(whole, version)
+        # 8 had the config beside the definitions, and 7 no definitions at all.
+        end = len(whole) if version == 8 else -len(UP_SECTION)
+        return sealed(whole[:8] + CONFIG + whole[8:end], version)
+
+    _reseal(tmp_path / "log" / segment_file(start), start, as_it_was)
+    _refuses_untouched(tmp_path / "log", f"unknown snapshot version {version}")
 
 
 def _refuses_untouched(directory: Path, says: str) -> None:
@@ -643,11 +580,9 @@ def _three_segments() -> tuple[MemoryMedium, list[int]]:
     m = MemoryMedium()
     log = recovered(m, 1)
     live = InForce()
-    for fact in ((UP, AT), config_of(UP), config_of(UP, at=AT + 1), config_of(UP, at=AT + 2)):
-        for entry in append_fact(log, fact):
-            live.met(entry)
-        if isinstance(fact, ConfigApplied):
-            assert log.roll(live.snapshot)
+    for fact in ((UP, AT), DeliveryRestored(AT + 1), DeliveryRestored(AT + 2)):
+        append_fact(log, live, fact)
+        assert log.roll(live.snapshot)
     log.close()
     return m, [segment_start(name) for name in segments(m)][1:]
 
@@ -690,13 +625,15 @@ def test_one_bit_of_a_definition_flipped_in_any_segment_s_snapshot_is_found(
 
 # Five definitions of the most bytes: the snapshot is two records, so a crash comes between.
 LONG = [up_of_size(16_384).replace(b'"name":"up', b'"name":"' + b"%02d" % i) for i in range(5)]
+# A roll after the last definition, and after the removals of all but one.
 WRITTEN: list[Fact] = [
     (UP, AT),
     *((long, AT) for long in LONG),
-    config_of(UP, *LONG),
     (CPU_90, AT + 1),
-    config_of(CPU_90),
+    *(Gone(defined(long).check, AT + 1) for long in LONG),
+    Gone("up", AT + 1),
 ]
+ROLLS = (len(LONG) + 1, len(WRITTEN))
 
 
 class Journal:
@@ -706,7 +643,7 @@ class Journal:
         self.acked = 0
 
     def run(self, medium: Medium) -> None:
-        """Every fact of `WRITTEN`, a roll after each config."""
+        """Every fact of `WRITTEN`, and the rolls."""
         self.acked = 0
         log = LogWriter(medium, 1)
         try:
@@ -715,10 +652,9 @@ class Journal:
             log.finish_recovery()
             live = InForce(first)
             for fact in WRITTEN:
-                for entry in append_fact(log, fact):
-                    live.met(entry)
+                append_fact(log, live, fact)
                 self.acked += 1
-                if isinstance(fact, ConfigApplied):
+                if self.acked in ROLLS:
                     assert log.roll(live.snapshot)
         finally:
             log.close()
@@ -734,35 +670,27 @@ class Journal:
         log.finish_recovery()
         possible = [_said_after(count) for count in range(self.acked, len(WRITTEN) + 1)][:2]
         assert _plain(found.said()) in possible, self.acked
-        for fact in ((UP, AT + 9), config_of(UP, at=AT + 9)):
-            for entry in append_fact(log, fact):
-                found.met(entry)
+        append_fact(log, found, (CPU_80, AT + 9))
         assert log.roll(found.snapshot)
         log.close()
         assert state_of(medium) == state_of(medium, full_read=True) == found.said()
-        assert _plain(found.said()) == (config_of(UP, at=AT + 9), {UP_IDENTITY: AT + 9})
+        assert _plain(found.said())["cpu_high"] == AT + 9
 
 
-def _plain(
-    said: tuple[ConfigApplied | None, Definitions],
-) -> tuple[ConfigApplied | None, dict[str, int]]:
+def _plain(said: Definitions) -> dict[str, int]:
     """Without the LSNs, which a roll repeated after a crash moves."""
-    config, definitions = said
-    return config, {identity: entry.event.at for identity, entry in definitions.items()}
+    return {name: entry.event.at for name, entry in said.items()}
 
 
-def _said_after(count: int) -> tuple[ConfigApplied | None, dict[str, int]]:
+def _said_after(count: int) -> dict[str, int]:
     """What the first `count` facts of `WRITTEN` say, from the facts alone."""
-    config: ConfigApplied | None = None
     held: dict[str, int] = {}
     for fact in WRITTEN[:count]:
-        if isinstance(fact, ConfigApplied):
-            config = fact
-            held = {i: at for i, at in held.items() if i in fact.identities}
-        else:
-            held[identity_of(fact[0])] = fact[1]
-    listed = () if config is None else config.identities
-    return config, {i: at for i, at in sorted(held.items()) if i in listed}
+        if isinstance(fact, Gone):
+            del held[fact.check]
+        elif isinstance(fact, tuple):
+            held[defined(fact[0]).check] = fact[1]
+    return held
 
 
 def test_a_crash_at_any_write_of_a_log_with_definitions_recovers() -> None:
@@ -829,11 +757,11 @@ def test_an_unfinished_snapshot_with_a_wrong_section_is_deleted_unread() -> None
     name = segment_file(starts[-1])
     header = whole_records(m, name)[0]
     m.replace(name, [header], base_of(name))
-    spoilt = sealed(body((UP_IDENTITY,), section(count=9), starts[-1]))
+    spoilt = sealed(body(section(count=9), starts[-1]))
     for payload in spoilt:
         append_record(m, name, RecordType.SNAPSHOT, payload)
     log = recovered(m)
     assert name not in segments(m)
     assert log.segments()[-1].start == starts[-2]
     log.close()
-    assert list(state_of(m)[1]) == [UP_IDENTITY]
+    assert list(state_of(m)) == ["up"]

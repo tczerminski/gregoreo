@@ -358,7 +358,7 @@ def test_retention_cancels_compaction(how: str) -> None:
     store.close()
     # Recovery is clean: it reads what the store had, and its repairs
     # (finish_recovery) find nothing to do. The log's, not a store's: a
-    # store's start may write facts of its own (a ConfigApplied, a
+    # store's start may write facts of its own (a CheckDefined, a
     # DeliveryRestored), though it never rolls.
     m = m.crash()
     assert memory_events(_copy_medium(m)) == events
@@ -437,7 +437,7 @@ def test_every_failure_around_a_store_compaction_recovers_one_form_per_segment()
                 assert any(event.start == segment.start for _, event in facts)
         # A second recovery repairs nothing: byte for byte the same files.
         # The log's, not a store's: a store's start may write facts of its
-        # own (it never rolls, but a ConfigApplied is a record).
+        # own (it never rolls, but a CheckDefined is a record).
         files = medium_tools.files(m)
         log = LogWriter(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
         list(log.recover()[1])
@@ -957,7 +957,7 @@ class TimeLapse:
             #   restart has no other check of them. `reopen` compares live
             #   with restart only when the config is unchanged, and the
             #   checkpoint's reopened copy (same config) compares reads; a
-            #   local start that wrote its ConfigApplied but not its audit
+            #   local start that wrote its definitions but not its audit
             #   record passes both, and fails here.
             # - The reads (`_observed`'s window and the hourly one): a wrong
             #   read of a segment a local start skipped is also caught by the
@@ -1302,7 +1302,7 @@ class TimeLapse:
         # same time, so nothing of
         # the run moves. No tolerance: a sample past the TTL, or in a
         # segment retention deleted, is in neither. With the same config, so
-        # the copy's start writes no ConfigApplied of its own (it never
+        # the copy's start writes no definition of its own (it never
         # rolls either way: retention runs at the next batch's roll, as
         # live). A receiver that is up, so the copy's start delivers what it
         # owes quietly, to nobody.

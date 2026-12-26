@@ -295,8 +295,8 @@ class ShardMachine(RuleBasedStateMachine):
 
     @rule(config=st.sampled_from(CONFIG_DRAWS))
     def restart_ingest(self, config: str) -> None:
-        # `ingest` restarted with a config: a ConfigApplied when its checks
-        # differ, removals of the identities it leaves out.
+        # `ingest` restarted with a config: a definition of each check that differs, a
+        # removal of each name it leaves out.
         self.store.close()
         self.config = config
         self._open()

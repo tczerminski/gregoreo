@@ -27,8 +27,9 @@ from typing import Any, override
 import pytest
 
 from gregoreo.facts.domain import (
+    CheckDefined,
     CheckQuarantined,
-    ConfigApplied,
+    CheckRemoved,
     DropReason,
     ErrorValue,
     Labels,
@@ -599,15 +600,21 @@ def test_a_check_out_and_back_twice_across_a_roll_is_not_held_to_its_first_absen
             assert s.quarantined == ()
         m = m.crash()
     logged = logged_events(m)
-    configs = [e for e in logged if isinstance(e.event, ConfigApplied)]
-    assert [bool(e.event.identities) for e in configs] == [True, False, True, False, True]
+    lives = [e for e in logged if isinstance(e.event, CheckDefined | CheckRemoved)]
+    assert [type(e.event) for e in lives] == [
+        CheckDefined,
+        CheckRemoved,
+        CheckDefined,
+        CheckRemoved,
+        CheckDefined,
+    ]
     fired = [
         e
         for e in logged
         if isinstance(e.event, SeriesPhaseChanged) and e.event.to_phase is SeriesPhase.FIRING
     ]
     assert len(fired) == 1
-    assert configs[2].lsn < fired[0].lsn < configs[3].lsn
+    assert lives[2].lsn < fired[0].lsn < lives[3].lsn
     assert len([n for n in m.names() if n.endswith(".seg")]) >= 3
     assert _facts(m) == []
 

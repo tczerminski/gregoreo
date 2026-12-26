@@ -12,7 +12,6 @@ import pytest
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    ConfigApplied,
     Delivery,
     DeliveryFailed,
     ErrorValue,
@@ -37,6 +36,7 @@ from gregoreo.facts.domain.checks import (
     SeriesState,
 )
 from gregoreo.facts.domain.checks.base import MalformedState
+from gregoreo.facts.domain.checks.definition import CheckDefined, canonical
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.open_alerts import OpenAlerts
@@ -378,10 +378,11 @@ def test_restored_open_alerts_behave_like_the_original() -> None:
         target.record(_transition("b", "v1", 1, 135, FIRING))  # older than the OK at 140
         target.delivered(_delivery("a", 1, 105))  # late, under the closing at 115
     for identity in ("a@v1", "b@v1", "c@v1"):
-        assert restored.open_for(identity) == original.open_for(identity)
+        assert restored.open_count(identity) == original.open_count(identity)
         for sid in (1, 2, 5):
             assert restored.state(identity, _group(sid)) == original.state(identity, _group(sid))
-    assert restored.open_for("a@v1") == [(_group(2), FIRING)]
+    assert restored.state("a@v1", _group(2)) is FIRING
+    assert restored.open_count("a@v1") == 1
 
 
 def test_restore_replaces_what_open_alerts_held() -> None:
@@ -408,13 +409,18 @@ _QUARANTINED = CheckQuarantined(
 _FAILED = DeliveryFailed("gone", "v0", None, 50, ErrorValue("OSError", ""), 1)
 
 
+# A check with a section is in force, so its definition is in the snapshot too.
+_A, _B = (CheckDefined.of(canonical(Check(name, {}, 0.5)), 7) for name in ("a", "b"))
+
+
 def _snapshot(**kw: Any) -> Snapshot:
     alerts = OpenAlerts()
     alerts.record(_transition("a", "v1", 1, 100, FIRING))
     alerts.close("gone@v0", 50)
     fields: dict[str, Any] = dict(
         lsn=4096,
-        checks={"a@v1": b"\x01\x02", "b@v1": b""},
+        checks={_A.identity: b"\x01\x02", _B.identity: b""},
+        definitions={"a": Recorded(90, _A), "b": Recorded(95, _B)},
         owed=(
             CheckClosing("gone", "v0", 50),
             _transition("a", "v1", 1, 100, FIRING),
@@ -422,9 +428,6 @@ def _snapshot(**kw: Any) -> Snapshot:
         ),
         open_alerts=alerts.snapshot(),
         last_timestamps={SeriesId(1): 10, SeriesId(2): 2**64 - 1},
-        # Not the two with a section: a listed one with a section has a definition
-        # (tests/test_listed_and_defined.py), whose version is the hash of its bytes.
-        config=ConfigApplied("abc123", ("c@v1", "d@v1"), 1_700_000_000_000),
         scrapers_config=ScrapersConfig("gregoreo_cluster", "__replica__", 30_000),
         scraping_leaders={"prod-eu": ("prometheus-0", 1_000), "prød": ("b", 2**64 - 1)},
         problems=(Recorded(3000, _QUARANTINED), Recorded(3500, _FAILED)),
@@ -433,8 +436,19 @@ def _snapshot(**kw: Any) -> Snapshot:
     return Snapshot(**fields)
 
 
+def _sections(**blobs: bytes) -> dict[str, Any]:
+    """A section of each check named, and the definition that puts it in force."""
+    facts = {name: CheckDefined.of(canonical(Check(name, {}, 0.5)), 7) for name in blobs}
+    return {
+        "checks": {facts[name].identity: blob for name, blob in blobs.items()},
+        "definitions": {
+            name: Recorded(200 + at, facts[name]) for at, name in enumerate(sorted(blobs))
+        },
+    }
+
+
 def _empty() -> Snapshot:
-    return Snapshot(6, {}, (), OpenAlerts().snapshot(), {}, None)
+    return Snapshot(6, {}, (), OpenAlerts().snapshot(), {})
 
 
 @pytest.mark.parametrize(
@@ -442,7 +456,7 @@ def _empty() -> Snapshot:
     [
         _snapshot(),
         _empty(),
-        _snapshot(config=None, owed=()),
+        _snapshot(owed=()),
         # No scrapers' config, with the leaders of the last one: kept, so
         # setting it again starts from them (docs/adr/0034).
         _snapshot(scrapers_config=None),
@@ -469,11 +483,9 @@ def test_snapshot_round_trips(snapshot: Snapshot) -> None:
 
 def test_snapshot_round_trips_across_many_payloads() -> None:
     series = [SeriesId(i) for i in range(5_000)]
-    states = {
-        "hot@v1": b"".join(struct.pack("<QI", s, 19) + bytes(19) for s in series),
-    }
+    states = b"".join(struct.pack("<QI", s, 19) + bytes(19) for s in series)
     snapshot = _snapshot(
-        checks=states,
+        **_sections(hot=states),
         last_timestamps={s: 1_000 + s for s in series},
         owed=tuple(_transition("a", "v1", s, 100 + s, FIRING) for s in series[:500]),
     )
@@ -484,8 +496,8 @@ def test_snapshot_round_trips_across_many_payloads() -> None:
 
 
 def test_encoding_is_deterministic_whatever_the_dict_order() -> None:
-    a = _snapshot(checks={"a@v1": b"1", "b@v1": b"2"})
-    b = _snapshot(checks={"b@v1": b"2", "a@v1": b"1"})
+    a = _snapshot(**_sections(a=b"1", b=b"2"))
+    b = _snapshot(**_sections(b=b"2", a=b"1"))
     assert snapshot_codec.encode(a) == snapshot_codec.encode(b)
     a = _snapshot(scraping_leaders={"x": ("a", 1), "y": ("b", 2)})
     b = _snapshot(scraping_leaders={"y": ("b", 2), "x": ("a", 1)})
@@ -516,7 +528,7 @@ def test_truncated_snapshot_payload_is_corruption() -> None:
 
 
 def test_a_missing_or_extra_or_misshapen_payload_is_corruption() -> None:
-    snapshot = _snapshot(checks={"hot@v1": bytes(150_000)})
+    snapshot = _snapshot(**_sections(hot=bytes(150_000)))
     payloads = snapshot_codec.encode(snapshot)
     assert len(payloads) >= 3
     for damaged in (
@@ -542,7 +554,7 @@ def test_an_unencodable_snapshot_is_a_value_error() -> None:
     with pytest.raises(ValueError, match="snapshot can't be encoded"):
         snapshot_codec.encode(_snapshot(last_timestamps={SeriesId(1): -1}))
     with pytest.raises(ValueError, match="string too long for the log"):
-        snapshot_codec.encode(_snapshot(config=ConfigApplied("x" * 70_000, (), 0)))
+        snapshot_codec.encode(_snapshot(scraping_leaders={"x" * 70_000: ("a", 0)}))
     with pytest.raises(ValueError, match="not a notification: 'not a notification'"):
         snapshot_codec.encode(_snapshot(owed=("not a notification",)))
     with pytest.raises(ValueError, match="snapshot can't be encoded"):
@@ -558,7 +570,6 @@ def _str(s: str) -> bytes:
 
 
 _POS = struct.pack("<q", 6)  # above the LSN 5 of `_alert`
-_NO_CONFIG = b"\x00"
 _ZERO = struct.pack("<I", 0)
 _LABELS_NONE = _ZERO
 
@@ -566,12 +577,11 @@ _LABELS_NONE = _ZERO
 _NO_SCRAPERS = b"\x00"
 
 
-def _stream(body: bytes, version: int = 8) -> list[bytes]:
+def _stream(body: bytes, version: int = 9) -> list[bytes]:
     return [struct.pack("<BQI", version, len(body), zlib.crc32(body)) + body]
 
 
 def _body(
-    config: bytes = _NO_CONFIG,
     checks: bytes = _ZERO,
     stamps: bytes = _ZERO,
     decided: bytes = _ZERO,
@@ -586,7 +596,6 @@ def _body(
 ) -> bytes:
     return (
         pos
-        + config
         + checks
         + stamps
         + decided
@@ -705,10 +714,6 @@ def test_a_crafted_owed_alert_is_valid() -> None:
         _stream(
             _body(closed=_n(2, _str("b"), struct.pack("<q", 0), _str("a"), struct.pack("<q", 0)))
         ),
-        _stream(_body(config=b"\x02")),
-        _stream(
-            _body(config=b"\x01" + _str("") + struct.pack("<q", 0) + _n(2, _str("b"), _str("a")))
-        ),
         _stream(_body(owed=_n(1, b"\x09", _str("a"), _str("v")))),  # unknown kind
         _stream(_body(owed=_owed(_alert(to=7)))),  # unknown state
         _stream(_body(owed=_owed(_alert(to=1)))),  # an alert does not go pending
@@ -774,7 +779,7 @@ def test_swapped_payloads_are_corruption() -> None:
     # Two full-size payloads swapped keep every cut canonical and the length
     # right; non-uniform bytes make the swap change what the sections hold.
     blob = bytes(i * 7 % 251 for i in range(200_000))
-    payloads = snapshot_codec.encode(_snapshot(checks={"hot@v1": blob}))
+    payloads = snapshot_codec.encode(_snapshot(**_sections(hot=blob)))
     assert len(payloads) >= 4
     swapped = [payloads[0], payloads[2], payloads[1], *payloads[3:]]
     assert swapped != payloads
@@ -783,12 +788,12 @@ def test_swapped_payloads_are_corruption() -> None:
 
 
 def _fixed_size() -> int:
-    return len(b"".join(snapshot_codec.encode(_snapshot(checks={"hot@v1": b""}))))
+    return len(b"".join(snapshot_codec.encode(_snapshot(**_sections(hot=b"")))))
 
 
 @pytest.mark.parametrize("k", [1, 2, 3])
 def test_a_stream_of_exactly_whole_payloads_round_trips(k: int) -> None:
-    snapshot = _snapshot(checks={"hot@v1": bytes(k * MAX_PAYLOAD_SIZE - _fixed_size())})
+    snapshot = _snapshot(**_sections(hot=bytes(k * MAX_PAYLOAD_SIZE - _fixed_size())))
     payloads = snapshot_codec.encode(snapshot)
     assert [len(p) for p in payloads] == [MAX_PAYLOAD_SIZE] * k
     assert snapshot_codec.decode(payloads) == snapshot
@@ -899,7 +904,7 @@ def test_a_quarantine_s_second_fact_failing_earlier_is_valid() -> None:
         (_n(1, _problem(20, _q(), payload=b"\x00" * 16 + b"\x02")), "quarantine cause flag"),
         # A closing fact never opens a problem; nor does any other record.
         (_n(1, _problem(20, _q(), rtype=RecordType.DELIVERY_RESTORED)), "unknown problem"),
-        (_n(1, _problem(20, _q(), rtype=RecordType.CONFIG_APPLIED)), "unknown problem"),
+        (_n(1, _problem(20, _q(), rtype=RecordType.CHECK_REMOVED)), "unknown problem"),
         (_n(2, _problem(30, _q("b@1"))), "truncated"),
         (_n(2, _problem(30, _q("b@1")), _problem(20, _q())), "problems not sorted"),
         (_n(2, _problem(20, _q("b@1")), _problem(20, _q())), "problems not sorted"),
@@ -1195,7 +1200,7 @@ def test_a_notification_owed_from_lsn_0_is_taken(of: str) -> None:
 
 def test_snapshot_version_6_is_refused() -> None:
     # Version 6 had a position after its LSN and what was pending in the order it was
-    # decided in: refused by its number, not misread as a config's flag.
+    # decided in: refused by its number, not misread as counts.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 6"):
         snapshot_codec.decode(
             _stream(_body(pos=struct.pack("<qq", 6, -1), definitions=b""), version=6)
@@ -1210,6 +1215,15 @@ def test_a_snapshot_of_version_7_is_refused_by_its_number() -> None:
     for body in (_body(definitions=b""), _body()):
         with pytest.raises(WALCorrupted, match="unknown snapshot version 7"):
             snapshot_codec.decode(_stream(body, version=7))
+
+
+def test_a_snapshot_of_version_8_is_refused_by_its_number() -> None:
+    # Version 8 said which checks run by a list after its LSN, and had the definitions by
+    # identity: refused by its number, not misread. As it was, and shaped as version 9.
+    was = struct.pack("<q", 6) + b"\x01" + _str("sha") + struct.pack("<q", 0) + _n(1, _str("a@1"))
+    for body in (was + _body(pos=b""), _body()):
+        with pytest.raises(WALCorrupted, match="unknown snapshot version 8"):
+            snapshot_codec.decode(_stream(body, version=8))
 
 
 def test_decode_refuses_version_3() -> None:

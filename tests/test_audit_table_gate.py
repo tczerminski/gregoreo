@@ -32,7 +32,7 @@ AUDIT_LOG = ROOT / "gregoreo" / "facts" / "infrastructure" / "audit_log.py"
 # (RetentionForced and SegmentCompacted), the two delivery problems, the
 # last with the one before it, the two facts of a check's life, and the
 # first with the last.
-SWAPS = [(0, 1), (6, 7), (11, 12), (12, 13), (13, 14), (14, 15), (0, 15)]
+SWAPS = [(0, 1), (5, 6), (10, 11), (11, 12), (12, 13), (13, 14), (0, 14)]
 
 
 def encoders(source: str) -> list[ast.Name]:
@@ -76,10 +76,10 @@ def swapped(source: str, first: ast.Name, second: ast.Name) -> str:
 def test_the_table_s_encoders_are_found() -> None:
     names = [node.id for node in encoders(AUDIT_LOG.read_text())]
     # One per audited type (the table's keys), each named once.
-    assert len(names) == 16
-    assert len(set(names)) == 16
-    assert names[6:8] == ["_retention", "_segment_compacted"]
-    assert names[12:14] == ["_delivery_failed", "_delivery_restored"]
+    assert len(names) == 15
+    assert len(set(names)) == 15
+    assert names[5:7] == ["_retention", "_segment_compacted"]
+    assert names[11:13] == ["_delivery_failed", "_delivery_restored"]
 
 
 def test_a_swap_is_two_names_exchanged() -> None:

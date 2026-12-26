@@ -1,27 +1,27 @@
 """Random histories of definitions in one log, read three ways: a start's reading of the hot
-tail, the reading of every segment, and the writer's own state (docs/adr/0085).
+tail, the reading of every segment, and the writer's own state (docs/adr/0085, docs/adr/0086).
 
-Checks of two semantics numbers are defined, listed and dropped, with rolls anywhere, also
-between a definition and its config, compactions, deletions by retention, and starts, which may
-be of a release with the other number. After each step the three agree. At any point the next
-snapshot may be a lie (tests/definition_lies.py), told in a copy of the log: no reading takes it.
+Checks of two semantics numbers are defined, redefined and removed, with rolls anywhere,
+compactions, deletions by retention, and starts, which may be of a release with the other
+number. After each step the three agree. At any point the next snapshot may be a lie
+(tests/definition_lies.py), told in a copy of the log: no reading takes it.
 """
 
-from collections.abc import Collection
 from functools import partial
-from typing import Any, override
+from typing import override
 
 import pytest
 from hypothesis import event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 
+from gregoreo.facts.domain import DeliveryRestored
 from gregoreo.facts.domain.checks import check
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.verify import verify_log
 from tests.check_facts import AT, CPU_80, CPU_90, EVERY_KEY, OTHER_SEMANTICS, UP
 from tests.definition_lies import LIES
-from tests.definitions_in_force import InForce, append_fact, config_of, snapshot_at, state_of
+from tests.definitions_in_force import Fact, Gone, InForce, append_fact, snapshot_at, state_of
 from tests.definitions_section import identity_of
 from tests.drawn_definitions import up_with
 from tests.drawn_types import rule
@@ -46,42 +46,40 @@ class DefinitionsMachine(RuleBasedStateMachine):
         self.log = recovered(self.medium, 1)
         self.live = InForce()
         self.at = AT
-        self.forgotten: set[str] = set()
 
-    def _append(self, fact: Any) -> None:
-        for entry in append_fact(self.log, fact):
-            self.live.met(entry)
+    def _append(self, fact: Fact) -> None:
+        append_fact(self.log, self.live, fact)
 
-    @rule(
-        identity=st.sampled_from(sorted(DEFINITIONS)), listed=st.sampled_from([True, True, False])
-    )
-    def define(self, identity: str, *, listed: bool) -> None:
-        """A definition and the config that lists it, as a start writes them, or one that ends
-        between the two."""
-        if identity not in self.live.held:  # as `ingest`: what is held is not written again
-            if identity in self.forgotten:
-                event("a definition written again after a roll forgot it")
-            self.at += 1
-            self._append((DEFINITIONS[identity], self.at))
-        if listed:
-            self._configure({*self.live.said()[1], identity})
-
-    def _configure(self, identities: Collection[str]) -> None:
+    def _now(self) -> int:
         self.at += 1
-        self._append(config_of(*(DEFINITIONS[i] for i in identities), at=self.at))
+        return self.at
 
+    @rule(identity=st.sampled_from(sorted(DEFINITIONS)))
+    def define(self, identity: str) -> None:
+        definition = DEFINITIONS[identity]
+        held = self.live.held.get(identity.rpartition("@")[0])
+        if held is None:
+            event("a check defined")
+        elif held.event.definition == definition:
+            return  # as `ingest`: what is in force is not written again
+        else:
+            event("a check redefined")
+        self._append((definition, self._now()))
+
+    @precondition(lambda self: self.live.held)
     @rule(data=st.data())
-    def configure(self, data: st.DataObject) -> None:
-        """A config of the definitions held, those that wait among them, but for one or two."""
-        held = sorted(self.live.held)
-        gone = data.draw(st.sets(st.sampled_from(held), max_size=2)) if held else set()
-        self._configure(set(held) - gone)
+    def remove(self, data: st.DataObject) -> None:
+        name = data.draw(st.sampled_from(sorted(self.live.held)))
+        if self.live.held[name].lsn < self.log.segments()[0].start:
+            event("a check removed whose definition is older than the log")
+        self._append(Gone(name, self._now()))
+        event("a check removed")
 
     @rule(times=st.integers(1, 3))
     def go_on(self, times: int) -> None:
         """Segments that define nothing, so that a definition grows older than what is read."""
         for _ in range(times):
-            self._configure(self.live.said()[1])
+            self._append(DeliveryRestored(self._now()))
             self._roll()
 
     @rule()
@@ -89,10 +87,7 @@ class DefinitionsMachine(RuleBasedStateMachine):
         self._roll()
 
     def _roll(self) -> None:
-        waiting = set(self.live.held) - set(self.live.said()[1])
-        if self.log.roll(self.live.snapshot) and waiting:
-            self.forgotten |= waiting
-            event("a roll forgot a definition that waited for its config")
+        self.log.roll(self.live.snapshot)
 
     @rule()
     def compact_one(self) -> None:
@@ -120,16 +115,13 @@ class DefinitionsMachine(RuleBasedStateMachine):
         self.log = recovered(self.medium, 1)
         event(f"a start of a release of semantics {number}")
 
-    @precondition(lambda self: self.live.said()[1])
     @rule(data=st.data())
     def lie(self, data: st.DataObject) -> None:
-        """In a copy, a snapshot after one more config; the log itself goes on."""
+        """In a copy, a snapshot after one more fact; the log itself goes on."""
         medium, live = copied(self.medium), InForce()
-        live.config, live.held = self.live.config, dict(self.live.held)
+        live.held = dict(self.live.held)
         log = recovered(medium, 1)
-        config = config_of(*(DEFINITIONS[i] for i in live.said()[1]), at=self.at + 1)
-        for entry in append_fact(log, config):
-            live.met(entry)
+        append_fact(log, live, DeliveryRestored(self.at + 1))
         lies = {name: said for name, lie in LIES.items() if (said := lie(live.said()))}
         name = data.draw(st.sampled_from(sorted(lies)))
         assert log.roll(partial(snapshot_at, said=lies[name]))
@@ -147,10 +139,10 @@ class DefinitionsMachine(RuleBasedStateMachine):
         assert state_of(copied(self.medium), full_read=True) == said
         assert files(self.medium) == before
         oldest, *closed = [s.start for s in self.log.segments()]
-        lsns = [held.lsn for held in said[1].values()]
+        lsns = [held.lsn for held in said.values()]
         if len(lsns) > 1:
             event("two definitions in force or more")
-        if any(held.event.definition == FOREIGN for held in said[1].values()):
+        if any(held.event.definition == FOREIGN for held in said.values()):
             event("a definition of semantics nobody implements in force")
         if any(lsn < oldest for lsn in lsns):
             event("a definition in force is older than the log")

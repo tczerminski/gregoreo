@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, TypeIs, override
 from gregoreo import ingest
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    ConfigApplied,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -432,13 +431,12 @@ class FullReplay:
     def append_encoded(self, batch: Sequence[Encoded]) -> Iterator[tuple[int, list[int]]]:
         return self.log.append_encoded(batch)
 
-    def check_fits(self, event: Delivered | DeliveryFailed | ConfigApplied) -> None:
+    def check_fits(self, event: Delivered | DeliveryFailed) -> None:
         self.log.check_fits(event)
 
     def append[
         E: (
             Delivered,
-            ConfigApplied,
             RetentionForced,
             SeriesDropped,
             ScrapersConfigApplied,

@@ -357,11 +357,7 @@ def test_no_page_and_no_answer_tells_of_a_check_by_a_config(
         f"evidence {number}": json.dumps(alert["evidence"])
         for number, alert in enumerate(board.alerts)
     }
-    # The fact itself has an entry, for as long as `ingest` writes it.
-    told |= {
-        str(path.relative_to(ROOT)): path.read_text().replace("`ConfigApplied`", "")
-        for path in DOCS
-    }
+    told |= {str(path.relative_to(ROOT)): path.read_text() for path in DOCS}
     told["shard.css"] = "\n".join(head[-1] for head, _ in css_blocks(CSS.read_text()))
     found = [
         (path, text[max(0, m.start() - 60) : m.end() + 20])
@@ -878,3 +874,31 @@ def test_strip_segments_and_hatches_are_drawn_in_the_stylesheets_colours(
     assert {"ok", "firing", "quarantined", "removed", "hatch-pending", "hatch-resolving"} <= seen, (
         seen
     )
+
+
+def test_the_fact_that_listed_every_check_is_named_in_history_alone() -> None:
+    """A check is defined and removed by a fact of its own (docs/adr/0086). The name of the
+    fact that listed them all is history, which the ADRs and the measurements of the time
+    tell: nothing else says it, in any spelling the code, the log or an answer had for it.
+    The scrapers' config is another fact."""
+    ended = re.compile(r"\b(?:ConfigApplied|ConfigEntry|CONFIG_APPLIED|config_applied)\b")
+    files = [
+        path
+        for top in ("gregoreo", "tests", "bench", "docs")
+        for path in (ROOT / top).rglob("*")
+        if path.suffix in {".py", ".md", ".js", ".css", ".html", ".json", ".toml"}
+        # What was decided, and what was measured, when there was such a fact.
+        and not path.is_relative_to(ROOT / "docs" / "adr")
+        and not path.is_relative_to(ROOT / "docs" / "bench")
+        and not path.is_relative_to(ROOT / "bench" / "results")
+        and not {".tools", "node_modules"} & set(path.parts)
+        and path != Path(__file__)
+    ]
+    files += [ROOT / name for name in ("README.md", "AGENTS.md", "vulture_whitelist.py")]
+    assert len(files) > 500  # the whole of it was read
+    found = [
+        f"{path.relative_to(ROOT)}: {found[0]}"
+        for path in files
+        for found in ended.finditer(path.read_text(errors="replace"))
+    ]
+    assert found == []

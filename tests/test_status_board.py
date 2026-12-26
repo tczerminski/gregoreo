@@ -50,13 +50,14 @@ from gregoreo.query.application.live_shard import LiveShard, Reader
 from gregoreo.query.application.page_parts import alert_href, check_href
 from tests.audit_entries import (
     DOWN,
+    V1,
     WEB,
-    config,
     delivered,
     delivery,
     firing,
     quarantined,
     resolved,
+    running,
 )
 from tests.board_store import (
     FLAPS,
@@ -1903,7 +1904,7 @@ def test_nothing_is_fixed_wider_than_a_phone(board: Board) -> None:
 # Live updates: the row, the banner and the counts move together.
 
 
-FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
+FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", V1, WEB, 2, DOWN, 30))
 RESTORED = DeliveryRestoredEntry(4, DeliveryRestored(40))
 
 
@@ -1930,7 +1931,7 @@ def board_numbers(html: str) -> dict[str, Any]:
     ("entries", "expected"),
     [
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), FAILED),
+            (running(1), firing(2), FAILED),
             {
                 "check": "firing",
                 "sent": "0 of 1 sent",
@@ -1940,7 +1941,7 @@ def board_numbers(html: str) -> dict[str, Any]:
             id="a-failing-delivery",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), FAILED, RESTORED),
+            (running(1), firing(2), FAILED, RESTORED),
             {
                 "check": "firing",
                 "sent": "0 of 1 sent",
@@ -1950,7 +1951,7 @@ def board_numbers(html: str) -> dict[str, Any]:
             id="restored",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=3)),
+            (running(1), firing(2), quarantined(4, failed_lsn=3)),
             {
                 "check": "quarantined",
                 "sent": "0 of 1 sent",
@@ -1960,7 +1961,7 @@ def board_numbers(html: str) -> dict[str, Any]:
             id="quarantined",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2)),
+            (running(1), firing(2)),
             {
                 "check": "firing",
                 "sent": "0 of 1 sent",
@@ -1970,7 +1971,7 @@ def board_numbers(html: str) -> dict[str, Any]:
             id="decided",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), delivered(3, delivery(2))),
+            (running(1), firing(2), delivered(3, delivery(2))),
             {
                 "check": "firing",
                 "sent": "1 of 1 sent",
@@ -1993,10 +1994,10 @@ def test_a_delta_moves_the_row_the_banner_and_the_counts_together(
 
 def test_a_run_of_failed_and_restored_is_collapsed_with_every_fact_reachable() -> None:
     pairs = 10
-    entries: list[AuditEntry] = [config(1, "cpu@v1"), firing(2)]
+    entries: list[AuditEntry] = [running(1), firing(2)]
     lsn = 3
     for _ in range(pairs):
-        entries.append(DeliveryFailedEntry(lsn, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, lsn)))
+        entries.append(DeliveryFailedEntry(lsn, DeliveryFailed("cpu", V1, WEB, 2, DOWN, lsn)))
         entries.append(DeliveryRestoredEntry(lsn + 1, DeliveryRestored(lsn + 1)))
         lsn += 2
     view, _ = folded(*entries)
@@ -2083,11 +2084,11 @@ def test_a_failing_delivery_with_no_alert_open_still_counts_what_it_owes() -> No
     decision: "1 notification owed" (the banner said 0, while ingest held
     it owed)."""
     view, _ = folded(
-        config(1, "cpu@v1"),
+        running(1),
         firing(2),
         delivered(3, delivery(2)),
         resolved(4),
-        DeliveryFailedEntry(5, DeliveryFailed("cpu", "v1", WEB, 4, DOWN, 40)),
+        DeliveryFailedEntry(5, DeliveryFailed("cpu", V1, WEB, 4, DOWN, 40)),
     )
     page = tree(page_of(view))
     banner = one(page.having("data-problem", "delivery_failed"), "delivery banners")

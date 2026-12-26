@@ -42,7 +42,8 @@ from gregoreo.ingest.application.config import Config, Retention, load_config
 from gregoreo.verify import LogKeptMoving
 from tests.background import in_background
 from tests.check_facts import AT, UP, UP_IDENTITY
-from tests.definitions_in_force import InForce, append_fact, config_of
+from tests.definitions_in_force import Gone, InForce, append_fact
+from tests.definitions_kept import up
 from tests.ingest_process import ROOT, Gateway, IngestProcess, line_said, run_ingest, series
 from tests.log_tools import delete_first, recovered
 from tests.port_client import NO_FACTS, PortClient, labelled, socket_directory
@@ -688,18 +689,14 @@ def test_verify_says_which_definition_is_beyond_retention_and_exits_0(
 ) -> None:
     # Retention deleted the segment of a definition whose check is removed later: the cause
     # cannot be looked up, which is no damage, and is said whether a config is given or not.
-    from gregoreo.facts.domain.checks.definition import CheckRemoved
-
-    name, version = UP_IDENTITY.split("@")
     with DiskMedium(data, base_of) as medium:
         log, live = recovered(medium, 1), InForce()
-        [definition] = append_fact(log, (UP, AT))
+        definition = append_fact(log, live, (UP, AT))
         for at in (AT, AT + 1):
             assert log.roll(live.snapshot)
-            [applied] = append_fact(log, config_of(at=at))
-            live.met(applied)
+            append_fact(log, live, DeliveryRestored(at))
         delete_first(log, 0)
-        [removal] = log.append(CheckRemoved(name, version, AT + 2), context=(definition.lsn,))
+        removal = append_fact(log, live, Gone("up", AT + 2))
         log.close()
     before = contents(data)
     for given in ([], ["--config", str(config)]):
@@ -733,20 +730,18 @@ def test_verify_says_what_is_beyond_retention_before_what_is_quarantined(
 
     with DiskMedium(data, base_of) as medium:
         log, live = recovered(medium, 1), InForce()
-        [definition] = append_fact(log, (UP, AT))
+        definition = append_fact(log, live, (UP, AT))
         for at in (AT, AT + 1):
             assert log.roll(live.snapshot)
-            [applied] = append_fact(log, config_of(at=at))
-            live.met(applied)
+            append_fact(log, live, DeliveryRestored(at))
         delete_first(log, 0)
         log.close()
-    with open_disk_store(data, [Buggy("hot", {"__name__": "temp"}, 0.9)]) as store:
+    buggy = Buggy("hot", {"__name__": "temp"}, 0.9)
+    with open_disk_store(data, [up(), buggy]) as store:
         failed = store.append({"__name__": "temp"}, 1, 0.5)
-    name, version = UP_IDENTITY.split("@")
-    with DiskMedium(data, base_of) as medium:
-        log = recovered(medium, 1 << 20)
-        [removal] = log.append(CheckRemoved(name, version, AT + 2), context=(definition.lsn,))
-        log.close()
+    open_disk_store(data, [Buggy("hot", {"__name__": "temp"}, 0.9)]).close()
+    [removal] = [e for e in disk_events(data) if isinstance(e.event, CheckRemoved)]
+    assert removal.context == (definition.lsn,)
     assert failed is not None
     assert failed < removal.lsn
 

@@ -574,7 +574,8 @@ class ToldDecider(Told):
 @pytest.mark.parametrize("absent", [True, False], ids=["absent", "None"])
 def test_a_check_that_names_no_series_is_told_late_what_it_is_told_live(*, absent: bool) -> None:
     # It is no Observer, so what keeps the definitions and the recorded decisions from it is
-    # that it decides. The rest it is told as any projection that is no Observer.
+    # that it decides. The rest it is told as any projection that is no Observer. What it
+    # decides is recorded nowhere, as no fact defines it, so a real check stands beside it.
     from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 
     m = MemoryMedium()
@@ -589,9 +590,10 @@ def test_a_check_that_names_no_series_is_told_late_what_it_is_told_live(*, absen
     plain, check = Told(), ToldDecider("cpu", absent=absent)
     later, later_check = Told(), ToldDecider("later", absent=absent)
     assert isinstance(later_check, DecidingProjection)
-    with open_memory_store(m, [plain, check], scrapers=ScrapersConfig()) as store:
+    real = Check("real", {"__name__": "cpu"}, 0.9)
+    with open_memory_store(m, [plain, check, real], scrapers=ScrapersConfig()) as store:
         store.append({**CPU_A, "gregoreo_cluster": "eu", "__replica__": "a"}, 1, 1.0)
-        assert len(report_all(store)) == 1
+        assert [name.check for name in report_all(store)] == ["up", "cpu", "real"]
         store.subscribe(later)
         store.subscribe(later_check)
         assert store.quarantined == ()

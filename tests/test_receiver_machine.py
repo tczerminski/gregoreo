@@ -377,7 +377,7 @@ def test_an_alert_a_quarantine_superseded_is_never_told() -> None:
 
 def test_a_drop_past_the_ttl_closes_the_alert_at_the_receiver() -> None:
     # Retention works on whole segments: b's has to be closed first, and these batches fill it.
-    took = lived(lambda h: h.append({"b": 1.0}), *[lambda h: h.grow_old()] * 12)
+    took = lived(lambda h: h.append({"b": 1.0}), *[lambda h: h.grow_old()] * 14)
     assert took == [("cpu", "b", True), ("cpu", "b", False)]
 
 

@@ -1,5 +1,5 @@
 """The definitions `ingest` holds, against a model, whatever happens to the log
-(docs/adr/0085).
+(docs/adr/0085, docs/adr/0086).
 
 After every step four accounts of the definitions in force are one: the live store's, a
 restart's on a copy of its files (the hot tail and a snapshot), a fold of the whole retained
@@ -8,6 +8,7 @@ and no store. The model says which facts each start writes.
 """
 
 import contextlib
+import hashlib
 from typing import override
 
 import pytest
@@ -16,10 +17,9 @@ from hypothesis import strategies as st
 from hypothesis.control import currently_in_test_context
 from hypothesis.stateful import RuleBasedStateMachine, invariant
 
-from gregoreo.facts.domain import ConfigApplied
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks import check as check_module
-from gregoreo.facts.domain.checks.definition import CheckDefined
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
@@ -34,7 +34,7 @@ from tests.check_facts import (
 )
 from tests.definitions_kept import Fact, Kept, cpu, up
 from tests.drawn_types import initialize, rule
-from tests.medium_tools import files, segment_start, segments
+from tests.medium_tools import files
 from tests.stores import compact_inline, copied, open_test_store
 from tests.test_retention import Clock
 
@@ -70,6 +70,10 @@ _CONFIGS = [
 ]
 
 
+def version_of(definition: bytes) -> str:
+    return hashlib.sha256(definition).hexdigest()[:16]
+
+
 class HeldDefinitionsMachine(RuleBasedStateMachine):
     """A live store whose config changes, that rolls, compacts and forgets, and crashes."""
 
@@ -80,8 +84,8 @@ class HeldDefinitionsMachine(RuleBasedStateMachine):
         self.release = 1
         self.asked: tuple[str, ...] = ()
         self.store: TimeSeriesStore | None = None
-        # The model: the LSN of each definition in force.
-        self.model: dict[str, int] = {}
+        # The model: the bytes and the LSN of each definition in force, by name.
+        self.model: dict[str, tuple[bytes, int]] = {}
         self.patched = pytest.MonkeyPatch()
 
     # --- the store, and what a start must write ----------------------------------------------
@@ -99,70 +103,48 @@ class HeldDefinitionsMachine(RuleBasedStateMachine):
         )
 
     def _wanted(self) -> dict[str, bytes]:
-        """The definitions the config asks for, by identity, in the order of identities."""
-        found = {_IDENTITY[self.release][name]: _BYTES[self.release][name] for name in self.asked}
+        """The definitions the config asks for, by name, ascending."""
+        found = {self._name(asked): _BYTES[self.release][asked] for asked in self.asked}
         return dict(sorted(found.items()))
+
+    @staticmethod
+    def _name(asked: str) -> str:
+        return _IDENTITY[1][asked].partition("@")[0]
 
     def _start(self) -> None:
         """A start that nothing cuts short, and the facts it must write, to the last one."""
         before = Kept.of(self.medium) if self.medium.names() else None
         facts: list[Fact] = before.facts if before else []
-        audited: list[Fact] = before.audited if before else []
-        listed: frozenset[str] = frozenset(self.model)
-        held = set(self.model)
-        if before is not None:
-            held |= self._alone(facts)
-        wanted = self._wanted()
+        audited = before.audited if before else []
+        wanted, now = self._wanted(), self.clock.now
+        gone = [name for name in sorted(self.model) if name not in wanted]
+        came = [n for n, one in wanted.items() if n not in self.model or self.model[n][0] != one]
         self.store = self._opened(self.medium)
         after = Kept.of(self.medium)
         new = after.facts[len(facts) :]
         assert after.facts[: len(facts)] == facts
-        expected: list[CheckDefined | ConfigApplied] = [
-            CheckDefined.of(definition, self.clock.now)
-            for identity, definition in wanted.items()
-            if identity not in held
+        assert [(e.event, e.context) for e in new] == [
+            *(
+                (CheckRemoved(name, version_of(self.model[name][0]), now), (self.model[name][1],))
+                for name in gone
+            ),
+            *((CheckDefined.of(wanted[name], now), ()) for name in came),
         ]
-        if listed != wanted.keys():
-            expected.append(ConfigApplied("", tuple(wanted), self.clock.now))
-        assert [entry.event for entry in new] == expected
         # The audit had all but what a crash came before; each fact is in it once.
         assert after.audited[: len(audited)] == audited
-        retained = [entry for entry in after.audited if entry.lsn >= after.first.lsn]
-        assert retained == after.facts
-        self.model = {
-            identity: next(
-                (
-                    entry.lsn
-                    for entry in reversed(after.facts)
-                    if isinstance(entry.event, CheckDefined) and entry.event.identity == identity
-                ),
-                self.model.get(identity, -1),
-            )
-            for identity in wanted
-        }
-        self._count(expected, crashed=bool(before and self._alone(facts)))
+        assert [one for one in after.audited if one[0] >= after.first.lsn] == after.said
+        self._count(gone, came)
+        for name in gone:
+            del self.model[name]
+        for entry in new[len(gone) :]:
+            self.model[entry.event.check] = (wanted[entry.event.check], entry.lsn)
 
-    def _alone(self, facts: list[Fact]) -> set[str]:
-        """The definitions after the last config, which a crash left without one, in the
-        active segment: an older one is in no snapshot, so a start does not hold it."""
-        alone: set[str] = set()
-        active = segment_start(segments(self.medium)[-1])
-        for entry in facts:
-            if isinstance(entry.event, ConfigApplied):
-                alone.clear()
-            elif entry.lsn >= active:
-                alone.add(entry.event.identity)
-        return alone
-
-    def _count(self, wrote: list[CheckDefined | ConfigApplied], *, crashed: bool) -> None:
+    def _count(self, gone: list[str], came: list[str]) -> None:
         if not currently_in_test_context():
             return
-        kinds = [type(one).__name__ for one in wrote]
-        event(f"a start writes {kinds.count('CheckDefined')} definitions")
-        if crashed:
-            event("a start finds a definition without its config")
-            if "CheckDefined" not in kinds and kinds:
-                event("a start writes the config alone, for definitions a crash left")
+        event(f"a start writes {len(gone)} removals and {len(came)} definitions")
+        if any(name in self.model for name in came):
+            event("a start redefines a check")
 
     # --- rules -------------------------------------------------------------------------------
 
@@ -196,8 +178,10 @@ class HeldDefinitionsMachine(RuleBasedStateMachine):
             self._opened(self.medium).close()
         self.medium = self.medium.crash()
         left = Kept.of(self.medium)
-        assert left.undefined == []
-        self.model = {identity: entry.lsn for identity, entry in left.in_force.items()}
+        cut = {name: (e.event.definition, e.lsn) for name, e in left.in_force.items()}
+        if cut != self.model and currently_in_test_context():
+            event("a crash left a part of what a start writes")
+        self.model = cut
         self.clock.now += 1
         if not same:
             self.asked = old
@@ -228,7 +212,7 @@ class HeldDefinitionsMachine(RuleBasedStateMachine):
         if self.store is None:
             return  # nothing started yet
         live = self.store.snapshot(1 << 40).definitions
-        assert {identity: entry.lsn for identity, entry in live.items()} == self.model
+        assert {n: (e.event.definition, e.lsn) for n, e in live.items()} == self.model
         assert {name: entry.event.definition for name, entry in live.items()} == self._wanted()
         kept = Kept.of(self.medium)
         assert kept.in_force == live
@@ -261,7 +245,7 @@ TestHeldDefinitions.settings = settings(max_examples=60, stateful_step_count=20,
 
 
 def test_the_machine_s_rules_in_the_order_that_meets_every_part() -> None:
-    # What a random run may miss: a config lost to a crash and then not asked for, another
+    # What a random run may miss: a definition left by a crash and then not asked for, another
     # release and back, and a definition that outlives its record.
     machine = HeldDefinitionsMachine()
 

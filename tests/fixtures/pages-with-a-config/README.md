@@ -117,6 +117,17 @@ with tempfile.TemporaryDirectory() as scratch:
             (out / name).write_text(text + "\n")
 ```
 
+## What was moved since
+
+A log no longer has a config, so what follows one lies closer to the log's beginning. The LSNs and the places in the audit
+that the files name were moved by arithmetic, not by an output of the version under test:
+
+- A config's record was 101 bytes: 17 of header and 84 of payload (an empty hash of 2, a time of 8, a count of 4, and
+  the identities of `hot`, `minute` and `slow`, 22, 25 and 23 with their lengths). The first snapshot had a flag byte for
+  it. So 102 bytes less after the first config, and 203 less after the second, at LSN 2156.
+- Its write in the audit was 115 bytes: 17 of header, 1 of flag, 13 before the payload, and the payload. So a place is 115
+  less after the first, and 230 less after the second.
+
 ## When a page changes on purpose
 
 Then these files are no longer what the pages should be, and the comparison has done its work for that page. Delete the

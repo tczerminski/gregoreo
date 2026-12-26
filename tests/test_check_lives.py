@@ -5,7 +5,8 @@ check that had been removed. The closing of the version before is no row: it is 
 definition did. A removal is a row of its own, with the wall time at which the check ended. A
 check is live from its definition to its removal, and an identity may live more than once.
 
-Each story is told by a log of each form (tests/check_lives.py), and both must read the same.
+Each story is told by a log written in each way (tests/check_lives.py), and both must read the
+same.
 Thresholds, values and minutes are the test's own, and what is compared is worked out from
 them by hand.
 """
@@ -28,7 +29,7 @@ from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.domain.episodes import group_key
 from tests.audit_entries import removed
 from tests.board_tools import Node, badges, one, segment_states, tree
-from tests.check_lives import MINUTE, Form, Shard, check_of, forms, rows_of, unrecorded
+from tests.check_lives import FORMS, MINUTE, Form, Shard, check_of, forms, rows_of
 from tests.explain_store import WALL, shard_config
 from tests.readers import (
     GivenAudit,
@@ -39,6 +40,7 @@ from tests.readers import (
     page_of,
     query_of,
 )
+from tests.stores import audit_writes, disk_events
 
 KEY = group_key(Labels.of({"host": "a"}))
 
@@ -565,7 +567,7 @@ def test_a_change_that_nobody_was_told_of_is_not_sent_since_the_decision_it_made
 ) -> None:
     """The definition, the closing and the alert that goes on stand at one LSN. What is not
     sent is the alert's decision, in data time, and not the definition."""
-    shard = Shard(tmp_path / "data", "alone")
+    shard = Shard(tmp_path / "data", "by hand")
     shard.define("hot", 0.9)
     shard.samples(0.1, 0.95)
     shard.delivers = False
@@ -576,79 +578,44 @@ def test_a_change_that_nobody_was_told_of_is_not_sent_since_the_decision_it_made
         assert said == ["not sent ✗ 00:02:00 UTC data"]
 
 
-# --- a definition that the audit does not hold --------------------------------------------
+# --- the two ways a shard is written -----------------------------------------------------------
 
 
-@pytest.mark.parametrize("recorded", [[], [0.85]], ids=["none", "the next one's"])
-def test_an_alert_opened_by_a_definition_that_is_not_recorded_says_no_more_than_that(
-    tmp_path: Path, recorded: list[float]
-) -> None:
-    """The config says that the check runs under it, so the opening is known and what changed
-    is not. The change of a later definition is not told as if it were the opening's."""
-    shard = Shard(tmp_path / "data", "with a config")
-    shard.define("hot", 0.9)
-    shard.samples(0.1, 0.88)
-    shard.define("hot", 0.8)
-    shard.define("hot", 0.85)
-    known = shard_config(*(check_of("hot", threshold) for threshold in recorded))
-    with open_live_shard(shard.data, known) as live:
-        [episode] = answer_of(caught_up(live), "/api/checks/hot")["episodes"]
-        assert (episode["opened"]["cause"], episode["closed"]) == ("defined check", None)
-        page = tree(page_of(live, f"/alerts/hot/{KEY}/{episode['opened']['lsn']}"))
-    assert [node.text() for node in _card(page, "why").having("class", "v")] == ["check defined"]
-    rows = [row for row in rows_of(page.by_id("episode-timeline")) if "check defined" in row]
-    assert len(rows) == len(recorded)
-    assert all("definition before: not recorded" in row for row in rows)
+def test_a_store_writes_what_the_model_writes(tmp_path: Path) -> None:
+    """Every fact and decision, its LSN and its causes, and the audit of them: an alert that goes
+    on, one that a definition closes, a removal, and a check defined again."""
+
+    def _told_of(form: Form) -> tuple[list[Any], list[Any]]:
+        shard = Shard(tmp_path / form, form)
+        shard.define("hot", 0.9)
+        shard.samples(0.1, 0.92)
+        shard.samples(0.97, host="b")
+        shard.define("warm", 0.5)
+        shard.define("hot", 0.95)
+        shard.define("hot", 0.8)
+        shard.remove("warm")
+        shard.samples(0.2)
+        shard.remove("hot")
+        shard.define("hot", 0.9)
+        audit = [entry for write in audit_writes(shard.data).values() for entry in write]
+        return list(disk_events(shard.data)), audit
+
+    by_ingest, by_hand = (_told_of(form) for form in FORMS)
+    assert by_ingest == by_hand
 
 
-def test_an_alert_closed_by_a_definition_that_is_not_recorded_is_told(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The config lists another version, and nothing says which rule it is. That the alert was
-    closed, when, and by a definition is known all the same."""
-    shard = Shard(tmp_path / "data", "with a config")
-    first = shard.define("hot", 0.9)
-    shard.samples(0.1, 0.95)
-    second = shard.define("hot", 0.99)
-    unrecorded(shard.data, second)
-    closings = []
-    for told in _told(shard):
-        assert (told.answer["section"], told.answer["live_identity"]) == ("live", second)
-        assert told.answer["definitions"][second]["definition"] is None
-        assert told.facts() == [f"check defined {_cut(first)}"]
-        evidence, page = told.alert(0)
-        closed = evidence["closed"]
-        closings.append(closed["lsn"])
-        assert (closed["cause"], closed["identity"]) == ("defined check", first)
-        assert (closed["at"], closed["clock"]) == (WALL + 2 * MINUTE, "wall")
-        assert [row["kind"] for row in evidence["facts"]] == ["transition"]
-        status = _card(page, "status")
-        [badge] = badges(status)
-        assert badge.text() == "closed · defined check"
-        assert f"LSN {closed['lsn']}" in status.text()
-        # No row of the page says it, and the shard's timeline has no definitions.
-        assert status.tagged("a") == []
-        assert _first(page, "strip", "strip")[-1] == "ok"
-        assert tree(page_of(told.live, "/")).by_id("checks").having("data-check", "hot")
-    text = explained(capsys, shard.data, "hot", "--group", "host=a")
-    [line] = [line for line in text.splitlines() if line.startswith("closed ")]
-    assert line.endswith("by defined check")
-    assert [f"closed at LSN {lsn} by defined check" in text for lsn in closings] == [True]
-
-
+@forms
 def test_the_time_of_a_version_that_is_not_recorded_is_not_the_one_s_before_it(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    shard: Shard,
 ) -> None:
     """The alert goes on under a version that nobody can name the threshold of: the one before
     it says its own time only, and the strip says what is missing."""
-    shard = Shard(tmp_path / "data", "with a config")
     first = shard.define("hot", 0.9)
     shard.samples(0.1, 0.95, 0.96)
     second = shard.define("hot", 0.8)
     shard.samples(*[0.97] * 6, 0.1)
-    unrecorded(shard.data, second)
-    for told in _told(shard):
-        evidence, page = told.alert(0)
+    with open_live_shard(shard.data, shard_config(check_of("hot", 0.9))) as live:
+        evidence, page = Told(live).alert(0)
         assert evidence["identity"] == second
         assert evidence["definitions"][second]["definition"] is None
         drawn = [svg for svg in page.by_id("strip").tagged("svg") if "strip" in svg.classes()]
@@ -664,8 +631,6 @@ def test_the_time_of_a_version_that_is_not_recorded_is_not_the_one_s_before_it(
             ]
             texts = [text.text() for text in strip.tagged("text")]
             assert any(text == "?" or "definition not recorded" in text for text in texts), texts
-    text = explained(capsys, shard.data, "hot", "--group", "host=a")
-    assert f"{second}  definition not recorded" in text
 
 
 # --- hostile names, labels and audits ----------------------------------------------------

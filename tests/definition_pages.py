@@ -5,10 +5,9 @@ It read the definitions from a config, not from the log. tests/test_definitions_
 compares: no page of an alert that no definition touched may look different. That is a comparison of two versions. The files say what the pages were, and
 nothing here says that they were right: the tests of each page do.
 
-That version has no fact for a definition, so its log held, in the place of each, a sample
-of a series that no check watches, padded to the size of the fact's record. So every LSN is
-the same. Its audit held nothing there, and the offsets of what follows were moved by the
-size of the definition's write. See the fixture's README.
+That version wrote a config where a log has definitions. So the LSNs and the places in the
+audit are those of a log with the one and without the other, moved by the sizes of the
+records: by arithmetic, not by an output. See the fixture's README.
 """
 
 import re
@@ -16,7 +15,6 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from gregoreo.facts.domain import Labels
-from gregoreo.facts.domain.checks import Check
 from gregoreo.query.adapters.http.query_http import Reply, respond
 from gregoreo.query.application.live_shard import START, LiveShard
 from gregoreo.query.domain.episodes import group_key
@@ -32,20 +30,35 @@ KEY_A = group_key(Labels.of({"host": "a"}))
 KEY_B = group_key(Labels.of({"host": "b"}))
 
 
-def written(data: Path, define: Callable[[Path, Check], object]) -> None:
-    """`hot`, `minute` and `slow` fire on host a. A config moves `hot` to 0.8 while its alert
-    is open, then all three resolve, and `hot` fires on host b and stays open. `define` writes
-    each definition before the start that first runs it, in the order of the identities."""
-    clock = iter(range(WALL, WALL + 1_000_000, 1_000)).__next__
-    for check in (hot(), minute(), slow()):
-        define(data, check)
+class Ticking:
+    """The wall clock, a second further at each reading. How often a start reads it is not
+    what the pages are about, so `written` sets it after each."""
+
+    def __init__(self, now: int) -> None:
+        self.now = now
+
+    def __call__(self) -> int:
+        now, self.now = self.now, self.now + 1_000
+        return now
+
+
+def written(data: Path, after: Callable[[], object] = lambda: None) -> None:
+    """`hot`, `minute` and `slow` fire on host a. `hot` is defined with 0.8 while its alert is
+    open, then all three resolve, and `hot` fires on host b and stays open. `after` is called
+    after each start and each sample."""
+    clock = Ticking(WALL)
     with open_disk_store(data, [hot(), minute(), slow()], Receipts(), clock) as store:
+        clock.now = WALL + 1_000
+        after()
         for i, value in enumerate([0.3, *[0.95] * 6]):
             store.append(A, T0 + i * STEP, value)
-    define(data, hot(0.8))
+            after()
     with open_disk_store(data, [hot(0.8), minute(), slow()], Receipts(), clock) as store:
+        clock.now = WALL + 7_000
+        after()
         for i, value in enumerate([0.85, 0.2, 0.2, 0.2], start=7):
             store.append(A, T0 + i * STEP, value)
+            after()
         store.append(B, T0 + 11 * STEP, 0.97)
 
 

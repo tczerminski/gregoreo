@@ -20,8 +20,13 @@ from typing import Any, override
 
 import pytest
 
-from gregoreo.facts.domain import ConfigApplied, Delivered, DomainEvent, Recorded
-from gregoreo.facts.domain.audit import AuditEntry, ConfigEntry, DeliveredEntry, TransitionEntry
+from gregoreo.facts.domain import CheckRemoved, Delivered, DomainEvent, Recorded
+from gregoreo.facts.domain.audit import (
+    AuditEntry,
+    CheckRemovedEntry,
+    DeliveredEntry,
+    TransitionEntry,
+)
 from gregoreo.facts.domain.checks import AlertChanged, Check
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -85,7 +90,7 @@ def _is_behind(log: list[Recorded[DomainEvent]], audit: list[AuditEntry]) -> boo
     """Whether the log has a fact of what is owed that the audit is still without."""
     kinds = {
         AlertChanged: TransitionEntry,
-        ConfigApplied: ConfigEntry,
+        CheckRemoved: CheckRemovedEntry,
         Delivered: DeliveredEntry,
     }
     return any(

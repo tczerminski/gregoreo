@@ -34,7 +34,7 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from tests.answering_port import AnsweringPort, Said, ack
-from tests.audit_entries import DB, WEB, config, defined, firing, phase, removed, resolved
+from tests.audit_entries import DB, V2, WEB, defined, firing, phase, removed, resolved, running
 from tests.check_facts import CPU_80, CPU_80_IDENTITY, CPU_90, CPU_90_IDENTITY, UP, UP_IDENTITY
 from tests.check_lives import MINUTE, Shard
 from tests.deliver_runs import NEWS, arguments, assert_journaled, config_in, written
@@ -76,7 +76,14 @@ def test_what_the_order_of_the_audit_allows_contradicts_nothing() -> None:
     hears of a decision."""
     entries: list[AuditEntry] = []
     for n in (1, 2):
-        entries += [config(n), removed(n), phase(n), firing(n), firing(n, cause=Cause.CONFIG)]
+        entries += [
+            running(n),
+            removed(n, version=V2),
+            removed(n),
+            phase(n),
+            firing(n),
+            firing(n, cause=Cause.CONFIG),
+        ]
     accepted = 0
     for some in itertools.product(entries, repeat=4):
         [payload] = write_records(some)
@@ -125,11 +132,9 @@ def test_a_removal_alone_at_its_lsn_is_a_fact_and_one_after_a_definition_is_its_
         _announced(2, CPU_80_IDENTITY),
     ]
     assert _read(*closing) == closing
-    of_a_config: list[AuditEntry] = [config(3, CPU_80_IDENTITY), _at(3, CPU_90_IDENTITY)]
-    assert _read(*of_a_config) == of_a_config
 
     # And as the log's own writer gives them to its audit.
-    shard = Shard(tmp_path / "data", "alone")
+    shard = Shard(tmp_path / "data", "by hand")
     shard.define("hot", 0.9)
     shard.define("hot", 0.8)
     shard.remove("hot")
@@ -174,7 +179,6 @@ def _caused() -> dict[AuditEntry | None, list[AuditEntry]]:
         defined(1, CPU_80): [closings[1], *of_80],
         defined(1, CPU_90): [closings[0], of_90],
         defined(1, UP): [of_up],
-        config(1): [*closings, *of_80, of_90, of_up],
         OperatorDropEntry(1, 10, "gone", (WEB,)): _drops(DropReason.OPERATOR),
         OperatorDropEntry(1, 10, "", (WEB,)): [],
         TTLDropEntry(1, 10, 1, SeriesId(4), SeriesId(4)): _drops(DropReason.TTL),
@@ -202,7 +206,7 @@ def test_the_order_of_the_audit_is_the_one_of_a_small_model() -> None:
 
     entries = list({entry: None for of in caused.values() for entry in of} | dict.fromkeys(caused))
     given = [entry for entry in entries if entry is not None]
-    assert len(given) == 22
+    assert len(given) == 21
     taken: set[tuple[AuditEntry, ...]] = set()
     for count in (1, 2, 3):
         for some in itertools.product(given, repeat=count):
@@ -248,7 +252,7 @@ def test_a_removal_or_a_definition_with_what_it_did_not_decide_is_damage(
 def test_a_directory_whose_log_holds_a_removal_starts_twice(tmp_path: Path) -> None:
     """The first start reads the removal that the log's writer gave the audit, and so does the
     second, which reads what the first has kept."""
-    shard = Shard(tmp_path / "data", "alone")
+    shard = Shard(tmp_path / "data", "by hand")
     shard.define("hot", 0.9)
     shard.samples(0.1, 0.95)
     shard.remove("hot")
@@ -278,7 +282,7 @@ def test_a_removal_that_a_crash_kept_from_the_audit_is_given_to_it_by_the_next_s
     tmp_path: Path,
 ) -> None:
     """The log has the removal, the audit was cut before it: the start writes it as a fact."""
-    shard = Shard(tmp_path / "data", "alone")
+    shard = Shard(tmp_path / "data", "by hand")
     shard.define("hot", 0.9)
     size = (shard.data / AUDIT).stat().st_size
     shard.remove("hot")

@@ -56,14 +56,15 @@ from gregoreo.query.domain.episodes import group_key
 from tests.audit_entries import (
     DB,
     DOWN,
+    V1,
     WEB,
-    config,
     delivered,
     delivery,
     firing,
     leader,
     quarantined,
     removed,
+    running,
 )
 from tests.audit_entries import resolved as resolved_entry
 from tests.board_tools import Node, one, tree
@@ -174,8 +175,8 @@ def _named(fragments: str) -> list[str]:
     return [n.attrs["data-fact-check"] for n in tree(fragments).having("data-fact-check")]
 
 
-CPU = config(1, "cpu@v1")
-FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
+CPU = running(1)
+FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", V1, WEB, 2, DOWN, 30))
 
 
 def test_a_delta_names_the_check_of_each_fact_it_carries() -> None:
@@ -185,7 +186,7 @@ def test_a_delta_names_the_check_of_each_fact_it_carries() -> None:
     cases = [
         ((CPU, firing(2)), ["cpu"]),
         ((CPU, firing(2), resolved_entry(3)), ["cpu"]),
-        ((CPU, firing(2), config(3), removed(3)), ["cpu"]),
+        ((CPU, firing(2), removed(3)), ["cpu"]),
         ((CPU, firing(2), quarantined(4, failed_lsn=3)), ["cpu"]),
         ((CPU, firing(2), delivered(3, delivery(2))), ["cpu"]),
         ((CPU, leader(2)), []),
@@ -224,7 +225,7 @@ def test_a_delta_names_the_episode_of_each_fact_of_one_episode() -> None:
         ((CPU, firing(2)), [("cpu", WEB_KEY)]),
         ((CPU, firing(2), resolved_entry(3)), [("cpu", WEB_KEY)]),
         ((CPU, firing(2, group=DB)), [("cpu", DB_KEY)]),
-        ((CPU, firing(2), config(3), removed(3)), [("cpu", None)]),
+        ((CPU, firing(2), removed(3)), [("cpu", None)]),
         ((CPU, firing(2), quarantined(4, failed_lsn=3)), [("cpu", None)]),
         ((CPU, firing(2), FAILED), [("cpu", WEB_KEY)]),
         ((CPU, firing(2), delivered(3, delivery(2))), [("cpu", WEB_KEY)]),
@@ -246,7 +247,7 @@ def test_a_delta_names_the_episode_of_each_fact_of_one_episode() -> None:
             ),
             [("cpu", WEB_KEY)],
         ),
-        ((CPU, firing(2), config(3), removed(3), delivered(4, removed_closing)), [("cpu", None)]),
+        ((CPU, firing(2), removed(3), delivered(4, removed_closing)), [("cpu", None)]),
         ((CPU, leader(2)), []),
     ]
     for entries, want in cases:
@@ -267,7 +268,7 @@ def test_a_hostile_check_name_is_named_whole_and_escaped() -> None:
     """The name is an attribute's value, escaped as the server escapes text:
     it reads back whole, and breaks nothing out of its element."""
     name = "a\"b<c>&d'e"
-    view, rows = folded(config(1, f"{name}@v1"), firing(2, check=name))
+    view, rows = folded(running(1, name), firing(2, check=name))
     fragments = delta_fragments(view, rows)
     assert _named(fragments) == [name]
     assert not re.search(r'data-fact-check="[^"]*[<>]', fragments), fragments

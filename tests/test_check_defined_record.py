@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from gregoreo.facts.domain import ConfigApplied, DomainEvent, Recorded
+from gregoreo.facts.domain import DeliveryRestored, DomainEvent, Recorded
 from gregoreo.facts.infrastructure.audit_codec import (
     AuditKind,
     decode_body,
@@ -599,10 +599,10 @@ def test_a_spoilt_payload_in_a_sound_audit_entry_is_refused(case: str) -> None:
 
 # --- a log on a disk, damaged ----------------------------------------------------------
 
-AFTER = ConfigApplied("", (UP_IDENTITY,), AT)
+AFTER = DeliveryRestored(AT)
 
 
-def _written(directory: Path, *after: ConfigApplied) -> list[int]:
+def _written(directory: Path, *after: DeliveryRestored) -> list[int]:
     """A log with `UP`'s definition and what comes after it, whole on the disk; their LSNs."""
     fact = defined()
     directory.mkdir()

@@ -29,7 +29,7 @@ from gregoreo.query.application.fragments import page_renderers
 from gregoreo.query.application.live_shard import START, LiveShard
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.domain.episodes import group_key
-from tests.audit_entries import WEB, config, defined, firing, removed, resolved
+from tests.audit_entries import WEB, defined, firing, removed, resolved
 from tests.board_tools import tree
 from tests.check_facts import (
     CPU_90,
@@ -42,7 +42,6 @@ from tests.readers import (
     GivenAudit,
     answer_of,
     caught_up,
-    define,
     explained,
     page_of,
     query_of,
@@ -189,7 +188,6 @@ def alerted(definition: bytes, *after: AuditEntry) -> tuple[AuditEntry, ...]:
     version = identity_of(definition).partition("@")[2]
     return (
         defined(10, definition),
-        config(20, identity_of(definition)),
         firing(FIRED, "cpu_high", version),
         *after,
     )
@@ -254,13 +252,12 @@ def test_no_definition_of_other_semantics_breaks_a_page(
 def test_the_chart_of_a_check_of_other_semantics_does_not_use_its_matcher(
     series: SeriesCache,
 ) -> None:
-    """Opened by a config, no fact names a series. This release would select by the matcher."""
+    """Opened by a definition, no fact names a series. This release would select by the matcher."""
     definition = bytes_of(FAMILIAR | {"matcher": {"instance": "web-1"}})
     version = identity_of(definition).partition("@")[2]
     live = serving(
         series,
-        defined(10, definition),
-        config(FIRED, identity_of(definition)),
+        defined(FIRED, definition),
         firing(FIRED, "cpu_high", version, cause=Cause.CONFIG),
     )
     chart = answer_of(live, SERIES)
@@ -279,10 +276,8 @@ def test_a_check_page_tells_no_older_rule_as_the_one_of_its_newest_definition(
     live = serving(
         series,
         defined(10, CPU_90),
-        config(20, CPU_90_IDENTITY),
         firing(FIRED, "cpu_high", old),
-        defined(FIRED + 50, foreign),
-        config(FIRED + 100, identity_of(foreign)),
+        defined(FIRED + 100, foreign),
         removed(FIRED + 100, "cpu_high", old),
         firing(FIRED + 100, "cpu_high", new, cause=Cause.CONFIG),
     )
@@ -330,7 +325,6 @@ def of_release(monkeypatch: pytest.MonkeyPatch, number: int, data: Path) -> str:
     with monkeypatch.context() as release:
         release.setattr(check_module, "EVALUATION_SEMANTICS", number)
         check = hot()
-        define(data, check)
         with open_disk_store(data, [check], Receipts(), lambda: WALL) as store:
             store.append(A, 1_000, 0.1)
             store.append(A, 16_000, 0.95)
@@ -384,7 +378,6 @@ def test_explain_reads_one_shard_with_the_definitions_of_two_releases(
     old = of_release(monkeypatch, 1, data)
     monkeypatch.setattr(check_module, "EVALUATION_SEMANTICS", 2)
     new = hot().identity
-    define(data, hot())
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 31_000, 0.96)
     found = json.loads(explained(capsys, data, "hot", "--group", "host=a", "--json"))

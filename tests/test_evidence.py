@@ -38,7 +38,6 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckRemovedEntry,
-    ConfigEntry,
     DeliveredEntry,
     DeliveryFailedEntry,
     DeliveryRestoredEntry,
@@ -83,9 +82,11 @@ from gregoreo.query.application.live_shard import delta_text
 from gregoreo.query.domain.episodes import ClosedBy, Episode, Position, group_key
 from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import (
+    CPU_V1,
     DOWN,
+    V1,
+    V2,
     WEB,
-    config,
     defined,
     delivered,
     delivery,
@@ -95,6 +96,7 @@ from tests.audit_entries import (
     quarantined,
     removed,
     resolved,
+    running,
 )
 from tests.check_facts import (
     AT,
@@ -515,8 +517,8 @@ def test_each_decision_names_the_identity_that_made_it_and_only_its_definition(d
 
 
 def test_a_definition_of_the_version_that_runs_already_changes_nothing() -> None:
-    """The config listed it before its definition was in the audit."""
-    view = fold(config(1, CPU_90_IDENTITY), defined(2, CPU_90))
+    """No start writes one, and the fold trusts the audit with it."""
+    view = fold(defined(2, CPU_90), defined(5, CPU_90, AT + 9))
     known: dict[str, Any] = {CPU_90_IDENTITY: {"threshold": 0.9}}
     found = check(view, "cpu_high", known.get)
     assert found is not None
@@ -592,7 +594,7 @@ def test_a_change_from_a_definition_that_is_not_recorded_says_so() -> None:
 
 def test_a_removal_inside_an_alert_is_no_change_of_its_definition() -> None:
     """The last row of the alert is the removal, with its time and nothing to compare."""
-    view = fold(config(1, "cpu@v1"), firing(2), removed(3))
+    view = fold(running(1), firing(2), removed(3))
     [episode] = view.episodes("cpu")
     found = evidence(view, "cpu", episode.group_key, 2, lambda _identity: None)
     assert found is not None
@@ -604,7 +606,7 @@ def test_a_removal_inside_an_alert_is_no_change_of_its_definition() -> None:
             "clock": "wall",
             "role": "cause",
             "position": {"offset": 102, "index": 0},
-            "identity": "cpu@v1",
+            "identity": CPU_V1,
         }
     ]
 
@@ -669,8 +671,8 @@ def test_a_version_change_continues_the_episode_and_shows_the_definition_that_ma
     with explored(data, shard_config(hot(0.8))) as explorer:
         episode = only_episode(explorer)
         found = explain(explorer, episode)
-        [definition] = explorer.view.check_facts("hot")
-        [place] = explorer.view.check_positions("hot")
+        [_, definition] = explorer.view.check_facts("hot")
+        [_, place] = explorer.view.check_positions("hot")
     assert found["identity"] == new
     assert found["definitions"] == {
         old: {"definition": None, "source": None, "note": NOT_RECORDED.format(old)},
@@ -824,14 +826,8 @@ def test_a_lifecycle_edge_handed_to_fact_is_refused() -> None:
             fact(edge, Position(0, 0))
 
 
-def test_a_config_handed_to_fact_is_refused() -> None:
-    """The checks it lists are defined and removed by facts of their own."""
-    with pytest.raises(ValueError, match="a config is no fact row"):
-        fact(config(5, "cpu@v1"), Position(0, 0))
-
-
-def test_the_default_live_delta_has_one_row_for_every_entry_but_an_edge_or_a_config() -> None:
-    """`NOT_FACT_ROWS` is exactly {PhaseEntry, ConfigEntry}: a new exclusion is a decision
+def test_the_default_live_delta_has_one_row_for_every_entry_but_an_edge() -> None:
+    """`NOT_FACT_ROWS` is exactly {PhaseEntry}: a new exclusion is a decision
     (a kind that leaves the live delta is a kind a page never shows as a
     row), taken here on purpose, not by adding a type to the set. The check
     is on the rendered delta, not on the set alone: over EVERY_KIND (an entry
@@ -841,13 +837,11 @@ def test_the_default_live_delta_has_one_row_for_every_entry_but_an_edge_or_a_con
 
     One entry of a kind that has a row is none: the closing of the version
     before, which is what a definition did and no removal of the check."""
-    assert {PhaseEntry, ConfigEntry} == facts.NOT_FACT_ROWS
-    closing, removal = removed(16, version="v1"), EVERY_KIND[-1]
+    assert {PhaseEntry} == facts.NOT_FACT_ROWS
+    closing, removal = removed(16, version=V1), EVERY_KIND[-1]
     assert closing in EVERY_KIND
     assert isinstance(removal, CheckRemovedEntry)
-    told = [
-        entry.lsn for entry in EVERY_KIND if not isinstance(entry, ConfigEntry) and entry != closing
-    ]
+    told = [entry.lsn for entry in EVERY_KIND if entry != closing]
     rows = [((i, 0), entry) for i, entry in enumerate(EVERY_KIND)]
     # A definition's row says what it changed, which the view it was folded into knows.
     text = delta_text(every_kind(), rows)
@@ -855,8 +849,8 @@ def test_the_default_live_delta_has_one_row_for_every_entry_but_an_edge_or_a_con
     assert [json.loads(line)["lsn"] for line in lines] == told
     removals = [row for row in map(json.loads, lines) if row["kind"] == "check_removed"]
     assert [row["lsn"] for row in removals] == [removal.lsn]
-    # A config alone is no line at all.
-    assert delta_text(ShardView(), [((0, 0), config(2, "cpu@v1"))]) == ""
+    # An edge alone is no line at all.
+    assert delta_text(ShardView(), [((0, 0), phase(2))]) == ""
 
 
 def test_number_is_a_number_unless_json_has_none() -> None:
@@ -964,7 +958,7 @@ def test_the_earliest_failure_is_where_the_alert_froze() -> None:
     """Two quarantines of one identity (a second with an earlier failed LSN, as
     /status allows): quarantined from the earliest failed LSN, resting on its fact."""
     view = fold(
-        config(1, "cpu@v1"),
+        running(1),
         firing(2),
         quarantined(10, failed_lsn=9),
         quarantined(11, failed_lsn=5),
@@ -1095,7 +1089,7 @@ def test_a_removal_owed_behind_a_failure_is_a_blocked_decision(data: Path) -> No
 
 def test_a_repeated_delivery_lists_where_it_was_repeated() -> None:
     view = fold(
-        config(1, "cpu@v1"),
+        running(1),
         firing(2),
         delivered(3, delivery(2)),
         delivered(4, delivery(2)),
@@ -1116,7 +1110,7 @@ def test_a_repeated_delivery_lists_where_it_was_repeated() -> None:
 
 
 def test_an_unknown_episode_has_no_evidence() -> None:
-    view = fold(config(1, "cpu@v1"), firing(2))
+    view = fold(running(1), firing(2))
     key = group_key(WEB)
     nothing: Definitions = lambda _identity: None  # noqa: E731
     assert evidence(view, "cpu", key, 3, nothing) is None
@@ -1187,8 +1181,7 @@ def test_a_removed_check_keeps_its_definitions_by_identity_and_its_period_ends(d
     assert found["definitions"] == {
         identity: {"definition": None, "source": None, "note": NOT_RECORDED.format(identity)}
     }
-    # What made it live is not recorded, so the removal is the one fact of it.
-    assert [f["kind"] for f in found["facts"]] == ["check_removed"]
+    assert [f["kind"] for f in found["facts"]] == ["check_defined", "check_removed"]
 
 
 def test_an_unknown_check_has_no_answer() -> None:
@@ -1364,9 +1357,9 @@ def test_every_shard_fact_kind_reads_on_its_own() -> None:
         SegmentCompactedEntry(5, SegmentCompacted(0, 100, bytes(range(32)), 4096)),
         delivered(6),
         # As the store writes a restore: after the failure it ends.
-        config(7, "cpu@v1"),
+        running(7),
         firing(8),
-        DeliveryFailedEntry(9, DeliveryFailed("cpu", "v1", WEB, 8, DOWN, 90)),
+        DeliveryFailedEntry(9, DeliveryFailed("cpu", V1, WEB, 8, DOWN, 90)),
         DeliveryRestoredEntry(10, DeliveryRestored(100)),
     )
     # Each row's position is where the fold wrote it; the kinds' own fields are
@@ -1422,7 +1415,7 @@ def test_every_shard_fact_kind_reads_on_its_own() -> None:
             "lsn": 9,
             "at": 90,
             "clock": "wall",
-            "notification": {"identity": "cpu@v1", "group": {"instance": "web-1"}, "lsn": 8},
+            "notification": {"identity": CPU_V1, "group": {"instance": "web-1"}, "lsn": 8},
             "error": "RuntimeError: receiver is down",
         },
         {"kind": "delivery_restored", "lsn": 10, "at": 100, "clock": "wall"},
@@ -1431,7 +1424,7 @@ def test_every_shard_fact_kind_reads_on_its_own() -> None:
 
 def test_a_drop_closing_written_by_hand_reads_as_the_store_writes_it() -> None:
     view = fold(
-        config(1, "cpu@v1"),
+        running(1),
         firing(2),
         OperatorDropEntry(3, 30, "gone", (WEB,)),
         resolved(3, cause=Cause.SERIES_DROPPED),
@@ -1486,7 +1479,7 @@ def test_an_explorer_of_a_missing_directory_refuses(tmp_path: Path) -> None:
 
 
 def test_errors_read_as_a_traceback_line() -> None:
-    view = fold(config(1, "cpu@v1"), firing(2), quarantined(3, failed_lsn=2))
+    view = fold(running(1), firing(2), quarantined(3, failed_lsn=2))
     [row] = shard(view)["problems"]
     assert row["error"] == "ZeroDivisionError: float division by zero"
     quiet = ErrorValue("KeyError", "")
@@ -1502,15 +1495,15 @@ def test_an_episode_carries_the_transition_that_opened_it() -> None:
     # the opening is the episode's own, not its first fact found again.
     opening = firing(2)
     view = fold(
-        config(1, "cpu@v1"),
+        running(1),
         opening,
-        config(3, "cpu@v2"),
+        running(3, threshold=0.8),
         removed(3),
-        firing(3, version="v2", cause=Cause.CONFIG),
+        firing(3, version=V2, cause=Cause.CONFIG),
     )
     [episode] = view.episodes("cpu")
     assert episode.opening == opening
-    assert episode.version == "v2"
+    assert episode.version == V2
     assert episode_summary(episode)["opened"]["lsn"] == opening.lsn
 
 
@@ -1520,8 +1513,8 @@ def test_blocked_by_reads_the_failing_fact_the_view_holds(
     # The view holds the DeliveryFailed of its open delivery problem where
     # it placed it; blocked_by reads it there, never looking it up again on
     # the timeline, so no timeline can make it answer otherwise.
-    failing = DeliveryFailedEntry(9, DeliveryFailed("cpu", "v1", WEB, 8, DOWN, 90))
-    view = fold(config(7, "cpu@v1"), firing(8), failing)
+    failing = DeliveryFailedEntry(9, DeliveryFailed("cpu", V1, WEB, 8, DOWN, 90))
+    view = fold(running(7), firing(8), failing)
     [episode] = view.episodes("cpu")
 
     def _no_lookup(_before: int | None, _limit: int) -> list[AuditEntry]:
@@ -1536,9 +1529,9 @@ def test_a_second_delivery_failed_inside_an_outage_leaves_it_the_first_s() -> No
     # written inside it, the outage stays the first's, as the problem does:
     # `fact` names the problem's opening fact, and a decision between the
     # two is still blocked, the outage owing from the first's LSN.
-    first = DeliveryFailedEntry(9, DeliveryFailed("cpu", "v1", WEB, 8, DOWN, 90))
-    second = DeliveryFailedEntry(11, DeliveryFailed("cpu", "v1", WEB, 10, DOWN, 92))
-    view = fold(config(7, "cpu@v1"), firing(8), first, resolved(10), second)
+    first = DeliveryFailedEntry(9, DeliveryFailed("cpu", V1, WEB, 8, DOWN, 90))
+    second = DeliveryFailedEntry(11, DeliveryFailed("cpu", V1, WEB, 10, DOWN, 92))
+    view = fold(running(7), firing(8), first, resolved(10), second)
     [problem] = view.problems()
     assert view.outage() == first
     assert problem.id == first.lsn

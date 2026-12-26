@@ -15,7 +15,6 @@ from typing import Any, override
 import pytest
 
 from gregoreo.facts.domain import (
-    ConfigApplied,
     Delivered,
     DomainEvent,
     Labels,
@@ -44,7 +43,7 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
 from tests.delivering import delivering
 from tests.faults import for_each_failure
-from tests.stores import FullReplay, holds, log_of, open_test_store, with_log
+from tests.stores import FullReplay, copied, log_of, memory_events, open_test_store, with_log
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 API = {"job": "api"}
@@ -303,7 +302,7 @@ def test_changing_independent_by_is_a_new_identity() -> None:
     closing, *announced = receiver.sent
     assert closing == CheckClosing("cpu_high", old.version, closing.lsn)
     # One closing for the old alert, then one FIRING per group of the new
-    # identity, at the ConfigApplied's LSN. No sample decided them: no value.
+    # identity, at the CheckDefined's LSN. No sample decided them: no value.
     assert [(dict(n.group.pairs), n.from_state, n.to_state) for n in announced] == [
         ({"cluster": "x"}, OK, FIRING),
         ({"cluster": "y"}, OK, FIRING),
@@ -366,28 +365,21 @@ def test_a_removed_check_closing_is_delivered_with_no_group() -> None:
     assert [(d.name.group, d.state) for d in deliveries] == [(Labels(()), FIRING), (None, OK)]
 
 
-def test_a_subscribed_check_left_open_is_closed_when_not_configured() -> None:
-    # A check added at runtime (no ConfigApplied lists it) whose FIRING went
-    # out: at the next start without it, it is closed like a removed one, at
-    # the LSN of a ConfigApplied written for that, though the set is the same.
+def test_a_start_without_a_subscribed_check_writes_and_sends_nothing() -> None:
+    # A check added at runtime is defined by no fact, so there is none to remove
+    # and none to close it by. Only a test adds one: a check of the config is
+    # defined before it decides.
     m = MemoryMedium()
-    hot = Check("hot", API, threshold=90)
     with open_test_store(m, [cpu_high()], Recorder()) as store:
         store.append({"__name__": "cpu", **API, "host": "a"}, 1, BELOW)
-        store.subscribe(hot)
+        store.subscribe(Check("hot", API, threshold=90))
         store.append({"__name__": "cpu", **API, "host": "a"}, 2, ABOVE)
+    before = memory_events(copied(m := m.crash()))
     receiver = Recorder()
-    m = m.crash()
     with open_test_store(m, [cpu_high()], receiver) as store:
-        config = [r for r in log_of(store).replay(0) if holds(r, ConfigApplied)]
-    assert len(config) == 2
-    assert config[0].event.identities == config[1].event.identities
-    assert receiver.sent == [CheckClosing("hot", hot.version, config[1].lsn)]
-    # Closed: the next start owes and writes nothing more.
-    receiver = Recorder()
-    with open_test_store(m.crash(), [cpu_high()], receiver) as store:
-        assert len([r for r in log_of(store).replay(0) if holds(r, ConfigApplied)]) == 2
+        assert store.owed == ()
     assert receiver.sent == []
+    assert memory_events(m) == before
 
 
 # --- restore -----------------------------------------------------------------------

@@ -514,7 +514,7 @@ def _of_hot(data: Path) -> CheckAnswer:
 
 def test_a_removal_of_an_older_version_ends_no_quarantine(data: Path) -> None:
     """The version that raised still runs and still decides nothing."""
-    shard = Shard(data, "alone")
+    shard = Shard(data, "by hand")
     shard.define("hot", 0.9)
     shard.define("hot", 0.8)
     shard.samples(0.1)
@@ -538,7 +538,7 @@ def test_a_column_that_ends_where_the_check_began_says_that_no_version_ran(
 ) -> None:
     """The columns are cut by the axis, and an edge may fall on the first definition itself:
     the column before it holds no LSN of any version."""
-    shard = Shard(data, "alone")
+    shard = Shard(data, "by hand")
     shard.define("first", 0.9)
     shard.samples(*[0.1] * 9)
     shard.define("hot", 0.9)

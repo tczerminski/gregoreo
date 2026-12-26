@@ -16,13 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.facts.domain.audit import CheckDefinedEntry
 from gregoreo.facts.domain.checks import Check, Debounce, Samples
 from gregoreo.facts.domain.checks import check as check_module
-from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.query.application.evidence import evidence
-from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.marbles import diagrams
 from tests.alert_diagrams import (
     KEY,
@@ -34,9 +30,8 @@ from tests.alert_diagrams import (
     withheld_in,
 )
 from tests.board_tools import Node, tree
-from tests.definitions_kept import Kept
-from tests.explain_store import TEMP, WALL, A, B, Receipts, warm
-from tests.readers import GivenAudit, answer_of, caught_up, page_of, query_of
+from tests.explain_store import TEMP, WALL, A, B, Receipts, shard_config, warm
+from tests.readers import answer_of, caught_up, open_explorer, page_of, query_of
 from tests.stores import open_disk_store
 
 type Run = tuple[Callable[[], Check], Sequence[float]]
@@ -207,23 +202,16 @@ def test_a_closing_rule_of_other_semantics_is_not_drawn(
 def test_a_rule_that_is_not_recorded_is_not_replaced_by_the_other(
     tmp_path: Path, missing: str
 ) -> None:
-    """The audit a store wrote, less a definition, as in a shard older than definitions. The
-    other decision's diagram is drawn all the same, and the reason is given once."""
+    """One of the two definitions is not found. The other decision's diagram is drawn all the
+    same, and the reason is given once."""
     data = tmp_path / "data"
     opened, closed = _written(data, *CLOSED["raised, closed below both"][:2])
     lost = {"resolve": {closed}, "open": {opened}, "both": {opened, closed}}[missing]
-    with DiskMedium(data, base_of) as medium:
-        entries = Kept.of(medium).audit
-    kept = [
-        entry
-        for entry in entries
-        if not (isinstance(entry, CheckDefinedEntry) and entry.defined.identity in lost)
-    ]
-    assert len(kept) == len(entries) - len(lost)
-    explorer = Explorer(GivenAudit(*kept))
-    explorer.refresh()
-    [episode] = explorer.view.episodes("hot")
-    found = evidence(explorer.view, "hot", KEY, episode.opening.lsn, explorer.definition)
+    known = [_hot(at) for at in (0.8, 0.9) if _hot(at).identity not in lost]
+    with open_explorer(data, shard_config(*known)) as explorer:
+        explorer.refresh()
+        [episode] = explorer.view.episodes("hot")
+        found = evidence(explorer.view, "hot", KEY, episode.opening.lsn, explorer.definition)
     assert found is not None
     with query_of(data) as live:
         points = caught_up(live).chart(found)["points"]

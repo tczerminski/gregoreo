@@ -1,12 +1,11 @@
 """Every audit the scanner accepts folds, and every answer over the fold is made.
 
 Random audits, built write by write as ingest writes them (a sample's phase
-entry and transition, a config with its removals and a version change's
-announcements, a definition with the closing and the announcements it makes, a removal,
-a drop with its closings, quarantines, deliveries, an
+entry and transition, a definition with the closing and the
+announcements it makes, a removal, a drop with its closings, quarantines, deliveries, an
 outage and its end, leader changes) with hostile shapes mixed in: a removal
-at a config's LSN that closes nothing, the same config written again with a
-removal of an identity no config lists, a version change of a firing alert,
+that closes nothing, one of an identity that does not run, a definition of
+what runs already, a version change of a firing alert,
 a second DeliveryFailed inside an outage, a notification delivered twice.
 Each write first passes AuditScanner (one definition of a valid audit: a
 generator that writes an invalid one fails here, not silently), then is
@@ -46,6 +45,7 @@ from gregoreo.facts.domain.audit import (
     TTLDropEntry,
 )
 from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.owed import Owed, audited
@@ -67,7 +67,6 @@ from tests.audit_entries import (
     DB,
     DOWN,
     WEB,
-    config,
     decided_in,
     defined,
     delivered,
@@ -80,30 +79,31 @@ from tests.audit_entries import (
     quarantined,
     removed,
     resolved,
+    rule,
 )
-from tests.check_facts import CPU_80, CPU_80_IDENTITY, CPU_90, CPU_90_IDENTITY
+from tests.check_facts import CPU_80, CPU_90
 from tests.hypothesis_profiles import examples
 
-# The definitions that a fact may hold, by identity; the other checks are known by a config.
-DEFINITIONS = {CPU_90_IDENTITY: CPU_90, CPU_80_IDENTITY: CPU_80}
-DEFINED = "cpu_high"
+# The definitions that a fact may hold, by identity.
+DEFINITIONS = {
+    CheckDefined.of(definition, 0).identity: definition
+    for definition in (rule(), rule(threshold=0.8), rule("mem"), CPU_90, CPU_80)
+}
 VERSIONS = {
-    "cpu": ["v1", "v2"],
-    "mem": ["m1"],
-    DEFINED: [identity.rpartition("@")[2] for identity in DEFINITIONS],
+    name: [i.rpartition("@")[2] for i in DEFINITIONS if i.rpartition("@")[0] == name]
+    for name in ("cpu", "cpu_high", "mem")
 }
 GROUPS = [WEB, DB]
 GROUPS_IN_ORDER = sorted(GROUPS, key=lambda group: group.pairs)
-# Weighted by repetition: samples and configs most, so alerts fire before a
-# config changes their version, a drop closes them, or delivery fails.
+# Weighted by repetition: samples and definitions most, so alerts fire before a
+# definition changes their version, a drop closes them, or delivery fails.
 KINDS = [
     "sample",
     "sample",
     "sample",
     "sample",
-    "config",
-    "config",
-    "config_again",
+    "define",
+    "define",
     "define",
     "define",
     "remove",
@@ -171,71 +171,30 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
                 ]
             audit.firing.add(alert)
             return [phase(lsn, name, version, group), firing(lsn, name, version, group)]
-        case "config":
-            chosen = {
-                name: drawn
-                for name, versions in VERSIONS.items()
-                if (drawn := data.draw(st.sampled_from([None, *versions, *versions]))) is not None
-            }
-            before, audit.live = audit.live, chosen
-            gone = sorted(f"{n}@{v}" for n, v in before.items() if chosen.get(n) != v)
-            entries: list[AuditEntry] = [config(lsn, *(f"{n}@{v}" for n, v in chosen.items()))]
-            announced: list[TransitionEntry] = []
-            for identity in gone:
-                name, _, version = identity.partition("@")
-                entries.append(removed(lsn, name, version))
-                audit.decisions.append((name, version, None, lsn, Alert.State.OK))
-                closed = sorted(
-                    (a for a in audit.firing if a[:2] == (name, version)),
-                    key=lambda a: a[2].pairs,
-                )
-                if not closed:
-                    event("a removal at a config's LSN that closes nothing")
-                for alert in closed:
-                    audit.firing.discard(alert)
-                    if (new := chosen.get(name)) is not None:
-                        # A version change of a firing alert: the new identity
-                        # announces FIRING at the config's LSN, continuing it.
-                        event("a version change of a firing alert")
-                        audit.firing.add((name, new, alert[2]))
-                        announced.append(firing(lsn, name, new, alert[2], cause=Cause.CONFIG))
-                        audit.decisions.append((name, new, alert[2], lsn, Alert.State.FIRING))
-            announced.sort(key=lambda e: (f"{e.check}@{e.version}", e.group.pairs))
-            return [*entries, *announced]
-        case "config_again":
-            # The same set again, closing an identity no config lists.
-            listed = {f"{n}@{v}" for n, v in audit.live.items()}
-            unlisted = sorted(
-                f"{n}@{v}" for n, vs in VERSIONS.items() for v in vs if f"{n}@{v}" not in listed
-            )
-            identity = data.draw(st.sampled_from(unlisted))
-            name, _, version = identity.partition("@")
-            event("a config written again with a removal of an identity no config lists")
-            audit.decisions.append((name, version, None, lsn, Alert.State.OK))
-            return [config(lsn, *sorted(listed)), removed(lsn, name, version)]
         case "define":
-            # No config: the definition, the closing of the version before it, and the alerts
-            # that go on under it.
-            version = data.draw(st.sampled_from(VERSIONS[DEFINED]))
-            was = audit.live.get(DEFINED)
-            audit.live[DEFINED] = version
-            entries = [defined(lsn, DEFINITIONS[f"{DEFINED}@{version}"])]
+            # The definition, the closing of the version before it, and the alerts that go on
+            # under it.
+            name = data.draw(st.sampled_from(sorted(VERSIONS)))
+            version = data.draw(st.sampled_from(VERSIONS[name]))
+            was = audit.live.get(name)
+            audit.live[name] = version
+            entries: list[AuditEntry] = [defined(lsn, DEFINITIONS[f"{name}@{version}"])]
             if was == version:
                 event("a definition of what runs already")
                 return entries
             if was is None:
                 return entries
-            entries.append(removed(lsn, DEFINED, was))
-            audit.decisions.append((DEFINED, was, None, lsn, Alert.State.OK))
+            entries.append(removed(lsn, name, was))
+            audit.decisions.append((name, was, None, lsn, Alert.State.OK))
             for group in GROUPS_IN_ORDER:
-                if (DEFINED, was, group) not in audit.firing:
+                if (name, was, group) not in audit.firing:
                     continue
-                audit.firing.discard((DEFINED, was, group))
+                audit.firing.discard((name, was, group))
                 if data.draw(st.booleans()):
                     event("an alert that goes on under a definition")
-                    audit.firing.add((DEFINED, version, group))
-                    entries.append(firing(lsn, DEFINED, version, group, cause=Cause.CONFIG))
-                    audit.decisions.append((DEFINED, version, group, lsn, Alert.State.FIRING))
+                    audit.firing.add((name, version, group))
+                    entries.append(firing(lsn, name, version, group, cause=Cause.CONFIG))
+                    audit.decisions.append((name, version, group, lsn, Alert.State.FIRING))
                 else:
                     event("an alert closed by a definition")
             return entries

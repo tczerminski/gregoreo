@@ -73,7 +73,7 @@ def fork(m: MemoryMedium) -> tuple[MemoryMedium, MemoryMedium]:
     return a, b
 
 
-def segments(m: MemoryMedium) -> list[str]:
+def segments(m: Medium) -> list[str]:
     return [n for n in m.names() if n.startswith("wal/")]
 
 

@@ -17,7 +17,7 @@ import pytest
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    ConfigApplied,
+    CheckRemoved,
     Delivered,
     DeliveryFailed,
     Labels,
@@ -140,8 +140,10 @@ def test_the_snapshot_holds_every_part_of_the_state(store: TimeSeriesStore) -> N
     assert b not in {g for _, g, _, _ in taken.open_alerts.decided}
     times = {SeriesId(1): 3, SeriesId(2): 3, SeriesId(3): 3}
     assert taken.last_timestamps == times
-    assert taken.config is not None
-    assert set(taken.config.identities) == {hot.identity, held.identity}
+    assert {entry.event.identity for entry in taken.definitions.values()} == {
+        hot.identity,
+        held.identity,
+    }
     assert (taken.scrapers_config, taken.scraping_leaders) == (SCRAPERS, {"eu": ("r1", 3)})
     assert [p.lsn for p in taken.problems] == [p.id for p in store.problems()]
     assert len(taken.problems) == 1  # delivery is failing
@@ -177,13 +179,16 @@ def test_the_snapshot_s_problems_are_in_the_order_of_their_facts(m: MemoryMedium
     assert list(taken.problems) == facts
 
 
-def test_the_snapshot_s_config_is_the_last_one_applied(m: MemoryMedium) -> None:
+def test_the_snapshot_s_definitions_are_those_in_force_by_name(m: MemoryMedium) -> None:
     hot, held = _checks()
-    with TimeSeriesStore(LogWriter(m), [hot], clock=lambda: 41, config_sha="abc"):
+    with TimeSeriesStore(LogWriter(m), [hot], clock=lambda: 41):
         pass
-    with TimeSeriesStore(LogWriter(m), [hot, held], clock=lambda: 42, config_sha="def") as store:
+    with TimeSeriesStore(LogWriter(m), [hot, held], clock=lambda: 42) as store:
         taken = store.snapshot(0)
-    assert taken.config == ConfigApplied("def", (held.identity, hot.identity), 42)
+    assert [(name, d.event.identity, d.event.at) for name, d in taken.definitions.items()] == [
+        ("held", held.identity, 42),
+        ("hot", hot.identity, 41),
+    ]
 
 
 def test_the_snapshot_keeps_a_resolved_alert_as_ok_at_its_resolve(m: MemoryMedium) -> None:
@@ -211,12 +216,14 @@ def test_the_snapshot_keeps_the_closing_of_each_removed_check(m: MemoryMedium) -
         store.roll_and_retain()
     with open_test_store(m, [], receiver) as store:
         restarted = store.snapshot(0).open_alerts
-    [_, removal] = [r.lsn for r in memory_events(m) if holds(r, ConfigApplied)]
+    # Each closing at the LSN of its own removal.
+    [first, second] = [r.lsn for r in memory_events(m) if holds(r, CheckRemoved)]
+    assert first < second
     assert [(type(n), n.check, n.lsn) for n in receiver.sent] == [
-        (CheckClosing, "held", removal),
-        (CheckClosing, "hot", removal),
+        (CheckClosing, "held", first),
+        (CheckClosing, "hot", second),
     ]
-    assert removed.closed == ((held.identity, removal), (hot.identity, removal))
+    assert removed.closed == ((held.identity, first), (hot.identity, second))
     assert removed.decided == ()  # its FIRING is covered by the closing
     assert restarted == removed
 
@@ -410,6 +417,6 @@ def test_live_and_a_restart_hold_the_same_definitions_at_every_step(m: MemoryMed
                 assert live.definitions == kept.in_force == kept.in_force_by_audit, clock.now
                 with opened(copied(m)) as restarted:
                     assert restarted.snapshot(1 << 40) == live, clock.now
-                sizes.add((len(live.definitions), kept.first.config is not None))
-    # Nothing, one and two in force, each with the config in the log and in a snapshot alone.
+                sizes.add((len(live.definitions), kept.first.lsn > 0))
+    # Nothing, one and two in force, each after the first segment is gone.
     assert {(n, True) for n in range(3)} <= sizes

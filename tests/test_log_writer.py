@@ -12,7 +12,6 @@ import pytest
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    ConfigApplied,
     Delivered,
     Delivery,
     DeliveryFailed,
@@ -51,7 +50,8 @@ from gregoreo.ingest.application.config import DEFAULT_SEGMENT_SIZE
 from gregoreo.ingest.infrastructure.compaction import Compaction
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import medium_tools
-from tests.check_facts import AT, CPU_90, UP, UP_DEFINED
+from tests.check_facts import AT, CPU_80, CPU_90, UP, UP_DEFINED
+from tests.definitions_in_force import InForce
 from tests.delivering import Receiver, delivering, report_all
 from tests.faults import for_each_failure
 from tests.log_tools import CATALOG, CPU, compact, rolled_log, segment_records
@@ -158,7 +158,6 @@ def test_the_store_rolls_once_per_batch_after_its_facts_and_never_at_a_report() 
         def append[
             E: (
                 Delivered,
-                ConfigApplied,
                 RetentionForced,
                 SeriesDropped,
                 ScrapersConfigApplied,
@@ -718,15 +717,20 @@ def test_a_definition_is_appended_and_read_back() -> None:
 
 
 def test_definitions_are_read_back_across_a_roll() -> None:
-    # One in a segment closed since, one in the active one, and the first again: the log
-    # keeps what it is given, and which one is in force is not its question.
+    # One in a segment closed since, and one in the active one that another version follows.
     from gregoreo.facts.domain.checks.definition import CheckDefined
 
     m = MemoryMedium()
     log = _recovered(m, 64)
-    facts = [CheckDefined.of(UP, AT), CheckDefined.of(CPU_90, AT + 1), CheckDefined.of(UP, AT + 2)]
+    facts = [
+        CheckDefined.of(UP, AT),
+        CheckDefined.of(CPU_90, AT + 1),
+        CheckDefined.of(CPU_80, AT + 2),
+    ]
     written = [*log.append(facts[0])]
-    assert log.roll(empty_snapshot)
+    in_force = InForce()
+    in_force.met(written[0])
+    assert log.roll(in_force.snapshot)
     for fact in facts[1:]:
         written += log.append(fact)
     assert len(log.segments()) == 2

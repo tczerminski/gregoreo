@@ -32,9 +32,9 @@ from gregoreo.query.application.evidence import EpisodeFact, EvidenceAnswer
 from gregoreo.query.application.placing import placed
 from gregoreo.query.application.strips import state_spans
 from tests.board_tools import Node, charts, one, placement, plotted, series_lines, tree
-from tests.check_lives import MINUTE, Form, Shard, forms, unrecorded
-from tests.explain_store import WALL, Receipts
-from tests.readers import answer_of, caught_up, page_of, query_of
+from tests.check_lives import MINUTE, Form, Shard, check_of, forms
+from tests.explain_store import WALL, Receipts, shard_config
+from tests.readers import answer_of, caught_up, open_live_shard, page_of, query_of
 from tests.stores import open_disk_store
 
 SAMPLE = "placed in audit order, at the group's last sample before it"
@@ -151,9 +151,11 @@ def _span_of(rect: Node, minute: Callable[[float], int]) -> Span:
     return minute(x), minute(x + (width if width > 1 else 0))
 
 
-def _page(data: Path) -> tuple[list[Drawn], dict[str, Any]]:
-    """The page and the answer of the newest alert of host a."""
-    with query_of(data) as live:
+def _page(data: Path, known: float | None = None) -> tuple[list[Drawn], dict[str, Any]]:
+    """The page and the answer of the newest alert of host a. `known`: the threshold of the one
+    definition that the reader finds, if it is not to find them all."""
+    only = None if known is None else shard_config(check_of("hot", known))
+    with query_of(data) if only is None else open_live_shard(data, only) as live:
         answer = answer_of(caught_up(live), "/api/checks/hot")
         episode = next(e for e in answer["episodes"] if e["group"].get("host", "a") == "a")
         where = f"alerts/hot/{episode['group_key']}/{episode['opened']['lsn']}"
@@ -242,7 +244,7 @@ def test_a_closing_that_is_the_last_record_of_the_log_has_its_place(
     tmp_path: Path, ends: str
 ) -> None:
     """Nobody was told yet, and no sample came after it: the log ends with the fact itself."""
-    shard = Shard(tmp_path / "data", "alone")
+    shard = Shard(tmp_path / "data", "by hand")
     shard.delivers = False
     shard.define("hot", 0.55)
     shard.samples(0.1, 0.6, 0.62)
@@ -309,7 +311,7 @@ def test_a_later_sample_of_another_metric_of_the_host_moves_nothing(
 @pytest.mark.parametrize("ends", ENDS)
 def test_the_last_of_several_samples_in_one_record_is_the_place(tmp_path: Path, ends: str) -> None:
     """The record holds the opening too: its first sample is the one that fired."""
-    shard = Shard(tmp_path / "data", "with a config")
+    shard = Shard(tmp_path / "data", "by ingest")
     shard.define("hot", 0.55)
     shard.samples(0.1)
     shard.batch(0.6, 0.62, 0.64)  # minutes 2, 3 and 4
@@ -353,13 +355,13 @@ def test_the_newest_sample_of_the_group_counts_and_not_the_last_written(
 
 
 def test_a_closing_by_a_definition_that_is_not_recorded_has_the_same_place(tmp_path: Path) -> None:
-    """No mark of the definition can be drawn. The alert ends where it would with one."""
-    shard = Shard(tmp_path / "data", "with a config")
+    """Nobody can say what it changed. The alert ends where it would if they could."""
+    shard = Shard(tmp_path / "data", "by ingest")
     shard.define("hot", 0.55)
     shard.samples(0.1, 0.6, 0.62, 0.63)
-    unrecorded(shard.data, shard.define("hot", 0.85))
+    shard.define("hot", 0.85)
     shard.samples(0.7, 0.71)
-    pages, answer = _page(shard.data)
+    pages, answer = _page(shard.data, 0.55)
     assert answer["closed"]["cause"] == "defined check"
     for drawn in pages:
         assert drawn.region == (2, 4)
@@ -418,38 +420,15 @@ def test_a_threshold_is_not_drawn_over_the_time_of_a_version_that_is_not_recorde
 ) -> None:
     """The alert goes on from minute 3 under a rule that nobody can say: a line of the first
     one's threshold there would say that it judged those samples."""
-    shard = Shard(tmp_path / "data", "with a config")
+    shard = Shard(tmp_path / "data", "by ingest")
     shard.define("hot", 0.9)
     shard.samples(0.1, 0.95, 0.96)
-    unrecorded(shard.data, shard.define("hot", 0.8))
+    shard.define("hot", 0.8)
     shard.samples(0.85, 0.86, 0.1)
-    for drawn in _page(shard.data)[0]:
+    for drawn in _page(shard.data, 0.9)[0]:
         assert drawn.thresholds == [(0.9, 2, 3)]
         assert drawn.bands == [(2, 3), (3, 6)]
         assert drawn.region == (2, 6)
-
-
-def test_a_version_that_is_not_recorded_takes_nothing_of_the_one_before_it(
-    tmp_path: Path,
-) -> None:
-    """The definition before has a decision of its own, at minute 3. The decision at minute 5 is
-    of the version that nobody can say, and moves neither the mark of the one before nor where
-    its band and its threshold begin."""
-    shard = Shard(tmp_path / "data", "with a config")
-    shard.define("hot", 0.8)
-    shard.samples(0.1, 0.85, 0.86)
-    shard.define("hot", 0.75)
-    shard.samples(0.87, 0.87)
-    missing = shard.define("hot", 0.7)
-    shard.samples(0.88, 0.89, 0.1)
-    unrecorded(shard.data, missing)
-    for drawn in _page(shard.data)[0]:
-        assert drawn.region == (2, 8)
-        assert drawn.firing == [(2, 8)]
-        assert drawn.bands == [(2, 3), (3, 5), (5, 8)]
-        assert drawn.thresholds == [(0.8, 2, 3), (0.75, 3, 5)]
-        assert _mark(drawn, "check defined") == (3, OWN)
-        assert drawn.changes in ([], [3])
 
 
 @forms
@@ -457,8 +436,8 @@ def test_a_version_that_is_not_recorded_takes_nothing_of_the_one_before_it(
 def test_a_decision_is_no_place_of_a_definition_before_the_last_one(
     tmp_path: Path, form: Form, opened_by: str
 ) -> None:
-    """The same by the facts alone, with each decision at the LSN of its definition too (ALONE):
-    the row of the last definition is taken out of the answer."""
+    """The decision of the last definition is of a version that nobody can say, once its row is
+    taken out of the answer: it moves no definition before it."""
     shard = Shard(tmp_path / "data", form)
     shard.define("hot", 0.8 if opened_by == "sample" else 0.9)
     shard.samples(0.1, 0.85)
@@ -490,24 +469,6 @@ def test_a_decision_is_no_place_of_a_definition_before_the_last_one(
     assert _defined_at(kept) == [before]
 
 
-def test_the_definition_that_opened_an_alert_keeps_its_place_before_one_not_recorded(
-    tmp_path: Path,
-) -> None:
-    shard = Shard(tmp_path / "data", "with a config")
-    shard.define("hot", 0.9)
-    shard.samples(0.1, 0.85)
-    shard.define("hot", 0.8)
-    shard.samples(0.86, 0.87)
-    missing = shard.define("hot", 0.7)
-    shard.samples(0.88, 0.1)
-    unrecorded(shard.data, missing)
-    for drawn in _page(shard.data)[0]:
-        assert drawn.region == (2, 6)
-        assert drawn.bands == [(2, 4), (4, 6)]
-        assert drawn.thresholds == [(0.8, 2, 4)]
-        assert _mark(drawn, "check defined") == (2, OWN)
-
-
 def test_the_place_of_a_decision_is_not_the_one_of_the_group_s_last_sample(tmp_path: Path) -> None:
     """Host a fires at minute 3 and host b is well at minute 4. A definition that leaves the
     alert on judges host a's last sample, and stands there."""
@@ -526,7 +487,7 @@ def test_the_place_of_a_decision_is_not_the_one_of_the_group_s_last_sample(tmp_p
 def test_a_quarantine_on_no_sample_begins_at_the_last_sample_before_it(tmp_path: Path) -> None:
     """The check decided until then. A quarantine on a sample has that sample's time, and says
     so; this one has none to name. It ends with the version, at the last sample before that."""
-    shard = Shard(tmp_path / "data", "alone")
+    shard = Shard(tmp_path / "data", "by hand")
     shard.define("hot", 0.55)
     shard.samples(0.1, 0.6, 0.62, 0.63)
     shard.quarantine("hot")
@@ -548,7 +509,7 @@ def test_a_closing_right_after_a_quarantine_names_the_sample_they_both_stand_at(
     tmp_path: Path,
 ) -> None:
     """The quarantine is no fact in data time: that one is the opening, two minutes before."""
-    shard = Shard(tmp_path / "data", "alone")
+    shard = Shard(tmp_path / "data", "by hand")
     shard.define("hot", 0.55)
     shard.samples(0.1, 0.6, 0.62, 0.63)
     shard.quarantine("hot")
@@ -564,7 +525,7 @@ def test_a_quarantine_ends_where_the_closing_stands_also_when_no_row_says_what_c
 ) -> None:
     """By the answer with the row of the definition taken out: no fact left has the closing's
     place, which only its sample says."""
-    shard = Shard(tmp_path / "data", "alone")
+    shard = Shard(tmp_path / "data", "by hand")
     shard.define("hot", 0.55)
     shard.samples(0.1, 0.6, 0.62, 0.63)
     shard.quarantine("hot")
@@ -590,7 +551,7 @@ def test_a_quarantine_ends_where_the_closing_stands_also_when_no_row_says_what_c
 def test_a_quarantine_on_a_sample_begins_at_that_one(tmp_path: Path) -> None:
     """Also when the group has a later one before it: the check judged that one no more, and the
     title names the sample it raised on."""
-    shard = Shard(tmp_path / "data", "alone")
+    shard = Shard(tmp_path / "data", "by hand")
     shard.define("hot", 0.55)
     shard.samples(0.1, 0.6)
     shard.samples(0.3, host="b")  # minute 3
@@ -608,7 +569,7 @@ def test_a_quarantine_on_a_sample_begins_at_that_one(tmp_path: Path) -> None:
 def test_a_quarantine_on_no_sample_with_none_after_the_opening_begins_there(
     tmp_path: Path,
 ) -> None:
-    shard = Shard(tmp_path / "data", "alone")
+    shard = Shard(tmp_path / "data", "by hand")
     shard.define("hot", 0.55)
     shard.samples(0.1, 0.6)
     shard.quarantine("hot")

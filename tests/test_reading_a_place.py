@@ -94,7 +94,7 @@ def _alert(live: LiveShard) -> str:
 @pytest.fixture
 def shard(tmp_path: Path) -> Shard:
     """An alert from minute 2, seen until minute 3, and then closed by a definition."""
-    shard = Shard(tmp_path / "data", "alone")
+    shard = Shard(tmp_path / "data", "by hand")
     shard.define("hot", 0.55)
     shard.samples(0.1, 0.6, 0.62)
     return shard

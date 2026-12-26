@@ -1,5 +1,5 @@
-"""A start writes the definition of each check it runs, before the config that lists it
-(docs/adr/0085), and holds it for as long as the check is in force.
+"""A start writes what its config changes, a fact a check: the removals by name, then the
+definitions by name (docs/adr/0086). A definition is held for as long as it is in force.
 
 The definitions and their identities are written by hand (tests/check_facts.py). What the
 log and the audit hold is read back from their bytes by tests/definitions_kept.py.
@@ -13,16 +13,16 @@ from typing import Any, override
 
 import pytest
 
-from gregoreo.facts.domain import ConfigApplied, Labels, Recorded
-from gregoreo.facts.domain.audit import Audited, CheckDefinedEntry, ConfigEntry
+from gregoreo.facts.domain import Labels, Recorded
+from gregoreo.facts.domain.audit import Audited, CheckDefinedEntry, CheckRemovedEntry
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks import check as check_module
-from gregoreo.facts.domain.checks.definition import CheckDefined
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
-from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
@@ -40,8 +40,8 @@ from tests.check_facts import (
     UP_IDENTITY,
 )
 from tests.definitions_kept import Kept, cpu, up
-from tests.medium_tools import files, segments, snapshot_of
-from tests.stores import copied, holds, open_disk_store, open_test_store, quarantined_check
+from tests.medium_tools import files, segment_start, segments, snapshot_of
+from tests.stores import holds, open_disk_store, open_test_store, quarantined_check
 from tests.test_retention import Clock
 
 # A record's header is 17 bytes, and before the definition there are 11: `UP` has 145 bytes,
@@ -62,8 +62,9 @@ def _started(medium: Medium, *checks: Any, at: int = AT, **options: Any) -> None
     _start(medium, *checks, at=at, **options).close()
 
 
-def _config(*identities: str, at: int = AT) -> ConfigApplied:
-    return ConfigApplied("", identities, at)
+def _removed(identity: str, at: int) -> CheckRemoved:
+    name, version = identity.split("@")
+    return CheckRemoved(name, version, at)
 
 
 def _events(facts: Sequence[Recorded[Any]]) -> list[Any]:
@@ -77,15 +78,17 @@ def _tree(directory: Path) -> dict[str, bytes]:
 # --- what a start writes --------------------------------------------------------------------
 
 
-def test_a_first_start_writes_the_definition_and_then_its_config(tmp_path: Path) -> None:
+def test_a_first_start_writes_the_definition_and_nothing_else(tmp_path: Path) -> None:
     open_disk_store(tmp_path, [up()], clock=lambda: AT).close()
     with DiskMedium(tmp_path, base_of) as medium:
         kept = Kept.of(medium)
-    defined, applied = CheckDefined.of(UP, AT), _config("up@e1b2d5cd41b197ca")
-    assert _events(kept.facts) == [defined, applied]
+        [log] = segments(medium)
+        end = segment_start(log) + medium.size(log)
+    defined = CheckDefined.of(UP, AT)
+    assert _events(kept.events) == [defined]
     lsn = kept.facts[0].lsn
-    assert kept.facts[1].lsn == lsn + UP_RECORD
-    assert kept.audit == [CheckDefinedEntry(lsn, defined), ConfigEntry(lsn + UP_RECORD, applied)]
+    assert end == lsn + UP_RECORD
+    assert kept.audit == [CheckDefinedEntry(lsn, defined)]
 
 
 def test_a_second_start_with_the_same_checks_writes_nothing(tmp_path: Path) -> None:
@@ -103,48 +106,101 @@ def test_a_changed_check_is_defined_again_and_the_old_definition_stays_in_the_au
         in_force = store.snapshot(1 << 40).definitions
     with DiskMedium(tmp_path, base_of) as medium:
         kept = Kept.of(medium)
-    assert _events(kept.facts) == [
-        CheckDefined.of(CPU_90, AT),
-        _config(CPU_90_IDENTITY),
-        CheckDefined.of(CPU_80, AT + 1),
-        _config(CPU_80_IDENTITY, at=AT + 1),
+    # No removal: the later definition takes the place of the first.
+    first, second = CheckDefined.of(CPU_90, AT), CheckDefined.of(CPU_80, AT + 1)
+    assert _events(kept.facts) == [first, second]
+    a, b = (entry.lsn for entry in kept.facts)
+    assert b == a + CPU_RECORD
+    assert kept.audit == [
+        CheckDefinedEntry(a, first),
+        CheckDefinedEntry(b, second),
+        CheckRemovedEntry(b, "cpu_high", CPU_90_IDENTITY.partition("@")[2], AT + 1),
     ]
-    assert kept.audited == kept.facts
-    assert in_force == {CPU_80_IDENTITY: kept.facts[2]}
+    assert in_force == {"cpu_high": kept.facts[1]}
+
+
+def test_a_removed_check_is_told_once_and_cites_its_definition(tmp_path: Path) -> None:
+    open_disk_store(tmp_path, [up(), cpu(90.0)], clock=lambda: AT).close()
+    with open_disk_store(tmp_path, [cpu(90.0)], clock=lambda: AT + 1) as store:
+        in_force = store.snapshot(1 << 40).definitions
+    with DiskMedium(tmp_path, base_of) as medium:
+        kept = Kept.of(medium)
+    cpu_defined, up_defined, removal = kept.facts
+    assert removal == Recorded(
+        up_defined.lsn + UP_RECORD, _removed(UP_IDENTITY, AT + 1), context=(up_defined.lsn,)
+    )
+    assert kept.audit[2:] == [
+        CheckRemovedEntry(removal.lsn, "up", UP_IDENTITY.partition("@")[2], AT + 1)
+    ]
+    assert in_force == {"cpu_high": cpu_defined}
 
 
 @pytest.mark.parametrize("turned", [False, True])
-def test_two_checks_are_defined_in_the_order_of_their_identities(*, turned: bool) -> None:
+def test_two_checks_are_defined_in_the_order_of_their_names(*, turned: bool) -> None:
     medium = MemoryMedium()
     _started(medium, *([up(), cpu(90.0)] if turned else [cpu(90.0), up()]))
     kept = Kept.of(medium)
-    assert _events(kept.facts) == [
-        CheckDefined.of(CPU_90, AT),
-        CheckDefined.of(UP, AT),
-        _config(CPU_90_IDENTITY, UP_IDENTITY),
-    ]
-    first = kept.facts[0].lsn
-    assert [entry.lsn - first for entry in kept.facts] == [0, CPU_RECORD, CPU_RECORD + UP_RECORD]
+    assert _events(kept.facts) == [CheckDefined.of(CPU_90, AT), CheckDefined.of(UP, AT)]
+    assert kept.facts[1].lsn - kept.facts[0].lsn == CPU_RECORD
 
 
-def test_the_order_is_by_identity_and_not_by_name() -> None:
-    # `a` is a name before `a-b`, and `-` comes before `@`: by identity they turn round, as
-    # they stand in the config's list.
+def _named(name: str, threshold: float = 1.0) -> Check:
+    return Check(name, {"job": "api"}, threshold)
+
+
+def test_the_order_is_by_name_and_not_by_identity() -> None:
+    # `a` is a name before `a-b`, and `-` and `.` come before `@`: by identity they turn
+    # round. Both the definitions and the removals, whatever the order they are given in.
+    names = ["a", "a-b", "a.b", "a0", "b"]
     medium = MemoryMedium()
-    _started(medium, Check("a", {}, 1.0), Check("a-b", {}, 1.0))
-    *defined, applied = _events(Kept.of(medium).facts)
-    assert [event.check for event in defined] == ["a-b", "a"]
-    assert [event.identity for event in defined] == list(applied.identities)
+    _started(medium, *(_named(name) for name in ("a.b", "b", "a0", "a", "a-b")))
+    _started(medium, at=AT + 1)
+    facts = _events(Kept.of(medium).facts)
+    assert [event.check for event in facts] == names * 2
+    assert [type(event) for event in facts] == [CheckDefined] * 5 + [CheckRemoved] * 5
+
+
+def test_one_start_removes_then_defines_each_by_name() -> None:
+    # Names that would come between each other: were the two kinds one list by name, a
+    # removal would stand between two definitions.
+    medium = MemoryMedium()
+    _started(medium, *(_named(name) for name in "bdf"), _named("c"), _named("same"))
+    _started(
+        medium, _named("a"), _named("c", 2.0), _named("e"), _named("same"), _named("z"), at=AT + 1
+    )
+    kept = Kept.of(medium)
+    assert [(type(e.event), e.event.check, e.event.at) for e in kept.facts[5:]] == [
+        (CheckRemoved, "b", AT + 1),
+        (CheckRemoved, "d", AT + 1),
+        (CheckRemoved, "f", AT + 1),
+        (CheckDefined, "a", AT + 1),
+        (CheckDefined, "c", AT + 1),
+        (CheckDefined, "e", AT + 1),
+        (CheckDefined, "z", AT + 1),
+    ]
+    first = {e.event.check: e.lsn for e in kept.facts[:5]}
+    assert [e.context for e in kept.facts[5:8]] == [(first[name],) for name in "bdf"]
+    assert kept.audited == kept.said
+    assert kept.in_force == kept.in_force_by_audit
+    assert list(kept.in_force) == ["a", "c", "e", "same", "z"]
+
+
+def test_a_check_renamed_is_a_removal_and_a_definition() -> None:
+    medium = MemoryMedium()
+    _started(medium, _named("a"))
+    _started(medium, _named("b"), at=AT + 1)
+    facts = _events(Kept.of(medium).facts)[1:]
+    assert [(type(event), event.check) for event in facts] == [
+        (CheckRemoved, "a"),
+        (CheckDefined, "b"),
+    ]
 
 
 def test_a_check_added_beside_another_is_the_only_one_defined() -> None:
     medium = MemoryMedium()
     _started(medium, up())
     _started(medium, up(), cpu(90.0), at=AT + 1)
-    assert _events(Kept.of(medium).facts)[2:] == [
-        CheckDefined.of(CPU_90, AT + 1),
-        _config(CPU_90_IDENTITY, UP_IDENTITY, at=AT + 1),
-    ]
+    assert _events(Kept.of(medium).facts)[1:] == [CheckDefined.of(CPU_90, AT + 1)]
 
 
 def test_a_check_that_went_and_came_back_is_defined_again() -> None:
@@ -156,13 +212,11 @@ def test_a_check_that_went_and_came_back_is_defined_again() -> None:
     kept = Kept.of(medium)
     assert _events(kept.facts) == [
         CheckDefined.of(UP, AT),
-        _config(UP_IDENTITY),
-        _config(at=AT + 1),
+        _removed(UP_IDENTITY, AT + 1),
         CheckDefined.of(UP, AT + 2),
-        _config(UP_IDENTITY, at=AT + 2),
     ]
-    assert kept.audited == kept.facts
-    assert in_force == {UP_IDENTITY: kept.facts[3]}
+    assert kept.audited == kept.said
+    assert in_force == {"up": kept.facts[2]}
 
 
 def test_a_check_changed_there_and_back_is_defined_three_times() -> None:
@@ -170,22 +224,23 @@ def test_a_check_changed_there_and_back_is_defined_three_times() -> None:
     for step, threshold in enumerate([90.0, 80.0, 90.0]):
         _started(medium, up(), cpu(threshold), at=AT + step)
     kept = Kept.of(medium)
-    defined = [event for event in _events(kept.facts) if isinstance(event, CheckDefined)]
-    assert defined == [
+    assert _events(kept.facts) == [
         CheckDefined.of(CPU_90, AT),
         CheckDefined.of(UP, AT),
         CheckDefined.of(CPU_80, AT + 1),
         CheckDefined.of(CPU_90, AT + 2),
     ]
-    assert kept.audited == kept.facts
+    assert kept.audited == kept.said
+    lsn = [entry.lsn for entry in kept.facts]
+    assert kept.ended == [(lsn[2], CPU_90_IDENTITY), (lsn[3], CPU_80_IDENTITY)]
     before = files(medium)
     with _start(medium, up(), cpu(90.0), at=AT + 3) as store:
         in_force = store.snapshot(1 << 40).definitions
     assert files(medium) == before
     # `up` never left: its first record is still the one that defines it.
     assert {name: entry.event.at for name, entry in in_force.items()} == {
-        UP_IDENTITY: AT,
-        CPU_90_IDENTITY: AT + 2,
+        "up": AT,
+        "cpu_high": AT + 2,
     }
 
 
@@ -205,18 +260,15 @@ class _Raises(Check):
 
 
 def test_a_check_quarantined_while_it_warms_up_is_defined_too() -> None:
-    # The config lists it, so what the config lists must be there to read.
+    # A quarantine is a problem's lifecycle, not the name's: the check is in force.
     medium = MemoryMedium()
     with _start(medium) as store:
         store.append(SERIES, AT, 1.0)
     with _start(medium, _Raises("up", {"__name__": "up"}, 0.5), at=AT + 1) as store:
         assert [quarantined_check(q).identity for q in store.quarantined] == [UP_IDENTITY]
-        assert list(store.snapshot(1 << 40).definitions) == [UP_IDENTITY]
+        assert list(store.snapshot(1 << 40).definitions) == ["up"]
     kept = Kept.of(medium)
-    assert _events(kept.facts) == [
-        CheckDefined.of(UP, AT + 1),
-        _config(UP_IDENTITY, at=AT + 1),
-    ]
+    assert _events(kept.facts) == [CheckDefined.of(UP, AT + 1)]
 
 
 class _Told:
@@ -251,8 +303,8 @@ def test_a_deciding_projection_that_is_no_check_gets_no_definition() -> None:
     with _start(medium, _Told(), up()) as store:
         in_force = store.snapshot(1 << 40).definitions
     kept = Kept.of(medium)
-    assert _events(kept.facts) == [CheckDefined.of(UP, AT), _config("told@1", UP_IDENTITY)]
-    assert list(in_force) == [UP_IDENTITY]
+    assert _events(kept.facts) == [CheckDefined.of(UP, AT)]
+    assert list(in_force) == ["up"]
 
 
 class _Plain:
@@ -265,13 +317,31 @@ class _Plain:
         self.told.append(entry)
 
 
-def test_a_projection_is_told_of_a_definition_live_as_on_replay() -> None:
+def test_a_projection_is_told_of_definitions_and_removals_live_as_on_replay() -> None:
     medium = MemoryMedium()
+    _started(medium, up(), cpu(90.0))
     live, replayed = _Plain(), _Plain()
-    _started(medium, up(), live)
-    _started(medium, up(), replayed)
-    assert live.told == Kept.of(medium).facts
-    assert replayed.told == live.told
+    _started(medium, cpu(80.0), live, at=AT + 1)
+    _started(medium, cpu(80.0), replayed, at=AT + 2)
+    facts = Kept.of(medium).facts
+    assert [type(entry.event) for entry in facts] == [
+        CheckDefined,
+        CheckDefined,
+        CheckRemoved,
+        CheckDefined,
+    ]
+    assert live.told == facts  # the context each cites too
+    assert replayed.told == facts
+
+
+def test_a_running_check_is_not_told_of_definitions_and_removals() -> None:
+    """A check decides by samples. Were it told, one that keeps what it is told would change
+    by who else is defined."""
+    medium, told = MemoryMedium(), _Told()
+    _started(medium, up(), told)
+    again = _Told()
+    _started(medium, cpu(90.0), again, at=AT + 1)
+    assert (told.events, again.events) == ([], [])
 
 
 # --- a check that is refused ------------------------------------------------------------------
@@ -303,7 +373,7 @@ def test_a_check_ingest_would_not_accept_refuses_the_start_and_writes_nothing(
     assert files(medium) == before
     # The refusal was the check's alone: the log is as good as it was.
     with _start(medium, up(), at=AT + 2) as store:
-        assert list(store.snapshot(1 << 40).definitions) == [UP_IDENTITY]
+        assert list(store.snapshot(1 << 40).definitions) == ["up"]
 
 
 def test_a_check_ingest_would_not_accept_makes_no_log() -> None:
@@ -313,7 +383,7 @@ def test_a_check_ingest_would_not_accept_makes_no_log() -> None:
     assert files(medium) == {}
 
 
-# --- a log that has no definition, or one of another release ----------------------------------
+# --- a log of another release ------------------------------------------------------------------
 
 
 def _write(medium: Medium, *events: Any) -> None:
@@ -327,34 +397,6 @@ def _write(medium: Medium, *events: Any) -> None:
             log.audit([Audited(entry.lsn, entry.event)])
     finally:
         log.close()
-
-
-def test_a_log_whose_config_has_no_definitions_gets_them_and_no_second_config() -> None:
-    medium = MemoryMedium()
-    _write(medium, _config(CPU_90_IDENTITY, UP_IDENTITY))
-    with _start(medium, up(), cpu(90.0), at=AT + 1) as store:
-        in_force = store.snapshot(1 << 40).definitions
-    kept = Kept.of(medium)
-    assert _events(kept.facts) == [
-        _config(CPU_90_IDENTITY, UP_IDENTITY),
-        CheckDefined.of(CPU_90, AT + 1),
-        CheckDefined.of(UP, AT + 1),
-    ]
-    assert kept.audited == kept.facts
-    assert in_force == {CPU_90_IDENTITY: kept.facts[1], UP_IDENTITY: kept.facts[2]}
-    before = files(medium)
-    _started(medium, up(), cpu(90.0), at=AT + 2)
-    assert files(medium) == before
-
-
-def test_a_check_that_leaves_a_log_without_definitions_needs_none() -> None:
-    medium = MemoryMedium()
-    _write(medium, _config(CPU_90_IDENTITY, UP_IDENTITY))
-    _started(medium, up(), at=AT + 1)
-    assert _events(Kept.of(medium).facts)[1:] == [
-        CheckDefined.of(UP, AT + 1),
-        _config(UP_IDENTITY, at=AT + 1),
-    ]
 
 
 def _has_segments(medium: MemoryMedium, count: int) -> bool:
@@ -377,16 +419,24 @@ def test_a_definition_of_another_semantics_does_not_stand_for_the_check_of_the_c
     # An older release defined its `up` by rules nobody here knows. The config's `up` is
     # another check, though they share the name.
     medium = MemoryMedium()
-    _write(medium, CheckDefined.of(OTHER_SEMANTICS, AT), _config(OTHER_SEMANTICS_IDENTITY))
+    _write(medium, CheckDefined.of(OTHER_SEMANTICS, AT))
     with _start(medium, up(), at=AT + 1) as store:
         in_force = store.snapshot(1 << 40).definitions
     kept = Kept.of(medium)
-    assert _events(kept.facts)[2:] == [
-        CheckDefined.of(UP, AT + 1),
-        _config(UP_IDENTITY, at=AT + 1),
-    ]
-    assert in_force == {UP_IDENTITY: kept.facts[2]}
-    assert _events(kept.audited)[0] == CheckDefined.of(OTHER_SEMANTICS, AT)
+    assert _events(kept.facts)[1:] == [CheckDefined.of(UP, AT + 1)]
+    assert in_force == {"up": kept.facts[1]}
+    assert kept.audited[0] == (kept.facts[0].lsn, CheckDefined.of(OTHER_SEMANTICS, AT))
+
+
+def test_a_definition_of_semantics_nobody_implements_is_removed_like_any() -> None:
+    # The start needs none of its rules for that: its name, its version and its LSN.
+    medium = MemoryMedium()
+    _write(medium, CheckDefined.of(OTHER_SEMANTICS, AT))
+    _started(medium, at=AT + 1)
+    kept = Kept.of(medium)
+    [_, removal] = kept.facts
+    assert removal.event == _removed(OTHER_SEMANTICS_IDENTITY, AT + 1)
+    assert kept.in_force == {}
 
 
 def test_a_snapshot_with_a_definition_of_another_semantics_gives_way_to_the_check_of_the_config(
@@ -401,20 +451,17 @@ def test_a_snapshot_with_a_definition_of_another_semantics_gives_way_to_the_chec
         with _start(medium, up(), at=clock, segment_size=1_024) as store:
             _rolled(store, clock, lambda: len(segments(medium)) > 3)
     held = snapshot_of(medium, segments(medium)[-1]).definitions
-    assert {name: entry.event for name, entry in held.items()} == {
-        other_identity: CheckDefined.of(other, AT)
-    }
+    assert {name: entry.event for name, entry in held.items()} == {"up": CheckDefined.of(other, AT)}
+    assert held["up"].event.identity == other_identity
     clock.now += 1
     with _start(medium, up(), at=clock, segment_size=1_024) as store:
         in_force = store.snapshot(1 << 40).definitions
         _rolled(store, clock, lambda: len(segments(medium)) > 5)
     kept = Kept.of(medium)
-    *_, defined, applied = kept.facts
+    [defined] = kept.facts[1:]
     assert isinstance(defined.event, CheckDefined)
     assert defined.event.definition == UP
-    assert isinstance(applied.event, ConfigApplied)
-    assert applied.event.identities == (UP_IDENTITY,)
-    assert in_force == {UP_IDENTITY: defined}
+    assert in_force == {"up": defined}
     assert snapshot_of(medium, segments(medium)[-1]).definitions == in_force
 
 
@@ -427,70 +474,58 @@ def test_a_snapshot_holds_the_definitions_in_force_with_their_first_lsn() -> Non
         with _start(medium, up(), cpu(90.0), at=clock, segment_size=1_024) as store:
             more = len(segments(medium)) + 2
             _rolled(store, clock, partial(_has_segments, medium, more))
-    [cpu_defined, up_defined, _] = Kept.of(medium).facts
+    [cpu_defined, up_defined] = Kept.of(medium).facts
     assert up_defined.lsn == cpu_defined.lsn + CPU_RECORD  # each its own, of one start
     first, *later = segments(medium)
     assert len(later) >= 6
     assert snapshot_of(medium, first).definitions == {}
     for name in later:
         assert snapshot_of(medium, name).definitions == {
-            CPU_90_IDENTITY: cpu_defined,
-            UP_IDENTITY: up_defined,
+            "cpu_high": cpu_defined,
+            "up": up_defined,
         }, name
 
 
-def test_a_snapshot_leaves_out_a_definition_no_config_lists_yet() -> None:
-    # Its config was never written: a crash, and the next start had no such check.
-    medium, clock = MemoryMedium(), Clock(AT)
-    _write(medium, CheckDefined.of(CPU_90, AT))
-    with _start(medium, up(), at=clock, segment_size=1_024) as store:
-        assert list(store.snapshot(1 << 40).definitions) == [UP_IDENTITY]
-        _rolled(store, clock, lambda: len(segments(medium)) > 1)
-    assert list(snapshot_of(medium, segments(medium)[-1]).definitions) == [UP_IDENTITY]
-
-
-def test_a_definition_lost_at_a_roll_is_written_again_and_outlives_retention() -> None:
-    # `up` runs. A start that adds `cpu_high` dies after its definition, the operator takes
-    # the check back, the log rolls, and the check comes after all. The lone record is still
-    # in the hot tail, but no snapshot holds it, so it would go with its segment and leave a
-    # config that lists what nothing defines.
+def test_a_definition_alone_is_in_force_over_rolls_and_retention() -> None:
+    """A crash after a definition and before anything else, then the same config: nothing is
+    left to write, wherever the log rolls and whatever retention deletes."""
     medium, clock = MemoryMedium(), Clock(AT)
     options: dict[str, Any] = {"segment_size": 512, "retention": Retention(5_000)}
-    _started(medium, up(), **options)
-    medium.fail_after(3)  # the definition in the log and in the audit, then the config
-    with pytest.raises(SimulatedCrash):
-        _start(medium, up(), cpu(90.0), at=AT + 1, **options)
-    medium = medium.crash()
-    lone = Kept.of(medium).facts[-1]
-    assert lone.event == CheckDefined.of(CPU_90, AT + 1)
+    _write(medium, CheckDefined.of(CPU_90, AT))
+    [lone] = Kept.of(medium).facts
     before = files(medium)
-    with _start(medium, up(), at=clock, **options) as store:
-        assert files(medium) == before  # its config is the one in force
-        _rolled(store, clock, partial(_has_segments, medium, 2))
-    assert lone in Kept.of(medium).facts
-    clock.now += 1
-    with _start(medium, up(), cpu(90.0), at=clock, **options) as store:
-        [*_, again, applied] = Kept.of(medium).facts
-        assert again.event == CheckDefined.of(CPU_90, clock.now)
-        assert applied.event == _config(CPU_90_IDENTITY, UP_IDENTITY, at=clock.now)
-        live = store.snapshot(1 << 40).definitions
-        assert live[CPU_90_IDENTITY] == again
-        with _start(copied(medium), up(), cpu(90.0), at=clock, **options) as restarted:
-            assert restarted.snapshot(1 << 40).definitions == live
-        active = segments(medium)[-1]
+    with _start(medium, cpu(90.0), at=clock, **options) as store:
+        assert files(medium) == before
         _rolled(store, clock, lambda: not Kept.of(medium).facts)
-    later = [name for name in segments(medium) if name > active]
-    assert later
-    for name in later:
-        assert snapshot_of(medium, name).definitions == live, name
+        assert store.snapshot(1 << 40).definitions == {"cpu_high": lone}
+    for name in segments(medium):
+        assert snapshot_of(medium, name).definitions == {"cpu_high": lone}, name
     verify_log(medium, None)
+
+
+def test_a_definition_alone_whose_check_is_not_asked_for_is_removed() -> None:
+    # Its config was never seen through: a crash, and the next start has no such check. The
+    # definition was in force from its record on, so its end is a fact like any other.
+    medium, clock = MemoryMedium(), Clock(AT)
+    _write(medium, CheckDefined.of(CPU_90, AT))
+    clock.now += 1
+    with _start(medium, up(), at=clock, segment_size=1_024) as store:
+        assert list(store.snapshot(1 << 40).definitions) == ["up"]
+        _rolled(store, clock, lambda: len(segments(medium)) > 1)
+    kept = Kept.of(medium)
+    assert _events(kept.facts) == [
+        CheckDefined.of(CPU_90, AT),
+        _removed(CPU_90_IDENTITY, AT + 1),
+        CheckDefined.of(UP, AT + 1),
+    ]
+    assert kept.facts[1].context == (kept.facts[0].lsn,)
+    assert list(snapshot_of(medium, segments(medium)[-1]).definitions) == ["up"]
 
 
 @pytest.mark.parametrize("changed", [False, True], ids=["as defined", "changed before the roll"])
 def test_a_restart_takes_each_definition_from_one_place(*, changed: bool) -> None:
     # The hot tail begins with a closed segment, whose records a restart reads, and the
-    # snapshot after it says what they came to. Counting both would bring back what the
-    # config dropped, or hold a record twice.
+    # snapshot after it says what they came to. Counting both would define a check twice.
     medium, clock = MemoryMedium(), Clock(AT)
     _started(medium, up(), cpu(90.0))
     checks = [up(), cpu(80.0 if changed else 90.0)]
@@ -498,10 +533,8 @@ def test_a_restart_takes_each_definition_from_one_place(*, changed: bool) -> Non
         _rolled(store, clock, partial(_has_segments, medium, 2))
         live = store.snapshot(1 << 40)
     facts = Kept.of(medium).facts
-    # By hand: `cpu_high`, `up`, the config, and after the change `cpu_high` and its config.
-    expected = {(CPU_80_IDENTITY if changed else CPU_90_IDENTITY): facts[3 if changed else 0]}
-    expected[UP_IDENTITY] = facts[1]
-    assert live.definitions == expected
+    # By hand: `cpu_high`, `up`, and after the change `cpu_high`.
+    assert live.definitions == {"cpu_high": facts[2 if changed else 0], "up": facts[1]}
     before = files(medium)
     with _start(medium, *checks, at=clock, segment_size=128) as store:
         assert store.snapshot(1 << 40) == live
@@ -509,11 +542,11 @@ def test_a_restart_takes_each_definition_from_one_place(*, changed: bool) -> Non
     clock.now += 1
     # Asked for again, a definition that was dropped is written again though its record is read.
     with _start(medium, up(), cpu(90.0), at=clock) as store:
-        held = store.snapshot(1 << 40).definitions[CPU_90_IDENTITY]
+        held = store.snapshot(1 << 40).definitions["cpu_high"]
     assert held.event.at == (clock.now if changed else AT)
 
 
-def test_a_start_never_rolls_between_a_definition_and_its_config() -> None:
+def test_a_start_never_rolls_among_the_facts_it_writes() -> None:
     # Each write here is over the size of a segment, and so is what the log held before.
     medium = MemoryMedium()
     for step, checks in enumerate([[up()], [up(), cpu(90.0)], [up(), cpu(80.0)]]):
@@ -527,8 +560,11 @@ def test_a_start_never_rolls_between_a_definition_and_its_config() -> None:
     _started(medium, up(), cpu(90.0), at=clock.now, segment_size=1)
     assert segments(medium) == before
     kept = Kept.of(medium)
-    assert [entry.lsn >= kept.heads[-1] for entry in kept.facts[-3:]] == [True] * 3
-    assert kept.undefined == []
+    assert [entry.lsn >= kept.heads[-1] for entry in kept.facts[-2:]] == [True] * 2
+    assert _events(kept.facts[-2:]) == [
+        CheckDefined.of(CPU_90, clock.now),
+        CheckDefined.of(UP, clock.now),
+    ]
 
 
 def _past_retention() -> tuple[MemoryMedium, Clock, Recorded[Any], dict[str, Any]]:
@@ -537,20 +573,20 @@ def _past_retention() -> tuple[MemoryMedium, Clock, Recorded[Any], dict[str, Any
     medium, clock = MemoryMedium(), Clock(AT)
     options: dict[str, Any] = {"segment_size": 1_024, "retention": Retention(5_000)}
     with _start(medium, up(), at=clock, **options) as store:
-        [defined, _] = Kept.of(medium).facts
+        [defined] = Kept.of(medium).facts
         _rolled(store, clock, lambda: not Kept.of(medium).facts)
-        assert store.snapshot(1 << 40).definitions == {UP_IDENTITY: defined}
+        assert store.snapshot(1 << 40).definitions == {"up": defined}
     return medium, clock, defined, options
 
 
 def test_a_definition_older_than_retention_is_still_in_force() -> None:
     medium, clock, defined, options = _past_retention()
     kept = Kept.of(medium)
-    assert kept.first.definitions == {UP_IDENTITY: defined}
-    assert kept.audited[0] == defined
+    assert kept.first.definitions == {"up": defined}
+    assert kept.audited == [(defined.lsn, defined.event)]
     before = files(medium)
     with _start(medium, up(), at=clock, **options) as store:
-        assert store.snapshot(1 << 40).definitions == {UP_IDENTITY: defined}
+        assert store.snapshot(1 << 40).definitions == {"up": defined}
     assert files(medium) == before
 
 
@@ -559,21 +595,21 @@ def test_a_check_removed_and_defined_again_after_its_definition_went_with_retent
     _started(medium, at=clock.now + 1, **options)
     clock.now += 2
     with _start(medium, up(), at=clock, **options) as store:
-        [_, again, _] = Kept.of(medium).facts
-        assert store.snapshot(1 << 40).definitions == {UP_IDENTITY: again}
+        [removal, again] = Kept.of(medium).facts
+        assert store.snapshot(1 << 40).definitions == {"up": again}
         active = segments(medium)[-1]
         _rolled(store, clock, lambda: segments(medium)[-1] != active)
     kept = Kept.of(medium)
     assert _events(kept.facts) == [
-        _config(at=again.event.at - 1),
+        _removed(UP_IDENTITY, again.event.at - 1),
         CheckDefined.of(UP, again.event.at),
-        _config(UP_IDENTITY, at=again.event.at),
     ]
-    assert snapshot_of(medium, segments(medium)[-1]).definitions == {UP_IDENTITY: again}
-    assert [entry for entry in kept.audited if isinstance(entry.event, CheckDefined)] == [
-        defined,
-        again,
-    ]
+    # It cites what no segment has any more.
+    assert removal.context == (defined.lsn,)
+    assert defined.lsn < kept.first.lsn
+    assert snapshot_of(medium, segments(medium)[-1]).definitions == {"up": again}
+    assert kept.audited == [(defined.lsn, defined.event), *kept.said]
+    assert verify_log(medium, None).beyond_retention != ()
 
 
 # --- what it costs ----------------------------------------------------------------------------
@@ -596,13 +632,14 @@ def parsed(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
     return given
 
 
-# Of one definition. A first start: once to see that it may be written, twice to make the
-# fact, which reads its name and then checks itself. The next start: that once, and twice
-# for each reading of the fact, of which the log has two (the pass that looks for
+# Of one definition. A first start: once to see that it may be written before there is a log,
+# twice to make the fact, which reads its name and then checks itself, and once by `define`,
+# which writes none that is refused. The next start: that once, twice for the fact `define`
+# makes to find that it is in force, and twice for each reading of the fact, of which the log has two (the pass that looks for
 # quarantines, then the replay) and the audit one; a log that has rolled gives it by its
 # snapshots, read three times in all. Fewer is better, so these are ceilings.
 @pytest.mark.parametrize(
-    ("rolled", "first", "following"), [(False, 3, 7), (True, 3, 9)], ids=["one-segment", "rolled"]
+    ("rolled", "first", "following"), [(False, 4, 9), (True, 4, 11)], ids=["one-segment", "rolled"]
 )
 def test_a_start_parses_each_definition_a_fixed_number_of_times(
     parsed: list[bytes], first: int, following: int, *, rolled: bool
@@ -655,7 +692,6 @@ def test_each_of_300_checks_is_defined_over_two_rolls_and_a_restart() -> None:
     assert snapshot_of(medium, segments(medium)[-1]).definitions == live
     kept = Kept.of(medium)
     assert kept.in_force == kept.in_force_by_audit == live
-    assert kept.undefined == []
     verify_log(medium, None)
 
 

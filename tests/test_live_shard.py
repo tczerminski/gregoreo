@@ -502,9 +502,7 @@ def test_a_transient_io_error_never_stops_query(tmp_path: Path, ticks: int, erro
     ):
         cache = SeriesCache(LogFollower(series_medium))
         cache.poll()
-        live = LiveShard(
-            Explorer(DefinedOnly(AuditFollower(audit_medium), shard_config(hot()))), cache
-        )
+        live = LiveShard(DefinedOnly(AuditFollower(audit_medium), shard_config(hot())), cache)
         live.tick()
         with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
             opened = store.append(B, 2_000, 0.99)
@@ -546,9 +544,7 @@ def test_a_chart_says_the_last_series_poll_failed_while_it_is_in_doubt(tmp_path:
     ):
         cache = SeriesCache(LogFollower(series_medium))
         cache.poll()
-        live = LiveShard(
-            Explorer(DefinedOnly(AuditFollower(audit_medium), shard_config(hot()))), cache
-        )
+        live = LiveShard(DefinedOnly(AuditFollower(audit_medium), shard_config(hot())), cache)
         live.tick()
         with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
             opened = store.append(B, 2_000, 0.99)

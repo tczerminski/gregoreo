@@ -34,7 +34,11 @@ from gregoreo.query.application import fragments
 from gregoreo.query.application.fragments import delta_fragments, page_renderers
 from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.page_parts import PAGE_ROWS
-from tests.audit_entries import config, fold, leader
+from tests.audit_entries import (
+    fold,
+    leader,
+    running,
+)
 from tests.board_tools import tree
 from tests.delivering import Receiver, Unreachable
 from tests.explain_store import TEMP, WALL, A, B, Receipts, Switch, hot, warm
@@ -130,7 +134,7 @@ def test_the_timeline_trim_deletes_each_row_by_its_own_id(monkeypatch: pytest.Mo
     and the page patched by it is the fresh render. (The shard timeline
     lists one fact per LSN, so this pins the rule, not a collision.)"""
     monkeypatch.setattr(fragments, "PAGE_ROWS", 3)
-    entries: tuple[AuditEntry, ...] = (config(1, "cpu@v1"), *(leader(lsn) for lsn in range(2, 7)))
+    entries: tuple[AuditEntry, ...] = (running(1), *(leader(lsn) for lsn in range(2, 7)))
     before = fold(*entries[:4])
     drawn = [
         n.attrs["id"]

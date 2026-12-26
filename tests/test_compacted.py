@@ -21,9 +21,9 @@ from hypothesis import strategies as st
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    ConfigApplied,
     Delivered,
     Delivery,
+    DeliveryRestored,
     DomainEvent,
     DropReason,
     ErrorValue,
@@ -190,7 +190,7 @@ _LEADER_EVENTS = st.builds(
     _VALUES,
 )
 _FACTS = st.one_of(
-    st.builds(lambda sha, at: ConfigApplied(sha, ("a@1", "b@2"), at), _TEXT, st.integers(0, 99)),
+    st.builds(DeliveryRestored, st.integers(0, 99)),
     st.builds(
         lambda start, at: RetentionForced(start, start + 10, "max_disk_bytes", at),
         st.integers(0, 99),
@@ -288,7 +288,7 @@ def test_floats_survive() -> None:
 
 
 def test_a_segment_without_samples() -> None:
-    records = closed_segment([ConfigApplied("", ("a@1",), 3), RetentionForced(0, 9, "x", 4)])
+    records = closed_segment([DeliveryRestored(3), RetentionForced(0, 9, "x", 4)])
     col = _compacted(records)
     assert list(expand(col)) == records
     assert _of(col, RecordType.COL_BLOCK) == []
@@ -450,7 +450,7 @@ def test_streams_fill_their_records() -> None:
     assert len(index) > 1
     assert zstd.decompress(b"".join(index)) == compacted.encode_index(read_index(col).blocks)
     # An empty stream has no record at all: a segment without samples has no index.
-    col = _compacted(closed_segment([ConfigApplied("", ("a@1",), 3)]))
+    col = _compacted(closed_segment([DeliveryRestored(3)]))
     assert _of(col, RecordType.COL_INDEX) == []
 
 
@@ -1255,7 +1255,7 @@ DECIDED_STEPS = [
         sample_events(1, 1_000, 1.0),
         [*sample_events(1, 1_010, 2.0), _entered(1, "cpu_high", _V2)],
     ],
-    ConfigApplied("sha", ("a@1",), 5),
+    DeliveryRestored(5),
     [sample_events(0, 1_020, 3.0), [*sample_events(0, 1_030, 4.0), _fired(0, "zz")]],
 ]
 
@@ -1369,7 +1369,7 @@ def test_a_col_refuses_a_decision_caused_before_the_log_s_start() -> None:
 # one side: too low refuses the first, too high accepts the second. Which
 # decision is forged picks what the LSN must have counted before it: the
 # first rides after a definition and its sample in one record; the last
-# comes after a whole non-EVENTS record (ConfigApplied) and a sample.
+# comes after a whole non-EVENTS record (DeliveryRestored) and a sample.
 
 
 def _back_forged(

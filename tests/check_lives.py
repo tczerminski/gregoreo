@@ -1,23 +1,21 @@
-"""A shard whose checks are defined, defined otherwise and removed, written in either of the
-two forms a log may say it in.
+"""A shard whose checks are defined, defined otherwise and removed, written in either of two ways:
 
-- WITH_A_CONFIG: by a real store that is started again for each change. A start writes the
-  definitions that are new to the log, then the config that lists every check: what went is
-  said by a name that the config leaves out.
-- ALONE: a definition and a removal are each a fact that says it all, and there is no config.
-  `ingest` does not write this form, so these logs are by hand: the real log and audit writers
-  and their encoders, and a model of the alerts that is no code of gregoreo's.
+- BY_INGEST: by a real store that is started again for each change, with the checks it is to
+  have.
+- BY_HAND: the real log and audit writers and their encoders, and a model of the alerts that is
+  no code of gregoreo's.
 
-The facts of the two are the same but for their LSNs, so a page or an answer must say the same
-of both. What a test expects is in thresholds, values and minutes; the LSNs and the identities
-come from the log itself (`Shard.written`, `Shard.identity`), never from a page.
+Both write the same facts, decisions and audit (tests/test_check_lives.py holds it), so the
+model is the oracle of `ingest`, and a page must say the same of both. What a test expects is in
+thresholds, values and minutes; the LSNs and the identities come from the log itself
+(`Shard.written`, `Shard.identity`), never from a page.
 
 The model: a check fires for a host while the host's last value is above the threshold. No
 debounce, one series a host.
 """
 
 from collections.abc import Iterator, Sequence
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
@@ -39,7 +37,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.facts.domain.audit import Audited, CheckDefinedEntry, DecidingSample
+from gregoreo.facts.domain.audit import Audited, DecidingSample
 from gregoreo.facts.domain.checks import Check, canonical
 from gregoreo.facts.domain.checks.base import Alert, AlertTransition, Cause, CheckClosing
 from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
@@ -48,20 +46,17 @@ from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted
-from gregoreo.facts.infrastructure.audit_codec import write_records
-from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.segments import base_of
-from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.board_tools import Node
+from tests.definitions_in_force import InForce
 from tests.explain_store import WALL, Receipts
-from tests.stores import audit_writes, disk_events, open_disk_store, read_segment
+from tests.stores import disk_events, open_disk_store, read_segment
 
-type Form = Literal["with a config", "alone"]
+type Form = Literal["by ingest", "by hand"]
 
-FORMS: tuple[Form, ...] = ("with a config", "alone")
-"""Both forms. Once `ingest` writes no config, the first is no log's, and goes from here."""
+FORMS: tuple[Form, ...] = ("by ingest", "by hand")
 forms = pytest.mark.parametrize("form", FORMS)
 
 MINUTE = 60_000
@@ -83,13 +78,13 @@ class Shard:
         self.thresholds: dict[str, float] = {}
         self.minute = 0
         self.now = WALL
-        # Whether ALONE writes that the receiver was told; WITH_A_CONFIG always does.
+        # Whether BY_HAND writes that the receiver was told; BY_INGEST always does.
         self.delivers = True
         self._values: dict[str, float] = {}
         # The minute of each host's last sample.
         self._last: dict[str, int] = {}
-        # What the hand of ALONE knows of what it wrote.
-        self._definition: dict[str, int] = {}
+        # What the hand of BY_HAND knows of what it wrote.
+        self._definitions = InForce()
         self._firing: dict[str, set[str]] = {}
         self._ids: dict[str, SeriesId] = {}
         self._newest: dict[SeriesId, tuple[Sample, int]] = {}
@@ -112,8 +107,8 @@ class Shard:
             self._remove_alone(check)
 
     def remove_old(self, name: str, threshold: float) -> None:
-        """A removal that names a version before the one that runs. Of ALONE only."""
-        assert self.form == "alone"
+        """A removal that names a version before the one that runs. By hand only."""
+        assert self.form == "by hand"
         self.now += MINUTE
         old = check_of(name, threshold)
         [cited] = [lsn for identity, lsn, _ in self.written(name) if identity == old.identity]
@@ -122,7 +117,7 @@ class Shard:
             log.audit([Audited(at.lsn, at.event) for at in log.append(fact, context=(cited,))])
 
     def samples(self, *values: float, host: str = "a") -> None:
-        if self.form == "with a config":
+        if self.form == "by ingest":
             with self._store() as store:
                 for value in values:
                     self.minute += 1
@@ -136,8 +131,8 @@ class Shard:
                 self._values[host] = value
 
     def batch(self, *values: float) -> None:
-        """`samples` of host a, all in one record of the log. Of WITH_A_CONFIG only."""
-        assert self.form == "with a config"
+        """`samples` of host a, all in one record of the log. By `ingest` only."""
+        assert self.form == "by ingest"
         first, self.minute = self.minute + 1, self.minute + len(values)
         with self._store() as store:
             store.append_batch(
@@ -147,13 +142,13 @@ class Shard:
 
     def quarantine(self, name: str, on: str | None = None) -> None:
         """The check raised on its definition's own record, so on no sample, or on the last
-        sample of host `on`. Of ALONE only."""
-        assert self.form == "alone"
+        sample of host `on`. By hand only."""
+        assert self.form == "by hand"
         self.now += MINUTE
         error = ErrorValue("ZeroDivisionError", "float division by zero")
         identity = check_of(name, self.thresholds[name]).identity
         with self._log() as log:
-            failed, cause = self._definition[name], None
+            failed, cause = self._definitions.held[name].lsn, None
             if on is not None:
                 sample, failed = self._newest[self._id(on)]
                 labels = Labels.of(_series(on))
@@ -163,7 +158,7 @@ class Shard:
 
     def roll(self) -> None:
         """The segment ends. A check that is defined later sees the samples of the last two."""
-        if self.form == "with a config":
+        if self.form == "by ingest":
             with self._store(segment_size=1) as store:
                 store.roll_and_retain()
             return
@@ -174,10 +169,9 @@ class Shard:
                 """What a store writes of its series: the newest time of each, and its newest
                 sample while a segment holds it. A reader learns from it what is before the
                 segment. Not here are the parts that only a start of `ingest` reads (the checks'
-                states, the open alerts, the problems), and the definitions: a snapshot holds
-                those that its config lists, and ALONE has no config."""
+                states, the open alerts, the problems)."""
                 return replace(
-                    empty_snapshot(lsn),
+                    self._definitions.snapshot(lsn),
                     last_timestamps={
                         i: sample.timestamp for i, (sample, _) in self._newest.items()
                     },
@@ -239,15 +233,15 @@ class Shard:
         )
 
     def _restarted(self) -> bool:
-        """Whether a start wrote the change (WITH_A_CONFIG)."""
+        """Whether a start wrote the change (BY_INGEST)."""
         self.now += MINUTE
-        if self.form == "alone":
+        if self.form == "by hand":
             return False
         with self._store():
             pass
         return True
 
-    # By hand: the facts alone.
+    # By hand.
 
     @contextmanager
     def _log(self, segment_size: int = 1 << 20) -> Iterator[LogWriter]:
@@ -295,13 +289,14 @@ class Shard:
                 told.append(self._told(name, FIRING))
             log.audit(entries)
             self._report(log, told)
-        self._definition[check.name] = at.lsn
+        self._definitions.met(at)
         self._firing[check.name] = firing
 
     def _remove_alone(self, check: Check) -> None:
         with self._log() as log:
             fact = CheckRemoved(check.name, check.version, self.now)
-            [at] = log.append(fact, context=(self._definition[check.name],))
+            [at] = log.append(fact, context=(self._definitions.held[check.name].lsn,))
+            self._definitions.met(at)
             log.audit([Audited(at.lsn, at.event)])
             name = NotificationName(check.name, check.version, None, at.lsn)
             self._report(log, [self._told(name, OK)])
@@ -356,27 +351,6 @@ class Shard:
     def _report(self, log: LogWriter, told: Sequence[Delivery]) -> None:
         if told and self.delivers:
             log.audit([Audited(e.lsn, e.event) for e in log.append(Delivered(tuple(told)))])
-
-
-def unrecorded(data: Path, identity: str) -> None:
-    """Takes the definition of `identity` out of the audit, as one that began after it. The
-    rest is as `ingest` wrote it, and an audit that `AuditScanner` accepts."""
-    writes = list(audit_writes(data).values())
-    with DiskMedium(data) as medium, closing(medium.open(AUDIT)) as audit:
-        _, kind, header = next(iter(audit.recover()))
-    with DiskMedium(data) as medium:
-        medium.delete(AUDIT)
-    with DiskMedium(data) as medium, closing(medium.open(AUDIT)) as audit:
-        assert list(audit.recover()) == []
-        audit.append(kind, header)
-        for write in writes:
-            kept = [
-                entry
-                for entry in write
-                if not isinstance(entry, CheckDefinedEntry) or entry.defined.identity != identity
-            ]
-            for payload in write_records(kept) if kept else ():
-                audit.append(RecordType.AUDIT, payload)
 
 
 def rows_of(section: Node) -> list[str]:

@@ -13,7 +13,7 @@ from typing import override
 import pytest
 
 from gregoreo.facts.domain import (
-    ConfigApplied,
+    CheckDefined,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -145,7 +145,7 @@ def test_a_changed_config_on_an_existing_directory_recovers_like_memory(tmp_path
     # A restart with new checks and another segment_size, on
     # a data directory that already holds a log. The same runs on the model
     # and on disk end with the same events at the same LSNs and the same
-    # segments: a ConfigApplied for the new checks, and the new size taking
+    # segments: a CheckDefined for the new check, and the new size taking
     # effect at the next roll.
     def first() -> Config:
         return _config(Check("cpu_high", CPU, 0.9), segment_size=4096)
@@ -174,8 +174,8 @@ def test_a_changed_config_on_an_existing_directory_recovers_like_memory(tmp_path
     expected = memory_events(memory)
     got = disk_events(tmp_path)
     assert [(r.lsn, r.event) for r in got] == [(r.lsn, r.event) for r in expected]
-    applied = [r.event for r in got if isinstance(r.event, ConfigApplied)]
-    assert [len(a.identities) for a in applied] == [1, 2]
+    defined = [r.event.check for r in got if isinstance(r.event, CheckDefined)]
+    assert defined == ["cpu_high", "cpu_very_high"]
 
 
 # --- every setting reaches the store, through both roots, with and without a clock ---
@@ -314,7 +314,7 @@ def test_a_root_forwards_the_clock(root: Root) -> None:
     seen, config = Seen(), _config(Check("cpu_high", CPU, 0.9))
     with root(MemoryMedium(), config, Clock(NOW), projections=[seen]):
         pass
-    assert [e.at for e in seen.events if isinstance(e, ConfigApplied)] == [NOW]
+    assert [e.at for e in seen.events if isinstance(e, CheckDefined)] == [NOW]
 
 
 # --- a start that is refused closes the log's files -------------------------------
