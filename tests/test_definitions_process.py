@@ -1,0 +1,485 @@
+"""The definitions of the checks through real processes: `ingest` is started again and again
+with another config, and killed on the way; `query`, `explain` and `verify` are given the data
+directory alone (docs/adr/0085).
+
+What is expected is written by hand: the facts that each start adds to the log, and the
+identities (tests/check_facts.py). At every stop of `ingest`, by a signal or by a kill,
+`verify` finds nothing wrong, and no config is in the log before the definitions of
+the checks it lists.
+"""
+
+import itertools
+import json
+import random
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from gregoreo.facts.domain import ConfigApplied
+from gregoreo.facts.domain.audit import TransitionEntry
+from gregoreo.facts.domain.checks.definition import CheckDefined
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.verify import verify_log
+from tests.background import in_background
+from tests.check_facts import CPU_80_IDENTITY, CPU_90_IDENTITY, UP_IDENTITY
+from tests.definitions_kept import Fact, Kept
+from tests.ingest_process import GREGOREO, ROOT, IngestProcess, series, write
+from tests.port_client import socket_directory
+from tests.proc import until
+from tests.shard_processes import CHECK, ShardProcesses
+from tests.stores import holds
+from tests.test_processes_killed import PER_REQUEST, Sender
+from tests.test_query_http import get, get_json
+
+type File = dict[str, Any]
+
+UP: File = {"type": "threshold", "name": "up", "matcher": {"__name__": "up"}, "threshold": 0.5}
+CPU_90: File = {
+    "type": "threshold",
+    "name": "cpu_high",
+    "matcher": {"job": "api"},
+    "threshold": 90.0,
+    "debounce": "10s",
+}
+CPU_80 = CPU_90 | {"threshold": 80.0}
+MEM: File = {
+    "type": "threshold",
+    "name": "mem",
+    "matcher": {"job": "api", "__name__": "mem"},
+    "threshold": 0.5,
+}
+# `printf … | shasum -a 256 | cut -c1-16` of its canonical definition, 159 bytes:
+# {"debounce":null,"matcher":{"__name__":"mem","job":"api"},"max_gap":null,"name":"mem",
+# "resolve_debounce":null,"semantics":1,"threshold":0.5,"type":"threshold"}
+MEM_IDENTITY = "mem@d4c8bccb4786dd3c"
+
+
+def configure(config: Path, *checks: File) -> None:
+    directory = config / "checks"
+    for path in directory.iterdir():
+        path.unlink()
+    for check in checks:
+        (directory / f"{check['name']}.json").write_text(json.dumps(check))
+
+
+def gregoreo(command: str, *arguments: object) -> str:
+    """What a command that reads the data directory prints; it must have nothing to say
+    against it."""
+    ran = subprocess.run(
+        [*GREGOREO, command, *map(str, arguments)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert (ran.returncode, ran.stderr) == (0, "")
+    return ran.stdout
+
+
+def kept(data: Path) -> Kept:
+    """The log and the audit as they are, read from a copy: a reading ends a torn tail."""
+    with socket_directory() as directory:
+        shutil.copytree(data, directory / "copy")
+        with DiskMedium(directory / "copy", base_of) as medium:
+            return Kept.of(medium)
+
+
+def send_cpu(gateway: str, timestamp: int, value: float) -> None:
+    """A sample that `CPU_90` and `CPU_80` watch, sent until `ingest` has it."""
+    batch = [series({"__name__": "cpu", "job": "api"}, timestamp, value)]
+    until(lambda: write(gateway, batch) == 204, "a 204")
+
+
+def dying(config: Path, data: Path, socket: Path, moment: str, call: int) -> IngestProcess:
+    """An `ingest` (tests/dying_ingest.py) that is dead, or serves as it made fewer calls."""
+    command = (sys.executable, "-m", "tests.dying_ingest", moment, str(call))
+    started = IngestProcess(config, data, socket, wait=False, command=command)
+    until(
+        lambda: started.address is not None or started.proc.poll() is not None,
+        "ingest to serve or to die",
+    )
+    return started
+
+
+def told(facts: Sequence[Fact]) -> list[str | tuple[str, ...]]:
+    """Each definition by its identity, each config by the identities it lists."""
+    return [
+        entry.event.identity if holds(entry, CheckDefined) else entry.event.identities
+        for entry in facts
+    ]
+
+
+def verified(data: Path) -> Kept:
+    """The data directory of an `ingest` that does not run: `verify` is content, and each
+    config comes after the definitions of its checks."""
+    with DiskMedium(data, base_of, read_only=True) as medium:
+        verify_log(medium, None)
+    found = kept(data)
+    assert found.undefined == []
+    return found
+
+
+@pytest.fixture
+def directory() -> Iterator[Path]:
+    with socket_directory() as made:
+        yield made
+
+
+# --- a config changed, and changed back -----------------------------------------------------
+
+
+@pytest.mark.process
+def test_each_alert_is_told_by_the_rule_it_was_decided_by_whatever_ran_since(
+    tmp_path: Path, directory: Path
+) -> None:
+    """One `query` runs all along. What it answers is what one started at the end answers."""
+    shard = ShardProcesses(tmp_path, directory, ["gateway", "query"])
+    clock = itertools.count(int(time.time() * 1000) - 600_000, 10_000)
+    query = f"http://{shard.processes['query'].listening()}"
+    gateway = f"http://{shard.processes['gateway'].listening()}"
+    # What each start is given, what it adds to the log, and the identity then in force.
+    steps: list[tuple[list[File], list[str | tuple[str, ...]], str | None]] = [
+        (
+            [UP, CPU_90],
+            [CPU_90_IDENTITY, UP_IDENTITY, (CPU_90_IDENTITY, UP_IDENTITY)],
+            CPU_90_IDENTITY,
+        ),
+        ([UP, CPU_80], [CPU_80_IDENTITY, (CPU_80_IDENTITY, UP_IDENTITY)], CPU_80_IDENTITY),
+        ([UP], [(UP_IDENTITY,)], None),
+        (
+            [CPU_90, MEM, UP],
+            [
+                CPU_90_IDENTITY,
+                MEM_IDENTITY,
+                (CPU_90_IDENTITY, MEM_IDENTITY, UP_IDENTITY),
+            ],
+            CPU_90_IDENTITY,
+        ),
+        ([CPU_90, MEM, UP], [], CPU_90_IDENTITY),
+    ]
+    rules = {CPU_90_IDENTITY: 90.0, CPU_80_IDENTITY: 80.0}
+    try:
+        expected: list[str | tuple[str, ...]] = []
+        opened: list[str] = []  # the identity that opened each alert, the oldest first
+        known: set[str] = set()
+        for checks, added, live in steps:
+            configure(shard.config, *checks)
+            shard.start("ingest")
+            shard.processes["ingest"].listening()
+            for value in (95.0, 95.0, 10.0):  # it fires after 10 s, and resolves at once
+                send_cpu(gateway, next(clock), value)
+            expected += added
+            known |= {one for one in added if isinstance(one, str)} & rules.keys()
+            opened += [live] if live else []
+
+            def answered(url: str = query) -> dict[str, Any]:
+                return get_json(url, "/api/checks/cpu_high")[1]
+
+            def seen(count: int = len(opened), live: str | None = live) -> bool:
+                its = answered()
+                closed = [one for one in its.get("episodes", []) if one["closed"]]
+                return len(closed) == count and its["live_identity"] == live
+
+            until(seen, "query to show the alert and the check in force")
+            answer = answered()
+            assert {
+                identity: entry["definition"]["threshold"]
+                for identity, entry in answer["definitions"].items()
+            } == {identity: rules[identity] for identity in known}
+            episodes = answer["episodes"][::-1]
+            assert [one["opened"]["identity"] for one in episodes] == opened
+            shard.stop("ingest")
+            gregoreo("verify", "--data", shard.data, "--config", shard.config)
+            found = verified(shard.data)
+            assert told(found.facts) == told(found.audited) == expected
+            assert found.in_force == found.in_force_by_audit
+
+            for one, identity in zip(episodes, opened, strict=True):
+                key, lsn = one["group_key"], one["opened"]["lsn"]
+                evidence = get_json(query, f"/api/alerts/cpu_high/{key}/{lsn}")[1]
+                rule = evidence["definitions"][identity]["definition"]
+                assert (rule["name"], rule["threshold"]) == ("cpu_high", rules[identity])
+                where = ("cpu_high", "--data", shard.data, "--group", key, "--opened", lsn)
+                assert json.loads(gregoreo("explain", *where, "--json")) == evidence
+                [under, *_] = [
+                    line.strip()
+                    for line in gregoreo("explain", *where).splitlines()
+                    if line.strip().startswith("under ")
+                ]
+                assert under.startswith(f"under {identity}: ")
+                assert f'"threshold": {rules[identity]}' in under
+
+        # Another process, so another order of its sets: the pages are the same bytes.
+        paths = ("/checks/cpu_high", "/checks/mem", "/api/checks/cpu_high", "/api/checks/mem")
+        before = {path: get(query, path)[2] for path in paths}
+        assert b"__name__" in before["/checks/mem"]
+        shard.stop("query")
+        shard.start("query")
+        fresh = f"http://{shard.processes['query'].listening()}"
+        end = json.loads(before["/api/checks/mem"])["lsn"]
+        until(lambda: get_json(fresh, "/api/shard")[1]["lsn"] == end, "query to read the audit")
+        assert {path: get(fresh, path)[2] for path in paths} == before
+    finally:
+        shard.close()
+
+
+# --- killed inside a start ------------------------------------------------------------------
+
+
+@pytest.mark.process
+@pytest.mark.parametrize(
+    ("moment", "fresh"),
+    [("whole", True), ("whole", False), ("half", False)],
+    ids=["a first start", "a changed config", "a changed config, half a write"],
+)
+def test_an_ingest_killed_at_any_call_of_a_defining_start_leaves_what_the_next_ends(
+    tmp_path: Path, directory: Path, moment: str, *, fresh: bool
+) -> None:
+    config, seed, socket = tmp_path / "config", tmp_path / "seed", directory / "port"
+    (config / "checks").mkdir(parents=True)
+    seed.mkdir()
+    before: list[str | tuple[str, ...]] = []
+    if not fresh:
+        configure(config, UP, CPU_90)
+        assert IngestProcess(config, seed, socket).terminate() == 0
+        before = [CPU_90_IDENTITY, UP_IDENTITY, (CPU_90_IDENTITY, UP_IDENTITY)]
+    configure(config, UP, CPU_80, MEM)
+    whole = [
+        *before,
+        CPU_80_IDENTITY,
+        MEM_IDENTITY,
+        *([UP_IDENTITY] if fresh else []),
+        (CPU_80_IDENTITY, MEM_IDENTITY, UP_IDENTITY),
+    ]
+    left = set()  # how many facts a kill left, in the log and in the audit
+    for call in itertools.count(1):
+        data = tmp_path / f"data-{call}"
+        shutil.copytree(seed, data)
+        process = dying(config, data, socket, moment, call)
+        survived = process.address is not None
+        if survived:
+            assert process.terminate() == 0
+        else:
+            assert process.proc.returncode == -signal.SIGKILL, process.lines
+        if any((data / "wal").glob("*.seg")):
+            found = kept(data)
+            assert told(found.facts) == whole[: len(found.facts)]
+            assert told(found.audited) == whole[: len(found.audited)]
+            assert found.undefined == []
+            left.add((len(found.facts) - len(before), len(found.audited) - len(before)))
+        if not fresh:
+            verified(data)
+        assert IngestProcess(config, data, socket).terminate() == 0
+        found = verified(data)
+        assert told(found.facts) == told(found.audited) == whole
+        assert found.in_force == found.in_force_by_audit
+        assert list(found.in_force) == [CPU_80_IDENTITY, MEM_IDENTITY, UP_IDENTITY]
+        shutil.rmtree(data)
+        if survived:
+            break
+    # Killed after each of the facts, with it in the audit and without.
+    facts = len(whole) - len(before)
+    assert left >= {(n, n) for n in range(facts + 1)} | {(n + 1, n) for n in range(facts)}
+
+
+@pytest.mark.process
+def test_a_definition_a_kill_left_unlisted_is_written_again_after_a_roll(
+    tmp_path: Path, directory: Path
+) -> None:
+    """`ingest` is killed between the definition of `mem` and its config, and `mem` is taken
+    back. The log rolls, so no snapshot has that definition; then `mem` comes after all, and the
+    disk limit deletes the segment the first record was in."""
+    shard = ShardProcesses(
+        tmp_path, directory, ["gateway"], segment_size=1024, max_disk_bytes=12_000
+    )
+    gateway = f"http://{shard.processes['gateway'].listening()}"
+    clock = itertools.count(int(time.time() * 1000) - 600_000, 100)
+
+    def started(*checks: File) -> None:
+        configure(shard.config, *checks)
+        shard.start("ingest")
+        shard.processes["ingest"].listening()
+
+    def send_until_deleted(lsn: int) -> None:
+        """Until no file of a segment has what was written at `lsn`."""
+
+        def deleted() -> bool:
+            send_cpu(gateway, next(clock), 10.0)
+            starts = sorted(int(path.name[:20]) for path in (shard.data / "wal").iterdir())
+            return starts[0] > lsn
+
+        until(deleted, "the segments to be deleted")
+
+    def rolled(segments: int) -> bool:
+        send_cpu(gateway, next(clock), 10.0)
+        return len({path.name[:20] for path in (shard.data / "wal").iterdir()}) >= segments
+
+    try:
+        started(UP)
+        shard.stop("ingest")
+        configure(shard.config, UP, MEM)
+        seed = tmp_path / "seed"
+        shutil.copytree(shard.data, seed)
+        for call in itertools.count(1):
+            shutil.rmtree(shard.data)
+            shutil.copytree(seed, shard.data)
+            process = dying(shard.config, shard.data, shard.socket, "whole", call)
+            assert process.address is None, "no kill left the definition alone"
+            if told(verified(shard.data).audited)[-1] == MEM_IDENTITY:
+                break
+        lone = verified(shard.data).facts[-1]
+
+        started(UP)
+        until(lambda: rolled(2), "the log to roll")
+        shard.stop("ingest")
+        up_alone: list[str | tuple[str, ...]] = [UP_IDENTITY, (UP_IDENTITY,), MEM_IDENTITY]
+        found = verified(shard.data)
+        assert told(found.facts) == up_alone
+        assert list(found.in_force) == [UP_IDENTITY]
+
+        started(UP, MEM)
+        shard.stop("ingest")
+        found = verified(shard.data)
+        whole = [*up_alone, MEM_IDENTITY, (MEM_IDENTITY, UP_IDENTITY)]
+        assert told(found.facts) == told(found.audited) == whole
+        again = found.in_force[MEM_IDENTITY]
+        assert again == found.facts[3]
+        assert again.lsn > lone.lsn
+
+        started(UP, MEM)
+        send_until_deleted(again.lsn)
+        shard.stop("ingest")
+        found = verified(shard.data)
+        assert (found.facts, told(found.audited)) == ([], whole)
+        assert found.in_force[MEM_IDENTITY] == again
+        answer = json.loads(gregoreo("explain", "mem", "--data", shard.data, "--json"))
+        assert answer["live_identity"] == MEM_IDENTITY
+        started(UP, MEM)
+        shard.stop("ingest")
+        assert told(verified(shard.data).audited) == whole
+    finally:
+        shard.close()
+
+
+# --- killed anywhere, while the config changes ----------------------------------------------
+
+HOT = CHECK
+HOTTER = CHECK | {"threshold": 0.8}
+WARM = CHECK | {"name": "warm", "matcher": {"__name__": "temp"}, "threshold": 0.7}
+CONFIGS: list[list[File]] = [[HOT], [HOTTER], [HOT, WARM], [WARM], [HOTTER, WARM], []]
+
+
+def _killed_while_changing(shard: ShardProcesses, kills: int, seed: int) -> int:
+    """How many of the kills left a definition that no config lists."""
+    rng = random.Random(seed)
+    print(f"seed {seed}")
+    sender = Sender(shard)
+    sending = in_background(sender.run)
+    running: list[File] = [HOT]
+    unlisted = 0
+
+    def taken_more(requests: int) -> None:
+        """Until `ingest` has taken so many more."""
+        goal = len(sender.taken) + PER_REQUEST * requests
+
+        def enough() -> bool:
+            its = shard.processes["ingest"].proc.poll()
+            assert its is None, f"ingest ended with {its}: {shard.said('ingest')}"
+            return sending.done() or len(sender.taken) >= goal
+
+        until(enough, "requests to be taken")
+        if sending.done():
+            sending.result(0)  # raises what ended it
+
+    try:
+        for kill in range(kills):
+            if kill % 4 == 0:
+                taken_more(rng.randint(1, 6))
+            elif kill % 4 == 1:
+                time.sleep(rng.uniform(0.05, 0.6))
+            if shard.processes["ingest"].proc.poll() is None:
+                shard.kill("ingest")
+            if any((shard.data / "wal").glob("*")):
+                found = verified(shard.data)
+                unlisted += bool(found.facts) and holds(found.facts[-1], CheckDefined)
+            if rng.random() < 0.7:  # else the same again
+                running = rng.choice(CONFIGS)
+            configure(shard.config, *running)
+            # Every second one is killed at one of the calls of its start, which a
+            # signal from here hardly ever meets between a definition and its config.
+            if kill % 4 in (1, 2):
+                which = rng.choice(["whole", "half"]), rng.randint(1, 20)
+                its = dying(shard.config, shard.data, shard.socket, *which)
+                shard.processes["ingest"] = its
+            else:
+                shard.start("ingest")
+        running = [HOTTER, WARM]
+        taken_more(1)
+        shard.kill("ingest")
+        configure(shard.config, *running)
+        shard.start("ingest")
+        taken_more(1)
+    finally:
+        sender.stopping.set()
+    sending.result(30)
+    shard.stop("ingest")
+    found = verified(shard.data)
+    print(f"{kills} kills, {unlisted} left a definition that no config listed")
+
+    assert found.in_force == found.in_force_by_audit
+    assert {
+        (stored["name"], stored["threshold"])
+        for stored in (json.loads(one.event.definition) for one in found.in_force.values())
+    } == {("hot", 0.8), ("warm", 0.7)}
+    # Over the whole life of the log, most of which only the audit has.
+    listed: frozenset[str] = frozenset()
+    defined: set[str] = set()
+    for entry in found.audited:
+        if holds(entry, CheckDefined):
+            assert entry.event.identity not in listed, "defined again while in force"
+            defined.add(entry.event.identity)
+        elif holds(entry, ConfigApplied):
+            listed = frozenset(entry.event.identities)
+            assert listed <= defined
+    transitions = [one for one in found.audit if isinstance(one, TransitionEntry)]
+    assert transitions
+    assert {f"{one.check}@{one.version}" for one in transitions} <= defined
+    assert found.heads[0] > found.audited[0].lsn, "retention deleted nothing"
+
+    url = f"http://{shard.processes['query'].listening()}"
+    until(
+        lambda: all(
+            get_json(url, f"/api/checks/{one.event.check}")[1].get("live_identity") == identity
+            for identity, one in found.in_force.items()
+        ),
+        "query to show the checks in force",
+    )
+    return unlisted
+
+
+@pytest.fixture
+def small(tmp_path: Path, directory: Path) -> Iterator[ShardProcesses]:
+    made = ShardProcesses(tmp_path, directory, segment_size=1024, retention="2s")
+    try:
+        yield made
+    finally:
+        made.close()
+
+
+@pytest.mark.process
+def test_kills_while_the_config_changes_leave_no_check_undefined(small: ShardProcesses) -> None:
+    _killed_while_changing(small, kills=24, seed=20261226)
+
+
+@pytest.mark.timelapse
+def test_two_hundred_kills_while_the_config_changes(small: ShardProcesses) -> None:
+    assert _killed_while_changing(small, kills=200, seed=20261227) > 0

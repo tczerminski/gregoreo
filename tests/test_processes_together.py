@@ -14,9 +14,12 @@ line of its journal it kills itself (tests/dying_deliver.py). What is expected e
 import json
 import resource
 import subprocess
+import time
 from collections.abc import Iterator
 from contextlib import closing
+from itertools import count
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -27,6 +30,7 @@ from gregoreo.gateway.application.ingest_stream import IngestStream
 from gregoreo.query.domain.shard_view import ShardView
 from tests.board_tools import Node
 from tests.board_tools import tree as page_tree
+from tests.check_facts import CPU_80_IDENTITY, CPU_90_IDENTITY
 from tests.deliver_fakes import reported
 from tests.deliver_runs import tree
 from tests.gateway_peers import Clock
@@ -58,6 +62,7 @@ from tests.test_board_owed import (
 )
 from tests.test_board_owed import told as told_cells
 from tests.test_board_through_time import OpenPage, case, loaded, watched
+from tests.test_definitions_process import CPU_90, configure, send_cpu
 from tests.test_end_to_end import (
     HEALTHY,
     killed,
@@ -68,7 +73,7 @@ from tests.test_end_to_end import (
     terminate,
 )
 from tests.test_live_overdue import Clocks, ticks_behind
-from tests.test_query_http import get
+from tests.test_query_http import get, get_json
 
 pytestmark = pytest.mark.process
 
@@ -148,6 +153,56 @@ def test_an_alert_goes_out_is_delivered_in_the_log_and_owed_by_nobody(shard: Sha
     until(lambda: sent() == (3, 0), "query to show each alert as sent")
     assert terminate(query)[0] == 0
     shard.settled(deliver, ABC)
+
+
+def test_query_shows_a_definition_it_was_given_no_config_for(shard: Shard) -> None:
+    """`query` has the data directory and nothing else. An alert opens at 90 and is still over
+    the line when the config moves it to 80: one alert, with the rule before and the one after."""
+    query = start("query", "--data", str(shard.data), "--port", "0")
+    shard.started.append(query)
+    url = listening(query)
+    deliver = shard.start_deliver()
+    clock = count(int(time.time() * 1000) - 600_000, 10_000)
+
+    def starts_with(threshold: float) -> None:
+        assert shard.ingest.terminate() == 0
+        configure(shard.config, CPU_90 | {"threshold": threshold})
+        shard.start_ingest()
+        for value in (95.0, 95.0):  # for 10 s
+            send_cpu(shard.gateway.url, next(clock), value)
+
+    def alert() -> dict[str, Any]:
+        """What the API says of the one alert of the check, once there is one."""
+        status, answer = get_json(url, "/api/checks/cpu_high")
+        if status != 200 or not answer["episodes"]:
+            return {}
+        [episode] = answer["episodes"]
+        where = f"/api/alerts/cpu_high/{episode['group_key']}/{episode['opened']['lsn']}"
+        return get_json(url, where)[1]
+
+    def thresholds() -> dict[str, float]:
+        definitions = alert().get("definitions", {})
+        return {name: its["definition"]["threshold"] for name, its in definitions.items()}
+
+    starts_with(90.0)
+    until(lambda: thresholds() == {CPU_90_IDENTITY: 90.0}, "query to show the alert")
+    nothing_owed(shard.gateway)
+    starts_with(80.0)
+    both = {CPU_90_IDENTITY: 90.0, CPU_80_IDENTITY: 80.0}
+    until(lambda: thresholds() == both, "query to show both rules")
+    nothing_owed(shard.gateway)
+    assert alert()["opened"]["identity"] == CPU_90_IDENTITY
+    assert get_json(url, "/api/checks/cpu_high")[1]["live_identity"] == CPU_80_IDENTITY
+    # Told by the same two identities, after the closing of the check there was before.
+    [_, *lines] = map(json.loads, shard.journal.read_bytes().splitlines())
+    assert [(line["notification"], f"{line['check']}@{line['version']}") for line in lines] == [
+        ("alert_transition", CPU_90_IDENTITY),
+        ("check_removed", CPU_90_IDENTITY),
+        ("alert_transition", CPU_80_IDENTITY),
+    ]
+    assert terminate(query)[0] == 0
+    assert terminate(deliver) == (0, "")
+    assert shard.ingest.terminate() == 0
 
 
 # --- `deliver` killed at each point ---------------------------------------------------------
