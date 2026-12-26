@@ -201,21 +201,44 @@ holds a definition from its record, or from the snapshot, until a `ConfigApplied
 identity out. So a start with an unchanged config writes nothing, and a check that went and came
 back is defined again.
 
+It asks `check_of` of every configured definition before it opens the log, so a check that
+cannot be recorded refuses the start while nothing is written. Each definition is a record of its
+own, synced and audited before the next, as every fact outside a batch. Cost: the first start of
+2,000 checks makes 2,000 such writes, and a later one only those of the checks that changed.
+
 - **After the `ConfigApplied`:** a crash between the two would leave an identity in force with no
   definition.
 - **Before it (chosen):** a crash between the two leaves a definition that is not in force. The
   next start with the same config finds it and writes only the `ConfigApplied`. If the config
   has dropped the check by then, the definition stays in the log and is never in force.
 
+A definition that no config lists is forgotten where the log rolls, live and on replay. Take a
+start that adds a check and crashes right after the definition, a start without that check, a
+roll, and then the check again:
+
+- **Keep it over the roll:** the last start finds the definition held and writes only the
+  `ConfigApplied`. But the snapshot of the roll did not have it, as it holds only what its
+  config lists. Once retention deletes the first segment, a restart finds a check in force that
+  nothing defines.
+- **Give snapshots a place for definitions not in force:** a second state for a definition, in the
+  format, for the sake of a crash.
+- **Forget it (chosen):** the last start writes it again. A definition held is then always in the
+  newest snapshot or in a record after it. Cost: the log may have one definition twice.
 A projection that decides and is no `Check` (a test's double) gets no definition.
 
 ### What outlives retention
 
 Retention deletes the segment a definition was written in, so the snapshot at the start of each
 segment has a section with the definitions in force: the LSN of each fact and its payload, in the
-order of the identities. Only an identity that the snapshot's config lists may be there, and
-anything else is refused. One it lists may be missing, as a projection that is no `Check` has no
-definition. The snapshot's version is 8.
+order of the identities. Only an identity that the snapshot's config lists may be there. One it lists
+must be there if the snapshot also has a section with the check's state, as nothing in the log
+contradicts the oldest snapshot retained. Both rules are held by the writer and by the reader. An
+identity with no such section may be missing: a projection that is no `Check` has neither. The
+snapshot's version is 8.
+
+A restart takes the definitions from the first snapshot it reads and moves them by every fact
+after it. The newest snapshot would be nearer, but those facts are replayed anyway, and a
+definition taken from both would bring back what a config has dropped.
 
 Compaction needs nothing: a `.col` keeps every record that is no sample as it was.
 

@@ -121,6 +121,11 @@ Little endian: COUNT `u32`, then for each definition, ascending by identity:
 | LENGTH | `u32` | how many bytes of payload follow |
 | PAYLOAD | bytes | the payload of that record, byte for byte |
 
-Each identity is there once, and only one the snapshot's config lists. An identity it lists may
-be missing: a deciding projection that is no `Check` has no definition. Any other section is
-refused, whatever its CRC says.
+Each identity is there once, and only one the snapshot's config lists. An identity it lists
+must be there if the snapshot has a section with that check's state. One without such a section
+may be missing: a deciding projection that is no `Check` has neither. A section that breaks one
+of these rules is refused by the writer, and by the reader whatever its CRC says.
+
+A section that keeps the rules and says something else than the log before it is not refused:
+no reader compares the two. Damage gives none (the CRC, and in a closed segment the chain of
+hashes, find it); a writer with a fault could.

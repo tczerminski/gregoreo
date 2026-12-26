@@ -115,9 +115,11 @@ class Snapshot:
 
     `definitions`: per identity, the CheckDefined that defined it, recorded
     below `lsn` (docs/adr/0085). Past retention only the snapshot says what
-    a check in force was. Only an identity that `config` lists may be here;
-    one it lists may be missing, as a deciding projection that is no Check
-    has no definition.
+    a check in force was. Only an identity that `config` lists may be here,
+    and one it lists that has a section in `checks` must be: nothing in the
+    log contradicts the oldest snapshot retained. One it lists without a
+    section may be missing, as a deciding projection that is no Check has
+    neither.
     """
 
     lsn: int

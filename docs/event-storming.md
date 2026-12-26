@@ -238,17 +238,16 @@ flowchart LR
 Config comes from the user's repo and is applied at start (ADR 0026). A
 check's identity is `name@hash`, so a changed check is a new identity.
 What each one is goes to the log as a `CheckDefined`, its whole definition
-(ADR 0085). The log, the audit and every reader know the fact; that a start
-writes it, before the `ConfigApplied` that lists the check, is planned, and
-so are definitions and removals through the ingest port.
+(ADR 0085), before the `ConfigApplied` that lists the check. Definitions and
+removals through the ingest port are planned.
 
 ```mermaid
 flowchart LR
   dev([developer: commit to the config repo]):::actor --> start[start with a config]:::command
   start --> store[TimeSeriesStore]:::aggregate
   store --> applied[ConfigApplied]:::event
-  store -.-> defines{{"a configured check whose definition the log does not hold → define it, before the ConfigApplied"}}:::planned
-  defines -.-> defined[CheckDefined]:::event
+  store --> defines{{"a configured check whose definition is not held → define it, before the ConfigApplied"}}:::policy
+  defines --> defined[CheckDefined]:::event
   client([client of the ingest port]):::planned -.-> define[define a check, remove a check]:::planned
   define -.-> defined
   define -.-> removal[a check's removal, as a fact]:::planned
@@ -296,7 +295,8 @@ flowchart LR
 
 Everything here happens at a roll, after the new segment's snapshot is
 durable (ADR 0027, 0029, 0030). The snapshot carries each series' newest
-sample and the manifest of the closed segments (ADR 0042). The registry
+sample and the manifest of the closed segments (ADR 0042), and the
+definitions in force (ADR 0085). The registry
 rolls first, then retention runs; the order inside one pass is the order
 of the policies below, top to bottom. Every deletion is a
 `RetentionForced` before its file goes, for the TTL as for the disk limit,
@@ -305,7 +305,8 @@ and it removes the oldest segment from the manifest.
 ```mermaid
 flowchart LR
   full{{"active segment full → roll"}}:::policy --> roll[roll]:::command
-  roll --> snap[snapshot: newest samples, manifest]:::read
+  roll --> snap[snapshot: newest samples, manifest, definitions in force]:::read
+  roll --> forget{{"a definition no config lists → forget it"}}:::policy
   roll --> registry[SeriesRegistry]:::aggregate
   registry --> position{{"a segment began → each series drops its samples older than the new hot tail, keeps its newest"}}:::policy
   roll --> log[LogWriter]:::aggregate

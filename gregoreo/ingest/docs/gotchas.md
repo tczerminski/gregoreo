@@ -262,6 +262,27 @@ recorded. A gotcha that spans packages stays in the root
   `LogWriter.roll` and `size` in `gregoreo/ingest/infrastructure/log_writer.py`,
   `tests/test_nobody_reports.py`.
 
+### Every segment repeats the definitions in force, and a roll syncs them in pieces
+
+- **You might expect:** a check's definition to cost its record, once.
+- **What happens:** every segment begins with a snapshot that holds the definition of each check
+  in force. The snapshot is written in payloads of 64 KiB, each synced by itself, on the one
+  thread. Definitions of 145 bytes cost nothing to speak of: 10,000 of them take 1.9 MB and 33
+  syncs. 10,000 of 16,384 bytes, the most one may have, take 164 MB and 2,512 syncs at each roll.
+  One config lists about 2,000 checks at most, so 33 MB and about 500 syncs are what it can come
+  to.
+- **And with a disk limit:** it counts whole files, so these repeats count against
+  `max_disk_bytes`, as what is owed does.
+- **What to do:** nothing, for ordinary checks. With matchers of thousands of labels, leave room
+  for the snapshots in the disk limit.
+- **Why:** retention deletes the segment a definition was written in, and past that only the
+  snapshot says what the check was (ADR
+  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)). One sync before the
+  snapshot's last record and one after it would be enough; that is not built.
+- **Where:** `LogWriter.roll` in `gregoreo/ingest/infrastructure/log_writer.py`,
+  `DefinitionsInForce` in `gregoreo/facts/domain/definitions_in_force.py`,
+  `tests/test_definitions_recorded.py`.
+
 ### A delivery that is owed can be refused, and stays owed
 
 - **You might expect:** a delivery the port's page allows to be recorded, or the notification

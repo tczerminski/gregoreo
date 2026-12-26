@@ -58,6 +58,7 @@ from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.problems import Opening
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure.check_fact_codec import (
+    check_definitions,
     decode_check_defined,
     encode_check_defined,
 )
@@ -281,14 +282,8 @@ def encode(snapshot: Snapshot) -> list[bytes]:
                 f"manifest ends after its snapshot: {snapshot.manifest[-1].end} > {snapshot.lsn}"
             )
         parts += [encode_manifest(snapshot.manifest), _COUNT.pack(len(snapshot.definitions))]
-        listed = frozenset(() if snapshot.config is None else snapshot.config.identities)
-        for identity, defined in sorted(snapshot.definitions.items()):
-            if identity != defined.event.identity or identity not in listed:
-                raise ValueError(f"a definition as {identity}, not its own or not in the config")
-            if defined.lsn >= snapshot.lsn:
-                raise ValueError(
-                    f"a definition at LSN {defined.lsn}, its snapshot at {snapshot.lsn}"
-                )
+        check_definitions(snapshot)
+        for _, defined in sorted(snapshot.definitions.items()):
             payload = encode_check_defined(defined.event)
             parts += [_DEFINITION.pack(defined.lsn, len(payload)), payload]
         return b"".join(parts)
@@ -404,8 +399,6 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
 
     def _decode_definition() -> Recorded[CheckDefined]:
         written, length = r.unpack(_DEFINITION)
-        if written >= lsn:
-            raise WALCorrupted(f"a definition written after its snapshot, at LSN {written}")
         return Recorded(written, decode_check_defined(r.raw(length)))
 
     # The body, in the order `encode` wrote it.
@@ -480,8 +473,6 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     defined = r.items(_decode_definition)
     _strictly_ascending([entry.event.identity for entry in defined], "definitions")
     definitions = {entry.event.identity: entry for entry in defined}
-    if unlisted := definitions.keys() - (() if config is None else config.identities):
-        raise WALCorrupted(f"a definition of {min(unlisted)}, not in its snapshot's config")
     snapshot = Snapshot(
         lsn,
         dict(checks),
@@ -496,6 +487,10 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
         manifest,
         definitions,
     )
+    try:
+        check_definitions(snapshot)
+    except ValueError as error:
+        raise WALCorrupted(str(error)) from None
     if r.pos != len(stream):
         raise WALCorrupted("trailing bytes in snapshot")
     return snapshot

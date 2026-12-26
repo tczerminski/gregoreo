@@ -23,7 +23,7 @@ once; the definition of that very version is in the log. The head of the
 answer and its first fact:
 
     {
-      "lsn": 635,
+      "lsn": 837,
       "check": "hot",
       "version": "fd981b52d3db3b2d",
       "identity": "hot@fd981b52d3db3b2d",
@@ -31,12 +31,12 @@ answer and its first fact:
       "facts": [
         {
           "kind": "transition",
-          "lsn": 267,
+          "lsn": 469,
           "at": 1765000000000,
           "clock": "data",
           "role": "cause",
           "position": {
-            "offset": 101,
+            "offset": 317,
             "index": 1
           },
           "identity": "hot@fd981b52d3db3b2d",

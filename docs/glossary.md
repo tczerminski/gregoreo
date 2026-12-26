@@ -365,10 +365,11 @@ name, its version, its whole *canonical definition*, and the writer's clock
 (`at`, evidence only). A *root fact*, with one *signature*, `reported`: no
 earlier fact makes somebody define a check. A record of its own
 (`CHECK_DEFINED`), audited whole (`CheckDefinedEntry`), never shown as a
-*fact row*. Not the same as in force: see *definition in force*. Planned:
-`ingest` writes one at a start for each configured check whose definition
-the log does not hold.
+*fact row*. Not the same as in force: see *definition in force*. `ingest`
+writes one at a start for each configured check whose definition it does not
+hold, before the `ConfigApplied` that lists it (`HeldDefinitions`).
 → `facts/domain/checks/definition.py`, `facts/infrastructure/check_fact_codec.py`,
+`ingest/application/definitions.py`,
 [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
 **Check identity (`name@version`).** What a running check is known by: its
@@ -762,8 +763,10 @@ segment. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-st
 **Definition in force.** The *canonical definition* of a check that decides at
 an LSN: that of each identity the newest `ConfigApplied` at or before it
 lists. Not every definition in the log: one stays there after its check was
-changed or removed. Known by its identity, so it is payload of a fact and never its *cause*.
-→ [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
+changed or removed. A snapshot holds those in force at its LSN. Known by its
+identity, so it is payload of a fact and never its *cause*.
+→ `facts/domain/definitions_in_force.py` (`DefinitionsInForce`),
+[ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
 **Definition of other semantics (`OtherSemantics`).** A definition in the log whose *evaluation
 semantics number* is not the one implemented. It is shown as it is stored, with
@@ -2166,7 +2169,7 @@ segment's writes. → [ADR 0040](adr/0040-compacted-segments.md)
 segment: check states, the notifications *owed*, each
 series' newest time and newest sample, the last config, the scraping leaders, open
 problems, the manifest of closed segments, and the *definitions in force*
-(codec version 8; the store leaves that section empty, filling it is planned).
+(codec version 8).
 `TimeSeriesStore.snapshot(lsn)` takes one, for a roll to write. A restart
 restores checks from the newest one and replays the hot tail; no other
 sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),

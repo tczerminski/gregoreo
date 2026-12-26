@@ -329,6 +329,11 @@ where the manifest says, in its form and at its size. It trusts:
   check is a separate command). The option rejected was reading every
   older snapshot's HA section at start to hold the seed to them, which
   costs the TTL-sized read this ADR removes; `verify` does it instead;
+- **the checks' definitions in force** (ADR 0085): H's snapshot's, moved
+  by the facts after it, as the HA seed is. `verify` starts from the oldest
+  snapshot instead and compares no later one with the facts (planned, for
+  the start's own read too). What holds the seed is the codec: a check the
+  config lists and that has a section must have its definition;
 - **an unread `.col`'s records**: its physical hash and the chain through
   it. An unread `.col` is trusted to be the one its fact, or the manifest
   entry standing for that fact, names; a `.col` no fact names is refused,

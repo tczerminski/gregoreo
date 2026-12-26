@@ -9,12 +9,14 @@ the first. What follows LENGTH must be exactly that long: the record is one defi
 a byte more or less is damage, not a later version's field.
 
 A module of its own, not a part of event_log.py: the audit's codec writes the same payload,
-and event_log.py is past the size a module may have.
+and event_log.py is past the size a module may have. A snapshot holds it too, and what its
+definitions may be is asked here (`check_definitions`).
 """
 
 import struct
 
 from gregoreo.facts.domain.checks.definition import CheckDefined, InvalidDefinition
+from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 
 # The one signature a definition's cause may have (docs/adr/0067): somebody defined the
@@ -49,3 +51,21 @@ def decode_check_defined(payload: bytes) -> CheckDefined:
         return CheckDefined.of(definition, at)
     except InvalidDefinition as error:
         raise WALCorrupted(f"check defined record with no definition: {error}") from None
+
+
+def check_definitions(snapshot: Snapshot) -> None:
+    """ValueError unless the snapshot's definitions are what it can hold: each under its own
+    identity, of a check its config lists, from a record before it; and one of every check
+    the config lists that has a section.
+
+    That last rule is all that holds the oldest snapshot retained, which nothing in the log
+    contradicts. A deciding projection that is no `Check` has no section, and needs no
+    definition. The encoder and the decoder both ask, so that what encodes decodes."""
+    listed = frozenset(() if snapshot.config is None else snapshot.config.identities)
+    for identity, defined in snapshot.definitions.items():
+        if identity != defined.event.identity or identity not in listed:
+            raise ValueError(f"a definition as {identity}, not its own or not in the config")
+        if defined.lsn >= snapshot.lsn:
+            raise ValueError(f"a definition written after its snapshot, at LSN {defined.lsn}")
+    if undefined := listed & snapshot.checks.keys() - snapshot.definitions.keys():
+        raise ValueError(f"no definition of {min(undefined)}, a check the config lists")

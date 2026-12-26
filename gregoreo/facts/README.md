@@ -16,7 +16,8 @@ share only what is in this package.
   (`problems.py`), the machine that says which notifications are owed
   (`owed.py`), the one that says for how long the oldest of them has been the same
   (`owed_watch.py`), the frames of the ingest port as values (`port.py`), the
-  projections (`projection.py`, `open_alerts.py`),
+  projections (`projection.py`, `open_alerts.py`), the fold of the checks' definitions in
+  force (`definitions_in_force.py`),
   the snapshot's state (`snapshot.py`), the log's layout as a read sees it
   (`layout.py`) and the shared JSON shape (`status_json.py`). A pure
   domain: the standard library and itself, nothing else
