@@ -131,19 +131,25 @@ def row_strip(
     be stretched with it, so the strip carries none: the state is in the
     segment's colour, its height (`_HEIGHTS`) and its title, and the state
     now also in the badge beside it.
+
+    Before the check's first fact the strip is drawn as a removed check's is, since no
+    version runs in either. Its title says only that: nobody had removed the check.
     """
     lo, hi = axis
     spans, _, _ = history_spans({**check, "lsn": hi - 1}, episodes)
     history = width - NOW_CAP
     span = max(hi - lo, 1)
     decided = transitions(check, episodes)
-    drawn: list[tuple[float, float, str, str]] = []
+    begins = min(s.start for s in spans)
+    drawn: list[tuple[float, float, str, str, str]] = []
     for a, b, state in columns(spans, lo, hi, COLUMNS):
         n = bisect_left(decided, b) - bisect_left(decided, a)
         counted = f" · {n} transition{'' if n == 1 else 's'}" if n else ""
         where = f"LSN {a} to {b - 1}{counted}"
-        drawn.append((history * (a - lo) / span, history * (b - lo) / span, where, state))
-    drawn.append((history, width, f"LSN {hi - 1} · the state now", spans[-1].kind))
+        said = "no version runs" if b <= begins else state
+        drawn.append((history * (a - lo) / span, history * (b - lo) / span, where, state, said))
+    now = spans[-1].kind
+    drawn.append((history, width, f"LSN {hi - 1} · the state now", now, now))
     parts = [
         f'<svg class="strip lane" viewBox="0 0 {width} {ROW_HEIGHT}" width="100%"'
         f' height="{ROW_HEIGHT}" preserveAspectRatio="none" role="img"'
@@ -151,10 +157,10 @@ def row_strip(
         f"<title>by LSN {lo} to {hi - 1}: audit order, no clock; each column its worst"
         " state, the last the state now</title>",
     ]
-    for x0, x1, where, state in drawn:
+    for x0, x1, where, state, said in drawn:
         tall = _HEIGHTS[state]
         parts.append(
-            f'<g class="seg s-{esc(state)}"><title>{esc(state)} · {where}</title>'
+            f'<g class="seg s-{esc(state)}"><title>{esc(said)} · {where}</title>'
             f'<rect x="{px(x0)}" y="{px((ROW_HEIGHT - tall) / 2)}" width="{px(x1 - x0)}"'
             f' height="{tall}" fill="{state_fill(state)}"/></g>'
         )
