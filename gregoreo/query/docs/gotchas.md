@@ -13,8 +13,12 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **You might expect:** each fact on an episode's time strip at its own time.
 - **What happens:** the strip's axis is the chart's, data time. A config, a
   delivery or a removal carries wall time (or none), so it is placed at the
-  data time of the last data-clocked fact before it in audit order; a
-  quarantine at its failing sample's time, or at that place when it is
+  data time of the last data-clocked fact before it in audit order. A config
+  that left the alert on is placed at the data time of its own transition, the
+  last sample there was when it was applied: its version's band and threshold
+  start there. One that closed the alert has none, so the samples between the
+  last decision and that closing have no band. A
+  quarantine is placed at its failing sample's time, or at that place when it is
   later. Such a mark is drawn with a dashed tick, and its title says
   "placed …" beside its own time and clock; a quarantine's also names its
   failing sample (labels, value, `at <ms>`).
