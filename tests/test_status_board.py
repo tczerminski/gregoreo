@@ -3126,8 +3126,6 @@ def test_the_status_card_says_the_episodes_state_now_and_says_the_end_once(board
             seen["open"] += 1
             continue
         seen["closed"] += 1
-        if closed["at"] is None:
-            continue  # a removal: no time of its own
         end = iso_time(closed["at"])
         holders = [
             (name, t.attrs.get("data-clock"))
