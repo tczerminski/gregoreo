@@ -291,6 +291,11 @@ What a config changed between two definitions of a check is told by the spelling
 as their identities differ by it: `true` is not `1`, `90` is not `90.0`, and `-0.0` is not `0.0`.
 Compared as Python compares, such a change would be explained by no difference at all.
 
+An alert may run under several versions, and its page draws each by its own definition. A band and
+a threshold line start at the data time of the config's own transition, the last sample there was.
+A marble diagram is drawn by the version that made its decision, and an alert that a config opened
+has none of its opening (ADR 0045).
+
 ## Consequences
 
 - "Which rule decided this alert" is answered from the log alone, on any host that has the data.

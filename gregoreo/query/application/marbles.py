@@ -193,8 +193,7 @@ def decisions_of(check_answer: CheckAnswer, group_key: str) -> dict[int, Decisio
 
 EXPECTED = {"open": "FIRE", "resolve": "OK"}
 """The phase a diagram's edge column must reach, as the audit recorded the
-edge: else the diagram is not drawn (`diagrams`, which also takes RESOLV at an
-opening that a config made)."""
+edge: else the diagram is not drawn (`diagrams`)."""
 
 
 def diagrams(
@@ -241,7 +240,11 @@ def diagrams(
         not decide the edge. Never at another sample: the samples that decided
         may be past retention (the audit is kept, they are not), and in a group
         of several series the one drawn, the opening's (chart.py,
-        `chart_series`), need not be the one that closed the alert."""
+        `chart_series`), need not be the one that closed the alert. Never for a
+        config's opening: a diagram says which samples made the decision, and
+        none did."""
+        if decision["cause"] == "config":
+            return "a config opened it, no sample did"
         entry = evidence["definitions"].get(decision["identity"])
         stored = None if entry is None else entry["definition"]
         if stored is not None and (why := why_not_interpreted(stored)) is not None:
@@ -249,8 +252,9 @@ def diagrams(
         definition = interpreted(stored)
         if definition is None or not points:
             return "no threshold definition recorded, or no samples"
-        first, own = opened["inputs"][:1], decision["inputs"][:1]
-        if first and own and first[0]["labels"] != own[0]["labels"]:
+        # An alert that a config opened names no series until its closing does.
+        first = opened["inputs"]
+        if first and first[0]["labels"] != decision["inputs"][0]["labels"]:
             return "another series of the group decided it"
         if all(t != decision["at"] for t, _ in points):
             return "the series drawn has no retained sample at the time of the decision"
@@ -443,18 +447,11 @@ def diagrams(
         # The phase alone: the edge's own sample is in the points (`_rule`), no
         # column up to it is left out above, and a fold that reaches the
         # edge's phase there decided what the audit has, sent or not. A fold started inside
-        # the wait reaches it later, or not at all; so does one of a series that
-        # was not firing when a config opened the alert for another (such an
-        # opening names no series).
-        # A config opens an alert for a series that is on by its version, and one
-        # that waits to resolve is on too: RESOLVING is then the audit's phase.
-        reached = columns[edge]["phase"]
-        resolving = decision["cause"] == "config" and reached == "RESOLV"
-        if reached != EXPECTED[name] and not resolving:
+        # the wait reaches it later, or not at all.
+        if columns[edge]["phase"] != EXPECTED[name]:
             out.append(
-                f'<p class="none" data-empty="">no {said} diagram: the samples folded do not'
-                " reach it (they may start after its wait began, or another series of the"
-                " group may have decided it)</p>"
+                f'<p class="none" data-empty="">no {said} diagram: samples read start'
+                " after its wait</p>"
             )
             continue
         figures: list[str] = []

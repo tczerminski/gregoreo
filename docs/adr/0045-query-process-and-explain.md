@@ -994,7 +994,13 @@ drawn falls, another keeps the alert on), and so can a damaged log, which
 drawn. A diagram is withheld, with the reason, when the series drawn has no
 sample at the decision's time (retention deleted it: the audit is kept, the
 samples are not) or when another series of the group decided: the nearest
-sample would be marked as a decision that it did not make. Options for the
+sample would be marked as a decision that it did not make. An opening that a
+config made has no diagram either, as no sample made it: the config's version
+had folded the samples there were from a start that no fact records, so any
+start drawn would be a guess. Known limit: the phase row is folded again from
+the samples and not read from the audit's phase entries (ADR 0049). Reading them
+is the repair: it needs no guessed start and no cut where the fold and the audit
+disagree. Options for the
 samples after the edge were none (what the machine did next is
 lost) or the new version's fold from the change on (two rules in one
 diagram). The page folds the check's own `evaluate` over

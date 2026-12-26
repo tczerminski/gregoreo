@@ -170,9 +170,14 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   section says that the series has no retained sample at that time. The
   other decision's diagram is drawn while its sample is there. In a group of
   several series, a closing by another series than the one drawn (the
-  opening's) is not drawn either, and the section says so.
-- **Why:** the nearest sample left would be marked as a decision that it did not
-  make.
+  opening's) is not drawn either, and the section says so. Nor is the opening
+  of an alert that a config opened: no sample did. Its closing by a sample is.
+- **Why:** a diagram says which samples made the decision. The nearest sample
+  left would be marked as a decision that it did not make.
+- **Known limit:** the phase row is folded again from the samples, by the
+  recorded definition, and not read from the audit's phase entries, which hold
+  each phase the check was in. So it needs a sample at which the phase is known,
+  and an end where the version changed. Reading the phase entries is the repair.
 - **Where:** `_rule` in `gregoreo/query/application/marbles.py`.
 
 ### A row's history strip shows each column's worst state, not every flap
