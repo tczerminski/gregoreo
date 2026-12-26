@@ -8,6 +8,8 @@ and never before the last fact in data time (the opening, or an announcement).
 An alert that fired steadily for an hour has no fact in that hour. Placed by the facts alone its
 closing stood at its opening: the strip had no firing at all, and the chart was red to its end.
 
+A quarantine on no sample is such a fact too: nothing in it says when the check stopped.
+
 Everything that says where the alert ended says one place: the red region of the chart, the
 strip's firing segment, the version's band and its threshold, and the marks of the fact and of
 the notification it caused. The minutes are the test's own. The page's coordinates are read back
@@ -51,6 +53,7 @@ class Drawn:
     marks: dict[str, tuple[int, str]] = field(default_factory=dict)
     """The mark of each fact in wall time and of each delivery, by how its title begins: its
     minute, and what the title says of its place."""
+    quarantined: list[Span] = field(default_factory=list)
     changes: list[int] = field(default_factory=list)
     """Where the labels of the version lane stand, `▲ old→new`: those that have room."""
     points: list[int] = field(default_factory=list)
@@ -121,6 +124,7 @@ def _layout(chart: Node, strip: Node) -> Drawn:
         [_span(n) for n in strip.having("class", "band")],
         _lines(),
         _marks(),
+        [_span(n) for n, state in zip(segments, states, strict=True) if state == "quarantined"],
         [
             _minute(placement(one(mark.tagged("text"), "a label"), "x")[0])
             for mark in strip.all(lambda n: "change" in n.classes())
@@ -374,6 +378,44 @@ def test_the_place_of_a_decision_is_not_the_one_of_the_group_s_last_sample(tmp_p
     for drawn in _page(data)[0]:
         assert drawn.bands == [(3, 3), (3, 6)]
         assert drawn.region == (3, 6)
+
+
+# --- a quarantine ---------------------------------------------------------------------------
+
+
+def test_a_quarantine_on_no_sample_begins_at_the_last_sample_before_it(tmp_path: Path) -> None:
+    """The check decided until then. A quarantine on a sample has that sample's time, and says
+    so; this one has none to name. It ends with the version, at the last sample before that."""
+    shard = Shard(tmp_path / "data", "alone")
+    shard.define("hot", 0.55)
+    shard.samples(0.1, 0.6, 0.62, 0.63)
+    shard.quarantine("hot")
+    shard.samples(0.64, 0.65)
+    shard.define("hot", 0.85)
+    shard.samples(0.7)
+    pages, answer = _page(shard.data)
+    [fact] = [row for row in answer["facts"] if row["kind"] == "check_quarantined"]
+    assert (fact["failure"], fact["clock"]) == (None, "wall")
+    for drawn in pages:
+        assert _mark(drawn, "quarantined hot@") == (4, SAMPLE)
+        assert drawn.firing == [(2, 4)]
+        assert drawn.quarantined == [(4, 6)]
+        assert drawn.after == ["quarantined", "ok"]
+        assert _mark(drawn, "check defined") == (6, SAMPLE)
+
+
+def test_a_quarantine_on_no_sample_with_none_after_the_opening_begins_there(
+    tmp_path: Path,
+) -> None:
+    shard = Shard(tmp_path / "data", "alone")
+    shard.define("hot", 0.55)
+    shard.samples(0.1, 0.6)
+    shard.quarantine("hot")
+    shard.samples(0.64)
+    shard.define("hot", 0.85)
+    for drawn in _page(shard.data)[0]:
+        assert _mark(drawn, "quarantined hot@") == (2, FACT)
+        assert drawn.quarantined == [(2, 3)]
 
 
 # --- where the samples are ------------------------------------------------------------------

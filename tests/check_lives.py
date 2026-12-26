@@ -24,8 +24,10 @@ from typing import Any, Literal
 import pytest
 
 from gregoreo.facts.domain import (
+    CheckQuarantined,
     Delivered,
     Delivery,
+    ErrorValue,
     Labels,
     Receipt,
     RetentionForced,
@@ -128,6 +130,16 @@ class Shard:
                 [(_series("a"), (first + i) * MINUTE, value) for i, value in enumerate(values)]
             )
         self._values["a"] = values[-1]
+
+    def quarantine(self, name: str) -> None:
+        """The check raised on its definition's own record, so on no sample. Of ALONE only."""
+        assert self.form == "alone"
+        self.now += MINUTE
+        error = ErrorValue("ZeroDivisionError", "float division by zero")
+        identity = check_of(name, self.thresholds[name]).identity
+        with self._log() as log:
+            fact = CheckQuarantined(identity, self._definition[name], None, error, self.now)
+            log.audit([Audited(at.lsn, at.event) for at in log.append(fact)])
 
     def roll(self) -> None:
         """The segment ends. A check that is defined later sees the samples of the last two."""

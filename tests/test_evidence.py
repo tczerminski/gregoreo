@@ -37,6 +37,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.audit import (
     AuditEntry,
+    CheckRemovedEntry,
     ConfigEntry,
     DeliveredEntry,
     DeliveryFailedEntry,
@@ -836,14 +837,24 @@ def test_the_default_live_delta_has_one_row_for_every_entry_but_an_edge_or_a_con
     is on the rendered delta, not on the set alone: over EVERY_KIND (an entry
     of every other kind) `delta_text` writes one row per entry, so a kind
     that vanished from the delta, as a transition would if it were added to
-    the set, leaves a line missing."""
+    the set, leaves a line missing.
+
+    One entry of a kind that has a row is none: the closing of the version
+    before, which is what a definition did and no removal of the check."""
     assert {PhaseEntry, ConfigEntry} == facts.NOT_FACT_ROWS
-    told = [entry.lsn for entry in EVERY_KIND if not isinstance(entry, ConfigEntry)]
+    closing, removal = removed(16, version="v1"), EVERY_KIND[-1]
+    assert closing in EVERY_KIND
+    assert isinstance(removal, CheckRemovedEntry)
+    told = [
+        entry.lsn for entry in EVERY_KIND if not isinstance(entry, ConfigEntry) and entry != closing
+    ]
     rows = [((i, 0), entry) for i, entry in enumerate(EVERY_KIND)]
     # A definition's row says what it changed, which the view it was folded into knows.
     text = delta_text(every_kind(), rows)
     lines = text.split("\n")
     assert [json.loads(line)["lsn"] for line in lines] == told
+    removals = [row for row in map(json.loads, lines) if row["kind"] == "check_removed"]
+    assert [row["lsn"] for row in removals] == [removal.lsn]
     # A config alone is no line at all.
     assert delta_text(ShardView(), [((0, 0), config(2, "cpu@v1"))]) == ""
 

@@ -143,11 +143,14 @@ def test_an_open_page_becomes_the_reloaded_one_at_each_change(tmp_path: Path, fo
 
 def _defined(live: LiveShard, since: Position) -> list[tuple[str, Any, Any]]:
     """The definitions that the stream gives after `since`: the identity, the version before
-    with the threshold before and after, or None, and whether the check is defined again."""
+    with the threshold before and after, or None, and whether the check is defined again. And
+    the removals: the identity and `removed`."""
     told = []
     for line in told_since(live, since).data.splitlines():
         row = json.loads(line)
-        if row["kind"] == "check_defined":
+        if row["kind"] == "check_removed":
+            told.append((row["identity"], "removed", None))
+        elif row["kind"] == "check_defined":
             change = row["change"]
             if change is not None:
                 assert (change["to"], change["note"]) == (row["identity"], None)
@@ -161,7 +164,8 @@ def _defined(live: LiveShard, since: Position) -> list[tuple[str, Any, Any]]:
 @forms
 def test_the_stream_says_what_each_definition_changed(tmp_path: Path, form: Form) -> None:
     """The rows of the stream are the rows of the pages. Several facts of one check may be in one
-    event: each says what there was before it, not what there is at the end of the event."""
+    event: each says what there was before it, not what there is at the end of the event. That
+    a definition ends the version before it is no removal of the check, and no row."""
     shard = Shard(tmp_path / "data", form)
     first = shard.define("hot", 0.9)
     with query.open_live_shard(shard.data) as live:
@@ -174,6 +178,7 @@ def test_the_stream_says_what_each_definition_changed(tmp_path: Path, form: Form
         shard.define("hot", 0.9)
         shard.define("hot", 0.8)
         after = [
+            (second, "removed", None),
             (first, None, True),
             changed,
         ]
