@@ -5,7 +5,6 @@ from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
     CheckRemoved,
-    ConfigApplied,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -44,7 +43,6 @@ class MemoryEventLog(EventLog[int]):
     def append[
         E: (
             Delivered,
-            ConfigApplied,
             RetentionForced,
             SeriesDropped,
             ScrapersConfigApplied,
@@ -59,7 +57,7 @@ class MemoryEventLog(EventLog[int]):
         return [Recorded(self._next(), event, context=context)]
 
     @override
-    def check_fits(self, event: Delivered | DeliveryFailed | ConfigApplied) -> None:
+    def check_fits(self, event: Delivered | DeliveryFailed) -> None:
         pass  # no records, so nothing is too large for one
 
     @override

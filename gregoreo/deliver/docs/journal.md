@@ -38,10 +38,10 @@ An alert transition (shown pretty-printed; on disk it is one line):
 
 - `group`, `series`: label objects, name to value.
 - `from`, `to`: the alert's states, `ok` or `firing`.
-- `cause`: `sample`, `series_dropped` or `config`. For `sample`, `series`
+- `cause`: `sample`, `series_dropped` or `check_defined`. For `sample`, `series`
   and `value` are the deciding sample's labels and value; for
   `series_dropped`, `series` is the dropped series and `value` is null;
-  for `config`, both are null.
+  for `check_defined`, both are null.
 - `value`: a JSON number, or `"NaN"`, `"+Inf"`, `"-Inf"` as Prometheus
   spells them (`/status`'s own `number`).
 
