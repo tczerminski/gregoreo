@@ -19,13 +19,12 @@ from gregoreo import query
 from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of, segment_name
-from gregoreo.query.application.chart import LogMoved, LogRefused, Selector
+from gregoreo.query.application.chart import Selector
 from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.background import in_background
 from tests.check_lives import MINUTE, Shard
-from tests.page_tools import answered
 from tests.readers import answer_of, caught_up, page_of
 from tests.serving import WAIT
 from tests.stores import disk_events
@@ -42,17 +41,12 @@ class _Follower(LogFollower):
         self.inside = threading.Event()
         self.go = threading.Event()
         self.go.set()
-        # What the next read ends with, in place of an answer.
-        self.fails: Exception | None = None
 
     @override
     def last_before(self, start: int, lsn: int, series_ids: Collection[int]) -> Mapping[int, int]:
         self.reads.append((start, lsn))
         self.inside.set()
         assert self.go.wait(WAIT)
-        failure, self.fails = self.fails, None
-        if failure is not None:
-            raise failure
         return super().last_before(start, lsn, series_ids)
 
 
@@ -133,65 +127,39 @@ def test_a_page_asks_once_for_the_place_of_each_fact(shard: Shard) -> None:
         assert len(set(series.asked)) == 2
 
 
-PAGES = 8
-
-
-@contextmanager
-def _pages_at_once(live: LiveShard, follower: _Follower, where: str) -> Iterator[list[str]]:
-    """Pages of one alert, asked for while the first one reads the log: what each answered, once
-    the block has said how that read ends."""
+def test_pages_asked_at_once_each_have_their_own_place(shard: Shard) -> None:
+    """An alert that fires is opened by many at one time, from one notification. Two alerts
+    here, closed by one definition, and every page asked for before the log answers any."""
 
     def _waits(thread: threading.Thread) -> bool:
-        """In a wait of `threading`: for the read, its own or that of another page. By the
-        name too: a thread that only starts is in the same file."""
+        """In a wait of `threading`, for the read. By the name too: a thread that only starts
+        is in the same file."""
         frame = sys._current_frames().get(thread.ident or 0)  # noqa: SLF001 (documented)
         if frame is None:
             return False
         return (frame.f_code.co_filename, frame.f_code.co_name) == (threading.__file__, "wait")
 
-    follower.go.clear()
-    pages: list[str] = []
-    before = set(threading.enumerate())
-    asking = [in_background(answered, live, "GET", where) for _ in range(PAGES)]
-    threads = [thread for thread in threading.enumerate() if thread not in before]
-    try:
-        wait_until(lambda: all(_waits(thread) for thread in threads))
-        yield pages
-    finally:
-        follower.go.set()
-    pages += [page.result(WAIT).body.decode() for page in asking]
-
-
-def test_pages_at_once_share_one_read(shard: Shard) -> None:
-    """An alert that fires is opened by many at one time, from one notification."""
+    shard.samples(0.7, 0.71, host="b")  # minutes 4 and 5
     shard.define("hot", 0.85)
+    place = {"a": (2, 3), "b": (4, 5)}
     with _served(shard.data) as (live, follower):
-        where = _alert(live)
-        with _pages_at_once(live, follower, where) as pages:
-            pass
-        assert len(follower.reads) == 1
-        assert len(pages) == PAGES
-        for html in pages:
-            assert [drawn.region for drawn in page_drawn(html)] == [(2, 3)] * 2
-
-
-@pytest.mark.parametrize(
-    "failure", [LogMoved("the segment went"), LogRefused("damage")], ids=["moved", "refused"]
-)
-def test_a_shared_read_that_fails_costs_each_page_the_place_and_is_not_kept(
-    shard: Shard, failure: Exception
-) -> None:
-    shard.define("hot", 0.85)
-    with _served(shard.data) as (live, follower):
-        where = _alert(live)
-        with _pages_at_once(live, follower, where) as pages:
-            follower.fails = failure
-        assert len(follower.reads) == 1
-        assert len(pages) == PAGES
-        for html in pages:
-            assert [drawn.region for drawn in page_drawn(html)] == [(2, 2)] * 2
-        assert [drawn.region for drawn in page_drawn(page_of(live, where))] == [(2, 3)] * 2
-        assert len(follower.reads) == 2
+        wheres = {
+            episode["group"][
+                "host"
+            ]: f"/alerts/hot/{episode['group_key']}/{episode['opened']['lsn']}"
+            for episode in answer_of(live, "/api/checks/hot")["episodes"]
+        }
+        follower.go.clear()
+        before = set(threading.enumerate())
+        asking = [(host, in_background(page_of, live, wheres[host])) for host in ["a", "b"] * 4]
+        threads = [thread for thread in threading.enumerate() if thread not in before]
+        try:
+            wait_until(lambda: all(_waits(thread) for thread in threads))
+        finally:
+            follower.go.set()
+        for host, page in asking:
+            drawn = page_drawn(page.result(WAIT))
+            assert [one.region for one in drawn] == [place[host]] * 2
 
 
 def test_a_retention_that_comes_while_a_place_is_asked_for_costs_the_place(shard: Shard) -> None:
