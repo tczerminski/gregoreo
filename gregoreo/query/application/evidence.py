@@ -19,11 +19,11 @@ An episode's evidence, as a real store's audit gives it (built by
 tests/evidence_examples.py on the store of tests/explain_store.py: `hot`
 over `temp` at 0.9, a receiver that tells alice on Slack): 0.95 fired it,
 0.5 resolved it two minutes of data time later, each decision delivered
-once; the definition of that very version is in the log. The head of the
+once; the definition of that very version is in the audit. The head of the
 answer and its first fact:
 
     {
-      "lsn": 837,
+      "lsn": 783,
       "check": "hot",
       "version": "fd981b52d3db3b2d",
       "identity": "hot@fd981b52d3db3b2d",
@@ -31,12 +31,12 @@ answer and its first fact:
       "facts": [
         {
           "kind": "transition",
-          "lsn": 469,
+          "lsn": 415,
           "at": 1765000000000,
           "clock": "data",
           "role": "cause",
           "position": {
-            "offset": 317,
+            "offset": 250,
             "index": 1
           },
           "identity": "hot@fd981b52d3db3b2d",
@@ -49,7 +49,7 @@ answer and its first fact:
 The whole example is tests/fixtures/evidence-example.json, kept equal to
 what a store gives by tests/test_evidence_examples.py. docs/adr/0045 shows
 one whose version a definition changed while it was open (two identities, the
-definition's row, `"definition": null` for a version the log holds none for).
+definition's row, `"definition": null` for a version the audit holds none for).
 
 `role`, on an episode's facts, is one of two, and says why the fold joined
 the fact to this episode:
@@ -443,7 +443,7 @@ def _definitions(identities: Iterable[str], definitions: Definitions) -> dict[st
     each under its own name. Options were one `definition` for the episode
     (the newest: an opening decided under 0.5 would read beside the 0.9 that
     came later, which never judged it) or this map. The definition is read
-    from the log (Explorer.definition); the identity is its hash, so a match
+    from the audit (Explorer.definition); the identity is its hash, so a match
     is exact even for an identity that no longer runs. `source` says where a
     check is defined, not where its definition was read: the config, the one
     place there is, or null with no definition.
@@ -452,7 +452,7 @@ def _definitions(identities: Iterable[str], definitions: Definitions) -> dict[st
     for identity in identities:
         found = definitions(identity)
         if found is None:
-            note = f"definition not recorded: the log holds none for {identity}"
+            note = f"definition not recorded: the audit holds none for {identity}"
             answer[identity] = {"definition": None, "source": None, "note": note}
         else:
             answer[identity] = {

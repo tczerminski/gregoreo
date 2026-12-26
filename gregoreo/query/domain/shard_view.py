@@ -16,7 +16,7 @@ What it holds, and the rule for each:
 - **Alerts, as episodes.** An episode is one alert (check name, group) from
   the FIRING that opens it to the transition or removal that closes it.
   A version change inside it (the old identity's CheckRemovedEntry, then the
-  new one announcing FIRING with Cause.CONFIG, at one LSN) continues it: the
+  new one announcing FIRING with Cause.CHECK_DEFINED, at one LSN) continues it: the
   alert never stopped firing, only its definition changed.
 - **Deliveries, matched exactly.** A Delivery names the decision it delivered
   by (check, version, group, lsn), so it joins the episode holding that
@@ -66,7 +66,6 @@ from gregoreo.facts.domain.audit import (
     CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
-    ConfigEntry,
     DeliveredEntry,
     DeliveryFailedEntry,
     DeliveryRestoredEntry,
@@ -216,8 +215,8 @@ class ShardView:
             match entry:
                 case CheckQuarantinedEntry() | DeliveryFailedEntry() | DeliveryRestoredEntry():
                     return Recorded(entry.lsn, entry.fact)
-                case ConfigEntry():
-                    return Recorded(entry.lsn, entry.config)
+                case CheckDefinedEntry():
+                    return Recorded(entry.lsn, entry.defined)
                 case CheckRemovedEntry():
                     removal = CheckRemoved(entry.check, entry.version, entry.at)
                     return Recorded(entry.lsn, removal)
@@ -232,8 +231,6 @@ class ShardView:
         match entry:
             case CheckDefinedEntry():
                 self._lives.defined(_held(entry))
-            case ConfigEntry():
-                self._lives.configured(entry)
             case TransitionEntry():
                 # Defined here: only a transition entry pays for the closures.
                 def _unhold(episode: EpisodeRecord) -> None:
@@ -262,7 +259,10 @@ class ShardView:
                                 self._episodes.setdefault(name, []).append(episode)
                                 self._newest[(name, group)] = episode
                                 self._by_address[(name, episode.key, episode.opening_lsn)] = episode
-                                if entry.cause is Cause.CONFIG and check.definition is not None:
+                                if (
+                                    entry.cause is Cause.CHECK_DEFINED
+                                    and check.definition is not None
+                                ):
                                     # What opened it, before the opening. An episode that
                                     # goes on has it already, from the closing before.
                                     episode.facts.append(check.definition)
@@ -272,12 +272,12 @@ class ShardView:
                             _unhold(episode)
                         episode.version = entry.version
                         self._open_by_identity.setdefault(identity, {})[group] = episode
-                    elif episode is None or entry.cause is Cause.CONFIG:
+                    elif episode is None or entry.cause is Cause.CHECK_DEFINED:
                         # OK for an alert the audit holds no episode of: the check's. A
                         # definition announces OK only for an identity new to it, whose known
                         # state comes from Delivered (a subscribed check's FIRING the audit
                         # never held); an alert the audit holds open is of an identity
-                        # already applied, which announces nothing. So a CONFIG OK never
+                        # already applied, which announces nothing. So a CHECK_DEFINED OK never
                         # meets an open episode, and if one did it would be kept here,
                         # beside it, rather than close it with a cause it doesn't name.
                         check.facts.append(_held(entry))
@@ -294,9 +294,9 @@ class ShardView:
             case CheckRemovedEntry():
                 # The closing of the version before, or the check's removal: which one it is
                 # says what closed its alerts (check_lives.py). The definition that closed
-                # them explains it, in the episode before the closing, where the audit has
-                # it; options were that definition only where the alert goes on under it
-                # (one that it closed would not show why) or every closing (this).
+                # them explains it, in the episode before the closing; options were that
+                # definition only where the alert goes on under it (one that it closed would
+                # not show why) or every closing (this).
                 removal = _held(entry)
                 closed_by = self._lives.removed(removal)
                 identity = f"{entry.check}@{entry.version}"

@@ -706,22 +706,6 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Where:** `CheckLives.removed` in `gregoreo/query/domain/check_lives.py`, ADR
   [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md).
 
-### A check defined at a start that crashed runs, by the page
-
-- **You might expect:** the page to say what `ingest` runs.
-- **What happens:** `ingest` writes a check's definition and then the list of what runs, two
-  writes. A crash between them leaves the definition alone, and the page says that the check is
-  live, or has its new version. The next start writes the list and mends it, unless the config was
-  put back before: the list is then the one that the log has, and none is written. The page names the
-  version that does not run as live, beside alerts that the other one decides, until the config
-  next changes. If the check is taken out of the config before
-  that start, no closing names it: its life ends at the next list, with no `check_removed` row.
-- **Why:** a definition says by itself that a check runs, and in the log no reader can tell this
-  one from a definition that nothing has to follow. It lasts until `ingest` writes the definitions
-  and removals alone, one fact for one change.
-- **Where:** `CheckLives.defined` and `CheckLives.configured` in
-  `gregoreo/query/domain/check_lives.py`.
-
 ### A label with no room is left out of the picture
 
 - **You might expect:** every version's name in the time strip's band, and every version's
@@ -969,8 +953,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 ### Two facts at one LSN gave a page two equal ids
 
 - **What happens:** a fact row's id was `f-<lsn>`. One record can hold
-  two facts of a check, as of a config that takes two of its versions away
-  or of a definition an alert goes on under, so a check page held two `id="f-<lsn>"`: invalid
+  two facts of a check, as of a definition an alert goes on under, so a check page held two `id="f-<lsn>"`: invalid
   HTML, and a link to that id reached the first only. The alert page's
   strip, drawn twice (wide and phone), also wrote every hatch's pattern
   id twice.
@@ -1033,14 +1016,11 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   (`PhaseEntry`) before the decisions it caused, and the edge takes an
   index in that write, but no row is built for it. A fact's `position.index`
   may therefore be above 0 with no visible fact before it, and a write of
-  edges alone is an empty live delta, though the LSN moves. So is one of the
-  list of the checks that run (`ConfigEntry`): the definitions and removals
-  beside it are the rows. Two entries of a kind that has rows are none either:
-  a definition written again while it runs, and the closing of a version by
+  edges alone is an empty live delta, though the LSN moves. One entry of a
+  kind that has rows is none either: the closing of a version by
   a definition.
 - **Why:** edges come at sample rate; as rows they would bury a check's own
   facts. The series-phase fold shows them as lanes, on the read side, later.
-  A list says of no one check what happened to it.
 - **Where:** `NOT_FACT_ROWS` in `gregoreo/query/application/facts.py`;
   `delta_text` in `gregoreo/query/application/live_shard.py`.
 

@@ -56,7 +56,6 @@ from gregoreo.query.application.facts import (
 from gregoreo.query.application.page_parts import ICONS, KIND_ICONS, STATE_ICONS
 from gregoreo.query.application.placing import (
     WALL_NOTE,
-    closing_lsn,
     input_text,
     place_at,
     place_notes,
@@ -227,9 +226,8 @@ def episode_strip(
         parts.append(said)
     # A change's words are in its event mark's title too, so one with no room is left out.
     labelled: list[Box] = []
-    for t, row in version_changes(evidence, facts) if versions else ():
-        if row["kind"] != "check_defined" or (change := row["change"]) is None:
-            continue
+    changed = version_changes(evidence, facts) if versions else ()
+    for t, row, change in ((t, row, row["change"]) for t, row in changed if row["change"]):
         label = f"{_short(change['from'])}→{_short(change['to'])}"
         if (place := beside(x(t), 0, f"▲ {label}", y + LANE + 10, labelled, width)) is not None:
             # The arrow is at the end that touches the change's place.
@@ -388,7 +386,7 @@ def state_spans(
             marks.append((t, row["to"], title))
     if closed is not None and closed["cause"] == DEFINED_CHECK:
         title = f"closed ({closed['cause']}) · LSN {closed['lsn']} · {when(closed['at'], 'wall')}"
-        note = notes.get(closing_lsn(evidence, closed), WALL_NOTE)
+        note = notes.get(closed["lsn"], WALL_NOTE)
         marks.append((place_at(closed["lsn"], facts, places), "ok", f"{title} · {note}"))
     elif closed is not None and closed["cause"] == REMOVED_CHECK:
         end = place_at(closed["lsn"], facts, places)

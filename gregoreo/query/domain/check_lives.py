@@ -9,11 +9,6 @@ of its own would list every edit as a removed check.
 `CheckLives` folds the two facts that say so, `CheckDefinedEntry` and `CheckRemovedEntry`,
 and keeps what is a check's own beside them. ShardView (shard_view.py) feeds it, and folds
 the alerts.
-
-**A config is folded too** (`configured`), because `ingest` writes one after the
-definitions, and says by it what runs: a check that it leaves out is removed, also where no
-removal stands by itself. It is no fact of any check. All that serves it is that method and
-the entry's part in `removed`.
 """
 
 from collections.abc import Callable
@@ -24,7 +19,6 @@ from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckDefinedEntry,
     CheckRemovedEntry,
-    ConfigEntry,
 )
 from gregoreo.facts.domain.checks.check import Check
 from gregoreo.query.domain.episodes import Held
@@ -59,9 +53,8 @@ class CheckLives:
         identities: dict[str, None] = field(default_factory=dict)
         periods: list[tuple[int, int | None]] = field(default_factory=list)
         facts: list[Held[AuditEntry]] = field(default_factory=list)
-        # The definition of the version that runs. None when none does, and when it is
-        # missing from the audit: that of another version, or of another life, would give an
-        # alert a reason it did not have.
+        # The definition of the version that runs. None when none does: that of another life
+        # would give an alert a reason it did not have.
         definition: Held[CheckDefinedEntry] | None = None
 
     @dataclass(frozen=True, slots=True)
@@ -75,12 +68,11 @@ class CheckLives:
 
     def __init__(self) -> None:
         self._checks: dict[str, CheckLives.Record] = {}
-        # name -> the identity that runs. A map of its own, so that a config is compared
-        # with what runs and costs its own size, not every check there ever was.
+        # name -> the identity that runs.
         self._live: dict[str, str] = {}
         # A definition's LSN -> what there was before it.
         self._before: dict[int, CheckLives.Before] = {}
-        # The LSN of the last fact that says what runs: a removal there is its closing.
+        # The LSN of the last definition: a removal there is its closing.
         self._said_at = -1
 
     def named(self, identity: str) -> Record:
@@ -92,18 +84,19 @@ class CheckLives:
 
     def defined(self, held: Held[CheckDefinedEntry]) -> None:
         """A definition begins a life, or changes the version of the one that lasts. Written
-        again while it runs it is no second fact; the first time, of a version that a config
-        had listed already, it is the check's fact and changes nothing."""
+        again while it runs it is no second fact."""
         entry = held.entry
         name, identity = entry.defined.check, entry.defined.identity
         self._said_at = entry.lsn
         running, known = self._live.get(name), self._checks.get(name)
         again = running is None and known is not None and identity in known.identities
         check = self.named(identity)
-        if running == identity and check.definition is not None:
+        if running == identity:
             return
-        self._before[entry.lsn] = CheckLives.Before(running if running != identity else None, again)
-        self._runs(name, identity, entry.lsn)
+        self._before[entry.lsn] = CheckLives.Before(running, again)
+        if running is None:
+            check.periods.append((entry.lsn, None))
+        self._live[name] = identity
         check.definition = held
         check.facts.append(held)
 
@@ -119,33 +112,12 @@ class CheckLives:
         if entry.lsn == self._said_at and running not in (None, identity):
             return "defined"
         if running == identity:
-            self._ends(entry.check, entry.lsn)
+            del self._live[entry.check]
+            start, _ = check.periods[-1]
+            check.periods[-1] = (start, entry.lsn)
+            check.definition = None
         check.facts.append(held)
         return "removed"
-
-    def configured(self, entry: ConfigEntry) -> None:
-        """A config: each check that it lists runs, and no other. One identity per name,
-        as the names are unique within a store."""
-        self._said_at = entry.lsn
-        listed = {check_name(identity): identity for identity in entry.config.identities}
-        for name in self._live.keys() - listed.keys():
-            self._ends(name, entry.lsn)
-        for name, identity in listed.items():
-            if self._live.get(name) != identity:
-                self.named(identity).definition = None
-                self._runs(name, identity, entry.lsn)
-
-    def _runs(self, name: str, identity: str, lsn: int) -> None:
-        if name not in self._live:
-            self._checks[name].periods.append((lsn, None))
-        self._live[name] = identity
-
-    def _ends(self, name: str, lsn: int) -> None:
-        del self._live[name]
-        check = self._checks[name]
-        start, _ = check.periods[-1]
-        check.periods[-1] = (start, lsn)
-        check.definition = None
 
     # Answers.
 

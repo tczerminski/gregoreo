@@ -20,7 +20,6 @@ from gregoreo.query.application.evidence import (
     EvidenceAnswer,
 )
 from gregoreo.query.application.fact_text import changes, words
-from gregoreo.query.application.facts import DEFINED_CHECK
 from gregoreo.query.application.page_parts import (
     age_html,
     badge,
@@ -33,7 +32,6 @@ from gregoreo.query.application.page_parts import (
     time_html,
     timeline_href,
 )
-from gregoreo.query.application.placing import closing_lsn
 from gregoreo.query.application.svg import esc
 
 
@@ -116,16 +114,9 @@ def _evidence(evidence: EvidenceAnswer, page: str, lsn: int) -> str:
     dangled. Cost: the reader lands on the timeline's page, not on the
     status page. A live open alert page is planned; this link stays a
     permalink there too."""
-    # At one LSN the last row: a definition stands before the decision that it made.
+    # At one LSN the last row: a definition stands before the decision that it made. An alert
+    # that a definition closed has no such decision: its row is the definition's.
     rows = {row["lsn"]: row for row in evidence["facts"]}
-    closed = evidence["closed"]
-    if closed is not None and lsn == closed["lsn"] and closed["cause"] == DEFINED_CHECK:
-        # The closing has no row: the definition that made it does. With that one missing from
-        # the audit there is nothing to link to, as no timeline lists a definition.
-        made = rows.get(closing_lsn(evidence, closed))
-        if made is None:
-            return f'<div class="evidence">LSN {esc(lsn)}</div>'
-        rows[lsn] = made
     if lsn in rows:
         href = f"{page}#{_anchor(rows[lsn])}"
     elif any(d["lsn"] == lsn for d in evidence["deliveries"]):

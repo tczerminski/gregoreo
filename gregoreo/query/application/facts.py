@@ -35,7 +35,6 @@ from gregoreo.facts.domain.audit import (
     CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
-    ConfigEntry,
     DecidingSample,
     DeliveredEntry,
     DeliveryFailedEntry,
@@ -292,18 +291,14 @@ type FactRow = (
 )
 """An audit entry as a row: one type per kind, told apart by `kind`."""
 
-NOT_FACT_ROWS: frozenset[type] = frozenset({PhaseEntry, ConfigEntry})
-"""The audit entry kinds that are no fact row: a series' lifecycle edges and
-configs.
+NOT_FACT_ROWS: frozenset[type] = frozenset({PhaseEntry})
+"""The audit entry kinds that are no fact row: a series' lifecycle edges.
 
 An edge is written for every change of a series' phase, so edges come at
 sample rate and, as rows, would bury a check's own facts (its transitions,
 quarantines, deliveries). The series-phase fold shows them as lanes, on the
 read side, later. Options were a row per edge or a named exclusion; the
 exclusion was chosen.
-
-A config lists the checks that run, and says of none what became of it: the
-definitions and the removals do, each a row of its one check (docs/adr/0086).
 
 A reader that walks entries skips these kinds."""
 
@@ -324,7 +319,7 @@ DROPPED_SERIES = "dropped series"
 REMOVED_CHECK = "removed check"
 _TRANSITION_CAUSES: dict[Cause, str] = {
     Cause.SAMPLE: "sample",
-    Cause.CONFIG: DEFINED_CHECK,
+    Cause.CHECK_DEFINED: DEFINED_CHECK,
     Cause.SERIES_DROPPED: DROPPED_SERIES,
 }
 _CLOSINGS: dict[ClosedBy, str] = {
@@ -522,9 +517,7 @@ def fact(
         case DeliveryRestoredEntry():
             # A DeliveryRestored says when, and nothing else.
             return {"kind": "delivery_restored", **_head(entry.fact.at, "wall")}
-        # Refused, not shown: neither is a fact row (NOT_FACT_ROWS).
-        case ConfigEntry():
-            raise ValueError("a config is no fact row")
+        # Refused, not shown (NOT_FACT_ROWS).
         case PhaseEntry():  # pragma: no branch (every entry kind is a case)
             raise ValueError("a phase entry is no fact row")
 

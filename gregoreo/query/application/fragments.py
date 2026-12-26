@@ -52,7 +52,6 @@ from gregoreo.facts.domain.audit import (
     CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
-    ConfigEntry,
     DeliveredEntry,
     DeliveryFailedEntry,
     DeliveryRestoredEntry,
@@ -148,7 +147,6 @@ _BOARD = (
     TransitionEntry,
     CheckDefinedEntry,
     CheckRemovedEntry,
-    ConfigEntry,
     CheckQuarantinedEntry,
     DeliveryFailedEntry,
     DeliveryRestoredEntry,
@@ -495,9 +493,8 @@ def delta_fragments(
         names, once, in its order. A fact of every episode of a check has
         no group (None): a definition, which changes them all, a removal, which
         closes them all, a quarantine, which freezes them all, and a delivery of a
-        removed check's closing. None for a config (the definitions and removals
-        beside it are the facts) or a fact of no check (drops, scraping facts,
-        compaction)."""
+        removed check's closing. None for a fact of no check (drops, scraping
+        facts, compaction)."""
         match entry:
             case TransitionEntry():
                 return [(entry.check, entry.group)]
@@ -513,8 +510,7 @@ def delta_fragments(
                 names = [delivery.name for delivery in entry.delivered.deliveries]
                 return list(dict.fromkeys((name.check, name.group) for name in names))
             case (  # pragma: no branch (every entry kind is a case)
-                ConfigEntry()
-                | DeliveryRestoredEntry()
+                DeliveryRestoredEntry()
                 | OperatorDropEntry()
                 | TTLDropEntry()
                 | RetentionEntry()

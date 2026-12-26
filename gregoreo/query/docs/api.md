@@ -37,8 +37,8 @@ A check is told by two kinds, each at the wall-clock time of its fact:
 - `check_removed`: the `identity` removed. A version that another one replaced has no such row.
 
 A decision's `cause`, and a closed episode's, is `sample`, `defined check`, `dropped series` or
-`removed check`. A check's state is `live`, `quarantined` or `removed`. A `ConfigApplied` is in no
-answer. An alert's `facts` have `role` too
+`removed check`. A check's state is `live`, `quarantined` or `removed`.
+An alert's `facts` have `role` too
 ([ADR 0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)).
 
 A static file asked for by its

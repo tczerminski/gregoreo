@@ -35,7 +35,6 @@ from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.delivery import Delivered
 from gregoreo.facts.domain.events import (
     CheckQuarantined,
-    ConfigApplied,
     DeliveryFailed,
     DeliveryRestored,
     ScrapersConfigApplied,
@@ -240,7 +239,6 @@ class State:
                     # so a fact kind added later is a type error here until placed.
                     case (  # pragma: no branch (every event kind is a case)
                         Delivered()
-                        | ConfigApplied()
                         | ScrapingLeaderChanged()
                         | ScrapersConfigApplied()
                         | CheckQuarantined()

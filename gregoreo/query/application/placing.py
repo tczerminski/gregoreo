@@ -41,14 +41,13 @@ from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.chart import Selector
 from gregoreo.query.application.definitions import interpreted
-from gregoreo.query.application.evidence import Closed, EpisodeFact, EvidenceAnswer
+from gregoreo.query.application.evidence import EpisodeFact, EvidenceAnswer
 from gregoreo.query.application.fact_text import Row
 from gregoreo.query.application.facts import (
     DEFINED_CHECK,
     CheckDefinedRow,
     FailureObject,
     InputSample,
-    TransitionRow,
 )
 
 WALL_NOTE = "placed in audit order, at the data time of the data-time fact before it"
@@ -75,36 +74,12 @@ def when(at: int | None, clock: str | None) -> str:
 
 def own_decisions(evidence: EvidenceAnswer) -> dict[int, int]:
     """Where each definition that opened the alert or left it on is placed, by its LSN: the
-    data time of its own transition, the next one of its cause in the audit's order. By the
-    order and not by one LSN: beside a config the transition is at the config's. Only the next
-    one: a later one is of a version whose definition the audit does not hold."""
-    places: dict[int, int] = {}
-    defined = None
-    for row in evidence["facts"]:
-        if row["kind"] == "check_defined":
-            defined = row["lsn"]
-        elif (
-            row["kind"] == "transition"
-            and row["cause"] == DEFINED_CHECK
-            and defined is not None
-            and row["at"] is not None
-        ):
-            places[defined] = row["at"]
-            defined = None
-    return places
-
-
-def closing_lsn(evidence: EvidenceAnswer, closed: Closed) -> int:
-    """The LSN of the fact that closed the alert. What a definition closed is told by the
-    definition's row, whose LSN beside a config is not the closing's. With no such row (the
-    audit does not hold the definition) it is the closing's."""
-    if closed["cause"] == DEFINED_CHECK:
-        own = own_decisions(evidence)
-        for row in evidence["facts"]:
-            # Any other definition of the alert opened it or left it on.
-            if row["kind"] == "check_defined" and row["lsn"] not in own:
-                return row["lsn"]
-    return closed["lsn"]
+    data time of its own transition, which is at that LSN too."""
+    return {
+        row["lsn"]: row["at"]
+        for row in evidence["facts"]
+        if row["kind"] == "transition" and row["cause"] == DEFINED_CHECK and row["at"] is not None
+    }
 
 
 def sample_places(
@@ -124,7 +99,7 @@ def sample_places(
     ]
     closed = evidence["closed"]
     if closed is not None and closed["clock"] != "data":
-        stopped.append((closing_lsn(evidence, closed), closed["identity"]))
+        stopped.append((closed["lsn"], closed["identity"]))
     # Each against the facts alone, not against the places found here: a closing right after a
     # quarantine stands at the same sample, and its title has to say so too.
     facts = placed(evidence, {})
@@ -208,15 +183,14 @@ def placed(evidence: EvidenceAnswer, places: Mapping[int, int]) -> list[tuple[in
 
 def version_changes(
     evidence: EvidenceAnswer, facts: list[tuple[int, EpisodeFact]]
-) -> list[tuple[int, CheckDefinedRow | TransitionRow]]:
-    """Where the version of the open alert changed, each with the fact that says it: the
-    definition, or, where the audit does not hold it, the decision by which the alert went
-    on. The definition that opened the alert is none: its version is the alert's first."""
+) -> list[tuple[int, CheckDefinedRow]]:
+    """Where the version of the open alert changed, each with the definition that says it.
+    The one that opened the alert is none: its version is the alert's first."""
     held = evidence["opened"]["identity"]
-    found: list[tuple[int, CheckDefinedRow | TransitionRow]] = []
+    found: list[tuple[int, CheckDefinedRow]] = []
     for t, row in facts:
         if (
-            (row["kind"] == "check_defined" or row["kind"] == "transition")
+            row["kind"] == "check_defined"
             and row["lsn"] > evidence["opened"]["lsn"]
             and row["identity"] != held
         ):
@@ -227,8 +201,7 @@ def version_changes(
 
 def place_at(lsn: int, facts: list[tuple[int, EpisodeFact]], places: Mapping[int, int]) -> int:
     """The place of the closing at `lsn`: by its sample, else that of the last row up to it.
-    A closing by a definition has no row of its own, and beside a config its LSN is the
-    config's: the definition is the row before it."""
+    A closing by a definition has no row of its own: the definition's is at its LSN."""
     if lsn in places:
         return places[lsn]
     return next(t for t, row in reversed(facts) if row["lsn"] <= lsn)
