@@ -194,8 +194,10 @@ Both have the head of every row (`lsn`, `at`, `clock`, `position`, and in an ale
 ```
 
 - **`change` is what the definition did to the version that ran.** It is null for a check's first
-  definition and for one after a removal, where no version ran. `again` tells those two apart: it
-  is true for a definition the check had before it was removed. Compared with the version before the
+  definition and for one after a removal, where no version ran. `again` is true for a definition
+  that the check had before it was removed. A removed check that gets a version it never had reads
+  as a first definition does, null and false: the removal above it in the list says the rest.
+  Compared with the version before the
   gap, a check that stood removed for a month would read as edited.
 - **One edit is one row.** The audit has a removed-check entry for the version that a definition
   replaced as well, because its alerts are closed there. Options: a row for it (the check reads as
@@ -204,13 +206,22 @@ Both have the head of every row (`lsn`, `at`, `clock`, `position`, and in an ale
 - **What closed an alert is worded by the fact that did it:** `sample`, `defined check`,
   `dropped series`, `removed check`. The first word of `defined check` is the name of the role that
   a removal cites.
+- **What closed an alert in wall time stands, on the page, at the last sample of the alert's group
+  before it in the log**, or at the data-time fact before it when that is later. A quarantine on no
+  sample does too. An alert that fires steadily has no fact for as long as it does: by the facts alone
+  it ended where it opened. Options: the fact's own time (another clock), an LSN kept with every
+  sample in memory (half as much again for the hot tail), or a read of one segment by the log's order
+  when the page is asked for, its answer kept (chosen). Cost: the first page of such an alert waits
+  for that read, and the picture changes when retention deletes the sample.
 - **The view keeps lives by name** (`CheckLives`), so a check removed and defined again is one
   check with two lives.
 
 Both forms of log are told alike: the two facts alone, and the definitions with the config that
 lists them, which `ingest` writes. In the second a check left out of the config is told as removed at
 that config's LSN. Cost: until `ingest` writes the two facts alone, a crash between a
-definition and its config leaves the page saying that the check runs, up to the next start.
+definition and its config leaves the page saying that the check runs, up to the next config. A start
+writes one only when it differs from the last. With the config put back after such a crash none is
+written, and the page names the version that does not run as live until the config next changes.
 
 ## Consequences
 

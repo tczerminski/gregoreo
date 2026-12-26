@@ -8,18 +8,18 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 
 ## Pages and answers
 
-### An episode's strip places configs and quarantines at a data time they don't carry
+### An episode's strip places definitions and quarantines at a data time they don't carry
 
 - **You might expect:** each fact on an episode's time strip at its own time.
-- **What happens:** the strip's axis is the chart's, data time. A config, a
-  delivery or a removal carries wall time (or none), so it is placed at the
-  data time of the last data-clocked fact before it in audit order. A config
-  that left the alert on is placed at the data time of its own transition, the
-  last sample there was when it was applied: its version's band and threshold
-  start there. One that closed the alert has none, so the samples between the
-  last decision and that closing have no band. A
-  quarantine is placed at its failing sample's time, or at that place when it is
-  later. Such a mark is drawn with a dashed tick, and its title says
+- **What happens:** the strip's axis is the chart's, data time. A definition, a
+  removal, a drop or a delivery carries wall time. What closed the alert is
+  placed at the last sample of the alert's group before it in the log, or at the
+  data-time fact before it when that is later: the alert was on until there. A
+  definition that left the alert on is placed at the data time of its own
+  transition: its version's band and threshold start there. A delivery is placed
+  at its decision. A quarantine is placed at its failing sample's time, or at the
+  data-time fact before it when that is later; on no sample, as a closing is.
+  Such a mark is drawn with a dashed tick, and its title says
   "placed …" beside its own time and clock; a quarantine's also names its
   failing sample (labels, value, `at <ms>`).
   A version change made while no sample arrived is then zero data-time wide
@@ -33,16 +33,35 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   it. A data-time fact keeps its own time on purpose: a pending decided
   before the firing that opened the episode is drawn before the opening.
 - **Why:** data time can lie far from wall time (a backfill, a skewed
-  producer); plotting both on one axis would put a config hours away from
-  the decisions it changed. Audit order is the truth about order.
-- **Where:** `gregoreo/query/application/strips.py` (module docstring).
+  producer); plotting both on one axis would put a definition hours away from
+  the decisions it changed. The log's order is the truth about order.
+- **Where:** `gregoreo/query/application/placing.py` (module docstring).
+
+### The end of an old alert moves on its page when a segment is deleted
+
+- **You might expect:** the page of a closed alert to say the same for as long as it exists.
+- **What happens:** an alert that a definition, a removal or a drop closed ends, in the picture, at
+  its group's last sample before that. The audit is kept and the samples are not. Once retention
+  deletes the segment of that sample, the red region, the firing segment, the version's band and its
+  threshold end at the data-time fact before it: for an alert that fired steadily, at its opening.
+  The mark's title then says "the data-time fact before it" and no longer "the group's last sample
+  before it". The facts, their LSNs and their own times stay as they were.
+- **The same holds for a moment** while the series log can't be read: the chart's note says why.
+- **Why:** nothing left says how long the alert was on in data time. The time of a sample could be
+  read from a later segment's snapshot, which keeps it, but the picture would then end at a sample
+  that nobody can look at.
+- **The first page of such an alert is slow:** its place is read by the log's order, one segment up
+  to the closing. The answer is kept for the pages after it.
+- **Where:** `sample_places` in `gregoreo/query/application/placing.py`, `last_sample` in
+  `gregoreo/query/application/series_cache.py`, `last_before` in
+  `gregoreo/query/infrastructure/series_follower.py`.
 
 ### A row's history strip is by LSN, not by time
 
 - **You might expect:** a check's history over hours, like the mockup.
 - **What happens:** a row strip's x axis is the LSN, shared by every row of
   the page. Busy periods (many samples) are wide, quiet ones narrow.
-- **Why:** it mixes configs and quarantines (wall time) with decisions (data
+- **Why:** it mixes definitions and quarantines (wall time) with decisions (data
   time); only the LSN orders them all truly.
 - **Where:** `history_spans` in `gregoreo/query/application/strips.py`,
   `gregoreo/query/application/row_strips.py`.
@@ -54,8 +73,8 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   (`SeriesCache.newest`), or five minutes past the episode's newest fact if
   that is later. On backfilled data a year old, "now" would squeeze every
   point into the chart's first pixel. A closed episode ends five minutes
-  past its closing; one closed by a config or a removal (no data time) five
-  minutes past the newest data time its facts reach.
+  past its closing; one closed by a definition, a removal or a drop (wall
+  time) five minutes past the place of that closing.
 - **Why:** the axis is data time; the wall clock is another clock. The
   newest sample of the whole log is the closest data-time "now" there is.
 - **Where:** `chart_window` in `gregoreo/query/application/chart.py`.
@@ -171,7 +190,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   other decision's diagram is drawn while its sample is there. In a group of
   several series, a closing by another series than the one drawn (the
   opening's) is not drawn either, and the section says so. Nor is the opening
-  of an alert that a config opened: no sample did. Its closing by a sample is.
+  of an alert that a definition opened: no sample did. Its closing by a sample is.
 - **Why:** a diagram says which samples made the decision. The nearest sample
   left would be marked as a decision that it did not make.
 - **Known limit:** the phase row is folded again from the samples, by the
@@ -419,12 +438,12 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   reload" only when that episode got a new fact.
 - **What happens:** it shows for a fact of the page's episode (a decision,
   a failing delivery or a delivery of its group) and for a fact of every
-  episode of its check, which names no group: a removal, a quarantine, a
+  episode of its check, which names no group: a definition, a removal, a quarantine, a
   delivery of a removed check's closing. It can also show for a fact the
   page already holds, when that fact was folded between the page's
   stream position and its evidence read. A scraping leader change or a
   restored delivery, which join an open episode's facts but name no
-  check, does not show it, and neither does a config.
+  check, does not show it.
 - **Why:** a delta names each fact's check (`data-fact-check`) and, for a
   fact of one episode, its group key (`data-fact-group`), which with the
   check names the episode; matching on the check alone lit a per-host
@@ -482,9 +501,8 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 
 - **You might expect:** every audit entry on the status page.
 - **What happens:** it lists facts that belong to no one check or alert (scraping facts,
-  delivery failed and restored, drops, retention, compaction, a config
-  that changes no check). A transition or a quarantine is on its check's
-  page and card. The list holds the newest 50; "older" loads the next 50
+  delivery failed and restored, drops, retention, compaction). A transition, a definition, a removal or a
+  quarantine is on its check's page and card. The list holds the newest 50; "older" loads the next 50
   below. When new rows push rows out of the live 50, the loaded older pages
   are cleared too (they would no longer join the list), and "older" starts
   again below it.
@@ -688,8 +706,11 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 
 - **You might expect:** the page to say what `ingest` runs.
 - **What happens:** `ingest` writes a check's definition and then the list of what runs, two
-  writes. A crash between them leaves the definition alone, and until the next start the page says
-  that the check is live, or has its new version. If the check is taken out of the config before
+  writes. A crash between them leaves the definition alone, and the page says that the check is
+  live, or has its new version. The next start writes the list and mends it, unless the config was
+  put back before: the list is then the one that the log has, and none is written. The page names the
+  version that does not run as live, beside alerts that the other one decides, until the config
+  next changes. If the check is taken out of the config before
   that start, no closing names it: its life ends at the next list, with no `check_removed` row.
 - **Why:** a definition says by itself that a check runs, and in the log no reader can tell this
   one from a definition that nothing has to follow. It lasts until `ingest` writes the definitions
@@ -1008,12 +1029,14 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   (`PhaseEntry`) before the decisions it caused, and the edge takes an
   index in that write, but no row is built for it. A fact's `position.index`
   may therefore be above 0 with no visible fact before it, and a write of
-  edges alone is an empty live delta. So is one of a check's definition
-  (`CheckDefinedEntry`), though the LSN moves.
+  edges alone is an empty live delta, though the LSN moves. So is one of the
+  list of the checks that run (`ConfigEntry`): the definitions and removals
+  beside it are the rows. Two entries of a kind that has rows are none either:
+  a definition written again while it runs, and the closing of a version by
+  a definition.
 - **Why:** edges come at sample rate; as rows they would bury a check's own
   facts. The series-phase fold shows them as lanes, on the read side, later.
-  A definition belongs where its check is shown, and there is none until a
-  config lists it.
+  A list says of no one check what happened to it.
 - **Where:** `NOT_FACT_ROWS` in `gregoreo/query/application/facts.py`;
   `delta_text` in `gregoreo/query/application/live_shard.py`.
 

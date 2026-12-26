@@ -2,8 +2,11 @@
 
 docs/adr/0038. A problem is opened by a fact in the log (CheckQuarantined,
 DeliveryFailed) and closed by one (DeliveryRestored, the CheckRemoved of a
-quarantined identity, or the ConfigApplied that drops it), live and on replay
-alike, so a restarted store has the problems the log says it has. Nothing here
+quarantined identity, or the ConfigApplied that drops it). `ingest` gives its
+problem facts and configs here, live and on replay alike, so a restarted store has
+the problems the log says it has; it writes no CheckRemoved and gives none. `query`
+folds the audit's entries here, each removal and each closing of a version as a
+CheckRemoved (query/domain/shard_view.py). Nothing here
 reads a clock or decides anything: `/status` and the audit are views of what these facts say.
 """
 
