@@ -6,7 +6,8 @@ many would come after all the others: a supervisor's next try finds a log that i
 operator who takes checks out again finds removals in it. The limit is of the way in alone: a
 log already over it, as after the limit was lowered, is read, and starts with the checks it has.
 
-The limit here is 3 but for the one test of the real number: what is held is the rule.
+The limit here is 3, or 3,000 in one test: what is held is the rule. The real number is held
+where it is asked for, in tests/test_defined_checks.py.
 """
 
 import json
@@ -16,7 +17,7 @@ from typing import Any
 import pytest
 
 from gregoreo.__main__ import main
-from gregoreo.facts.domain import DomainEvent, Recorded, SampleAppended
+from gregoreo.facts.domain import CheckQuarantined, DomainEvent, Recorded, SampleAppended
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -99,14 +100,6 @@ def test_too_many_checks_change_nothing_of_a_log(runs: str, asked: str) -> None:
     assert _facts(medium) == [("defined", name) for name in runs]
 
 
-def test_the_limit_is_one_hundred_thousand() -> None:
-    checks = [Check(f"c{n}", {"job": "api"}, 1.0) for n in range(100_001)]
-    medium = MemoryMedium()
-    with pytest.raises(TooManyChecks, match="100000"):
-        _start(medium, checks)
-    assert Kept.of(medium).events == []
-
-
 # --- taken ----------------------------------------------------------------------------------
 
 
@@ -122,6 +115,19 @@ def test_as_many_as_the_limit_start_and_all_may_change_at_once() -> None:
     ]
     _start(medium, _checks("xyz", 2.0), AT + 2)
     assert _facts(medium)[9:] == [("defined", name) for name in "xyz"]
+
+
+def test_thousands_of_checks_start_up_to_the_limit_and_not_one_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(defined_checks, "MAX_CHECKS", 3_000)
+    checks = [Check(f"c{n:04}", {"job": "api"}, 1.0) for n in range(3_001)]
+    medium = MemoryMedium()
+    with pytest.raises(TooManyChecks, match=r"\b3000\b"):
+        _start(medium, checks)
+    assert Kept.of(medium).events == []
+    _start(medium, checks[:-1])
+    assert _facts(medium) == [("defined", check.name) for check in checks[:-1]]
 
 
 def _five(monkeypatch: pytest.MonkeyPatch) -> MemoryMedium:
@@ -210,11 +216,15 @@ def test_the_command_refuses_it_as_any_other_config(
 # --- and another fact too large, which is no fault of the config ----------------------------
 
 
-def test_a_quarantine_no_record_holds_is_not_said_of_the_config(
+def test_a_quarantine_no_record_holds_stops_the_shard_until_its_check_leaves_the_config(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     """Another fact that a start writes can be too large, with nothing wrong in the config. An
-    operator told that it is would look for a fault in files that have none."""
+    operator told that it is would look for a fault in files that have none.
+
+    The definition is written by then, and stays: options were to take it back, by a removal
+    of a check that nobody removed. So each later start meets the same quarantine and is
+    refused, with nothing more written, until the check leaves the config."""
     config, data = tmp_path / "config", tmp_path / "data"
     (config / "checks").mkdir(parents=True)
     data.mkdir()
@@ -236,12 +246,34 @@ def test_a_quarantine_no_record_holds_is_not_said_of_the_config(
         applied(self, entry)
 
     monkeypatch.setattr(Check, "apply", apply)
-    with pytest.raises(ValueError, match="quarantine exceeds a record"):
-        main(
-            ingest_argv(config, data, tmp_path / "port"),
-            on_signal=lambda number, handler: handler(number, None),
-        )
-    assert raised
-    out, err = capsys.readouterr()
-    assert out == ""
-    assert str(config) not in err
+
+    def contents() -> dict[Path, bytes]:
+        return {path: path.read_bytes() for path in data.rglob("*") if path.is_file()}
+
+    left: list[dict[Path, bytes]] = []
+    for _ in range(3):
+        raised.clear()
+        with pytest.raises(ValueError, match="quarantine exceeds a record"):
+            main(
+                ingest_argv(config, data, tmp_path / "port"),
+                on_signal=lambda number, handler: handler(number, None),
+            )
+        assert raised
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert str(config) not in err
+        left.append(contents())
+    assert left[0] == left[1] == left[2]
+
+    (config / "checks" / "new.json").unlink()
+    with DiskMedium(data, base_of) as medium:
+        with open_store(medium, load_config(config)) as store:
+            assert store.problems() == ()
+            assert store.append(labels, AT + 1, 1.0) is not None
+        kept = Kept.of(medium)
+    assert [(type(fact.event), fact.event.check) for fact in kept.facts] == [
+        (CheckDefined, "up"),
+        (CheckDefined, "new"),
+        (CheckRemoved, "new"),
+    ]
+    assert not any(holds(entry, CheckQuarantined) for entry in kept.events)

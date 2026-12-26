@@ -90,7 +90,9 @@ class DefinedChecksMachine(RuleBasedStateMachine):
 
     def _written(self, entry: Fact, closing: str | None) -> None:
         self.lsn = entry.lsn
-        assert self.checks.apply(entry) == closing
+        before = self.checks.in_force(entry.event.check)
+        assert (None if before is None else before.event.identity) == closing
+        self.checks.apply(entry)
         self.history.append(entry)
 
     def _lives(self, name: str, version: str) -> int:
