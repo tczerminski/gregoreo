@@ -12,7 +12,6 @@ from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
     CheckRemoved,
-    ConfigApplied,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -113,7 +112,6 @@ class Log(ReadableLog, Protocol):
     def append[
         E: (
             Delivered,
-            ConfigApplied,
             RetentionForced,
             SeriesDropped,
             ScrapersConfigApplied,
@@ -129,7 +127,7 @@ class Log(ReadableLog, Protocol):
         the facts it cites, a role each (docs/adr/0067), which only a CheckRemoved has."""
         ...
 
-    def check_fits(self, event: Delivered | DeliveryFailed | ConfigApplied) -> None:
+    def check_fits(self, event: Delivered | DeliveryFailed) -> None:
         """TooLargeForTheLog if `append` could not write `event`, whatever else is written.
 
         Asked for each reported delivery that is owed, and for a failure that is owed while no
@@ -250,8 +248,7 @@ class EventLog[Encoded](Log, Protocol):
     or several if it doesn't fit one record, each naming some of the
     notifications (a delivery too big for a record is cut by its receipts,
     Delivery.last), and one no cut makes fit is ValueError before anything is
-    written; a ConfigApplied as one, or
-    ValueError before anything is written if it doesn't fit; a
+    written; a CheckDefined or a CheckRemoved as one; a
     RetentionForced as one, or ValueError before anything is written unless
     it names exactly the oldest closed segment in `manifest()` (which it
     then leaves); a SeriesDropped as one, or several if its

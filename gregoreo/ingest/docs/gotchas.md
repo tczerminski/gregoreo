@@ -254,7 +254,7 @@ recorded. A gotcha that spans packages stays in the root
   those 100 batches, a restart and 100 more, 1 segment was kept with 1,000 owed and 7 with none.
 - **What to do:** run `deliver`, which reports what it sent. Where it may be down for long, leave
   room for this in memory and in the disk limit. What a check owes is
-  superseded when a config removes it: one `CheckClosing` is left of it.
+  superseded when it is removed or changed: one `CheckClosing` is left of it.
 - **Why:** the snapshot is what lets retention delete old segments whatever is owed (ADR
   [0027](../../../docs/adr/0027-snapshot-at-the-start-of-each-segment.md)). Bounding it would
   mean dropping an alert that nobody was told of.
@@ -269,8 +269,8 @@ recorded. A gotcha that spans packages stays in the root
   in force. The snapshot is written in payloads of 64 KiB, each synced by itself, on the one
   thread. Definitions of 145 bytes cost nothing to speak of: 10,000 of them take 1.9 MB and 33
   syncs. 10,000 of 16,384 bytes, the most one may have, take 164 MB and 2,512 syncs at each roll.
-  One config lists 1,680 checks with names of 20 bytes, 2,426 with names of 8, so about 40 MB and
-  some 600 syncs are what it can come to.
+  A shard has at most 100,000 (`MAX_CHECKS`): of 250 bytes each, that is about 27 MB and some 420
+  syncs.
 - **And with a disk limit:** it counts whole files, so these repeats count against
   `max_disk_bytes`, as what is owed does.
 - **What to do:** nothing, for ordinary checks. With matchers of thousands of labels, leave room
@@ -280,34 +280,44 @@ recorded. A gotcha that spans packages stays in the root
   [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)). One sync before the
   snapshot's last record and one after it would be enough; that is not built.
 - **Where:** `LogWriter.roll` in `gregoreo/ingest/infrastructure/log_writer.py`,
-  `DefinitionsInForce` in `gregoreo/facts/domain/definitions_in_force.py`,
+  `DefinedChecks.snapshot` in `gregoreo/ingest/domain/defined_checks.py`,
   `tests/test_definitions_recorded.py`.
 
 ### A config with too many checks is refused whole
 
 - **You might expect:** any number of check files to load, or the ones past a limit to be left out.
-- **What happens:** the start is refused (exit 2, `the applied config exceeds a record` with both
-  sizes), and the log and the audit stay byte for byte as they were. How many checks fit
-  depends on their names: 1,680 with names of 20 bytes, 239 with names of 255.
-- **What to do:** shorter names, or a second shard.
-- **Why:** a `ConfigApplied` lists every identity in one record of 64 KiB. It is asked before
-  anything is written, as the definitions go first (ADR
-  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md), "Consequences").
-- **Where:** `LogWriter.check_fits`, asked in `TimeSeriesStore.__init__`.
+- **What happens:** with more than 100,000 checks the start is refused (exit 2, `100000 checks are
+  defined, no room for '<name>'`), and the log and the audit stay byte for byte as they were. The
+  very first start may leave a log that is empty: one is made before the checks are counted. The
+  checks that the config drops make room for the ones it brings.
+- **What to do:** a second shard.
+- **Why:** each segment begins with every definition in force (ADR
+  [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md), "At most
+  100,000 checks"). A log with more, written under a higher limit, is still read.
+- **Where:** `DefinedChecks.changes` in `gregoreo/ingest/domain/defined_checks.py`, asked in
+  `TimeSeriesStore.__init__`.
 
 ### A check that comes back is defined again, with the same bytes
 
 - **You might expect:** one `CheckDefined` for each identity, ever.
-- **What happens:** a `ConfigApplied` that leaves a check out ends its held definition. So
-  does a roll, for one that no config lists yet: a crash fell between the `CheckDefined` and its
-  `ConfigApplied`. The start that lists the check writes the definition again, so the audit can
-  hold it twice, at two LSNs.
-- **Why:** a snapshot holds what its config lists. A definition kept in memory alone would go with
-  its segment at retention, and the config would then list a check that nothing defines (ADR
-  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)).
-- **Where:** `DefinitionsInForce` in `gregoreo/facts/domain/definitions_in_force.py`,
-  `HeldDefinitions` in `gregoreo/ingest/application/definitions.py`,
+- **What happens:** a check that was removed, or given another version, is not in force. The start
+  that has it again writes its definition again, so the log and the audit can hold it twice, at two
+  LSNs. A removal says which of them it ends.
+- **Why:** a definition says from when a rule was in force, not only what it was (ADR
+  [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)).
+- **Where:** `DefinedChecks` in `gregoreo/ingest/domain/defined_checks.py`,
   `tests/test_definitions_recorded.py`.
+
+### A check added with `subscribe` is never closed
+
+- **You might expect:** a start whose config lacks the check to close what it told receivers.
+- **What happens:** no fact defines a subscribed check, so none can end it. The next start writes
+  nothing about it, and an alert that it told stays open at the receivers. If the config has the
+  check by then, its definition announces what is so, a resolve included. A quarantine of it is
+  obeyed then too.
+- **Why:** `subscribe` is a test tool; production checks come from the config. Closing it would need
+  a fact about a check that the log says never ran.
+- **Where:** `TimeSeriesStore.subscribe` in `gregoreo/ingest/application/store.py`.
 
 ### A delivery that is owed can be refused, and stays owed
 
@@ -344,8 +354,8 @@ recorded. A gotcha that spans packages stays in the root
 - **What happens:** a check warming up replays the hot tail to rebuild its
   state, and the transitions that replay decides are discarded, not
   delivered. A check added through config then announces where it ended up:
-  each series it ends FIRING is sent once as OK -> FIRING at the
-  `ConfigApplied`. A check added with `subscribe` (tests, embedding) announces
+  each series it ends FIRING is sent once as OK -> FIRING at its
+  `CheckDefined`. A check added with `subscribe` (tests, embedding) announces
   nothing; only its decisions on new samples go out.
 - **Where:** ADR [0006](../../../docs/adr/0006-at-least-once-delivery.md),
   [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md).

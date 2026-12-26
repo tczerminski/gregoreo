@@ -46,7 +46,7 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
-from gregoreo.facts.domain.events import ConfigApplied, DomainEvent, ErrorValue, SeriesDropped
+from gregoreo.facts.domain.events import DomainEvent, ErrorValue, SeriesDropped
 
 
 class Deciding:
@@ -398,21 +398,18 @@ def inert(decision: Decision, quarantined: Iterable[Stopped], *, cause: int | No
     )
 
 
-def compared(
-    identity: str, lsn: int, applied: Collection[str], left_out: Mapping[str, int]
-) -> bool:
+def compared(identity: str, lsn: int, applied: Collection[str], ended: Mapping[str, int]) -> bool:
     """Whether what a check decides at `lsn` is held to the record (docs/adr/0049):
     its identity applied, and its history continuous with the one that
-    recorded it, which is past the last ConfigApplied leaving it out
-    (`left_out`, by identity)."""
-    # Applied alone is not enough. Re-added by a ConfigApplied, or with a
-    # quarantine a ConfigApplied closed, a check warms up over the hot
-    # tail and decides where the record holds nothing of it (or what a
-    # check whose state was never this one recorded), so it is held to
-    # the record only from that ConfigApplied on. Live, every check is
+    recorded it, which is past the last fact that ended it: its removal, or
+    another definition of its name (`ended`, by identity)."""
+    # Applied alone is not enough. Defined again after its end, a check warms
+    # up over the hot tail and decides where the record holds nothing of it
+    # (or what a check whose state was never this one recorded), so it is
+    # held to the record only from that end on. Live, every check is
     # past it. Options were comparing every applied identity (a check
     # coming back would be refused at the next start) or this.
-    return identity in applied and lsn > left_out.get(identity, -1)
+    return identity in applied and lsn > ended.get(identity, -1)
 
 
 class DecisionMismatch(Exception):
@@ -487,8 +484,8 @@ def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> 
     A sample's AlertTransition is left out: the audit has that decision from
     the recorded AlertChanged (`DecisionLedger.fact`), what the log says was
     decided, not what this process decided again. A drop's closing goes with
-    its drop, for the reason and the note, and a removed check's with its config's
-    time."""
+    its drop, for the reason and the note, and a version's with the time of the definition
+    that ended it. A removal's closing is left out too: the removal is that very entry."""
 
     def _audit_key(audited: Audited) -> tuple[object, ...]:
         # By identity as a string, `check@version`, as the scanner ranks and as
@@ -506,10 +503,11 @@ def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> 
                 return (audited.lsn, 0)
 
     drops = {a.lsn: a.event for a in facts if isinstance(a.event, SeriesDropped)}
-    configs = {a.lsn: a.event.at for a in facts if isinstance(a.event, ConfigApplied)}
+    defined = {a.lsn: a.event.at for a in facts if isinstance(a.event, CheckDefined)}
+    removed = {a.lsn for a in facts if isinstance(a.event, CheckRemoved)}
     derived = [
-        Audited(n.lsn, n, drop=drops.get(n.lsn), at=configs.get(n.lsn))
+        Audited(n.lsn, n, drop=drops.get(n.lsn), at=defined.get(n.lsn))
         for n in decisions
-        if not (isinstance(n, AlertTransition) and n.cause is Cause.SAMPLE)
+        if not (isinstance(n, AlertTransition) and n.cause is Cause.SAMPLE) and n.lsn not in removed
     ]
     return sorted([*facts, *derived], key=_audit_key)

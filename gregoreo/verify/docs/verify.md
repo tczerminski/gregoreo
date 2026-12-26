@@ -10,7 +10,7 @@ So it accepts exactly what a full-read start accepts.
 - every segment's records and its chain hash, and each `.col`'s physical
   hash;
 - the series catalog against the segments;
-- every snapshot's scraping section, config, definitions in force and manifest against the
+- every snapshot's scraping section, definitions in force and manifest against the
   replay up to it, but the oldest retained, which has nothing before it;
 - each removal of a check (`CheckRemoved`) against the definition it cites: one of that name
   and version must begin at that LSN, if its segment is retained;

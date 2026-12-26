@@ -37,6 +37,11 @@ class TooManyChecks(ValueError):
     """Another name would be over MAX_CHECKS."""
 
 
+class IllegalFact(ValueError):
+    """A fact of the log that the lifecycle of its check's name does not allow. Of its own
+    type, so that a start refuses the log that holds it as corrupted (`open_store_over`)."""
+
+
 class DefinedChecks:
     """Which definition of each check's name is in force, with the LSN of its fact.
 
@@ -115,29 +120,55 @@ class DefinedChecks:
             raise NotDefined(f"{check}@{version} is not in force")
         return CheckRemoved(check, version, at), held.lsn
 
-    def apply(self, entry: Recorded[CheckDefined] | Recorded[CheckRemoved]) -> str | None:
-        """Take in a fact of the log; the identity it ends, None if none. ValueError, with
+    def changes(
+        self, wanted: Mapping[str, bytes], at: int
+    ) -> list[tuple[CheckDefined | CheckRemoved, tuple[int, ...]]]:
+        """The facts, each with what it cites, that leave these definitions in force and no
+        other, `wanted` by name: the removals by name, then the definitions by name, in the
+        order they are to be written. Raises what `define` does.
+
+        All are decided before the first is written, so that a refusal leaves the log as it
+        was. The removals come first: the names that go make room for those that come. A name
+        that gets another version has no removal, its definition ends the one before."""
+        gone = [
+            self.remove(name, held.event.version, at)
+            for name, held in self.snapshot().items()
+            if name not in wanted
+        ]
+        # What will be in force as each definition is written, so that `define` counts the
+        # names as it will then. No fact has its LSN yet, and `define` reads none.
+        then = DefinedChecks()
+        then.restore({name: held for name, held in self._in_force.items() if name in wanted})
+        came = []
+        for name in sorted(wanted):
+            if (fact := then.define(wanted[name], at)) is not None:
+                then.apply(Recorded(0, fact))
+                came.append(fact)
+        return [*((fact, (lsn,)) for fact, lsn in gone), *((fact, ()) for fact in came)]
+
+    def apply(self, entry: Recorded[CheckDefined | CheckRemoved]) -> str | None:
+        """Take in a fact of the log; the identity it ends, None if none. `IllegalFact`, with
         nothing changed, for one `define` and `remove` never decide: no such transition, a
         definition of what is in force, or a removal that cites any LSN but that of the
         definition in force."""
         event = entry.event
         state = self.state(event.check)
         if (state, type(event)) not in self.TRANSITIONS:
-            raise ValueError(
+            raise IllegalFact(
                 f"no {type(event).__name__} of {event.identity} at LSN {entry.lsn}: "
                 f"{event.check!r} is {state.value}"
             )
         if holds(entry, CheckDefined):
             ended = self.in_force(event.check)
             if ended is not None and ended.event.version == event.version:
-                raise ValueError(f"{event.identity} defined again at LSN {entry.lsn}, in force")
+                raise IllegalFact(f"{event.identity} defined again at LSN {entry.lsn}, in force")
             self._in_force[event.check] = entry
             return None if ended is None else ended.event.identity
         # The LSN is asked for, not only the version: one identity may be defined, ended and
         # defined again, and whoever asks why it ended is answered from what is cited.
         held = self._in_force[event.check]
         if (event.version, entry.context) != (held.event.version, (held.lsn,)):
-            raise ValueError(
+            raise IllegalFact(
                 f"{event.identity} removed at LSN {entry.lsn}, citing {entry.context}, but "
                 f"{held.event.identity} is in force, defined at LSN {held.lsn}"
             )

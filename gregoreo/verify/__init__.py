@@ -11,6 +11,7 @@ from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config
+from gregoreo.ingest.domain.defined_checks import IllegalFact
 
 
 class LogKeptMoving(Exception):
@@ -198,6 +199,8 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
         except MalformedState as error:
             # As the composition root reports it (open_store_over): damage in a snapshot.
             raise WALCorrupted(f"snapshot: {error}") from error
+        except IllegalFact as error:
+            raise WALCorrupted(str(error)) from error
         finally:
             log.close()
 

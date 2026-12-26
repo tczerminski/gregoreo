@@ -133,7 +133,6 @@ from typing import Any
 
 from gregoreo.deliver import compose
 from gregoreo.facts.domain.labels import Labels
-from gregoreo.facts.domain.series import ConfigTooLarge
 from gregoreo.facts.domain.status_json import series_text
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium
@@ -145,6 +144,7 @@ from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.port.port_server import PortServer, listen
 from gregoreo.ingest.adapters.port.serving import serve
 from gregoreo.ingest.application.config import Config, load_config
+from gregoreo.ingest.domain.defined_checks import TooManyChecks
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
 from gregoreo.query import open_explorer, open_live_shard
 from gregoreo.query.adapters.cli import explain_cli as explain_text
@@ -527,9 +527,9 @@ def main(
                 # where.
                 line = f"data directory {data}: corrupted log: {error}"
                 raise _Refused(line, EXIT_CORRUPTED) from None
-            except ConfigTooLarge as error:
-                # The config lists more checks than one record holds (ADR 0085): only the
-                # log's layout can tell, so not `load_config`. No wider: another fact too
+            except TooManyChecks as error:
+                # The config has more checks than a shard may have (ADR 0086): said by the
+                # aggregate that counts them, so not by `load_config`. No wider: a fact too
                 # large for the log is no fault of the config.
                 raise _Refused(f"config directory {config_dir}: {error}") from None
             # `serve` owns the store and the port from here and closes them when it

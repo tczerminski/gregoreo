@@ -7,6 +7,7 @@ from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.domain.defined_checks import IllegalFact
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 
 
@@ -26,8 +27,8 @@ def open_store(
     the scrapers' config (docs/adr/0034), and `config.checks` the projections
     the store runs, before `projections`.
 
-    A config other than the one the log last applied recovers as on the
-    model: the store writes a ConfigApplied for changed checks, and a new
+    Checks other than those in force are removed and defined by facts the store
+    writes as it opens (docs/adr/0086), and a new
     `segment_size` takes effect at the next roll (a segment is closed by
     the size the running log has, never resized).
 
@@ -130,6 +131,11 @@ def open_store_over(
         # (the application depending on infrastructure) or translating here,
         # where both layers meet (this).
         raise WALCorrupted(f"snapshot: {error}") from error
+    except IllegalFact as error:
+        # A definition or a removal that the log's own facts contradict, found as the
+        # store replays them: translated here for the same reason.
+        log.close()
+        raise WALCorrupted(str(error)) from error
     except BaseException:
         log.close()
         raise

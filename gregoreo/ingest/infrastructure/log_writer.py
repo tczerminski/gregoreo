@@ -20,7 +20,6 @@ from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
     CheckRemoved,
-    ConfigApplied,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -259,15 +258,13 @@ class LogWriter:
         return encoded
 
     @staticmethod
-    def check_fits(event: Delivered | DeliveryFailed | ConfigApplied) -> None:
+    def check_fits(event: Delivered | DeliveryFailed) -> None:
         """TooLargeForTheLog if no record can hold `event`, however it is cut."""
-        match event:  # by type, as `pack_fact` takes one of them and never a union
-            case Delivered():
-                pack_fact(event)
-            case DeliveryFailed():
-                pack_fact(event)
-            case _:
-                pack_fact(event)
+        # By type, as `pack_fact` takes one of them and never a union.
+        if isinstance(event, Delivered):
+            pack_fact(event)
+        else:
+            pack_fact(event)
 
     @property
     def _active(self) -> RecordFile:
@@ -342,7 +339,6 @@ class LogWriter:
     def append[
         E: (
             Delivered,
-            ConfigApplied,
             RetentionForced,
             SeriesDropped,
             ScrapersConfigApplied,
