@@ -6,6 +6,7 @@ each projection is due a `SeriesDefined`, a `SampleAppended` and a `Delivered`, 
 of which reach it over different lists of the store.
 """
 
+from collections.abc import Callable
 from typing import override
 
 import pytest
@@ -24,6 +25,7 @@ from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application import TimeSeriesStore
 from tests.explain_store import Receipts
+from tests.medium_tools import files
 from tests.stores import open_test_store
 
 CPU = {"__name__": "cpu"}
@@ -73,9 +75,16 @@ class EqualAndRaising(EqualToAll, Raising):
     pass
 
 
-def _opened(*projections: Projection) -> TimeSeriesStore:
-    checks = [Check("hot", CPU, threshold=0.9)]
-    return open_test_store(MemoryMedium(), [*projections, *checks], None, lambda: 1_234)
+def _opened(
+    *projections: Projection, medium: MemoryMedium | None = None, segment_size: int = 1 << 20
+) -> TimeSeriesStore:
+    return open_test_store(
+        medium or MemoryMedium(),
+        [*projections, Check("hot", CPU, threshold=0.9)],
+        None,
+        lambda: 1_234,
+        segment_size=segment_size,
+    )
 
 
 def _delivered(store: TimeSeriesStore) -> None:
@@ -127,3 +136,65 @@ def test_one_subscribed_is_fed_after_those_that_were_there() -> None:
     store.append(CPU, 1, 1.0)
     _delivered(store)
     assert fed == [(name, kind) for kind in OF_A_SAMPLE for name in ("a", "b")]
+
+
+# --- one that is quarantined, subscribed again ------------------------------------------------
+
+
+def _as_it_ran(raising: Raising, medium: MemoryMedium) -> TimeSeriesStore:
+    store = _opened(raising, medium=medium)
+    store.append(CPU, 1, POISON)
+    return store
+
+
+def _as_a_start_replayed(raising: Raising, medium: MemoryMedium) -> TimeSeriesStore:
+    with _opened(medium=medium) as store:
+        store.append(CPU, 1, POISON)
+    return _opened(raising, medium=medium)
+
+
+def _as_it_warmed_up(raising: Raising, medium: MemoryMedium) -> TimeSeriesStore:
+    store = _opened(medium=medium)
+    store.append(CPU, 1, POISON)
+    store.subscribe(raising)
+    return store
+
+
+def _long_ago(raising: Raising, medium: MemoryMedium) -> TimeSeriesStore:
+    """What it raised on has left the hot tail, so that it would warm up on sound samples."""
+    store = _opened(raising, medium=medium, segment_size=1)
+    store.append(CPU, 1, POISON)
+    for timestamp in (2, 3, 4):
+        store.append(CPU, timestamp, 1.0)
+    return store
+
+
+@pytest.mark.parametrize(
+    "quarantined", [_as_it_ran, _as_a_start_replayed, _as_it_warmed_up, _long_ago]
+)
+def test_one_that_is_quarantined_cannot_be_subscribed_again(
+    quarantined: Callable[[Raising, MemoryMedium], TimeSeriesStore],
+) -> None:
+    """Its state is of no sound fact any more. Nothing changes by the refusal: it is fed
+    nothing, not even to warm up, and every byte of the log and the audit is as it was."""
+    fed: list[tuple[str, str]] = []
+    raising, medium = Raising("raising", fed), MemoryMedium()
+    store = quarantined(raising, medium)
+    before = [*fed], store.quarantined, store.problems(), store.owed, files(medium)
+    assert [q.projection for q in store.quarantined] == [raising]
+    with pytest.raises(ValueError, match="quarantined"):
+        store.subscribe(raising)
+    assert (fed, store.quarantined, store.problems(), store.owed, files(medium)) == before
+    store.append(CPU, 5, 1.0)
+    _delivered(store)
+    assert fed == before[0]
+
+
+def test_one_equal_to_a_quarantined_one_can_be_subscribed() -> None:
+    """What is refused is the object that raised, not another that compares equal."""
+    fed: list[tuple[str, str]] = []
+    store = _opened(EqualAndRaising("raising", []))
+    store.append(CPU, 1, POISON)
+    store.subscribe(EqualToAll("late", fed))
+    _delivered(store)
+    assert [kind for _, kind in fed] == OF_A_SAMPLE
