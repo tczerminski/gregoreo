@@ -5,8 +5,8 @@ Three steps, each a function here, so `query`, `explain` and later the MCP
 server draw the same chart:
 
 - `chart_window(evidence, newest_ms)`: where the chart starts and ends, from
-  the evidence (evidence.py's shape) and the newest data time the log
-  holds.
+  the evidence (evidence.py's shape), the newest data time the log
+  holds, and the places of the facts in wall time (placing.py).
 - `chart_series(evidence)`: which series, named by the episode's facts,
   never free-form: the labels of a decision's inputs, else the series a
   drop's closing names, else the check's matcher within the group (a
@@ -388,7 +388,9 @@ def series_window(
 # The window and the series, from the evidence.
 
 
-def chart_window(evidence: EvidenceAnswer, newest_ms: int | None) -> tuple[int, int]:
+def chart_window(
+    evidence: EvidenceAnswer, newest_ms: int | None, places: Mapping[int, int] = {}
+) -> tuple[int, int]:
     """[start, end) of an episode's chart, ms, in data time.
 
     Start: the opening's time, or the earliest input's when older (the
@@ -414,18 +416,17 @@ def chart_window(evidence: EvidenceAnswer, newest_ms: int | None) -> tuple[int, 
       holds (the shard's data-time "now"; `SeriesCache.newest`), and no
       earlier than 5 minutes past the newest data time its facts reach;
     - one closed by a sample, 5 minutes past that sample's time;
-    - one closed in wall time or none (a drop, a removal), 5 minutes past
-      the newest data time its facts reach: the closing is placed in audit
-      order after its last data-time fact (strips.py, `placed`), the same
-      rule the strip under the chart uses.
+    - one closed in wall time (a definition, a drop, a removal), 5 minutes past
+      the newest data time its facts reach or are placed at (`places`:
+      placing.py, `sample_places`), so the closing is on the chart, where the
+      strip under it has it.
 
     Options for an open episode's end were the wall clock (the squeeze
     above), the series' own newest sample (a read of the series before the
     window is known, and a series that went quiet would end the chart where
     the alert is still open), or the log's newest sample (this: one number
-    the cache keeps as it folds). The cost of the last rule: samples
-    between the last decision and a drop or removal hours later are past
-    the chart's end; the series API reads them.
+    the cache keeps as it folds). The cost of the last rule: once retention
+    deleted the group's last samples the chart ends at the facts again.
 
     `newest_ms` None (a log that holds no sample yet): the facts alone.
     """
@@ -440,7 +441,7 @@ def chart_window(evidence: EvidenceAnswer, newest_ms: int | None) -> tuple[int, 
             data_times.append(row["at"])
         if row["kind"] == "transition":
             inputs += [sample["timestamp"] for sample in row["inputs"]]
-    data_times += inputs
+    data_times += [*inputs, *places.values()]
     # Back to the earliest input when it is older than the opening: the
     # samples that decided are the chart's reason to exist (a slow scrape
     # under Samples(n) reaches further back than any fixed lead).
@@ -533,12 +534,13 @@ def episode_chart(
     evidence: EvidenceAnswer,
     newest_ms: int | None,
     window: tuple[int, int] | None = None,
+    places: Mapping[int, int] = {},
 ) -> ChartAnswer:
     """The chart of the episode `evidence` explains: its window (`newest_ms` the
-    newest sample time the log holds: `chart_window`; or `window`), its
+    newest sample time the log holds, and `places`: `chart_window`; or `window`), its
     series' points in it; with `series` null and a note when its facts name
     none."""
-    start, end = window or chart_window(evidence, newest_ms)
+    start, end = window or chart_window(evidence, newest_ms, places)
     named = chart_series(evidence)
     if named is None:
         stored = _stored(evidence)

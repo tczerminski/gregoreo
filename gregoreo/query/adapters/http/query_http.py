@@ -356,6 +356,7 @@ def respond(
                 unsent=page.unsent,
                 newest=live.newest(),
                 lead=live.lead_in(page.evidence, chart),
+                places=live.places(page.evidence),
                 stream=event_id(page.position),
             )
         )

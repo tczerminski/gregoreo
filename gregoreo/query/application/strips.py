@@ -34,7 +34,7 @@ Every segment and marker has a `<title>` with its LSN and its clock.
 """
 
 import itertools
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
 from gregoreo.facts.domain.status_json import iso_time
@@ -56,12 +56,13 @@ from gregoreo.query.application.facts import (
 from gregoreo.query.application.page_parts import ICONS, KIND_ICONS, STATE_ICONS
 from gregoreo.query.application.placing import (
     WALL_NOTE,
+    closing_lsn,
     input_text,
-    own_decisions,
     place_at,
+    place_notes,
     placed,
     placed_title,
-    redefinitions,
+    version_changes,
     when,
 )
 from gregoreo.query.application.svg import (
@@ -122,19 +123,20 @@ def episode_strip(
     versions: bool = True,
     ident: str = "strip",
     hatches: bool = True,
+    places: Mapping[int, int] = {},
 ) -> str:
     """The episode's three lanes on [start, end) of data time, on the plot of a
     chart `width` wide (its gutter left blank); without the version lane
     when `versions` is false (the page draws it only when the version
     changed inside the window: one band that says the one version the
     header names is noise). `ident` names its title (a page with two
-    layouts gives each its own)."""
-    facts, own = placed(evidence), own_decisions(evidence)
+    layouts gives each its own). `places`: `sample_places` (placing.py)."""
+    facts, notes = placed(evidence, places), place_notes(evidence, places)
     decisions = {
         row["lsn"]: t for t, row in facts if row["kind"] in ("transition", "check_removed")
     }
     if (closed := evidence["closed"]) is not None:
-        decisions[closed["lsn"]] = place_at(closed["lsn"], facts)
+        decisions[closed["lsn"]] = place_at(closed["lsn"], facts, places)
 
     def x(t: int) -> float:
         # The chart's own edges (svg.py, `plot_x`): a segment starts under the
@@ -219,24 +221,24 @@ def episode_strip(
         defs() if hatches else "",
     ]
     y = GAP
-    for band in version_spans(evidence, facts, end) if versions else ():
+    for band in version_spans(evidence, facts, end, places) if versions else ():
         drawn, said = _version_band(band)
         plot.append(drawn)
         parts.append(said)
     # A change's words are in its event mark's title too, so one with no room is left out.
     labelled: list[Box] = []
-    for t, row in redefinitions(facts, evidence["opened"]["lsn"]) if versions else ():
-        if (change := row["change"]) is None:
+    for t, row in version_changes(evidence, facts) if versions else ():
+        if row["kind"] != "check_defined" or (change := row["change"]) is None:
             continue
         label = f"▲ {_short(change['from'])}→{_short(change['to'])}"
         if (place := beside(x(t), 0, label, y + LANE + 10, labelled, width)) is not None:
             parts.append(
-                f'<g class="mark change wall"><title>{esc(placed_title(row, words(row), own))}'
+                f'<g class="mark change wall"><title>{esc(placed_title(row, words(row), notes))}'
                 f'</title><text x="{at(x(t))}" y="{px(y + LANE + 10)}" fill="{TEXT}"'
                 f' text-anchor="{place[1]}">{esc(label)}</text></g>'
             )
     y += lane
-    for i, span in enumerate(state_spans(evidence, facts, start, end)):
+    for i, span in enumerate(state_spans(evidence, facts, start, end, places)):
         drawn, said = segment(
             span.kind,
             x(span.start),
@@ -273,7 +275,7 @@ def episode_strip(
     # width. Options were placing an icon by its left edge as a share (its
     # centre drifts by half an icon times the stretch: 11 px at 2400 px) or
     # nudges as shares (two icons at one time drawn 3 icons apart at 3x).
-    marks = sorted(events(evidence, facts, decisions), key=lambda mark: mark[0])
+    marks = sorted(events(evidence, facts, decisions, places), key=lambda mark: mark[0])
     lefts: list[float] = []
     for t, *_ in marks:
         least = x(t) * LEAST_SCALE - FONT / 2
@@ -304,29 +306,36 @@ def episode_strip(
 
 
 def version_spans(
-    evidence: EvidenceAnswer, facts: list[tuple[int, EpisodeFact]], end: int
+    evidence: EvidenceAnswer,
+    facts: list[tuple[int, EpisodeFact]],
+    end: int,
+    places: Mapping[int, int] = {},
 ) -> list[Span]:
     """One band per identity held, from the opening (or the change to it) to
     the next change (or the closing, or the end)."""
     opened, closed = evidence["opened"], evidence["closed"]
     current, since, since_lsn = opened["identity"], opened["at"], opened["lsn"]
     spans: list[Span] = []
-    for t, row in redefinitions(facts, opened["lsn"]):
+    for t, row in version_changes(evidence, facts):
         spans.append(Span(since, t, current, f"LSN {since_lsn} to {row['lsn']}"))
         current, since, since_lsn = row["identity"], t, row["lsn"]
     if closed is None:
         until, until_lsn = end, f"now (LSN {evidence['lsn']})"
-    elif closed["cause"] == DEFINED_CHECK:
+    elif current != closed["identity"]:
         # The version that closed it ran for none of the alert's time.
         return spans
     else:
-        until, until_lsn = place_at(closed["lsn"], facts), str(closed["lsn"])
+        until, until_lsn = place_at(closed["lsn"], facts, places), str(closed["lsn"])
     spans.append(Span(since, until, current, f"LSN {since_lsn} to {until_lsn}"))
     return spans
 
 
 def state_spans(
-    evidence: EvidenceAnswer, facts: list[tuple[int, EpisodeFact]], start: int, end: int
+    evidence: EvidenceAnswer,
+    facts: list[tuple[int, EpisodeFact]],
+    start: int,
+    end: int,
+    places: Mapping[int, int] = {},
 ) -> list[Span]:
     """What the decisions made the alert, segment by segment, quarantined laid
     over the time a quarantine held it."""
@@ -335,7 +344,7 @@ def state_spans(
     # after this def, so mypy would not carry its narrowing (not None) here.
     def _quarantined_span(held: QuarantinedSince) -> Span:
         since, row = next((t, row) for t, row in facts if row["lsn"] == held["fact"])
-        until = end if held["until"] is None else place_at(held["until"], facts)
+        until = end if held["until"] is None else place_at(held["until"], facts, places)
         title = (
             f"quarantined (LSN {held['fact']}, {when(row['at'], row['clock'])}),"
             f" nothing decides from LSN {held['failed_lsn']}"
@@ -358,6 +367,7 @@ def state_spans(
         out.append(over)
         return sorted(out, key=lambda s: (s.start, s.end))
 
+    notes = place_notes(evidence, places)
     marks: list[tuple[int, str, str]] = []  # (time, state, title)
     transitions = [(t, row) for t, row in facts if row["kind"] == "transition"]
     closed = evidence["closed"]
@@ -372,13 +382,14 @@ def state_spans(
     )
     for t, row in facts:
         if row["kind"] == "transition":
-            title = placed_title(row, f"{row['from']} → {row['to']} ({row['cause']})")
+            title = placed_title(row, f"{row['from']} → {row['to']} ({row['cause']})", notes)
             marks.append((t, row["to"], title))
     if closed is not None and closed["cause"] == DEFINED_CHECK:
         title = f"closed ({closed['cause']}) · LSN {closed['lsn']} · {when(closed['at'], 'wall')}"
-        marks.append((place_at(closed["lsn"], facts), "ok", f"{title} · {WALL_NOTE}"))
+        note = notes.get(closing_lsn(evidence, closed), WALL_NOTE)
+        marks.append((place_at(closed["lsn"], facts, places), "ok", f"{title} · {note}"))
     elif closed is not None and closed["cause"] == REMOVED_CHECK:
-        end = place_at(closed["lsn"], facts)
+        end = place_at(closed["lsn"], facts, places)
     spans: list[Span] = []
     for (t, state, title), (next_t, _, _) in zip(marks, [*marks[1:], (end, "", "")], strict=True):
         if spans and spans[-1].kind == state:
@@ -395,12 +406,15 @@ def state_spans(
 
 
 def events(
-    evidence: EvidenceAnswer, facts: list[tuple[int, EpisodeFact]], decisions: dict[int, int]
+    evidence: EvidenceAnswer,
+    facts: list[tuple[int, EpisodeFact]],
+    decisions: dict[int, int],
+    places: Mapping[int, int] = {},
 ) -> list[tuple[int, str, str, str, bool]]:
     """(time, symbol, colour, title, wall) of each event marker: `symbol` the
     sprite's, the facts list's for its kind; `wall` when its fact has no
     data time of its own (placed, not timed: the module docstring)."""
-    own = own_decisions(evidence)
+    notes = place_notes(evidence, places)
 
     def _marks() -> list[tuple[int, str, str, str, Row]]:
         out: list[tuple[int, str, str, str, Row]] = []
@@ -409,18 +423,22 @@ def events(
                 inputs = "; ".join(input_text(sample) for sample in row["inputs"]) or "no inputs"
                 what = f"decision {row['from']} → {row['to']} ({row['cause']}): {inputs}"
                 colour = STATE_COLOURS.get(row["to"], TEXT)
-                out.append((t, STATE_ICONS[row["to"]], colour, placed_title(row, what), row))
+                out.append((t, STATE_ICONS[row["to"]], colour, placed_title(row, what, notes), row))
             elif row["kind"] == "check_quarantined":
                 what = f"quarantined {row['identity']}: {row['error']}"
-                out.append((t, KIND_ICONS[row["kind"]], YELLOW, placed_title(row, what), row))
+                out.append(
+                    (t, KIND_ICONS[row["kind"]], YELLOW, placed_title(row, what, notes), row)
+                )
             elif row["kind"] == "delivery_failed":
                 what = f"delivery failed: {row['error']}"
-                out.append((t, KIND_ICONS[row["kind"]], PROBLEM, placed_title(row, what), row))
+                out.append(
+                    (t, KIND_ICONS[row["kind"]], PROBLEM, placed_title(row, what, notes), row)
+                )
             elif row["kind"] == "scraping_leader_changed":
                 what = f"scraping leader {row['previous']} → {row['leader']} (context)"
-                out.append((t, KIND_ICONS[row["kind"]], MUTED, placed_title(row, what), row))
+                out.append((t, KIND_ICONS[row["kind"]], MUTED, placed_title(row, what, notes), row))
             else:  # A definition, a removal, a delivery restored: as the timeline says them.
-                said = placed_title(row, words(row), own)
+                said = placed_title(row, words(row), notes)
                 out.append((t, KIND_ICONS[row["kind"]], TEXT, said, row))
         for delivery in evidence["deliveries"]:
             t = decisions.get(delivery["decision_lsn"], evidence["opened"]["at"])

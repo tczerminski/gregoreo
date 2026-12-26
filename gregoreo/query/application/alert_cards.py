@@ -33,6 +33,7 @@ from gregoreo.query.application.page_parts import (
     time_html,
     timeline_href,
 )
+from gregoreo.query.application.placing import closing_lsn
 from gregoreo.query.application.svg import esc
 
 
@@ -118,9 +119,13 @@ def _evidence(evidence: EvidenceAnswer, page: str, lsn: int) -> str:
     # At one LSN the last row: a definition stands before the decision that it made.
     rows = {row["lsn"]: row for row in evidence["facts"]}
     closed = evidence["closed"]
-    if closed is not None and closed["cause"] == DEFINED_CHECK:
-        # The closing has no row: the definition that made it does, the last there is.
-        [*_, rows[closed["lsn"]]] = (r for r in evidence["facts"] if r["kind"] == "check_defined")
+    if closed is not None and lsn == closed["lsn"] and closed["cause"] == DEFINED_CHECK:
+        # The closing has no row: the definition that made it does. With that one missing from
+        # the audit there is nothing to link to, as no timeline lists a definition.
+        made = rows.get(closing_lsn(evidence, closed))
+        if made is None:
+            return f'<div class="evidence">LSN {esc(lsn)}</div>'
+        rows[lsn] = made
     if lsn in rows:
         href = f"{page}#{_anchor(rows[lsn])}"
     elif any(d["lsn"] == lsn for d in evidence["deliveries"]):

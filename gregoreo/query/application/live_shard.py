@@ -93,7 +93,7 @@ import logging
 import re
 import threading
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Literal, NamedTuple, Protocol, TypedDict
@@ -103,7 +103,10 @@ from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.board_watch import BoardWatch, still_overdue
 from gregoreo.query.application.chart import (
+    LogMoved,
+    LogRefused,
     Point,
+    Selector,
     SeriesAnswer,
     SeriesLog,
     episode_chart,
@@ -124,6 +127,7 @@ from gregoreo.query.application.evidence import (
 )
 from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.facts import NOT_FACT_ROWS
+from gregoreo.query.application.placing import sample_places
 from gregoreo.query.domain.episodes import Position as Place
 from gregoreo.query.domain.shard_view import ShardView
 
@@ -232,6 +236,8 @@ class PolledLog(SeriesLog, Protocol):
     def doubt(self) -> str | None: ...
 
     def poll(self) -> None: ...
+
+    def last_sample(self, selector: Selector, lsn: int) -> int | None: ...
 
     @property
     def newest(self) -> int | None: ...
@@ -606,8 +612,22 @@ class LiveShard:
         """The chart of the episode `evidence` explains, placed by it."""
         # The chart ends at the newest data time the log holds, never at the
         # wall clock (chart.py, `chart_window`).
-        chart = episode_chart(self._series, evidence, self._series.newest)
+        newest, places = self._series.newest, self.places(evidence)
+        chart = episode_chart(self._series, evidence, newest, places=places)
         return {"lsn": evidence["lsn"], **chart}
+
+    def places(self, evidence: EvidenceAnswer) -> Mapping[int, int]:
+        """Where the group's samples put the episode's wall-time facts (placing.py). None for
+        a fact whose samples can't be read: a page is a display, as a chart is, and the
+        fact's title then says the place it has without them."""
+
+        def _last(group: Selector, lsn: int) -> int | None:
+            try:
+                return self._series.last_sample(group, lsn)
+            except LogMoved, LogRefused:
+                return None
+
+        return sample_places(evidence, _last)
 
     def lead_in(self, evidence: EvidenceAnswer, chart: SeriesAnswer) -> list[Point]:
         """The episode's series' samples just before its chart's window
