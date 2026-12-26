@@ -1,6 +1,7 @@
 # 86. A check's removal is a fact that cites the definition it ends
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-26: `ingest` writes the fact and decides by it, and no list
+  stands beside it
 - Date: 2026-12-26
 - Amends: [0031](0031-audit-log.md) (a removed check's entry has a time, format 4),
   [0026](0026-config-from-the-repo-identity-and-config-applied.md),
@@ -13,8 +14,8 @@
 
 ## Context
 
-A check's definition is a fact (ADR 0085), and its end is not. A check ends when a
-`ConfigApplied` leaves it out: the reader compares two lists and infers it. That holds while the
+A check's definition is a fact (ADR 0085), and its end was not. A check ended when a
+`ConfigApplied` left it out: the reader compared two lists and inferred it. That holds while the
 whole set of checks comes from one config, read at a start. Planned: checks arrive one at a time
 through the ingest port. Then there is no list to be missing from, and "this check was removed"
 has to be said.
@@ -24,13 +25,12 @@ has to be said.
 Decided: a check's name has a lifecycle of two states, held by one aggregate, `DefinedChecks`. A
 removal is a fact of its own, `CheckRemoved`, and its cause is the definition it ends.
 
-**The store does not write the fact yet.** Checks still come from the config, `ConfigApplied` still
-says which of them are in force, and a removed check's alerts are still closed by it. What
-exists is the fact, its record, its audit entry, its checks when the log is read, and the
-aggregate, which nothing in `ingest` calls.
+Checks still come from the config, and the store writes the two facts for what a start changes (ADR
+[0026](0026-config-from-the-repo-identity-and-config-applied.md)). It asks the aggregate for them
+(`changes`), and gives it every definition and removal it writes or replays. So a removal that
+cites another LSN than the one in force refuses the start, wherever in the replayed log it is.
 
-The audit's scanner takes the entries of both forms: a config with its closings, and the two
-facts alone. After a definition it accepts at the same LSN a closing of the same name with another
+The audit's scanner takes the two facts and what each did. After a definition it accepts at the same LSN a closing of the same name with another
 version, and the alerts announced under the defined identity. A removal that stands alone is the
 fact itself, and nothing else may be at its LSN. A scanner that refused it would let a log pass the
 start that writes the entry, and fail every later start and `verify`.
@@ -106,7 +106,7 @@ disagree, and the log's reader compares them.
 | the record is written | one LSN is cited, from 0 up to the removal's own | `ValueError`, nothing written |
 | the record is decoded | the signature is known; the distance is not 0 and does not reach past LSN 0 | `WALCorrupted` |
 | the log is read | at the cited LSN a `CheckDefined` of the same name and version begins | `WALCorrupted`, naming the identity and the LSN |
-| the fact is applied | the cited LSN is that of the definition in force | `ValueError` of `DefinedChecks` |
+| the fact is applied | the cited LSN is that of the definition in force | `IllegalFact` of `DefinedChecks`; a start and `verify` say `WALCorrupted` |
 
 The log's reader does not ask whether the definition was in force. That needs the aggregate, which
 is `ingest`'s; a second copy of its rule in the reader could drift from it.
@@ -120,9 +120,9 @@ A read finds only what it reads. For a definition below the first segment read, 
   `DefinedChecks`' rule: restored from the same snapshot, `apply` refuses such a removal.
 - **Accept it, and say so where the whole log is read (chosen).** `verify` reads every retained
   segment, so for it "below the first segment" means beyond retention. It prints a line per such
-  removal and exits 0, as nothing is damaged. A start reads the hot tail and says nothing. Cost:
-  until the store applies removals, a start takes a wrong LSN below its first segment at its
-  word, and `verify` finds it only while that segment is retained.
+  removal and exits 0, as nothing is damaged. A start reads the hot tail and says nothing. No
+  wrong LSN gets by: the store applies each removal, and refuses one that does not cite the
+  definition in force.
 
 ### At most 100,000 checks, asked only on the way in
 
@@ -148,26 +148,26 @@ sender can mend, and it stays when there is room again.
 
 ### The audit's entry has a time
 
-Kind 1, the removed check, begins with AT: `AT i64, CHECK str, VERSION str`. Two facts give it:
+Kind 1, the removed check, begins with AT: `AT i64, CHECK str, VERSION str`. Two facts give it,
+each with its own `at`:
 
-- a `CheckRemoved`, with its own `at`;
-- a `ConfigApplied` that leaves a check out, with the config's `at`, one entry for each check.
+- a `CheckRemoved`;
+- a `CheckDefined` that gives a name another version, for the version it ends.
 
 The time is always the fact's, never the clock of whoever writes the entry. An entry that a crash
 kept back is derived again at the next start, and has to come out the same.
 
 - **A new kind for `CheckRemoved`.** Every reader of the audit would have two entries for one thing:
   a check was removed, and its alerts are closed.
-- **One kind (chosen).** The cited LSN is not in the entry, as a config's closing has none. The
+- **One kind (chosen).** The cited LSN is not in the entry, as the closing by a definition has none. The
   definitions are entries themselves, so the one a removal ended is the last one of its name
   before it.
 
-`AUDIT_FORMAT_VERSION` is 4. An audit of format 3 is refused by its number (ADR 0031).
+The entry came with audit format 4. An audit of another format is refused by its number (ADR 0031).
 
 ### What the pages show
 
-The pages, the JSON answers and `explain` tell a check by these two facts. A `ConfigApplied` has no
-row: "the config lists forty checks" is no answer to "what happened to this one".
+The pages, the JSON answers and `explain` tell a check by these two facts.
 
 | Row | Holds |
 |---|---|
@@ -224,17 +224,9 @@ Both have the head of every row (`lsn`, `at`, `clock`, `position`, and in an ale
 - **The view keeps lives by name** (`CheckLives`), so a check removed and defined again is one
   check with two lives.
 
-Both forms of log are told alike: the two facts alone, and the definitions with the config that
-lists them, which `ingest` writes. In the second a check left out of the config is told as removed at
-that config's LSN. Cost: until `ingest` writes the two facts alone, a crash between a
-definition and its config leaves the page saying that the check runs, up to the next config. A start
-writes one only when it differs from the last. With the config put back after such a crash none is
-written, and the page names the version that does not run as live until the config next changes.
-
 ## Consequences
 
-- "Until when was this rule in force" will be answered by a fact with a time and a cause, once the
-  store writes it.
+- "Until when was this rule in force" is answered by a fact with a time and a cause.
 - An older data directory is refused by its audit's number, untouched. No reader of the older
   formats is kept (ADR 0042).
 - `gregoreo verify` may print lines after its first one without `--config` too. A script that reads

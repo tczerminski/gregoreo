@@ -359,11 +359,11 @@ assigned).
 [`checks/series_phase_machine.py`](../gregoreo/facts/domain/checks/series_phase_machine.py)
 
 **Check closing (`CheckClosing`).** The *notification* that closes every
-alert of an identity a config no longer lists, at the LSN of that
-`ConfigApplied`: of a check that was removed, and of the old version of one
-that was redefined. A receiver closes whatever it holds open for it. A check
-added back later is a new check. The audit holds it as a `CheckRemovedEntry`, with the
-config's time. The pages tell the two apart by what stands at its LSN: beside
+alert of an identity that ended, at the LSN of the fact that ended it: of a
+check that was removed (*check removed*), and of the old version of one that
+was redefined (*check defined*). A receiver closes whatever it holds open for it. A check
+added back later is a new check. The audit holds it as a `CheckRemovedEntry`, with that
+fact's time. The pages tell the two apart by what stands at its LSN: beside
 the definition of another version it is what that definition did, and no row
 of its own. Not the fact *check removed*.
 → [`checks/base.py`](../gregoreo/facts/domain/checks/base.py),
@@ -385,11 +385,11 @@ name, its version, its whole *canonical definition*, and the writer's clock
 earlier fact makes somebody define a check. A record of its own
 (`CHECK_DEFINED`), audited whole (`CheckDefinedEntry`). The pages, the
 answers and `explain` show it as a *fact row*, `check_defined`, with the
-*change of a check* it made. Not the same as in force: see *definition in force*. `ingest`
-writes one at a start for each configured check without a *held definition*,
-before the `ConfigApplied` that lists it (`HeldDefinitions`).
+*change of a check* it made. It closes the alerts of the version before, if there was one, and
+announces those of its own. Not the same as in force: see *definition in force*. `ingest`
+writes one at a start for each configured check whose definition is not in force.
 → `facts/domain/checks/definition.py`, `facts/infrastructure/check_fact_codec.py`,
-`ingest/application/definitions.py`,
+`ingest/domain/defined_checks.py`,
 [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
 **Check identity (`name@version`).** What a running check is known by: its
@@ -424,9 +424,8 @@ pass. A draft: its open issues are its Appendix A.
 version, and the writer's clock (`at`, evidence only). Its cause has one *signature*,
 `reported`, with one *role*, `defined`: the `CheckDefined` it ends. A record of its own
 (`CHECK_REMOVED`), audited as a `CheckRemovedEntry` and shown as a *fact row*,
-`check_removed`. The store does not write it yet: a check
-goes when a `ConfigApplied` leaves it out, which gives a *check closing*, and the pages
-show that one as the removal.
+`check_removed`. `ingest` writes one at a start for each name in force that the config no
+longer has; at its LSN the check gets its *check closing*.
 → `facts/domain/checks/definition.py`, `facts/infrastructure/check_fact_codec.py`,
 [ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
 
@@ -615,12 +614,6 @@ value inside an aggregate, with its timestamp. A new sample replaces it;
 it stops counting when it goes stale, and is forgotten when its series is
 dropped. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 9.3
 
-**`ConfigApplied`.** The fact that says which check identities the store
-runs from its LSN on (and the config repo's commit). It names them only: what
-each one is, is in its `CheckDefined`, written before it. Written when the set
-changes. Identities that left get a `CheckClosing`; new ones announce
-where their warm-up ended. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
-
 **Corpus (`Corpus`, `read_corpus`, `corpus_digest`; `bench/corpus/`).**
 Real samples kept in a neutral file, so the same input can be replayed into
 gregoreo and into VictoriaMetrics and their stored bytes per sample
@@ -733,7 +726,7 @@ end of a batch or of the log), saying what was left unmatched. Compared
 in order, by `==`. A `Mismatch` is one difference: recorded but not
 decided again, decided again but not recorded, or both and unequal.
 Only identities whose history is continuous with the record's are held to
-it (applied, and past the last `ConfigApplied` that left them out). A
+it (applied, and past the last fact that ended them). A
 mismatch quarantines its check (`mismatched`, a *decision mismatch*).
 → [`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
 
@@ -756,7 +749,7 @@ as an entry of that sample's EVENTS record, after the sample, so the two
 are durable together or not at all. It holds `BACK`, the series, the
 moved phases or alert states (explicit codes), the window for a phase
 change, the check's name and version, and the group for an alert change.
-A drop's closings and a config's announcements are not entries (until
+A drop's closings and a definition's announcements are not entries (until
 checks are submitted as facts, ADR 0067).
 → [`decision_codec.py`](../gregoreo/facts/infrastructure/decision_codec.py)
 
@@ -787,20 +780,21 @@ and the definition changes nothing: no version ran. → `query/domain/check_live
 definition of each check's name is in force, and the name's lifecycle. A `CheckDefined`
 makes a name `DEFINED` or replaces its definition, a `CheckRemoved` makes it `UNDEFINED`
 again. It refuses a removal of what is not in force (`NotDefined`) and the name over
-100,000 (`TooManyChecks`, `MAX_CHECKS`). A *quarantined* check is `DEFINED`. Nothing in
-`ingest` calls it yet. In force here means defined and not removed since, by the facts of the
-name alone; until the store uses it, a *definition in force* is one a `ConfigApplied` lists.
+100,000 (`TooManyChecks`, `MAX_CHECKS`), and no fact of a log that it would not have decided
+(`IllegalFact`). A *quarantined* check is `DEFINED`. The store asks it which facts a start
+writes (`changes`), and gives it every definition and removal, live and on replay.
 → `ingest/domain/defined_checks.py`,
 [ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
 
-**Definition in force.** The *canonical definition* of a check that decides at
-an LSN: that of each identity the newest `ConfigApplied` at or before it
-lists. Not every definition in the log: one stays there after its check was
-changed or removed. A snapshot holds those in force at its LSN. Known by its
-identity, so it is payload of a fact and never its *cause*. Not what *defined checks* hold in
-force, which no `ConfigApplied` decides; the two become one when the store uses `DefinedChecks`.
-→ `facts/domain/definitions_in_force.py` (`DefinitionsInForce`),
-[ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
+**Definition in force.** The *canonical definition* of a check that runs at
+an LSN: that of the last `CheckDefined` of its name, unless a `CheckRemoved` ended it since.
+Not every definition in the log: one stays there after its check was
+changed or removed. What *defined checks* hold. A snapshot holds those in force at its LSN, by
+name. A removal cites the one it ends (its role `defined`); of any other fact it is payload and
+never a *cause*.
+→ `ingest/domain/defined_checks.py` (`DefinedChecks`), `facts/infrastructure/log_checks.py`
+(`Succession`), [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md),
+[ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
 
 **Definition of other semantics (`OtherSemantics`).** A *stored definition* whose *evaluation
 semantics number* is not the one implemented. It is shown as it is stored, with
@@ -1002,7 +996,7 @@ check's identity. A text syntax, if one comes, compiles to it.
 
 **Fact (domain fact).** A domain event written to the WAL: something that
 happened and stays true, which replay must find, such as a sample,
-a *decision entry*, `ConfigApplied`, `RetentionForced`, `SegmentCompacted`,
+a *decision entry*, `RetentionForced`, `SegmentCompacted`,
 `CheckQuarantined`, `CheckDefined`, `CheckRemoved`. Everything in the WAL is a fact, and its identity is
 its LSN, never reused and kept by a `.col`. A fact names what caused it
 (its *cause*), so facts form a causal graph. Not an alert transition:
@@ -1025,8 +1019,8 @@ has (`lsn`, `at`, `clock`, `position`, and `role` on an episode's facts),
 then `kind` and the kind's own keys, one `TypedDict` per kind
 (`TransitionRow`, `CheckDefinedRow`, `CheckRemovedRow`, …), `@final`,
 in one flat union so a reader narrows a row by its keys. Built by
-`fact`, from decoded facts of the same release only. A `ConfigApplied` and a
-series' lifecycle edge give none (`NOT_FACT_ROWS`).
+`fact`, from decoded facts of the same release only. A
+series' lifecycle edge gives none (`NOT_FACT_ROWS`).
 → `query/application/facts.py`, [ADR 0068](adr/0068-types-are-checked-at-the-strictest-level.md)
 
 **Fail-stop.** What `ingest` does when the log fails at runtime (a failed
@@ -1105,14 +1099,6 @@ its strip's last segment.
 segment whose build fails every time holds back every newer one until
 retention deletes it. Accepted and made visible: each WARNING names the
 stuck segment and the backlog. → [ADR 0040](adr/0040-compacted-segments.md)
-
-**Held definition (`DefinitionsInForce.holds`).** A *canonical definition* that a
-start need not write again: from its `CheckDefined`, or the snapshot a replay starts
-from, until a `ConfigApplied` leaves its identity out or a roll finds it listed by none.
-Each *definition in force* is held. One that is held and not in force waits for its
-config, as after a crash between the two.
-→ `facts/domain/definitions_in_force.py`, `ingest/application/definitions.py`
-(`HeldDefinitions`), [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
 **Held samples (`TimeSeriesStore.held(matcher)`,
 `SeriesRegistry.held_samples`).** The samples the registry holds in memory,
@@ -2155,7 +2141,7 @@ learns that time passed with no data. → [gregoreo/facts/docs/check-language.md
 
 **Shard timeline.** The status page's list of facts that belong to no one
 check or alert: scraping leader changes, delivery failed and restored, drops,
-retention, compaction, and configs that change no check. A check's facts
+retention, compaction, and changes of the scrapers' config. A check's facts
 are on its own page; an episode's in its *episode timeline*. The newest
 page of it is on the status page; `/timeline?before=LSN`, its own page,
 lists it from below an LSN down (`timeline_html.timeline_from`), where a
@@ -2186,7 +2172,7 @@ elsewhere today `Cause`, `closed_by`, the answers' string
 closed list of them in one table, which sits on its state machine's
 transition rows; a fact carries exactly one tag, and the tag fixes the
 count, and whether the first role is a *trigger*. The `Cause` enum
-(`Cause.SAMPLE`, `Cause.CONFIG`, `Cause.SERIES_DROPPED`) and `closed_by` are today's
+(`Cause.SAMPLE`, `Cause.CHECK_DEFINED`, `Cause.SERIES_DROPPED`) and `closed_by` are today's
 signature tags, under their kept code names; the answers' string
 `cause` key carries the tag until those answers next change, when it
 becomes `cause.signature`. The page reads "closed by <signature>" from
@@ -2321,10 +2307,10 @@ taller. → `query/application/svg_parts.py`,
 names its true predecessor, and that each snapshot says what the log before
 it came to. Every reading of the log holds it to that: a
 `ScrapingLeaderChanged` whose `previous` was not leading at that LSN, one to
-the replica that leads already, or a later snapshot with other leaders,
-another config or other *definitions in force* than the log gives, is
-corruption. Not the folds themselves, which are `ScrapingLeaders` and
-`DefinitionsInForce`. → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md),
+the replica that leads already, or a later snapshot with other leaders
+or other *definitions in force* than the log gives, is
+corruption. Whether a fact of a check was allowed is not its question, but that of
+*defined checks*. → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md),
 [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
 **Table of ids (`IngestStream.Stream.ids`, `MAX_KNOWN`).** The *gateway*'s map from a series'

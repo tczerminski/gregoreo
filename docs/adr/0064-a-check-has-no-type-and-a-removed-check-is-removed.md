@@ -4,7 +4,8 @@
   definition without a `type` is not); amended by
   [0066](0066-names-in-the-code-are-the-glossarys-terms.md)
   (the names the code takes); amended 2026-12-26: `removed` came before the
-  definition's format change (below)
+  definition's format change (below); amended 2026-12-26: a removal is a fact,
+  and what dropped it is no list
 - Date: 2026-12-18
 - Amends: [0043](0043-one-check-type.md) (the name of the one kind of
   check), [0048](0048-domain-driven-design.md) (one language)
@@ -61,6 +62,11 @@ one gap in the model showed up too.
   and no longer of a version: a version that another one replaced was changed,
   and "removed" there told one edit as two events. What closed an alert is
   worded by what did it: `defined check` or `removed check`.
+- **A removal is a fact with a time** (amended 2026-12-26). `ingest` writes a
+  `CheckRemoved` for each check that its config no longer has
+  ([0026](0026-config-from-the-repo-identity-and-config-applied.md)), so the state
+  `removed` follows that fact, and no reader compares two lists. The request itself still
+  comes from the config, read at a start; through the ingest port it is planned.
 - **Both changes land with checks submitted as facts** (for `removed`, see above). That change
   writes a new definition format and refuses old data directories. So
   dropping `type` costs no compatibility, and it changes the check's

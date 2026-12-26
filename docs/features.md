@@ -408,7 +408,7 @@ A quarantine is a fact in the log (`CheckQuarantined`, ADR
 quarantines the check at the LSN the fact names, so even an environmental
 error (out of memory, say) that does not repeat leaves the same state. The
 check's open alerts stay open, quarantined, since nothing closes them; they close
-when a config drops the check. A delivery reported as failed is a fact too
+when the check is removed or changed. A delivery reported as failed is a fact too
 (`DeliveryFailed`, then `DeliveryRestored`), and what failed stays owed.
 Errors in the series registry stay fatal: they mean the log itself
 is inconsistent (ADR [0007](adr/0007-quarantine.md)).
@@ -418,7 +418,7 @@ is inconsistent (ADR [0007](adr/0007-quarantine.md)).
 `audit.log`, next to the segments, keeps every domain fact but raw data
 past retention, and gregoreo never deletes it: every FIRING and OK with
 what decided it (the sample's labels and value, or the drop's reason, note
-and series), configs and removed checks, drops (an operator's with every
+and series), removed checks, drops (an operator's with every
 series' labels, a TTL sweep as a count and an ID range), forced deletions,
 deliveries, scraping leader changes with the sample that caused each (its stored
 labels and value), scrapers' configs and checks' definitions (`CheckDefined`,
@@ -439,10 +439,13 @@ reviewed, in git. Every file is strict: an unknown key, a wrong type or an
 unknown check type refuses the whole config and names the file.
 
 Only `ingest` runs what the config says, and it reads it at a start. It writes the
-definition of each check that it does not hold to the log (`CheckDefined`), and then
-the list of the checks that run (`ConfigApplied`). `query` and `explain` take the
+removal of each check that the config no longer has to the log (`CheckRemoved`), and then
+the definition of each one that is not in force (`CheckDefined`). A start with the same
+checks writes neither. `query` and `explain` take the
 definitions from there, not from the config (ADR
-[0085](adr/0085-a-checks-definition-is-a-fact.md)). An edited check is another check,
+[0085](adr/0085-a-checks-definition-is-a-fact.md),
+[0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). At most 100,000
+checks can be defined at once. An edited check is another check,
 with a definition of its own, and the alerts decided before the edit are still
 explained by the rule that decided them.
 

@@ -1,7 +1,8 @@
 # 85. A check's definition is a fact in the WAL
 
 - Status: Accepted; amended 2026-12-26 by
-  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): a definition has a row on the pages
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): a definition has a row on the pages;
+  amended 2026-12-26: a definition is in force from its own LSN, with no list beside it
 - Date: 2026-12-25
 - Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (it had rejected
   definitions in the log), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the
@@ -34,12 +35,12 @@ ADR 0026 had rejected definitions in the log, for four reasons. They no longer h
 ## Decision
 
 Decided: `ingest` writes a fact, `CheckDefined`, with the whole definition of each check it
-runs, before the `ConfigApplied` that first lists it. `query` and `explain` read definitions
-from the audit.
+runs. `query` and `explain` read definitions from the audit.
 
-Checks still come from the config, read at a start, and `ConfigApplied` still says which checks
-are in force. Planned: checks arrive as facts through the ingest port, and the facts of the
-checks alone say which one was in force when.
+Checks still come from the config, read at a start. Which one was in force when is said by the
+facts of the checks alone: a definition is in force from its LSN until another of its name, or
+its removal (ADR [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). Planned:
+checks arrive through the ingest port.
 
 ### The definition is its canonical bytes
 
@@ -198,37 +199,19 @@ It is a root: no earlier fact makes somebody define a check. Another code is ref
 ### When `ingest` writes it
 
 At a start, after the replay, `ingest` writes a `CheckDefined` for each configured check whose
-definition it does not hold, in ascending order of identity, and then the `ConfigApplied`. It
-holds a definition from its record, or from the snapshot, until a `ConfigApplied` leaves its
-identity out. So a start with an unchanged config writes nothing, and a check that went and came
-back is defined again.
+definition is not in force, in ascending order of name, after the removals of the checks that the
+config no longer has (ADR [0026](0026-config-from-the-repo-identity-and-config-applied.md)). So a
+start with an unchanged config writes nothing, and a check that went and came back is defined again.
 
-It asks `check_of` of every configured definition before it reads the log, and whether the
-`ConfigApplied` fits a record (`check_fits`), so a config that cannot be recorded refuses the
-start while nothing is written. Left to its own turn, a list too long was refused after every
-definition had been written and audited, and again at each try. Each definition is a record of its
+It asks `check_of` of every configured definition before it opens the log, and counts the checks
+before its first write, so a config that cannot be recorded refuses the start while nothing is
+written. Each definition is a record of its
 own, synced and audited before the next, as every fact outside a batch. Cost: the first start of
 2,000 checks makes 4,000 such writes, each with its sync, one in the log and one in the audit for
 each check. A later one makes only those of the checks that changed.
 
-- **After the `ConfigApplied`:** a crash between the two would leave an identity in force with no
-  definition.
-- **Before it (chosen):** a crash between the two leaves a definition that is not in force. The
-  next start with the same config finds it and writes only the `ConfigApplied`. If the config
-  has dropped the check by then, the definition stays in the log and is never in force.
-
-A definition that no config lists is forgotten where the log rolls, live and on replay. Take a
-start that adds a check and crashes right after the definition, a start without that check, a
-roll, and then the check again:
-
-- **Keep it over the roll:** the last start finds the definition held and writes only the
-  `ConfigApplied`. But the snapshot of the roll did not have it, as it holds only what its
-  config lists. Once retention deletes the first segment, a restart finds a check in force that
-  nothing defines.
-- **Give snapshots a place for definitions not in force:** a second state for a definition, in the
-  format, for the sake of a crash.
-- **Forget it (chosen):** the last start writes it again. A definition held is then always in the
-  newest snapshot or in a record after it. Cost: the log may have one definition twice.
+A crash between two of them leaves the first ones in force, and they run: the next start writes the
+rest, or takes back what its config does not have.
 
 A projection that decides and is no `Check` (a test's double) gets no definition.
 
@@ -236,17 +219,16 @@ A projection that decides and is no `Check` (a test's double) gets no definition
 
 Retention deletes the segment a definition was written in, so the snapshot at the start of each
 segment has a section with the definitions in force: the LSN of each fact and its payload, in
-the order of the identities. No two have one LSN, as no two records do. Only an identity that
-the snapshot's config lists may be there. One it lists must be there if the snapshot also has a
+the order of the names, each name once. No two have one LSN, as no two records do. An identity
+must be there if the snapshot also has a
 section with the check's state, as nothing in the log contradicts the oldest snapshot retained.
-These rules are held by the writer and by the reader. An identity with no such section may be
-missing: a projection that is no `Check` has neither. The snapshot's version is 8.
+These rules are held by the writer and by the reader. The snapshot's version is 9.
 
 A restart takes the definitions from the first snapshot it reads and moves them by every fact
-after it. The newest snapshot would be nearer, but those facts are replayed anyway, and a
-definition taken from both would bring back what a config has dropped.
+after it. The newest snapshot would be nearer, but those facts are replayed anyway, and each
+removal among them is held to the definition in force there.
 
-Every reading of the log makes the same fold, and holds the config and the definitions of each
+Every reading of the log makes the same fold, and holds the definitions of each
 later snapshot it reads to it, as it does the scraping leaders and the manifest. Damaged bytes are
 found without that, by the CRCs and the chain of hashes. A snapshot written by an `ingest` with a
 fault is not: its bytes are right, and what they say is wrong. The options were:
@@ -262,7 +244,7 @@ Compaction needs nothing: a `.col` keeps every record that is no sample as it wa
 
 ### Where `query` reads it
 
-The fact is audited whole, as entry kind 14, and the audit's format number is 3. The audit is
+The fact is audited whole, as entry kind 14. The audit is
 never deleted, so the definition of each check there ever was can be answered, removed ones
 included. `query` and `explain` take no `--config`.
 
@@ -275,7 +257,7 @@ included. `query` and `explain` take no `--config`.
   for one of 16 KB.
 
 The entry has a row on the pages (ADR 0086), and the definition itself is shown where the check is. An
-identity with no definition in the log reads "definition not recorded".
+identity with no definition in the audit reads "definition not recorded".
 
 A definition of another semantics number is shown as it is stored, its keys sorted, with a note
 that names the number. Its keys may look like this release's and mean something else, so nothing
@@ -304,22 +286,9 @@ has none of its opening (ADR 0045).
   empty name, with `-0.0` as its threshold, or with more than 8 names in `independent_by`. So
   are the rarer ones past the other limits. Nothing is deployed.
 - The first start with a check writes one record more, so every later LSN moves by its size.
-- Known limit: a shard holds as many checks as one `ConfigApplied` can list, and that is one
-  record of 64 KiB. An identity takes 19 bytes and the name, so with an empty `sha` that is
-  65,522 / (19 + the name's bytes):
-
-  | Bytes of each name | Checks |
-  |---|---|
-  | 8 | 2,426 |
-  | 20 | 1,680 |
-  | 29 | 1,365 |
-  | 100 | 550 |
-  | 255 | 239 |
-
-  The limit is older than this decision. A longer list refuses the start with exit
-  code 2, and the log stays as it was. Options were a config over several records (a torn half
-  must never read as the whole, so it needs a marker) or the limit (chosen), as checks that arrive
-  as facts of their own (planned) need no list.
+- A shard holds at most 100,000 checks (ADR
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)), whatever their names are. The
+  list that capped them at one record of 64 KiB, 1,680 checks with names of 20 bytes, is gone.
 - A snapshot grows by the definitions in force. For 2,000 checks at 250 bytes each that is about
   0.5 MB at the start of each segment, and at the largest size a definition may have, about 33 MB.
 - A replay parses each definition it meets twice, to name the fact and to check the name, and

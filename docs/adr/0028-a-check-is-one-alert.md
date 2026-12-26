@@ -1,7 +1,9 @@
 # 28. A check is one alert; `independent_by` splits it
 
 - Status: Accepted; amended 2026-12-13 by [0043](0043-one-check-type.md)
-  (one check type; debounce a count or a duration, per series)
+  (one check type; debounce a count or a duration, per series);
+  amended 2026-12-26 by [0026](0026-config-from-the-repo-identity-and-config-applied.md):
+  a check that was only subscribed is not closed at the next start, as no fact defines it
 - Date: 2026-12-10
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
   (announcements and closings per alert; runtime-subscribed checks are
