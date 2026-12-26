@@ -1906,7 +1906,7 @@ may be tried again, traffic or not. Compaction goes oldest
 first, so newer segments wait behind it (head-of-line blocking).
 → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Role (of a cause; planned `cause.roles[].role` in answers).** One
+**Role (of a cause; `Role`; planned `cause.roles[].role` in answers).** One
 position of a *cause*'s tuple, named by its kind's *signature* table,
 `(tag, [(role name, required kind)])`: the *trigger* or one *context*
 role, such as `defined` (the definition a `CheckRemoved` ends), `tick` or
@@ -2161,7 +2161,8 @@ is no longer what the page's "older facts" button asks for: new rows
 trimmed the live list while it was in flight. The page drops it.
 → `query/application/fragments.py` (`timeline_page`), `query/adapters/http/static/shard.js`
 
-**Signature (of a cause; today `Cause`, `closed_by`, the answers' string
+**Signature (of a cause; `Signature` for checks' definitions and removals;
+elsewhere today `Cause`, `closed_by`, the answers' string
 `cause` key; planned `cause.signature`).** One shape a fact kind's
 *cause* may take: a tag with an explicit code and a fixed list of
 *roles*, each with the kind of fact it requires. A kind declares a

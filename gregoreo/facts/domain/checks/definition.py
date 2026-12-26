@@ -158,9 +158,10 @@ class Signature:
         return tuple(role.name for role in self.roles)
 
 
-# The signatures of the two facts, declared here once: the transition table, the record's
-# codec and the log's check of a cited LSN read them, so none can say another role or kind.
-# The tag's code in a record is the codec's, as a drop reason's is.
+# The signatures of the two facts, declared here once. The transition table takes them
+# whole, the log's check of a cited LSN the role and the kind it requires, and the record's
+# codec the role's name and how many roles there are. What the codec writes itself, the
+# tag's code (as a drop reason's) and one distance per role, follows this by hand.
 CHECK_DEFINED_SIGNATURE = Signature("reported")
 DEFINED = Role("defined", CheckDefined)
 CHECK_REMOVED_SIGNATURE = Signature("reported", (DEFINED,))
