@@ -1,6 +1,8 @@
 import argparse
+import json
 from pathlib import Path
 
+from bench import checks_cost
 from bench.presets import PRESETS
 
 
@@ -93,6 +95,42 @@ def main() -> None:
     round_p.add_argument("target", metavar="OUT", type=Path, help="the corpus file to write")
     round_p.add_argument("--metric", required=True, help="the series' __name__")
     round_p.add_argument("--decimals", type=int, required=True, help="places after the point")
+    checks_p = sub.add_parser(
+        "checks-cost", help="what warm-ups, snapshots and restarts cost with many checks, as JSON"
+    )
+    checks_p.add_argument(
+        "--segment-size",
+        type=int,
+        default=checks_cost.SEGMENT_SIZE,
+        help="of the warm-ups' shards, in bytes (default 64 MiB)",
+    )
+    checks_p.add_argument(
+        "--series", type=int, default=checks_cost.SERIES, help="series in the full hot tail"
+    )
+    checks_p.add_argument(
+        "--passes",
+        type=int,
+        nargs="+",
+        default=checks_cost.PASSES,
+        help="warm-ups on the full hot tail, a row for each number",
+    )
+    checks_p.add_argument(
+        "--bundles",
+        type=int,
+        default=checks_cost.BUNDLES,
+        help="bundles of definitions on a shard with no sample",
+    )
+    checks_p.add_argument(
+        "--per-bundle", type=int, default=checks_cost.PER_BUNDLE, help="definitions in a bundle"
+    )
+    checks_p.add_argument(
+        "--shards",
+        type=checks_cost.shard,
+        nargs="+",
+        default=checks_cost.SHARDS,
+        metavar="COUNTxBYTES",
+        help="checks and the size of each one's definition, a snapshot and a restart for each",
+    )
     args = parser.parse_args()
 
     if args.command == "run":
@@ -183,6 +221,16 @@ def main() -> None:
             f"{corpus.meta['duplicates']} duplicates, {len(gaps)} gaps, "
             f"{len(edges)} ragged edges"
         )
+    elif args.command == "checks-cost":
+        rows = checks_cost.run(
+            args.segment_size,
+            args.series,
+            args.passes,
+            args.bundles,
+            args.per_bundle,
+            args.shards,
+        )
+        print(json.dumps(rows, indent=2))
     elif args.command == "validate":
         from bench.validate import validate
 
