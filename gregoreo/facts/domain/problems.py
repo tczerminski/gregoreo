@@ -1,16 +1,17 @@
 """The open problems of a store: a projection fed by the problem facts.
 
 docs/adr/0038. A problem is opened by a fact in the log (CheckQuarantined,
-DeliveryFailed) and closed by one (DeliveryRestored, or the ConfigApplied that
-drops a quarantined identity), live and on replay alike, so a restarted store
-has the problems the log says it has. Nothing here reads a clock or decides
-anything: `/status` and the audit are views of what these facts say.
+DeliveryFailed) and closed by one (DeliveryRestored, the CheckRemoved of a
+quarantined identity, or the ConfigApplied that drops it), live and on replay
+alike, so a restarted store has the problems the log says it has. Nothing here
+reads a clock or decides anything: `/status` and the audit are views of what these facts say.
 """
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
+from gregoreo.facts.domain.checks.definition import CheckRemoved
 from gregoreo.facts.domain.events import (
     CheckQuarantined,
     ConfigApplied,
@@ -141,6 +142,10 @@ class Problems:
                 if key[0] != "check_quarantined" or key[1] in kept
             }
             self._earliest = {i: f for i, f in self._earliest.items() if i in kept}
+        elif isinstance(entry.event, CheckRemoved):
+            # Over for the same reason, of this one identity.
+            self._open.pop(("check_quarantined", entry.event.identity), None)
+            self._earliest.pop(entry.event.identity, None)
         # Any other fact opens or closes no problem.
 
     def open(self) -> tuple[Problem, ...]:

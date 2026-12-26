@@ -9,19 +9,15 @@ every answer).
 
 What it holds, and the rule for each:
 
-- **Checks, by name.** A name is live while some identity of it
-  (name@version) is in the newest ConfigApplied, dead when none is and one
-  was (or when only a fact outside any config named it), quarantined while
-  some identity of it has an open quarantine. A name removed and added again
-  is one check, with a gap between its live `periods`. Why by name and not
-  by identity: a new version is the same check with a new definition, and a
-  page listing each version as its own check would list every edit as a dead
-  check.
+- **Checks, by name** (check_lives.py). A name is live from its definition to
+  its removal, removed when no version of it runs (also when only a fact that
+  defines nothing named it), quarantined while some identity of it has an
+  open quarantine.
 - **Alerts, as episodes.** An episode is one alert (check name, group) from
   the FIRING that opens it to the transition or removal that closes it.
   A version change inside it (the old identity's CheckRemovedEntry, then the
-  new one announcing FIRING with Cause.CONFIG, at the config's LSN)
-  continues it: the alert never stopped firing, only its definition changed.
+  new one announcing FIRING with Cause.CONFIG, at one LSN) continues it: the
+  alert never stopped firing, only its definition changed.
 - **Deliveries, matched exactly.** A Delivery names the decision it delivered
   by (check, version, group, lsn), so it joins the episode holding that
   decision; a removal's (group None) joins every episode that removal
@@ -41,8 +37,8 @@ What it holds, and the rule for each:
   the facts that explain it: the scraping leader changes while it was open (often
   why it closed), a quarantine of its identity while it was open (it was
   quarantined there: the check is blind), the DeliveryFailed that names one of its
-  decisions and the DeliveryRestored that ended it, and, for a removal or a version change,
-  the config that made it.
+  decisions and the DeliveryRestored that ended it, and the definition that opened it,
+  closed it or changed its version.
 - **The timeline**: the facts that belong to no check and no alert, and the
   shard-wide ones an episode also shows (scraping leader changes, delivery's
   problem facts).
@@ -56,14 +52,14 @@ only what a fact says.
 Cost: `apply` is O(1) amortized per entry, plus the episodes it touches (a
 removal closes its identity's open ones, a quarantine joins them, a scraping
 leader change joins every open one, a DeliveryRestored joins those whose
-delivery failed) and a config's identities. The answers are built when asked, from
+delivery failed). The answers are built when asked, from
 mutable records inside: rebuilding an immutable Episode at every fact would
 make a long episode quadratic.
 """
 
 from bisect import bisect_left
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 
 from gregoreo.facts.domain.audit import (
     AuditEntry,
@@ -79,12 +75,13 @@ from gregoreo.facts.domain.audit import (
     TransitionEntry,
 )
 from gregoreo.facts.domain.checks.base import Alert, Cause
-from gregoreo.facts.domain.checks.check import Check
+from gregoreo.facts.domain.checks.definition import CheckRemoved
 from gregoreo.facts.domain.delivery import Delivered, Delivery, NotificationName
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.owed import Owed, audited, name_of
 from gregoreo.facts.domain.problems import Problem, Problems
+from gregoreo.query.domain.check_lives import CheckLives, CheckSummary
 from gregoreo.query.domain.episodes import (
     ClosedBy,
     Episode,
@@ -94,26 +91,9 @@ from gregoreo.query.domain.episodes import (
     group_key,
 )
 
-# Episode, Position and group_key are part of the view's answers: importable
+# CheckSummary, Episode, Position and group_key are part of the view's answers: importable
 # from here, where the view is.
 __all__ = ["CheckSummary", "ClosedBy", "Episode", "Position", "ShardView", "group_key"]
-
-
-@dataclass(frozen=True, slots=True)
-class CheckSummary:
-    """A check as the audit tells it.
-
-    `identities`: every name@version a fact named, in the order first named.
-    `live_identity`: the one the newest config runs, None if none.
-    `periods`: (from, to) LSNs of the configs that made it live and dead,
-    `to` None while it is live; a version change is not a gap.
-    """
-
-    name: str
-    section: Check.State
-    identities: tuple[str, ...]
-    live_identity: str | None
-    periods: tuple[tuple[int, int | None], ...]
 
 
 type _Receiver = tuple[str, str, str]
@@ -126,23 +106,9 @@ class ShardView:
 
     Assumes an audit the scanner accepted (AuditScanner: SOURCE_LSN never goes
     down, at one LSN the fact, then its closings, then its announcements):
-    what is valid is the scanner's to decide, once. It refuses one thing
-    itself, a removal with no config at its LSN, which the scanner refuses
-    too: a precondition of `apply` for a caller that folds without a
-    scanner, checked before anything changes. An LSN that goes down is refused
+    what is valid is the scanner's to decide, once. An LSN that goes down is refused
     by `Owed`, once the rest of the entry is folded: such a view is not to be used.
     """
-
-    @dataclass(slots=True)
-    class CheckRecord:
-        """A check while it is folded."""
-
-        # A dict as an ordered set: first named first.
-        identities: dict[str, None] = field(default_factory=dict)
-        live: str | None = None
-        periods: list[tuple[int, int | None]] = field(default_factory=list)
-        facts: list[Held[AuditEntry]] = field(default_factory=list)
-        episodes: list[EpisodeRecord] = field(default_factory=list)
 
     @dataclass(frozen=True, slots=True)
     class Placed:
@@ -160,10 +126,9 @@ class ShardView:
         self._offset = -1
         self._index = -1
         self._problems = Problems()
-        self._checks: dict[str, ShardView.CheckRecord] = {}
-        # name -> identity in the newest config: what the next config is
-        # compared with, so a config costs its own size, not every check ever.
-        self._live: dict[str, str] = {}
+        self._lives = CheckLives()
+        # check name -> its episodes, oldest first.
+        self._episodes: dict[str, list[EpisodeRecord]] = {}
         # (check name, group) -> its open episode; at most one per alert.
         self._open: dict[tuple[str, Labels], EpisodeRecord] = {}
         # identity -> group -> open episode: what a removal closes.
@@ -181,8 +146,6 @@ class ShardView:
         self._delivered: dict[
             tuple[NotificationName, _Receiver | None], list[Held[DeliveredEntry]]
         ] = {}
-        # The newest config, as held: what a version change's episode shows.
-        self._last_config: Held[AuditEntry] | None = None
         # The episodes whose delivery failed since the last DeliveryRestored.
         self._failing: list[EpisodeRecord] = []
         self._owed = Owed[NotificationName]()
@@ -219,23 +182,11 @@ class ShardView:
     def apply(self, entry: AuditEntry, offset: int) -> None:
         """Fold one entry, read from the write at `offset` of audit.log."""
 
-        def _name(identity: str) -> str:
-            # The store's own split (CheckClosing from an identity): a version is a
-            # hash and holds no "@", a name may.
-            return identity.rpartition("@")[0]
-
         def _held[E: AuditEntry](entry: E) -> Held[E]:
             return Held(entry, self._offset, self._index)
 
         def _place(entry: AuditEntry) -> None:
             self._timeline.append(ShardView.Placed(entry.lsn, self._offset, self._index, entry))
-
-        def _check(name: str, identity: str) -> ShardView.CheckRecord:
-            check = self._checks.get(name)
-            if check is None:
-                check = self._checks[name] = ShardView.CheckRecord()
-            check.identities.setdefault(identity)
-            return check
 
         def _decided(name: NotificationName) -> list[EpisodeRecord]:
             """The episodes the notification `name` tells of: its decision's, or for a
@@ -254,68 +205,35 @@ class ShardView:
             an entry that moves no problem.
 
             Why the fold feeds `Problems` instead of reimplementing it: when a
-            problem opens and closes (a quarantine closed only by a config leaving
-            its identity out, a second quarantine with an earlier failed LSN, since
+            problem opens and closes (a quarantine closed only by the end of its
+            identity, a second quarantine with an earlier failed LSN, since
             from the first and cause from the earliest) is one rule, the one
             `/status` shows. A second copy here would be a second answer that could
             disagree with it. Each entry wraps its fact whole at its SOURCE_LSN, so
-            the Recorded is the one the store applied.
+            the Recorded is the one the store applied; a removed check's entry is the
+            CheckRemoved, and the closing of a version ends that identity as one does.
             """
             match entry:
                 case CheckQuarantinedEntry() | DeliveryFailedEntry() | DeliveryRestoredEntry():
                     return Recorded(entry.lsn, entry.fact)
                 case ConfigEntry():
                     return Recorded(entry.lsn, entry.config)
+                case CheckRemovedEntry():
+                    removal = CheckRemoved(entry.check, entry.version, entry.at)
+                    return Recorded(entry.lsn, removal)
                 case _:
                     return None
 
-        def _advance() -> None:
-            """The view's position at `entry`, and the problem it opens or closes."""
-            # Entries of one write share its offset; their index tells them apart.
-            self._index = self._index + 1 if offset == self._offset else 0
-            self._lsn, self._offset = entry.lsn, offset
-            if (problem := _problem_fact()) is not None:
-                self._problems.apply(problem)
-
-        # A removal is checked first and advances only once it passes, so its
-        # refusal changes nothing; every other entry advances here.
-        if not isinstance(entry, CheckRemovedEntry):
-            _advance()
+        # Entries of one write share its offset; their index tells them apart.
+        self._index = self._index + 1 if offset == self._offset else 0
+        self._lsn, self._offset = entry.lsn, offset
+        if (problem := _problem_fact()) is not None:
+            self._problems.apply(problem)
         match entry:
+            case CheckDefinedEntry():
+                self._lives.defined(_held(entry))
             case ConfigEntry():
-                # Defined here, as `_transition` is: only a config entry pays for it.
-                def _config() -> None:
-                    # One identity per name in a config: names are unique within a store
-                    # (TimeSeriesStore refuses a duplicate), so the last one wins without
-                    # a choice to make.
-                    held = self._last_config = _held(entry)
-                    live = {_name(identity): identity for identity in entry.config.identities}
-                    before, self._live = self._live, live
-                    # Sorted: checks are made in the same order however the sets were built.
-                    changed = sorted(
-                        name
-                        for name in before.keys() | live.keys()
-                        if before.get(name) != live.get(name)
-                    )
-                    for name in changed:
-                        identity = live.get(name)
-                        if identity is None:
-                            check = self._checks[name]
-                            start, _ = check.periods[-1]
-                            check.periods[-1] = (start, entry.lsn)
-                        else:
-                            check = _check(name, identity)
-                            if name not in before:
-                                check.periods.append((entry.lsn, None))
-                        check.live = identity
-                        check.facts.append(held)
-                    if not changed:
-                        # Written again with the same set to close an identity no config
-                        # lists (docs/adr/0028): it changes no check, its CheckRemovedEntry
-                        # does, so the config itself is the shard's.
-                        _place(entry)
-
-                _config()
+                self._lives.configured(entry)
             case TransitionEntry():
                 # Defined here: only a transition entry pays for the closures.
                 def _unhold(episode: EpisodeRecord) -> None:
@@ -326,36 +244,37 @@ class ShardView:
 
                 def _transition() -> None:
                     name, group = entry.check, entry.group
-                    check = _check(name, f"{name}@{entry.version}")
+                    identity = f"{name}@{entry.version}"
+                    check = self._lives.named(identity)
                     episode = self._open.get((name, group))
                     if entry.to_state is Alert.State.FIRING:
                         if episode is None:
                             episode = self._newest.get((name, group))
                             # A version change: the old identity's removal closed it at
-                            # this LSN, and the new one announces FIRING. Only a config's
-                            # announcement can share a removal's LSN (a sample's LSN holds
-                            # lifecycle edges and transitions, never a removal), so the
-                            # LSN says it.
-                            if episode is None or episode.closing != (entry.lsn, "removed"):
+                            # this LSN, and the new one announces FIRING. Only a
+                            # definition's announcement can share a closing's LSN (a
+                            # sample's LSN holds lifecycle edges and transitions, never a
+                            # closing), so the LSN says it.
+                            if episode is None or episode.closing != (entry.lsn, "defined"):
                                 episode = EpisodeRecord(
                                     name, entry.version, group, group_key(group), entry
                                 )
-                                check.episodes.append(episode)
+                                self._episodes.setdefault(name, []).append(episode)
                                 self._newest[(name, group)] = episode
                                 self._by_address[(name, episode.key, episode.opening_lsn)] = episode
-                            # A version change's episode already holds the config that
-                            # made it, before the removal (_removed).
+                                if entry.cause is Cause.CONFIG and check.definition is not None:
+                                    # What opened it, before the opening. An episode that
+                                    # goes on has it already, from the closing before.
+                                    episode.facts.append(check.definition)
                             episode.closing = None
                             self._open[(name, group)] = episode
                         else:
                             _unhold(episode)
                         episode.version = entry.version
-                        self._open_by_identity.setdefault(f"{name}@{entry.version}", {})[group] = (
-                            episode
-                        )
+                        self._open_by_identity.setdefault(identity, {})[group] = episode
                     elif episode is None or entry.cause is Cause.CONFIG:
                         # OK for an alert the audit holds no episode of: the check's. A
-                        # config announces OK only for an identity new to it, whose known
+                        # definition announces OK only for an identity new to it, whose known
                         # state comes from Delivered (a subscribed check's FIRING the audit
                         # never held); an alert the audit holds open is of an identity
                         # already applied, which announces nothing. So a CONFIG OK never
@@ -373,29 +292,22 @@ class ShardView:
 
                 _transition()
             case CheckRemovedEntry():
-                # The config that made the removal explains it, in the episode before
-                # the removal, where the audit has it: whether it closed the alert or
-                # changed its version (a FIRING of the new one then continues it). The
-                # newest config: a removal comes only from the config at its LSN.
-                # Options were the config only on a version change (an alert closed
-                # by a config would show a removal and not the change that made it)
-                # or every closing (this).
-                config = self._last_config
-                # The scanner refuses such an audit first (AuditScanner._caused);
-                # this is `apply`'s own precondition, for a fold without one.
-                if config is None or config.entry.lsn != entry.lsn:
-                    raise ValueError("a check removed by no config at its LSN")
-                _advance()
+                # The closing of the version before, or the check's removal: which one it is
+                # says what closed its alerts (check_lives.py). The definition that closed
+                # them explains it, in the episode before the closing, where the audit has
+                # it; options were that definition only where the alert goes on under it
+                # (one that it closed would not show why) or every closing (this).
+                removal = _held(entry)
+                closed_by = self._lives.removed(removal)
                 identity = f"{entry.check}@{entry.version}"
-                # Typed as every case's hold, not as this case's first.
-                held: Held[AuditEntry] = _held(entry)
-                _check(entry.check, identity).facts.append(held)
+                check = self._lives.named(identity)
                 closed = list(self._open_by_identity.pop(identity, {}).values())
                 for episode in closed:
                     del self._open[(episode.check, episode.group)]
-                    episode.closing = (entry.lsn, "removed")
-                    episode.facts.append(config)
-                    episode.facts.append(held)
+                    episode.closing = (entry.lsn, closed_by)
+                    if closed_by == "defined" and check.definition is not None:
+                        episode.facts.append(check.definition)
+                    episode.facts.append(removal)
                 self._removals[name_of(entry)] = closed
             case DeliveredEntry() if entry.delivered.deliveries:
                 # Defined here: only a delivered entry pays for the closure.
@@ -418,7 +330,7 @@ class ShardView:
                     if not episodes:
                         # No decision of it in the audit (a subscribed check's), or a
                         # removal that closed nothing: the check's, labelled by being here.
-                        check = _check(delivery.name.check, delivery.name.identity)
+                        check = self._lives.named(delivery.name.identity)
                         held = [_held(own)]
                         check.facts.append(held[0])
                     return held
@@ -450,8 +362,8 @@ class ShardView:
                         _tell(delivery.name, receiver, replace(delivery, receipts=(receipt,)))
             case CheckQuarantinedEntry():
                 identity = entry.fact.identity
-                held = _held(entry)
-                _check(_name(identity), identity).facts.append(held)
+                held: Held[AuditEntry] = _held(entry)
+                self._lives.named(identity).facts.append(held)
                 # Its open alerts are quarantined here: the check no longer decides.
                 for episode in self._open_by_identity.get(identity, {}).values():
                     episode.facts.append(held)
@@ -480,11 +392,10 @@ class ShardView:
                 self._failing = []
                 self._outage = None
                 _place(entry)
-            case PhaseEntry() | CheckDefinedEntry():
+            case PhaseEntry():
                 # Only the position moves, above: nothing is folded or placed. Edges come
                 # at sample rate, no story of the shard's, and wait for a fold bounded per
-                # series (docs/adr/0049). A definition tells of a check only once a config
-                # lists it (docs/adr/0085).
+                # series (docs/adr/0049).
                 pass
             case _:
                 # Drops, retention, compaction, scrapers' config, and a Delivered of
@@ -498,39 +409,27 @@ class ShardView:
     def checks(self) -> Mapping[str, CheckSummary]:
         """Every check a fact named, by name."""
 
-        def _summary(name: str, check: ShardView.CheckRecord) -> CheckSummary:
-            # Quarantined wins over live: a live check that is blind is the news.
-            # Any identity of the name, not only the live one: a quarantine of
-            # an identity no config lists (a subscribed check's) is open until the
-            # next config, and the name must not read as healthy meanwhile.
-            if any(self._problems.failed_lsn(i) is not None for i in check.identities):
-                section: Check.State = "quarantined"
-            elif check.live is not None:
-                section = "live"
-            else:
-                section = "dead"
-            return CheckSummary(
-                name, section, tuple(check.identities), check.live, tuple(check.periods)
-            )
+        return self._lives.summaries(lambda one: self._problems.failed_lsn(one) is not None)
 
-        return {name: _summary(name, self._checks[name]) for name in sorted(self._checks)}
+    def before(self, lsn: int) -> CheckLives.Before:
+        """What there was before the definition at `lsn`, one of `check_facts`."""
+        return self._lives.before(lsn)
 
     def check_facts(self, check: str) -> tuple[AuditEntry, ...]:
-        """The check's own facts, in audit order: the configs that changed it, its
+        """The check's own facts, in audit order: its definitions, its
         removals and quarantines, and the decisions and deliveries of it that
         belong to no episode."""
-        found = self._checks.get(check)
+        found = self._lives.record(check)
         return () if found is None else tuple(held.entry for held in found.facts)
 
     def check_positions(self, check: str) -> tuple[Position, ...]:
         """Where each of `check_facts(check)` is in audit.log, in the same order."""
-        found = self._checks.get(check)
+        found = self._lives.record(check)
         return () if found is None else tuple(held.position() for held in found.facts)
 
     def episodes(self, check: str) -> list[Episode]:
         """The check's episodes, oldest first."""
-        found = self._checks.get(check)
-        return [] if found is None else [episode.answer() for episode in found.episodes]
+        return [episode.answer() for episode in self._episodes.get(check, ())]
 
     def episode(self, check: str, group_key: str, opening_lsn: int) -> Episode | None:
         found = self._by_address.get((check, group_key, opening_lsn))

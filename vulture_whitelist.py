@@ -23,7 +23,6 @@ request_version  # BaseHTTPRequestHandler.send_response reads it to choose the s
 # and the code writes and reads them as string keys, which vulture does not
 # see. Each is part of a versioned answer (ADR 0036).
 decision_lsn  # EpisodeDelivery's and DeliveredReceipt's key: the decision delivered
-dead  # Sections' key: the dead checks of the shard answer
 audit_problem  # Reader's key: why following audit.log stopped
 series_problem  # Reader's key: why following the series stopped
 poller_failure  # Reader's key: why the poller stopped
