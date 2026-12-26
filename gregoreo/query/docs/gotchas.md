@@ -50,6 +50,10 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Why:** nothing left says how long the alert was on in data time. The time of a sample could be
   read from a later segment's snapshot, which keeps it, but the picture would then end at a sample
   that nobody can look at.
+- **Two other closings stand at the data-time fact before them,** or at an earlier sample: a series
+  of the group that was dropped before the closing is no longer one of its series, so its samples
+  don't count; and where the audit does not hold the definition of the version that was closed, nothing
+  says which series it matched.
 - **The first page of such an alert is slow:** its place is read by the log's order, one segment up
   to the closing. The answer is kept for the pages after it.
 - **Where:** `sample_places` in `gregoreo/query/application/placing.py`, `last_sample` in
