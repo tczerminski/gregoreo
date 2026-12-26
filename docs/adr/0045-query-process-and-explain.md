@@ -978,7 +978,11 @@ them) are the rows an alert's page draws around each edge (its opening,
 and its resolving when a sample closed it): the samples' values, the
 check as an operator in a check file's words, the window's count, the
 phase (OK, PEND, FIRE, RESOLV), and what was notified (● FIRING, ○ OK,
-✗ a decision not sent). The page folds the check's own `evaluate` over
+✗ a decision not sent). Each diagram is drawn by the version of the check
+that made its decision: an edit that leaves an alert on has one version
+open it and another close it. A version whose definition is not recorded,
+or is of other semantics, has no diagram, and the section says why. The
+page folds the check's own `evaluate` over
 the chart's samples, from a sample whose state is known without the
 series' history (the last one at or below the threshold before an
 opening, the last one above it before a resolving), and a test holds the

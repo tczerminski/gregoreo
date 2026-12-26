@@ -1321,8 +1321,9 @@ the diagram claims something the check does not do. →
 [`tests/marble.py`](../tests/marble.py),
 [`tests/test_marble_docs.py`](../tests/test_marble_docs.py).
 The same rows are drawn on an alert's page around each edge (its opening,
-and its resolving when a sample closed it), folded from the check's own
-`evaluate` over the chart's samples (`query/application/marbles.py`); `✗` there
+and its resolving when a sample closed it), folded from the `evaluate` of the
+check's version that made the decision, over the chart's samples
+(`query/application/marbles.py`); `✗` there
 is a decision not sent. Each edge's diagram comes in two layouts: the wide
 one (at most 12 columns, `MAX_COLUMNS`) and the **phone diagram**
 (`data-phone`, at most 5, `PHONE_COLUMNS`), whose text is 11 px on a
