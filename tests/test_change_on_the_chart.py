@@ -6,8 +6,8 @@ its place is the time of the last sample there was when it was applied, which it
 holds. Drawn a decision too early, a line lies over samples that another version judged, and
 shows an alert that stays open for an hour under its own threshold.
 
-A change that closes the alert makes no transition with a data time. It keeps the place of the
-last decision before it.
+A change that closes the alert makes no transition with a data time. It stands at the last sample
+before it, the last that its version judged (tests/test_where_a_closing_stands.py).
 """
 
 import re
@@ -148,7 +148,7 @@ def test_a_versions_band_says_the_time_of_its_change(tmp_path: Path, story: str)
     [(0.99, "defined check", 1), (None, "removed check", 0)],
     ids=["raised above the last sample", "removed"],
 )
-def test_a_change_that_closed_the_alert_keeps_the_place_of_the_last_decision(
+def test_a_change_that_closed_the_alert_stands_at_the_last_sample_before_it(
     tmp_path: Path, last: float | None, cause: str, bands: int
 ) -> None:
     page, answer = _alert(tmp_path / "data", [(0.9, [0.1, 0.95, 0.96, 0.97]), (last, [])])
@@ -156,13 +156,14 @@ def test_a_change_that_closed_the_alert_keeps_the_place_of_the_last_decision(
     assert (closed["cause"], closed["clock"], closed["at"]) == (cause, "wall", WALL)
     said = [title.split("data clock, ")[1] for title in _titles(page.by_id("strip"), "band")]
     # In the wide strip and in the phone's.
-    assert said == ["1970-01-01T00:02:00Z to 1970-01-01T00:02:00Z"] * (2 * bands)
+    assert said == ["1970-01-01T00:02:00Z to 1970-01-01T00:04:00Z"] * (2 * bands)
     # The version that closed it ran for none of the alert's time: no line of its own.
     assert _values(page) == [0.9] * 2
 
 
 UNTRUE = "fact before it"
 """What a mark says that stands at the decision before its own."""
+LAST_SAMPLE = "placed in audit order, at the group's last sample before it"
 
 
 def _marks_of(page: Node, lsn: int) -> list[str]:
@@ -199,13 +200,12 @@ def test_the_mark_of_a_change_that_closed_the_alert_says_what_it_stands_after(
     marks = _marks_of(page, answer["facts"][-1]["lsn"])
     assert marks
     for said in marks:
-        assert "placed in audit order" in said
-        assert UNTRUE in said
+        assert said.endswith(LAST_SAMPLE)
 
 
-def test_a_closing_by_a_drop_stands_at_the_data_time_before_it(tmp_path: Path) -> None:
-    """The drop is in wall time, 55 years after the samples. Only a definition's transition is in
-    data time and gives its record a place."""
+def test_a_closing_by_a_drop_stands_at_the_last_sample_before_it(tmp_path: Path) -> None:
+    """The drop is in wall time, 55 years after the samples. The series was seen until minute 4,
+    and the second version ran from minute 3."""
     data, now = tmp_path / "data", 0
     for threshold, values in ((0.9, [0.1, 0.95, 0.96]), (0.8, [0.97])):
         with open_disk_store(data, [hot(threshold)], Receipts(), lambda: WALL) as store:
@@ -223,7 +223,7 @@ def test_a_closing_by_a_drop_stands_at_the_data_time_before_it(tmp_path: Path) -
         ends
         == [
             "1970-01-01T00:02:00Z to 1970-01-01T00:03:00Z",
-            "1970-01-01T00:03:00Z to 1970-01-01T00:03:00Z",
+            "1970-01-01T00:03:00Z to 1970-01-01T00:04:00Z",
         ]
         * 2
     )
@@ -231,4 +231,4 @@ def test_a_closing_by_a_drop_stands_at_the_data_time_before_it(tmp_path: Path) -
     assert len(marks) == 2  # in the wide strip and in the phone's
     for said in marks:
         assert "(dropped series)" in said
-        assert UNTRUE in said
+        assert said.endswith(LAST_SAMPLE)

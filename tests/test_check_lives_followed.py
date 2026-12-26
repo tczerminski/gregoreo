@@ -7,6 +7,7 @@ rest). The audit outlives the segments of the log: a definition whose record ret
 deleted is still told whole.
 """
 
+import json
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -18,13 +19,14 @@ from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 
-from gregoreo.query.application.live_shard import LiveShard
+from gregoreo import query
+from gregoreo.query.application.live_shard import LiveShard, Position
 from tests.board_tools import tree
-from tests.check_lives import FORMS, Form, Shard, forms, rows_of
+from tests.check_lives import FORMS, Form, Shard, check_of, forms, rows_of
 from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 from tests.page_tools import apply_swaps, shown
-from tests.readers import answer_of, caught_up, page_of, query_of, told_since
+from tests.readers import answer_of, caught_up, define, page_of, query_of, told_since
 
 
 def _said(live: LiveShard) -> dict[str, str]:
@@ -137,6 +139,57 @@ def test_an_open_page_becomes_the_reloaded_one_at_each_change(tmp_path: Path, fo
             checks = answer_of(live, "/api/shard")["checks"]
             states.append([state for state, names in checks.items() if "hot" in names])
     assert states == [["live"]] * 3 + [["removed"], ["live"]]
+
+
+def _defined(live: LiveShard, since: Position) -> list[tuple[str, Any, Any]]:
+    """The definitions that the stream gives after `since`: the identity, the version before
+    with the threshold before and after, or None, and whether the check is defined again."""
+    told = []
+    for line in told_since(live, since).data.splitlines():
+        row = json.loads(line)
+        if row["kind"] == "check_defined":
+            change = row["change"]
+            if change is not None:
+                assert (change["to"], change["note"]) == (row["identity"], None)
+                [difference] = change["difference"]
+                assert (difference["key"], difference["absent"]) == ("threshold", None)
+                change = (change["from"], difference["before"], difference["after"])
+            told.append((row["identity"], change, row["again"]))
+    return told
+
+
+@forms
+def test_the_stream_says_what_each_definition_changed(tmp_path: Path, form: Form) -> None:
+    """The rows of the stream are the rows of the pages. Several facts of one check may be in one
+    event: each says what there was before it, not what there is at the end of the event."""
+    shard = Shard(tmp_path / "data", form)
+    first = shard.define("hot", 0.9)
+    with query.open_live_shard(shard.data) as live:
+        start = caught_up(live).position
+        second = shard.define("hot", 0.8)
+        changed = (second, (first, 0.9, 0.8), False)
+        assert _defined(live, start) == [changed]
+        since = live.position
+        shard.remove("hot")
+        shard.define("hot", 0.9)
+        shard.define("hot", 0.8)
+        after = [
+            (first, None, True),
+            changed,
+        ]
+        assert _defined(live, since) == after
+        # A client that comes back is told the same.
+        assert _defined(live, start) == [changed, *after]
+
+
+def test_the_stream_has_one_row_for_a_definition_written_twice(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    define(data, check_of("warm", 0.5))
+    with query.open_live_shard(data) as live:
+        since = caught_up(live).position
+        hot = check_of("hot", 0.9)
+        define(data, hot, hot)
+        assert _defined(live, since) == [(hot.identity, None, False)]
 
 
 def _version(identity: str) -> str:

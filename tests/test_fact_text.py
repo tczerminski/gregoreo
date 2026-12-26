@@ -60,12 +60,23 @@ def test_a_definition_says_what_it_changed() -> None:
         "difference": [
             {"key": "threshold", "before": 0.9, "after": 0.8, "absent": None},
             {"key": "resolve_debounce", "before": None, "after": "5m", "absent": "before"},
+            {"key": "independent_by", "before": ["host"], "after": None, "absent": None},
+            {
+                "key": "matcher",
+                "before": {"job": "żółw"},
+                "after": {"a": "1", "b": "2"},
+                "absent": None,
+            },
         ],
         "note": None,
     }
-    # A key is words on a page: `resolve_debounce` reads without its underscore.
+    # A key is words on a page: `resolve_debounce` reads without its underscore. A value is
+    # written as in the definition, and as `explain` writes it: in JSON.
     assert words(row) == (
-        "check defined cpu@v2; threshold 0.9 → 0.8; resolve debounce None → 5m (absent before)"
+        "check defined cpu@v2; threshold 0.9 → 0.8;"
+        ' resolve debounce null → "5m" (absent before);'
+        ' independent by ["host"] → null;'
+        ' matcher {"job": "żółw"} → {"a": "1", "b": "2"}'
     )
     row["change"] = {
         "from": "cpu@v1",

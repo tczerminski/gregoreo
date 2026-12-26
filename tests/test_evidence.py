@@ -119,7 +119,7 @@ from tests.explain_store import (
     warm,
 )
 from tests.hypothesis_profiles import examples
-from tests.page_tools import EVERY_KIND
+from tests.page_tools import EVERY_KIND, every_kind
 from tests.port_serving import gateway_status
 from tests.readers import open_explorer
 from tests.stores import audit_writes, open_disk_store
@@ -840,7 +840,8 @@ def test_the_default_live_delta_has_one_row_for_every_entry_but_an_edge_or_a_con
     assert {PhaseEntry, ConfigEntry} == facts.NOT_FACT_ROWS
     told = [entry.lsn for entry in EVERY_KIND if not isinstance(entry, ConfigEntry)]
     rows = [((i, 0), entry) for i, entry in enumerate(EVERY_KIND)]
-    text = delta_text(ShardView(), rows)
+    # A definition's row says what it changed, which the view it was folded into knows.
+    text = delta_text(every_kind(), rows)
     lines = text.split("\n")
     assert [json.loads(line)["lsn"] for line in lines] == told
     # A config alone is no line at all.

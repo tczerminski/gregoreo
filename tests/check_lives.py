@@ -17,7 +17,7 @@ debounce, one series a host.
 """
 
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -35,7 +35,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.facts.domain.audit import Audited, DecidingSample
+from gregoreo.facts.domain.audit import Audited, CheckDefinedEntry, DecidingSample
 from gregoreo.facts.domain.checks import Check, canonical
 from gregoreo.facts.domain.checks.base import Alert, AlertTransition, Cause, CheckClosing
 from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
@@ -43,12 +43,15 @@ from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.audit_codec import write_records
+from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests.board_tools import Node
 from tests.explain_store import WALL, Receipts
-from tests.stores import disk_events, open_disk_store, read_segment
+from tests.stores import audit_writes, disk_events, open_disk_store, read_segment
 
 type Form = Literal["with a config", "alone"]
 
@@ -115,6 +118,16 @@ class Shard:
                 self.minute += 1
                 self._sample_alone(log, host, value)
                 self._values[host] = value
+
+    def batch(self, *values: float) -> None:
+        """`samples` of host a, all in one record of the log. Of WITH_A_CONFIG only."""
+        assert self.form == "with a config"
+        first, self.minute = self.minute + 1, self.minute + len(values)
+        with self._store() as store:
+            store.append_batch(
+                [(_series("a"), (first + i) * MINUTE, value) for i, value in enumerate(values)]
+            )
+        self._values["a"] = values[-1]
 
     def roll(self) -> None:
         """The segment ends. A check that is defined later sees the samples of the last two."""
@@ -292,6 +305,27 @@ class Shard:
     def _report(self, log: LogWriter, told: Sequence[Delivery]) -> None:
         if told and self.delivers:
             log.audit([Audited(e.lsn, e.event) for e in log.append(Delivered(tuple(told)))])
+
+
+def unrecorded(data: Path, identity: str) -> None:
+    """Takes the definition of `identity` out of the audit, as one that began after it. The
+    rest is as `ingest` wrote it, and an audit that `AuditScanner` accepts."""
+    writes = list(audit_writes(data).values())
+    with DiskMedium(data) as medium, closing(medium.open(AUDIT)) as audit:
+        _, kind, header = next(iter(audit.recover()))
+    with DiskMedium(data) as medium:
+        medium.delete(AUDIT)
+    with DiskMedium(data) as medium, closing(medium.open(AUDIT)) as audit:
+        assert list(audit.recover()) == []
+        audit.append(kind, header)
+        for write in writes:
+            kept = [
+                entry
+                for entry in write
+                if not isinstance(entry, CheckDefinedEntry) or entry.defined.identity != identity
+            ]
+            for payload in write_records(kept) if kept else ():
+                audit.append(RecordType.AUDIT, payload)
 
 
 def rows_of(section: Node) -> list[str]:

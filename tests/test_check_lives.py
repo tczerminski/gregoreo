@@ -28,7 +28,7 @@ from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.domain.episodes import group_key
 from tests.audit_entries import removed
 from tests.board_tools import Node, badges, one, segment_states, tree
-from tests.check_lives import MINUTE, Form, Shard, check_of, forms, rows_of
+from tests.check_lives import MINUTE, Form, Shard, check_of, forms, rows_of, unrecorded
 from tests.explain_store import WALL, shard_config
 from tests.readers import (
     GivenAudit,
@@ -458,6 +458,48 @@ def test_a_check_that_no_version_of_runs_is_removed_on_every_page(shard: Shard) 
 
 
 @forms
+def test_a_check_is_removed_after_its_removal_and_not_before_its_first_definition(
+    shard: Shard,
+) -> None:
+    """The strips of the status page share one axis, so a check's begins before the check did.
+    No version ran there, and nobody had removed any."""
+    shard.define("first", 0.9)
+    shard.samples(*[0.1] * 9)
+    shard.define("hot", 0.9)
+    shard.samples(*[0.1] * 9)
+    shard.remove("hot")
+    shard.samples(*[0.1] * 9)
+    for told in _told(shard):
+        [row] = tree(page_of(told.live, "/")).by_id("checks").having("data-check", "hot")
+        titles = [
+            "".join(segment.tagged("title")[0].children).partition(" · ")[0]
+            for segment in row.tagged("g")
+            if "seg" in segment.classes()
+        ]
+        before, *_, after = titles
+        assert "no version runs" in before
+        assert "removed" not in before
+        assert after == "removed"
+        assert "ok" in titles
+
+
+@forms
+def test_a_diagram_of_a_removed_check_holds_no_sample_of_after_its_removal(shard: Shard) -> None:
+    """Nothing judged them: a phase drawn over one would be a decision that nobody made."""
+    shard.define("hot", 0.9)
+    shard.samples(0.1, 0.95)
+    shard.remove("hot")
+    shard.samples(0.96, 0.97)
+    for told in _told(shard):
+        _, page = told.alert(0)
+        diagrams = page.having("data-edge", "open")
+        assert len(diagrams) == 2  # the wide one and the phone's
+        for diagram in diagrams:
+            columns = [node for node in diagram.tagged("g") if "col" in node.classes()]
+            assert [float(column.attrs["data-value"]) for column in columns] == [0.1, 0.95]
+
+
+@forms
 def test_explain_says_the_definitions_and_the_removal(
     shard: Shard, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -557,6 +599,73 @@ def test_an_alert_opened_by_a_definition_that_is_not_recorded_says_no_more_than_
     rows = [row for row in rows_of(page.by_id("episode-timeline")) if "check defined" in row]
     assert len(rows) == len(recorded)
     assert all("definition before: not recorded" in row for row in rows)
+
+
+def test_an_alert_closed_by_a_definition_that_is_not_recorded_is_told(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The config lists another version, and nothing says which rule it is. That the alert was
+    closed, when, and by a definition is known all the same."""
+    shard = Shard(tmp_path / "data", "with a config")
+    first = shard.define("hot", 0.9)
+    shard.samples(0.1, 0.95)
+    second = shard.define("hot", 0.99)
+    unrecorded(shard.data, second)
+    closings = []
+    for told in _told(shard):
+        assert (told.answer["section"], told.answer["live_identity"]) == ("live", second)
+        assert told.answer["definitions"][second]["definition"] is None
+        assert told.facts() == [f"check defined {_cut(first)}"]
+        evidence, page = told.alert(0)
+        closed = evidence["closed"]
+        closings.append(closed["lsn"])
+        assert (closed["cause"], closed["identity"]) == ("defined check", first)
+        assert (closed["at"], closed["clock"]) == (WALL + 2 * MINUTE, "wall")
+        assert [row["kind"] for row in evidence["facts"]] == ["transition"]
+        status = _card(page, "status")
+        [badge] = badges(status)
+        assert badge.text() == "closed · defined check"
+        assert f"LSN {closed['lsn']}" in status.text()
+        # No row of the page says it, and the shard's timeline has no definitions.
+        assert status.tagged("a") == []
+        assert _first(page, "strip", "strip")[-1] == "ok"
+        assert tree(page_of(told.live, "/")).by_id("checks").having("data-check", "hot")
+    text = explained(capsys, shard.data, "hot", "--group", "host=a")
+    [line] = [line for line in text.splitlines() if line.startswith("closed ")]
+    assert line.endswith("by defined check")
+    assert [f"closed at LSN {lsn} by defined check" in text for lsn in closings] == [True]
+
+
+def test_the_time_of_a_version_that_is_not_recorded_is_not_the_one_s_before_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The alert goes on under a version that nobody can name the threshold of: the one before
+    it says its own time only, and the strip says what is missing."""
+    shard = Shard(tmp_path / "data", "with a config")
+    first = shard.define("hot", 0.9)
+    shard.samples(0.1, 0.95, 0.96)
+    second = shard.define("hot", 0.8)
+    shard.samples(*[0.97] * 6, 0.1)
+    unrecorded(shard.data, second)
+    for told in _told(shard):
+        evidence, page = told.alert(0)
+        assert evidence["identity"] == second
+        assert evidence["definitions"][second]["definition"] is None
+        drawn = [svg for svg in page.by_id("strip").tagged("svg") if "strip" in svg.classes()]
+        for strip in drawn:
+            bands = [
+                "".join(band.tagged("title")[0].children) for band in strip.having("class", "band")
+            ]
+            assert [title.partition(" · ")[0] for title in bands] == [first, second]
+            assert "definition not recorded" in bands[1]
+            assert [title.partition("data clock, ")[2] for title in bands] == [
+                "1970-01-01T00:02:00Z to 1970-01-01T00:03:00Z",
+                "1970-01-01T00:03:00Z to 1970-01-01T00:10:00Z",
+            ]
+            texts = [text.text() for text in strip.tagged("text")]
+            assert any(text == "?" or "definition not recorded" in text for text in texts), texts
+    text = explained(capsys, shard.data, "hot", "--group", "host=a")
+    assert f"{second}  definition not recorded" in text
 
 
 # --- hostile names, labels and audits ----------------------------------------------------
