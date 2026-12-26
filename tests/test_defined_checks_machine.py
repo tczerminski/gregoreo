@@ -64,6 +64,9 @@ REACHED = {
     "refused: a removal of a version that was in force",
     "refused: a removal of a version never in force",
     "refused: a fact that defines what is in force",
+    "refused: a removal that cites an earlier life",
+    "refused: a removal that cites another fact",
+    "refused: a removal that cites no one fact",
     "restored with checks defined",
     "restored with none",
 }
@@ -85,14 +88,8 @@ class DefinedChecksMachine(RuleBasedStateMachine):
         DefinedChecksMachine.reached[what] += 1
         event(what)
 
-    def _written(self, fact: CheckDefined | CheckRemoved, closing: str | None, gap: int) -> None:
-        self.lsn += gap
-        entry: Fact
-        # Two branches, each a Recorded of one kind, as `apply` takes them.
-        if isinstance(fact, CheckDefined):
-            entry = Recorded(self.lsn, fact)
-        else:
-            entry = Recorded(self.lsn, fact)
+    def _written(self, entry: Fact, closing: str | None) -> None:
+        self.lsn = entry.lsn
         assert self.checks.apply(entry) == closing
         self.history.append(entry)
 
@@ -124,7 +121,8 @@ class DefinedChecksMachine(RuleBasedStateMachine):
                 else "a redefinition back to an earlier definition"
             )
         self._reach(f"{'UNDEFINED' if before is None else 'DEFINED'} -CheckDefined-> DEFINED")
-        self._written(fact, None if before is None else f"{name}@{before[0]}", gap)
+        closing = None if before is None else f"{name}@{before[0]}"
+        self._written(Recorded(self.lsn + gap, fact), closing)
         self.model[name] = (version, self.lsn)
 
     @precondition(lambda self: self.model)
@@ -146,7 +144,7 @@ class DefinedChecksMachine(RuleBasedStateMachine):
         for entry in self.history:
             if entry.lsn != cited:
                 without.apply(entry)
-        self._written(fact, f"{name}@{version}", gap)
+        self._written(Recorded(self.lsn + gap, fact, context=(cited,)), f"{name}@{version}")
         del self.model[name]
         with pytest.raises(NotDefined):
             without.remove(name, version, self.at)
@@ -164,7 +162,33 @@ class DefinedChecksMachine(RuleBasedStateMachine):
             self._reach("refused: a removal of a version never in force")
         with pytest.raises(NotDefined):
             self.checks.remove(name, version, self.at)
-        self._refused(Recorded(self.lsn + 1, CheckRemoved(name, version, self.at)))
+        # It cites what is in force, if anything is, so that only the identity is wrong.
+        cited = self.model[name][1] if name in self.model else self.lsn
+        removal = CheckRemoved(name, version, self.at)
+        self._refused(Recorded(self.lsn + 1, removal, context=(cited,)))
+
+    @precondition(lambda self: self.model)
+    @rule(data=st.data())
+    def remove_by_a_fact_of_another_cause(self, data: st.DataObject) -> None:
+        name = data.draw(st.sampled_from(sorted(self.model)))
+        version, lsn = self.model[name]
+        # Drawn by what is wrong with it, not by LSN: an earlier life is rare among the facts.
+        wrong: dict[str, list[tuple[int, ...]]] = {
+            "no one fact": [(), (lsn, lsn), (lsn - 1,), (lsn + 1,)]
+        }
+        for entry in self.history:
+            fact = entry.event
+            if entry.lsn == lsn:
+                continue
+            earlier = isinstance(fact, CheckDefined) and fact.identity == f"{name}@{version}"
+            wrong.setdefault("an earlier life" if earlier else "another fact", []).append(
+                (entry.lsn,)
+            )
+        how = data.draw(st.sampled_from(sorted(wrong)))
+        cited = data.draw(st.sampled_from(wrong[how]))
+        self._reach(f"refused: a removal that cites {how}")
+        removal = CheckRemoved(name, version, self.at)
+        self._refused(Recorded(self.lsn + 1, removal, context=cited))
 
     @precondition(lambda self: self.model)
     @rule(data=st.data())
@@ -198,9 +222,8 @@ class DefinedChecksMachine(RuleBasedStateMachine):
                 assert checks.state(name) is (UNDEFINED if expected is None else DEFINED)
                 found = None if held is None else (held.event.version, held.lsn)
                 assert found == expected
-            in_force = {e.event.check: (e.event.version, e.lsn) for e in checks.snapshot().values()}
-            assert in_force == self.model
-            assert len(checks.snapshot()) == len(self.model)
+            in_force = [(n, (e.event.version, e.lsn)) for n, e in checks.snapshot().items()]
+            assert in_force == sorted(self.model.items())
         assert self.checks.snapshot() == replayed.snapshot()
 
 

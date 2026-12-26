@@ -107,6 +107,7 @@ NEW_MODULES = [
     "gregoreo/ingest/application/admission.py",
     "gregoreo/ingest/application/deciding.py",
     "gregoreo/ingest/application/ports.py",
+    "gregoreo/ingest/domain/defined_checks.py",
     # What moved out of `log_writer.py`.
     "gregoreo/ingest/infrastructure/compaction.py",
     "gregoreo/ingest/infrastructure/catalog_writer.py",
