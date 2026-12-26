@@ -38,6 +38,7 @@ from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.scraping import ScrapersConfig
+from gregoreo.facts.domain.series import ConfigTooLarge
 from gregoreo.facts.infrastructure import decision_codec
 from gregoreo.facts.infrastructure.check_fact_codec import (
     decode_check_defined,
@@ -715,15 +716,17 @@ def _decode_error(payload: bytes, pos: int) -> tuple[tuple[str, str], int]:
     return (type_, message), pos
 
 
-def _whole(payload: bytes, what: str) -> bytes:
-    """The payload, or TooLargeForTheLog, before anything is written, if it exceeds a record.
+def _whole(
+    payload: bytes, what: str, refusal: type[TooLargeForTheLog] = TooLargeForTheLog
+) -> bytes:
+    """The payload, or `refusal`, before anything is written, if it exceeds a record.
 
     One record, never split: a problem fact is one transition, and half of
     one would read as a different fact. Only labels or strings far past any
     real one get here (64 KiB of them).
     """
     if len(payload) > MAX_PAYLOAD_SIZE:
-        raise TooLargeForTheLog(
+        raise refusal(
             f"WAL - the {what} exceeds a record: {len(payload)} bytes, at most {MAX_PAYLOAD_SIZE}"
         )
     return payload
@@ -849,7 +852,7 @@ def decode_delivery_restored(payload: bytes) -> DeliveryRestored:
 
 
 def encode_config(event: ConfigApplied) -> bytes:
-    """A CONFIG_APPLIED payload; TooLargeForTheLog if it exceeds a record."""
+    """A CONFIG_APPLIED payload; ConfigTooLarge if it exceeds a record."""
     payload = b"".join(
         (
             encode_str(event.sha),
@@ -857,7 +860,7 @@ def encode_config(event: ConfigApplied) -> bytes:
             *(encode_str(i) for i in event.identities),
         )
     )
-    return _whole(payload, "applied config")
+    return _whole(payload, "applied config", ConfigTooLarge)
 
 
 def _decode_config(payload: bytes) -> ConfigApplied:

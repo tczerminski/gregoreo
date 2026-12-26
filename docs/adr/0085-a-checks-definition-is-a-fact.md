@@ -310,9 +310,9 @@ Compared as Python compares, such a change would be explained by no difference a
   | 255 | 239 |
 
   The limit is older than this decision. A longer list refuses the start with exit
-  code 2, and the log stays as it was. Options were a config over several records (a torn half must never read as the whole, so
-  it needs a marker) or the limit (chosen), as checks that arrive as facts of their own (planned)
-  need no list.
+  code 2, and the log stays as it was. Options were a config over several records (a torn half
+  must never read as the whole, so it needs a marker) or the limit (chosen), as checks that arrive
+  as facts of their own (planned) need no list.
 - A snapshot grows by the definitions in force. For 2,000 checks at 250 bytes each that is about
   0.5 MB at the start of each segment, and at the largest size a definition may have, about 33 MB.
 - A replay parses each definition it meets twice, to name the fact and to check the name, and

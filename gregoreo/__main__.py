@@ -132,7 +132,7 @@ from typing import Any
 
 from gregoreo.deliver import compose
 from gregoreo.facts.domain.labels import Labels
-from gregoreo.facts.domain.series import TooLargeForTheLog
+from gregoreo.facts.domain.series import ConfigTooLarge
 from gregoreo.facts.domain.status_json import series_text
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium
@@ -526,9 +526,10 @@ def main(
                 # where.
                 line = f"data directory {data}: corrupted log: {error}"
                 raise _Refused(line, EXIT_CORRUPTED) from None
-            except TooLargeForTheLog as error:
+            except ConfigTooLarge as error:
                 # The config lists more checks than one record holds (ADR 0085): only the
-                # log's layout can tell, so not `load_config`.
+                # log's layout can tell, so not `load_config`. No wider: another fact too
+                # large for the log is no fault of the config.
                 raise _Refused(f"config directory {config_dir}: {error}") from None
             # `serve` owns the store and the port from here and closes them when it
             # returns; the medium (this `with`) closes after them, releasing the directory.
