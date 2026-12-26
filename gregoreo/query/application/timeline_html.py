@@ -107,7 +107,10 @@ def timeline_more(page: TimelineAnswer) -> str:
 
 def timeline_section(page: TimelineAnswer, note: str = "") -> str:
     """The timeline's section: its newest page of rows, the list older pages
-    are appended to, the button for the next one, then `note` (HTML)."""
+    are appended to, the button for the next one, then `note` (HTML; "no facts" for a page
+    with none and no note of its own)."""
+    if not page["facts"]:
+        note = note or '<p class="none" data-empty="">no facts</p>'
     return (
         '<section id="timeline"><h2 title="the facts of no one check or alert: drops,'
         " retention, compaction, scraping leaders, delivery trouble;"

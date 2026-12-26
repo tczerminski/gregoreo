@@ -456,6 +456,9 @@ def delta_fragments(
         prepend, and the rare one is a list of PAGE_ROWS rows. So it is when the
         new rows hold a run of their own: prepended, each is a flat row, and the
         page would show four of them where a fresh one shows a run "×2".
+
+        The first facts bring the whole section too, which takes "no facts" away. Options
+        were a style that hides it beside a row (every page would carry the words) or this.
         """
         entries = view.timeline(None, PAGE_ROWS + len(new))
         kept = {entry.lsn for entry in entries[:PAGE_ROWS]}
@@ -464,7 +467,12 @@ def delta_fragments(
         patched = added + [
             block for block in _shape(entries[len(new) :]) if block[0] or block[1][0] in kept
         ]
-        if len(new) >= PAGE_ROWS or holds_run or patched != _shape(entries[:PAGE_ROWS]):
+        if (
+            len(entries) == len(new)
+            or len(new) >= PAGE_ROWS
+            or holds_run
+            or patched != _shape(entries[:PAGE_ROWS])
+        ):
             return [_oob(timeline_section(timeline(view, None, PAGE_ROWS)))]
         patch = [f'<ol hx-swap-oob="afterbegin:#timeline-rows">{"".join(new)}</ol>']
         gone = entries[PAGE_ROWS:]
