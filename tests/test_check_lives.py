@@ -43,6 +43,7 @@ from tests.check_lives import (
     forms,
     rows_of,
     unrecorded,
+    why_opened,
 )
 from tests.explain_store import WALL, Receipts, shard_config
 from tests.readers import (
@@ -418,6 +419,48 @@ def test_the_status_page_says_what_opened_an_alert_that_no_sample_did(shard: Sha
     for told in _told(shard):
         [row] = tree(page_of(told.live, "/")).by_id("open-alerts").having("data-sent")
         assert [node.text() for node in row.having("class", "value")] == ["check defined"]
+
+
+# What happens to `hot`, a threshold or None (a removal) or the values of a host, and what the
+# row of each host's open alert says of why it opened.
+type _Story = list[float | tuple[str, list[float]] | None]
+_OPENINGS: dict[str, tuple[_Story, dict[str, str]]] = {
+    "on over a higher threshold": ([50, ("a", [10, 55, 90]), 65], {"a": "55.0 > 50"}),
+    "on over a lower one": ([50, ("a", [10, 55]), 40], {"a": "55.0 > 50"}),
+    "on over two": ([50, ("a", [10, 55, 90]), 65, 70], {"a": "55.0 > 50"}),
+    "on over an edit undone": ([50, ("a", [10, 55, 90]), 65, 50], {"a": "55.0 > 50"}),
+    "closed by one, and opened again": ([50, ("a", [10, 55]), 65, ("a", [70])], {"a": "70.0 > 65"}),
+    "opened by a definition": ([90, ("a", [10, 82]), 80], {"a": "check defined"}),
+    "opened by one, on over another": ([90, ("a", [10, 82]), 80, 75], {"a": "check defined"}),
+    "in the life after a removal": (
+        [50, ("a", [10, 55]), None, 65, ("a", [70, 90]), 80],
+        {"a": "70.0 > 65"},
+    ),
+    "the same, opened by its definition": ([50, ("a", [10, 55]), None, 50], {"a": "check defined"}),
+    "each by its own version": (
+        [50, ("a", [10, 55, 90]), 65, ("b", [70]), 60],
+        {"a": "55.0 > 50", "b": "70.0 > 65"},
+    ),
+}
+
+
+@forms
+@pytest.mark.parametrize(("story", "why"), _OPENINGS.values(), ids=_OPENINGS)
+def test_the_row_of_an_open_alert_and_its_page_say_the_same_of_why_it_opened(
+    shard: Shard, story: _Story, why: dict[str, str]
+) -> None:
+    """By the version that opened it. An alert may go on under another, whose threshold the
+    first sample was never held to."""
+    for step in story:
+        match step:
+            case None:
+                shard.remove("hot")
+            case (host, values):
+                shard.samples(*values, host=host)
+            case threshold:
+                shard.define("hot", threshold)
+    with query_of(shard.data) as live:
+        assert why_opened(caught_up(live)) == {("hot", host): said for host, said in why.items()}
 
 
 @forms

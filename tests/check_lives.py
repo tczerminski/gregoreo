@@ -52,9 +52,11 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
-from tests.board_tools import Node
+from gregoreo.query.application.live_shard import LiveShard
+from tests.board_tools import Node, tree
 from tests.definitions_in_force import InForce
 from tests.explain_store import WALL, Receipts
+from tests.readers import answer_of, page_of
 from tests.stores import audit_writes, disk_events, open_disk_store, read_segment
 
 type Form = Literal["by ingest", "by hand"]
@@ -384,6 +386,24 @@ def rows_of(section: Node) -> list[str]:
         for row in section.tagged("li")
         if "fact" in row.classes()
     ]
+
+
+def why_opened(live: LiveShard) -> dict[tuple[str, str], str]:
+    """Why each open alert was opened, by its check and its host: what its row on the status
+    page says, once its own page said the same. Under a definition that opened one, the page
+    also says what that changed."""
+    said = {}
+    alerts = answer_of(live, "/api/shard")["open_alerts"]
+    rows = tree(page_of(live, "/")).by_id("open-alerts").having("data-sent")
+    for alert, row in zip(alerts, rows, strict=True):
+        where = f"/alerts/{alert['check']}/{alert['group_key']}/{alert['opened']['lsn']}"
+        assert where in [link.attrs["href"] for link in row.tagged("a")]
+        [value] = row.having("class", "value")
+        [card] = tree(page_of(live, where)).having("data-card", "why")
+        why = card.having("class", "v")[0].text()
+        assert why == value.text(), f"{where}: its page says {why}, its row {value.text()}"
+        said[alert["check"], alert["group"]["host"]] = value.text()
+    return said
 
 
 def _split(identity: str) -> tuple[str, str]:

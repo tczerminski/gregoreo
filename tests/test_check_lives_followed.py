@@ -22,7 +22,7 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 from gregoreo import query
 from gregoreo.query.application.live_shard import LiveShard, Position
 from tests.board_tools import tree
-from tests.check_lives import FORMS, Form, Shard, check_of, forms, rows_of
+from tests.check_lives import FORMS, Form, Shard, check_of, forms, rows_of, why_opened
 from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 from tests.page_tools import apply_swaps, shown
@@ -204,8 +204,8 @@ def _version(identity: str) -> str:
 class LivesMachine(RuleBasedStateMachine):
     """Two checks that are defined, defined otherwise and removed at random, and samples of two
     hosts, in a log of either form. A plain model says which rows each check has, when it
-    lived and what opened and closed its alerts; a reader that follows says the same after
-    each step, and in the end so does one that starts then."""
+    lived, what opened and closed its alerts, and why each open one was opened; a reader that
+    follows says the same after each step, and in the end so does one that starts then."""
 
     @initialize(form=st.sampled_from(FORMS))
     def start(self, form: Form) -> None:
@@ -216,6 +216,8 @@ class LivesMachine(RuleBasedStateMachine):
         self.rows: dict[str, list[str]] = {}
         self.lives: dict[str, list[list[Any]]] = {}
         self.alerts: dict[str, dict[str, list[list[str | None]]]] = {}
+        # Of each check and host whose alert is open: why it was opened.
+        self.why: dict[tuple[str, str], str] = {}
         self.known: dict[str, set[str]] = {}
         self.last: dict[str, float] = {}
         self.unrolled = False
@@ -258,11 +260,13 @@ class LivesMachine(RuleBasedStateMachine):
             firing = bool(alerts) and alerts[-1][1] is None
             if firing and value <= threshold:
                 alerts[-1][1] = "defined check"
+                del self.why[name, host]
                 event("closed by a definition")
             elif firing:
                 event("open across a definition")
             elif value > threshold:
                 alerts.append(["defined check", None])
+                self.why[name, host] = "check defined"
                 event("opened by a definition")
 
     @rule(name=st.sampled_from(["hot", "warm"]))
@@ -274,9 +278,10 @@ class LivesMachine(RuleBasedStateMachine):
         self.unrolled = True
         self.rows[name].append(f"check removed {name}@{_version(identity)[:4]}…")
         self.lives[name][-1][1] = "removed"
-        for alerts in self.alerts.get(name, {}).values():
+        for host, alerts in self.alerts.get(name, {}).items():
             if alerts and alerts[-1][1] is None:
                 alerts[-1][1] = "removed check"
+                del self.why[name, host]
                 event("closed by a removal")
 
     @rule(host=st.sampled_from("ab"), value=st.sampled_from([0.1, 0.6, 0.85, 0.95]))
@@ -289,8 +294,10 @@ class LivesMachine(RuleBasedStateMachine):
             firing = bool(alerts) and alerts[-1][1] is None
             if firing and value <= threshold:
                 alerts[-1][1] = "sample"
+                del self.why[name, host]
             elif not firing and value > threshold:
                 alerts.append(["sample", None])
+                self.why[name, host] = f"{value} > {threshold}"
 
     @rule(
         name=st.sampled_from(["hot", "warm"]),
@@ -327,6 +334,7 @@ class LivesMachine(RuleBasedStateMachine):
             "quarantined": [],
             "removed": sorted(self.rows.keys() - set(running)),
         }
+        assert why_opened(live) == self.why
         for name, rows in self.rows.items():
             answer = answer_of(live, f"/api/checks/{name}")
             audit = tree(page_of(live, f"/checks/{name}")).by_id("audit")
