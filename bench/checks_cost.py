@@ -6,7 +6,9 @@ A check that comes to a running shard warms up: one pass over the hot tail, the 
 closed segment and the active one. The rows:
 
 - `W<n>`: n passes over a full hot tail, a check that matches every series and decides
-  nothing coming at each. Full is just before a roll, the most a pass ever reads;
+  nothing coming at each. Full is just before a roll, when a pass takes the longest. The
+  shard has no check in force: with some, a pass also reads their part of each segment's
+  snapshot, which it does not decode;
 - `W1 none`: one such pass of a check that matches no series;
 - `F<n>`: n bundles of definitions on a shard with no sample, and a pass after each. The
   definitions are written by starts whose config has more checks each time, and neither
@@ -173,7 +175,7 @@ def warm_ups(segment_size: int, series: int, passes: Sequence[int]) -> dict[str,
                     "passes": count,
                     "hot_tail_bytes": hot_tail,
                     **_cost(ops, _passes),
-                    "series_held": len(checks[-1].states()),
+                    "series_held": min(len(check.states()) for check in checks),
                     "decisions": sum(check.made for check in checks),
                 }
 

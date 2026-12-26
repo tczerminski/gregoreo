@@ -23,8 +23,15 @@ run than the rest.
 ## Warm-ups on a full hot tail
 
 Two segments of 64 MiB, 1,000 series, one sample of each in a record. The active segment is
-just short of its roll, so this is about the greatest hot tail there is. The check that comes matches
-every series, or none (`W1 none`), and makes no decision.
+just short of its roll, so the hot tail has about as many samples as it can. The check that
+comes matches every series, or none (`W1 none`), and makes no decision.
+
+No check is in force on this shard. Each segment begins with a snapshot on top of its 64 MiB,
+so with 100,000 checks of 250 bytes a full hot tail would be about 193 MiB (worked out). A pass
+reads those bytes too, but does not decode them, so they cost it little time. Measured with
+segments of 4 MiB: 5,000 checks in force make the hot tail 11.5 MB instead of 8.4, and a pass
+0.47 s instead of 0.43 for a check that matches nothing, 1.23 s instead of 1.20 for one that
+matches every series.
 
 | Row | Passes | Bytes read | Reads | Records | Series held | Seconds | Predicted |
 |---|---:|---:|---:|---:|---:|---:|---|
@@ -40,8 +47,10 @@ than these, and has no row.
 
 Just after a roll the hot tail is one segment and a snapshot, and a pass about half as dear:
 some 3.4 s for a check that matches nothing and 9.5 s for one that matches every series, worked
-out as half of the rows, not measured. So W390, 390 times W1 or two hours, is an upper bound:
-the log rolls while the bundles come, and most passes meet a hot tail that is not full.
+out as half of the rows, not measured. So the two hours of W390, 390 times a pass, are an upper
+bound: the log rolls while the bundles come, and most passes meet a hot tail that is not full.
+Its bytes are no bound: the snapshots grow with the checks that came before. At the rate
+measured above they add under a second to a pass, even with 100,000 checks.
 
 ## Bundles on a shard with no sample
 
@@ -83,10 +92,10 @@ Two things in a snapshot grow with what the checks do, and no limit on definitio
   one. 100,000 checks add 3.5 MB to every snapshot for each further series they follow.
 - **Alerts.** A check that fires has its open alert in the snapshot, and the notification while
   it is owed, with the labels of its series. Measured as the difference between the snapshots
-  of the same 200 checks, then 400, quiet and firing, with nothing delivered: 129 bytes a check
-  when the series' one label is `__name__="up"`, and 313 when it has the labels of the third
-  row, which are 184 bytes longer. It is the same with one, two and five series a check, as
-  each check has one alert here (no `independent_by`).
+  of the same 200 checks, then 400, quiet and firing, with nothing delivered: 123 bytes a check
+  when the series' one label is `__name__="up"`, and 307 when it has the labels of the third
+  row, which are 184 bytes longer. It does not grow with the series a check follows
+  (one, two and five were tried), as each check has one alert here (no `independent_by`).
 
 So the third row, which is 40.6 MiB, is not the greatest snapshot of 32 MiB of definitions.
 Worked out from these sizes, 100,000 such checks pass 64 MiB:
@@ -94,8 +103,8 @@ Worked out from these sizes, 100,000 such checks pass 64 MiB:
 | The checks | Pass 64 MiB at |
 |---|---|
 | all quiet | nine series a check |
-| all firing and owed, 129 bytes each | five series a check |
-| all firing and owed, 313 bytes each | one series a check: 70.5 MiB |
+| all firing and owed, 123 bytes each | five series a check |
+| all firing and owed, 307 bytes each | one series a check: 69.9 MiB |
 
 ## A restart
 
