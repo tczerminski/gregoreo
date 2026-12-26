@@ -9,21 +9,26 @@ The model is the rules in words, and shares nothing with the store. A check fire
 whose newest value is above its threshold. A check that comes knows the hosts that wrote from
 the newest closed segment on, and says at its definition what is firing. A check that goes, by
 its removal or by another definition of its name, is closed at that fact, and the closing takes
-the place of all that it owed. After each step what is owed, what is open and what is in force
-are the model's, and a restart is the live store: its files, its audit and its snapshot.
+the place of all that it owed. One of the names raises at one value: it is out from that sample
+on, whoever starts it, and decides nothing more; its alerts stay as they are until its removal or
+another definition closes them. A version that comes while the value is in its warm-up is out at
+once. After each step what is owed, what is open, what is out and what is in force are the
+model's, and a restart is the live store: its files, its audit and its snapshot.
 """
 
 import contextlib
 from collections import Counter
 from typing import Any, ClassVar, override
 
+import pytest
 from hypothesis import event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, run_state_machine_as_test
 
-from gregoreo.facts.domain import Labels, SampleAppended
+from gregoreo.facts.domain import Labels, Sample, SampleAppended
 from gregoreo.facts.domain.checks import Alert, Check, canonical
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
+from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.ingest.application import TimeSeriesStore
@@ -34,7 +39,7 @@ from tests.definitions_kept import Fact, Kept
 from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 from tests.medium_tools import files
-from tests.stores import compact_inline, copied, open_test_store
+from tests.stores import compact_inline, copied, open_test_store, quarantined_check
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -42,12 +47,17 @@ CPU = {"__name__": "cpu"}
 NAMES = ["a", "a-b", "b"]
 THRESHOLDS = [0.2, 0.4, 0.6, 0.8]
 VALUES = [0.1, 0.3, 0.5, 0.7, 0.9]
+POISON = 0.95
+WEAK = "b"
+"""The check that raises at `POISON`. To the others it is a value as any."""
 TTL = 1_000
 START = 1_000_000
 
 type Config = dict[str, float]  # name -> threshold
 _CONFIGS = st.dictionaries(st.sampled_from(NAMES), st.sampled_from(THRESHOLDS))
-_MOVES = st.dictionaries(st.sampled_from("xy"), st.sampled_from(VALUES), min_size=1)
+_MOVES = st.dictionaries(
+    st.sampled_from("xy"), st.sampled_from([*VALUES, *VALUES, POISON]), min_size=1
+)
 
 REACHED = {
     *(
@@ -64,11 +74,27 @@ REACHED = {
     "a check in force whose definition is no longer in the log",
     "a host that a check that comes does not know",
     "a closing in the place of what was owed",
+    *(
+        f"a quarantined check {how}, {alerts}"
+        for how in ("redefined", "removed")
+        for alerts in ("an alert open", "none open")
+    ),
+    "a check quarantined by a sample",
+    "a check quarantined as it comes",
+    "a version that was quarantined back, and well",
 }
 
 
+class _Weak(Check):
+    @override
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
+        if sample.value == POISON:
+            raise ZeroDivisionError
+        return super().evaluate(current, sample)
+
+
 def _check(name: str, threshold: float) -> Check:
-    return Check(name, CPU, threshold, independent_by=["host"])
+    return (_Weak if name == WEAK else Check)(name, CPU, threshold, independent_by=["host"])
 
 
 def _group(host: str) -> Labels:
@@ -96,6 +122,11 @@ class ChecksComeAndGo(RuleBasedStateMachine):
         self.open: set[tuple[str, str]] = set()
         self.owed: list[NotificationName] = []
         self.read_to = -1
+        # The LSN of each sample of POISON; where the weak check is out, if it is; and its
+        # thresholds that were.
+        self.poisoned: list[int] = []
+        self.out: int | None = None
+        self.were_out: set[float] = set()
 
     def _reach(self, what: str) -> None:
         ChecksComeAndGo.reached[what] += 1
@@ -130,7 +161,13 @@ class ChecksComeAndGo(RuleBasedStateMachine):
         ]
         return [*gone, *came]
 
+    def _goes_out(self, at: int) -> None:
+        self.out = at
+        self.were_out.add(self.in_force[WEAK][0])
+
     def _decide(self, name: str, host: str, lsn: int) -> None:
+        if name == WEAK and self.out is not None:
+            return
         threshold, _ = self.in_force[name]
         above = self.values[host][0] > threshold
         if above != ((name, host) in self.open):
@@ -149,8 +186,20 @@ class ChecksComeAndGo(RuleBasedStateMachine):
                 self._reach("a closing in the place of what was owed")
             self.owed = [*left, NotificationName(name, version, None, fact.lsn)]
             self.open -= had
+        if name == WEAK and self.out is not None:
+            how = "redefined" if isinstance(fact.event, CheckDefined) else "removed"
+            alerts = "an alert open" if had else "none open"
+            self._reach(f"a quarantined check {how}, {alerts}")
+            self.out = None
         if isinstance(fact.event, CheckDefined):
             self.in_force[name] = (config[name], fact.lsn)
+            if name == WEAK:
+                met = [lsn for lsn in self.poisoned if lsn >= hot]
+                if met:
+                    self._goes_out(met[0])
+                    self._reach("a check quarantined as it comes")
+                elif config[name] in self.were_out:
+                    self._reach("a version that was quarantined back, and well")
             for host, (_, lsn) in self.values.items():
                 if lsn >= hot:
                     self._decide(name, host, fact.lsn)
@@ -184,8 +233,16 @@ class ChecksComeAndGo(RuleBasedStateMachine):
     def _moved(self, moves: dict[str, float], lsns: list[int]) -> None:
         for (host, value), lsn in zip(moves.items(), lsns, strict=True):
             self.values[host] = value, lsn
+            if value == POISON:
+                self.poisoned.append(lsn)
+                if WEAK in self.in_force and self.out is None:
+                    self._goes_out(lsn)
+                    self._reach("a check quarantined by a sample")
             for name in self.in_force:
                 self._decide(name, host, lsn)
+
+    def _weak(self) -> str:
+        return _check(WEAK, self.in_force[WEAK][0]).identity
 
     # --- the steps -----------------------------------------------------------------------
 
@@ -257,6 +314,22 @@ class ChecksComeAndGo(RuleBasedStateMachine):
         self.clock.now += 1
         self._start(config)
 
+    @rule(
+        threshold=st.sampled_from(THRESHOLDS),
+        other=st.sampled_from(THRESHOLDS),
+        values=st.lists(st.sampled_from(VALUES), max_size=4),
+    )
+    def an_edit_undone(self, threshold: float, other: float, values: list[float]) -> None:
+        """The weak check goes out, gets another version, and then the one that was out again,
+        with or without what it raised at in the hot tail."""
+        rest = {name: held for name, held in self._config().items() if name != WEAK}
+        self.restart({**rest, WEAK: threshold})
+        self.append({"x": POISON})
+        self.restart({**rest, WEAK: other})
+        for value in values:
+            self.append({"x": value})
+        self.restart({**rest, WEAK: threshold})
+
     @rule(config=_CONFIGS, then=_CONFIGS, same=st.booleans(), write=st.integers(1, 9))
     def crash_in_a_start(self, config: Config, then: Config, write: int, *, same: bool) -> None:
         """A start is cut at a write, and the next has the same checks or others."""
@@ -305,6 +378,9 @@ class ChecksComeAndGo(RuleBasedStateMachine):
 
     def _agrees(self, store: TimeSeriesStore) -> None:
         assert [NotificationName.of(one) for one in store.owed] == self.owed
+        out = [] if self.out is None else [(self._weak(), self.out)]
+        assert [(quarantined_check(q).identity, q.lsn) for q in store.quarantined] == out
+        assert [problem.subject for problem in store.problems()] == [one for one, _ in out]
         snapshot = restart_tools.snapshot_now(store)
         identities = {
             _check(name, threshold).identity: name for name, (threshold, _) in self.in_force.items()
@@ -335,11 +411,12 @@ ChecksComeAndGo.TestCase.settings = settings(
 TestChecksComeAndGo = ChecksComeAndGo.TestCase
 
 
-def test_the_machine_reaches_what_it_is_for() -> None:
+@pytest.mark.parametrize("count", [25, pytest.param(40, marks=pytest.mark.timelapse)])
+def test_the_machine_reaches_what_it_is_for(count: int) -> None:
     # The same examples at each run, so the reach is a fact about the rules above.
     ChecksComeAndGo.reached.clear()
     fixed = settings(
-        max_examples=40, stateful_step_count=20, deadline=None, derandomize=True, database=None
+        max_examples=count, stateful_step_count=20, deadline=None, derandomize=True, database=None
     )
     run_state_machine_as_test(ChecksComeAndGo, settings=fixed)
     assert ChecksComeAndGo.reached.keys() == REACHED
