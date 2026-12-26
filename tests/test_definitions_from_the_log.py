@@ -229,7 +229,45 @@ def test_every_page_of_the_version_with_a_config_is_compared(rendered: dict[str,
 def test_no_page_looks_different_from_the_one_a_config_gave(
     rendered: dict[str, str], name: str
 ) -> None:
-    assert rendered[name] == (FIXTURE / name).read_text()
+    found, stored = rendered[name], (FIXTURE / name).read_text()
+    if name == RESOLVED_BY_ANOTHER_RULE:
+        (found, _), (stored, _) = _resolving_cut(found), _resolving_cut(stored)
+    assert found == stored
+
+
+# The one difference (the fixture's README): this alert was opened under 0.9 and closed under
+# 0.8, and cee81750 drew its resolving diagram by the 0.9 of the opening.
+RESOLVED_BY_ANOTHER_RULE = "alert-hot-a.html"
+
+
+def _resolving_cut(page: str) -> tuple[str, str]:
+    """The page without its resolving diagram, the last thing in its section; and the diagram."""
+    start = page.rindex('<div class="column">', 0, page.index('id="marbles-resolve"'))
+    end = page.index("</div></section>", start)
+    return page[:start] + page[end:], page[start:end]
+
+
+def test_the_one_diagram_that_differs_is_drawn_by_the_rule_that_closed_the_alert(
+    rendered: dict[str, str],
+) -> None:
+    """By hand, from the samples `written` gives and the closing in the audit's facts: LSN 2761,
+    by the 0.2 at T0 + 120 s, under 0.8. The 0.85 before it is above that."""
+    _, diagram = _resolving_cut(rendered[RESOLVED_BY_ANOTHER_RULE])
+    layouts = tree(diagram).having("data-edge")
+    assert [svg.attrs["data-edge"] for svg in layouts] == ["resolve", "resolve"]
+    for svg in layouts:
+        assert svg.attrs["data-check"] == "threshold 0.8"
+        assert [
+            tuple(
+                column.attrs.get(f"data-{key}") for key in ("t", "value", "phase", "notify", "lsn")
+            )
+            for column in svg.having("data-value")
+        ] == [
+            ("1764000105000", "0.85", "FIRE", ".", None),
+            ("1764000120000", "0.2", "OK", "○", "2761"),
+            ("1764000135000", "0.2", "OK", ".", None),
+            ("1764000150000", "0.2", "OK", ".", None),
+        ]
 
 
 @pytest.mark.parametrize("name", sorted(EXPLAINED))
