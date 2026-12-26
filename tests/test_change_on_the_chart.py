@@ -41,6 +41,10 @@ def _alert(
             for value in values:
                 now += MINUTE
                 store.append(A, now, value)
+    return _page(data)
+
+
+def _page(data: Path) -> tuple[Node, dict[str, Any]]:
     with query_of(data) as live:
         [episode] = answer_of(caught_up(live), "/api/checks/hot")["episodes"]
         where = f"alerts/hot/{group_key(GROUP_A)}/{episode['opened']['lsn']}"
@@ -202,4 +206,35 @@ def test_the_mark_of_a_change_that_closed_the_alert_says_what_it_stands_after(
     assert marks
     for said in marks:
         assert "placed in audit order" in said
+        assert UNTRUE in said
+
+
+def test_a_closing_by_a_drop_stands_at_the_data_time_before_it(tmp_path: Path) -> None:
+    """The drop is in wall time, 55 years after the samples. Only a config's transition is in
+    data time and gives its record a place."""
+    data, now = tmp_path / "data", 0
+    for threshold, values in ((0.9, [0.1, 0.95, 0.96]), (0.8, [0.97])):
+        with open_disk_store(data, [hot(threshold)], Receipts(), lambda: WALL) as store:
+            for value in values:
+                now += MINUTE
+                store.append(A, now, value)
+            if threshold == 0.8:
+                store.drop_series(dict(A), "the host is gone")
+    page, answer = _page(data)
+    closed = answer["closed"]
+    assert (closed["cause"], closed["clock"], closed["at"]) == ("series_dropped", "wall", WALL)
+
+    ends = [title.split("data clock, ")[1] for title in _titles(page.by_id("strip"), "band")]
+    assert (
+        ends
+        == [
+            "1970-01-01T00:02:00Z to 1970-01-01T00:03:00Z",
+            "1970-01-01T00:03:00Z to 1970-01-01T00:03:00Z",
+        ]
+        * 2
+    )
+    marks = _marks_of(page, closed["lsn"])
+    assert len(marks) == 2  # in the wide strip and in the phone's
+    for said in marks:
+        assert "(series_dropped)" in said
         assert UNTRUE in said
