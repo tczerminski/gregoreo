@@ -308,6 +308,33 @@ def test_a_quarantined_check_whose_drain_fails_too_is_logged_and_dropped(
     assert [t.check for t in receiver.sent] == ["cpu_high", "cpu_high"]
 
 
+def test_a_check_touched_before_it_raised_is_not_drained_with_the_others() -> None:
+    """Its series' definition reached it, so the batch has it among those to drain; then it
+    raised on the sample. Drained once more, it would raise out of the append."""
+
+    class BrokenThrough(Check):
+        broken = False
+
+        @override
+        def apply(self, entry: Recorded[DomainEvent]) -> None:
+            if isinstance(entry.event, SampleAppended):
+                self.broken = True
+                raise ZeroDivisionError("apply broken")
+            super().apply(entry)
+
+        @override
+        def drain(self) -> list[AlertTransition]:
+            if self.broken:
+                raise RuntimeError("drain broken as well")
+            return super().drain()
+
+    broken, receiver = BrokenThrough("broken", CPU, threshold=0.9), RecordingReceiver()
+    store = _memory_store([broken, Check("cpu_high", CPU, threshold=0.9)], receiver)
+    fired = written(store, CPU, timestamp=1, value=1.0)
+    assert [(q.projection, q.lsn) for q in store.quarantined] == [(broken, fired)]
+    assert [(t.check, t.lsn) for t in receiver.sent] == [("cpu_high", fired)]
+
+
 # --- problems as facts (docs/adr/0038) ---
 
 
