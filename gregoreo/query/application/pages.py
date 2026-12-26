@@ -87,15 +87,21 @@ FLAP_MIN = 3
 
 def summary(check: CheckAnswer) -> str:
     """What the check watches, in a check file's terms: `> 0.9 on temp, per
-    host`, from its newest recorded definition; nothing for
-    none recorded, or for one that is not interpreted (definitions.py): an
-    older version's rule is not what the check watches."""
-    found = [
-        entry["definition"]
-        for entry in check["definitions"].values()
-        if entry["definition"] is not None
-    ]
-    definition = interpreted(found[-1]) if found else None
+    host`, from the definition in force, or for a removed check the one it last
+    ran under; nothing when that one is not recorded or not interpreted
+    (definitions.py): another version's rule is not what the check watches.
+
+    It is that of the newest config that lists the check. The last identity named is
+    not it: a definition that comes back (0.9, then 0.8, then 0.9) keeps its first place."""
+    definitions = check["definitions"]
+    ran = (
+        definitions[identity]["definition"]
+        for row in reversed(check["facts"])
+        if row["kind"] == "config_applied"
+        for identity in row["identities"]
+        if identity in definitions
+    )
+    definition = interpreted(next(ran, None))
     if definition is None:
         return ""
     selector = series_text(Labels.of(definition["matcher"]))

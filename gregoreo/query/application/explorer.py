@@ -70,9 +70,10 @@ class Explorer:
         # deleted, so a check that is gone keeps its own. Options were the config beside
         # the audit (a second source, which drifts from what decided), the newest snapshot
         # (what is in force, not what was) or every definition folded (this,
-        # docs/adr/0085). Cost: all of them in memory, 2.5 MB for 10,000 of 250 bytes. Kept
-        # here and not in the view, which folds what happened: no row and no state of a
-        # check comes from its definition.
+        # docs/adr/0085). Cost: all of them in memory, parsed: 10.7 MB for 10,000 of 243
+        # bytes, and of the largest size 171 MB for only 2,000, with 1,300 labels each
+        # (tracemalloc). Kept here and not in the view, which folds what happened: no row
+        # and no state of a check comes from its definition.
         self._definitions: dict[str, StoredDefinition] = {}
 
     @property

@@ -128,7 +128,10 @@ logger = logging.getLogger(__name__)
 WRITES_PER_POLL = 1000
 """Whole audit writes folded per tick at most. A write is a store batch's
 entries, a handful; 1000 of them fold in a few ms, which is how long a reader
-may wait for the lock during a catch-up."""
+may wait for the lock during a catch-up. A check's definition takes longer, as it is
+parsed there: 29 us for a small one, up to 1.7 ms for one of 16 KB, so 1.7 s for 1000
+writes of the largest. Accepted: definitions are few and small. Parsing them before the
+lock is taken (`Explorer.read`) is what would change it."""
 
 KEPT_DELTAS = 1000
 """Deltas kept for reconnects: at one per 200 ms tick with news, over three

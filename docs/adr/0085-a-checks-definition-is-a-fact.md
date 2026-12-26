@@ -229,7 +229,9 @@ included. `query` and `explain` take no `--config`.
   adds nothing to the one that cannot.
 - **Read the snapshot.** It holds what is in force, not what was.
 - **The audit alone (chosen).** Cost: `query` holds every definition ever made in memory. At
-  250 bytes each, 10,000 of them are 2.5 MB.
+  243 bytes each, 10,000 of them, parsed, take 10.7 MB. Of the largest size, 2,000 with 1,300 labels
+  each take 171 MB. They are parsed while the answers wait: 29 µs for a small one, up to 1.7 ms
+  for one of 16 KB.
 
 The entry gives no row on the pages: they show the definition where they show the check. An
 identity with no definition in the log reads "definition not recorded".

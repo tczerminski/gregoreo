@@ -437,10 +437,10 @@ def evidence(
         """The key's value as JSON; None when the definition has no such key (an explicit
         null is "null"). Compared by it, since two definitions are two identities by
         their bytes: to Python `true` is 1, 90 is 90.0 and -0.0 is 0.0, and the change
-        would name nothing that differs. Sorted: the order of an object's keys is no
-        difference."""
+        would name nothing that differs. Both sides have an object's keys in the order
+        of their names (`definition_in`), so that order is never a difference."""
         value = definition.get(key, _ABSENT)
-        return None if value is _ABSENT else json.dumps(value, sort_keys=True)
+        return None if value is _ABSENT else json.dumps(value)
 
     def _differs(key: str, before: object, after: object) -> Difference:
         # Both absent never differ, so at most one side is.
