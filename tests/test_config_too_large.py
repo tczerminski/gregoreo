@@ -16,7 +16,8 @@ from typing import Any
 
 import pytest
 
-from gregoreo.facts.domain import ConfigApplied
+from gregoreo.__main__ import main
+from gregoreo.facts.domain import ConfigApplied, DomainEvent, Recorded, SampleAppended
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -126,6 +127,16 @@ def test_the_largest_config_a_record_holds_starts(name: int, sha: str) -> None:
     assert files(medium) == before
 
 
+def _write(config: Path, name: str, matcher: dict[str, str]) -> None:
+    wire: dict[str, Any] = {
+        "type": "threshold",
+        "name": name,
+        "matcher": matcher,
+        "threshold": 1.0,
+    }
+    (config / "checks" / f"{name[:3]}.json").write_text(json.dumps(wire))
+
+
 @pytest.mark.parametrize("fresh", [True, False], ids=["a fresh directory", "a log"])
 def test_the_command_refuses_it_as_any_other_config(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, *, fresh: bool
@@ -134,28 +145,56 @@ def test_the_command_refuses_it_as_any_other_config(
     (config / "checks").mkdir(parents=True)
     data.mkdir()
 
-    def write(check: Check) -> None:
-        wire: dict[str, Any] = {
-            "type": "threshold",
-            "name": check.name,
-            "matcher": {"job": "api"},
-            "threshold": 1.0,
-        }
-        (config / "checks" / f"{check.name[:3]}.json").write_text(json.dumps(wire))
-
     def contents() -> dict[Path, bytes | None]:
         return {path: path.read_bytes() if path.is_file() else None for path in data.rglob("*")}
 
     if not fresh:
-        write(_check("up"))
+        _write(config, "up", {"job": "api"})
         with DiskMedium(data, base_of) as medium, open_store(medium, load_config(config)):
             pass
         assert contents()
     before = contents()
     for check in _long(300):
-        write(check)
+        _write(config, check.name, {"job": "api"})
     said = refused(capsys, ingest_argv(config, data, tmp_path / "port"))
     assert contents() == before
     assert str(config) in said
     # 14 + 300 * 274, and 21 for `up`
     _says(said, 82_214 if fresh else 82_235)
+
+
+def test_a_quarantine_no_record_holds_is_not_said_of_the_config(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Another fact that a start writes can be too large, with nothing wrong in the config. An
+    operator told that it is would look for a fault in files that have none."""
+    config, data = tmp_path / "config", tmp_path / "data"
+    (config / "checks").mkdir(parents=True)
+    data.mkdir()
+    # `main` has the wall clock, so nothing is too old: a hundred years.
+    (config / "shard.json").write_text(json.dumps({"retention": "36500d"}))
+    _write(config, "up", {"job": "api"})
+    # 127 labels of 2 + 255 + 2 + 255 bytes are 65,278: a sample's series fits a record. Its
+    # labels, the check's identity and an error of 512 characters do not.
+    labels = {f"l{n:03}".ljust(LONGEST, "n"): "v" * LONGEST for n in range(127)}
+    with DiskMedium(data, base_of) as medium, open_store(medium, load_config(config)) as store:
+        assert store.append(labels, AT, 1.0) is not None
+    _write(config, "new", dict([labels.popitem()]))
+    applied, raised = Check.apply, []
+
+    def apply(self: Check, entry: Recorded[DomainEvent]) -> None:
+        if self.name == "new" and holds(entry, SampleAppended):
+            raised.append(entry.lsn)
+            raise RuntimeError("x" * 512)
+        applied(self, entry)
+
+    monkeypatch.setattr(Check, "apply", apply)
+    with pytest.raises(ValueError, match="quarantine exceeds a record"):
+        main(
+            ingest_argv(config, data, tmp_path / "port"),
+            on_signal=lambda number, handler: handler(number, None),
+        )
+    assert raised
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert str(config) not in err

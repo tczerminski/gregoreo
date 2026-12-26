@@ -126,15 +126,21 @@ def test_the_refusal_names_the_identity_that_differs(lie: Lie, identity: str) ->
         (LIES["an LSN one byte lower"], CPU_90_IDENTITY, -1),
         (LIES["an LSN one byte higher"], CPU_90_IDENTITY, 1),
         (_up_moved, UP_IDENTITY, -1),
+        (LIES["one definition missing"], CPU_90_IDENTITY, None),
     ],
-    ids=["lower", "higher", "the second one"],
+    ids=["lower", "higher", "the second one", "missing"],
 )
-def test_the_refusal_tells_both_lsns(lie: Lie, identity: str, by: int) -> None:
+def test_the_refusal_tells_which_lsn_is_in_the_snapshot_and_which_in_the_log(
+    lie: Lie, identity: str, by: int | None
+) -> None:
+    # Told the other way round, it sends an operator to the side that is right.
     m, starts, truth = _write(lie, (4,))
     lsn = truth[1][identity].lsn
+    lied = "none" if by is None else lsn + by
     with pytest.raises(WALCorrupted, match=_names(starts[4])) as refusal:
         verify_log(m, None)
-    assert {str(lsn), str(lsn + by)} <= set(re.findall(r"\d+", str(refusal.value)))
+    sides = rf"\b{lied}\b.* in the snapshot\b.*\b{lsn}\b.* in the log\b"
+    assert re.search(sides, str(refusal.value)), refusal.value
 
 
 @pytest.mark.parametrize("number", [1, 2, 3, 4])
