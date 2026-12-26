@@ -96,6 +96,18 @@ class DefinedChecks:
         they are in force already, so that a definition sent again writes nothing.
         `InvalidDefinition` for bytes `check_of` refuses, `TooManyChecks` for a new name with
         no place left."""
+        fact = self._news(definition, at)
+        if fact is None or self.in_force(fact.check) is not None:
+            return fact
+        # Here and never in `apply`: a log written under a higher limit must still be read
+        # after the limit was lowered, and each of its names could still be redefined.
+        if len(self._in_force) >= MAX_CHECKS:
+            raise TooManyChecks(f"{MAX_CHECKS} checks are defined, no room for {fact.check!r}")
+        return fact
+
+    def _news(self, definition: bytes, at: int) -> CheckDefined | None:
+        """`define` without the limit, which is not asked in the same way of one definition
+        and of a whole config (`changes`)."""
         # The name comes from the bytes, by the rule of the stored ones (canonical JSON within
         # the limits, a name, a semantics number): what is in force may be of semantics no
         # longer implemented, and sent again it is no news. Only news is held to `check_of`.
@@ -104,10 +116,6 @@ class DefinedChecks:
         if held is not None and held.event.definition == definition:
             return None
         check_of(definition)
-        # Here and never in `apply`: a log written under a higher limit must still be read
-        # after the limit was lowered, and each of its names could still be redefined.
-        if held is None and len(self._in_force) >= MAX_CHECKS:
-            raise TooManyChecks(f"{MAX_CHECKS} checks are defined, no room for {fact.check!r}")
         return fact
 
     def remove(self, check: str, version: str, at: int) -> tuple[CheckRemoved, int]:
@@ -125,7 +133,8 @@ class DefinedChecks:
     ) -> list[tuple[CheckDefined | CheckRemoved, tuple[int, ...]]]:
         """The facts, each with what it cites, that leave these definitions in force and no
         other, `wanted` by name: the removals by name, then the definitions by name, in the
-        order they are to be written. Raises what `define` does.
+        order they are to be written. `InvalidDefinition` as `define`, `TooManyChecks` when
+        more than MAX_CHECKS are wanted and one of them is a new name.
 
         All are decided before the first is written, so that a refusal leaves the log as it
         was. The removals come first: the names that go make room for those that come. A name
@@ -135,22 +144,20 @@ class DefinedChecks:
             for name, held in self.snapshot().items()
             if name not in wanted
         ]
-        # What will be in force as each definition is written, so that `define` counts the
-        # names as it will then. No fact has its LSN yet, and `define` reads none.
-        then = DefinedChecks()
-        then.restore({name: held for name, held in self._in_force.items() if name in wanted})
-        came = []
-        for name in sorted(wanted):
-            if (fact := then.define(wanted[name], at)) is not None:
-                then.apply(Recorded(0, fact))
-                came.append(fact)
+        came = [
+            fact for name in sorted(wanted) if (fact := self._news(wanted[name], at)) is not None
+        ]
+        # The removals are written first, so once the last new name is in, just what is wanted
+        # is in force: some new name finds no place exactly if that is over the limit. With no
+        # new name none is refused, as a log over the limit starts with the checks it has.
+        if len(wanted) > MAX_CHECKS and any(self.in_force(fact.check) is None for fact in came):
+            raise TooManyChecks(f"{MAX_CHECKS} checks may be defined, {len(wanted)} are wanted")
         return [*((fact, (lsn,)) for fact, lsn in gone), *((fact, ()) for fact in came)]
 
-    def apply(self, entry: Recorded[CheckDefined | CheckRemoved]) -> str | None:
-        """Take in a fact of the log; the identity it ends, None if none. `IllegalFact`, with
-        nothing changed, for one `define` and `remove` never decide: no such transition, a
-        definition of what is in force, or a removal that cites any LSN but that of the
-        definition in force."""
+    def apply(self, entry: Recorded[CheckDefined | CheckRemoved]) -> None:
+        """Take in a fact of the log. `IllegalFact`, with nothing changed, for one `define`
+        and `remove` never decide: no such transition, a definition of what is in force, or a
+        removal that cites any LSN but that of the definition in force."""
         event = entry.event
         state = self.state(event.check)
         if (state, type(event)) not in self.TRANSITIONS:
@@ -159,11 +166,11 @@ class DefinedChecks:
                 f"{event.check!r} is {state.value}"
             )
         if holds(entry, CheckDefined):
-            ended = self.in_force(event.check)
-            if ended is not None and ended.event.version == event.version:
+            replaced = self.in_force(event.check)
+            if replaced is not None and replaced.event.version == event.version:
                 raise IllegalFact(f"{event.identity} defined again at LSN {entry.lsn}, in force")
             self._in_force[event.check] = entry
-            return None if ended is None else ended.event.identity
+            return
         # The LSN is asked for, not only the version: one identity may be defined, ended and
         # defined again, and whoever asks why it ended is answered from what is cited.
         held = self._in_force[event.check]
@@ -173,7 +180,6 @@ class DefinedChecks:
                 f"{held.event.identity} is in force, defined at LSN {held.lsn}"
             )
         del self._in_force[event.check]
-        return held.event.identity
 
     def snapshot(self) -> dict[str, Recorded[CheckDefined]]:
         """The definitions in force by name, in ascending order, so that one state has one
