@@ -466,6 +466,19 @@ def test_a_removal_that_cites_anything_but_its_definition_refuses_the_log(case: 
     verify_refuses(m, says)
 
 
+def test_a_removal_that_cites_another_removal_refuses_the_log() -> None:
+    # Of the same identity, and a fact that begins at the LSN cited: only its kind is wrong.
+    m, at = _log()
+    removed()
+    second = at.end + RECORD_SIZE
+    assert append_record(m, segment_file(0), 30, payload_of(at.end - at.up)) == at.end
+    assert append_record(m, segment_file(0), 30, payload_of(second - at.end)) == second
+    says = rf"{UP_IDENTITY}.*\b{second}\b.*\b{at.end}\b"
+    refused_as_found(m, says)
+    refused_as_found(m, says, full_read=True)
+    verify_refuses(m, says)
+
+
 @pytest.mark.parametrize(
     ("check", "version"),
     [

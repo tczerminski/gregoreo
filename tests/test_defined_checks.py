@@ -297,6 +297,14 @@ def test_a_removal_from_nothing_is_refused() -> None:
     refused(checks, ValueError, lambda: checks.apply(removed("up", UP_VERSION, 100, 50)))
 
 
+def test_a_fact_with_no_transition_is_refused_by_its_kind_and_the_state() -> None:
+    """Whoever reads it has a damaged log: what the fact is, where, and what it met."""
+    checks = after(defined(UP, 5), removed("up", UP_VERSION, 7, 5))
+    says = rf"^no CheckRemoved of {UP_IDENTITY} at LSN 9: 'up' is undefined$"
+    with pytest.raises(ValueError, match=says):
+        checks.apply(removed("up", UP_VERSION, 9, 5))
+
+
 def test_a_second_removal_is_refused() -> None:
     checks = after(defined(UP, 100), defined(CPU_90, 200), removed("up", UP_VERSION, 300, 100))
     refused(checks, NotDefined, lambda: checks.remove("up", UP_VERSION, AT))
