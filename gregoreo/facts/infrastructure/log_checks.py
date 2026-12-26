@@ -15,7 +15,6 @@ from dataclasses import replace
 from gregoreo.facts.domain import (
     CheckDefined,
     CheckRemoved,
-    ConfigApplied,
     DomainEvent,
     Labels,
     Recorded,
@@ -29,7 +28,6 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks.definition import DEFINED
-from gregoreo.facts.domain.definitions_in_force import DefinitionsInForce
 from gregoreo.facts.domain.events import holds
 from gregoreo.facts.domain.scraping import ScrapingLeaders
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
@@ -128,8 +126,8 @@ class Lineage:
 
 class Succession:
     """Each new scraping leader must name its true predecessor (docs/adr/0034), and each
-    snapshot must say what the log came to: its leaders, its config and the checks'
-    definitions in force (docs/adr/0085).
+    snapshot must say what the log came to: its leaders and the checks' definitions in
+    force (docs/adr/0085, docs/adr/0086).
 
     Holds these at each point of the log, to refuse a log that contradicts
     them. Seeded from the first snapshot replayed and fed every event
@@ -139,7 +137,7 @@ class Succession:
         (None while it has one, or a replica that isn't it);
       - a change to the leader the cluster has already;
       - a later snapshot whose scrapers' config or leaders are not the replay's;
-      - a later snapshot whose config or definitions are not the replay's. Its CRC
+      - a later snapshot whose definitions are not the replay's. Its CRC
         and the chain are right when a writer with a fault wrote it, and once
         retention deletes the segments before it nothing is left to contradict it.
 
@@ -148,14 +146,18 @@ class Succession:
     store acted on any of them, and the domain keeps `apply` a plain
     function of what it is told. The cost: the leaders are replayed twice
     per start, here and in the store, a dict lookup per sample; the
-    definitions too, by config and by roll.
+    definitions too, one per definition or removal.
+
+    Of the definitions this holds which are in force, and refuses none: a removal is held
+    to the definition it cites by `CitedDefinitions`, and to the one in force by the
+    aggregate of `ingest` (`DefinedChecks`).
     """
 
     def __init__(self, first: Snapshot, lineage: Lineage) -> None:
         self._leaders = ScrapingLeaders(first.scrapers_config)
         self._leaders.restore(first.scraping_leaders, first.scrapers_config)
-        self._definitions = DefinitionsInForce()
-        self._definitions.restore(first)
+        # The definitions in force, by check name.
+        self._definitions = dict(first.definitions)
         self._lineage = lineage
 
     def check(self, entry: Recorded[DomainEvent]) -> None:
@@ -180,15 +182,16 @@ class Succession:
             case SampleAppended(series_id, sample):
                 # Checked by Lineage first: the series is alive.
                 self._leaders.observe(self._lineage.labels(series_id), sample.timestamp)
-            case CheckDefined() | ConfigApplied() as event:
-                self._definitions.apply(event, entry.lsn)
+            case CheckDefined() as event:
+                self._definitions[event.check] = Recorded(entry.lsn, event)
+            case CheckRemoved(check=name):
+                self._definitions.pop(name, None)
             case _:
                 pass  # no other fact moves a leader or a definition
 
     def agree(self, start: int, snapshot: Snapshot) -> None:
         """The log rolled to segment `start`: WALCorrupted if its snapshot disagrees with
         the replay to it."""
-        self._definitions.rolled()
         if snapshot.scrapers_config != self._leaders.config:
             raise WALCorrupted(
                 f"the scrapers' config in segment {start}'s snapshot disagrees with the log "
@@ -199,11 +202,7 @@ class Succession:
                 f"the scraping leaders in segment {start}'s snapshot disagree with the log "
                 "replayed up to it"
             )
-        if snapshot.config != self._definitions.config:
-            raise WALCorrupted(
-                f"the config in segment {start}'s snapshot disagrees with the log replayed up to it"
-            )
-        said, replayed = snapshot.definitions, self._definitions.table()
+        said, replayed = snapshot.definitions, self._definitions
         if said != replayed:
 
             def _of(table: Mapping[str, Recorded[CheckDefined]]) -> str:

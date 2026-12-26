@@ -31,7 +31,7 @@ class NotificationName:
     decided about which group, at which fact.
 
     A sample moves a group's alert at most once per check, a drop closes a group at most
-    once, and a config either closes a version of a check or announces it. So no two
+    once, and a definition closes one version of a check and announces another. So no two
     notifications share a name. The state and the time follow from the name: they are what
     the notification says, not part of what it is called.
 

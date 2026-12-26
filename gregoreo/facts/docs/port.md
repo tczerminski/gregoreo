@@ -252,7 +252,7 @@ CHECK_VERSION at most 255, and RECEIPT_COUNT at most 16; more is code 4. `ingest
 does not start with a check of a longer name.
 
 GROUP has no bound of its own, so a delivery may fit no frame. A check has one label in
-GROUP for each that it groups by, empty where the series has none, and an alert that a new config
+GROUP for each that it groups by, empty where the series has none, and an alert that a new definition
 finds firing is in the audit alone, where no record of the log bounds it. Such a delivery cannot be
 reported, and `ingest` would refuse it with code 12 if it could. The client sends no frame for it
 and goes on with the next; the notification stays owed. The same goes for a DELIVERY_FAILED.

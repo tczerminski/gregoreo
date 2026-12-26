@@ -140,7 +140,7 @@ number that no float can hold is refused. Such a definition is shown and never r
 
 Record type 30 in a segment (ADR
 [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). Little
-endian. `ingest` does not write it yet.
+endian.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -189,8 +189,8 @@ The body of the audit's kind 1 since format 4, 30 bytes for the check above. Lit
 | CHECK | `str` | |
 | VERSION | `str` | |
 
-Two facts have this entry. A `ConfigApplied` has one for each check it leaves out, at its LSN, and
-AT is the config's. A `CheckRemoved` has one, and AT is its own. It is never the time the entry
+Two facts have this entry, each at its own LSN and with its own AT: a `CheckRemoved`, and a
+`CheckDefined` that gives a name another version, for the version it ends. It is never the time the entry
 was written: a start writes the entries a crash kept back, and they must be the same bytes. The
 definition a removal cites is not in the entry.
 
@@ -203,9 +203,11 @@ is there once, and each was decided at an LSN of 0 or more, before the snapshot'
 
 ## The definitions in force, in a snapshot
 
-The last section of version 8 (ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)).
-Little endian: COUNT `u32`, then for each definition, ascending by identity, which is by the UTF-8
-bytes of `name@version` as one string (so `a-b@…` comes before `a@…`):
+The last section of version 9 (ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md),
+[0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). It alone says
+which checks run at the snapshot's LSN.
+Little endian: COUNT `u32`, then for each definition, ascending by the UTF-8 bytes of the check's
+name (so `a` comes before `a-b`):
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -213,13 +215,26 @@ bytes of `name@version` as one string (so `a-b@…` comes before `a@…`):
 | LENGTH | `u32` | how many bytes of payload follow |
 | PAYLOAD | bytes | the payload of that record, byte for byte |
 
-Each identity is there once, each at an LSN of its own, and only one the snapshot's config
-lists. An identity it lists must be there if the snapshot has a section with that check's state.
-One without such a section may be missing: a deciding projection that is no `Check` has neither.
+Each name is there once, and each definition has an LSN of its own. The definition of `up` above,
+from a CHECK_DEFINED record at LSN 300 written at 1765000000000, is the whole section of a shard
+with that one check, in 172 bytes:
+
+```text
+01 00 00 00                               COUNT 1
+2c 01 00 00 00 00 00 00                   LSN 300
+9c 00 00 00                               LENGTH 156
+00                                        SIGNATURE 0
+00 b2 32 f2 9a 01 00 00                   AT 1765000000000
+91 00                                     LENGTH 145
+7b 22 64 65 62 6f 75 6e ... 22 7d         DEFINITION {"debounce":null, ... "type":"threshold"}
+```
+
+A section with a check's state is there only for an identity in force. The other way round none is
+asked for: a check quarantined, or one that has just been defined, may have no state.
 A section that breaks one of these rules is refused by the writer, and by the reader whatever
 its CRC says.
 
 A section that keeps these rules can still say something else than the log, if a writer with a
-fault wrote it. So each reading of the log compares it, and the config beside it, with the facts
+fault wrote it. So each reading of the log compares it with the facts
 from the first snapshot it reads. That first one has nothing before it, and is taken at its
 word: for `verify` it is the oldest one retained, for a start that of the newest closed segment.

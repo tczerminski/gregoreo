@@ -38,7 +38,7 @@ class OpenAlerts:
     every Delivered, and by every check-level closing (`close`). The store
     asks it where a new identity starts from when it announces: for a check
     it never ran, nothing; for one subscribed at runtime, what that one told
-    receivers; and which identities not configured are still open, to close.
+    receivers.
 
     Newest by LSN, not by arrival: replay drains checks in bulk, so a
     delivery of an old decision can arrive after a newer decision of the
@@ -112,25 +112,12 @@ class OpenAlerts:
         known = self._decided.get(identity, {}).get(group)
         return Alert.State.OK if known is None else known.state
 
-    def open_for(self, identity: str) -> list[tuple[Labels, Alert.State]]:
-        """Alerts (groups) of `identity` whose newest decided state is not OK, by group."""
-        return [
-            (group, d.state)
-            for group, d in sorted(
-                self._decided.get(identity, {}).items(), key=lambda item: item[0].pairs
-            )
-            if d.state is not Alert.State.OK
-        ]
-
     def open_count(self, identity: str) -> int:
-        """How many alerts `open_for` lists. Unsorted: the store is asked at every
-        frame of the ingest port, though a client is told only when the number changed."""
+        """How many alerts of `identity` have a newest decided state that is not OK. The
+        store is asked at every frame of the ingest port, though a client is told only when
+        the number changed."""
         # Walked each time, one step per alert the identity ever decided. Options were a
         # counter (kept in step by `_put`, `close` and `restore`) or this: only a
         # quarantined check is asked, which is rare.
         groups = self._decided.get(identity, {})
         return sum(d.state is not Alert.State.OK for d in groups.values())
-
-    def open_identities(self) -> set[str]:
-        """Identities with at least one alert open."""
-        return {identity for identity in self._decided if self.open_for(identity)}

@@ -89,7 +89,7 @@ def check_of(definition: bytes) -> Check:
 
 @dataclass(frozen=True, slots=True)
 class CheckDefined:
-    """A check was defined (docs/adr/0085): what `ConfigApplied` lists by identity, whole.
+    """A check was defined (docs/adr/0085): its definition, whole.
 
     `at` is the writer's clock, as evidence: nothing is decided from it. `check` and
     `version` are what `definition` says, or the fact is refused with a ValueError: a name

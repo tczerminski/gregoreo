@@ -450,9 +450,10 @@ the instances into one notification.
 ## A removed or changed check
 
 A check's identity is its name and a hash of its definition,
-`cpu_high@3f2a…` (ADR 0026). When the config applied at start no longer
-contains an identity, gregoreo writes `ConfigApplied` to the log (LSN `C`)
-and sends **one** closing for the whole check:
+`cpu_high@3f2a…` (ADR 0026). When the config read at a start no longer
+has a check, gregoreo writes `CheckRemoved` to the log (LSN `C`), and when it
+has another version of it, `CheckDefined` (ADR 0086). Either
+sends **one** closing for the identity that ended:
 
 ```
 log (LSN →)    ──S────S────S────────────────C─────────
@@ -460,12 +461,9 @@ alert           ──────●━━━━━━━━━━━━━━�
 notified              FIRING                CheckClosing(cpu_high@3f2a…, lsn=C)
 ```
 
-A check added while the store runs (`subscribe`) is in no config. If it
-told receivers about an alert, and that delivery is recorded (its
-`Delivered` is durable), and it is not configured at the next start, it is
-closed the same way, at a `ConfigApplied` written for that. A FIRING sent
-just before a crash, whose `Delivered` never became durable, leaves no
-trace of having been sent: that alert is not closed (ADR 0028).
+A check added while the store runs (`subscribe`, a test tool) is defined by no
+fact, so none can end it: what it told receivers is not closed, unless the config
+has the check at a later start and its definition announces what is so.
 
 `CheckClosing` names no series and no group: "close everything you hold
 open for this identity". gregoreo can't list what was open (the check and
@@ -528,8 +526,8 @@ can't resolve on its own any more (nothing will ever sample that series
 again), and left open it would page forever. Closing it silently is the
 Prometheus pitfall: when a series disappears, its alert resolves as if the
 problem were fixed, and a host that died at 100% CPU looks healthy. So the
-OK carries `cause`: `sample` (a sample moved the alert), `config` (a new
-check announcing where its alert stands) or `series_dropped`.
+OK carries `cause`: `sample` (a sample moved the alert), `check_defined` (a new
+check, or a new version, announcing where its alert stands) or `series_dropped`.
 
 ## At least once: duplicates are normal
 
@@ -574,8 +572,8 @@ the same medium, which gregoreo never deletes:
 - every FIRING and OK with what decided it: the sample (its series'
   labels and value), the drop (its reason, the operator's note and the
   dropped series' labels), or the
-  config (a new check announcing where its alert stands);
-- every config change and removed check, every drop (an operator's with
+  definition (a new check announcing where its alert stands);
+- every definition of a check and every removal, every drop (an operator's with
   the labels of every series, a TTL sweep as a count and an ID range),
   every segment deleted early for the disk limit, and every delivery: to
   whom, how, where and when.

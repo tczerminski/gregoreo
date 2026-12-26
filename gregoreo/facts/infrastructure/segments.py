@@ -154,7 +154,7 @@ class SegmentReader:
         return None
 
     def rest(self) -> Iterator[tuple[int, int, bytes]]:
-        """The records after the snapshot: events, deliveries, applied configs."""
+        """The records after the snapshot: events, deliveries, definitions of checks."""
         if self.snapshot is None:
             raise RuntimeError("read_head first")
         while (record := self._next()) is not None:

@@ -1,12 +1,10 @@
 """The open problems of a store: a projection fed by the problem facts.
 
 docs/adr/0038. A problem is opened by a fact in the log (CheckQuarantined,
-DeliveryFailed) and closed by one (DeliveryRestored, the CheckRemoved of a
-quarantined identity, or the ConfigApplied that drops it). `ingest` gives its
-problem facts and configs here, live and on replay alike, so a restarted store has
-the problems the log says it has; it writes no CheckRemoved and gives none. `query`
-folds the audit's entries here, each removal and each closing of a version as a
-CheckRemoved (query/domain/shard_view.py). Nothing here
+DeliveryFailed) and closed by one (DeliveryRestored, or what ends a quarantined
+version: its check's CheckRemoved, or the CheckDefined of another version). `ingest` feeds it
+live and on replay alike, so a restarted store has the problems the log says it has, and
+`query` from the audit's entries (query/domain/shard_view.py). Nothing here
 reads a clock or decides anything: `/status` and the audit are views of what these facts say.
 """
 
@@ -14,10 +12,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from gregoreo.facts.domain.checks.definition import CheckRemoved
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.events import (
     CheckQuarantined,
-    ConfigApplied,
     DeliveryFailed,
     DeliveryRestored,
     ErrorValue,
@@ -133,22 +130,23 @@ class Problems:
             self._open.setdefault(("delivery_failed", DELIVER), entry)
         elif isinstance(entry.event, DeliveryRestored):
             self._open.pop(("delivery_failed", DELIVER), None)
-        elif isinstance(entry.event, ConfigApplied):
-            # The quarantine of an identity the config no longer runs is
-            # over: the check is gone. Its quarantined alerts are closed by
-            # the same config's CheckClosing, so no closing fact of its
-            # own is needed (docs/adr/0038).
-            kept = set(entry.event.identities)
-            self._open = {
-                key: problem
-                for key, problem in self._open.items()
-                if key[0] != "check_quarantined" or key[1] in kept
-            }
-            self._earliest = {i: f for i, f in self._earliest.items() if i in kept}
-        elif isinstance(entry.event, CheckRemoved):
-            # Over for the same reason, of this one identity.
-            self._open.pop(("check_quarantined", entry.event.identity), None)
-            self._earliest.pop(entry.event.identity, None)
+        elif isinstance(entry.event, CheckDefined | CheckRemoved):
+            # The quarantine of a version that runs no more is over. Its
+            # quarantined alerts are closed by the CheckClosing at the same LSN,
+            # so no closing fact of its own is needed (docs/adr/0038).
+            check, identity = entry.event.check, entry.event.identity
+            ended = [identity]
+            if isinstance(entry.event, CheckDefined):
+                # Every other version of the name. Which one ran is not known here; of the
+                # others none does. A name may hold an "@", a version never.
+                ended = [
+                    one
+                    for one in self._earliest
+                    if one != identity and one.rpartition("@")[0] == check
+                ]
+            for one in ended:
+                self._open.pop(("check_quarantined", one), None)
+                self._earliest.pop(one, None)
         # Any other fact opens or closes no problem.
 
     def open(self) -> tuple[Problem, ...]:

@@ -240,7 +240,7 @@ events an operator of this version reads:
 | a delivery (`Delivered`), an acknowledgement (planned) | `delivery` |
 
 Problems (`CheckQuarantined`, `DeliveryFailed`, `DeliveryRestored`),
-`ConfigApplied` and the phase facts (`SeriesPhaseChanged`) have a defined
+`CheckDefined`, `CheckRemoved` and the phase facts (`SeriesPhaseChanged`) have a defined
 time (Section 5.2) and are valid inputs of a later operator; this version
 registers no operator over them (Appendix A.11).
 
@@ -331,7 +331,7 @@ Each event has one time and one clock, taken from its content:
 | delivery (`Delivered`) | each delivery's `at` | `wall` |
 | acknowledgement (planned) | its `at` | `wall` |
 | problem (`CheckQuarantined`, `DeliveryFailed`, `DeliveryRestored`) | its `at` | `wall` |
-| `ConfigApplied`, `SeriesDropped` | its `at` | `wall` |
+| `CheckDefined`, `CheckRemoved`, `SeriesDropped` | its `at` | `wall` |
 
 The time of a fact with an `at` is wall time. It is never the time of
 anything on the `data` clock (Sections 5.4 and 5.6).
@@ -373,11 +373,11 @@ where the time of the cause is:
 |---|---|
 | an update of an input, or a fact a leaf reads (a sample, a decision, a delivery fact) | that update's or that fact's time |
 | a time advance | the `T` that shard time rose to |
-| a fact that is not on the stream (a series dropped, a config applied, the check removed) | the shard time on the stream's clock; where that is still undefined, the term is left out, and the time is that of the key's previous update |
+| a fact that is not on the stream (a series dropped, the check defined or removed) | the shard time on the stream's clock; where that is still undefined, the term is left out, and the time is that of the key's previous update |
 
 The third row is the principle of Section 5.1: the wall clock decided
 that the fact was written, and nothing more. The `at` of a
-`SeriesDropped` or a `ConfigApplied` is wall time and MUST NOT become the
+`SeriesDropped` or a `CheckDefined` is wall time and MUST NOT become the
 time of an update on the `data` clock: every later update of that key
 would be stuck at a wall-clock reading, and a debounce would be measured
 across two clocks.
@@ -6710,7 +6710,7 @@ much of the language changes if the answer is different.
 - **Open.** The schema of the acknowledgement fact; whether `delivery`
   should yield the age of the unacknowledged notification (as written)
   or raw delivery events for further operators; operators over problems
-  and `ConfigApplied`; and when a key of an event input ends.
+  and the facts of a check; and when a key of an event input ends.
 - **Recommendation.** Keep `decision` and `delivery` as written until a
   second use needs more; decide the acknowledgement fact with the
   `deliver` process.

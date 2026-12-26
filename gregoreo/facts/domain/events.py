@@ -37,35 +37,6 @@ class SampleAppended:
 
 
 @dataclass(frozen=True, slots=True)
-class ConfigApplied:
-    """The checks the store runs from now on: these identities.
-
-    docs/adr/0026. `identities` are `name@version` (Check.identity), sorted
-    and unique, so the same set is always the same event. `sha` is the
-    commit of the config repo it came from, "" when none is known (checks
-    built in code). `at` is wall clock, ms, like Delivery.at: a fact about
-    when, not something a replay decides again.
-
-    Its LSN is where the change happened: identities that went have their
-    open alerts closed there, identities that came announce there. Written
-    when the set changes, and also with the same set when an identity not
-    in it still has an alert open (a check added with subscribe, whose
-    FIRING went out): that one is closed there too (docs/adr/0028).
-    """
-
-    sha: str
-    identities: tuple[str, ...]
-    at: int
-
-    def __post_init__(self) -> None:
-        # Sorted and unique, checked rather than normalized: a caller passing
-        # anything else has a bug, and a decoder getting anything else is
-        # reading bytes we didn't write.
-        if list(self.identities) != sorted(set(self.identities)):
-            raise ValueError("identities must be sorted and unique")
-
-
-@dataclass(frozen=True, slots=True)
 class SegmentCompacted:
     """The closed segment of LSNs [start, end) now lives as a `.col` file.
 
@@ -138,7 +109,7 @@ class RetentionForced:
     (the writer, `ingest`, refuses any other). `reason` says why: "ttl" when its
     newest sample passed the shard's TTL, "max_disk_bytes" when the disk
     limit forced it within the TTL. `at` is wall clock, ms, like
-    ConfigApplied.at. The name is older than the TTL reason: it was written
+    CheckDefined.at. The name is older than the TTL reason: it was written
     only for forced deletions until every deletion had to be a fact.
 
     Why one fact for both reasons and not a SegmentDeleted of its own for
@@ -183,7 +154,7 @@ class SeriesDropped:
     (`operator`, with a `note`: who and why, free text). `series_ids` are
     sorted and unique, so one drop of a set is always the same event, and
     never empty: a drop of nothing is not written. `at` is wall clock like
-    ConfigApplied.at: a fact about when, not something a replay decides again.
+    CheckDefined.at: a fact about when, not something a replay decides again.
 
     Its LSN is where the series stop existing for registry and checks: a
     FIRING alert whose last firing series is dropped is closed there. Why a
@@ -204,7 +175,8 @@ class SeriesDropped:
     def __post_init__(self) -> None:
         if not self.series_ids:
             raise ValueError("a drop names at least one series")
-        # Checked rather than normalized, as ConfigApplied.identities is.
+        # Checked rather than normalized: a caller passing anything else has a
+        # bug, and a decoder getting anything else reads bytes we didn't write.
         if list(self.series_ids) != sorted(set(self.series_ids)):
             raise ValueError("series_ids must be sorted and unique")
         if self.reason is DropReason.TTL and self.note:
@@ -233,7 +205,7 @@ class ScrapingLeaderChanged:
     at: int
 
     def __post_init__(self) -> None:
-        # Checked, as ConfigApplied's identities are: the policy never
+        # Checked, as SeriesDropped's ids are: the policy never
         # writes one, so a decoder getting one reads bytes we didn't write.
         if self.previous == self.leader:
             raise ValueError("the previous leader is the new one: not a change")
@@ -244,10 +216,10 @@ class ScrapersConfigApplied:
     """The scrapers' config the store runs from now on: label names and failover
     timeout, or None when there is none and every sample passes as it is (docs/adr/0034).
 
-    A fact in the log, like ConfigApplied (docs/adr/0026), because it decides
+    A fact in the log, like CheckDefined (docs/adr/0085), because it decides
     what gets written: which label is stripped, whose samples are dropped.
     Replay must decide with the one in force then, not today's shard.json.
-    `at` is wall clock, ms, like ConfigApplied.at: when it was applied, not
+    `at` is wall clock, ms, like CheckDefined.at: when it was applied, not
     something a replay decides again.
     """
 
@@ -366,8 +338,8 @@ class CheckQuarantined:
     and is quarantined from there on.
 
     `cause` is the sample being applied, None when the event was not a
-    sample (a definition, a drop, a config). `at` is wall clock, ms, like
-    ConfigApplied.at: evidence of when, nothing decides by it. A record of
+    sample (a series' definition, a drop). `at` is wall clock, ms, like
+    CheckDefined.at: evidence of when, nothing decides by it. A record of
     its own, synced: the quarantine is a fact a restart must find, not
     decide again, because a check that raised live (an environmental cause)
     may not raise on replay.
@@ -381,7 +353,7 @@ class CheckQuarantined:
 
     def __post_init__(self) -> None:
         # The cause is the sample being applied at the failed LSN, so its LSN
-        # is that one. Checked, as ConfigApplied's identities are: the store
+        # is that one. Checked, as SeriesDropped's ids are: the store
         # never writes another, so a decoder getting one reads bytes we
         # didn't write. Both are kept rather than the cause's dropped: the
         # cause is a value of its own (the audit's entry), whole with its LSN.
@@ -432,9 +404,8 @@ class DeliveryRestored:
 # `.col` is a fact of the log, not a file's presence alone.
 # Delivered joined the domain events with docs/adr/0017: who was told, how,
 # where and when is part of an all-in-one alerting box, not bookkeeping.
-# ConfigApplied with docs/adr/0026: which checks ran when is what an audit
-# of a decision needs next to the data. RetentionForced with docs/adr/0029:
-# data deleted before its time is a fact a user must be able to find.
+# RetentionForced with docs/adr/0029: data deleted before its time is a fact a
+# user must be able to find.
 # SeriesDropped with docs/adr/0030: forgetting a series is a fact the log
 # must replay, not a side effect of a file somewhere. ScrapingLeaderChanged and
 # ScrapersConfigApplied with docs/adr/0034: who leads a cluster, and by which
@@ -449,7 +420,6 @@ type DomainEvent = (
     SeriesDefined
     | SampleAppended
     | Delivered
-    | ConfigApplied
     | RetentionForced
     | SegmentCompacted
     | SeriesDropped

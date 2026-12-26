@@ -237,7 +237,7 @@ class LogReader:
         first one's PREV_HASH is the chain hash its own snapshot's manifest
         lists last (_predecessor). The scraping leader changes are held to the
         leaders replayed from the first snapshot (Succession), and every later
-        replayed segment's snapshot is decoded in full and its scraping section, config,
+        replayed segment's snapshot is decoded in full and its scraping section,
         definitions in force and manifest compared with that replay. Each removal of a check
         is held to the definition it cites (CitedDefinitions). A compacted segment is read
         through its `.col` (expanded, its hashes checked) when it is
@@ -443,7 +443,7 @@ class LogReader:
                         raise WALCorrupted(f"segment {start} does not follow the one before it")
                     if number:
                         # docs/adr/0034. Every later snapshot's scraping section, and its
-                        # config and definitions (docs/adr/0085), against the replay
+                        # definitions in force (docs/adr/0085), against the replay
                         # up to it. Not for damaged bytes: the hash chain and
                         # the frame CRCs catch those already. This catches a
                         # writer bug: a well-formed snapshot whose leaders disagree

@@ -100,7 +100,7 @@ class Owed[N]:
         self._owed: OrderedDict[NotificationName, N] = OrderedDict()
         # (check, version) -> its names in `_owed`, for a closing and a quarantine to find
         # what they supersede. Options were a scan of all that is owed (simpler, but a
-        # config that removes many checks while delivery fails would scan it once for each)
+        # start that removes many checks while delivery fails would scan it once for each)
         # or this index. Cost: each name is in two places, which only `decided` and
         # `_forget` change, and about 310 bytes for a check with one notification owed, 33
         # for each of a check with 1,000.
@@ -128,7 +128,7 @@ class Owed[N]:
         version, earlier closings included: it closes every alert of the check at the
         receiver, so nothing decided before it is worth sending. "Before" is as the facts
         arrive, so also one of the closing's own LSN. No store decides both at one LSN: a
-        config either removes a version of a check or announces it.
+        fact either ends a version of a check or announces it.
 
         ValueError for a name already owed, or for an LSN below the newest one decided.
         """
@@ -203,8 +203,8 @@ def audited[N](owed: Owed[N], entry: AuditEntry, of: Callable[[AuditedNotificati
     has each decision once, so anything else is not to be folded with an entry missing.
 
     A delivery of what is not owed is passed over, not refused. The audit says what
-    happened, and that may name what was never decided there: an alert of a check that no
-    config lists.
+    happened, and that may name what was never decided there: an alert of a check that
+    nothing defines.
     """
     match entry:
         case TransitionEntry() | CheckRemovedEntry():

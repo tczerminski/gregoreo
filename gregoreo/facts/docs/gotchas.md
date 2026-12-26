@@ -259,15 +259,14 @@ root [gotchas](../../../docs/gotchas.md).
   is written.
 - **Where:** ADR [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md).
 
-### A check coming back is held to the record only from its config on
+### A check coming back is held to the record only from its definition on
 
 - **You might expect:** every applied identity's replayed decisions are
   compared with the recorded ones.
-- **What happens:** an identity a `ConfigApplied` left out and a later one
-  brought back (or whose quarantine a `ConfigApplied` closed) warms up over
+- **What happens:** an identity that a fact ended (its removal, or another
+  definition of its name) and a later definition brought back warms up over
   the hot tail and may decide where the record holds nothing of it. Its
-  decisions are compared only past the last `ConfigApplied` that left it
-  out. A check warming up, held until its snapshot, before the hot tail or
+  decisions are compared only past the last fact that ended it. A check warming up, held until its snapshot, before the hot tail or
   quarantined is not compared at all.
 - **Where:** `compared` in `gregoreo/ingest/application/deciding.py`.
 
@@ -296,9 +295,9 @@ root [gotchas](../../../docs/gotchas.md).
 - **You might expect:** a release that changes no config to leave every
   check's identity as it was.
 - **What happens:** `"semantics"` is part of every check's
-  definition, so a bump gives every check a new identity. The start's
-  `ConfigApplied` removes the old ones (their alerts closed by
-  `CheckClosing`) and adds the new: each warms up over the hot tail, and
+  definition, so a bump gives every check a new identity. The start
+  writes a `CheckDefined` for each: it ends the old one (its alerts closed by
+  `CheckClosing`) and begins the new, which warms up over the hot tail, and
   its firing alerts are announced again. Nothing is quarantined.
 - **Why:** the other way, every check would meet its own recorded
   decisions, decided by the old code, and be quarantined for a

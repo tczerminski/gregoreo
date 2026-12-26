@@ -55,7 +55,7 @@ class AlertTransition:
 
     `series_id`, `labels` and `value` are the sample that changed the
     alert, as context: which series fired it or resolved it. `value` is
-    None when no sample decided: the config did (a new identity announcing
+    None when no sample decided: a definition did (a new identity announcing
     what is firing where its warm-up ended), or a drop did (the group's
     last firing series was dropped, docs/adr/0030); `series_id` and
     `labels` are then a series of the group in that state, or the one
@@ -67,7 +67,7 @@ class AlertTransition:
     Check.version): the same name can mean different rules over time.
 
     `cause` says what the record at `lsn` was. Why a field, not inferred
-    from `value is None`: that also covers config announcements and drops,
+    from `value is None`: that also covers a definition's announcements and drops,
     which a receiver and an audit must tell apart. Options were an inferred
     property (two causes share one signal, and the next cause would too) or
     this. `value` and `cause` agree, checked below: a sample's decision has a
@@ -141,13 +141,13 @@ CODE_STATE: Mapping[int, Alert.State] = {code: state for state, code in STATE_CO
 
 @dataclass(frozen=True, slots=True)
 class CheckClosing:
-    """Close every alert of `check@version`: the config lists it no more (docs/adr/0026).
+    """Close every alert of `check@version`: it runs no more (docs/adr/0026).
 
     Named for what it tells, not for a removal: a redefined check raises one for
     its old version too, and nothing is removed there.
 
-    One per removed identity, at the LSN of the ConfigApplied that removed
-    it (or that found it open but not configured), naming no group, no
+    One per identity that ended, at the LSN of the fact that ended it (its check's
+    CheckRemoved, or the CheckDefined of another version), naming no group, no
     series and no causing sample. A receiver closes whatever
     it holds open for the identity and ignores it if it holds nothing: a
     resolve without a trigger is to be tolerated, like a duplicate under
@@ -162,7 +162,7 @@ class CheckClosing:
     Why per check, not per group: the check is gone with its matcher, so
     the store can't know every alert it had open (a FIRING notified just
     before a crash may have no durable Delivered). One closing for all of
-    them depends only on the log's identity sets, never on which checks
+    them depends only on the log's facts, never on which checks
     happen to be configured today.
     """
 

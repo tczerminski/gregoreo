@@ -44,7 +44,6 @@ from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
     CheckRemoved,
-    ConfigApplied,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -62,7 +61,6 @@ from gregoreo.facts.domain.audit import (
     CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
-    ConfigEntry,
     DecidingSample,
     DeliveredEntry,
     DeliveryFailedEntry,
@@ -129,10 +127,6 @@ def _check_closing(audited: Audited, closing: CheckClosing) -> CheckRemovedEntry
     if audited.at is None:
         raise ValueError(f"a check's closing at LSN {audited.lsn} without its config's time")
     return CheckRemovedEntry(audited.lsn, closing.check, closing.version, audited.at)
-
-
-def _config(audited: Audited, event: ConfigApplied) -> ConfigEntry:
-    return ConfigEntry(audited.lsn, event)
 
 
 def _dropped(audited: Audited, drop: SeriesDropped) -> OperatorDropEntry | TTLDropEntry:
@@ -239,7 +233,6 @@ AUDITED: Mapping[type, _Encoder] = _from_rows(
     _row(SeriesPhaseChanged, phase_entry),
     _row(AlertChanged, alert_entry),
     _row(CheckClosing, _check_closing),
-    _row(ConfigApplied, _config),
     _row(SeriesDropped, _dropped),
     _row(RetentionForced, _retention),
     _row(SegmentCompacted, _segment_compacted),

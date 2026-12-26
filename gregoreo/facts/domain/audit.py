@@ -10,7 +10,7 @@ been compacted (docs/adr/0030).
 
 `lsn` in every entry is its SOURCE_LSN: the LSN of the WAL record, or of
 the decision, it came from. Entries of one LSN come in one order: the fact
-first (a config, a drop), then the decisions it caused, as the store
+first (a definition, a drop), then the decisions it caused, as the store
 delivers them: per check identity, its series' lifecycle edges
 (PhaseEntry), then its alert's transitions (TransitionEntry).
 """
@@ -24,7 +24,6 @@ from gregoreo.facts.domain.checks.phases import SeriesPhase, Window, check_windo
 from gregoreo.facts.domain.delivery import Delivered
 from gregoreo.facts.domain.events import (
     CheckQuarantined,
-    ConfigApplied,
     DeliveryFailed,
     DeliveryRestored,
     DomainEvent,
@@ -76,7 +75,7 @@ class Audited:
     (SeriesPhaseChanged, AlertChanged), the sample that decided it.
     `timestamp`: for a recorded decision a sample caused, that sample's
     time, which the decision does not repeat (docs/adr/0049).
-    `at`: for a removed check's closing, the time of the config that removed
+    `at`: for the closing of a version, the time of the definition that ended
     it, which the closing does not repeat.
 
     A drop's SeriesPhaseChanged takes the dropped series' labels from
@@ -117,7 +116,7 @@ class TransitionEntry:
     """An alert's decision (AlertTransition), and what decided it.
 
     `sample` for a sample's decision, `drop` for a drop's closing, neither
-    for a config's announcement: exactly one cause, as the record at `lsn`
+    for a definition's announcement: exactly one cause, as the record at `lsn`
     was one thing.
     """
 
@@ -182,7 +181,7 @@ class PhaseEntry:
         check_window(
             edge_of(self.from_phase, self.to_phase, self.cause), self.from_phase, self.window
         )
-        # The table refuses CONFIG, so the cause is a sample's or a drop's.
+        # The table refuses CHECK_DEFINED, so the cause is a sample's or a drop's.
         if (self.sample is not None) is not (self.cause is Cause.SAMPLE):
             raise ValueError("a sample is there exactly when a sample decided")
         if (self.drop is not None) is not (self.cause is Cause.SERIES_DROPPED):
@@ -204,10 +203,10 @@ class PhaseEntry:
 
 @dataclass(frozen=True, slots=True)
 class CheckRemovedEntry:
-    """A check was removed, at `lsn`, and all its alerts closed.
+    """A version of a check ended, at `lsn`, and all its alerts closed.
 
-    `at`, wall clock: when the fact behind it was written, the ConfigApplied that left the
-    check out (`CheckClosing`) or its CheckRemoved. Taken from that fact, never from the
+    `at`, wall clock: when the fact behind it was written, the check's CheckRemoved or the
+    CheckDefined that gave it another version (`CheckClosing`). Taken from that fact, never from the
     clock of whoever writes the entry, so an entry derived again after a crash is the same.
     """
 
@@ -215,12 +214,6 @@ class CheckRemovedEntry:
     check: str
     version: str
     at: int
-
-
-@dataclass(frozen=True, slots=True)
-class ConfigEntry:
-    lsn: int
-    config: ConfigApplied
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,7 +309,7 @@ class CheckQuarantinedEntry:
     """A check was quarantined (docs/adr/0038):
     its identity, the LSN it failed at, the sample it was applying, the error.
 
-    Wraps the fact whole, as ConfigEntry does, and not a copy of its fields:
+    Wraps the fact whole, as CheckDefinedEntry does, and not a copy of its fields:
     the fact already reads on its own (labels, never IDs), and a second shape
     would be a second thing to keep in step. Built from the fact alone, at
     its LSN, so the live write and recovery's catch-up give the same bytes.
@@ -358,7 +351,6 @@ type AuditEntry = (
     TransitionEntry
     | PhaseEntry
     | CheckRemovedEntry
-    | ConfigEntry
     | OperatorDropEntry
     | TTLDropEntry
     | RetentionEntry

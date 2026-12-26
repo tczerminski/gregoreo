@@ -9,7 +9,6 @@ from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
     CheckRemoved,
-    ConfigApplied,
     Delivered,
     Delivery,
     DeliveryFailed,
@@ -39,7 +38,6 @@ from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.scraping import ScrapersConfig
-from gregoreo.facts.domain.series import ConfigTooLarge
 from gregoreo.facts.infrastructure import decision_codec
 from gregoreo.facts.infrastructure.check_fact_codec import (
     decode_check_defined,
@@ -82,9 +80,10 @@ class RecordType(IntEnum):
     SEGMENT_HEADER = 8
     # The catalog's first record: the log id, as in every segment header.
     CATALOG_HEADER = 9
-    # The set of checks changed (docs/adr/0026). 10, not the next free
-    # number at the time: 6 to 9 were laid out for the records above first.
-    CONFIG_APPLIED = 10
+    # 10 was the set of checks in force, listed by identity, before each check
+    # that is defined or removed became a fact of its own (docs/adr/0086). Never
+    # given to another record, as 0, 1, 2 and 4 above.
+    #
     # Retention deleted a segment before its TTL had passed, because of the
     # shard's disk limit (docs/adr/0029). In a segment, like any event.
     RETENTION_FORCED = 11
@@ -108,7 +107,7 @@ class RecordType(IntEnum):
     # (facts/infrastructure/audit_log.py). Only in audit.log, after its header.
     AUDIT = 16
     # The scrapers' config changed: label names and failover timeout, or none
-    # (docs/adr/0034). A record of its own, like CONFIG_APPLIED, not an
+    # (docs/adr/0034). A record of its own, like CHECK_DEFINED, not an
     # entry in EVENTS: it is written when the store opens, with no sample.
     SCRAPERS_CONFIG_APPLIED = 17
     # Problems as facts: a check was quarantined, delivery started failing,
@@ -202,7 +201,7 @@ _DEFINITION = struct.Struct("<QB")
 # per sample, so its size matters little.
 #
 # No cause (docs/adr/0030): a delivered decision's cause is the record at its
-# LSN, which the log has (a sample, a config, a drop), so storing it here
+# LSN, which the log has (a sample, a definition, a drop), so storing it here
 # would be a second copy that could disagree. Not derived anywhere yet; if a
 # reader needs it, it reads the record at that LSN.
 _DELIVERY = struct.Struct("<BBBQq")
@@ -212,13 +211,6 @@ _LSN_END = 2**63
 _ALERT, _CHECK_CLOSING = 0, 1
 _U16 = struct.Struct("<H")
 _U32 = struct.Struct("<I")
-# CONFIG_APPLIED payload: SHA, then AT|COUNT, then COUNT identities; strings
-# u16 length + UTF-8, as in deliveries. One record, not split like a
-# Delivered: it is written once per start, and the 64 KiB cap still
-# holds some 2,000 checks of typical names (bench: 1,000 at 23 bytes each).
-# A config past that is refused when the store starts; splitting would
-# need a "complete" marker so a torn half never reads as the whole set.
-_CONFIG = struct.Struct("<qI")
 # RETENTION_FORCED payload: START|END|AT, then REASON (u16 length + UTF-8).
 # START and END unsigned like every LSN; AT signed like every wall time.
 _RETENTION = struct.Struct("<QQq")
@@ -237,7 +229,7 @@ _SCRAPING_LEADER_CHANGE = struct.Struct("<QB")
 # A scrapers' config, in SCRAPERS_CONFIG_APPLIED records and snapshots alike: ON u8, then
 # for 1 CLUSTER_LABEL, REPLICA_LABEL (strings) and FAILOVER_TIMEOUT_MS u64;
 # for 0 (no scrapers' config) nothing. SCRAPERS_CONFIG_APPLIED payload: AT i64 (wall clock,
-# like CONFIG_APPLIED's), then the config.
+# like CHECK_DEFINED's), then the config.
 _AT = struct.Struct("<q")
 _U64 = struct.Struct("<Q")
 # An error (ErrorValue), in every problem fact: TYPE, then MESSAGE, strings
@@ -569,11 +561,6 @@ def decode_delivered(payload: bytes) -> Delivered:
     return Delivered(tuple(deliveries))
 
 
-def decode_config(payload: bytes) -> ConfigApplied:
-    """The config `encode_config` wrote; WALCorrupted otherwise."""
-    return _decode_config(payload)
-
-
 def decode_segment_compacted(payload: bytes) -> SegmentCompacted:
     """The compaction `encode_segment_compacted` wrote; WALCorrupted otherwise."""
     return _decode_segment_compacted(payload)
@@ -674,7 +661,6 @@ def decode_scrapers_config_applied(payload: bytes) -> ScrapersConfigApplied:
 def pack_fact[
     E: (
         Delivered,
-        ConfigApplied,
         RetentionForced,
         SeriesDropped,
         ScrapersConfigApplied,
@@ -707,8 +693,6 @@ def pack_fact[
         return [(RecordType.DELIVERY_RESTORED, encode_delivery_restored(event), event)]
     if isinstance(event, ScrapersConfigApplied):
         return [(RecordType.SCRAPERS_CONFIG_APPLIED, encode_scrapers_config_applied(event), event)]
-    if isinstance(event, ConfigApplied):
-        return [(RecordType.CONFIG_APPLIED, encode_config(event), event)]
     if isinstance(event, RetentionForced):
         return [(RecordType.RETENTION_FORCED, encode_retention_forced(event), event)]
     if isinstance(event, SeriesDropped):
@@ -731,17 +715,15 @@ def _decode_error(payload: bytes, pos: int) -> tuple[tuple[str, str], int]:
     return (type_, message), pos
 
 
-def _whole(
-    payload: bytes, what: str, refusal: type[TooLargeForTheLog] = TooLargeForTheLog
-) -> bytes:
-    """The payload, or `refusal`, before anything is written, if it exceeds a record.
+def _whole(payload: bytes, what: str) -> bytes:
+    """The payload, or TooLargeForTheLog, before anything is written, if it exceeds a record.
 
     One record, never split: a problem fact is one transition, and half of
     one would read as a different fact. Only labels or strings far past any
     real one get here (64 KiB of them).
     """
     if len(payload) > MAX_PAYLOAD_SIZE:
-        raise refusal(
+        raise TooLargeForTheLog(
             f"WAL - the {what} exceeds a record: {len(payload)} bytes, at most {MAX_PAYLOAD_SIZE}"
         )
     return payload
@@ -864,36 +846,6 @@ def decode_delivery_restored(payload: bytes) -> DeliveryRestored:
         raise WALCorrupted("trailing bytes in delivery restored record")
     (at,) = _AT.unpack(payload)
     return DeliveryRestored(at)
-
-
-def encode_config(event: ConfigApplied) -> bytes:
-    """A CONFIG_APPLIED payload; ConfigTooLarge if it exceeds a record."""
-    payload = b"".join(
-        (
-            encode_str(event.sha),
-            _CONFIG.pack(event.at, len(event.identities)),
-            *(encode_str(i) for i in event.identities),
-        )
-    )
-    return _whole(payload, "applied config", ConfigTooLarge)
-
-
-def _decode_config(payload: bytes) -> ConfigApplied:
-    sha, pos = decode_str(payload, 0)
-    if pos + _CONFIG.size > len(payload):
-        raise WALCorrupted("truncated config record")
-    at, count = _CONFIG.unpack_from(payload, pos)
-    pos += _CONFIG.size
-    identities = []
-    for _ in range(count):
-        identity, pos = decode_str(payload, pos)
-        identities.append(identity)
-    if pos != len(payload):
-        raise WALCorrupted("trailing bytes in config record")
-    try:
-        return ConfigApplied(sha, tuple(identities), at)
-    except ValueError:
-        raise WALCorrupted("config identities not sorted or not unique") from None
 
 
 def encode_retention_forced(event: RetentionForced) -> bytes:
@@ -1021,8 +973,6 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
     match rtype:
         case RecordType.DELIVERED:
             yield Recorded(lsn, decode_delivered(payload))
-        case RecordType.CONFIG_APPLIED:
-            yield Recorded(lsn, _decode_config(payload))
         case RecordType.RETENTION_FORCED:
             yield Recorded(lsn, _decode_retention_forced(payload))
         case RecordType.SEGMENT_COMPACTED:
