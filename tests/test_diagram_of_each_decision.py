@@ -13,7 +13,6 @@ where the check changed: past that, it would tell a notification that the audit 
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -25,21 +24,17 @@ from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.query.application.evidence import evidence
 from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.marbles import diagrams
-from gregoreo.query.domain.episodes import group_key
+from tests.alert_diagrams import KEY, Column, alerts_of, columns_in, drawn_in, withheld_in
 from tests.board_tools import Node, tree
 from tests.definitions_kept import Kept
-from tests.explain_store import GROUP_A, TEMP, WALL, A, Receipts, warm
+from tests.explain_store import TEMP, WALL, A, B, Receipts, warm
 from tests.readers import GivenAudit, answer_of, caught_up, page_of, query_of
 from tests.stores import open_disk_store
-
-KEY = group_key(GROUP_A)
 
 type Run = tuple[Callable[[], Check], Sequence[float]]
 """A start of the store: its check, made for that start (a check holds state), and its samples."""
 type Runs = list[tuple[list[Callable[[], Check]], list[float]]]
 """Starts of the store, each with all its checks."""
-type Column = tuple[str, str, str, str]
-"""A sample's value, count, phase and notification."""
 
 
 def _hot(threshold: float, resolve: Debounce | None = None, max_gap: int | None = None) -> Check:
@@ -73,35 +68,6 @@ def _section(data: Path) -> Node:
         [episode] = answer_of(caught_up(live), "/api/checks/hot")["episodes"]
         page = page_of(live, f"/alerts/hot/{KEY}/{episode['opened']['lsn']}")
     return tree(page).by_id("marbles")
-
-
-def _drawn(section: Node, edge: str) -> tuple[str, list[Column]] | None:
-    """The rule and the columns of one edge's diagram, the same in both layouts; None when it
-    is not drawn."""
-    found = [
-        (
-            svg.attrs["data-check"],
-            [
-                (
-                    column.attrs["data-value"],
-                    column.attrs["data-count"],
-                    column.attrs["data-phase"],
-                    column.attrs["data-notify"],
-                )
-                for column in svg.having("data-value")
-            ],
-        )
-        for svg in section.having("data-edge", edge)
-    ]
-    if not found:
-        return None
-    wide, phone = found
-    assert wide == phone
-    return wide
-
-
-def _withheld(section: Node) -> list[str]:
-    return [empty.text() for empty in section.having("data-empty")]
 
 
 # The runs, then the rule and the columns of the resolving's diagram. Each opens at its second
@@ -163,8 +129,8 @@ def test_the_resolving_is_drawn_by_the_rule_that_closed_the_alert(
         second[0]().identity,
     )
     section = _section(tmp_path / "data")
-    assert _drawn(section, "resolve") == (rule, columns)
-    assert _withheld(section) == []
+    assert drawn_in(section, "resolve") == (rule, columns)
+    assert withheld_in(section) == []
     for svg in section.having("data-edge", "resolve"):
         [title] = [t for t in svg.tagged("title") if t.attrs.get("id", "").endswith("-title")]
         assert title.children == [f"resolving, sample by sample: {rule.replace(', ', ' · ')}"]
@@ -184,7 +150,7 @@ def test_the_opening_is_drawn_by_the_rule_that_opened_the_alert(
     tmp_path: Path, story: str, rule: str
 ) -> None:
     _written(tmp_path / "data", *CLOSED[story][:2])
-    drawn = _drawn(_section(tmp_path / "data"), "open")
+    drawn = drawn_in(_section(tmp_path / "data"), "open")
     assert drawn is not None
     assert drawn[0] == rule
     assert drawn[1][:2] == [("0.1", ".", "OK", "."), ("0.95", ".", "FIRE", "●")]
@@ -221,10 +187,10 @@ def test_a_closing_rule_of_other_semantics_is_not_drawn(
             for at, value in enumerate((0.96, 0.1), 3):
                 store.append(A, at * 1_000, value)
     section = _section(data)
-    assert _drawn(section, "resolve") is None
-    [why] = _withheld(section)
+    assert drawn_in(section, "resolve") is None
+    [why] = withheld_in(section)
     assert "the definition is of semantics 2, shown as stored and not interpreted" in why
-    opening = _drawn(section, "open")
+    opening = drawn_in(section, "open")
     assert opening is not None
     assert opening[0] == "threshold 0.8"
 
@@ -254,35 +220,17 @@ def test_a_rule_that_is_not_recorded_is_not_replaced_by_the_other(
     with query_of(data) as live:
         points = caught_up(live).chart(found)["points"]
     section = tree(diagrams(found, points, {}, ()))
-    [why] = _withheld(section)
+    [why] = withheld_in(section)
     assert "no threshold definition recorded" in why
     for edge, identity, rule in (
         ("open", opened, "threshold 0.8"),
         ("resolve", closed, "threshold 0.9"),
     ):
-        drawn = _drawn(section, edge)
+        drawn = drawn_in(section, edge)
         assert (None if drawn is None else drawn[0]) == (None if identity in lost else rule)
 
 
 # --- past a change of the check -------------------------------------------------------
-
-
-def _alerts(data: Path) -> list[tuple[Node, dict[str, Any]]]:
-    """Each alert of `hot`, oldest first: its diagrams and its answer."""
-    with query_of(data) as live:
-        found = []
-        for episode in reversed(answer_of(caught_up(live), "/api/checks/hot")["episodes"]):
-            where = f"alerts/hot/{KEY}/{episode['opened']['lsn']}"
-            section = tree(page_of(live, f"/{where}")).by_id("marbles")
-            found.append((section, answer_of(live, f"/api/{where}")))
-        return found
-
-
-def _columns(section: Node, edge: str) -> str:
-    """One diagram's columns in a line: a sample's value, its phase and its notification."""
-    drawn = _drawn(section, edge)
-    assert drawn is not None
-    return " | ".join(f"{value} {phase} {notify}" for value, _, phase, notify in drawn[1])
 
 
 LOW, HIGH = partial(_hot, 0.8), partial(_hot, 0.9)
@@ -335,6 +283,11 @@ OPENED: dict[str, tuple[Runs, str]] = {
         [([LOW], [0.1, 0.95, 0.96, 0.1])],
         "0.1 OK . | 0.95 FIRE ● | 0.96 FIRE . | 0.1 OK ○",
     ),
+    # A decision by a sample ends nothing.
+    "closed by the next sample, then one more": (
+        [([LOW], [0.1, 0.95, 0.1, 0.2])],
+        "0.1 OK . | 0.95 FIRE ● | 0.1 OK ○ | 0.2 OK .",
+    ),
     "a start with the same check": (
         [([LOW], [0.1, 0.95]), ([LOW], [0.96, 0.1])],
         "0.1 OK . | 0.95 FIRE ● | 0.96 FIRE . | 0.1 OK ○",
@@ -350,8 +303,8 @@ OPENED: dict[str, tuple[Runs, str]] = {
 def test_the_openings_diagram_ends_where_the_check_changed(tmp_path: Path, story: str) -> None:
     runs, columns = OPENED[story]
     _run(tmp_path / "data", *runs)
-    section, _ = _alerts(tmp_path / "data")[0]
-    assert _columns(section, "open") == columns
+    section, _ = alerts_of(tmp_path / "data")[0]
+    assert columns_in(section, "open") == columns
 
 
 # The same of the resolving's, for a change after the alert closed.
@@ -388,8 +341,52 @@ RESOLVED: dict[str, tuple[Runs, str]] = {
 def test_the_resolvings_diagram_ends_where_the_check_changed(tmp_path: Path, story: str) -> None:
     runs, columns = RESOLVED[story]
     _run(tmp_path / "data", *runs)
-    section, _ = _alerts(tmp_path / "data")[0]
-    assert _columns(section, "resolve") == columns
+    section, _ = alerts_of(tmp_path / "data")[0]
+    assert columns_in(section, "resolve") == columns
+
+
+def test_the_samples_after_the_change_that_opened_an_alert_are_drawn(tmp_path: Path) -> None:
+    """That change is the decision itself, and not one that ends its diagram."""
+    _run(tmp_path / "data", *OPENED_BY_THE_CHANGE)
+    [(section, _)] = alerts_of(tmp_path / "data")
+    shown = "0.1 OK . | 0.85 FIRE . | 0.86 FIRE ● | 0.87 FIRE . | 0.1 OK ○"
+    assert columns_in(section, "open") == shown
+
+
+def test_an_alerts_own_decision_is_drawn_where_another_alert_has_one_at_the_same_time(
+    tmp_path: Path,
+) -> None:
+    """0.85 closed an alert under 0.9, and is the last sample when 0.8 opens the next one."""
+    _run(tmp_path / "data", *RESOLVED["lowered below the last sample"][0])
+    (first, one), (second, two) = alerts_of(tmp_path / "data")
+    assert one["closed"]["at"] == two["opened"]["at"] == 3_000
+    assert columns_in(second, "open") == (
+        "0.1 OK . | 0.95 FIRE ● | 0.85 FIRE ● | 0.84 FIRE . | 0.1 OK ○"
+    )
+    for section, edge, decision in (
+        (first, "resolve", one["closed"]),
+        (second, "open", two["opened"]),
+    ):
+        for svg in section.having("data-edge", edge):
+            [column] = svg.having("data-t", "3000")
+            assert column.attrs["data-lsn"] == str(decision["lsn"])
+
+
+def test_another_groups_decision_at_the_same_time_is_not_drawn(tmp_path: Path) -> None:
+    """Host b fires at a sample's time of host a, and is over at the next one's."""
+    with open_disk_store(tmp_path / "data", [LOW()], Receipts(), lambda: WALL) as store:
+        for i, (a, b) in enumerate(
+            [(0.1, 0.1), (0.95, 0.1), (0.96, 0.97), (0.1, 0.98), (0.2, 0.1)]
+        ):
+            store.append(A, (i + 1) * 1_000, a)
+            store.append(B, (i + 1) * 1_000, b)
+    [(section, _)] = [
+        (section, answer)
+        for section, answer in alerts_of(tmp_path / "data")
+        if answer["group"] == {"host": "a"}
+    ]
+    assert columns_in(section, "open") == "0.1 OK . | 0.95 FIRE ● | 0.96 FIRE . | 0.1 OK ○"
+    assert columns_in(section, "resolve") == "0.96 FIRE . | 0.1 OK ○ | 0.2 OK ."
 
 
 # An alert that no sample opened: lowered to 0.8, the check is already above it.
@@ -408,7 +405,7 @@ def test_every_notification_in_a_diagram_is_a_decision_of_the_audit(
     tmp_path: Path, runs: Runs
 ) -> None:
     _run(tmp_path / "data", *runs)
-    alerts = _alerts(tmp_path / "data")
+    alerts = alerts_of(tmp_path / "data")
     decided = {
         (str(row["lsn"]), {"firing": "●", "ok": "○"}[row["to"]])
         for _, answer in alerts
