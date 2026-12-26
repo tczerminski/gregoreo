@@ -12,6 +12,8 @@ holds after each step is what any history keeps:
 - a power cut now would lose nothing: a start from the synced bytes alone is the live store,
   and writes nothing;
 - the definitions in force are the config's, by the log and by the audit;
+- the lives of the checks that `query` folds from the audit are those that the log's
+  definitions and removals say, kept here as they are written, for the log forgets them;
 - an alert open or owed is of a definition in force, and a check that is out is configured;
 - a `deliver` that starts now, with the audit alone, tells what `ingest` owes;
 - `verify` finds nothing.
@@ -26,12 +28,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar, override
 
+import pytest
 from hypothesis import event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, run_state_machine_as_test
 
 from gregoreo.facts.domain import Sample
 from gregoreo.facts.domain.checks import Alert, Check, Duration
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.delivery import ReportedDelivery
 from gregoreo.facts.domain.scraping import ScrapersConfig
@@ -40,13 +44,14 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from gregoreo.query.domain.check_lives import CheckSummary
 from gregoreo.verify import verify_log
 from tests import restart_tools
 from tests.definitions_kept import Kept
 from tests.disk_faults import CachingOps, Unsynced
 from tests.drawn_types import rule
 from tests.hypothesis_profiles import examples
-from tests.owed_tools import handed_on, in_store
+from tests.owed_tools import handed_on, in_store, view_of
 from tests.stores import log_of, open_test_store, quarantined_check
 from tests.test_retention import Clock
 
@@ -106,6 +111,7 @@ REACHED = {
     "delivered",
     "a roll",
     "a definition no longer in the log",
+    "a check back as it was",
     "the power cut in a start",
     "the power cut in a batch",
     "the power cut in a drop",
@@ -125,6 +131,8 @@ class OnDisk(RuleBasedStateMachine):
         self.ops = CachingOps(self._root())
         self.config: Config = ()
         self.scrapers = SCRAPERS[0]
+        # Every definition and removal there was, by LSN.
+        self.facts: dict[int, CheckDefined | CheckRemoved] = {}
         self._start()
 
     def _reach(self, what: str) -> None:
@@ -306,6 +314,10 @@ class OnDisk(RuleBasedStateMachine):
             verify_log(medium, None)
             assert handed_on(medium) == in_store(self.store)
             kept = Kept.of(medium)
+            lives = view_of(medium).checks()
+        # Nothing is forgotten in the step that writes it: a start does not roll.
+        self.facts |= {fact.lsn: fact.event for fact in kept.facts}
+        assert lives == self._lives()
         assert kept.in_force == kept.in_force_by_audit == live.definitions
 
         # What is configured is all that runs, and all that is told of.
@@ -316,6 +328,36 @@ class OnDisk(RuleBasedStateMachine):
         assert firing | owed | {identity for identity, _ in _out(self.store)} <= configured
         if any(one.lsn < kept.first.lsn for one in live.definitions.values()):
             self._reach("a definition no longer in the log")
+
+    def _lives(self) -> dict[str, CheckSummary]:
+        """By the facts of the log: a name lives from a definition of it, over the others, to
+        its removal. And whether it is out, by the store."""
+        out = {quarantined_check(q).name for q in self.store.quarantined}
+        found: dict[str, tuple[list[str], str | None, list[tuple[int, int | None]]]] = {}
+        for lsn, fact in sorted(self.facts.items()):
+            identities, running, periods = found.get(fact.check, ([], None, []))
+            if isinstance(fact, CheckRemoved):
+                assert running == fact.identity
+                periods = [*periods[:-1], (periods[-1][0], lsn)]
+                found[fact.check] = identities, None, periods
+                continue
+            if running is None:
+                periods = [*periods, (lsn, None)]
+                if fact.identity in identities:
+                    self._reach("a check back as it was")
+            if fact.identity not in identities:
+                identities = [*identities, fact.identity]
+            found[fact.check] = identities, fact.identity, periods
+        return {
+            name: CheckSummary(
+                name,
+                "quarantined" if name in out else "live" if running else "removed",
+                tuple(identities),
+                running,
+                tuple(periods),
+            )
+            for name, (identities, running, periods) in found.items()
+        }
 
     def _within_ttl(self, store: TimeSeriesStore) -> tuple[Snapshot, list[Any]]:
         """The state and the samples in memory, without the samples past the TTL: a live store
@@ -346,11 +388,12 @@ OnDisk.TestCase.settings = settings(
 test_a_shard_s_life_on_disk_survives_a_power_cut_at_any_moment = OnDisk.TestCase
 
 
-def test_the_machine_reaches_what_it_is_for() -> None:
+@pytest.mark.parametrize("count", [40, pytest.param(60, marks=pytest.mark.timelapse)])
+def test_the_machine_reaches_what_it_is_for(count: int) -> None:
     # The same examples at each run, so the reach is a fact about the rules above.
     OnDisk.reached.clear()
     fixed = settings(
-        max_examples=60, stateful_step_count=20, deadline=None, derandomize=True, database=None
+        max_examples=count, stateful_step_count=20, deadline=None, derandomize=True, database=None
     )
     run_state_machine_as_test(OnDisk, settings=fixed)
     assert OnDisk.reached.keys() == REACHED
