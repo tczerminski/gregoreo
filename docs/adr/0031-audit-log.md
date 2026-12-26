@@ -12,7 +12,9 @@
   `DeliveryFailing` is now `DeliveryFailed`;
   amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md): format 2;
   amended 2026-12-25 by [0085](0085-a-checks-definition-is-a-fact.md): format 3, with each
-  check's definition
+  check's definition;
+  amended 2026-12-26 by [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md):
+  format 4, with the time a check was removed
 - Date: 2026-12-11
 - Refines: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (a second stateful file, derived from the WAL and never deleted),

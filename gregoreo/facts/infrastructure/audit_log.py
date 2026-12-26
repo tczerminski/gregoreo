@@ -124,8 +124,10 @@ def _transition(audited: Audited, t: AlertTransition) -> TransitionEntry:
     )
 
 
-def _check_removed(audited: Audited, closing: CheckClosing) -> CheckRemovedEntry:
-    return CheckRemovedEntry(audited.lsn, closing.check, closing.version)
+def _check_closing(audited: Audited, closing: CheckClosing) -> CheckRemovedEntry:
+    if audited.at is None:
+        raise ValueError(f"a check's closing at LSN {audited.lsn} without its config's time")
+    return CheckRemovedEntry(audited.lsn, closing.check, closing.version, audited.at)
 
 
 def _config(audited: Audited, event: ConfigApplied) -> ConfigEntry:
@@ -231,7 +233,7 @@ AUDITED: Mapping[type, _Encoder] = _from_rows(
     _row(AlertTransition, _transition),
     _row(SeriesPhaseChanged, phase_entry),
     _row(AlertChanged, alert_entry),
-    _row(CheckClosing, _check_removed),
+    _row(CheckClosing, _check_closing),
     _row(ConfigApplied, _config),
     _row(SeriesDropped, _dropped),
     _row(RetentionForced, _retention),

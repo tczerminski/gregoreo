@@ -76,6 +76,8 @@ class Audited:
     (SeriesPhaseChanged, AlertChanged), the sample that decided it.
     `timestamp`: for a recorded decision a sample caused, that sample's
     time, which the decision does not repeat (docs/adr/0049).
+    `at`: for a removed check's closing, the time of the config that removed
+    it, which the closing does not repeat.
 
     A drop's SeriesPhaseChanged takes the dropped series' labels from
     `labels`, one element: the field an operator's drop already uses for
@@ -88,6 +90,7 @@ class Audited:
     drop: SeriesDropped | None = field(default=None)
     sample: DecidingSample | None = field(default=None)
     timestamp: int | None = None
+    at: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,11 +204,17 @@ class PhaseEntry:
 
 @dataclass(frozen=True, slots=True)
 class CheckRemovedEntry:
-    """A removed check's closing of all its alerts (CheckClosing), at its config's LSN."""
+    """A check was removed, at `lsn`, and all its alerts closed.
+
+    `at`, wall clock: when the fact behind it was written, the ConfigApplied that left the
+    check out (`CheckClosing`) or its CheckRemoved. Taken from that fact, never from the
+    clock of whoever writes the entry, so an entry derived again after a crash is the same.
+    """
 
     lsn: int
     check: str
     version: str
+    at: int
 
 
 @dataclass(frozen=True, slots=True)

@@ -87,9 +87,10 @@ from gregoreo.facts.infrastructure.wire import (
 # transition caused by a sample follows that sample's phase entries (kind
 # 13). 2: a Delivered names its notifications and has no position
 # (docs/adr/0082). 3: checks' definitions are entries (kind 14, docs/adr/0085).
+# 4: a removed check's entry begins with its time (kind 1, docs/adr/0086).
 # Bumped with any change a reader of the previous one would misread;
 # no reader of an older number is kept (docs/adr/0042).
-AUDIT_FORMAT_VERSION = 3
+AUDIT_FORMAT_VERSION = 4
 
 
 class AuditKind(IntEnum):
@@ -128,6 +129,9 @@ _TRANSITION = struct.Struct("<BBBQ")
 _VALUE = struct.Struct("<d")
 _REASON = struct.Struct("<B")
 # SERIES_DROPPED_OPERATOR: AT, NOTE, COUNT u32, then COUNT labels.
+# CHECK_REMOVED: AT, CHECK, VERSION. Not the WAL's payload, as a definition's is: a config's
+# closing has this entry too and cites no definition. Nor has a CheckRemoved its cause here:
+# the definitions before it are entries of their own.
 _AT = struct.Struct("<q")
 _COUNT = struct.Struct("<I")
 # SERIES_DROPPED_TTL: AT|COUNT|LOWEST|HIGHEST.
@@ -205,7 +209,7 @@ def encode_body(entry: AuditEntry) -> bytes:
             case PhaseEntry():
                 return encode_phase_body(entry)
             case CheckRemovedEntry():
-                return encode_str(entry.check) + encode_str(entry.version)
+                return _AT.pack(entry.at) + encode_str(entry.check) + encode_str(entry.version)
             case ConfigEntry():
                 return encode_config(entry.config)
             case OperatorDropEntry():
@@ -315,10 +319,11 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
             case AuditKind.SERIES_PHASE_CHANGED:
                 entry = decode_phase_body(body, lsn)
             case AuditKind.CHECK_REMOVED:
-                check, pos = decode_str(body, 0)
+                (at,) = _unpack(_AT, body, 0)
+                check, pos = decode_str(body, _AT.size)
                 version, pos = decode_str(body, pos)
                 _end(pos)
-                entry = CheckRemovedEntry(lsn, check, version)
+                entry = CheckRemovedEntry(lsn, check, version, at)
             case AuditKind.CONFIG_APPLIED:
                 entry = ConfigEntry(lsn, decode_config(body))
             case AuditKind.SERIES_DROPPED_OPERATOR:

@@ -481,7 +481,7 @@ it to 0.8; 0.5 resolved it), with only the definition of the 0.8 version in the 
       "clock": "data",
       "role": "cause",
       "position": {
-        "offset": 1223,
+        "offset": 1231,
         "index": 1
       },
       "identity": "hot@a7bd412dd97dd2a3",
@@ -524,7 +524,7 @@ it to 0.8; 0.5 resolved it), with only the definition of the 0.8 version in the 
       "at": 1765000060000,
       "clock": "wall",
       "position": {
-        "offset": 1029,
+        "offset": 1037,
         "index": 0
       },
       "also_at": [],
@@ -541,7 +541,7 @@ it to 0.8; 0.5 resolved it), with only the definition of the 0.8 version in the 
       "at": 1765000060000,
       "clock": "wall",
       "position": {
-        "offset": 1029,
+        "offset": 1037,
         "index": 0
       },
       "also_at": [],
@@ -558,7 +558,7 @@ it to 0.8; 0.5 resolved it), with only the definition of the 0.8 version in the 
       "at": 1765000060000,
       "clock": "wall",
       "position": {
-        "offset": 1435,
+        "offset": 1443,
         "index": 0
       },
       "also_at": [],

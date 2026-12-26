@@ -44,7 +44,7 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
-from gregoreo.facts.domain.events import DomainEvent, ErrorValue, SeriesDropped
+from gregoreo.facts.domain.events import ConfigApplied, DomainEvent, ErrorValue, SeriesDropped
 
 
 class Deciding:
@@ -480,7 +480,8 @@ def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> 
     A sample's AlertTransition is left out: the audit has that decision from
     the recorded AlertChanged (`DecisionLedger.fact`), what the log says was
     decided, not what this process decided again. A drop's closing goes with
-    its drop, for the reason and the note."""
+    its drop, for the reason and the note, and a removed check's with its config's
+    time."""
 
     def _audit_key(audited: Audited) -> tuple[object, ...]:
         # By identity as a string, `check@version`, as the scanner ranks and as
@@ -498,8 +499,9 @@ def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> 
                 return (audited.lsn, 0)
 
     drops = {a.lsn: a.event for a in facts if isinstance(a.event, SeriesDropped)}
+    configs = {a.lsn: a.event.at for a in facts if isinstance(a.event, ConfigApplied)}
     derived = [
-        Audited(n.lsn, n, drop=drops.get(n.lsn))
+        Audited(n.lsn, n, drop=drops.get(n.lsn), at=configs.get(n.lsn))
         for n in decisions
         if not (isinstance(n, AlertTransition) and n.cause is Cause.SAMPLE)
     ]
