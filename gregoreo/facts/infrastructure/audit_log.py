@@ -43,6 +43,7 @@ from typing import Any
 from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
+    CheckRemoved,
     ConfigApplied,
     Delivered,
     DeliveryFailed,
@@ -181,6 +182,10 @@ def _check_defined(audited: Audited, event: CheckDefined) -> CheckDefinedEntry:
     return CheckDefinedEntry(audited.lsn, event)
 
 
+def _check_removed(audited: Audited, event: CheckRemoved) -> CheckRemovedEntry:
+    return CheckRemovedEntry(audited.lsn, event.check, event.version, event.at)
+
+
 # Every type the audit keeps, to what makes its entry. With DATA_EVENTS it
 # covers every DomainEvent, plus the store's decisions (a test checks it):
 # a type added later without an encoder here fails that test, and the write
@@ -245,6 +250,7 @@ AUDITED: Mapping[type, _Encoder] = _from_rows(
     _row(DeliveryFailed, _delivery_failed),
     _row(DeliveryRestored, _delivery_restored),
     _row(CheckDefined, _check_defined),
+    _row(CheckRemoved, _check_removed),
 )
 
 __all__ = ["AUDIT", "AUDITED", "DATA_EVENTS", "AuditLog", "encode_entry"]

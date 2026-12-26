@@ -140,8 +140,8 @@ place, then `problem`, sticky. → `facts/infrastructure/audit_follower.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Audit format version (`AUDIT_FORMAT_VERSION`).** The number the
-audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 3: the
-format that holds checks' definitions (`CheckDefined`). An unknown number, or a header of the log id
+audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 4: the
+format whose removed check has a time (`CheckRemovedEntry.at`). An unknown number, or a header of the log id
 alone, is refused by number, never as damage: by a start, `gregoreo
 verify` and the *audit follower*. → [ADR 0031](adr/0031-audit-log.md),
 [`audit_codec.py`](../gregoreo/facts/infrastructure/audit_codec.py)
@@ -355,7 +355,8 @@ assigned).
 alert of an identity a config no longer lists, at the LSN of that
 `ConfigApplied`: of a check that was removed, and of the old version of one
 that was redefined. A receiver closes whatever it holds open for it. A check
-added back later is a new check. The audit holds it as a `CheckRemovedEntry`.
+added back later is a new check. The audit holds it as a `CheckRemovedEntry`, with the
+config's time. Not the fact *check removed*.
 → [`checks/base.py`](../gregoreo/facts/domain/checks/base.py),
 [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
@@ -408,6 +409,14 @@ rules. It binds the Python reference and the Rust port, and its diagrams,
 trees, refusals and step tables are the *conformance cases* both must
 pass. A draft: its open issues are its Appendix A.
 → [ADR 0057](adr/0057-the-check-language-standard.md)
+
+**Check removed (`CheckRemoved`).** The fact that a check was removed: its name and
+version, and the writer's clock (`at`, evidence only). Its cause has one *signature*,
+`reported`, with one *role*, `defined`: the `CheckDefined` it ends. A record of its own
+(`CHECK_REMOVED`), audited as a `CheckRemovedEntry`. The store does not write it yet: a check
+goes when a `ConfigApplied` leaves it out, which gives a *check closing*.
+→ `facts/domain/checks/definition.py`, `facts/infrastructure/check_fact_codec.py`,
+[ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
 
 **Check state (`Check.State`; `live`, `quarantined`, `dead`; `removed` for a dropped version).** The
 state of a check as the pages show it: `live` (a config runs it),
@@ -586,7 +595,8 @@ every operator it names is implemented. → [gregoreo/facts/docs/check-language.
 or all of them for a *reported fact*: earlier facts, known when the effect
 was decided or reported, that put the aggregate in the state from which
 the effect could happen (the notification an escalation awaited, an
-override in force, the notification a `Delivered` reports). Each further
+override in force, the notification a `Delivered` reports, the definition a
+`CheckRemoved` ends). In code `Recorded.context`, the LSNs in the roles' order. Each further
 back than the trigger, or before the fact's own record where there is no
 trigger; a fixed u64 distance back on the wire. Not the *relation*
 `"context"` of an episode's fact (planned `"during"`). → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
@@ -765,6 +775,15 @@ names the edge in the past tense for every edge recorded today: ok to
 firing reads fired, firing back to ok reads closed (the episode it
 ends). A resolving to firing dot would read fired. A state word (firing, ok) names what lasts, a strip's
 segment. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
+
+**Defined checks (`DefinedChecks`; `UNDEFINED`, `DEFINED`).** The aggregate that holds which
+definition of each check's name is in force, and the name's lifecycle. A `CheckDefined`
+makes a name `DEFINED` or replaces its definition, a `CheckRemoved` makes it `UNDEFINED`
+again. It refuses a removal of what is not in force (`NotDefined`) and the name over
+100,000 (`TooManyChecks`, `MAX_CHECKS`). A *quarantined* check is `DEFINED`. Nothing in
+`ingest` calls it yet.
+→ `ingest/domain/defined_checks.py`,
+[ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
 
 **Definition in force.** The *canonical definition* of a check that decides at
 an LSN: that of each identity the newest `ConfigApplied` at or before it
@@ -975,7 +994,7 @@ check's identity. A text syntax, if one comes, compiles to it.
 **Fact (domain fact).** A domain event written to the WAL: something that
 happened and stays true, which replay must find, such as a sample,
 a *decision entry*, `ConfigApplied`, `RetentionForced`, `SegmentCompacted`,
-`CheckQuarantined`, `CheckDefined`. Everything in the WAL is a fact, and its identity is
+`CheckQuarantined`, `CheckDefined`, `CheckRemoved`. Everything in the WAL is a fact, and its identity is
 its LSN, never reused and kept by a `.col`. A fact names what caused it
 (its *cause*), so facts form a causal graph. Not an alert transition:
 those are derived, not written. Every fact but raw data is also audited.
@@ -1888,7 +1907,8 @@ first, so newer segments wait behind it (head-of-line blocking).
 **Role (of a cause; planned `cause.roles[].role` in answers).** One
 position of a *cause*'s tuple, named by its kind's *signature* table,
 `(tag, [(role name, required kind)])`: the *trigger* or one *context*
-role, such as `tick` or `awaited_since`. On the wire a role is its
+role, such as `defined` (the definition a `CheckRemoved` ends), `tick` or
+`awaited_since`. On the wire a role is its
 position; answers use its name, never an index. A role is named after
 the fact in it, not after a conclusion. In answers a role item may carry
 `"beyond_retention": true`, only when true: added by the reader

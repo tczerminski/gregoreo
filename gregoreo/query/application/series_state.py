@@ -30,7 +30,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
 )
 from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
-from gregoreo.facts.domain.checks.definition import CheckDefined
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.delivery import Delivered
 from gregoreo.facts.domain.events import (
     CheckQuarantined,
@@ -236,6 +236,7 @@ class State:
                         | SeriesPhaseChanged()
                         | AlertChanged()
                         | CheckDefined()
+                        | CheckRemoved()
                     ):
                         pass
 

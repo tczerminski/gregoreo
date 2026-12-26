@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
     # Only for the alias: a definition is read by building its check, and checks
     # import this module.
-    from gregoreo.facts.domain.checks.definition import CheckDefined
+    from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 
     # Only for the alias: Delivered refers to check states, and checks
     # import this module. A `type` alias is evaluated lazily, so this is enough.
@@ -443,7 +443,8 @@ class DeliveryRestored:
 # and a view (/status, the audit) must explain, is in the log.
 # SeriesPhaseChanged and AlertChanged with docs/adr/0049: what a check
 # decided is in its sample's record, not only recomputed. CheckDefined with
-# docs/adr/0085: a decision is explained by the rule that made it.
+# docs/adr/0085: a decision is explained by the rule that made it. CheckRemoved
+# with docs/adr/0086: until when that rule was in force.
 type DomainEvent = (
     SeriesDefined
     | SampleAppended
@@ -460,6 +461,7 @@ type DomainEvent = (
     | SeriesPhaseChanged
     | AlertChanged
     | CheckDefined
+    | CheckRemoved
 )
 
 
@@ -480,6 +482,14 @@ class Recorded[E = DomainEvent]:
     # same one decided again before its place is known (a replay compares
     # them with ==), so the place, and the cause's place, live here.
     cause: int | None = None
+    # The earlier facts this one cites, by LSN, one for each context role of its
+    # signature, in the signature's order (docs/adr/0067): a removal's definition. Empty
+    # for a kind with no such role. Beside `cause`, the trigger, and not one tuple with
+    # it: a trigger lies in the same record and is decided again on replay, while a role
+    # of the context lies in an earlier record and is only checked. Here and not on the
+    # event for the reason `cause` is: in the record it is a distance back, which is an
+    # LSN only once the record has its place.
+    context: tuple[int, ...] = ()
 
 
 def holds[E: DomainEvent](entry: Recorded, kind: type[E]) -> TypeIs[Recorded[E]]:

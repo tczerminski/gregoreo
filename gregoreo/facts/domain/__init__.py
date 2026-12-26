@@ -1,4 +1,4 @@
-from gregoreo.facts.domain.checks.definition import CheckDefined
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.delivery import Delivered, Delivery, Receipt
 from gregoreo.facts.domain.events import (
     CheckQuarantined,
@@ -38,6 +38,7 @@ from gregoreo.facts.domain.series import (
 __all__ = [
     "CheckDefined",
     "CheckQuarantined",
+    "CheckRemoved",
     "CompactionFailed",
     "ConfigApplied",
     "Delivered",

@@ -8,6 +8,7 @@ from enum import IntEnum
 from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
+    CheckRemoved,
     ConfigApplied,
     Delivered,
     Delivery,
@@ -42,7 +43,9 @@ from gregoreo.facts.domain.series import ConfigTooLarge
 from gregoreo.facts.infrastructure import decision_codec
 from gregoreo.facts.infrastructure.check_fact_codec import (
     decode_check_defined,
+    decode_check_removed_at,
     encode_check_defined,
+    encode_check_removed_at,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.facts.infrastructure.wire import (
@@ -159,6 +162,9 @@ class RecordType(IntEnum):
     # A check was defined: its canonical definition, a record each
     # (docs/adr/0085, check_fact_codec.py).
     CHECK_DEFINED = 29
+    # A check was removed, and which definition that ended (docs/adr/0086,
+    # check_fact_codec.py).
+    CHECK_REMOVED = 30
 
 
 # Inside an EVENTS payload, entries follow each other: TYPE u8, then the entry.
@@ -677,9 +683,18 @@ def pack_fact[
         DeliveryRestored,
         SegmentCompacted,
         CheckDefined,
+        CheckRemoved,
     )
-](event: E) -> list[tuple[int, bytes, E]]:
-    """A fact the store appends on its own, as (record type, payload, event) per record."""
+](event: E, lsn: int = 0, context: tuple[int, ...] = ()) -> list[tuple[int, bytes, E]]:
+    """A fact the store appends on its own, as (record type, payload, event) per record.
+
+    `context`: the LSNs of the facts it cites, a role each, and `lsn`: where its record
+    goes, which each of them is a distance back from. Only a CheckRemoved cites any; for
+    another fact a context is a ValueError, as its record could not say it."""
+    if isinstance(event, CheckRemoved):
+        return [(RecordType.CHECK_REMOVED, encode_check_removed_at(lsn, event, context), event)]
+    if context:
+        raise ValueError(f"a {type(event).__name__} cites no fact, so no context: {context}")
     if isinstance(event, SegmentCompacted):
         return [(RecordType.SEGMENT_COMPACTED, encode_segment_compacted(event), event)]
     if isinstance(event, CheckDefined):
@@ -1020,6 +1035,8 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
             yield Recorded(lsn, decode_quarantine_at(lsn, payload))
         case RecordType.CHECK_DEFINED:
             yield Recorded(lsn, decode_check_defined(payload))
+        case RecordType.CHECK_REMOVED:
+            yield decode_check_removed_at(lsn, payload)
         case RecordType.DELIVERY_FAILED:
             yield Recorded(lsn, decode_delivery_failed(payload))
         case RecordType.DELIVERY_RESTORED:

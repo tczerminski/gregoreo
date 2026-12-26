@@ -86,3 +86,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0083 | [`deliver` goes on from what is owed, and reports through the port](0083-deliver-goes-on-from-what-is-owed.md) | Accepted; amends 0006, 0017, 0018, 0032, 0065, 0081, 0082 |
 | 0084 | [`query` judges what is owed by its own watch](0084-query-judges-what-is-owed-by-its-own-watch.md) | Accepted |
 | 0085 | [A check's definition is a fact in the WAL](0085-a-checks-definition-is-a-fact.md) | Accepted; amends 0026, 0027, 0031, 0045, 0056 |
+| 0086 | [A check's removal is a fact that cites the definition it ends](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) | Accepted; amends 0031; the store does not write the fact yet |

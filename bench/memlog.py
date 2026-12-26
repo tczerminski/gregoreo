@@ -4,6 +4,7 @@ from typing import override
 from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
+    CheckRemoved,
     ConfigApplied,
     Delivered,
     DeliveryFailed,
@@ -52,9 +53,10 @@ class MemoryEventLog(EventLog[int]):
             DeliveryRestored,
             SegmentCompacted,
             CheckDefined,
+            CheckRemoved,
         )
-    ](self, event: E) -> list[Recorded[E]]:
-        return [Recorded(self._next(), event)]
+    ](self, event: E, context: tuple[int, ...] = ()) -> list[Recorded[E]]:
+        return [Recorded(self._next(), event, context=context)]
 
     @override
     def check_fits(self, event: Delivered | DeliveryFailed | ConfigApplied) -> None:

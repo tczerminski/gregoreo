@@ -19,6 +19,7 @@ from typing import ClassVar
 from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
+    CheckRemoved,
     ConfigApplied,
     Delivered,
     DeliveryFailed,
@@ -350,8 +351,9 @@ class LogWriter:
             DeliveryRestored,
             SegmentCompacted,
             CheckDefined,
+            CheckRemoved,
         )
-    ](self, event: E) -> list[Recorded[E]]:
+    ](self, event: E, context: tuple[int, ...] = ()) -> list[Recorded[E]]:
         """Write a fact; a drop's record(s) each followed by its catalog entry.
 
         `pack_fact` splits and encodes everything first, so a fact that
@@ -360,7 +362,8 @@ class LogWriter:
         exactly (commit_refusal), and a RetentionForced that doesn't name
         exactly the oldest closed segment in the manifest. Once written,
         either changes the manifest (advance): a recovery derives it from
-        the same facts the same way.
+        the same facts the same way. `context`: the LSNs of the facts it cites;
+        each is written as a distance back from the record's own (`pack_fact`).
         """
         self._ready()
         if isinstance(event, SegmentCompacted | RetentionForced):
@@ -373,7 +376,7 @@ class LogWriter:
             if refusal is not None:
                 raise ValueError(refusal)
         out = []
-        for rtype, payload, part in pack_fact(event):
+        for rtype, payload, part in pack_fact(event, self._active.end, context):
             lsn = self._write(rtype, payload)
             if isinstance(part, SegmentCompacted):
                 self._facts[part.start] = part
@@ -388,7 +391,7 @@ class LogWriter:
                 # between the records of a split drop then leaves each
                 # durable record cataloged or repairable, and nothing else.
                 self._catalog.add_drop(lsn, part.series_ids)
-            out.append(Recorded(lsn, part))
+            out.append(Recorded(lsn, part, context=context))
         return out
 
     def next_series_id(self) -> int:

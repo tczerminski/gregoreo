@@ -136,6 +136,64 @@ bytes, in the same spelling and within the same limits of size and nesting. Its 
 anything. Booleans (`true`, `false`) and `-0.0` may be there, and stay as they are written; a
 number that no float can hold is refused. Such a definition is shown and never run.
 
+## The CHECK_REMOVED record
+
+Record type 30 in a segment (ADR
+[0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). Little
+endian. `ingest` does not write it yet.
+
+| Field | Type | Meaning |
+|---|---|---|
+| SIGNATURE | `u8` | what caused the fact: 0, `reported`, the only one |
+| DEFINED | `u64` | the role `defined`: how many bytes before this record the CHECK_DEFINED record it ends begins, from 1 |
+| AT | `i64` | when it was written, ms since the epoch, wall clock |
+| CHECK | `str` | the check's name |
+| VERSION | `str` | its version |
+
+A `str` is its length as a `u16` and its UTF-8 bytes. The removal of `up@e1b2d5cd41b197ca`,
+defined 300 bytes earlier, at 1765000000000, is 39 bytes:
+
+```text
+00                                        SIGNATURE 0
+2c 01 00 00 00 00 00 00                   DEFINED 300
+00 b2 32 f2 9a 01 00 00                   AT 1765000000000
+02 00 75 70                               CHECK "up"
+10 00 65 31 62 32 64 35 63 64 34 31 62 31 39 37 63 61
+                                          VERSION "e1b2d5cd41b197ca"
+```
+
+With the 17 bytes of its header, the record is 56. A reader has the reference as an LSN: the
+record's own minus DEFINED.
+
+What a payload is refused for: another signature, a DEFINED of 0 or one that reaches past LSN 0,
+a string that is no UTF-8, and a byte too few or too many. No log ever held anything before LSN 0,
+so that is damage and never "beyond retention".
+
+What a read of the log checks of the reference (`CitedDefinitions`, `log_checks.py`):
+
+| The cited LSN | What happens |
+|---|---|
+| in a segment that was read | a CHECK_DEFINED of that name and version must begin there, or the log is refused as corrupted |
+| below the first segment read, a full read (`verify`) | beyond retention: accepted, and `verify` says so |
+| below the first segment read, a start | accepted: `verify` checks it |
+
+Whether that definition was still in force is `DefinedChecks`' to refuse, in `ingest`.
+
+## A removed check, in the audit
+
+The body of the audit's kind 1 since format 4, 30 bytes for the check above. Little endian.
+
+| Field | Type | Meaning |
+|---|---|---|
+| AT | `i64` | when the fact behind the entry was written, ms since the epoch, wall clock |
+| CHECK | `str` | |
+| VERSION | `str` | |
+
+Two facts have this entry. A `ConfigApplied` has one for each check it leaves out, at its LSN, and
+AT is the config's. A `CheckRemoved` has one, and AT is its own. It is never the time the entry
+was written: a start writes the entries a crash kept back, and they must be the same bytes. The
+definition a removal cites is not in the entry.
+
 ## What is owed, in a snapshot
 
 Since version 7 the snapshot begins with its LSN (`i64`) alone; up to 6 a delivery position

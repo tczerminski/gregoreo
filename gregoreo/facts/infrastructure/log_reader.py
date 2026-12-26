@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 
 from gregoreo.facts.domain import (
+    CheckRemoved,
     DomainEvent,
     Recorded,
     RetentionForced,
@@ -36,6 +37,7 @@ from gregoreo.facts.infrastructure.catalog import (
 from gregoreo.facts.infrastructure.event_log import decode_record
 from gregoreo.facts.infrastructure.files_check import FilesCheck
 from gregoreo.facts.infrastructure.log_checks import (
+    CitedDefinitions,
     Lineage,
     Succession,
     advance,
@@ -197,6 +199,9 @@ class LogReader:
         # medium no longer holds; by start, the name it expected and whether
         # what it read was a `.col`. See `gone`.
         self._gone: dict[int, tuple[str, bool]] = {}
+        # The removals whose definition lies below the first segment read. See
+        # `beyond_retention`.
+        self._beyond: list[Recorded[CheckRemoved]] = []
         # What there is to take: set by the end of the read, or by a refusal of
         # a log not created yet; None before, and once taken. `_whole` is also
         # what this reader knows of the log (`_known`).
@@ -233,7 +238,8 @@ class LogReader:
         lists last (_predecessor). The scraping leader changes are held to the
         leaders replayed from the first snapshot (Succession), and every later
         replayed segment's snapshot is decoded in full and its scraping section, config,
-        definitions in force and manifest compared with that replay. A compacted segment is read
+        definitions in force and manifest compared with that replay. Each removal of a check
+        is held to the definition it cites (CitedDefinitions). A compacted segment is read
         through its `.col` (expanded, its hashes checked) when it is
         replayed and has no `.seg`; once every segment was read, the
         SegmentCompacted facts, and the manifest for the segments not read,
@@ -376,6 +382,7 @@ class LogReader:
                 return cataloged == logged
 
             succession = Succession(first_snapshot, lineage)
+            cited = CitedDefinitions(starts[0])
             # Leading segments may be gone (retention deleted them), or not read
             # (a local start's older ones); their series are known from the
             # catalog alone. Every entry there is held to the same rules as the
@@ -468,6 +475,7 @@ class LogReader:
                         for r in events:
                             lineage.check(r)
                             succession.check(r)
+                            cited.check(r)
                             if isinstance(r.event, RetentionForced | SegmentCompacted):
                                 if (refusal := manifest_refusal(manifest, r.event)) is not None:
                                     raise WALCorrupted(f"{refusal}, at LSN {r.lsn}")
@@ -555,6 +563,7 @@ class LogReader:
             # checked against the log's own record of them.
             self._gone = files.check_files(manifest, removed, reader.end, log.unfinished)
             self._replayed_to = reader.end
+            self._beyond = cited.unread
             # Every check of the log passed; its repairs wait for the store's
             # (finish_recovery), which may still refuse it. The next series ID is
             # the larger of two: the header's counts IDs compacted away, which no
@@ -647,6 +656,13 @@ class LogReader:
         """
         self.replayed_to()  # refused until the read is whole; a take-over changes nothing here
         return dict(self._gone)
+
+    def beyond_retention(self) -> list[Recorded[CheckRemoved]]:
+        """Once a full read was read whole: the removals whose definition's segment
+        retention deleted, in LSN order. No damage, and nothing is left to check the LSN
+        against. In a local start they are those of every segment it left unread."""
+        self.replayed_to()  # refused until the read is whole, as in `gone`
+        return list(self._beyond)
 
     def first_snapshot(self) -> Snapshot:
         """Once recover was called: the first replayed segment's snapshot, H's in a

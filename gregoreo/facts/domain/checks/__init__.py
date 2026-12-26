@@ -12,6 +12,7 @@ from gregoreo.facts.domain.checks.debounce import MAX_SAMPLES, Debounce, Duratio
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.definition import (
     CheckDefined,
+    CheckRemoved,
     InvalidDefinition,
     canonical,
     check_of,
@@ -29,6 +30,7 @@ __all__ = [
     "Check",
     "CheckClosing",
     "CheckDefined",
+    "CheckRemoved",
     "Debounce",
     "DecidingProjection",
     "Decision",

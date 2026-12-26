@@ -574,12 +574,27 @@ root [gotchas](../../../docs/gotchas.md).
   [0082](../../../docs/adr/0082-delivered-names-its-notifications.md)) the snapshot is
   version 7 and the audit format 2. Since a check's definition is a fact (ADR
   [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)) the snapshot is
-  version 8, as it holds the definitions in force, and the audit format is 3. Where the
+  version 8, as it holds the definitions in force, and the audit format is 3. Since a removed check's entry has a
+  time (ADR [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md))
+  the audit format is 4 and the snapshot stays version 8: a directory of the release before is
+  refused by the audit's number alone ("unknown audit format version 3"). Where the
   audit's number is an older one too, the start names that and not the snapshot's, as it reads
   it first ("An older data directory is refused by the audit's format number", above).
 - **What to do:** start such a shard from an empty data directory.
 - **Where:** `snapshot_codec._VERSION`, ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("Older logs are refused").
+
+### A start accepts a removal whose definition it did not read
+
+- **You might expect:** a `CheckRemoved` that cites a wrong LSN refused by every reader.
+- **What happens:** a start refuses it only if the LSN lies in a segment it read, the hot tail.
+  Below that it accepts any. `gregoreo verify` reads every retained segment and refuses it there;
+  below the oldest it prints `<identity> removed at LSN <n>: its definition at LSN <m> is beyond
+  retention` and exits 0.
+- **Why:** a check may be defined months before it is removed, and retention deletes segments.
+  Refused, such a removal would make the log unreadable once its definition had gone.
+- **Where:** `CitedDefinitions` in `gregoreo/facts/infrastructure/log_checks.py`, ADR
+  [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md).
 
 ### A decision entry read alone trusts its `BACK`
 

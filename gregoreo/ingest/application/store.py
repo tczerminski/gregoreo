@@ -8,6 +8,7 @@ from types import MappingProxyType
 from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
+    CheckRemoved,
     CompactionFailed,
     ConfigApplied,
     Delivered,
@@ -1921,7 +1922,8 @@ class TimeSeriesStore:
     def _dispatch(self, entry: Recorded[DomainEvent]) -> None:
         def _bystanders() -> list[Projection]:
             """The projections a fact about the store itself goes to (a problem fact, a
-            SegmentCompacted, a CheckDefined): every one that is neither an Observer nor a check."""
+            SegmentCompacted, a check's definition or removal): every one that is neither an
+            Observer nor a check."""
             # One list for every such case in _dispatch, so they can't drift apart.
             # Checks are excluded by id as well, not only as Observers: every
             # check is one today, but "never to a check" should not rest on that.
@@ -2091,14 +2093,19 @@ class TimeSeriesStore:
                 # nothing. It decides by samples and series alone, and is told
                 # the same live and on replay.
                 _apply_to(_bystanders())
-            # No case for "none of these": the fifteen are every kind of
+            case CheckRemoved():
+                # docs/adr/0086. To the same projections as the definition it ends.
+                # Nothing closes here: which checks run is the ConfigApplied's to
+                # say, and `ingest` writes no removal of its own.
+                _apply_to(_bystanders())
+            # No case for "none of these": the sixteen are every kind of
             # DomainEvent, the union every caller is typed against, and
             # every event comes from the log's decoders or the store's own
             # writes, which make nothing else. (The registry, which ran
             # first, ignores what it doesn't know: it guards nothing here.)
             case (
                 ConfigApplied() | RetentionForced()
-            ):  # pragma: no branch (the fifteen kinds are every event)
+            ):  # pragma: no branch (the sixteen kinds are every event)
                 # To every projection: rare (once per config change, once
                 # per forced deletion), and facts an audit projection may want.
                 # A config closes the quarantine of an identity it drops.

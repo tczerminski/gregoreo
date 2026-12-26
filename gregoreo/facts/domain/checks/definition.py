@@ -13,7 +13,8 @@ so `check_of` takes one spelling of a definition and refuses every other, and ra
 `InvalidDefinition` and nothing else, whatever it is given.
 
 `CheckDefined` is the fact that holds a definition. It may be of semantics that are not
-implemented here, so it asks less of one than `check_of` does (`_name_in`).
+implemented here, so it asks less of one than `check_of` does (`_name_in`). `CheckRemoved`
+is the fact that ends one.
 """
 
 import hashlib
@@ -111,6 +112,25 @@ class CheckDefined:
         no definition. They are parsed here for the name and once more where the fact
         checks itself: definitions are few, and no way in goes past that check."""
         return cls(_name_in(definition), version_of(definition), definition, at)
+
+    @property
+    def identity(self) -> str:
+        return f"{self.check}@{self.version}"
+
+
+@dataclass(frozen=True, slots=True)
+class CheckRemoved:
+    """A check was removed (docs/adr/0086): from here on its name has no definition.
+
+    By the whole identity, never the name alone: a removal sent twice would otherwise end
+    a check that somebody defined in between. Which definition it ends is its cause, the
+    role `defined`: that fact's LSN, in `Recorded.context`, since one identity may be
+    defined, removed and defined again. `at` is the writer's clock, as evidence.
+    """
+
+    check: str
+    version: str
+    at: int
 
     @property
     def identity(self) -> str:

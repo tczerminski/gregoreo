@@ -11,6 +11,7 @@ from typing import Protocol, runtime_checkable
 from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
+    CheckRemoved,
     ConfigApplied,
     Delivered,
     DeliveryFailed,
@@ -121,8 +122,13 @@ class Log(ReadableLog, Protocol):
             DeliveryRestored,
             SegmentCompacted,
             CheckDefined,
+            CheckRemoved,
         )
-    ](self, event: E) -> list[Recorded[E]]: ...
+    ](self, event: E, context: tuple[int, ...] = ()) -> list[Recorded[E]]:
+        """Write a fact the store records on its own (`EventLog`). `context`: the LSNs of
+        the facts it cites, a role each (docs/adr/0067), which only a CheckRemoved has."""
+        ...
+
     def check_fits(self, event: Delivered | DeliveryFailed | ConfigApplied) -> None:
         """TooLargeForTheLog if `append` could not write `event`, whatever else is written.
 
@@ -256,7 +262,10 @@ class EventLog[Encoded](Log, Protocol):
     CheckQuarantined, DeliveryFailed or DeliveryRestored as one, or
     ValueError before anything is written if it doesn't fit one record; a
     CheckDefined as one, or ValueError before anything is written if its
-    time is past an i64; a
+    time is past an i64; a CheckRemoved as one, or ValueError before anything
+    is written unless its context is one LSN before its own, that of the
+    definition it ends (that it is one is not asked: the caller took it from
+    the definitions in force); a
     SegmentCompacted as one, or ValueError before anything is written if it
     names no closed segment of the manifest, or one compacted already, or
     not the sealed `.col`'s hash and size.

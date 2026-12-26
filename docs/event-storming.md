@@ -239,7 +239,9 @@ Config comes from the user's repo and is applied at start (ADR 0026). A
 check's identity is `name@hash`, so a changed check is a new identity.
 What each one is goes to the log as a `CheckDefined`, its whole definition
 (ADR 0085), before the `ConfigApplied` that lists the check. Definitions and
-removals through the ingest port are planned.
+removals through the ingest port are planned. What decides them is there and not
+called yet: `DefinedChecks`, the lifecycle of a check's name, and the fact
+`CheckRemoved`, which cites the definition it ends (ADR 0086).
 
 ```mermaid
 flowchart LR
@@ -249,8 +251,9 @@ flowchart LR
   store --> defines{{"a configured check whose definition is not held → define it, before the ConfigApplied"}}:::policy
   defines --> defined[CheckDefined]:::event
   client([client of the ingest port]):::planned -.-> define[define a check, remove a check]:::planned
-  define -.-> defined
-  define -.-> removal[a check's removal, as a fact]:::planned
+  define -.-> names[DefinedChecks: which definition of each name is in force]:::planned
+  names -.-> defined
+  names -.-> removed[CheckRemoved, cites the CheckDefined it ends]:::planned
   applied --> gone{{"identity gone, or open but not configured → close all its alerts"}}:::policy
   gone --> closing[CheckClosing]:::event
   applied --> came{{"new identity → warm up on the retained log, announce what fires"}}:::policy
@@ -404,6 +407,7 @@ Its progress comes back to `ingest` as a fact, and retention waits for it.
 flowchart LR
   facts[AlertTransition · CheckClosing · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · ScrapingLeaderChanged · ScrapersConfigApplied · CheckQuarantined · DeliveryFailed · DeliveryRestored · CheckDefined]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
   escalated[Escalated]:::planned --> keep
+  removed[CheckRemoved]:::planned --> keep
   decided[SeriesPhaseChanged · AlertChanged, recorded in the WAL: a PhaseEntry, audit kind 13, and the alert's TransitionEntry, at the sample's LSN]:::event --> keep
   keep --> auditlog[LogWriter: audit.log]:::aggregate
   crash{{"audit behind the WAL after a crash → derive again, append what it lacks"}}:::policy --> auditlog

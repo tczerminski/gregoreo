@@ -1,12 +1,12 @@
 """The rules a log obeys, held by what reads it and by the live append.
 
-As a log is read: its series' lives (`Lineage`), and the succession of its
-scraping leaders and its definitions in force (`Succession`), hold what it has
-said so far and refuse the event, or the snapshot, that contradicts it;
-`check_leader_changes` asks each record alone for the sample behind a leader
-change. As it is read and as it is written: `manifest_refusal` says which fact
-may change the manifest, and `advance` makes the change. None of them reads a
-file.
+As a log is read: its series' lives (`Lineage`), the succession of its
+scraping leaders and its definitions in force (`Succession`), and the definitions
+its removals cite (`CitedDefinitions`), hold what it has said so far and refuse
+the event, or the snapshot, that contradicts it; `check_leader_changes` asks each
+record alone for the sample behind a leader change. As it is read and as it is
+written: `manifest_refusal` says which fact may change the manifest, and `advance`
+makes the change. None of them reads a file.
 """
 
 from collections.abc import Mapping, Sequence
@@ -14,6 +14,7 @@ from dataclasses import replace
 
 from gregoreo.facts.domain import (
     CheckDefined,
+    CheckRemoved,
     ConfigApplied,
     DomainEvent,
     Labels,
@@ -28,6 +29,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.definitions_in_force import DefinitionsInForce
+from gregoreo.facts.domain.events import holds
 from gregoreo.facts.domain.scraping import ScrapingLeaders
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure.wal import WALCorrupted
@@ -236,6 +238,45 @@ def check_leader_changes(events: Sequence[Recorded[DomainEvent]]) -> None:
         after = [type(e.event) for e in events[i + 1 : i + 3]]
         if after[:1] != [SampleAppended] and after != [SeriesDefined, SampleAppended]:
             raise WALCorrupted(f"a scraping leader change at LSN {r.lsn} without its sample")
+
+
+class CitedDefinitions:
+    """Each CheckRemoved must cite the definition it ends: a CheckDefined of that name and
+    version, by the LSN its record starts at (docs/adr/0067, docs/adr/0086).
+
+    Fed every event the replay reads, from the one at `start` on. A log we wrote never fails
+    it. Whether the definition cited was still in force is not asked here: that is the
+    aggregate's rule (`DefinedChecks.apply`, `ingest`), and this holds the reference alone.
+
+    Below `start` nothing was read, so a removal that cites a definition there is kept in
+    `unread` and not refused. For a reader of the whole log that is what retention deleted.
+    For a start it is any older segment, which `verify` reads. Options were refusing it (a
+    check that outlives its definition's segment could never be removed), or looking the LSN
+    up in the first snapshot, which has the definitions in force there (but then this asks
+    what was in force, the aggregate's rule again). Cost: a wrong LSN below `start` passes.
+
+    It holds a name and a version per definition read, never its bytes.
+    """
+
+    def __init__(self, start: int) -> None:
+        self._start = start
+        self._defined: dict[int, tuple[str, str]] = {}
+        self.unread: list[Recorded[CheckRemoved]] = []
+
+    def check(self, entry: Recorded[DomainEvent]) -> None:
+        """Take the next event in; WALCorrupted for a removal that cites anything else."""
+        if isinstance(entry.event, CheckDefined):
+            self._defined[entry.lsn] = (entry.event.check, entry.event.version)
+        if not holds(entry, CheckRemoved):
+            return
+        [cited] = entry.context
+        if cited < self._start:
+            self.unread.append(entry)
+        elif self._defined.get(cited) != (entry.event.check, entry.event.version):
+            raise WALCorrupted(
+                f"{entry.event.identity} removed at LSN {entry.lsn}, citing LSN {cited}, "
+                "where no definition of it begins"
+            )
 
 
 def manifest_refusal(

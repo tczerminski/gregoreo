@@ -1,0 +1,165 @@
+# 86. A check's removal is a fact that cites the definition it ends
+
+- Status: Accepted
+- Date: 2026-12-26
+- Amends: [0031](0031-audit-log.md) (a removed check's entry has a time, format 4)
+- Builds on: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (a check's
+  identity), [0067](0067-facts-form-a-causal-dag.md) (a fact names its causes),
+  [0079](0079-the-ingest-port-is-a-stream-of-facts.md) (a reported fact may be sent twice),
+  [0085](0085-a-checks-definition-is-a-fact.md) (a definition is a fact)
+
+## Context
+
+A check's definition is a fact (ADR 0085), and its end is not. A check ends when a
+`ConfigApplied` leaves it out: the reader compares two lists and infers it. That holds while the
+whole set of checks comes from one config, read at a start. Planned: checks arrive one at a time
+through the ingest port. Then there is no list to be missing from, and "this check was removed"
+has to be said.
+
+## Decision
+
+Decided: a check's name has a lifecycle of two states, held by one aggregate, `DefinedChecks`. A
+removal is a fact of its own, `CheckRemoved`, and its cause is the definition it ends.
+
+**The store does not write the fact yet.** Checks still come from the config, `ConfigApplied` still
+says which of them are in force, and a removed check's alerts are still closed by it. What
+exists is the fact, its record, its audit entry, its checks when the log is read, and the
+aggregate, which nothing in `ingest` calls. The audit's scanner refuses a removal that stands
+alone at its LSN, as only a config's closing may be there; that changes with the store.
+
+### A name's life is a state machine
+
+| From | Fact | To |
+|---|---|---|
+| `UNDEFINED` | `CheckDefined` | `DEFINED` |
+| `DEFINED` | `CheckDefined`, of other bytes | `DEFINED` |
+| `DEFINED` | `CheckRemoved` | `UNDEFINED` |
+
+The options for whose lifecycle it is:
+
+- **The identity's (`name@version`).** A redefinition is then two moves of two machines, one ended
+  and one begun, and nothing says that a name has one definition at a time.
+- **The name's (chosen).** A redefinition is one fact and one transition, so there is no moment
+  between two versions at which the check does not exist.
+
+There is no state "removed": a removed name and one never seen take the same facts. There is none
+for a quarantined check either. The quarantine is a problem's lifecycle (ADR 0038), and a
+quarantined check can be redefined or removed like any other.
+
+`define` and `remove` decide which fact a request is, and `apply` alone changes the state, live and
+at a replay. Three rules of theirs are decisions:
+
+- **Bytes already in force are no news.** `define` answers None before it validates anything. A
+  client that lost its acknowledgement sends the same bytes again, and they may be of semantics
+  the release no longer implements: refusing them would refuse what is running.
+- **A removal names the version too.** By name alone, a removal sent twice would end what
+  somebody defined between the two.
+- **`apply` trusts nothing.** It refuses a removal of a name not defined, of a version not in
+  force, or that cites any LSN but that of the definition in force, and a definition of what is
+  in force already. A refusal changes nothing. It does not compare LSNs for their order: the log
+  hands facts over in that order.
+
+### The removal cites the definition
+
+`CheckRemoved(check, version, at)`. `at` is `ingest`'s wall clock, evidence only. Its one signature:
+
+| Signature | Code | Roles | Trigger |
+|---|---|---|---|
+| `reported` | 0 | `defined`: the `CheckDefined` it ends | none |
+
+- **No role, as the identity is in the fact.** One identity can be defined, removed and defined
+  again. The identity then names two definitions, and which one a removal ended would be found by
+  searching back.
+- **The role `defined` (chosen).** The removal could not have happened without that very fact,
+  which is what ADR 0067 asks of a role. Cost: 8 bytes, and a reference to check.
+
+In the record the role is a distance back in bytes, a `u64` and never 0, so a removal that cites
+itself or a later fact has no encoding. In memory it is an LSN, in `Recorded.context`. That is
+apart from `Recorded.cause`, the trigger: a trigger is in the same record and is decided again on
+replay, while a context role is in an earlier record and is only checked.
+
+| Record | Payload |
+|---|---|
+| `CHECK_REMOVED` (30) | SIGNATURE `u8`, DEFINED `u64`, AT `i64`, CHECK `str`, VERSION `str` |
+
+The name and version are written out, though the cited definition has them. Without them a
+removal whose definition is beyond retention would not say what it removed. The two can therefore
+disagree, and the log's reader compares them.
+
+### What is checked against the log, and when
+
+| When | What is checked | If not |
+|---|---|---|
+| the record is written | one LSN is cited, from 0 up to the removal's own | `ValueError`, nothing written |
+| the record is decoded | the signature is known; the distance is not 0 and does not reach past LSN 0 | `WALCorrupted` |
+| the log is read | at the cited LSN a `CheckDefined` of the same name and version begins | `WALCorrupted`, naming the identity and the LSN |
+| the fact is applied | the cited LSN is that of the definition in force | `ValueError` of `DefinedChecks` |
+
+The log's reader does not ask whether the definition was in force. That needs the aggregate, which
+is `ingest`'s; a second copy of its rule in the reader could drift from it.
+
+A read finds only what it reads. For a definition below the first segment read, the options were:
+
+- **Refuse the removal.** A check that outlives the segment of its definition could then never be
+  removed: the log would read as damaged once retention had run.
+- **Look the LSN up in the first snapshot read.** It holds the definitions in force there, and
+  one that a later removal ends has to be among them. But that asks what was in force, which is
+  `DefinedChecks`' rule: restored from the same snapshot, `apply` refuses such a removal.
+- **Accept it, and say so where the whole log is read (chosen).** `verify` reads every retained
+  segment, so for it "below the first segment" means beyond retention. It prints a line per such
+  removal and exits 0, as nothing is damaged. A start reads the hot tail and says nothing. Cost:
+  until the store applies removals, a start takes a wrong LSN below its first segment at its
+  word, and `verify` finds it only while that segment is retained.
+
+### At most 100,000 checks, asked only on the way in
+
+Every definition in force is in the snapshot that each segment begins with, so their number has to
+be bounded. At 250 bytes each:
+
+| Limit | Definitions in each snapshot | Beside a 64 MiB segment |
+|---|---|---|
+| 10,000 | 2.5 MB | 4% |
+| 100,000 (chosen) | 25 MB | 37% |
+
+- **10,000.** Cheap, but one check for each of a shard's services or devices can be more.
+- **No limit.** A client in a loop fills every segment with definitions.
+- **100,000 (chosen).** Cost: with definitions of the greatest size, 16,384 bytes, the snapshot
+  would be 1.6 GB. Measured to be too slow to write, the number comes down.
+
+`define` asks for the limit, of a new name only; a redefinition adds none. `apply` and `restore`
+never ask. Otherwise a release with a lower limit could not read a log written under the higher
+one. A shard over the limit keeps its checks, and each can be redefined or removed.
+
+A definition that is both invalid and over the limit is refused as invalid. That is the fault its
+sender can mend, and it stays when there is room again.
+
+### The audit's entry has a time
+
+Kind 1, the removed check, begins with AT: `AT i64, CHECK str, VERSION str`. Two facts give it:
+
+- a `CheckRemoved`, with its own `at`;
+- a `ConfigApplied` that leaves a check out, with the config's `at`, one entry for each check.
+
+The time is always the fact's, never the clock of whoever writes the entry. An entry that a crash
+kept back is derived again at the next start, and has to come out the same.
+
+- **A new kind for `CheckRemoved`.** Every reader of the audit would have two entries for one thing:
+  a check was removed, and its alerts are closed.
+- **One kind (chosen).** The cited LSN is not in the entry, as a config's closing has none. The
+  definitions are entries themselves, so the one a removal ended is the last one of its name
+  before it.
+
+`AUDIT_FORMAT_VERSION` is 4. An audit of format 3 is refused by its number (ADR 0031).
+
+## Consequences
+
+- "Until when was this rule in force" will be answered by a fact with a time and a cause, once the
+  store writes it.
+- An older data directory is refused by its audit's number, untouched. No reader of the older
+  formats is kept (ADR 0042).
+- `gregoreo verify` may print lines after its first one without `--config` too. A script that reads
+  the first line is not affected.
+- Every reader that matches the log's events has one more kind. A removal reaches the projections
+  a definition reaches: neither an observer nor a check.
+- Reading a log keeps the name and version of each `CheckDefined` it met, in memory, until it
+  ends.
