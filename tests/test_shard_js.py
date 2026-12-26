@@ -53,6 +53,7 @@ from tests.audit_entries import (
     WEB,
     firing,
     fold,
+    leader,
     removed,
     running,
 )
@@ -677,9 +678,9 @@ def _deltas() -> dict[str, str]:
     view, rows = folded(running(1), firing(2), FAILED)
     shown = delta_fragments(view, rows)
     assert oob_sections(shown), shown
-    configs = [running(lsn) for lsn in range(1, PAGE_ROWS + 3)]
-    prepend = delta_fragments(*folded(*configs[:-1]))
-    trim = delta_fragments(*folded(*configs))
+    facts = [leader(lsn) for lsn in range(1, PAGE_ROWS + 2)]
+    prepend = delta_fragments(*folded(*facts[:-1]))
+    trim = delta_fragments(*folded(*facts))
     assert "afterbegin:#timeline-rows" in prepend, prepend
     assert 'hx-swap-oob="delete"' in trim, trim
     return {"board": shown, "prepend": prepend, "trim": trim}

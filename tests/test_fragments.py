@@ -671,7 +671,7 @@ def test_a_decision_changes_the_alerts_and_checks_and_no_timeline_row() -> None:
 
 
 def test_a_leader_change_changes_only_the_lsn_and_the_timeline() -> None:
-    view, rows = folded(running(1), firing(2), leader(3))
+    view, rows = folded(running(1), firing(2), leader(3), leader(4))
     assert sections_in(delta_fragments(view, rows)) == {"lsn", "+timeline-rows"}
 
 

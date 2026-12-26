@@ -128,7 +128,7 @@ ALERTS_AND_BANNERS = frozenset({"open-alerts", "checks", "problems", "problem-co
             id="removal-ending-a-quarantine",
         ),
         pytest.param(
-            (running(1), firing(2), FAILED),
+            (leader(0), running(1), firing(2), FAILED),
             {"lsn", "problems", "problem-count", "+timeline-rows", "open-alerts", "checks"},
             id="delivery-failed",
         ),
