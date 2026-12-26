@@ -461,7 +461,9 @@ def test_a_decision_is_no_place_of_a_definition_before_the_last_one(
 
     def _defined_at(facts: list[EpisodeFact]) -> list[int]:
         known: EvidenceAnswer = {**found, "facts": facts}
-        return [at // MINUTE for at, row in placed(known) if row["kind"] == "check_defined"]
+        return [
+            at // MINUTE for at, row in placed(known, places={}) if row["kind"] == "check_defined"
+        ]
 
     assert _defined_at(found["facts"]) == [before, before + 2]
     kept = [

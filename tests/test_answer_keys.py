@@ -389,9 +389,10 @@ def seen(tmp_path_factory: pytest.TempPathFactory) -> Seen:
     evidences: list[EvidenceAnswer] = []
     with open_live_shard(data, shard_config(hot(0.5), hot(0.9), nanny())) as live:
         _answers(found, live, evidences)
+        places = [live.places(answer) for answer in evidences]
     with open_series_log(data) as log:
-        for answer in evidences:
-            walk(found, "ChartAnswer", episode_chart(log, answer, None), episode=False)
+        for answer, at in zip(evidences, places, strict=True):
+            walk(found, "ChartAnswer", episode_chart(log, answer, None, places=at), episode=False)
     _every_kind(found)
     return found
 

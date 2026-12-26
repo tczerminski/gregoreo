@@ -176,7 +176,7 @@ def test_every_answer_is_the_evidence_contracts_with_its_lsn(tmp_path: Path) -> 
     found = evidence(view, "hot", KEY_A, second, expected.definition)
     assert found is not None
     with open_series_log(data) as log:
-        oracle = episode_chart(log, found, 3_000)  # the newest sample written
+        oracle = episode_chart(log, found, 3_000, places={})  # the newest sample written
     assert chart == {"lsn": view.lsn, **oracle}
     assert [point[1] for point in chart["points"]] == [0.95, 0.1, 0.97]
 

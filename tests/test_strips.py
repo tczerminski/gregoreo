@@ -29,6 +29,7 @@ from gregoreo.query.application.facts import (
     ScrapingLeaderChangedRow,
     TransitionRow,
 )
+from gregoreo.query.application.placing import sample_places
 from gregoreo.query.application.row_strips import COLUMNS, row_strip
 from gregoreo.query.application.strips import (
     episode_strip,
@@ -97,7 +98,7 @@ def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data: Path) -> N
         store.append(A, 3_000, 0.5)
     found = explained(data, config=shard_config(hot(0.8)))
     old, new = f"hot@{hot().version}", f"hot@{hot(0.8).version}"
-    drawn = episode_strip(found, 0, 10_000, 800)
+    drawn = episode_strip(found, 0, 10_000, 800, places={})
     shown = re.findall(
         r'<g class="band"><title>([^<]*)</title><rect x="([^"]*)"[^>]*width="([^"]*)"'
         r'[^>]*fill="([^"]*)"',
@@ -143,7 +144,7 @@ def test_the_version_bands_lie_in_the_version_lane(data: Path) -> None:
     with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
         store.append(A, 2_000, 0.85)
         store.append(A, 3_000, 0.5)
-    drawn = episode_strip(explained(data, config=shard_config(hot(0.8))), 0, 10_000, 800)
+    drawn = episode_strip(explained(data, config=shard_config(hot(0.8))), 0, 10_000, 800, places={})
     bands = re.findall(
         r'<g class="band"><title>[^<]*</title><rect x="[^"]*" y="([^"]*)"[^>]*height="([^"]*)"',
         drawn,
@@ -187,7 +188,8 @@ def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data: Path) -> None:
     with explored(data, shard_config(hot(0.8))) as explorer:
         view = explorer.view
         drawn = [
-            episode_strip(found, 0, 10_000, 800)
+            # The removal closed the alert at the group's last sample before it.
+            episode_strip(found, 0, 10_000, 800, places=sample_places(found, lambda *_: 4_000))
             for e in view.episodes("hot")
             if (found := evidence(view, "hot", e.group_key, e.opening_lsn, explorer.definition))
             is not None
@@ -215,7 +217,7 @@ def test_a_wall_clock_fact_is_drawn_as_placed_and_says_where(data: Path) -> None
         receiver.up = True
         store.append(A, 2_000, 0.5)
     found = explained(data, config=shard_config(hot(0.8)))
-    drawn = episode_strip(found, 0, 10_000, 800)
+    drawn = episode_strip(found, 0, 10_000, 800, places={})
     walls = re.findall(r'<g class="mark[^"]*wall"[^>]*><title>([^<]*)</title>', drawn)
     assert walls
     assert all("placed" in title for title in walls)
@@ -237,7 +239,7 @@ def test_a_quarantine_lays_frozen_over_the_firing_alert(data: Path) -> None:
         store.append(A, 1_000, 0.95)
         store.append(A, 2_000, math.nan)
     found = explained(data, "nanny", shard_config(nanny()))
-    states = assert_every_state_segment_has_text(episode_strip(found, 0, 10_000, 800))
+    states = assert_every_state_segment_has_text(episode_strip(found, 0, 10_000, 800, places={}))
     assert [s["class"] for s in states] == ["seg s-ok", "seg s-firing", "seg s-quarantined"]
     assert "quarantined" in states[-1]["title"]
     assert "(derived)" in states[-1]["title"]
@@ -251,7 +253,7 @@ def test_a_frozen_alert_closed_by_its_removal_ends_with_no_state(data: Path) -> 
     with open_disk_store(data, [], Receipts(), lambda: WALL):
         pass
     found = explained(data, "nanny")
-    spans = state_spans(found, placed(found), 0, 10_000)
+    spans = state_spans(found, placed(found, places={}), 0, 10_000, places={})
     assert [s.kind for s in spans] == ["ok", "firing", "quarantined"]
     # Quarantined until the removal, which has the place of the data time before it.
     assert spans[2].end == 2_000
@@ -264,9 +266,9 @@ def test_a_version_change_keeps_the_alert_firing_in_the_state_lane(data: Path) -
     with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL):
         pass
     found = explained(data, config=shard_config(hot(0.8)))
-    spans = state_spans(found, placed(found), 0, 10_000)
+    spans = state_spans(found, placed(found, places={}), 0, 10_000, places={})
     assert [s.kind for s in spans] == ["ok", "firing"]  # one segment: it never stopped
-    bands = version_spans(found, placed(found), 10_000)
+    bands = version_spans(found, placed(found, places={}), 10_000, places={})
     assert [b.kind for b in bands] == [f"hot@{hot().version}", f"hot@{hot(0.8).version}"]
 
 
@@ -276,7 +278,7 @@ def test_a_removed_check_ends_its_last_band_at_the_closing(data: Path) -> None:
     with open_disk_store(data, [], Receipts(), lambda: WALL):
         pass
     found = explained(data)
-    [band] = version_spans(found, placed(found), 10_000)
+    [band] = version_spans(found, placed(found, places={}), 10_000, places={})
     assert band.end == 1_000  # placed at the last data time before the removal
 
 
@@ -336,7 +338,7 @@ def test_pending_and_resolving_draw_hatched_in_their_destinations_colour() -> No
         ("firing", "resolving", 300),
         ("resolving", "firing", 400),
     )
-    drawn = episode_strip(found, 0, 500, 800)
+    drawn = episode_strip(found, 0, 500, 800, places={})
     states = assert_every_state_segment_has_text(drawn)
     assert [s["class"] for s in states] == [
         "seg s-ok",
@@ -357,7 +359,7 @@ def test_the_same_state_again_extends_its_segment_titled_by_its_first_decision()
     found = fixture_evidence(
         ("ok", "firing", 100), ("firing", "firing", 200), ("firing", "ok", 300)
     )
-    spans = state_spans(found, placed(found), 0, 500)
+    spans = state_spans(found, placed(found, places={}), 0, 500, places={})
     assert [(s.kind, s.start, s.end) for s in spans] == [
         ("ok", 0, 100),
         ("firing", 100, 300),
@@ -369,7 +371,7 @@ def test_the_same_state_again_extends_its_segment_titled_by_its_first_decision()
 def test_without_pending_facts_no_pending_segment_is_drawn(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-    drawn = episode_strip(explained(data), 0, 10_000, 800)
+    drawn = episode_strip(explained(data), 0, 10_000, 800, places={})
     assert "s-pending" not in drawn
     assert "s-resolving" not in drawn
 
@@ -597,7 +599,7 @@ def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two() -> None:
     closing["lsn"] = 4
     found["facts"] = [found["facts"][0], quarantine, leader, closing]
     found["quarantined_since"] = {"derived": True, "failed_lsn": 2, "until": 3, "fact": 2}
-    spans = state_spans(found, placed(found), 0, 1_000)
+    spans = state_spans(found, placed(found, places={}), 0, 1_000, places={})
     assert [(s.kind, s.start, s.end) for s in spans] == [
         ("ok", 0, 100),
         ("firing", 100, 200),
@@ -605,7 +607,7 @@ def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two() -> None:
         ("firing", 300, 500),
         ("ok", 500, 1_000),
     ]
-    drawn = episode_strip(found, 0, 1_000, 800)
+    drawn = episode_strip(found, 0, 1_000, 800, places={})
     assert "scraping leader a → b (context)" in drawn
     [mark] = [
         g
@@ -687,7 +689,7 @@ def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail() -> None:
     closing["lsn"] = 4
     found["facts"] = [found["facts"][0], quarantine, leader, closing]
     found["quarantined_since"] = {"derived": True, "failed_lsn": 2, "until": 3, "fact": 2}
-    spans = state_spans(found, placed(found), 0, 1_000)
+    spans = state_spans(found, placed(found, places={}), 0, 1_000, places={})
     assert [(s.kind, s.start, s.end) for s in spans] == [
         ("ok", 0, 100),
         ("firing", 100, 200),
@@ -755,7 +757,7 @@ def test_a_quarantine_by_a_lagging_group_never_moves_frozen_back_along_the_axis(
         store.append(A, DAY + 1_000, 0.95)
         store.append(B, 1_000, math.nan)
     found = explained(data, "nanny", shard_config(nanny()))
-    facts = placed(found)
+    facts = placed(found, places={})
     [quarantine] = [row for _, row in facts if row["kind"] == "check_quarantined"]
     assert quarantine["failure"] is not None
     assert quarantine["failure"]["timestamp"] == 1_000  # the setting: b lags a day
@@ -767,7 +769,7 @@ def test_a_quarantine_by_a_lagging_group_never_moves_frozen_back_along_the_axis(
     assert places == sorted(places), places
     assert all(t >= last_data for t, row in facts if row["kind"] == "check_quarantined")
 
-    spans = state_spans(found, facts, 0, 2 * DAY)
+    spans = state_spans(found, facts, 0, 2 * DAY, places={})
     # OK until a opened (not cut a day early at b's sample), then FROZEN from
     # a's last data-time fact on: a's FIRING is covered, never pushed back.
     assert spans[0].kind == "ok"
@@ -777,7 +779,7 @@ def test_a_quarantine_by_a_lagging_group_never_moves_frozen_back_along_the_axis(
     assert frozen.start >= last_data
     assert all(s.start >= last_data for s in spans[1:]), spans
 
-    drawn = episode_strip(found, 0, 2 * DAY, 800)
+    drawn = episode_strip(found, 0, 2 * DAY, 800, places={})
     states = assert_every_state_segment_has_text(drawn)
     assert states[0]["class"] == "seg s-ok"
     assert states[-1]["class"] == "seg s-quarantined"

@@ -514,7 +514,7 @@ def _version_change_page(tmp_path: Path) -> str:
         "points": [(1_000, 0.95), (2_000, 0.5)],
         "beyond_retention": False,
     }
-    return episode_page(found, chart, unsent=())
+    return episode_page(found, chart, unsent=(), places={})
 
 
 def test_the_delivery_banner_counts_the_notifications_owed_as_ingest_does(board: Board) -> None:
@@ -1263,7 +1263,7 @@ def test_no_two_event_marks_overprint(board: Board) -> None:
 
     for alert in board.alerts:
         e = alert["evidence"]
-        said = [title for _, _, _, title, _ in events(e, placed(e), {})]
+        said = [title for _, _, _, title, _ in events(e, placed(e, places={}), {}, places={})]
         for strip in strips(tree(alert["html"]).by_id("strip")):
             marks = event_marks(strip)
             for scale in SCALES:
@@ -1319,7 +1319,7 @@ def test_overprinting_event_marks_stand_an_icon_apart_in_audit_order(board: Boar
 
     e, t1, t2 = a_decision_its_delivery_and_a_quarantine(board)
     start, end = t1 - 60_000, t2 + 60_000
-    strip = tree(episode_strip(e, start, end, CHART_WIDTH)).tagged("svg")[0]
+    strip = tree(episode_strip(e, start, end, CHART_WIDTH, places={})).tagged("svg")[0]
     at = {mark_box(m)[0]: mark_box(m)[1:3] for m in event_marks(strip)}
     x1, x2 = (plot_x(t, start, end, CHART_WIDTH) for t in (t1, t2))
     decision = fact_symbol(e["facts"][0])
@@ -1338,7 +1338,9 @@ def test_a_wall_marks_dashed_tick_stands_under_its_icons_centre(board: Board) ->
     from gregoreo.query.application.strips import episode_strip
 
     e, t1, t2 = a_decision_its_delivery_and_a_quarantine(board)
-    strip = tree(episode_strip(e, t1 - 60_000, t2 + 60_000, CHART_WIDTH)).tagged("svg")[0]
+    strip = tree(episode_strip(e, t1 - 60_000, t2 + 60_000, CHART_WIDTH, places={})).tagged("svg")[
+        0
+    ]
     walls = [m for m in event_marks(strip) if "wall" in m.classes()]
     assert len(walls) == 2  # the delivery and the quarantine
     for mark in walls:
@@ -1378,11 +1380,15 @@ def test_every_kind_of_event_has_an_icon_that_names_its_fact(board: Board) -> No
         | {"previous": "n1", "leader": "n2"},
     ]
     every = e | {"facts": rows}
-    drawn = {symbol for _, symbol, _, _, _ in events(every, placed(every), {})}
+    drawn = {
+        symbol for _, symbol, _, _, _ in events(every, placed(every, places={}), {}, places={})
+    }
     expected = {fact_symbol(row) for row in rows} | {"mail"}
     assert drawn == expected, drawn ^ expected
     assert drawn <= sprite_symbols()
-    strip = tree(episode_strip(every, t - 60_000, t + 60_000, CHART_WIDTH)).tagged("svg")[0]
+    strip = tree(episode_strip(every, t - 60_000, t + 60_000, CHART_WIDTH, places={})).tagged(
+        "svg"
+    )[0]
     assert assert_marks_name_their_facts(strip, every, "every kind") == len(rows) + 1
 
 
@@ -1398,12 +1404,15 @@ def test_no_event_mark_is_clipped(board: Board) -> None:
     for alert in board.alerts:
         for strip in strips(tree(alert["html"]).by_id("strip")):
             assert_no_event_mark_clipped(strip, alert["check"])
-    e = max((a["evidence"] for a in board.alerts), key=lambda e: len(events(e, placed(e), {})))
-    times = [t for t, _, _, _, _ in events(e, placed(e), {})]
+    e = max(
+        (a["evidence"] for a in board.alerts),
+        key=lambda e: len(events(e, placed(e, places={}), {}, places={})),
+    )
+    times = [t for t, _, _, _, _ in events(e, placed(e, places={}), {}, places={})]
     assert len(times) >= 3, times
     end = min(times)
     for width in (CHART_WIDTH, PHONE_WIDTH):
-        strip = tree(episode_strip(e, end - 60_000, end, width)).tagged("svg")[0]
+        strip = tree(episode_strip(e, end - 60_000, end, width, places={})).tagged("svg")[0]
         assert len(event_marks(strip)) == len(times)
         assert_no_event_mark_clipped(strip, f"right edge at {width}")
 
@@ -2369,7 +2378,7 @@ def test_a_held_series_read_in_doubt_says_on_its_chart_that_it_may_end_short(boa
     alert = board.alert("hot", "a", open_=True)
     note = "the series log could not be read on the last poll (EIO); the chart may end short"
     chart = alert["chart"] | {"note": note}
-    page = tree(episode_page(alert["evidence"], chart, ASSETS, unsent=()))
+    page = tree(episode_page(alert["evidence"], chart, ASSETS, unsent=(), places={}))
     drawn = charts(page)
     assert len(drawn) == 2
     for svg in drawn:
@@ -2390,7 +2399,7 @@ def test_a_diagram_that_would_contradict_the_opening_is_not_drawn(board: Board) 
     e = alert["evidence"]
     opening = e["opened"]["inputs"][0]
     chart = alert["chart"] | {"points": [(opening["timestamp"], opening["value"])]}
-    page = tree(episode_page(e, chart, ASSETS, unsent=()))
+    page = tree(episode_page(e, chart, ASSETS, unsent=(), places={}))
     assert [n for n in page.tagged("svg") if "marbles" in n.classes()] == []
     assert page.by_id("marbles").having("data-empty")
 
@@ -2599,7 +2608,7 @@ def test_no_version_lane_when_no_change_falls_inside_the_window(board: Board) ->
     other = identity.rpartition("@")[0] + "@" + "0" * 16
     two = e | {"definitions": {other: entry, identity: entry}}
     assert not any(row["kind"] == "check_defined" for row in e["facts"])
-    page = tree(episode_page(two, alert["chart"], ASSETS, unsent=()))
+    page = tree(episode_page(two, alert["chart"], ASSETS, unsent=(), places={}))
     assert [g for g in page.tagged("g") if "band" in g.classes()] == []
 
 
@@ -2637,7 +2646,7 @@ def test_a_version_change_inside_the_window_draws_the_lane(tmp_path: Path) -> No
         "points": [(1_000, 0.95), (2_000, 0.5)],
         "beyond_retention": False,
     }
-    page = tree(episode_page(found, chart, unsent=()))
+    page = tree(episode_page(found, chart, unsent=(), places={}))
     assert [g for g in page.tagged("g") if "band" in g.classes()]
 
 
@@ -2651,7 +2660,7 @@ def test_a_version_change_at_the_windows_end_is_outside_it(tmp_path: Path) -> No
     found = two_versions(tmp_path)
     [t] = [
         t
-        for t, row in placed(found)
+        for t, row in placed(found, places={})
         if row["kind"] == "check_defined" and row["change"] is not None
     ]
 
@@ -2665,7 +2674,8 @@ def test_a_version_change_at_the_windows_end_is_outside_it(tmp_path: Path) -> No
             "beyond_retention": False,
         }
         return any(
-            "band" in g.classes() for g in tree(episode_page(found, chart, unsent=())).tagged("g")
+            "band" in g.classes()
+            for g in tree(episode_page(found, chart, unsent=(), places={})).tagged("g")
         )
 
     assert not lane(t)
