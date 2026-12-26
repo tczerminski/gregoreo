@@ -24,8 +24,12 @@ removal is a fact of its own, `CheckRemoved`, and its cause is the definition it
 **The store does not write the fact yet.** Checks still come from the config, `ConfigApplied` still
 says which of them are in force, and a removed check's alerts are still closed by it. What
 exists is the fact, its record, its audit entry, its checks when the log is read, and the
-aggregate, which nothing in `ingest` calls. The audit's scanner refuses a removal that stands
-alone at its LSN, as only a config's closing may be there; that changes with the store.
+aggregate, which nothing in `ingest` calls.
+
+The audit's scanner still refuses a removal that stands alone at its LSN, as only a config's
+closing may be there. A log with one would pass the first start, which writes the entry, and then
+be refused by every later start and by `verify`. So the scanner has to change no later than the
+store writes its first `CheckRemoved`.
 
 ### A name's life is a state machine
 
@@ -49,7 +53,9 @@ quarantined check can be redefined or removed like any other.
 `define` and `remove` decide which fact a request is, and `apply` alone changes the state, live and
 at a replay. Three rules of theirs are decisions:
 
-- **Bytes already in force are no news.** `define` answers None before it validates anything. A
+- **Bytes already in force are no news.** `define` asks first only what it asks of a stored
+  definition (canonical JSON within the limits, a name, a semantics number: that gives the name),
+  and answers None before `check_of`. A
   client that lost its acknowledgement sends the same bytes again, and they may be of semantics
   the release no longer implements: refusing them would refuse what is running.
 - **A removal names the version too.** By name alone, a removal sent twice would end what
@@ -61,7 +67,9 @@ at a replay. Three rules of theirs are decisions:
 
 ### The removal cites the definition
 
-`CheckRemoved(check, version, at)`. `at` is `ingest`'s wall clock, evidence only. Its one signature:
+`CheckRemoved(check, version, at)`. `at` is `ingest`'s wall clock, evidence only. Its one signature,
+declared once beside the fact (`CHECK_REMOVED_SIGNATURE`), where the codec, the log's reader and the
+transition table read it:
 
 | Signature | Code | Roles | Trigger |
 |---|---|---|---|
@@ -75,8 +83,9 @@ at a replay. Three rules of theirs are decisions:
 
 In the record the role is a distance back in bytes, a `u64` and never 0, so a removal that cites
 itself or a later fact has no encoding. In memory it is an LSN, in `Recorded.context`. That is
-apart from `Recorded.cause`, the trigger: a trigger is in the same record and is decided again on
-replay, while a context role is in an earlier record and is only checked.
+apart from `Recorded.cause`, the trigger, which lies in the fact's own record. A removal is a
+reported fact and has no trigger. Its context is somebody's claim, so a replay checks it and cannot
+work it out; a derived fact's whole cause, context included, is decided again there (ADR 0067).
 
 | Record | Payload |
 |---|---|

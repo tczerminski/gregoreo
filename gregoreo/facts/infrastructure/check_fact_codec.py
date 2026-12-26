@@ -21,13 +21,20 @@ what its definitions may be is asked here (`check_definitions`).
 
 import struct
 
-from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved, InvalidDefinition
+from gregoreo.facts.domain.checks.definition import (
+    CHECK_REMOVED_SIGNATURE,
+    DEFINED,
+    CheckDefined,
+    CheckRemoved,
+    InvalidDefinition,
+)
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.facts.infrastructure.wire import decode_str, encode_str
 
-# The one signature either fact's cause may have (docs/adr/0067): somebody defined the
+# The code of the tag `reported`, the one signature either fact's cause may have
+# (CHECK_DEFINED_SIGNATURE, CHECK_REMOVED_SIGNATURE; docs/adr/0067): somebody defined the
 # check, or removed it, and no earlier fact made them. Stored though there is one, so that a
 # second one is a code an older reader refuses, never a cause it does not see.
 REPORTED = 0
@@ -83,7 +90,9 @@ def decode_check_removed(payload: bytes) -> tuple[CheckRemoved, int]:
     if signature != REPORTED:
         raise WALCorrupted(f"check removed record with an unknown signature {signature}")
     if defined_back == 0:
-        raise WALCorrupted("check removed record with a distance of 0: it cites itself")
+        raise WALCorrupted(
+            f"check removed record that cites itself: a distance of 0 to `{DEFINED.name}`"
+        )
     check, pos = decode_str(payload, _REMOVED_HEAD.size)
     version, pos = decode_str(payload, pos)
     if pos != len(payload):
@@ -94,9 +103,11 @@ def decode_check_removed(payload: bytes) -> tuple[CheckRemoved, int]:
 def encode_check_removed_at(lsn: int, event: CheckRemoved, context: tuple[int, ...]) -> bytes:
     """The payload of a removal written at `lsn` that cites the facts at `context`;
     ValueError unless that is one LSN of the log, before `lsn`."""
-    if len(context) != 1 or context[0] < 0:
-        raise ValueError(f"check removed can't be encoded: it cites one definition, not {context}")
-    return encode_check_removed(event, lsn - context[0])
+    roles = CHECK_REMOVED_SIGNATURE.role_names
+    if len(context) != len(roles) or min(context) < 0:
+        raise ValueError(f"check removed can't be encoded: it cites {roles}, not {context}")
+    [defined] = context
+    return encode_check_removed(event, lsn - defined)
 
 
 def decode_check_removed_at(lsn: int, payload: bytes) -> Recorded[CheckRemoved]:

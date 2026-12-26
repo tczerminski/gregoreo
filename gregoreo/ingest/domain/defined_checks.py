@@ -11,7 +11,13 @@ from enum import Enum
 from types import MappingProxyType
 from typing import ClassVar
 
-from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved, check_of
+from gregoreo.facts.domain.checks.definition import (
+    CHECK_DEFINED_SIGNATURE,
+    CHECK_REMOVED_SIGNATURE,
+    CheckDefined,
+    CheckRemoved,
+    check_of,
+)
 from gregoreo.facts.domain.events import Recorded, holds
 
 # How many names may be defined at once. Every definition in force is in the snapshot each
@@ -52,9 +58,21 @@ class DefinedChecks:
         ]
     ] = MappingProxyType(
         {
-            (State.UNDEFINED, CheckDefined): (State.DEFINED, "reported", ()),
-            (State.DEFINED, CheckDefined): (State.DEFINED, "reported", ()),
-            (State.DEFINED, CheckRemoved): (State.UNDEFINED, "reported", ("defined",)),
+            (State.UNDEFINED, CheckDefined): (
+                State.DEFINED,
+                CHECK_DEFINED_SIGNATURE.tag,
+                CHECK_DEFINED_SIGNATURE.role_names,
+            ),
+            (State.DEFINED, CheckDefined): (
+                State.DEFINED,
+                CHECK_DEFINED_SIGNATURE.tag,
+                CHECK_DEFINED_SIGNATURE.role_names,
+            ),
+            (State.DEFINED, CheckRemoved): (
+                State.UNDEFINED,
+                CHECK_REMOVED_SIGNATURE.tag,
+                CHECK_REMOVED_SIGNATURE.role_names,
+            ),
         }
     )
 
@@ -73,9 +91,9 @@ class DefinedChecks:
         they are in force already, so that a definition sent again writes nothing.
         `InvalidDefinition` for bytes `check_of` refuses, `TooManyChecks` for a new name with
         no place left."""
-        # The name comes from the bytes, by the rule of the stored ones: what is in force may
-        # be of semantics no longer implemented, and sent again it is no news. Only news is
-        # held to `check_of`.
+        # The name comes from the bytes, by the rule of the stored ones (canonical JSON within
+        # the limits, a name, a semantics number): what is in force may be of semantics no
+        # longer implemented, and sent again it is no news. Only news is held to `check_of`.
         fact = CheckDefined.of(definition, at)
         held = self.in_force(fact.check)
         if held is not None and held.event.definition == definition:
@@ -103,8 +121,12 @@ class DefinedChecks:
         definition of what is in force, or a removal that cites any LSN but that of the
         definition in force."""
         event = entry.event
-        if (self.state(event.check), type(event)) not in self.TRANSITIONS:
-            raise ValueError(f"{event.identity} removed at LSN {entry.lsn}, but not defined")
+        state = self.state(event.check)
+        if (state, type(event)) not in self.TRANSITIONS:
+            raise ValueError(
+                f"no {type(event).__name__} of {event.identity} at LSN {entry.lsn}: "
+                f"{event.check!r} is {state.value}"
+            )
         if holds(entry, CheckDefined):
             ended = self.in_force(event.check)
             if ended is not None and ended.event.version == event.version:

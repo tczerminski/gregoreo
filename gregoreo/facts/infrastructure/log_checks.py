@@ -28,6 +28,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
     SeriesId,
 )
+from gregoreo.facts.domain.checks.definition import DEFINED
 from gregoreo.facts.domain.definitions_in_force import DefinitionsInForce
 from gregoreo.facts.domain.events import holds
 from gregoreo.facts.domain.scraping import ScrapingLeaders
@@ -241,8 +242,9 @@ def check_leader_changes(events: Sequence[Recorded[DomainEvent]]) -> None:
 
 
 class CitedDefinitions:
-    """Each CheckRemoved must cite the definition it ends: a CheckDefined of that name and
-    version, by the LSN its record starts at (docs/adr/0067, docs/adr/0086).
+    """Each CheckRemoved must cite the definition it ends: a fact of the kind its role
+    `defined` requires (`DEFINED`, a CheckDefined), of that name and version, by the LSN its
+    record starts at (docs/adr/0067, docs/adr/0086).
 
     Fed every event the replay reads, from the one at `start` on. A log we wrote never fails
     it. Whether the definition cited was still in force is not asked here: that is the
@@ -265,7 +267,7 @@ class CitedDefinitions:
 
     def check(self, entry: Recorded[DomainEvent]) -> None:
         """Take the next event in; WALCorrupted for a removal that cites anything else."""
-        if isinstance(entry.event, CheckDefined):
+        if isinstance(entry.event, DEFINED.kind):
             self._defined[entry.lsn] = (entry.event.check, entry.event.version)
         if not holds(entry, CheckRemoved):
             return

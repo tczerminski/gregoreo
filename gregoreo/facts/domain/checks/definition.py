@@ -137,6 +137,35 @@ class CheckRemoved:
         return f"{self.check}@{self.version}"
 
 
+@dataclass(frozen=True, slots=True)
+class Role[F]:
+    """One position of a cause: the name answers give it, and the kind of fact it must cite."""
+
+    name: str
+    kind: type[F]
+
+
+@dataclass(frozen=True, slots=True)
+class Signature:
+    """One cause a kind of fact may have (docs/adr/0067): its tag, and its roles in the order
+    their LSNs have in `Recorded.context`."""
+
+    tag: str
+    roles: tuple[Role[object], ...] = ()
+
+    @property
+    def role_names(self) -> tuple[str, ...]:
+        return tuple(role.name for role in self.roles)
+
+
+# The signatures of the two facts, declared here once: the transition table, the record's
+# codec and the log's check of a cited LSN read them, so none can say another role or kind.
+# The tag's code in a record is the codec's, as a drop reason's is.
+CHECK_DEFINED_SIGNATURE = Signature("reported")
+DEFINED = Role("defined", CheckDefined)
+CHECK_REMOVED_SIGNATURE = Signature("reported", (DEFINED,))
+
+
 def _name_in(definition: bytes) -> str:
     """The name of the check a stored definition defines; `InvalidDefinition` if it is none.
 
