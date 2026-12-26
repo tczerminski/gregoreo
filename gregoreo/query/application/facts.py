@@ -145,7 +145,7 @@ class FailedNotification(TypedDict):
 
 
 class Difference(TypedDict):
-    """A definition key whose value a definition changed (evidence.py, `change_of`)."""
+    """A definition key whose value a definition changed (evidence.py, `check_fact`)."""
 
     key: str
     before: object
@@ -157,7 +157,7 @@ Change = TypedDict(
     "Change",
     {"from": str, "to": str, "difference": list[Difference] | None, "note": str | None},
 )
-"""What a definition changed of its check (evidence.py, `change_of`)."""
+"""What a definition changed of its check (evidence.py, `check_fact`)."""
 
 
 class FactHead(TypedDict):
