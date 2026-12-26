@@ -47,7 +47,6 @@ replay (static/chart.js) only reveals what is written here, step by step
 (`data-step`).
 """
 
-import bisect
 import itertools
 import math
 from collections.abc import Collection, Mapping, Sequence
@@ -204,9 +203,8 @@ def diagrams(
     unsent: Collection[int],
 ) -> str:
     """The episode's marble diagrams, one per edge, each in a wide and a phone
-    layout with its replay button; an empty state for an edge whose version's
-    definition is not recorded or not interpreted (definitions.py), or when
-    there are no samples.
+    layout with its replay button; an empty state, with the reason, for an edge
+    that can't be drawn (`_rule`, and the honesty guard below).
     `points`: the series' samples ([t, value]) from before the edge's wait
     (the chart's, read further back when its window starts inside the wait);
     `known`: the decisions of the episode's group (`decisions_of`), the
@@ -225,25 +223,36 @@ def diagrams(
     folded before a config changed the check (the audit has that time where the
     change left, opened or ended an alert), or when the fold notifies and the
     audit does not, or the other way round (a change while no alert was open
-    leaves no time). Cost: a change that leaves neither, whose samples decide
-    the same under both versions, is not seen. Options were no samples after
-    the edge (what the machine did next is half of the explanation) or the new
-    version's fold from there on (two rules in one diagram).
+    leaves no time). Such a disagreement has two more causes: another series of
+    the group, which keeps the alert on when the one drawn falls, and a damaged
+    log, which `verify` tells and a page can't tell from an edit. Cost: a
+    change that leaves neither, whose samples decide the same under both
+    versions, is not seen. Options were no samples after the edge (what the
+    machine did next is half of the explanation) or the new version's fold from
+    there on (two rules in one diagram).
     """
 
     opened, closed = evidence["opened"], evidence["closed"]
 
-    def _rule(identity: str) -> Check.Definition | str:
-        """The definition a version's edge is drawn by, or why it can't be. Never
-        another version's in its place: a diagram would tell a threshold that
-        did not decide the edge."""
-        entry = evidence["definitions"].get(identity)
+    def _rule(decision: Opened | Closed) -> Check.Definition | str:
+        """The definition a decision's diagram is drawn by, or why it can't be
+        drawn. Never by another version's: it would tell a threshold that did
+        not decide the edge. Never at another sample: the samples that decided
+        may be past retention (the audit is kept, they are not), and in a group
+        of several series the one drawn, the opening's (chart.py,
+        `chart_series`), need not be the one that closed the alert."""
+        entry = evidence["definitions"].get(decision["identity"])
         stored = None if entry is None else entry["definition"]
         if stored is not None and (why := why_not_interpreted(stored)) is not None:
             return why
         definition = interpreted(stored)
         if definition is None or not points:
             return "no threshold definition recorded, or no samples"
+        first, own = opened["inputs"][:1], decision["inputs"][:1]
+        if first and own and first[0]["labels"] != own[0]["labels"]:
+            return "another series of the group decided it"
+        if all(t != decision["at"] for t, _ in points):
+            return "the series drawn has no retained sample at the time of the decision"
         return definition
 
     # The edge's values, its version's definition among them, and the layout's
@@ -407,7 +416,7 @@ def diagrams(
     ]
     if closed is not None and closed["clock"] == "data" and closed["at"] is not None:
         edges.append(("resolve", closed, closed["at"], SeriesPhase.FIRING, "ok"))
-    rules = [_rule(decision["identity"]) for _, decision, *_ in edges]
+    rules = [_rule(decision) for _, decision, *_ in edges]
     # A reason that holds for every edge is said once, for the section.
     if isinstance(rules[0], str) and all(rule == rules[0] for rule in rules):
         return f'<p class="none" data-empty="">no diagram: {esc(rules[0])}</p>'
@@ -429,15 +438,17 @@ def diagrams(
             column["lsn"], column["href"] = lsn, href
             column["notify"] = "✗" if lsn in unsent else mark
             columns.append(column)
-        edge = min(bisect.bisect_left([c["t"] for c in columns], at), len(columns) - 1)
-        # The phase alone: the edge's own sample is in the points (the chart's
-        # window holds the decision's input), and a fold that reaches the
+        edge = [c["t"] for c in columns].index(at)
+        # The phase alone: the edge's own sample is in the points (`_rule`), no
+        # column up to it is left out above, and a fold that reaches the
         # edge's phase there decided what the audit has, sent or not. A fold started inside
-        # the wait reaches it later, or not at all.
+        # the wait reaches it later, or not at all; so does one of a series that
+        # was not firing when a config opened the alert for another (such an
+        # opening names no series).
         if columns[edge]["phase"] != EXPECTED[name]:
             out.append(
                 f'<p class="none" data-empty="">no {said} diagram: samples read start'
-                " after its wait</p>"
+                " after its wait, or another series of the group decided it</p>"
             )
             continue
         figures: list[str] = []

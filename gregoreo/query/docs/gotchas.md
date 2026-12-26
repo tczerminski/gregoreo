@@ -145,8 +145,31 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Not seen:** a change while no alert was open leaves no data time. The
   diagram then ends at the first sample where its fold and the audit disagree
   on a notification; until one does, it goes on by the old rule.
+- **With no edit at all** a diagram can end early too, and the page does not
+  say why:
+  - in a group of several series the diagram draws one. When it falls and
+    another keeps the alert on, its fold says ○ and the audit does not;
+  - a damaged log or audit disagrees with the fold the same way. The page
+    can't tell damage from an edit: `verify` does.
+- **Two decisions at one data time:** a config may open an alert at the time of
+  the sample that closed the one before. A column shows one of them, on an
+  alert's page its own; the other one is on its own alert's page.
 - **Where:** `diagrams` and `Decision` in
   `gregoreo/query/application/marbles.py`.
+
+### An alert keeps its page and loses its diagrams
+
+- **You might expect:** an alert's page to draw its opening for as long as the
+  page exists.
+- **What happens:** the audit is kept and the samples are not. Once retention
+  has deleted the sample of a decision, its diagram is not drawn, and the
+  section says that the series has no retained sample at that time. The
+  other decision's diagram is drawn while its sample is there. In a group of
+  several series, a closing by another series than the one drawn (the
+  opening's) is not drawn either, and the section says so.
+- **Why:** the nearest sample left would be marked as a decision that it did not
+  make.
+- **Where:** `_rule` in `gregoreo/query/application/marbles.py`.
 
 ### A row's history strip shows each column's worst state, not every flap
 

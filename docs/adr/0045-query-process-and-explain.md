@@ -988,7 +988,14 @@ the diagram ends where a config changed the check. That is after the last
 sample folded before the change, where the audit has its time (the change
 left, opened or ended an alert), or at the first sample where the fold and
 the audit disagree on a notification. A change that leaves neither is not
-seen. Options were no samples after the edge (what the machine did next is
+seen. A group of several series can end a diagram with no change (the series
+drawn falls, another keeps the alert on), and so can a damaged log, which
+`verify` tells. Of two decisions at one data time only the alert's own is
+drawn. A diagram is withheld, with the reason, when the series drawn has no
+sample at the decision's time (retention deleted it: the audit is kept, the
+samples are not) or when another series of the group decided: the nearest
+sample would be marked as a decision that it did not make. Options for the
+samples after the edge were none (what the machine did next is
 lost) or the new version's fold from the change on (two rules in one
 diagram). The page folds the check's own `evaluate` over
 the chart's samples, from a sample whose state is known without the
