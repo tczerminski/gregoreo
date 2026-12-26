@@ -1733,8 +1733,12 @@ def _definitions_in_force(draw: st.DrawFn, below: int) -> dict[str, Recorded[Che
     """The definitions a snapshot at LSN `below` holds: each written before it."""
     count = draw(st.sampled_from([0, 1, 1, 2, 3])) if below >= 1 else 0
     lsns = st.integers(0, below - 1) | st.integers(max(0, below - 3), below - 1)
-    facts = [CheckDefined.of(draw(_STORED), draw(_I64)) for _ in range(count)]
-    drawn = {fact.identity: Recorded(draw(lsns), fact) for fact in facts}
+    # A record each, so no two at one LSN.
+    drawn = {
+        fact.identity: Recorded(lsn, fact)
+        for lsn in draw(st.sets(lsns, max_size=count))
+        for fact in [CheckDefined.of(draw(_STORED), draw(_I64))]
+    }
     event(f"a snapshot with {len(drawn) if len(drawn) < 2 else 'several'} definitions")
     return dict(sorted(drawn.items()))
 
@@ -1992,6 +1996,7 @@ _FAULTS_OF_A_SECTION = [
     "length",
     "order",
     "one twice",
+    "two at one LSN",
     "not listed",
     "too late",
     "a payload's own",
@@ -2007,12 +2012,21 @@ def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, frozenset[str], 
     snapshot's LSN."""
     how = draw(st.sampled_from(_FAULTS_OF_A_SECTION))
     lsn = draw(st.sampled_from([4, 256, 4096, 2**63 - 1]))
-    least = 2 if how in ("order", "one twice") else 0 if how in ("none", "count") else 1
+    least = (
+        2
+        if how in ("order", "one twice", "two at one LSN")
+        else 0
+        if how in ("none", "count")
+        else 1
+    )
     stored = draw(st.lists(_STORED, min_size=least, max_size=3, unique=True))
     stored.sort(key=definitions_section.identity_of)
     listed = {definitions_section.identity_of(one) for one in stored}
+    lsns = draw(
+        st.lists(st.integers(0, lsn - 1), min_size=len(stored), max_size=len(stored), unique=True)
+    )
     entries = [
-        (draw(st.integers(0, lsn - 1)), check_bytes.payload_of(one, draw(_I64))) for one in stored
+        (at, check_bytes.payload_of(one, draw(_I64))) for at, one in zip(lsns, stored, strict=True)
     ]
     at = draw(st.integers(0, max(0, len(entries) - 1)))
     match how:
@@ -2022,6 +2036,8 @@ def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, frozenset[str], 
             entries.insert(at, entries[at])
         case "not listed":
             listed.discard(definitions_section.identity_of(stored[at]))
+        case "two at one LSN":
+            entries[at] = (entries[at - 1][0], entries[at][1])
         case "too late":
             entries[at] = (draw(st.sampled_from([lsn, lsn + 1, 2**64 - 1])), entries[at][1])
         case "a payload's own":

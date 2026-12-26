@@ -7,7 +7,7 @@ and a decoder that agree on another one fail. The section is the last of the bod
     LSN u64 (of its CHECK_DEFINED record) | LENGTH u32 | the record's payload
 
 A definition is in force if the snapshot's config lists its identity, and its record was
-written before the snapshot. Around it: VERSION u8 | BODY_LENGTH u64 | BODY_CRC32 u32, then
+written before the snapshot, no two at one LSN. Around it: VERSION u8 | BODY_LENGTH u64 | BODY_CRC32 u32, then
 the body, the whole cut into payloads of 65,536 bytes. Every number is little-endian.
 """
 
@@ -83,5 +83,7 @@ def told_by(
         at += 12 + length
     identities = [identity for identity, _ in found]
     if at != len(data) or any(a >= b for a, b in itertools.pairwise(identities)):
+        return None
+    if len({written for _, (written, *_) in found}) < len(found):
         return None
     return dict(found) if set(identities) <= set(listed) else None

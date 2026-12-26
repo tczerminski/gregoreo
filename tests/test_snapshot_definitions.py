@@ -2,8 +2,10 @@
 everywhere under a right CRC, and the logs that start from it.
 
 A start trusts its snapshot instead of the log before it, so what the section says must be
-what the log said, or be refused. `tests/definitions_section.py` is the layout written a
-second time, and the judge of damaged bytes.
+what the log said, or be refused. Here: the rules of the section itself, and the damage. A
+sound section that is not its log's is in tests/test_definitions_held_to_the_log.py, with the
+one place where it goes unseen. `tests/definitions_section.py` is the layout written a second
+time, and the judge of damaged bytes.
 """
 
 import contextlib
@@ -12,12 +14,10 @@ import shutil
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-from gregoreo.facts.domain import ConfigApplied, DomainEvent, Recorded
-from gregoreo.facts.domain.audit import Audited
+from gregoreo.facts.domain import ConfigApplied, Recorded
 from gregoreo.facts.domain.checks import check
 from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.snapshot import Snapshot
@@ -45,6 +45,15 @@ from tests.check_facts import (
     UP_IDENTITY,
 )
 from tests.definition_reference import is_stored
+from tests.definitions_in_force import (
+    Definitions,
+    Fact,
+    InForce,
+    append_fact,
+    config_of,
+    defined,
+    state_of,
+)
 from tests.definitions_section import LSN, body, identity_of, item, sealed, section, told_by
 from tests.deliver_runs import tree
 from tests.disk_faults import ALLOCATING, CachingOps, for_each_syscall_failure
@@ -55,17 +64,11 @@ from tests.medium_tools import append_record, files, segment_start, segments
 from tests.stores import copied, whole_records
 from tests.test_check_defined_record import SPOILT
 
-type Definitions = dict[str, Recorded[CheckDefined]]
-
 UP_SECTION = section(item(100, UP_DEFINED))
 # In the order of their identities, which is not that of their names: "up2@" comes before
 # "up@", as "2" is 0x32 and "@" is 0x40.
 UP2 = up_with(name=b'"up2"')
 SEVERAL = sorted([UP, UP2, CPU_90, CPU_80, EVERY_KEY, ESCAPED, OTHER_SEMANTICS], key=identity_of)
-
-
-def defined(definition: bytes = UP, at: int = AT) -> CheckDefined:
-    return CheckDefined.of(definition, at)
 
 
 def _by_identity(*entries: Recorded[CheckDefined]) -> Definitions:
@@ -213,6 +216,12 @@ def test_a_definition_is_held_whatever_semantics_the_release_implements(
         ),
         (lambda: _snapshot({UP_IDENTITY: Recorded(LSN, defined())}), str(LSN)),
         (lambda: _snapshot({UP_IDENTITY: Recorded(LSN + 1, defined())}), str(LSN + 1)),
+        (
+            lambda: _snapshot(
+                _by_identity(Recorded(100, defined()), Recorded(100, defined(CPU_90)))
+            ),
+            "two definitions at LSN 100",
+        ),
         (lambda: _snapshot({UP_IDENTITY: Recorded(-1, defined())}), "can't be encoded"),
         (lambda: _snapshot({UP_IDENTITY: Recorded(1, defined(at=2**63))}), "can't be encoded"),
     ],
@@ -223,6 +232,7 @@ def test_a_definition_is_held_whatever_semantics_the_release_implements(
         "under another identity",
         "at the snapshot's own LSN",
         "after the snapshot",
+        "two at one LSN",
         "below LSN 0",
         "a time past an i64",
     ],
@@ -277,6 +287,12 @@ DAMAGED: dict[str, tuple[bytes, tuple[str, ...], str]] = {
         section(UP_ITEM, item(101, payload_of(UP, AT + 1))),
         BOTH,
         "definitions not sorted or not unique",
+    ),
+    # Two records cannot begin at one place in the log.
+    "two at one LSN": (
+        section(item(100, payload_of(CPU_90)), UP_ITEM),
+        BOTH,
+        "two definitions at LSN 100",
     ),
     "a count of one over": (section(CPU_ITEM, UP_ITEM, count=3), BOTH, "truncated"),
     "a count of one under": (section(CPU_ITEM, UP_ITEM, count=1), BOTH, "trailing bytes"),
@@ -390,81 +406,23 @@ def test_the_whole_body_with_any_bit_flipped_is_read_exactly_or_refused() -> Non
 # --- the logs that start from it --------------------------------------------------------
 
 
-class InForce:
-    """A reference of what a log says is in force: folded from its facts, nothing else.
-
-    A definition is held from its record until a config leaves its identity out, and is in
-    force while the last config lists it."""
-
-    def __init__(self, start: Snapshot | None = None) -> None:
-        self.config = None if start is None else start.config
-        self.held: Definitions = {} if start is None else dict(start.definitions)
-
-    def met(self, entry: Recorded[Any]) -> None:
-        event: DomainEvent = entry.event
-        if isinstance(event, ConfigApplied):
-            self.config = event
-            self.held = {i: held for i, held in self.held.items() if i in event.identities}
-        elif isinstance(event, CheckDefined):
-            self.held[event.identity] = Recorded(entry.lsn, event)
-
-    def said(self) -> tuple[ConfigApplied | None, Definitions]:
-        listed = () if self.config is None else self.config.identities
-        return self.config, {i: held for i, held in sorted(self.held.items()) if i in listed}
-
-    def snapshot(self, lsn: int) -> Snapshot:
-        config, definitions = self.said()
-        return Snapshot(
-            lsn, {}, (), empty_snapshot(lsn).open_alerts, {}, config, definitions=definitions
-        )
-
-
-def _config(*definitions: bytes, at: int = AT) -> ConfigApplied:
-    return ConfigApplied("", tuple(sorted(identity_of(d) for d in definitions)), at)
-
-
-type Fact = tuple[bytes, int] | ConfigApplied
-
 # What comes and goes: one alone, a second, the second changed, one gone, back again with a
 # later time, one of other semantics, and none at all.
 HISTORY: list[Fact] = [
     (UP, AT),
-    _config(UP),
+    config_of(UP),
     (CPU_90, AT + 1),
-    _config(CPU_90, UP),
+    config_of(CPU_90, UP),
     (CPU_80, AT + 2),
-    _config(CPU_80, UP),
-    _config(CPU_80),
+    config_of(CPU_80, UP),
+    config_of(CPU_80),
     (UP, AT + 3),
     (OTHER_SEMANTICS, AT + 4),
-    _config(CPU_80, UP, OTHER_SEMANTICS),
-    _config(),
+    config_of(CPU_80, UP, OTHER_SEMANTICS),
+    config_of(),
     (UP, AT + 5),
-    _config(UP),
+    config_of(UP),
 ]
-
-
-def _append(log: LogWriter, fact: Fact) -> list[Recorded[Any]]:
-    """Append the fact, and audit it, as `ingest` does: retention deletes no segment before."""
-    written: list[Recorded[Any]] = []
-    if isinstance(fact, ConfigApplied):
-        written += log.append(fact)
-    else:
-        written += log.append(defined(*fact))
-    log.audit([Audited(entry.lsn, entry.event) for entry in written])
-    return written
-
-
-def _state(medium: Medium, *, full_read: bool = False) -> tuple[ConfigApplied | None, Definitions]:
-    """What a reader of the log finds in force: the first snapshot it replays, then the facts
-    from there on."""
-    reader = LogReader(medium, locked=False, full_read=full_read)
-    _, events = reader.recover()
-    in_force = InForce(reader.first_snapshot())
-    for entry in events:
-        in_force.met(entry)
-    reader.close()
-    return in_force.said()
 
 
 @pytest.mark.parametrize("rolls", ["every config", "every other config", "never"])
@@ -475,7 +433,7 @@ def test_a_start_from_a_snapshot_is_one_from_the_whole_log(rolls: str) -> None:
     said: dict[int, tuple[ConfigApplied | None, Definitions]] = {}
     configs = 0
     for fact in HISTORY:
-        for entry in _append(log, fact):
+        for entry in append_fact(log, fact):
             live.met(entry)
         # Never between a definition and the config that lists it: a snapshot holds what a
         # config lists, so the definition would be in no snapshot.
@@ -491,7 +449,7 @@ def test_a_start_from_a_snapshot_is_one_from_the_whole_log(rolls: str) -> None:
         if due:
             assert log.roll(live.snapshot)
             said[log.segments()[-1].start] = live.said()
-        assert _state(copied(m)) == _state(copied(m), full_read=True) == live.said()
+        assert state_of(copied(m)) == state_of(copied(m), full_read=True) == live.said()
     starts = [s.start for s in log.segments()]
     log.close()
     # Each segment begins with what was in force there, each definition at the LSN of its
@@ -518,21 +476,21 @@ def test_compaction_and_retention_leave_what_is_in_force() -> None:
     log = recovered(m, 1)
     live = InForce()
     for fact in HISTORY:
-        for entry in _append(log, fact):
+        for entry in append_fact(log, fact):
             live.met(entry)
         if isinstance(fact, ConfigApplied):
             assert log.roll(live.snapshot)
     # More segments of facts that define nothing, so that the hot tail holds no record
     # of a definition.
     for at in (AT + 6, AT + 7, AT + 8):
-        for entry in _append(log, _config(UP, at=at)):
+        for entry in append_fact(log, config_of(UP, at=at)):
             live.met(entry)
         assert log.roll(live.snapshot)
     [held] = live.said()[1].values()
     assert held.event == defined(UP, AT + 5)
 
     def asked() -> None:
-        assert _state(copied(m)) == _state(copied(m), full_read=True) == live.said()
+        assert state_of(copied(m)) == state_of(copied(m), full_read=True) == live.said()
 
     asked()
     while (start := log.compactable()) is not None:
@@ -552,10 +510,11 @@ def test_compaction_and_retention_leave_what_is_in_force() -> None:
     log.finish_recovery()
     assert newest.definitions == {UP_IDENTITY: held}
     assert log.first_snapshot().definitions == {UP_IDENTITY: held}
-    log.append(_config(UP, at=AT + 9))
+    for entry in append_fact(log, config_of(UP, at=AT + 9)):
+        live.met(entry)
     assert log.roll(live.snapshot)
     log.close()
-    assert _state(m)[1] == {UP_IDENTITY: held}
+    assert state_of(m)[1] == {UP_IDENTITY: held}
 
 
 # --- a damaged one in a log: refused, and nothing changes -------------------------------
@@ -570,8 +529,8 @@ def _rolled_on_disk(directory: Path) -> int:
         contextlib.closing(recovered(medium, 1)) as log,
     ):
         live = InForce()
-        for fact in ((UP, AT), _config(UP)):
-            for entry in _append(log, fact):
+        for fact in ((UP, AT), config_of(UP)):
+            for entry in append_fact(log, fact):
                 live.met(entry)
         assert log.roll(live.snapshot)
         return log.segments()[-1].start
@@ -619,7 +578,7 @@ def test_a_snapshot_with_a_definition_is_what_a_disk_holds(tmp_path: Path) -> No
     assert active.read_bytes() == sound
     before = tree(tmp_path / "log")
     config, definitions = _started(tmp_path / "log")
-    assert config == _config(UP)
+    assert config == config_of(UP)
     [entry] = definitions.values()
     assert entry.event == defined()
     assert entry.lsn < start
@@ -684,12 +643,13 @@ def _three_segments() -> tuple[MemoryMedium, list[int]]:
     m = MemoryMedium()
     log = recovered(m, 1)
     live = InForce()
-    for fact in ((UP, AT), _config(UP), _config(UP, at=AT + 1), _config(UP, at=AT + 2)):
-        for entry in _append(log, fact):
+    for fact in ((UP, AT), config_of(UP), config_of(UP, at=AT + 1), config_of(UP, at=AT + 2)):
+        for entry in append_fact(log, fact):
             live.met(entry)
-        log.roll(live.snapshot)
+        if isinstance(fact, ConfigApplied):
+            assert log.roll(live.snapshot)
     log.close()
-    return m, [segment_start(name) for name in segments(m)][2:]
+    return m, [segment_start(name) for name in segments(m)][1:]
 
 
 @pytest.mark.parametrize("which", [0, 1, 2], ids=["older", "closed and hot", "active"])
@@ -700,10 +660,9 @@ def test_one_bit_of_a_definition_flipped_in_any_segment_s_snapshot_is_found(
     which: int, byte: int
 ) -> None:
     # Its record's CRC and the snapshot's are right. In a segment a start reads, the section
-    # refuses it, or the chain does, where the damage is another sound section; in an older
-    # one, which a start holds to the manifest unread, `verify` does. In the active segment
-    # nothing chains the snapshot yet: a sound section that is not the log's passes there,
-    # as every other section of a snapshot does.
+    # refuses it, or the log before it does, where the damage is another sound section; or the
+    # chain, for the first segment a start reads. In an older one, which a start holds to the
+    # manifest unread, `verify` does.
     m, starts = _three_segments()
     name = segment_file(starts[which])
     records = whole_records(m, name)
@@ -714,13 +673,13 @@ def test_one_bit_of_a_definition_flipped_in_any_segment_s_snapshot_is_found(
     [resealed] = sealed(bytes(whole))
     records[1] = (lsn, rtype, resealed)
     m.replace(name, records, base_of(name))
-    sound = byte in (4, 20)
     before = files(m)
     if which == 0:
         recovered(copied(m)).close()
-        verify_refuses(m, "after its snapshot|check defined|does not follow the one before it")
-    elif which == 2 and sound:
-        recovered(copied(m)).close()
+        verify_refuses(
+            m,
+            "after its snapshot|check defined|snapshot disagree|does not follow the one before it",
+        )
     else:
         with pytest.raises(WALCorrupted):
             recovered(m)
@@ -734,9 +693,9 @@ LONG = [up_of_size(16_384).replace(b'"name":"up', b'"name":"' + b"%02d" % i) for
 WRITTEN: list[Fact] = [
     (UP, AT),
     *((long, AT) for long in LONG),
-    _config(UP, *LONG),
+    config_of(UP, *LONG),
     (CPU_90, AT + 1),
-    _config(CPU_90),
+    config_of(CPU_90),
 ]
 
 
@@ -756,7 +715,7 @@ class Journal:
             log.finish_recovery()
             live = InForce(first)
             for fact in WRITTEN:
-                for entry in _append(log, fact):
+                for entry in append_fact(log, fact):
                     live.met(entry)
                 self.acked += 1
                 if isinstance(fact, ConfigApplied):
@@ -775,13 +734,13 @@ class Journal:
         log.finish_recovery()
         possible = [_said_after(count) for count in range(self.acked, len(WRITTEN) + 1)][:2]
         assert _plain(found.said()) in possible, self.acked
-        for fact in ((UP, AT + 9), _config(UP, at=AT + 9)):
-            for entry in _append(log, fact):
+        for fact in ((UP, AT + 9), config_of(UP, at=AT + 9)):
+            for entry in append_fact(log, fact):
                 found.met(entry)
         assert log.roll(found.snapshot)
         log.close()
-        assert _state(medium) == _state(medium, full_read=True) == found.said()
-        assert _plain(found.said()) == (_config(UP, at=AT + 9), {UP_IDENTITY: AT + 9})
+        assert state_of(medium) == state_of(medium, full_read=True) == found.said()
+        assert _plain(found.said()) == (config_of(UP, at=AT + 9), {UP_IDENTITY: AT + 9})
 
 
 def _plain(
@@ -877,4 +836,4 @@ def test_an_unfinished_snapshot_with_a_wrong_section_is_deleted_unread() -> None
     assert name not in segments(m)
     assert log.segments()[-1].start == starts[-2]
     log.close()
-    assert list(_state(m)[1]) == [UP_IDENTITY]
+    assert list(state_of(m)[1]) == [UP_IDENTITY]
