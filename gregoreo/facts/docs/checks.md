@@ -453,7 +453,19 @@ A check's identity is its name and a hash of its definition,
 `cpu_high@3f2a…` (ADR 0026). When the config read at a start no longer
 has a check, gregoreo writes `CheckRemoved` to the log (LSN `C`), and when it
 has another version of it, `CheckDefined` (ADR 0086). Either
-sends **one** closing for the identity that ended:
+sends **one** closing for the identity that ended.
+
+A removal is no sample, so it is no column of a marble diagram. No sample
+closes this alert, however long the diagram:
+
+```marble
+check:   threshold 0.9
+value:   0.1  0.95  0.95
+phase:   OK   FIRE  FIRE
+notify:  .    ●     .
+```
+
+The removal after it does:
 
 ```
 log (LSN →)    ──S────S────S────────────────C─────────
@@ -481,6 +493,30 @@ cpu_high@3f2a…     ──────●━━━━━━━━━━━━�
 cpu_high@9b1c…     ───────────────────●━━━━━━━━━━━━━━   FIRING at C (announced
                                                          where warm-up ended)
 ```
+
+What a definition announces is where its warm-up ended, on the samples of the
+hot tail. Under the threshold 0.9 these samples fire nothing:
+
+```marble
+check:   threshold 0.9
+value:   0.5  0.85  0.85
+phase:   OK   OK    OK
+notify:  .    .     .
+```
+
+The definition that lowers it to 0.8 is decided on the same samples, and ends
+in `FIRE`:
+
+```marble
+check:   threshold 0.8
+value:   0.5  0.85  0.85
+phase:   OK   FIRE  FIRE
+notify:  .    ●     .
+```
+
+That `●` lies in the past, so nobody is told of it. The alert is announced
+once, at the LSN of the definition, with the time of the newest sample. Had
+the warm-up ended in `OK` or `PEND`, a new check would announce nothing.
 
 The pages of `query` tell the first as "removed" and the edit as one definition with what it changed
 (`threshold 0.9 → 0.8`), not as a check that ended and another that began

@@ -105,7 +105,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **Where:** `TimeSeriesStore.subscribe`, ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("The replay crosses every start").
 
-### A check removed from config and added back is a new check
+### A check removed and added back is a new check
 
 - **You might expect:** re-adding a check with the same identity resumes where
   it left off.
@@ -255,8 +255,8 @@ root [gotchas](../../../docs/gotchas.md).
 - **What happens:** an identity that a fact ended (its removal, or another
   definition of its name) and a later definition brought back warms up over
   the hot tail and may decide where the record holds nothing of it. Its
-  decisions are compared only past the last fact that ended it. A check warming up, held until its snapshot, before the hot tail or
-  quarantined is not compared at all.
+  decisions are compared only past the last fact that ended it. A check warming up, held until its
+  snapshot, before the hot tail or quarantined is not compared at all.
 - **Where:** `compared` in `gregoreo/ingest/application/deciding.py`.
 
 ### The replay comparison sees the active segment only, and a quarantine has no re-arm
@@ -564,8 +564,9 @@ root [gotchas](../../../docs/gotchas.md).
   [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)) the snapshot is
   version 8, as it holds the definitions in force, and the audit format is 3. Since a removed check's entry has a
   time (ADR [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md))
-  the audit format is 4 and the snapshot stays version 8: a directory of the release before is
-  refused by the audit's number alone ("unknown audit format version 3"). Where the
+  the audit format is 4. Since a config's list of checks is no fact any more (ADR
+  [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md)) the snapshot is
+  version 9 and the audit format 5. Where the
   audit's number is an older one too, the start names that and not the snapshot's, as it reads
   it first ("An older data directory is refused by the audit's format number", above).
 - **What to do:** start such a shard from an empty data directory.
