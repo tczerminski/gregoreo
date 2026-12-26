@@ -23,14 +23,13 @@ from gregoreo.query.application.evidence import (
     CheckAnswer,
     Closed,
     DefinitionEntry,
-    EpisodeConfigRow,
     EpisodeDelivery,
     EpisodeFact,
     EvidenceAnswer,
     Opened,
     QuarantinedSince,
 )
-from gregoreo.query.application.facts import Difference, LabelsObject
+from gregoreo.query.application.facts import CheckDefinedRow, Difference, LabelsObject
 from gregoreo.query.domain.episodes import group_key
 
 _GROUP_KEY = re.compile(r"[0-9a-f]{16}")
@@ -170,30 +169,18 @@ def episode(answer: EvidenceAnswer) -> str:
         return f" (derived from the fact at LSN {claim['fact']})"
 
     def _row(row: EpisodeFact) -> str:
-        """A fact of an episode as a line of its chronology.
-
-        A removal is in an episode only as the effect of the config right above
-        it (ShardView.apply's case for a removal puts the two together, in the audit's
-        order), so
-        it reads as that step's indented sub-line, closing the alert under the
-        step's `from`, rather than as a row of an old identity after the change.
-        Options were moving it above the config (out of the audit's order, which
-        is the truth), a row of its own (one step read as two, the second under
-        the old identity after the change), or the sub-line (this). It keeps its
-        kind, so the JSON row it shows is named; it has no time of its own."""
-        if "change" in row:
-            return changed_line(row)
+        """A fact of an episode as a line of its chronology."""
+        if row["kind"] == "check_defined":
+            return defined_line(row)
         if row["kind"] == "check_removed":
-            return f"      closed the alert under {row['identity']} (check_removed)"
+            return _step(row, f"check removed {row['identity']}")
         return _fact_line(row)
 
     def _fact_line(row: EpisodeFact) -> str:
         rest = " ".join(
             f"{key}={_inline(value)}" for key, value in row.items() if key not in _HEADER
         )
-        head = (
-            f"  LSN {row['lsn']}  {row['kind']} ({row['role']})  {_time(row['at'], row['clock'])}"
-        )
+        head = _step(row, row["kind"])
         return f"{head}  {rest}" if rest else head
 
     opened, closed = answer["opened"], answer["closed"]
@@ -257,30 +244,33 @@ def delivery_line(row: EpisodeDelivery) -> str:
     return line
 
 
-def changed_line(row: EpisodeConfigRow) -> str:
-    """A config that moved the episode to another identity, or removed it: a step
-    of the chronology, with what changed (or which definition isn't known),
-    `absent` for a key one definition doesn't have. Rows above it read under
-    its `from`; the removal it made, its sub-line below it, names `from`;
-    rows after that read under its `to`."""
+def defined_line(row: CheckDefinedRow) -> str:
+    """A definition as a step: rows above it read under the version that ran, rows
+    after it under its own. With what it changed (or which definition is not
+    recorded), `absent` for a key one definition doesn't have."""
 
     def _side(difference: Difference, side: Literal["before", "after"]) -> str:
         return "absent" if difference["absent"] == side else _inline(difference[side])
 
     change = row["change"]
-    if change["to"] is None:
-        step = f"config removed {change['from']}"
-    else:
-        step = f"config changed {change['from']} -> {change['to']}"
-    line = f"  LSN {row['lsn']}  {step} ({row['role']})  {_time(row['at'], row['clock'])}"
-    if change["difference"]:
-        moves = (
-            f"{d['key']} {_side(d, 'before')} -> {_side(d, 'after')}" for d in change["difference"]
-        )
-        line += "  " + ", ".join(moves)
-    elif change["note"] is not None:
-        line += "  " + change["note"]
-    return line
+    said = f"check defined {row['identity']}"
+    if row["again"]:
+        said += ", defined again"
+    if change is None:
+        return _step(row, said)
+    line = _step(row, f"{said}, was {change['from']}")
+    moves = [
+        f"{d['key']} {_side(d, 'before')} -> {_side(d, 'after')}"
+        for d in change["difference"] or ()
+    ]
+    return f"{line}  {', '.join(moves) or change['note']}"
+
+
+def _step(row: EpisodeFact, said: str) -> str:
+    """The start of a fact's line: `said`, its role and its time. A row's type allows a
+    fact without one (a compaction), which no alert has."""
+    when = "" if row["at"] is None else f"  {_time(row['at'], row['clock'])}"
+    return f"  LSN {row['lsn']}  {said} ({row['role']}){when}"
 
 
 def _state(closed: Closed | None) -> str:
@@ -292,13 +282,11 @@ def _group(group: LabelsObject) -> str:
     return series_text(Labels.of(group))
 
 
-def _time(at: int | None, clock: str | None) -> str:
+def _time(at: int, clock: str | None) -> str:
     """ "data time 2026-12-13T10:00:00.000Z": ISO 8601, UTC, to the millisecond,
-    with the clock it is on; "no time" for a fact that carries none. A time
+    with the clock it is on. A time
     datetime can't show (a broken clock's) is the ms as the fact holds it,
     as `/status` does."""
-    if at is None:
-        return "no time"
     try:
         # Whole seconds, then the ms added exactly: at / 1000 as a float
         # rounds, and could show a time a millisecond off the fact's.
