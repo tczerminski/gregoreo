@@ -384,8 +384,9 @@ def evidence(
 
     def _moved_to(config: ConfigEntry) -> str | None:
         """The identity of the episode's check that `config` runs, None if none."""
-        prefix = f"{episode.check}@"
-        return next((i for i in config.config.identities if i.startswith(prefix)), None)
+        # The name is all before the last "@": a version holds none, a name may (`hot@b`).
+        name = episode.check
+        return next((i for i in config.config.identities if i.rpartition("@")[0] == name), None)
 
     def _change(config: ConfigEntry) -> Change:
         """What a config in the episode changed for it: a step of its chronology,
