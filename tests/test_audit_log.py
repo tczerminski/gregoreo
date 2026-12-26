@@ -2025,6 +2025,34 @@ def test_a_closing_derived_again_at_a_later_start_keeps_its_config_s_time() -> N
         assert _of(s, CheckRemovedEntry) == written
 
 
+def test_two_closings_derived_in_one_start_have_each_the_time_of_its_own_config() -> None:
+    m, clock = MemoryMedium(), Clock(1_000)
+    a, b = Check("a", CPU, 50.0), Check("b", CPU, 50.0)
+    with store_on(m, clock, [a, b]):
+        pass
+    m = m.crash()
+    before = _audit_records(m)
+    for clock.now, checks in ((2_000, [Check("b", CPU, 50.0)]), (3_000, [])):
+        with store_on(m, clock, checks):
+            pass
+        m = m.crash()
+    live = _audit_records(m)
+    assert live[: len(before)] == before
+    # Neither config is in the audit now, so one start derives both closings.
+    m.replace(AUDIT, before)
+    clock.now = 9_000
+    with store_on(m, clock, []) as s:
+        closed = [(entry.check, entry.at) for entry in _of(s, CheckRemovedEntry)]
+        assert closed == [("a", 2_000), ("b", 3_000)]
+    # The entries byte for byte. Their framing differs: live each start wrote a record of
+    # its own (its flag, then its entries), and this one writes all of them in one.
+    late = _audit_records(m.crash())
+    assert [len(records) - len(before) for records in (live, late)] == [2, 1]
+    assert b"".join(payload[1:] for _, _, payload in late[len(before) :]) == b"".join(
+        payload[1:] for _, _, payload in live[len(before) :]
+    )
+
+
 def test_an_audit_of_format_2_is_refused_by_its_number() -> None:
     # Nobody reads a 2 as a 3 that happens to hold no definition: refused, as found.
     m = MemoryMedium()

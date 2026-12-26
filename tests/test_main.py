@@ -715,6 +715,51 @@ def test_verify_says_which_definition_is_beyond_retention_and_exits_0(
     assert contents(data) == before
 
 
+def test_verify_says_what_is_beyond_retention_before_what_is_quarantined(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+) -> None:
+    # What the log says of itself, then what the replay of the given checks found. Not by
+    # LSN: here the quarantine is the earlier of the two.
+    from gregoreo.facts.domain import SampleAppended
+    from gregoreo.facts.domain.checks import Check
+    from gregoreo.facts.domain.checks.definition import CheckRemoved
+
+    class Buggy(Check):
+        @override
+        def apply(self, entry: Recorded) -> None:
+            if isinstance(entry.event, SampleAppended) and entry.event.sample.value == 0.5:
+                raise ZeroDivisionError("bug in hot")
+            super().apply(entry)
+
+    with DiskMedium(data, base_of) as medium:
+        log, live = recovered(medium, 1), InForce()
+        [definition] = append_fact(log, (UP, AT))
+        for at in (AT, AT + 1):
+            assert log.roll(live.snapshot)
+            [applied] = append_fact(log, config_of(at=at))
+            live.met(applied)
+        delete_first(log, 0)
+        log.close()
+    with open_disk_store(data, [Buggy("hot", {"__name__": "temp"}, 0.9)]) as store:
+        failed = store.append({"__name__": "temp"}, 1, 0.5)
+    name, version = UP_IDENTITY.split("@")
+    with DiskMedium(data, base_of) as medium:
+        log = recovered(medium, 1 << 20)
+        [removal] = log.append(CheckRemoved(name, version, AT + 2), context=(definition.lsn,))
+        log.close()
+    assert failed is not None
+    assert failed < removal.lsn
+
+    assert main(["verify", "--data", str(data), "--config", str(config)]) == 0
+    out, _ = capsys.readouterr()
+    [configured] = load_config(config).checks
+    assert out.splitlines()[1:] == [
+        f"{UP_IDENTITY} removed at LSN {removal.lsn}: "
+        f"its definition at LSN {definition.lsn} is beyond retention",
+        f"{configured.identity} quarantined at LSN {failed}: ZeroDivisionError: bug in hot",
+    ]
+
+
 def test_verify_exits_65_naming_the_segment(capsys: pytest.CaptureFixture[str], data: Path) -> None:
     # A byte flipped in an older segment: a start passes it (name, form and
     # size are right), verify reads it.

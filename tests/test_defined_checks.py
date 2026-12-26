@@ -467,6 +467,16 @@ def test_at_the_limit_only_a_new_name_is_refused(full: DefinedChecks) -> None:
     refused(full, TooManyChecks, lambda: full.define(CPU_90, AT))
 
 
+def test_at_the_limit_bytes_no_check_is_built_from_are_refused_for_that(
+    full: DefinedChecks,
+) -> None:
+    """The answer says what is wrong with the request itself: told that there is no room, a
+    client would remove a check, send the same bytes again and only then learn of the rest."""
+    new = one_of_many(100_000)
+    refused(full, InvalidDefinition, lambda: full.define(new, AT))
+    refused(full, TooManyChecks, lambda: full.define(CPU_90, AT))  # there is no room either
+
+
 def test_a_removal_makes_room_for_one(full: DefinedChecks) -> None:
     removal, cited = full.remove("check_000000", FIRST_VERSION, AT)
     refused(full, TooManyChecks, lambda: full.define(CPU_90, AT))  # decided, not yet applied
@@ -511,6 +521,17 @@ def test_a_restored_aggregate_is_the_same_one() -> None:
     assert checks.remove("cpu_high", CPU_90_VERSION, AT)[1] == 300
     assert checks.apply(defined(CPU_80, 500)) == CPU_90_IDENTITY
     assert checks.apply(removed("up", UP_VERSION, 600, 400)) == UP_IDENTITY
+
+
+def test_a_restore_replaces_what_was_defined() -> None:
+    """A name of before that stayed would be in force here and in no log."""
+    checks = after(defined(UP, 100), defined(CPU_90, 200))
+    checks.restore({"cpu_high": defined(CPU_80, 300)})
+    assert checks.snapshot() == {"cpu_high": defined(CPU_80, 300)}
+    assert checks.state("up") is UNDEFINED
+    refused(checks, NotDefined, lambda: checks.remove("up", UP_VERSION, AT))
+    checks.restore({})
+    assert checks.snapshot() == {}
 
 
 def test_a_snapshot_is_by_name_in_ascending_order() -> None:

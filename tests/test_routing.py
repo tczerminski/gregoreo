@@ -14,6 +14,8 @@ from gregoreo.facts.domain import (
     Labels,
     Recorded,
     SampleAppended,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
     SeriesDefined,
     SeriesId,
 )
@@ -27,6 +29,7 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.base import AlertTransition
 from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
@@ -528,3 +531,21 @@ def test_a_removal_reaches_plain_projections_and_no_check() -> None:
     for untold in (observer, check, later_observer, later_check):
         assert sum(isinstance(entry.event, SampleAppended) for entry in untold.entries) == 1
         assert not any(isinstance(entry.event, CheckRemoved) for entry in untold.entries)
+
+
+@pytest.mark.parametrize("kind", [ScrapersConfigApplied, ScrapingLeaderChanged])
+def test_an_observer_subscribed_late_is_not_told_of_the_scrapers(kind: type[DomainEvent]) -> None:
+    # Live no observer is told who sends the samples, so its warm-up passes it by as well.
+    m = MemoryMedium()
+    plain, observer, check = Told(), ToldObserver(), ToldCheck("cpu")
+    later, later_observer, later_check = Told(), ToldObserver(), ToldCheck("later")
+    with open_memory_store(m, [plain, observer, check], scrapers=ScrapersConfig()) as store:
+        store.append({**CPU_A, "gregoreo_cluster": "eu", "__replica__": "a"}, 1, 1.0)
+        for projection in (later, later_observer, later_check):
+            store.subscribe(projection)
+        assert store.quarantined == ()
+    for told in (plain, later):
+        assert sum(isinstance(entry.event, kind) for entry in told.entries) == 1
+    for untold in (observer, check, later_observer, later_check):
+        assert sum(isinstance(entry.event, SampleAppended) for entry in untold.entries) == 1
+        assert not any(isinstance(entry.event, kind) for entry in untold.entries)
