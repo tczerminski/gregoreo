@@ -431,7 +431,7 @@ in.
 - **A check removed from config and added back is a new check.** If a
   config removes a check and a later config brings it back with no roll in
   between, the newest snapshot still holds the old object's section. It is
-  ignored: `CheckRemoved` closed that identity, and the memory would
+  ignored: `CheckClosing` closed that identity, and the memory would
   reach back across a time the check didn't exist. The returning check
   warms up from the hot tail, as any first-time add does.
 - **Subscribing the same identity again with no roll since restores the

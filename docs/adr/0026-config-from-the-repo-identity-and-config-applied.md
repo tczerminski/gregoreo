@@ -10,7 +10,9 @@
   `shard.json`); amended 2026-12-25 by
   [0085](0085-a-checks-definition-is-a-fact.md): the log holds each check's
   definition, which "Check definitions in ConfigApplied (or `CheckDefined`
-  events ...)" below had rejected
+  events ...)" below had rejected; amended 2026-12-26: the check-level
+  closing is named `CheckClosing` (it was `CheckRemoved`), for a redefined
+  check closes its old version's alerts too, and nothing is removed there
 - Date: 2026-12-10
 - Refines: [0006](0006-at-least-once-delivery.md) (what is owed after a
   config change), [0017](0017-delivered-is-a-domain-event.md) (Delivered is
@@ -57,7 +59,7 @@ taken from.
   like `Delivery.at`.
 - **At its LSN `L`:**
   - every identity that went gets **one check-level closing**,
-    `CheckRemoved(check, version, lsn=L)`: "`name@version` was removed,
+    `CheckClosing(check, version, lsn=L)`: "`name@version` was removed,
     close all its alerts". It names no series and no causing sample, and
     is sent always, whether or not anything is known to be open. It
     supersedes every earlier decision of the identity: what it still owed
@@ -138,7 +140,7 @@ taken from.
   crash with no durable Delivered. A decision still owed when its check
   was removed is never sent, whatever is configured later; the closing
   covers it (ADR 0027).
-- Receivers must handle `CheckRemoved` (close all alerts of the identity,
+- Receivers must handle `CheckClosing` (close all alerts of the identity,
   ignore it if none). A notifier written for transitions only has to
   learn one more type.
 - A removal closes even when nothing was open: one notification per
@@ -153,7 +155,7 @@ taken from.
   up again, and reconciled from what it told receivers.
 - **Note (open alerts of runtime subscriptions, ADR 0028):** a check added
   with `subscribe` whose FIRING went out (a durable `Delivered`) and that
-  is not configured at the next start used to get no `CheckRemoved` (it
+  is not configured at the next start used to get no `CheckClosing` (it
   was never in a ConfigApplied) and its alert stayed open. Now every
   identity with an alert known open (from `Delivered`, through OpenAlerts)
   that is not in the new set is closed too, at the LSN of a ConfigApplied

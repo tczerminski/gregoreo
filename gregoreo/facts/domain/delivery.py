@@ -14,7 +14,7 @@ today. The log has to record it when it happens.
 from dataclasses import dataclass
 from typing import Self
 
-from gregoreo.facts.domain.checks.base import Alert, CheckRemoved, Notification
+from gregoreo.facts.domain.checks.base import Alert, CheckClosing, Notification
 from gregoreo.facts.domain.events import ErrorValue
 from gregoreo.facts.domain.labels import Labels
 
@@ -46,7 +46,7 @@ class NotificationName:
 
     @classmethod
     def of(cls, notification: Notification) -> Self:
-        group = None if isinstance(notification, CheckRemoved) else notification.group
+        group = None if isinstance(notification, CheckClosing) else notification.group
         return cls(notification.check, notification.version, group, notification.lsn)
 
     @property
@@ -127,8 +127,8 @@ class Delivery:
 
     @classmethod
     def of(cls, notification: Notification, at: int, receipts: tuple[Receipt, ...]) -> Self:
-        # A removal closes every alert of its check, so it tells of each as OK.
-        state = Alert.State.OK if isinstance(notification, CheckRemoved) else notification.to_state
+        # A check closing is about every alert of its check, so it tells of each as OK.
+        state = Alert.State.OK if isinstance(notification, CheckClosing) else notification.to_state
         return cls(NotificationName.of(notification), state, at, receipts)
 
 

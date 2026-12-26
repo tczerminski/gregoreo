@@ -60,14 +60,14 @@ Each is a record of its own, synced, never split across records.
   whose `apply` raised), the cause, the error and the wall time.
 - `DeliveryFailing` names the notification that failed by its full identity
   (check, version, group, LSN) and has the error and the wall time.
-  `group` is None when the failing notification is a `CheckRemoved`
+  `group` is None when the failing notification is a `CheckClosing`
   closing, which has no group.
 - `DeliveryRestored` has the wall time.
 - **Only transitions are facts.** Failing starts, failing ends. A round that
   fails while delivery is already failing writes nothing; every failed
   attempt still goes to the log line. This is what stops a flood.
 - A quarantine is closed by the `ConfigApplied` that no longer lists its
-  identity. That fact exists already, and the same step's `CheckRemoved`
+  identity. That fact exists already, and the same step's `CheckClosing`
   closes the frozen alerts, now honestly, because the check is gone.
   A quarantined check's open alerts stay open and frozen until then: closing
   them would tell the on-call that something resolved when nothing did.
@@ -114,7 +114,7 @@ never appends**.
   delivery problem is open writes `DeliveryFailing` after the round's
   `Delivered`. A round that ends without a failure while one is open writes
   `DeliveryRestored`, also a round with nothing pending: after a restart,
-  owed decisions may have been superseded by a later `CheckRemoved`, so
+  owed decisions may have been superseded by a later `CheckClosing`, so
   pending can empty without anything being sent. The problem must still
   close.
 - **A fact reaches `Problems` at once, the other projections in LSN

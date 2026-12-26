@@ -220,7 +220,7 @@ class ShardView:
         """Fold one entry, read from the write at `offset` of audit.log."""
 
         def _name(identity: str) -> str:
-            # The store's own split (CheckRemoved from an identity): a version is a
+            # The store's own split (CheckClosing from an identity): a version is a
             # hash and holds no "@", a name may.
             return identity.rpartition("@")[0]
 

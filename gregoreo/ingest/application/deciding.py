@@ -31,7 +31,7 @@ from gregoreo.facts.domain.audit import Audited, DecidingSample
 from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
-    CheckRemoved,
+    CheckClosing,
     DecidingProjection,
     Notification,
 )
@@ -458,7 +458,7 @@ def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> 
         # By identity as a string, `check@version`, as the scanner ranks and as
         # the WAL orders a sample's decisions (decision_codec.CanonicalOrder).
         match event := audited.event:
-            case CheckRemoved():
+            case CheckClosing():
                 return (audited.lsn, 1, 0, f"{event.check}@{event.version}")
             case SeriesPhaseChanged():
                 sample = audited.sample

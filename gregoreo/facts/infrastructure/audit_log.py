@@ -78,7 +78,7 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks.base import (
     AlertTransition,
     Cause,
-    CheckRemoved,
+    CheckClosing,
 )
 from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
 from gregoreo.facts.infrastructure.audit_codec import (
@@ -124,8 +124,8 @@ def _transition(audited: Audited, t: AlertTransition) -> TransitionEntry:
     )
 
 
-def _check_removed(audited: Audited, removed: CheckRemoved) -> CheckRemovedEntry:
-    return CheckRemovedEntry(audited.lsn, removed.check, removed.version)
+def _check_removed(audited: Audited, closing: CheckClosing) -> CheckRemovedEntry:
+    return CheckRemovedEntry(audited.lsn, closing.check, closing.version)
 
 
 def _config(audited: Audited, event: ConfigApplied) -> ConfigEntry:
@@ -231,7 +231,7 @@ AUDITED: Mapping[type, _Encoder] = _from_rows(
     _row(AlertTransition, _transition),
     _row(SeriesPhaseChanged, phase_entry),
     _row(AlertChanged, alert_entry),
-    _row(CheckRemoved, _check_removed),
+    _row(CheckClosing, _check_removed),
     _row(ConfigApplied, _config),
     _row(SeriesDropped, _dropped),
     _row(RetentionForced, _retention),

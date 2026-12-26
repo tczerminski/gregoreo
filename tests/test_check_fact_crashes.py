@@ -17,7 +17,7 @@ import pytest
 
 from gregoreo.facts.domain import ConfigApplied
 from gregoreo.facts.domain.audit import Audited
-from gregoreo.facts.domain.checks import Alert, Check, CheckRemoved
+from gregoreo.facts.domain.checks import Alert, Check, CheckClosing
 from gregoreo.facts.domain.checks.base import AlertTransition
 from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -97,7 +97,7 @@ def _finished(medium: Medium) -> tuple[Any, ...]:
 
 
 def _closed(owed: Any) -> bool:
-    return any(isinstance(n, CheckRemoved) for n in owed)
+    return any(isinstance(n, CheckClosing) for n in owed)
 
 
 # --- a crash at every write of the log --------------------------------------------------------

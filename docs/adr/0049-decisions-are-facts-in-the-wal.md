@@ -95,7 +95,7 @@ Option 4.
     snapshot goes unseen.
   - **The way back from a quarantine.** There is no re-arm yet. Remove the
     check from the config and restart; add it back and restart. The first
-    `ConfigApplied` closes its alerts (`CheckRemoved`), the second adds it
+    `ConfigApplied` closes its alerts (`CheckClosing`), the second adds it
     as new: it warms up over the hot tail and its firing alerts are
     announced again. Its state before the hot tail is lost. A new
     definition (a changed parameter, or a new evaluation-semantics number)

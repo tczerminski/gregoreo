@@ -16,7 +16,7 @@ from gregoreo.facts.domain import (
     Recorded,
     SampleAppended,
 )
-from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, CheckRemoved, Notification
+from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, CheckClosing, Notification
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.series import Sample
@@ -432,7 +432,7 @@ def test_restored_is_written_by_a_start_with_nothing_owed() -> None:
 
 
 def test_a_failing_closing_names_no_group() -> None:
-    # A removed check's closing (CheckRemoved) is about every alert of it,
+    # A removed check's closing (CheckClosing) is about every alert of it,
     # so the fact's group is None, as in its name.
     medium = MemoryMedium()
     store = _store_on(medium, [cpu_high()], FlakyReceiver())
@@ -440,7 +440,7 @@ def test_a_failing_closing_names_no_group() -> None:
     medium = medium.crash()
     store = _store_on(medium, (), FlakyReceiver(down=True))  # the check goes
     [closing] = store.owed
-    assert isinstance(closing, CheckRemoved)
+    assert isinstance(closing, CheckClosing)
     [failed] = [f for f in _problem_facts(medium) if isinstance(f, DeliveryFailed)]
     assert (failed.check, failed.version, failed.group, failed.lsn) == (
         "cpu_high",

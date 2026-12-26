@@ -60,7 +60,7 @@ from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
     Check,
-    CheckRemoved,
+    CheckClosing,
     Samples,
     SeriesPhase,
     SeriesPhaseChanged,
@@ -147,7 +147,7 @@ def test_every_domain_event_type_is_audited_or_data(monkeypatch: pytest.MonkeyPa
     assert not {SeriesPhaseChanged, AlertChanged} & DATA_EVENTS
     assert CheckDefined in union
     assert CheckDefined in AUDITED
-    members = union | {AlertTransition, CheckRemoved}
+    members = union | {AlertTransition, CheckClosing}
     assert members <= set(AUDITED) | DATA_EVENTS
     assert set(AUDITED) | DATA_EVENTS == members
     assert not set(AUDITED) & DATA_EVENTS

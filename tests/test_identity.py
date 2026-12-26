@@ -3,7 +3,7 @@
 A changed check is a new check: its old identity (name@content hash) goes,
 a new one comes. `ConfigApplied` records every change of the set of
 identities, and its LSN is where the store closes all alerts of each
-identity that went (one CheckRemoved) and announces those of identities
+identity that went (one CheckClosing) and announces those of identities
 that came. Receivers are
 never left with an alert nobody will resolve.
 """
@@ -27,7 +27,7 @@ from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
     Check,
-    CheckRemoved,
+    CheckClosing,
     Duration,
     Notification,
     Samples,
@@ -97,7 +97,7 @@ def configs(m: MemoryMedium) -> list[Recorded[ConfigApplied]]:
 
 
 def what(n: Notification) -> tuple[Any, ...]:
-    if isinstance(n, CheckRemoved):
+    if isinstance(n, CheckClosing):
         return (n.check, REMOVED)
     return (n.check, n.from_state, n.to_state)
 
@@ -113,7 +113,7 @@ def test_removing_a_check_closes_all_its_alerts_once() -> None:
         pass
     # One closing for the check, naming no series: "close all of cpu_high@v".
     [applied] = configs(m)[1:]
-    assert n.sent == [CheckRemoved("cpu_high", cpu_high().version, applied.lsn)]
+    assert n.sent == [CheckClosing("cpu_high", cpu_high().version, applied.lsn)]
 
 
 def test_changing_a_check_closes_the_old_identity_and_announces_the_new() -> None:
@@ -124,7 +124,7 @@ def test_changing_a_check_closes_the_old_identity_and_announces_the_new() -> Non
     with delivering(open_memory_store(m, [cpu_high(0.8)]), n):
         pass
     old, new = n.sent
-    assert old == CheckRemoved("cpu_high", cpu_high(0.9).version, configs(m)[1].lsn)
+    assert old == CheckClosing("cpu_high", cpu_high(0.9).version, configs(m)[1].lsn)
     assert isinstance(new, AlertTransition)
     assert what(new) == ("cpu_high", OK, FIRING)
     assert new.lsn == old.lsn
@@ -193,9 +193,9 @@ def test_a_historical_closing_is_the_same_whatever_is_configured_now() -> None:
     # config, the removal at L1 is the closing the live run owed.
     for now in ([cpu_high()], [], [mem_high()], [cpu_high(0.8)]):
         m, _, live = _removed_while_down()
-        [closing] = [t for t in live if isinstance(t, CheckRemoved)]
+        [closing] = [t for t in live if isinstance(t, CheckClosing)]
         with delivering(open_memory_store(m, now), RecordingReceiver(down=True)) as s:
-            replayed = [t for t in s.owed if isinstance(t, CheckRemoved)]
+            replayed = [t for t in s.owed if isinstance(t, CheckClosing)]
         assert replayed[0] == closing, now
 
 
@@ -239,8 +239,8 @@ def test_a_check_that_came_and_went_is_closed_once_per_identity() -> None:
         pass
     last = configs(m)[-1].lsn
     assert n.sent == [
-        CheckRemoved("cpu_high", cpu_high(0.8).version, last),
-        CheckRemoved("mem_high", mem_high().version, last),
+        CheckClosing("cpu_high", cpu_high(0.8).version, last),
+        CheckClosing("mem_high", mem_high().version, last),
     ]
 
 
@@ -519,10 +519,10 @@ def test_every_write_failure_during_a_config_change_loses_and_invents_nothing() 
         samples = [r.lsn for r in log if isinstance(r.event, SampleAppended)]
 
         # Only what is expected, where it is expected.
-        kinds = {(t.version, REMOVED if isinstance(t, CheckRemoved) else t.to_state) for t in heard}
+        kinds = {(t.version, REMOVED if isinstance(t, CheckClosing) else t.to_state) for t in heard}
         assert kinds <= {(old.version, FIRING), (old.version, REMOVED), (new.version, FIRING)}
         for t in heard:
-            if isinstance(t, CheckRemoved) or t.version == new.version:
+            if isinstance(t, CheckClosing) or t.version == new.version:
                 assert t.lsn in at_config  # a closing or an announcement
             else:
                 assert t.lsn in samples  # the old check's own decision
@@ -536,7 +536,7 @@ def test_every_write_failure_during_a_config_change_loses_and_invents_nothing() 
         else:
             assert new.version not in last
         if any(old.identity in r.event.identities for r in applied):
-            assert last[old.version] == CheckRemoved("cpu_high", old.version, applied[-1].lsn)
+            assert last[old.version] == CheckClosing("cpu_high", old.version, applied[-1].lsn)
         else:
             assert old.version not in last
 

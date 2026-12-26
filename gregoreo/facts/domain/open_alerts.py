@@ -57,7 +57,7 @@ class OpenAlerts:
 
     def __init__(self) -> None:
         self._decided: dict[str, dict[Labels, _Decided]] = {}
-        # identity -> LSN of its last check-level closing (CheckRemoved):
+        # identity -> LSN of its last check-level closing (CheckClosing):
         # every decision up to it is closed, whichever arrives later.
         self._closed: dict[str, int] = {}
 

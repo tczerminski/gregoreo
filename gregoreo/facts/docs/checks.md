@@ -457,7 +457,7 @@ and sends **one** closing for the whole check:
 ```
 log (LSN →)    ──S────S────S────────────────C─────────
 alert           ──────●━━━━━━━━━━━━━━━━━━━━━○─────────
-notified              FIRING                CheckRemoved(cpu_high@3f2a…, lsn=C)
+notified              FIRING                CheckClosing(cpu_high@3f2a…, lsn=C)
 ```
 
 A check added while the store runs (`subscribe`) is in no config. If it
@@ -467,7 +467,7 @@ closed the same way, at a `ConfigApplied` written for that. A FIRING sent
 just before a crash, whose `Delivered` never became durable, leaves no
 trace of having been sent: that alert is not closed (ADR 0028).
 
-`CheckRemoved` names no series and no group: "close everything you hold
+`CheckClosing` names no series and no group: "close everything you hold
 open for this identity". gregoreo can't list what was open (the check and
 its matcher are gone, and a FIRING sent just before a crash may have no
 durable `Delivered`), so receivers close what they hold and **ignore a
@@ -479,7 +479,7 @@ happening reads downstream as close + fire:
 
 ```
 log (LSN →)       ──S────S────────────C─────────────
-cpu_high@3f2a…     ──────●━━━━━━━━━━━━○──────────────   CheckRemoved at C
+cpu_high@3f2a…     ──────●━━━━━━━━━━━━○──────────────   CheckClosing at C
 cpu_high@9b1c…     ───────────────────●━━━━━━━━━━━━━━   FIRING at C (announced
                                                          where warm-up ended)
 ```
@@ -538,13 +538,13 @@ receiver             FIRING (L20)                    FIRING (L20) → duplicate,
 ```
 
 Every notification carries its key: (check, version, group, lsn) for an
-alert's FIRING or OK, (check, version, lsn) for a `CheckRemoved`. The same
+alert's FIRING or OK, (check, version, lsn) for a `CheckClosing`. The same
 key means the same decision; receivers deduplicate by it.
 
 ## What a receiver must handle
 
 - The same notification more than once (same key).
-- A `CheckRemoved` for an identity it holds nothing for.
+- A `CheckClosing` for an identity it holds nothing for.
 - An OK for an alert whose FIRING it never saw (the FIRING was sent before
   a crash that lost the receiver's state, for example).
 - An OK with `cause = series_dropped`: the alert closed because its last

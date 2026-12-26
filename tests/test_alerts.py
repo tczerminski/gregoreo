@@ -31,7 +31,7 @@ from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
     Check,
-    CheckRemoved,
+    CheckClosing,
     Duration,
 )
 from gregoreo.facts.domain.checks.base import Notification
@@ -300,15 +300,15 @@ def test_changing_independent_by_is_a_new_identity() -> None:
     new = cpu_high(independent_by=["cluster"])
     with delivering(open_memory_store(m.crash(), [new]), receiver) as store:
         pass
-    removed, *announced = receiver.sent
-    assert removed == CheckRemoved("cpu_high", old.version, removed.lsn)
+    closing, *announced = receiver.sent
+    assert closing == CheckClosing("cpu_high", old.version, closing.lsn)
     # One closing for the old alert, then one FIRING per group of the new
     # identity, at the ConfigApplied's LSN. No sample decided them: no value.
     assert [(dict(n.group.pairs), n.from_state, n.to_state) for n in announced] == [
         ({"cluster": "x"}, OK, FIRING),
         ({"cluster": "y"}, OK, FIRING),
     ]
-    assert {n.lsn for n in announced} == {removed.lsn}
+    assert {n.lsn for n in announced} == {closing.lsn}
     assert [(n.version, n.value, n.timestamp) for n in announced] == [
         (new.version, None, 10_000)
     ] * 2
@@ -382,7 +382,7 @@ def test_a_subscribed_check_left_open_is_closed_when_not_configured() -> None:
         config = [r for r in log_of(store).replay(0) if holds(r, ConfigApplied)]
     assert len(config) == 2
     assert config[0].event.identities == config[1].event.identities
-    assert receiver.sent == [CheckRemoved("hot", hot.version, config[1].lsn)]
+    assert receiver.sent == [CheckClosing("hot", hot.version, config[1].lsn)]
     # Closed: the next start owes and writes nothing more.
     receiver = Recorder()
     with open_test_store(m.crash(), [cpu_high()], receiver) as store:

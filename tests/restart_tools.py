@@ -27,7 +27,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import (
     Alert,
     Check,
-    CheckRemoved,
+    CheckClosing,
     Duration,
     Notification,
     Samples,
@@ -127,7 +127,7 @@ def refuses(
 
 def key(n: Notification | Delivery) -> tuple[Any, ...]:
     """(check, version, group, LSN, state) of a notification or of a Delivery of one."""
-    if isinstance(n, CheckRemoved):
+    if isinstance(n, CheckClosing):
         return (n.check, n.version, None, n.lsn, Alert.State.OK)
     if isinstance(n, Delivery):
         return (n.name.check, n.name.version, n.name.group, n.name.lsn, n.state)

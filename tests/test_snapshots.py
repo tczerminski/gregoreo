@@ -39,7 +39,7 @@ from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
     Check,
-    CheckRemoved,
+    CheckClosing,
     Duration,
     MalformedState,
     Samples,
@@ -1090,12 +1090,12 @@ def test_a_closing_supersedes_owed_decisions_held_in_a_snapshot() -> None:
     ]
     with restart_tools.open_restarted_store(m, [], restart_tools.down()) as s:
         [closing] = s.owed
-        assert isinstance(closing, CheckRemoved)
+        assert isinstance(closing, CheckClosing)
     m = m.crash()
     subject, replayed = _both(m, hot)
     assert subject == replayed
     owed = subject[0]
-    assert [p[0] for p in owed] == ["CheckRemoved", "AlertTransition"]
+    assert [p[0] for p in owed] == ["CheckClosing", "AlertTransition"]
     assert fired not in [p[6] for p in owed if p[0] == "AlertTransition"]  # its LSN
 
 
@@ -1711,7 +1711,7 @@ def test_the_state_machine_closes_a_subscribed_check_on_both_paths() -> None:
     machine.the_same()
     for receiver in machine.receivers:
         # flap leaves with config 0 too; sub was in no config at all.
-        assert [n.check for n in receiver.sent if isinstance(n, CheckRemoved)] == ["flap", "sub"]
+        assert [n.check for n in receiver.sent if isinstance(n, CheckClosing)] == ["flap", "sub"]
     machine.teardown()
 
 
@@ -1748,7 +1748,7 @@ def test_the_state_machine_splits_alerts_by_host_on_both_paths() -> None:
     machine.restart(5)
     machine.the_same()
     for receiver in machine.receivers:
-        hot = [n for n in receiver.sent if not isinstance(n, CheckRemoved) and n.check == "hot"]
+        hot = [n for n in receiver.sent if not isinstance(n, CheckClosing) and n.check == "hot"]
         assert [(dict(n.group.pairs), n.to_state) for n in hot] == [
             ({"host": "h0"}, Alert.State.FIRING),
             ({"host": "h0"}, Alert.State.OK),

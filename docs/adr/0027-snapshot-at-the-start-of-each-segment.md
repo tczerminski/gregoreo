@@ -95,7 +95,7 @@ finds belong together.
   - only decisions of identities applied at the snapshot's LSN stay owed
     (replay keeps nothing else; so a `subscribe`d check owes nothing across
     a restart on either path);
-  - a `CheckRemoved` supersedes every earlier decision of its identity:
+  - a `CheckClosing` supersedes every earlier decision of its identity:
     what it owed is dropped, not sent before the closing (revises ADR
     0026). A full replay rebuilds owed decisions of every check configured
     today, a snapshot of those configured then; dropping them on both

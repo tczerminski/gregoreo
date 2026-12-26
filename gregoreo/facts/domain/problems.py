@@ -132,7 +132,7 @@ class Problems:
         elif isinstance(entry.event, ConfigApplied):
             # The quarantine of an identity the config no longer runs is
             # over: the check is gone. Its quarantined alerts are closed by
-            # the same config's CheckRemoved, so no closing fact of its
+            # the same config's CheckClosing, so no closing fact of its
             # own is needed (docs/adr/0038).
             kept = set(entry.event.identities)
             self._open = {

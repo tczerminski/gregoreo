@@ -109,7 +109,7 @@ root [gotchas](../../../docs/gotchas.md).
 
 - **You might expect:** re-adding a check with the same identity resumes where
   it left off.
-- **What happens:** removing it closes the identity (`CheckRemoved`). Added back,
+- **What happens:** removing it closes the identity (`CheckClosing`). Added back,
   it starts fresh and warms up from the hot tail, even if the newest snapshot
   still holds the memory of the old one.
 - **Why:** that memory would reach back across a period when the check didn't
@@ -282,7 +282,7 @@ root [gotchas](../../../docs/gotchas.md).
   roll nothing can see it. A check that was quarantined stays so when the
   fixed release starts: there is no re-arm. The way back is to remove it
   from the config and restart, then add it back and restart. Its alerts
-  are closed by `CheckRemoved`, it warms up over the hot tail as a new
+  are closed by `CheckClosing`, it warms up over the hot tail as a new
   check, and its firing alerts are announced again.
 - **Why:** a start trusts the snapshot and replays the hot tail (ADR
   0042); the comparison runs where replay runs. The release test is the
@@ -298,7 +298,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **What happens:** `"semantics"` is part of every check's
   definition, so a bump gives every check a new identity. The start's
   `ConfigApplied` removes the old ones (their alerts closed by
-  `CheckRemoved`) and adds the new: each warms up over the hot tail, and
+  `CheckClosing`) and adds the new: each warms up over the hot tail, and
   its firing alerts are announced again. Nothing is quarantined.
 - **Why:** the other way, every check would meet its own recorded
   decisions, decided by the old code, and be quarantined for a

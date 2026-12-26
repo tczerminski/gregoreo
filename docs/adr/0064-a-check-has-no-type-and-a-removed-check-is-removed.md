@@ -20,7 +20,7 @@ one gap in the model showed up too.
   can never be taken (`board.py`, `marbles.py`). On screen, "threshold
   check" suggests there are other kinds.
 - **"dead" and "removed".** `removed` is said of an identity, a version
-  that a config dropped (`CheckRemoved`). `dead` is said of a name: no
+  that a config dropped (`CheckClosing`). `dead` is said of a name: no
   version of it runs any more. An operator sees one event, a check
   taken away, under two words. "dead" also reads as a failure, when it
   was a deliberate removal.

@@ -30,7 +30,7 @@ from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     TransitionEntry,
 )
-from gregoreo.facts.domain.checks import Alert, AlertTransition, Cause, CheckRemoved
+from gregoreo.facts.domain.checks import Alert, AlertTransition, Cause, CheckClosing
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.owed import NotOwed, Owed, audited
 from tests.audit_entries import (
@@ -95,7 +95,7 @@ def test_the_name_of_an_alert_s_transition_and_of_a_removed_check_s_closing() ->
     assert NotificationName.of(fired) == NotificationName("cpu", "a1", A, 10)
     everywhere = dataclasses.replace(fired, group=EMPTY)
     assert NotificationName.of(everywhere) == NotificationName("cpu", "a1", EMPTY, 10)
-    gone = CheckRemoved("cpu", "a1", 40)
+    gone = CheckClosing("cpu", "a1", 40)
     assert NotificationName.of(gone) == NotificationName("cpu", "a1", None, 40)
 
 

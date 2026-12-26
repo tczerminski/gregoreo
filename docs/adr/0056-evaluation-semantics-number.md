@@ -89,7 +89,7 @@ Option 3.
 
 - A bumped release starts with every threshold check as a new identity.
   The `ConfigApplied` of that start removes each old identity (its alerts
-  closed by `CheckRemoved`) and adds the new one: it warms up over the hot
+  closed by `CheckClosing`) and adds the new one: it warms up over the hot
   tail and its firing alerts are announced again. Nothing is quarantined,
   and nothing shows in the problems. Cost: every check's state before the
   hot tail is lost, and receivers hear every firing alert again, once.

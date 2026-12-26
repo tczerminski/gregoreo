@@ -203,7 +203,7 @@ _DELIVERY = struct.Struct("<BBBQq")
 # The first LSN refused in a delivery. A snapshot keeps an open alert's LSN as an
 # i64: a delivery naming a higher one would be taken, and then no segment would roll.
 _LSN_END = 2**63
-_ALERT, _CHECK_REMOVED = 0, 1
+_ALERT, _CHECK_CLOSING = 0, 1
 _U16 = struct.Struct("<H")
 _U32 = struct.Struct("<I")
 # CONFIG_APPLIED payload: SHA, then AT|COUNT, then COUNT identities; strings
@@ -249,7 +249,7 @@ _QUARANTINE_HEAD = struct.Struct("<qQB")
 _CAUSE = struct.Struct("<QdQ")
 # DELIVERY_FAILED payload: AT i64 | LSN u64 | KIND u8, then CHECK, VERSION,
 # for KIND 0 the GROUP (encode_labels), then the error. KIND as ABOUT in a
-# delivery (_ALERT, _CHECK_REMOVED): 0 a notification about one alert, 1 a
+# delivery (_ALERT, _CHECK_CLOSING): 0 a notification about one alert, 1 a
 # removed check's closing, which has no group (DeliveryFailed.group None).
 # A kind byte rather than an empty group meaning "none", for the reason a
 # delivery has ABOUT: the empty group is a real one (a check without
@@ -436,7 +436,7 @@ def _encode_delivery(delivery: Delivery) -> bytes:
         raise ValueError(f"delivery can't be encoded: LSN {name.lsn}")
     try:
         head = _DELIVERY.pack(
-            _ALERT if name.group is not None else _CHECK_REMOVED,
+            _ALERT if name.group is not None else _CHECK_CLOSING,
             delivery.last,
             _STATE_CODE[delivery.state],
             name.lsn,
@@ -524,7 +524,7 @@ def decode_delivered(payload: bytes) -> Delivered:
         if pos + _DELIVERY.size > len(payload):
             raise WALCorrupted("truncated delivery")
         about, last, code, lsn, at = _DELIVERY.unpack_from(payload, pos)
-        if about not in (_ALERT, _CHECK_REMOVED):
+        if about not in (_ALERT, _CHECK_CLOSING):
             raise WALCorrupted(f"unknown delivery ABOUT {about}")
         if last > 1:
             raise WALCorrupted(f"bad delivery flag LAST {last}")
@@ -795,7 +795,7 @@ def decode_quarantine_at(lsn: int, payload: bytes) -> CheckQuarantined:
 
 def encode_delivery_failed(event: DeliveryFailed) -> bytes:
     """A DELIVERY_FAILED payload; ValueError, before anything is written, if it can't be one."""
-    kind = _CHECK_REMOVED if event.group is None else _ALERT
+    kind = _CHECK_CLOSING if event.group is None else _ALERT
     try:
         head = _FAILED_HEAD.pack(event.at, event.lsn, kind)
     except struct.error as error:
@@ -817,7 +817,7 @@ def decode_delivery_failed(payload: bytes) -> DeliveryFailed:
     if len(payload) < _FAILED_HEAD.size:
         raise WALCorrupted("truncated delivery failed record")
     at, lsn, kind = _FAILED_HEAD.unpack_from(payload)
-    if kind not in (_ALERT, _CHECK_REMOVED):
+    if kind not in (_ALERT, _CHECK_CLOSING):
         raise WALCorrupted(f"bad delivery failed kind {kind}")
     check, pos = decode_str(payload, _FAILED_HEAD.size)
     version, pos = decode_str(payload, pos)

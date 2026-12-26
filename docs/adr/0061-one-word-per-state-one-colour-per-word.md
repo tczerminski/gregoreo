@@ -71,7 +71,7 @@ values), on one of three axes:
 |---|---|---|
 | series phase | `ok`, `pending`, `firing`, `resolving` | `ThresholdPhase` |
 | alert and episode | `ok`, `firing` (an alert is never pending); a closed episode `closed` with its cause | `CheckState`, `closed_by` |
-| check | `live`, `quarantined`, `dead`, and `removed` for a version | `Section`, `CheckRemoved` |
+| check | `live`, `quarantined`, `dead`, and `removed` for a version | `Section`, `CheckClosing` |
 
 - An alert of a quarantined check is `firing`, and its `quarantined`
   badge stands beside the check's name, never beside the alert's state:

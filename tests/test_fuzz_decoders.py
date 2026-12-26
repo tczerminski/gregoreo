@@ -78,7 +78,7 @@ from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
     Check,
-    CheckRemoved,
+    CheckClosing,
     Duration,
     MalformedState,
     Notification,
@@ -1570,7 +1570,7 @@ _ALERTS = _ALERT_STATES.flatmap(
         )
     )
 )
-_REMOVALS = st.builds(CheckRemoved, _TEXT, _TEXT, _I64)
+_CHECK_CLOSINGS = st.builds(CheckClosing, _TEXT, _TEXT, _I64)
 
 
 @st.composite
@@ -1722,7 +1722,7 @@ def _owed(draw: st.DrawFn, below: int) -> tuple[Notification, ...]:
     if below < 1:
         return ()
     lsns = st.integers(0, below - 1) | st.integers(max(0, below - 3), below - 1)
-    drawn = draw(st.lists(st.tuples(_ALERTS | _REMOVALS, lsns), max_size=4))
+    drawn = draw(st.lists(st.tuples(_ALERTS | _CHECK_CLOSINGS, lsns), max_size=4))
     owed = [dataclasses.replace(one, lsn=lsn) for one, lsn in drawn]
     by_order = {NotificationName.of(one).order: one for one in owed}
     return tuple(by_order[order] for order in sorted(by_order))
@@ -1947,7 +1947,7 @@ def _owed_section(draw: st.DrawFn) -> tuple[int, bytes]:
     notifications near that LSN, in any order, one maybe twice, their count maybe wrong,
     then maybe a byte flipped or the section cut."""
     lsn = draw(st.integers(1, 6))
-    drawn = draw(st.lists(st.tuples(_ALERTS | _REMOVALS, st.integers(0, lsn)), max_size=3))
+    drawn = draw(st.lists(st.tuples(_ALERTS | _CHECK_CLOSINGS, st.integers(0, lsn)), max_size=3))
     owed = [dataclasses.replace(one, lsn=at) for one, at in drawn]
     if owed and draw(st.integers(0, 4)) == 0:
         owed.append(draw(st.sampled_from(owed)))
@@ -1964,7 +1964,7 @@ def _owed_section(draw: st.DrawFn) -> tuple[int, bytes]:
             data[draw(st.integers(0, len(data) - 1))] ^= draw(st.integers(1, 255))
         case 1:
             del data[draw(st.integers(0, len(data) - 1)) :]
-        case 2 | 3 | 4 if owed and isinstance(owed[-1], CheckRemoved):  # its LSN is its last field
+        case 2 | 3 | 4 if owed and isinstance(owed[-1], CheckClosing):  # its LSN is its last field
             data[-8:] = struct.pack("<Q", draw(st.sampled_from([2**63, 2**64 - 1])))
         case _:
             pass  # left whole

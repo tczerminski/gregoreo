@@ -49,7 +49,7 @@ from gregoreo.facts.domain.checks.base import (
     Alert,
     AlertTransition,
     Cause,
-    CheckRemoved,
+    CheckClosing,
     Notification,
 )
 from gregoreo.facts.domain.checks.kinds import CAUSE_CODE, CODE_CAUSE
@@ -128,7 +128,7 @@ _LAST_SEEN = struct.Struct("<Q")
 _DECIDED = struct.Struct("<qB")  # LSN|STATE (after the identity and the group)
 # KIND, CHECK, VERSION, then for an alert's decision: GROUP (labels), then
 # FROM|TO|CAUSE|LSN|TIMESTAMP|SERIES_ID|HAS_VALUE|VALUE, then the series'
-# LABELS; for a removal just LSN. CAUSE is CAUSE_CODE's (checks/base.py).
+# LABELS; for a check closing just LSN. CAUSE is CAUSE_CODE's (checks/base.py).
 # Decisions of CONFIG (an announcement) and SERIES_DROPPED (a closing by a
 # drop, docs/adr/0030) carry no value: HAS_VALUE 0 and VALUE 0.0, one
 # encoding, as SeriesState's optional fields are.
@@ -162,7 +162,7 @@ _NO_HASH = bytes(32)
 # identity: LSN u64 (of its record) | LENGTH u32, then the payload its CHECK_DEFINED
 # record holds, as a problem's fact is held. The identity is read from the definition.
 _DEFINITION = struct.Struct("<QI")
-_ALERT_KIND, _REMOVED_KIND = 0, 1
+_ALERT_KIND, _CLOSING_KIND = 0, 1
 _ZERO = struct.pack("<d", 0.0)
 
 
@@ -230,10 +230,10 @@ def encode(snapshot: Snapshot) -> list[bytes]:
                         encode_labels(n.labels),
                     )
                 )
-            case CheckRemoved():
+            case CheckClosing():
                 return b"".join(
                     (
-                        _FLAG.pack(_REMOVED_KIND),
+                        _FLAG.pack(_CLOSING_KIND),
                         encode_str(n.check),
                         encode_str(n.version),
                         _I64.pack(n.lsn),
@@ -351,8 +351,8 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     def _decode_notification() -> Notification:
         (kind,) = r.unpack(_FLAG)
         check, version = r.string(), r.string()
-        if kind == _REMOVED_KIND:
-            return CheckRemoved(check, version, r.unpack(_I64)[0])
+        if kind == _CLOSING_KIND:
+            return CheckClosing(check, version, r.unpack(_I64)[0])
         if kind != _ALERT_KIND:
             raise WALCorrupted(f"unknown notification kind {kind}")
         group = r.labels()

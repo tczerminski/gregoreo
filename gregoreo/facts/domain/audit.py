@@ -18,7 +18,7 @@ delivers them: per check identity, its series' lifecycle edges
 import math
 from dataclasses import dataclass, field
 
-from gregoreo.facts.domain.checks.base import Alert, AlertTransition, Cause, CheckRemoved
+from gregoreo.facts.domain.checks.base import Alert, AlertTransition, Cause, CheckClosing
 from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window, check_window, edge_of
 from gregoreo.facts.domain.delivery import Delivered
@@ -83,7 +83,7 @@ class Audited:
     """
 
     lsn: int
-    event: DomainEvent | AlertTransition | CheckRemoved
+    event: DomainEvent | AlertTransition | CheckClosing
     labels: tuple[Labels, ...] = ()
     drop: SeriesDropped | None = field(default=None)
     sample: DecidingSample | None = field(default=None)
@@ -201,7 +201,7 @@ class PhaseEntry:
 
 @dataclass(frozen=True, slots=True)
 class CheckRemovedEntry:
-    """A removed check's closing of all its alerts (CheckRemoved), at its config's LSN."""
+    """A removed check's closing of all its alerts (CheckClosing), at its config's LSN."""
 
     lsn: int
     check: str

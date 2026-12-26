@@ -30,7 +30,7 @@ from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
     Check,
-    CheckRemoved,
+    CheckClosing,
     Duration,
     Samples,
     SeriesPhase,
@@ -416,7 +416,7 @@ def _snapshot(**kw: Any) -> Snapshot:
         lsn=4096,
         checks={"a@v1": b"\x01\x02", "b@v1": b""},
         owed=(
-            CheckRemoved("gone", "v0", 50),
+            CheckClosing("gone", "v0", 50),
             _transition("a", "v1", 1, 100, FIRING),
             _transition("a", "v1", 2, 110, OK, Labels.of({"é": "ü", "x": ""})),
         ),
@@ -1123,12 +1123,12 @@ def test_what_is_owed_is_written_in_the_order_it_is_sent_in() -> None:
     snapshot = snapshot_codec.decode(payloads)
     assert [(type(n), n.lsn, n.check) for n in snapshot.owed] == [
         (AlertTransition, 3, "z"),
-        (CheckRemoved, 4, "x"),
-        (CheckRemoved, 4, "y"),
+        (CheckClosing, 4, "x"),
+        (CheckClosing, 4, "y"),
         (AlertTransition, 4, "a"),
         (AlertTransition, 4, "a"),
         (AlertTransition, 4, "b"),
-        (CheckRemoved, 5, "a"),
+        (CheckClosing, 5, "a"),
     ]
     assert snapshot_codec.encode(snapshot) == payloads
     # Any two beside each other the other way round: two orders would be two encodings

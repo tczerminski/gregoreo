@@ -10,13 +10,13 @@ tables:
   pending); an open episode shows its alert's state, a closed one `closed`
   and its cause;
 - check: the `ShardView` sections (live, quarantined, dead) and a removed
-  version (`CheckRemoved`).
+  version (`CheckClosing`).
 
 A closed episode's cause is the word of the decision that closed it, the
 `Cause` value the fact sentences already show in brackets ("firing → ok
 (series_dropped)"), so a cause reads the same on a badge and in a fact:
 `closed_by` `sample` reads `sample`, `drop` reads `series_dropped`, and
-`removed` reads `removed` (the glossary's `CheckRemoved`). Not "recovered",
+`removed` reads `removed` (as the glossary's check state does). Not "recovered",
 which the glossary already uses for a store's recovery.
 
 "frozen" and "resolved" were the pages' own words, in no enum and no
@@ -48,7 +48,7 @@ from typing import Any, get_args
 import pytest
 
 from gregoreo.facts.domain.checks import SeriesPhase
-from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.checks.base import Alert, Cause, Notification
 from gregoreo.facts.domain.checks.check import Check
 from gregoreo.query.adapters.http.static_files import DIRECTORY
 from gregoreo.query.application.live_shard import LiveShard
@@ -74,7 +74,7 @@ EPISODE_CLOSED = "closed"
 CHECK_STATES = frozenset(get_args(Check.State.__value__))
 """The check's own states: the marker beside a check's name says one."""
 CHECK_AXIS = CHECK_STATES | {"removed"}
-"""The check's sections in the view, and a removed version (`CheckRemoved`)."""
+"""The check's sections in the view, and a removed version (`CheckClosing`)."""
 ALLOWED = PHASES | ALERT_STATES | {EPISODE_CLOSED} | CHECK_AXIS
 """Every value a badge, a state class or a strip segment may carry."""
 
@@ -400,6 +400,16 @@ def test_no_name_in_the_code_says_frozen() -> None:
                 if "frozen" in identifier_words(name)
             )
     assert found == [], found
+
+
+def test_no_notification_is_named_check_removed() -> None:
+    """The notification that closes a check's alerts is a check closing
+    (`CheckClosing`): a redefined check raises one for its old version, and
+    nothing is removed there. `CheckRemoved` would say a check was taken
+    away, which is a fact's name (past tense), not a notification's."""
+    names = {kind.__name__ for kind in get_args(Notification.__value__)}
+    assert "CheckRemoved" not in names, names
+    assert "CheckClosing" in names, names
 
 
 QUARANTINE_ICON = "circle-pause"

@@ -46,7 +46,7 @@ tests/test_alerts.py.
   snapshot holds no extra section: `restore()` counts again.
 - **Notification key** `(check, version, group, lsn)`: lsn is the sample
   that changed the alert; `series_id`, `labels`, `value` are that sample,
-  as context. `CheckRemoved` keeps `(check, version, lsn)`. Pending order
+  as context. `CheckClosing` keeps `(check, version, lsn)`. Pending order
   is (lsn, closings first, identity, group).
 - **Announcements** of a new identity: one per group whose state differs
   from what receivers were told (FIRING if any series of the group fires
@@ -55,7 +55,7 @@ tests/test_alerts.py.
   to itself). `series_id`/`labels` name a series of the group in that
   state (the lowest-numbered one), `timestamp` its newest sample time.
 - **Delivery and OpenAlerts per alert.** A `Delivery` names the group
-  (`None` for a `CheckRemoved`) instead of a series; the `DELIVERED`
+  (`None` for a `CheckClosing`) instead of a series; the `DELIVERED`
   record writes KIND|LSN|STATE|AT and, for an alert, the group's labels
   (u32 count, u16 strings, one labels format shared with the snapshot).
   OpenAlerts is keyed (identity, group). The snapshot's open alerts and
@@ -66,7 +66,7 @@ tests/test_alerts.py.
   applies; checks ignore `Delivered` anyway.
 - **Runtime-subscribed checks are closed** (fold-in to ADR 0026): an
   identity with an alert known open (from `Delivered`) that is not in the
-  new applied set gets a `CheckRemoved` at the next start, at a
+  new applied set gets a `CheckClosing` at the next start, at a
   ConfigApplied written for it even if the set is unchanged. The window
   it leaves: a runtime check's FIRING sent just before a crash, with no
   durable `Delivered`, is known nowhere (a subscribed check's decisions
@@ -106,7 +106,7 @@ tests/test_alerts.py.
   not two per series. Users who want separate alerts list labels in
   `independent_by` or define separate checks.
 - Receivers deduplicate by `(check, version, group, lsn)`, and must still
-  handle a duplicate, a `CheckRemoved` for an identity they hold nothing
+  handle a duplicate, a `CheckClosing` for an identity they hold nothing
   for, and an OK for an alert whose FIRING they never saw: notifications
   are idempotent statements of state.
 - Changing `independent_by` is a new identity: the old alert is closed

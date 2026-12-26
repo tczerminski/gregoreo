@@ -34,7 +34,7 @@ from gregoreo.facts.domain.checks import (
     Alert,
     AlertTransition,
     Check,
-    CheckRemoved,
+    CheckClosing,
     Notification,
     SeriesPhase,
     SeriesPhaseChanged,
@@ -434,7 +434,7 @@ def test_a_config_without_the_identity_closes_the_quarantine_problem() -> None:
     assert store.problems() == ()
     # Its frozen alert is closed by the same config, honestly now: the check is gone.
     [config] = [r for r in _events(medium) if isinstance(r.event, ConfigApplied)][-1:]
-    assert CheckRemoved("buggy", BuggyCheck().version, config.lsn) in receiver.sent
+    assert CheckClosing("buggy", BuggyCheck().version, config.lsn) in receiver.sent
 
 
 def test_a_config_keeping_the_identity_keeps_the_problem() -> None:

@@ -40,7 +40,7 @@ The decisions:
 - **A separate file, `audit.log`, on the log's medium**, compact and
   append-only. The only stateful file this project adds.
 - **Every domain event except raw data.** In: decisions (`AlertTransition`)
-  with what decided them, `CheckRemoved`, `ConfigApplied`, `SeriesDropped`,
+  with what decided them, `CheckClosing`, `ConfigApplied`, `SeriesDropped`,
   `RetentionForced`, `Delivered`. Out: `SampleAppended` and
   `SeriesDefined`. **Events added later are in by default**: `DATA_EVENTS`
   (domain/audit.py) lists what is out, and the store hands the audit
@@ -236,7 +236,7 @@ How it is built:
   into files that recovery no longer reads.
 - A crash between the WAL and the audit, followed by a start with a config
   that no longer has a check, loses that check's decisions of the last
-  write from the audit; its `CheckRemoved` is there, as delivery has it.
+  write from the audit; its `CheckClosing` is there, as delivery has it.
 
 ## Amendment (2026-12-13): the audit log is chunks linked by hashes (planned)
 
@@ -346,8 +346,8 @@ samples become WAL events). The second half did not hold: the audit did
 get a new kind and a format number (see the next amendment). Not built:
 the `audit` process and its chunks; `ingest` still writes `audit.log`
 itself, and a config's announcements, a dropped series' closings and
-`CheckRemoved` are not decisions of a sample: they are written to the
-audit, and `CheckRemoved` is held by the snapshot too.
+`CheckClosing` are not decisions of a sample: they are written to the
+audit, and `CheckClosing` is held by the snapshot too.
 
 Options were:
 

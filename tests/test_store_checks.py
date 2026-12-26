@@ -393,7 +393,7 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh() -> None
     # docs/adr/0040, "The hot tail". A config drops X at one restart and brings
     # it back at the next, with no roll in between: the newest snapshot still
     # has a section for X, written by the object that ran before X went.
-    # CheckRemoved closed that identity; the X that comes back is a new check
+    # CheckClosing closed that identity; the X that comes back is a new check
     # and warms up from the hot tail, as any first-time add does. Restoring the
     # old section would give it a memory reaching back past the hot tail,
     # across a time it did not exist.
@@ -412,7 +412,7 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh() -> None
     newest = _segments(m)[-1].start
     other = Check("other", CPU, threshold=0.9)
     with open_test_store(m, [other], RecordingReceiver(), segment_size=_NO_ROLL) as store:
-        assert store.owed == ()  # a ConfigApplied without X: X's CheckRemoved, which went out
+        assert store.owed == ()  # a ConfigApplied without X: X's CheckClosing, which went out
     receiver, back = RecordingReceiver(), SeenCheck()
     with open_test_store(m, [back], receiver, segment_size=_NO_ROLL):
         pass

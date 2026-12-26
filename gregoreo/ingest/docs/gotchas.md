@@ -254,7 +254,7 @@ recorded. A gotcha that spans packages stays in the root
   those 100 batches, a restart and 100 more, 1 segment was kept with 1,000 owed and 7 with none.
 - **What to do:** run `deliver`, which reports what it sent. Where it may be down for long, leave
   room for this in memory and in the disk limit. What a check owes is
-  superseded when a config removes it: one `CheckRemoved` is left of it.
+  superseded when a config removes it: one `CheckClosing` is left of it.
 - **Why:** the snapshot is what lets retention delete old segments whatever is owed (ADR
   [0027](../../../docs/adr/0027-snapshot-at-the-start-of-each-segment.md)). Bounding it would
   mean dropping an alert that nobody was told of.

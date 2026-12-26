@@ -855,7 +855,7 @@ def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone() -> Non
 
     for configured, expected in (
         ([sub()], [("AlertTransition", Alert.State.OK)]),
-        ([], [("CheckRemoved", Alert.State.OK)]),
+        ([], [("CheckClosing", Alert.State.OK)]),
     ):
         m = MemoryMedium()
         clock = Clock(1000)

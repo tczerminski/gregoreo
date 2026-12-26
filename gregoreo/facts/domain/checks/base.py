@@ -24,7 +24,7 @@ __all__ = [
     "Alert",
     "AlertTransition",
     "Cause",
-    "CheckRemoved",
+    "CheckClosing",
     "DecidingProjection",
     "MalformedState",
     "Notification",
@@ -140,8 +140,11 @@ CODE_STATE: Mapping[int, Alert.State] = {code: state for state, code in STATE_CO
 
 
 @dataclass(frozen=True, slots=True)
-class CheckRemoved:
-    """A check left the config: close every alert of `check@version` (docs/adr/0026).
+class CheckClosing:
+    """Close every alert of `check@version`: the config lists it no more (docs/adr/0026).
+
+    Named for what it tells, not for a removal: a redefined check raises one for
+    its old version too, and nothing is removed there.
 
     One per removed identity, at the LSN of the ConfigApplied that removed
     it (or that found it open but not configured), naming no group, no
@@ -169,8 +172,8 @@ class CheckRemoved:
 
 
 # What a receiver is to be told: a check's decision about one alert,
-# or the closing of a removed check.
-type Notification = AlertTransition | CheckRemoved
+# or a check closing.
+type Notification = AlertTransition | CheckClosing
 
 
 @runtime_checkable

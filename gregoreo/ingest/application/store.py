@@ -38,7 +38,7 @@ from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
     Check,
-    CheckRemoved,
+    CheckClosing,
     DecidingProjection,
     MalformedState,
     Notification,
@@ -121,7 +121,7 @@ class TimeSeriesStore:
     identity is its name and content hash, so a changed check is a new one.
     Whenever the set of identities differs from the last one applied, the
     store writes a ConfigApplied; at its LSN each identity that went gets
-    one CheckRemoved (close all its alerts), and identities that came
+    one CheckClosing (close all its alerts), and identities that came
     announce which alerts are FIRING after their warm-up. So does an
     identity not configured that is known to have an alert open (a check
     added with subscribe whose FIRING went out), for which a ConfigApplied
@@ -418,7 +418,7 @@ class TimeSeriesStore:
             # Nor a check whose identity a ConfigApplied after the snapshot left
             # out (docs/adr/0040, "The hot tail"): a config removed it at one start
             # and brought it back at a later one, with no roll in between, so the
-            # section is of the object that ran before it went. CheckRemoved closed
+            # section is of the object that ran before it went. CheckClosing closed
             # that identity; the one back is a new check and warms up from the hot
             # tail, as any first-time add does (checks work on fresh data,
             # docs/adr/0040, "The hot tail"). Options were keeping the section (its
@@ -549,7 +549,7 @@ class TimeSeriesStore:
             # which keeps nothing else (_settle): a check added at runtime with
             # subscribe owes nothing across a restart on either path. A check
             # configured no more is closed by the ConfigApplied of this start,
-            # whose CheckRemoved then supersedes what it owed (see __init__).
+            # whose CheckClosing then supersedes what it owed (see __init__).
             #
             # Nor the decisions of a check quarantined before the snapshot, from
             # its L on: replay quarantined it there (it raised warming up, or its
@@ -567,7 +567,7 @@ class TimeSeriesStore:
             return [
                 n
                 for n in snapshot.owed
-                if isinstance(n, CheckRemoved)
+                if isinstance(n, CheckClosing)
                 or (
                     (identity := NotificationName.of(n).identity) in self._applied
                     and n.lsn < stopped.get(identity, n.lsn + 1)
@@ -615,7 +615,7 @@ class TimeSeriesStore:
 
             Decisions before it are drained first, under the identities applied
             until now. Then, at its LSN: every identity that went, and every one
-            not in it with an alert known open, gets one CheckRemoved, closing
+            not in it with an alert known open, gets one CheckClosing, closing
             all its alerts; every alert (group) of an identity that came is
             brought from what is known to have been decided for it (nothing,
             for a new check: OK) to FIRING if a series of it is firing, OK
@@ -639,12 +639,12 @@ class TimeSeriesStore:
             # just before a crash may have none.
             for identity in sorted((previous | _orphans(self._applied)) - self._applied):
                 name, _, version = identity.rpartition("@")
-                changes.append(CheckRemoved(name, version, at))
+                changes.append(CheckClosing(name, version, at))
                 self._open.close(identity, at)
             # Announcing: from the check's state where its warm-up ended. Only a
             # check that is here and not quarantined has a state to tell; an
             # identity listed in the log whose check is gone announces nothing
-            # (its CheckRemoved, when it goes, closes whatever it had told).
+            # (its CheckClosing, when it goes, closes whatever it had told).
             checks = {c.identity: c for c in self._checks}
             for identity in sorted(self._applied - previous):
                 if (check := checks.get(identity)) is None:

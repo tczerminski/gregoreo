@@ -181,7 +181,7 @@ same follower, without positions (it counts them in `ShardView`).
 **Audited notification (`AuditedNotification`).** A *notification* as the
 audit holds it: a `TransitionEntry` or a `CheckRemovedEntry`. What
 `deliver` hands to its *notification sink*. Not `Notification`, the facts'
-`AlertTransition | CheckRemoved` that `ingest` owes.
+`AlertTransition | CheckClosing` that `ingest` owes.
 → [`facts/domain/owed.py`](../gregoreo/facts/domain/owed.py)
 
 **Audit scanner (`AuditScanner`).** The one definition of a valid
@@ -351,6 +351,14 @@ assigned).
 [`checks/check.py`](../gregoreo/facts/domain/checks/check.py),
 [`checks/series_phase_machine.py`](../gregoreo/facts/domain/checks/series_phase_machine.py)
 
+**Check closing (`CheckClosing`).** The *notification* that closes every
+alert of an identity a config no longer lists, at the LSN of that
+`ConfigApplied`: of a check that was removed, and of the old version of one
+that was redefined. A receiver closes whatever it holds open for it. A check
+added back later is a new check. The audit holds it as a `CheckRemovedEntry`.
+→ [`checks/base.py`](../gregoreo/facts/domain/checks/base.py),
+[ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
+
 **Check contract.** What every check is: a pure in-memory function
 `(state, event) -> (new state, decisions)`, with no I/O, no clock, no
 randomness and no threads. Its time comes only from facts; its whole
@@ -405,7 +413,7 @@ pass. A draft: its open issues are its Appendix A.
 state of a check as the pages show it: `live` (a config runs it),
 `quarantined` (a *quarantine* holds its identity: nothing decides for it),
 `dead` (a *dead check*), and `removed` for a version a config dropped
-(`CheckRemoved`). An open alert of a `quarantined` check stays `firing`,
+(`CheckClosing`). An open alert of a `quarantined` check stays `firing`,
 with a `quarantined` marker beside its check's name, never beside the
 alert's state: the quarantine is the check's state, not the alert's. `quarantined` is filled yellow, the palette's
 quarantine-only colour; `removed` and `dead` are muted. The check page's
@@ -418,11 +426,6 @@ initial state, how one sample moves it, and a codec for its snapshot
 section. New expressiveness is planned as operators feeding this type, not
 as new types. → [ADR 0043](adr/0043-one-check-type.md),
 [`ingest/application/config.py`](../gregoreo/ingest/application/config.py)
-
-**`CheckRemoved`.** The notification that closes every alert of an identity
-a config no longer lists, at the LSN of that `ConfigApplied`. A receiver
-closes whatever it holds open for it. A check added back later is a new
-check. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
 **Cause (today none; planned: the `cause` object in answers).** What
 caused a *fact*: one *signature* tag from the closed list its kind
@@ -596,7 +599,7 @@ dropped. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/chec
 **`ConfigApplied`.** The fact that says which check identities the store
 runs from its LSN on (and the config repo's commit). It names them only: what
 each one is, is in its `CheckDefined`, written before it. Written when the set
-changes. Identities that left get a `CheckRemoved`; new ones announce
+changes. Identities that left get a `CheckClosing`; new ones announce
 where their warm-up ended. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
 **Corpus (`Corpus`, `read_corpus`, `corpus_digest`; `bench/corpus/`).**
@@ -1409,7 +1412,7 @@ decision of the alert is *owed*.
 → [`query/domain/shard_view.py`](../gregoreo/query/domain/shard_view.py), [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Notification (`Notification`).** What `ingest` owes until it is reported delivered: an
-`AlertTransition` or a `CheckRemoved`. Not the delivery itself, which is
+`AlertTransition` or a `CheckClosing`. Not the delivery itself, which is
 recorded as `Delivered`. → [`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
 
 **Notification adapter (planned).** An output adapter behind the

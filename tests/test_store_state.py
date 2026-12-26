@@ -24,7 +24,7 @@ from gregoreo.facts.domain import (
     Sample,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import Alert, Check, CheckRemoved, Duration
+from gregoreo.facts.domain.checks import Alert, Check, CheckClosing, Duration
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -213,8 +213,8 @@ def test_the_snapshot_keeps_the_closing_of_each_removed_check(m: MemoryMedium) -
         restarted = store.snapshot(0).open_alerts
     [_, removal] = [r.lsn for r in memory_events(m) if holds(r, ConfigApplied)]
     assert [(type(n), n.check, n.lsn) for n in receiver.sent] == [
-        (CheckRemoved, "held", removal),
-        (CheckRemoved, "hot", removal),
+        (CheckClosing, "held", removal),
+        (CheckClosing, "hot", removal),
     ]
     assert removed.closed == ((held.identity, removal), (hot.identity, removal))
     assert removed.decided == ()  # its FIRING is covered by the closing

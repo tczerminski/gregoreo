@@ -418,7 +418,7 @@ class DeliveryRestored:
     """Delivery works again: written after the first Delivered while a delivery
     problem is open (after a DeliveryFailed), whichever notification it names.
     Also by a start that owes nothing with the problem open: what is owed can go
-    without being sent (a later CheckRemoved supersedes it), and the problem must
+    without being sent (a later CheckClosing supersedes it), and the problem must
     still close.
 
     Only `at`, wall clock, ms: what was delivered, if anything, is in the
