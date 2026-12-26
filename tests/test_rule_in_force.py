@@ -16,9 +16,14 @@ import pytest
 
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.checks import check as check_module
+from gregoreo.facts.domain.checks.definition import canonical
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.domain.episodes import group_key
+from tests.definitions_in_force import append_fact, config_of
 from tests.explain_store import WALL, A, Receipts, hot
+from tests.log_tools import recovered
 from tests.readers import answer_of, caught_up, define, explained, page_of, query_of
 from tests.stores import open_disk_store
 
@@ -46,20 +51,13 @@ class Shard:
         self._now = 0
         self._defined: set[str] = set()
 
-    def runs(
-        self,
-        threshold: float | None,
-        *values: float,
-        semantics: int = 1,
-        recorded: bool = True,
-    ) -> str | None:
-        """The identity that runs now, `values` a sample each. `threshold` None: no check.
-        `recorded`: whether its definition is in the log."""
+    def runs(self, threshold: float | None, *values: float, semantics: int = 1) -> str | None:
+        """The identity that runs now, `values` a sample each. `threshold` None: no check."""
         with self._release.context() as release:
             release.setattr(check_module, "EVALUATION_SEMANTICS", semantics)
             checks = [] if threshold is None else [hot(threshold)]
             identities = [check.identity for check in checks]
-            if recorded and not self._defined.issuperset(identities):
+            if not self._defined.issuperset(identities):
                 self._defined |= set(identities)
                 define(self.data, *checks)
             with open_disk_store(self.data, checks, Receipts(), lambda: WALL) as store:
@@ -67,6 +65,14 @@ class Shard:
                     self._now += 1_000
                     store.append(A, self._now, value)
         return identities[0] if identities else None
+
+    def lists_undefined(self, threshold: float) -> None:
+        """A config that lists `hot` and no definition of it, as every log written before
+        definitions were facts has: by the log's own writer, which `ingest` stands above."""
+        with DiskMedium(self.data, base_of) as medium:
+            log = recovered(medium)
+            append_fact(log, config_of(canonical(hot(threshold)), at=WALL))
+            log.close()
 
 
 @pytest.fixture
@@ -101,10 +107,10 @@ STORIES: dict[str, list[tuple[Start, float | None]]] = {
         (lambda shard: shard.runs(0.9), 0.9),
     ],
     "the one in force is not recorded": [
-        (lambda shard: shard.runs(0.8, recorded=False), None),
+        (lambda shard: shard.lists_undefined(0.8), None),
     ],
     "back from one that is not recorded": [
-        (lambda shard: shard.runs(0.8, recorded=False), None),
+        (lambda shard: shard.lists_undefined(0.8), None),
         (lambda shard: shard.runs(0.9), 0.9),
     ],
     "removed": [
@@ -117,7 +123,7 @@ STORIES: dict[str, list[tuple[Start, float | None]]] = {
         (lambda shard: shard.runs(None), 0.9),
     ],
     "removed while the one it ran is not recorded": [
-        (lambda shard: shard.runs(0.8, recorded=False), None),
+        (lambda shard: shard.lists_undefined(0.8), None),
         (lambda shard: shard.runs(None), None),
     ],
     "removed, and there again as it first was": [
