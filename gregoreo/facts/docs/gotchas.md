@@ -423,7 +423,10 @@ root [gotchas](../../../docs/gotchas.md).
   - an older snapshot whose scraping leaders, config, definitions or manifest disagree with
     its log.
 - **What to do:** run `gregoreo verify` after anything that touched the disk
-  (a restore, a disk error, a copy).
+  (a restore, a disk error, a copy). Run it too when a start refuses a snapshot that disagrees with
+  the log, before looking at the segment it names: a start takes the first snapshot it reads at
+  its word, so when that one is wrong the start names the next. `verify` names the wrong one,
+  unless it is the oldest retained.
 - **Why:** start time and memory no longer grow with the TTL, and once old
   segments are in cold storage a start fetches none of them. Decided: option (b), on condition of exhaustive testing; a local start is
   held to a full read at every step of an equivalence machine.

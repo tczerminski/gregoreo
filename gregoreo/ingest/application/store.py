@@ -331,6 +331,9 @@ class TimeSeriesStore:
         # be obeyed or shown on replay: a fact for an identity outside it is a
         # no-op (see _prepass), its check is not here to quarantine.
         self._configured = frozenset(configured)
+        if self._writer is not None:
+            # Refused at its turn, it would be so after its definitions are written (ADR 0085).
+            self._writer.check_fits(ConfigApplied(config_sha, configured, 0))
 
         def _prepass() -> tuple[list[CheckQuarantined], set[str], set[str], dict[str, int]]:
             """Before replay: the quarantine facts in force, of configured identities,
@@ -454,8 +457,7 @@ class TimeSeriesStore:
             while crossed < len(starts) and (lsn is None or lsn >= starts[crossed]):
                 at = starts[crossed]
                 if crossed:
-                    self._registry.roll(at)
-                    self._definitions.rolled()
+                    self._rolled(at)
                 else:
                     first = self._log.first_snapshot()
                     # The port's contract: a log with segments gives their first
@@ -1275,27 +1277,25 @@ class TimeSeriesStore:
             self._registry.evict_before(cutoff)
 
         log = self._writable()
-        # docs/adr/0027. Every batch ends here and a start does not (ADR 0042),
-        # so a segment that filled up rolls once, between batches, live and after
-        # a restart alike. A report of deliveries does not roll: what it
-        # fills, the next batch rolls.
-        #
-        # docs/adr/0029. Retention right after a roll: the new segment's
-        # snapshot is durable, so nothing before it is needed to start, and
-        # a roll is the only moment a segment can become deletable (only
-        # closed ones are). Options were a timer (a thread, which the store
-        # has none of, and a pass while a batch is half applied) or this.
-        rolled = log.roll(self.snapshot)
-        if rolled:
-            # Eviction by position (docs/adr/0042, "Memory is the hot tail"):
-            # memory is the hot tail, which this roll moved. Before
-            # retention, as replay does it before the facts this segment
-            # will hold: retention's deletion facts then trim a registry
-            # whose marks already name the new hot tail, live and on replay.
-            self._registry.roll(log.segments()[-1].start)
-            self._definitions.rolled()
-        if rolled and self._retention is not None:
-            _retain(self._retention)
+        # docs/adr/0027. Every batch ends here and a start does not (ADR 0042), so a segment that
+        # filled up rolls once, between batches, live and after a restart alike. A report of
+        # deliveries does not roll: what it fills, the next batch rolls.
+        if log.roll(self.snapshot):
+            # Before retention, as on replay it is before the facts this segment will hold: those
+            # of retention's deletions then trim a registry whose marks name the new hot tail.
+            self._rolled(log.segments()[-1].start)
+            # docs/adr/0029. Retention right after a roll: the new segment's snapshot is durable,
+            # so nothing before it is needed to start, and a roll is the only moment a segment
+            # can become deletable (only closed ones are). Options were a timer (a thread, which
+            # the store has none of, and a pass while a batch is half applied) or this.
+            if self._retention is not None:
+                _retain(self._retention)
+
+    def _rolled(self, start: int) -> None:
+        """Segment `start` begins, live or on replay: memory is the hot tail, which moved
+        (docs/adr/0042), and a definition no config lists is forgotten (docs/adr/0085)."""
+        self._registry.roll(start)
+        self._definitions.rolled()
 
     def snapshot(self, lsn: int) -> Snapshot:
         """The state now, for a segment starting at `lsn` (see EventLog.roll).

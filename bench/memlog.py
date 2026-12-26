@@ -57,7 +57,7 @@ class MemoryEventLog(EventLog[int]):
         return [Recorded(self._next(), event)]
 
     @override
-    def check_fits(self, event: Delivered | DeliveryFailed) -> None:
+    def check_fits(self, event: Delivered | DeliveryFailed | ConfigApplied) -> None:
         pass  # no records, so nothing is too large for one
 
     @override

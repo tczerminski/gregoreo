@@ -43,12 +43,10 @@ from gregoreo.facts.infrastructure.event_log import (
     Encoded,
     RecordType,
     SegmentHeader,
-    encode_delivery_failed,
     encode_events,
     encode_segment_header,
     event_lsns,
     hash_record,
-    pack_delivered,
     pack_events,
     pack_fact,
 )
@@ -260,12 +258,15 @@ class LogWriter:
         return encoded
 
     @staticmethod
-    def check_fits(event: Delivered | DeliveryFailed) -> None:
+    def check_fits(event: Delivered | DeliveryFailed | ConfigApplied) -> None:
         """TooLargeForTheLog if no record can hold `event`, however it is cut."""
-        if isinstance(event, Delivered):
-            pack_delivered(event)
-        else:
-            encode_delivery_failed(event)
+        match event:  # by type, as `pack_fact` takes one of them and never a union
+            case Delivered():
+                pack_fact(event)
+            case DeliveryFailed():
+                pack_fact(event)
+            case _:
+                pack_fact(event)
 
     @property
     def _active(self) -> RecordFile:

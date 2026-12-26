@@ -1,4 +1,5 @@
-"""The checks' definitions in force, folded from the log's facts (docs/adr/0085)."""
+"""The checks' definitions held, and those of them in force, folded from the log's facts
+(docs/adr/0085)."""
 
 from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.events import ConfigApplied, Recorded
@@ -6,7 +7,10 @@ from gregoreo.facts.domain.snapshot import Snapshot
 
 
 class DefinitionsInForce:
-    """A definition is held from its record until a `ConfigApplied` leaves its identity out,
+    """Which definitions are in force (`table`), and which are held (`holds`): those, and one
+    whose config is still to come.
+
+    A definition is held from its record until a `ConfigApplied` leaves its identity out,
     or until the log rolls while no config lists it yet.
 
     The roll forgets it because a snapshot holds only what its config lists. A crash after

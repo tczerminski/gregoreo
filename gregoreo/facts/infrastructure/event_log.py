@@ -723,7 +723,9 @@ def _whole(payload: bytes, what: str) -> bytes:
     real one get here (64 KiB of them).
     """
     if len(payload) > MAX_PAYLOAD_SIZE:
-        raise TooLargeForTheLog(f"WAL - the {what} exceeds a record")
+        raise TooLargeForTheLog(
+            f"WAL - the {what} exceeds a record: {len(payload)} bytes, at most {MAX_PAYLOAD_SIZE}"
+        )
     return payload
 
 
@@ -847,7 +849,7 @@ def decode_delivery_restored(payload: bytes) -> DeliveryRestored:
 
 
 def encode_config(event: ConfigApplied) -> bytes:
-    """A CONFIG_APPLIED payload; ValueError, before anything is written, if it can't be one."""
+    """A CONFIG_APPLIED payload; TooLargeForTheLog if it exceeds a record."""
     payload = b"".join(
         (
             encode_str(event.sha),
@@ -855,9 +857,7 @@ def encode_config(event: ConfigApplied) -> bytes:
             *(encode_str(i) for i in event.identities),
         )
     )
-    if len(payload) > MAX_PAYLOAD_SIZE:
-        raise ValueError("WAL - the applied config exceeds a record")
-    return payload
+    return _whole(payload, "applied config")
 
 
 def _decode_config(payload: bytes) -> ConfigApplied:

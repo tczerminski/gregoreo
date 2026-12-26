@@ -7,7 +7,7 @@ is read and as it is written: `manifest_refusal` says which fact may change the
 manifest, and `advance` makes the change. None of them reads a file.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 from gregoreo.facts.domain import (
@@ -198,10 +198,18 @@ class Succession:
             raise WALCorrupted(
                 f"the config in segment {start}'s snapshot disagrees with the log replayed up to it"
             )
-        if snapshot.definitions != self._definitions.table():
+        said, replayed = snapshot.definitions, self._definitions.table()
+        if said != replayed:
+
+            def _of(table: Mapping[str, Recorded[CheckDefined]]) -> str:
+                held = table.get(first)
+                return "none" if held is None else f"LSN {held.lsn}, written at {held.event.at}"
+
+            first = min(i for i in said.keys() | replayed.keys() if said.get(i) != replayed.get(i))
             raise WALCorrupted(
                 f"the definitions in segment {start}'s snapshot disagree with the log "
-                "replayed up to it"
+                f"replayed up to it: {first!r} is {_of(said)} in the snapshot and "
+                f"{_of(replayed)} in the log"
             )
 
 

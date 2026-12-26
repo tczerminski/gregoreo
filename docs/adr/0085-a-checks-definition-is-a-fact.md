@@ -201,10 +201,13 @@ holds a definition from its record, or from the snapshot, until a `ConfigApplied
 identity out. So a start with an unchanged config writes nothing, and a check that went and came
 back is defined again.
 
-It asks `check_of` of every configured definition before it opens the log, so a check that
-cannot be recorded refuses the start while nothing is written. Each definition is a record of its
+It asks `check_of` of every configured definition before it reads the log, and whether the
+`ConfigApplied` fits a record (`check_fits`), so a config that cannot be recorded refuses the
+start while nothing is written. Left to its own turn, a list too long was refused after every
+definition had been written and audited, and again at each try. Each definition is a record of its
 own, synced and audited before the next, as every fact outside a batch. Cost: the first start of
-2,000 checks makes 2,000 such writes, and a later one only those of the checks that changed.
+2,000 checks makes 4,000 such writes, each with its sync, one in the log and one in the audit for
+each check. A later one makes only those of the checks that changed.
 
 - **After the `ConfigApplied`:** a crash between the two would leave an identity in force with no
   definition.
@@ -224,6 +227,7 @@ roll, and then the check again:
   format, for the sake of a crash.
 - **Forget it (chosen):** the last start writes it again. A definition held is then always in the
   newest snapshot or in a record after it. Cost: the log may have one definition twice.
+
 A projection that decides and is no `Check` (a test's double) gets no definition.
 
 ### What outlives retention
@@ -293,9 +297,24 @@ Compared as Python compares, such a change would be explained by no difference a
   empty name, with `-0.0` as its threshold, or with more than 8 names in `independent_by`. So
   are the rarer ones past the other limits. Nothing is deployed.
 - The first start with a check writes one record more, so every later LSN moves by its size.
-- A snapshot grows by the definitions in force. One `ConfigApplied` lists about 2,000 checks at
-  most. At 250 bytes each that is about 0.5 MB at the start of each segment, and at the largest
-  size a definition may have, about 33 MB.
+- Known limit: a shard holds as many checks as one `ConfigApplied` can list, and that is one
+  record of 64 KiB. An identity takes 19 bytes and the name, so with an empty `sha` that is
+  65,522 / (19 + the name's bytes):
+
+  | Bytes of each name | Checks |
+  |---|---|
+  | 8 | 2,426 |
+  | 20 | 1,680 |
+  | 29 | 1,365 |
+  | 100 | 550 |
+  | 255 | 239 |
+
+  The limit is older than this decision. A longer list refuses the start with exit
+  code 2, and the log stays as it was. Options were a config over several records (a torn half must never read as the whole, so
+  it needs a marker) or the limit (chosen), as checks that arrive as facts of their own (planned)
+  need no list.
+- A snapshot grows by the definitions in force. For 2,000 checks at 250 bytes each that is about
+  0.5 MB at the start of each segment, and at the largest size a definition may have, about 33 MB.
 - A replay parses each definition it meets twice, to name the fact and to check the name, and
   builds its check to compare the bytes.
 - An older data directory is refused by its audit's format number, untouched. No reader of the

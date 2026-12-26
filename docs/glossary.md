@@ -366,8 +366,8 @@ name, its version, its whole *canonical definition*, and the writer's clock
 earlier fact makes somebody define a check. A record of its own
 (`CHECK_DEFINED`), audited whole (`CheckDefinedEntry`), never shown as a
 *fact row*. Not the same as in force: see *definition in force*. `ingest`
-writes one at a start for each configured check whose definition it does not
-hold, before the `ConfigApplied` that lists it (`HeldDefinitions`).
+writes one at a start for each configured check without a *held definition*,
+before the `ConfigApplied` that lists it (`HeldDefinitions`).
 → `facts/domain/checks/definition.py`, `facts/infrastructure/check_fact_codec.py`,
 `ingest/application/definitions.py`,
 [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
@@ -1074,6 +1074,14 @@ its strip's last segment.
 segment whose build fails every time holds back every newer one until
 retention deletes it. Accepted and made visible: each WARNING names the
 stuck segment and the backlog. → [ADR 0040](adr/0040-compacted-segments.md)
+
+**Held definition (`DefinitionsInForce.holds`).** A *canonical definition* that a
+start need not write again: from its `CheckDefined`, or the snapshot a replay starts
+from, until a `ConfigApplied` leaves its identity out or a roll finds it listed by none.
+Each *definition in force* is held. One that is held and not in force waits for its
+config, as after a crash between the two.
+→ `facts/domain/definitions_in_force.py`, `ingest/application/definitions.py`
+(`HeldDefinitions`), [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
 **Held samples (`TimeSeriesStore.held(matcher)`,
 `SeriesRegistry.held_samples`).** The samples the registry holds in memory,
