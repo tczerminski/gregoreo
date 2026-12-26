@@ -915,9 +915,10 @@ class TimeSeriesStore:
         if audited_to is None:
             writer.audit([])
         else:
-            # A definition the audit lacks gets its quarantine first (see "The missing
-            # fact" below). It is the log's last one, so in force: each was audited
-            # before the next was written.
+            # A definition the audit lacks gets its quarantine first (see "The missing fact"
+            # below). It is in force, unless the audit lost more than its last write. Then a
+            # version that ended may get one too: harmless, as this start has the check in its
+            # config and defines that version again.
             _write_missing(f.event.identity for f in facts if isinstance(f.event, CheckDefined))
             self._audit(facts, [n for n in decided if n.lsn > audited_to])
         # A RetentionForced is written before its segment is deleted, so a

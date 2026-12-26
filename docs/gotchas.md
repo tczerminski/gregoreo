@@ -277,12 +277,12 @@ entry that spans packages stays here.
 - **Where:** `Owed.decided` in `gregoreo/facts/domain/owed.py`,
   `ShardView.owed_decisions` in `gregoreo/query/domain/shard_view.py`.
 
-### What `ingest` owes is not always what its audit says, in two cases
+### What `ingest` owes is not always what its audit says, in three cases
 
 - **You might expect:** what `query` folds from the audit to be exactly what `ingest` owes
   (`store.owed`), as both keep it in `Owed`. (`deliver` owes less by design:
   [owed.md](../gregoreo/facts/docs/owed.md).)
-- **What happens:** of a sound log, two kinds of check break that. (An audit that lost
+- **What happens:** of a sound log, three cases break that. (An audit that lost
   entries is damage, and owes less without a word:
   [Entries lost from an audit log are noticed by nobody](../gregoreo/facts/docs/gotchas.md#entries-lost-from-an-audit-log-are-noticed-by-nobody).)
   - One given to a running store with `subscribe` (tests, embedding): `ingest` owes its
@@ -293,12 +293,26 @@ entry that spans packages stays here.
     decided live. So `deliver` can hand on an alert that `ingest` does not owe, or leave
     out one that it does. That is a defect of the check, or a release that changed its
     decisions without a new `EVALUATION_SEMANTICS`.
+  - One whose definition was audited by a start that did not have it in its config. It takes two
+    cuts and a config that comes back. A start brings `b` with a threshold of 0.5 and is cut when
+    the definition is in the WAL and not in the audit. The next has `b` at 0.7, or no `b`: it
+    audits that definition to catch up, with no alert, as it does not run `b` at 0.5, and is cut
+    before it writes a fact of its own. Then a start has `b` at 0.5 again and announces its firing
+    alert at the definition's LSN, which the audit has passed. `ingest` owes that alert, and
+    nobody is told of it: `deliver` and `query` never see it. Once it has been owed for 60
+    seconds the gateway's `/status` is 503, with no problem listed. A restart does not end that,
+    and neither does the alert's resolving. Removing the check or changing its definition does:
+    the closing supersedes what is owed of the version.
 - **Why:** the audit holds what the defined checks decided, when they decided it. Of
   the two decisions of the second kind nothing in the log says which was right. Where the
   decision is recorded in the WAL with its sample, a replay that differs is seen, and
   the check is quarantined (`DecisionMismatch`). It goes unseen for an alert that a definition
   announced, as that decision is only in the audit.
-- **Where:** `_decided` in `gregoreo/ingest/application/store.py`, `audited` in
+- **Why the third is not repaired:** a start works out what a definition announces from the checks
+  of its config. The case goes when a start builds its checks from the definitions in the log. The
+  option was to write the start's own facts before the catch-up: more steps in a start that is to
+  be replaced.
+- **Where:** `_decided` and `__init__` in `gregoreo/ingest/application/store.py`, `audited` in
   `gregoreo/facts/domain/owed.py`, `tests/test_owed_in_the_audit.py`.
 
 ### The journal holds a notification that the pages call "not sent"

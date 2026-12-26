@@ -25,7 +25,7 @@ name `Owed` does not hold.
 
 `ingest` applies these to the facts of the WAL. `query` (`ShardView`) applies them to
 all of the audit's entries, through `audited`, so of a sound log the two owe the same
-([with two exceptions](../../../docs/gotchas.md#what-ingest-owes-is-not-always-what-its-audit-says-in-two-cases)).
+([with three exceptions](../../../docs/gotchas.md#what-ingest-owes-is-not-always-what-its-audit-says-in-three-cases)).
 
 `deliver` (`Deliverer`) goes through `audited` too, over the whole audit, so at its start it
 owes what `query` does. While it runs it also takes out what `ingest` has acknowledged, before
