@@ -95,7 +95,9 @@ def main() -> None:
     round_p.add_argument("--metric", required=True, help="the series' __name__")
     round_p.add_argument("--decimals", type=int, required=True, help="places after the point")
     checks_p = sub.add_parser(
-        "checks-cost", help="what snapshots and restarts cost with many checks, as JSON"
+        "checks-cost",
+        help="what snapshots, restarts and the bundles that define them cost with many checks, "
+        "as JSON",
     )
 
     def _shard(text: str) -> tuple[int, int]:
@@ -109,6 +111,12 @@ def main() -> None:
         metavar="COUNTxBYTES",
         help="checks and the size of each one's definition, a snapshot and a restart for each "
         "(default: 100000x250 2048x16384 100000x335)",
+    )
+    checks_p.add_argument(
+        "--series",
+        type=int,
+        help="how many series the shard has to which bundles of checks are reported "
+        "(default: 10000)",
     )
     args = parser.parse_args()
 
@@ -203,7 +211,7 @@ def main() -> None:
     elif args.command == "checks-cost":
         from bench import checks_cost
 
-        rows = checks_cost.run(args.shards or checks_cost.SHARDS)
+        rows = checks_cost.run(args.shards or checks_cost.SHARDS, args.series or checks_cost.SERIES)
         print(json.dumps(rows, indent=2))
     elif args.command == "validate":
         from bench.validate import validate

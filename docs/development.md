@@ -359,8 +359,9 @@ read, so a run prints the same JSON on any machine.
 
 ### Many checks
 
-What a snapshot and a restart cost a shard with up to 100,000 checks (the numbers
-and what they say are in [docs/bench/checks-cost.md](bench/checks-cost.md)):
+What a snapshot and a restart cost a shard with up to 100,000 checks, and what a bundle
+that defines checks costs a running one (the numbers and what they say are in
+[docs/bench/checks-cost.md](bench/checks-cost.md)):
 
 ```sh
 uv run python -m bench checks-cost   # about 2 minutes

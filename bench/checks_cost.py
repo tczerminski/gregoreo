@@ -1,4 +1,5 @@
-"""What many checks cost a shard: the snapshot at a roll, and a restart.
+"""What many checks cost a shard: the snapshot at a roll, a restart, and a bundle that defines
+them.
 
 `python -m bench checks-cost` (docs/bench/checks-cost.md has the numbers of the full sizes)
 
@@ -7,6 +8,16 @@ The rows, for each shard:
 - `S <count>x<bytes>`: the snapshot a roll writes with that many checks in force, each
   defined in that many bytes, whose one series all of them match;
 - `R <count>x<bytes>`: a restart of that same shard.
+
+And one bundle, reported to a running store whose series have a sample each:
+
+- `D1`: it defines one check, which takes every series;
+- `D257`: 257 checks, which take one series each. As many as one record holds at 250 bytes a
+  definition; these are shorter;
+- `D-all`: 257 checks, each of which takes every series.
+
+Of a bundle: `pairs`, of a new check and a series it takes, worked out and not measured;
+`apply_calls`, how often the checks were given anything; and the reads of the log.
 
 Reads and writes are those of the log's segments alone, counted at the medium's `FileOps`:
 bytes, calls and records. A start also reads the whole of `audit.log` and the series catalog,
@@ -17,8 +28,7 @@ any machine; `seconds` is that of the machine it ran on, with the files in the p
 (docs/adr/0046).
 
 A shard here has no segment older than its hot tail, so the rows cannot show that none is
-read: `bench.recovery` measures a start by the closed segments there are. A check that begins
-reads nothing of the log (docs/adr/0089), so it has no row.
+read: `bench.recovery` measures a start by the closed segments there are.
 """
 
 import itertools
@@ -31,20 +41,28 @@ from typing import Any, override
 
 from bench.ingest_syncs import SegmentOps
 from bench.recovery import EPOCH, TTL_MS
-from gregoreo.facts.domain.checks import Check, canonical
+from gregoreo.facts.domain import DomainEvent, Recorded
+from gregoreo.facts.domain.bundle import Bundle
+from gregoreo.facts.domain.checks import Check, canonical, check_of
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, parse_records
-from gregoreo.ingest import open_store
+from gregoreo.ingest import open_store, open_store_over
 from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 
 SEGMENT_SIZE = 64 << 20  # the config's default
 # The most checks there may be; the greatest definitions, 32 MiB of them; and as many bytes in
 # the most checks.
 SHARDS = ((100_000, 250), (2_048, 16_384), (100_000, 335))
+# How many series a bundle's shard has. Not 100,000, a large shard's: 257 checks that each take
+# all of them are 25.7 million pairs, at some 270 bytes a pair about 7 GB.
+SERIES = 10_000
+_BUNDLED = 257
+_CPU = {"__name__": "cpu"}
 
 _MAX_LABEL_VALUE = 255
 _NEWEST_END, _COUNT = 8, 4  # bytes a snapshot's definitions begin with
@@ -165,10 +183,52 @@ def snapshot_and_restart(count: int, size: int) -> tuple[dict[str, Any], dict[st
     return snapshot, restart
 
 
-def run(shards: Sequence[tuple[int, int]]) -> dict[str, dict[str, Any]]:
+def bundle(series: int, matchers: Sequence[Mapping[str, str]]) -> dict[str, Any]:
+    """What a bundle of a check for each matcher costs, on a shard with `series` series."""
+    calls = itertools.count()
+
+    class _Counted(Check):
+        @override
+        def apply(self, entry: Recorded[DomainEvent]) -> None:
+            next(calls)
+            super().apply(entry)
+
+    def _counted(definition: bytes) -> Check:
+        check = check_of(definition)
+        return _Counted(check.name, check.matcher, check.threshold)
+
+    reports = tuple(
+        Bundle.Report(Bundle.FactKind.CHECK_DEFINED, 0, canonical(Check(f"c{n:03}", matcher, 0.5)))
+        for n, matcher in enumerate(matchers)
+    )
+    ops = SegmentReads()
+    with tempfile.TemporaryDirectory() as data, DiskMedium(data, base_of, ops=ops) as medium:
+        log = LogWriter(medium, SEGMENT_SIZE)
+        with open_store_over(
+            log,
+            (),
+            lambda: EPOCH,
+            retention=Retention(TTL_MS),
+            scrapers=None,
+            definitions=None,
+            check_of=_counted,
+        ) as store:
+            store.append_batch([({**_CPU, "host": f"h{n}"}, EPOCH, 0.0) for n in range(series)])
+            cost = _cost(ops, lambda: store.report_bundle(Bundle(log.log_id, log.end(), reports)))
+            if len(store.defined()) != len(reports):
+                raise AssertionError("the bundle was refused")
+    return {"apply_calls": next(calls), "reads": cost["reads"], "seconds": cost["seconds"]}
+
+
+def run(shards: Sequence[tuple[int, int]], series: int) -> dict[str, dict[str, Any]]:
     """Every row, by its name."""
     rows = {}
     for count, size in shards:
         name = f"{count}x{size}"
         rows[f"S {name}"], rows[f"R {name}"] = snapshot_and_restart(count, size)
+    # Spread over the shard, or the series they take would all be of the first ids.
+    one_each = [{**_CPU, "host": f"h{n * series // _BUNDLED}"} for n in range(_BUNDLED)]
+    rows["D1"] = {"pairs": series, **bundle(series, [_CPU])}
+    rows["D257"] = {"pairs": _BUNDLED, **bundle(series, one_each)}
+    rows["D-all"] = {"pairs": _BUNDLED * series, **bundle(series, [_CPU] * _BUNDLED)}
     return rows

@@ -1,10 +1,8 @@
 # What many checks cost a shard
 
 Each segment begins with a snapshot, which holds every definition in force and the state of every
-check. This is what that costs with up to 100,000 checks, the most there may be, and what a restart
-with them costs. A check that begins reads nothing of the log, so it has no row (ADR
-[0089](../adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md), which
-also has the numbers of the pass over the hot tail that it replaced).
+check. This is what that costs with up to 100,000 checks, the most there may be, what a restart
+with them costs, and what it costs to define checks on a running shard.
 
 Measured on 2026-12-27, `gregoreo/` as at `ee7022f5`, where a start writes as many definitions to
 a record as fit; the bytes and counts came out the same when a check began to judge from its
@@ -18,6 +16,9 @@ another engine or another machine.
 ```sh
 docker compose --profile dev run --rm dev uv run python -m bench checks-cost   # about 2 minutes
 ```
+
+The bundles were measured later that day, when a running store began to take them. The bytes and
+counts of the other rows came out the same again.
 
 What the text says of shards that are in no row was measured on the same code by scripts of their
 own, which are not kept.
@@ -87,12 +88,38 @@ ever was, which that ADR leaves as it is. These shards have no older segment tha
 been read; that a start does not grow with the closed segments is measured by
 `bench.recovery`, in that ADR.
 
+## A bundle that defines checks
+
+One bundle, reported to a running store whose series have a sample each.
+
+| Row | Series | Pairs of a new check and a series it takes | Calls of the checks' `apply` | Reads of the log | Seconds |
+|---|---:|---:|---:|---:|---:|
+| D1, one check that takes every series | 10,000 | 10,000 | 10,000 | 0 | 0.03 |
+| D1 | 100,000 | 100,000 | 100,000 | 0 | 0.44 |
+| D257, 257 checks that take one series each | 10,000 | 257 | 257 | 0 | 0.03 |
+| D257 | 100,000 | 257 | 257 | 0 | 0.03 |
+| D-all, 257 checks that take every series each | 10,000 | 2,570,000 | 2,570,000 | 0 | 7.9 |
+
+A bundle costs its pairs, and not the series there are: D257 is the same among ten times as many. The
+rows of 10,000 series are the command's. Those of 100,000 are of the same function, `bundle` in
+`bench/checks_cost.py`, called with that number, as `--series 100000` would run D-all with it too:
+25.7 million pairs. That was not run. A pair took some 270 bytes of this process (its peak grew by 663 MiB in
+D-all, an internal number as the seconds are), so it would need about 7 GB.
+
+**The number that led to this.** Before, a check that began was given the samples of the hot tail. One
+pass over a full one, two segments of 64 MiB with 5.4 million samples, took 18.4 s, and 17.7 s in
+another run. `ingest` has one thread and its clients wait ten seconds for an acknowledgement, so no
+running shard could have taken a definition. Since then a check judges from its definition on, and
+reads nothing (ADR
+[0089](../adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+
 ## The numbers at which the design changes
 
 | The question | The limit | Measured | Answer |
 |---|---|---|---|
 | Do 33,554,432 bytes of definitions fit? | a snapshot of 64 MiB, a roll of 5 s | 40.6 MiB, 0.34 s, for quiet checks of one series each | Under both there. Over 64 MiB with nine series a check, or with fewer when the checks fire: from one to five, by the labels of their series |
 | Does a start read more than the hot tail? | any byte of an older segment | none, in shards that have no older one | No. Of the segments it reads the hot tail twice and the snapshots in it three times; beside them, the audit and the catalog |
+| Does a bundle of 257 checks pass within the ten seconds its client waits? | 10 s | 0.03 s where each takes one series, 7.9 s where each takes all of 10,000 | Yes, but for checks that take everything on a shard with more series than that. Nothing refuses such a bundle (ADR 0089) |
 
-The 33,554,432 bytes, half a segment, are the bound planned for the definitions that come through the
-ingest port. Nothing holds a shard to it today, and a start is not to be held to it.
+The 33,554,432 bytes, half a segment, are the bound of the definitions that a client reports: a bundle
+that would leave more is refused. A start is not held to it.
