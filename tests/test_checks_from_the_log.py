@@ -694,6 +694,35 @@ def _owes(shard: Shard) -> list[tuple[object, ...]]:
     return shard.owed()
 
 
+class RaisesAbove90(Fed):
+    @override
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
+        if sample.value > 90:
+            raise ValueError(f"{sample.value} is too much")
+        return super().evaluate(current, sample)
+
+
+@pytest.mark.parametrize("segment_size", [1 << 20, 1], ids=["one segment", "from a snapshot"])
+def test_what_a_check_decided_before_it_went_out_is_still_owed_after_a_start(
+    tmp_path: Path, segment_size: int
+) -> None:
+    """Its alert is as true as it was: only from the sample at which it raised is it out."""
+    with Shard(tmp_path, segment_size=segment_size) as shard:
+        shard.start({"hot": HOT_60}, Lives(hot=[RaisesAbove90]))
+        fired = shard.sample(1_000, 62.0)
+        failed = shard.sample(2_000, 99.0)
+        for at in (3_000, 4_000):  # may roll: then a start reads neither sample
+            shard.sample(at, 1.0, OTHER)
+        rolled = segment_size == 1
+        assert (failed < log_of(shard.store).hot_tail_start()) == rolled
+        owed = [(HOT_60_IDENTITY, "firing", fired, 1_000, 62.0, "a")]
+        assert _owes(shard) == owed
+        shard.start()
+        [out] = shard.store.quarantined
+        assert (out.identity, out.lsn) == (HOT_60_IDENTITY, failed)
+        assert _owes(shard) == owed
+
+
 @pytest.mark.parametrize(
     ("segment_size", "behind"),
     [(1 << 20, False), (1 << 20, True), (1, False)],
