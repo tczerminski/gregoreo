@@ -302,8 +302,8 @@ time for all, so a crash leaves all of them or none; each fact has an LSN of its
 two are about one entity. Not a batch, which is of samples: each is judged alone, and a batch may be
 cut into several records. A start writes its definitions and removals as bundles, as many to each as
 fit. What a client reports is `bundle.Bundle`: the *log id*, how far the client had *read up to*, and
-the *reports*, each with what it *replaces*. A running store takes it whole or refuses it
-(`report_bundle`), and never divides it. Planned: that it comes through the *ingest port*.
+the *reports*, each with what it *replaces*. It comes through the *ingest port*. A running store takes
+it whole or refuses it (`report_bundle`), and never divides it.
 → `facts/domain/bundle.py`, `facts/infrastructure/bundle_codec.py`, `ingest/application/bundles.py`,
 [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
 [ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
@@ -314,7 +314,8 @@ definition (`CheckDefined`) or its removal (`CheckRemoved`). What a client sends
 *frame* of the kind a report is to become. `BUNDLE_FACTS` has a row for each kind
 (`Bundle.FactTraits`): the kind of *entity* it is about, whether it ends that entity, and how large
 its content may be in a frame. It is a *reported fact*, and of those the only ones a bundle holds:
-samples and deliveries have records of their own. Today a start reports them from the config.
+samples and deliveries have records of their own. A client reports them through the *ingest port*,
+and today a start does too, from the config.
 → `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
 
 **Canonical order (of a unit's decisions, `CanonicalOrder`).** The one
@@ -1991,9 +1992,8 @@ one *frame* of *reported deliveries* or failures in one try, and says whether `i
 **Reported fact.** A *fact* in the WAL that a client reported, as against one `ingest` derived while
 it applied another. Before it is written it is a *report*. It has no *trigger*, only *context*, and
 cites nothing of its own record. Samples and deliveries come that way today. *Bundle facts* are
-reported by a start, from the config, and to a running store, by a client through the port once it
-takes them (planned). Planned
-too: ticks, drops, acknowledgements of alerts.
+reported by a start, from the config, and to a running store by a client through the port. Planned:
+ticks, drops, acknowledgements of alerts.
 → `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md), [ADR 0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md)
 

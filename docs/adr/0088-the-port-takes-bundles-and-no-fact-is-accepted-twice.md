@@ -36,8 +36,7 @@ queue would stand still.
 
 The bytes, and every rule in the order it is asked, are in
 [port.md](../../gregoreo/facts/docs/port.md): BUNDLE, ACCEPTED, REFUSED, "How `ingest` judges a
-bundle", "What a client does after a refused bundle, or none". The page also says how much of it the
-reference takes today. This record says why.
+bundle", "What a client does after a refused bundle, or none". This record says why.
 
 ### No fact is accepted twice
 

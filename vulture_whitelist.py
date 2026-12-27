@@ -53,9 +53,8 @@ encode_series_dropped  # event_log: SERIES_DROPPED payloads, against decode_seri
 decode_manifest  # snapshot_codec: the manifest alone, against encode_manifest
 encode_catalog  # catalog: a DEFINITIONS payload, against decode_catalog
 
-# Paths with no caller in gregoreo: a bundle and a drop have no entry point until the ingest
-# port takes them, and no process adds a projection to a running store.
-report_bundle  # a client's bundle: the ingest port will call it once it takes the frame of one
+# Paths with no caller in gregoreo: a drop has no entry point until the ingest port takes one,
+# and no process adds a projection to a running store.
 drop_series  # an operator's drop: the ingest port will call it once it takes one
 subscribe  # a plain projection added at runtime: a test tool, for what a warm-up and live agree on
 

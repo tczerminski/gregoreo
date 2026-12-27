@@ -448,9 +448,11 @@ checks can be defined at once. An edited check is another check,
 with a definition of its own, and the alerts decided before the edit are still
 explained by the rule that decided them.
 
-The store also takes definitions and removals while it runs, as one bundle that passes whole or not
-at all (ADR [0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
-The ingest port does not hand it one yet (planned), so today a check changes with a start.
+A running shard takes definitions and removals through the ingest port, as one bundle that passes whole
+or not at all (ADR [0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md),
+[0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+No command reports one yet (planned), and the next start brings the checks back to what the config
+says.
 
 `shard.json`, every key optional:
 

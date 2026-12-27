@@ -91,8 +91,9 @@ The store's `report_bundle` does the rest, in this order:
    65,535 bytes;
 5. the answer: an LSN for each report, 0 for a removal of what is not in force.
 
-A bundle of nothing new stops after the first step. No process calls it yet: the port will, once it
-takes the frame of a bundle (planned).
+A bundle of nothing new is judged and answered, with no read and no write. The port's `Stream` hands
+over the frame of a bundle as it came, in its place among the others, and makes ACCEPTED or REFUSED of
+the answer. It knows nothing of checks. What the bundle changed in the store's state is told before.
 
 ## The lifecycle of a check's name
 
@@ -154,8 +155,9 @@ the next start writes the rest.
 - In: the ingest port on a Unix domain socket, the only way in. Its protocol is
   [port.md](../facts/docs/port.md) (why it is so: ADR
   [0079](../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md)). It takes samples,
-  which the [gateway](../gateway/README.md) reports for the senders that speak HTTP, and
-  deliveries, which [`deliver`](../deliver/README.md) reports.
+  which the [gateway](../gateway/README.md) reports for the senders that speak HTTP,
+  deliveries, which [`deliver`](../deliver/README.md) reports, and bundles of definitions and
+  removals of checks. No tool of gregoreo reports those yet (planned: `gregoreo checks`).
   Planned: the other processes send their reports through it.
 - Inside, for delivery: `report_delivered` and `report_delivery_failed` of the store, the
   only way a delivery enters the log (ADR
@@ -163,7 +165,8 @@ the next start writes the rest.
   calls them for a client's frame. Each refuses by itself a report that names nothing
   owed or that no record can hold.
 - Inside, for checks: `report_bundle` of the store takes the definitions and removals of a
-  running shard ([above](#the-facts-of-a-bundle)), and `defined` says which are in force.
+  running shard from the port ([above](#the-facts-of-a-bundle)), and `defined` says which are in
+  force.
 - Out: nothing. `ingest` sends no notification: an alert stays owed until a client
   reports it delivered (ADR 0032).
 - Inside: the store's log port, `EventLog[Encoded]`

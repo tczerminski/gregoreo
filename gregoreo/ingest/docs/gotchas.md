@@ -355,6 +355,18 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** `report_bundle` in `gregoreo/ingest/application/store.py`,
   `tests/test_report_bundle.py`.
 
+### A start ends what was defined through the port
+
+- **You might expect:** a check that a client defined, and `ingest` accepted, to stay until a client
+  removes it.
+- **What happens:** the next start removes it, if the config does not have it, and closes its alerts.
+  One that a client replaced or removed comes back as the config has it.
+- **What to do:** put the change into the config too, before the next start.
+- **Why:** a start still brings the log to what its config says, and the log does not say whether a
+  client or a start wrote a definition. Planned: checks leave the config, and come through the port alone (ADR
+  [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+- **Where:** `DefinedChecks.changes` in `gregoreo/ingest/domain/defined_checks.py`.
+
 ### Bundles do not roll the log
 
 - **You might expect:** a segment that bundles filled to be closed, as one that samples filled is.

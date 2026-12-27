@@ -314,10 +314,6 @@ the next one that is owed then takes its place.
 
 ### BUNDLE (5)
 
-> The reference defines this kind and its two answers, and its `ingest` does not take the kind yet:
-> it ends the stream with code 2, as for a kind it does not know, and writes nothing. The frame is
-> decoded first, so a malformed one gets its own code, 4, or 2 for an unknown FACT_KIND.
-
 Decisions that pass together or not at all: checks defined and checks removed.
 
 | Field | Type | Meaning |
@@ -509,7 +505,8 @@ the size in 64 bits: in 32 bits 2^29 times 8 is 0. Then it compares it with the 
 sent, and closes the connection if they differ.
 
 An LSN is that of the fact written now, or of an earlier one when the same was in force already. It
-is 0 for the removal of a check that had nothing in force. A client may use an LSN that is not 0 as
+is 0 for the removal of a check that had nothing in force, so also for a removal reported again after
+it was written: its answer has 0 where the first had the LSN of the `CheckRemoved`. A client may use an LSN that is not 0 as
 the REPLACES of its next report about that check: if somebody changed the check since, that report
 is refused.
 

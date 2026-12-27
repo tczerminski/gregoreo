@@ -1,8 +1,8 @@
 # 89. Checks come only through the port, and judge from their definition on
 
 - Status: Accepted. The first half is built in part: a start builds its checks from the log, but
-  still writes what its config changes, and a running store takes a bundle, but the port does not
-  hand it one yet. That definitions come through the port alone is planned.
+  still writes what its config changes, and a running shard takes bundles through the port. That
+  definitions come through the port alone is planned.
 - Date: 2026-12-27
 - Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (a check that comes
   announces nothing), [0027](0027-snapshot-at-the-start-of-each-segment.md) (no LSN of a closing in
@@ -208,6 +208,12 @@ thread:
    has no fact and answers 0.
 
 A bundle in which nothing is new does only the first and the last, with no read and no write.
+
+A client's stream hands the bundle over in its place among the frames, and the answer goes out after
+the fourth step, with the news of the state before it. An error on the way is not caught: the record
+may be durable by then and memory behind it. The process ends with no answer (ADR
+[0072](0072-ingest-has-one-thread.md)), and the same bundle reported again is not written twice: each
+definition gets the LSN it was written at, and each removal 0, if nobody changed them since.
 
 **One way for a life to begin.** A start that writes its config's changes, a replay and a bundle apply a
 fact by the same code (`_change`), so what a bundle does live is what every later start does again. What

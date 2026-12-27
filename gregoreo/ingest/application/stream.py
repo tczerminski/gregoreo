@@ -6,7 +6,7 @@ and what a client is told, and when.
 
 from collections.abc import Iterator, Sequence
 
-from gregoreo.facts.domain.bundle import Bundle
+from gregoreo.facts.domain.bundle import Accepted, Bundle, BundleRefusal, Refused
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
@@ -64,17 +64,12 @@ class Stream:
 
     def take(self, frame: FromClient) -> list[Frame]:
         """Settle the reports of `frame`; returns what changed in the store's state since
-        this client was last told, then the frame's one `Acknowledged`.
+        this client was last told, then the frame's one acknowledgement: `Accepted` or
+        `Refused` for a `Bundle`, `Acknowledged` for any other.
 
         BadFrame (code 4) for samples by id that no client using what it was told could
-        send. Nothing of the frame is written then, and the stream is over. BadFrame (code 2)
-        for a `Bundle`, which is not taken yet.
+        send. Nothing of the frame is written then, and the stream is over.
         """
-        # The kind is on the page, in the codec and in the store (`report_bundle`) before it is
-        # here. So this `ingest` answers as one that does not know the kind does: the page tells a
-        # client what to do then, and nothing is half done. Once a bundle is handed on, this goes.
-        if isinstance(frame, Bundle):
-            raise BadFrame(EndCode.UNKNOWN_KIND, "a BUNDLE is not taken yet")
 
         # The phases: the closures (the samples of a frame, by id or by labels; then
         # the two parts of the answer), then settle the frame, and answer.
@@ -174,6 +169,20 @@ class Stream:
                 frames.append(view.owed)
             self._problems, self._owed = problems, view.owed
             return frames
+
+        if isinstance(frame, Bundle):
+            # Whole or not at all, so its answer has no part taken and part refused, as that of
+            # the other frames has. What a report is about is the store's to know.
+            #
+            # Nothing is caught: the record may be durable when an error comes, and memory
+            # behind it. `ingest` ends without an answer, and the client reports the same bundle
+            # again on a new stream, which writes nothing twice.
+            said = self._store.report_bundle(frame)
+            self._up_to += len(frame.reports)
+            refusals = tuple(one for one in said if isinstance(one, BundleRefusal))
+            lsns = tuple(one for one in said if isinstance(one, int))
+            answer = Refused(self._up_to, refusals) if refusals else Accepted(self._up_to, lsns)
+            return [*news(), answer]
 
         batch: dict[int, tuple[dict[str, str], int, float]] = {}  # samples, by place as `refused`
         refused: dict[int, _Refused] = {}

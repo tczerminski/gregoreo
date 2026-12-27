@@ -254,15 +254,16 @@ of its checks that raised as they came, and one audit, before the next record.
 A client reports a bundle of definitions and removals. `Entities` judges it as a whole
 (`judge`, ADR 0088): what to write, or every refusal, so that a bundle sent again undoes nobody's
 change. The running store takes it (`report_bundle`, ADR 0089): one record, then each fact is applied
-as a start or a replay applies it, then one audit. The client's way to it, through the ingest port,
-is planned.
+as a start or a replay applies it, then one audit. A `Stream` of the ingest port hands it the
+client's frame and answers with ACCEPTED or REFUSED. A command that reports one is planned.
 
 ```mermaid
 flowchart LR
   dev([developer: commit to the config repo]):::actor --> start[start with a config: changes]:::command
   start --> store[TimeSeriesStore]:::aggregate
   store --> names[DefinedChecks: which definition of each name is in force]:::aggregate
-  client([client of the ingest port]):::planned -.-> report[report_bundle: define checks, remove checks]:::command
+  client([client of the ingest port]):::actor --> port{{"Stream: a frame of BUNDLE → one report of the whole; accepted → the LSN of each fact, refused → every refusal"}}:::policy
+  port --> report[report_bundle: define checks, remove checks]:::command
   report -->|judge| entities
   entities --> twice{{"another fact is in force than the client knew, or something ended since it read → the whole bundle is refused, nothing written"}}:::policy
   report --> large{{"more than one record holds → the whole bundle is refused, nothing written"}}:::policy
