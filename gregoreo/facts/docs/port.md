@@ -635,13 +635,14 @@ this order, and nothing else is judged once one applies:
 So a REPLACES beyond the end of the log fits nothing: no fact stands there yet, and one that comes
 to stand there later is not the one the client meant.
 
-A definition that fits is then refused with 16 in two cases, the only content that can get 15 or 19
-first:
+A definition that fits is then refused with 16 in two cases, the only content that can get another
+code first:
 
-- `ingest` does not implement its semantics. It is asked this late because an earlier release may have
-  put it into force, and sent again it is no news (rule 1);
+- `ingest` does not implement its semantics (15 or 19 first). It is asked this late because
+  an earlier release may have put it into force, and sent again it is no news (rule 1);
 - it has other bytes than the definition in force and the same version, the first 16 hex digits of
-  their SHA-256. The log tells definitions apart by name and version.
+  their SHA-256 (15 first, never 19, as something is in force). The log tells definitions apart
+  by name and version.
 
 **Last, the room**, asked only when no report was refused, 18 before 12:
 

@@ -109,11 +109,18 @@ the same version (16). A version is 64 bits of a hash, so two definitions share 
 in 2^64, and on purpose after less than a minute on a laptop. Written, the second would make a log
 that never opens again, as a replay takes it for damage.
 
-- **Compare the bytes in a replay too.** One identity would then be two rules, and closings go by
-  identity.
+- **Compare the bytes in a replay too.** One fact would then end and begin the same identity.
+  Closings go by identity, so nothing would tell the alerts of the one rule from those of the other.
 - **A longer version.** A change of every format that holds one.
 - **Refuse it before the write (chosen)**, on the port and at a start. Not covered: a definition that
   was in force and has ended is not held, so another one of its identity is taken.
+
+The cost of that last case is in what is shown. The two rules are in force one after the other, with
+the fact that ended the first between them, and the log and the audit hold the bytes of both. But
+`query` keeps a definition by its identity, so `explain` and the pages show the alerts of the first
+under the second: one that opened at 0.4 stands under a threshold of 0.6. It takes the accident, or
+somebody who may define checks and wants it. Definitions kept in `query` by the LSN of their fact would
+mend it.
 
 A removal of the empty name is judged like any other. No definition has that name, so what it asks for
 is so already. A rule of its own would refuse what harms nobody.

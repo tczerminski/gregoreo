@@ -128,10 +128,12 @@ class DefinedChecks:
         # version: 64 bits of a hash, which two definitions share by accident once in 2^64, and
         # on purpose after less than a minute on a laptop. Written, it would make a log that never
         # opens again, as `apply` takes it for damage. Options were to compare the bytes in `apply`
-        # (one identity would be two rules, and closings go by identity), a longer version (a
-        # change of every format that holds one) or to refuse it here (this). Not covered: a
-        # definition that was in force and has ended is not held, so another of its identity is
-        # taken.
+        # (one fact would then end and begin the same identity, and closings go by identity), a
+        # longer version (a change of every format that holds one) or to refuse it here (this).
+        # Not covered: a definition that has ended is not held, so another of its identity is
+        # taken, one life after the other. The log is sound, but `query` keeps definitions by
+        # identity and shows the earlier alerts under the later rule. Kept there by the LSN of
+        # their fact, they would be told apart.
         if replaced is not None and replaced.event.version == check.version:
             raise InvalidDefinition(f"another definition of {check.identity} is in force")
         return (

@@ -120,7 +120,8 @@ class Entities:
 
         def _judge_report(place: int, report: Bundle.Report) -> BundleRefusal | None:
             """Judge one report, against the state before the bundle: it goes to `written` or to
-            `known`, or its refusal is returned. Its entity goes to `about` either way."""
+            `known`, or its refusal is returned. Either way its entity goes to `about`, if
+            its content names one."""
 
             def _refused(code: RefusalCode, lsn: int, text: str) -> BundleRefusal:
                 return BundleRefusal(place, code, lsn, text)

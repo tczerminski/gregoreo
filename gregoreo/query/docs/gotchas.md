@@ -691,6 +691,9 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Why:** the version is the hash of the definition, so a match is the rule that decided, and the
   audit that holds it is never deleted (ADR
   [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)).
+- **Except:** a version is 64 bits of the hash. If a check that ended is defined again by another
+  definition with the same version, its earlier alerts are shown under the later rule (ADR
+  [0088](../../../docs/adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)).
 - **Where:** `Explorer.definition` in `gregoreo/query/application/explorer.py`,
   `tests/test_definitions_from_the_log.py`.
 

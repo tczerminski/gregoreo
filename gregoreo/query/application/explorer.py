@@ -124,7 +124,9 @@ class Explorer:
 
         By identity, never by name: the version is the hash of the definition,
         so a match is the definition that decided, and another version of the
-        same name has no match. The evidence asks
+        same name has no match. But for two definitions with one version, 64
+        bits of the hash: the later one is answered for both (docs/adr/0088).
+        The evidence asks
         for every identity an episode names (each decision's, and the one a
         definition moved it to) and keeps the answers in its per-identity
         `definitions` map, each with its source or a note saying it is not
