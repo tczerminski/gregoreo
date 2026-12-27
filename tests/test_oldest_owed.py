@@ -36,7 +36,7 @@ from tests.audit_entries import (
     resolved,
     running,
 )
-from tests.uncollected import uncollected
+from tests.uncollected import steps_of
 
 TWO = (running(1), firing(2), firing(3, group=DB))
 
@@ -169,25 +169,9 @@ def _long(count: int) -> ShardView:
     return fold(running(1), firing(2), *changes)
 
 
-@uncollected()
 def _instructions(call: Callable[[], object]) -> int:
-    """The bytecode instructions `call` takes in the thread that calls it. The events are of
-    the whole interpreter, so those of a thread another test left running are passed over."""
-    monitoring, count, caller = sys.monitoring, 0, threading.get_ident()
-
-    def one_more(*_: object) -> None:
-        nonlocal count
-        count += threading.get_ident() == caller
-
-    tool, instruction = monitoring.PROFILER_ID, monitoring.events.INSTRUCTION
-    monitoring.use_tool_id(tool, "the steps of a call")
-    try:
-        monitoring.register_callback(tool, instruction, one_more)
-        monitoring.set_events(tool, instruction)
-        call()
-    finally:
-        monitoring.free_tool_id(tool)
-    return count
+    """The bytecode instructions `call` takes."""
+    return steps_of(call, sys.monitoring.events.INSTRUCTION)
 
 
 def _peak(call: Callable[[], object]) -> int:

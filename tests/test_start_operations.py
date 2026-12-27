@@ -19,7 +19,7 @@ Not seen: a copy or a sort made in C at each fact.
 
 import itertools
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from functools import partial
 from typing import ClassVar, override
 
@@ -32,7 +32,7 @@ from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from tests.definitions_kept import Kept
 from tests.stores import holds, open_test_store
-from tests.uncollected import uncollected
+from tests.uncollected import steps_of
 
 SIZES = (100, 200, 300)
 WATCHED, OTHER = {"job": "api"}, {"__name__": "watched_by_none"}
@@ -138,50 +138,20 @@ STARTS: dict[str, tuple[Callable[[int], MemoryMedium], Callable[[int], list[Chec
 }
 
 
-@pytest.fixture
-def counted() -> Iterator[Callable[[Callable[[], object]], int]]:
-    """Counts the steps the interpreter takes in what it is given to call."""
-    monitoring = sys.monitoring
-    # Not the coverage tool's id, nor a debugger's.
-    tool = next(i for i in (3, 4) if monitoring.get_tool(i) is None)
-    monitoring.use_tool_id(tool, "steps")
-    events = monitoring.events.JUMP | monitoring.events.PY_START
-    steps = 0
-
-    def _step(*_: object) -> None:
-        nonlocal steps
-        steps += 1
-
-    @uncollected()
-    def _count(act: Callable[[], object]) -> int:
-        nonlocal steps
-        steps = 0
-        monitoring.set_events(tool, events)
-        try:
-            act()
-        finally:
-            monitoring.set_events(tool, 0)
-        return steps
-
-    for one in (monitoring.events.JUMP, monitoring.events.PY_START):
-        monitoring.register_callback(tool, one, _step)
-    try:
-        yield _count
-    finally:
-        monitoring.free_tool_id(tool)
+def _steps(act: Callable[[], object]) -> int:
+    return steps_of(act, sys.monitoring.events.JUMP, sys.monitoring.events.PY_START)
 
 
 @pytest.mark.parametrize(("before", "checks"), STARTS.values(), ids=STARTS.keys())
 def test_a_start_costs_each_check_the_same_however_many_there_are(
     before: Callable[[int], MemoryMedium],
     checks: Callable[[int], list[Check]],
-    counted: Callable[[Callable[[], object]], int],
 ) -> None:
     steps, compared = [], []
     for count in SIZES:
         medium, asked = before(count), checks(count)
         Name.compared = 0
-        steps.append(counted(partial(_start, medium, asked)))
+        steps.append(_steps(partial(_start, medium, asked)))
         compared.append(Name.compared)
     _on_a_straight_line(steps)
     _on_a_straight_line(compared)
@@ -193,12 +163,11 @@ def test_a_start_costs_each_check_the_same_however_many_there_are(
 def test_a_sample_that_breaks_many_checks_costs_each_the_same(
     checks: Callable[[int], list[Check]],
     share: int,
-    counted: Callable[[Callable[[], object]], int],
 ) -> None:
     steps = []
     for count in SIZES:
         with open_test_store(MemoryMedium(), checks(count), None, lambda: 1_000) as store:
-            steps.append(counted(partial(store.append, WATCHED, 1, POISON)))
+            steps.append(_steps(partial(store.append, WATCHED, 1, POISON)))
             assert len(store.quarantined) == count // share
             assert len(store.owed) == count - count // share
     _on_a_straight_line(steps)
