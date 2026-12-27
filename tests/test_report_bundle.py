@@ -13,6 +13,7 @@ next fact lies 161 further, after the removal of `up` 32.
 """
 
 import itertools
+import re
 import shutil
 from collections.abc import Callable, Iterator, Mapping
 from functools import partial
@@ -796,7 +797,31 @@ def test_a_bundle_that_no_record_holds_leaves_everything(
     reports = [define(_sized(f"c{n:04}", size)) for n, size in enumerate(sizes)]
     if known:
         reports.insert(0, define(UP, refusing.held["up"]))
-    refusing.refuses(bundle_of(refusing.shard.store, *reports), (place + known, 12, 0))
+    bundle = bundle_of(refusing.shard.store, *reports)
+    [refusal] = refusing.shard.store.report_bundle(bundle)
+    assert isinstance(refusal, BundleRefusal)
+    # How many of those to be written do fit, for whoever divides the bundle.
+    assert re.findall(r"\d+", refusal.text) == [str(place - 1)]
+    refusing.refuses(bundle, (place + known, 12, 0))
+
+
+def test_what_a_definition_replaces_takes_room_in_the_record_too(shard: Shard) -> None:
+    """The LSN of the one replaced is 8 bytes. So four that filled a record as they were new,
+    4 * (16,377 + 4) of its 65,524 bytes, are too many as others of that size replace them."""
+    names = [f"c{n:04}" for n in range(4)]
+    first = {name: _sized(name, 16_377) for name in names}
+    change(shard.store, first)
+    other = {
+        name: definition.replace(b'"threshold":0.5', b'"threshold":0.7')
+        for name, definition in first.items()
+    }
+    assert [len(definition) for definition in other.values()] == [16_377] * 4
+    before, state = on_disk(shard.data), _state(shard)
+    # Three take 49,167 bytes, and of the 16,357 left the fourth would take 16,389.
+    refusals = shard.store.report_bundle(bundle_of(shard.store, *changes(shard.store, other)))
+    assert _refusals(refusals) == [(4, 12, 0)]
+    assert (on_disk(shard.data), _state(shard)) == (before, state)
+    change(shard.store, {name: other[name] for name in names[:3]})
 
 
 def _sized(name: str, size: int) -> bytes:
@@ -961,6 +986,29 @@ def test_a_bundle_into_a_full_segment_does_not_roll_and_the_next_batch_does(
         owed, end = shard.owed(), shard.snapshot()
         shard.start()
         assert (shard.owed(), shard.snapshot()) == (owed, end)
+
+
+@pytest.mark.parametrize("wanted", [None, HOT_65], ids=["removed", "redefined"])
+def test_what_a_check_decided_before_its_end_is_not_owed_again_after_a_roll(
+    tmp_path: Path, wanted: bytes | None
+) -> None:
+    """A start replays the segment before the last snapshot too, and the check that ended in it
+    decides there once more. Its closing went out before the roll."""
+    with Shard(tmp_path, segment_size=700) as shard:
+        shard.start()
+        change(shard.store, {"hot": HOT_60})
+        fired = shard.sample(1_000, 62.0)
+        change(shard.store, {"hot": wanted})
+        _deliver(shard)
+        filled = itertools.count(2_000)
+        while len(log_of(shard.store).segments()) == 1:
+            shard.sample(next(filled), 1.0)
+        [_, newest] = log_of(shard.store).segments()
+        assert log_of(shard.store).hot_tail_start() < fired < newest.start
+        state = _state(shard)
+        shard.start()
+        assert shard.store.owed == ()
+        assert _state(shard) == state
 
 
 def test_a_definition_that_retention_took_is_in_force_and_can_be_replaced(tmp_path: Path) -> None:

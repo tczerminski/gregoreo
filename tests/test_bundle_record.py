@@ -911,11 +911,13 @@ def test_the_lsn_after_a_name_counts_its_bytes_and_not_its_letters() -> None:
 def test_the_log_that_keeps_nothing_answers_for_a_bundle_too() -> None:
     # The store's log in a benchmark, whose LSNs count the facts.
     log = MemoryEventLog()
+    assert log.end() == 0
     log.append_bundle([(defined(UP), ())], AT)
     assert log.append_bundle([(defined(UP_07), (0,)), (defined(HOT_60), ())], AT) == [
         Recorded(1, defined(UP_07), context=(0,)),
         Recorded(2, defined(HOT_60)),
     ]
+    assert log.end() == 3
     # It has no records, so nothing is too much for one.
     assert log.fits(_many(4, 16_384)) is None
 

@@ -239,8 +239,8 @@ def test_a_disk_that_fails_leaves_all_of_a_bundle_or_nothing(
 def test_a_store_whose_log_failed_took_nothing_in(
     bundled: Bundled, tmp_path: Path, call: str, code: int | None, *, partly: bool
 ) -> None:
-    """Before the record is durable nothing of it is in memory: no check begins or ends, and
-    nothing is owed or audited. After a refused write the store takes the bundle still; after
+    """Before the record is durable nothing of it is in memory: no check begins or ends, no
+    alert is closed, and nothing is owed or audited. After a refused write the store takes the bundle still; after
     the others its log takes no write at all, a sample's as little as a bundle's."""
     calls = _calls_of_a_bundle(bundled, tmp_path / "probe")
     lives = Lives()
@@ -248,12 +248,12 @@ def test_a_store_whose_log_failed_took_nothing_in(
     with Shard(ops.root, segment_size=SEGMENT) as shard:
         shard.start(None, lives, ops=ops)
         built, owed, audit = len(lives.made), shard.owed(), list(shard.store.audit())
-        held = shard.store.defined()
+        held, state = shard.store.defined(), shard.snapshot()
         ops.fail_after(calls.index(call) + 1, torn=partly, dies=False)
         with pytest.raises(OSError, match=r"injected at|short write"):
             shard.store.report_bundle(bundled.bundle)
         assert len(lives.made) == built
-        assert shard.store.defined() == held
+        assert (shard.store.defined(), shard.snapshot()) == (held, state)
         assert (shard.owed(), list(shard.store.audit())) == (owed, audit)
         if code == errno.ENOSPC:
             # Both that the bundle would have ended are given their samples still.
@@ -275,6 +275,28 @@ def test_a_store_whose_log_failed_took_nothing_in(
             with pytest.raises(OSError, match="WAL - "):
                 write()
         assert shard.store.defined() == held
+
+
+@FAILURES
+def test_a_store_whose_audit_failed_owes_what_its_log_says(
+    bundled: Bundled, tmp_path: Path, call: str, code: int | None, *, partly: bool
+) -> None:
+    """The record is durable by then, so the bundle is in force. The store says so as the next
+    start will, its closings with it, though it could not audit them."""
+    calls = _calls_of_a_bundle(bundled, tmp_path / "probe")
+    [_, failing] = [n for n, name in enumerate(calls, 1) if name == call]
+    hot, up, _ = bundled.lsns
+    ops = CachingOps(tmp_path / "run", seed=bundled.before)
+    with _open(ops.root, ops) as shard:
+        ops.fail_after(failing, torn=partly, dies=False)
+        with pytest.raises(OSError, match=r"injected at|short write") as raised:
+            shard.store.report_bundle(bundled.bundle)
+        assert code is None or raised.value.errno == code
+        assert _whole_or_nothing(bundled, shard.store)
+        assert shard.owed() == [(HOT_60_IDENTITY, "closing", hot), (UP_IDENTITY, "closing", up)]
+        owed, state = shard.owed(), shard.snapshot()
+    with _open(ops.crash(writeback=True)) as shard:
+        assert (shard.owed(), shard.snapshot()) == (owed, state)
 
 
 def test_the_log_is_synced_before_anything_comes_of_the_bundle(
