@@ -349,19 +349,26 @@ The labels of a notification's group are held to their order, unlike those of a 
 are a copy of what the audit says, so one that differs is a bug of the client, and ends the
 stream. Sorting them instead would hide it.
 
+## Amended 2026-12-27: what a client sends is a report
+
+A fact is only what is in the WAL already. Where this record says "reported fact", or "fact", of what a
+client sends and `ingest` has not written, read **report**: a stream is of reports, and numbers,
+acknowledgements and refusals are of them. `ingest` writes a fact for a report, or refuses it, or
+answers that it is so already. The title stays, as other records name it.
+
 ## Amended 2026-12-27: decisions come in bundles
 
 ADR [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md) adds a kind of frame for
 decisions, BUNDLE, at first a check's definition and its removal. In this record that changes:
 
-- "A frame carries many facts of one kind": a bundle may mix its kinds of fact. The frame's kind
+- "A frame carries many facts of one kind": a bundle may mix reports of several kinds of fact. The frame's kind
   says that it is a bundle.
 - "One acknowledgement for each" stays. For a BUNDLE it is ACCEPTED or REFUSED in place of
   ACKNOWLEDGED.
-- *Settled* holds for a refused bundle as a whole: nothing of it is written, those of its facts
+- *Settled* holds for a refused bundle as a whole: nothing of it is written, those of its reports
   without a fault included.
 - "A refusal is about a fact, and the stream goes on" stays, but one refusal refuses the whole bundle.
 - "A frame is not atomic" holds for samples and deliveries. A bundle is one record of the log.
 - "That writes nothing twice" had two reasons, a duplicate sample and a delivery no longer owed. A
-  bundle has a third: each fact names the one it replaces, and the bundle how far its client had
+  bundle has a third: each report names the fact it replaces, and the bundle how far its client had
   read.

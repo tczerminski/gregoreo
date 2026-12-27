@@ -1,4 +1,4 @@
-# The port: a stream of reported facts
+# The port: a stream of reports
 
 > Version 1. The Python side reads and writes its frames with
 > `facts/infrastructure/port_codec.py`; any other implementation is written from
@@ -6,8 +6,8 @@
 > `--socket`.
 
 The port is the one way into `ingest`. A client (the gateway, `deliver`) opens
-a connection and reports facts, one after another. `ingest` decides which of
-them it writes, and acknowledges how far it has got.
+a connection and sends reports, one after another. `ingest` decides for which of
+them it writes a fact, and acknowledges how far it has got.
 
 Why the protocol is as it is: ADR
 [0079](../../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md), and for bundles ADR
@@ -27,24 +27,25 @@ are written from this page, never from the output of a program.
 
 ## Terms
 
-- **Reported fact**: a fact a client reports through the port (ADR 0067). `ingest`
-  writes it or refuses it.
-- **Stream**: the facts of one connection, in the order sent. It ends with the
+- **Report**: what a client sends through the port. It is no fact yet: `ingest` writes a fact for it,
+  or refuses it, or answers that it is so already.
+- **Fact**: what is in the WAL, and nothing else. It has an LSN, a report has a number.
+- **Stream**: the reports of one connection, in the order sent. It ends with the
   connection and is never resumed. What `ingest` has settled of a stream is
   always a prefix of it. There is no order between two streams.
-- **Number**: a fact's place in its stream. The first fact is number 1.
-  Numbers are not sent with the facts: both sides count.
-- **Frame**: consecutive facts, sent together. Its KIND says what they are: samples, deliveries,
+- **Number**: a report's place in its stream. The first report is number 1.
+  Numbers are not sent with the reports: both sides count.
+- **Frame**: consecutive reports, sent together. Its KIND says what they are: samples, deliveries,
   failed deliveries, or a bundle.
-- **Acknowledgement**: `ingest`'s answer to one frame, its word that every fact up to a number is
+- **Acknowledgement**: `ingest`'s answer to one frame, its word that every report up to a number is
   settled. For a BUNDLE it is ACCEPTED or REFUSED, for any other frame ACKNOWLEDGED. What this page
   says of acknowledgements holds for all three.
-- **Settled**: durable in the WAL, or needing no write, or refused. With a refused bundle every fact
-  of it is settled, those without a fault too. A settled fact never has to be sent again.
-- **Refusal**: a fact `ingest` does not accept as sent. It has a place in
+- **Settled**: durable in the WAL, or needing no write, or refused. With a refused bundle every report
+  of it is settled, those without a fault too. A settled report never has to be sent again.
+- **Refusal**: a report `ingest` does not accept as sent. It has a place in
   its frame, a code and a text.
-- **Bundle**: facts of one BUNDLE frame, accepted or refused as a whole.
-- **Entity**: what a fact of a bundle is about: a check, by its name.
+- **Bundle**: reports of one BUNDLE frame, accepted or refused as a whole.
+- **Entity**: what a report of a bundle, and the fact written for it, is about: a check, by its name.
 - **In force**: the fact that holds for an entity now. For a check it is its latest definition; a
   check that was never defined, or was removed, has none.
 - **LSN**: a fact's place in the WAL, and its identity there. A later fact has a greater one, and none
@@ -75,7 +76,7 @@ are written from this page, never from the output of a program.
 - When the client closes its sending side, `ingest` settles the whole frames
   it has received, acknowledges them and closes. Part of a frame is dropped.
 - An acknowledgement that cannot be sent, as the client is gone, changes
-  nothing: the facts stay settled.
+  nothing: the reports stay settled.
 
 ## Encoding
 
@@ -132,7 +133,7 @@ without reading the rest. Nothing of a frame that ends the stream is written.
 A client checks the frames of `ingest` in the same way, but skips the BODY and
 padding of a kind it does not know. On a frame that does not follow this page, a
 TEXT over its bound included, it closes the connection and forgets what it was
-told of problems in that stream. Its facts that are not settled are reported
+told of problems in that stream. Its reports that are not settled are reported
 again on a new stream (see "When the stream ends") or left to their source.
 
 | Kind | Name | From |
@@ -168,7 +169,7 @@ decisions are the same as if it had taken the frames one by one, but for this:
 `ingest` never waits for more frames to come. So under load small frames share
 syncs, and an idle `ingest` answers at once.
 
-A frame may hold no facts: LENGTH 0 for the two kinds of samples, a COUNT of 0 for the two of
+A frame may hold no reports: LENGTH 0 for the two kinds of samples, a COUNT of 0 for the two of
 delivery and for BUNDLE. It is acknowledged like any other and takes no number. A client sends one
 when it has nothing to report and wants to know that `ingest` is alive.
 
@@ -194,7 +195,7 @@ A sample costs 12 bytes, and a block 16 more. The samples of a scrape share
 their time, so blocks are long. An id is a place in `ingest`'s own arrays, so
 nothing has to be looked up by labels.
 
-Each sample is one fact, numbered in the order it stands. A series may stand in
+Each sample is one report, numbered in the order it stands. A series may stand in
 a block more than once.
 
 A sample goes to the series of its id or nowhere. These are code 4:
@@ -230,12 +231,12 @@ The acknowledgement gives each series its id. Until it comes, the client may go
 on sending the series with its labels. A series is defined by its first accepted
 sample, so labels alone define nothing.
 
-Each sample is one fact, numbered series by series. The same labels may stand in
+Each sample is one report, numbered series by series. The same labels may stand in
 a frame more than once.
 
 ### DELIVERED (2)
 
-COUNT `u32`, then COUNT facts. Each says that one notification went out:
+COUNT `u32`, then COUNT reports. Each says that one notification went out:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -282,13 +283,13 @@ that is refused for its length means that the notification is told again.
 
 `ingest` writes a large delivery across several records, cut between receipts. One is too
 large all the same when its name leaves no room in a record for its largest receipt, which
-takes a GROUP of about 60 KiB. It is refused with code 12, the facts beside it are taken, and
+takes a GROUP of about 60 KiB. It is refused with code 12, the reports beside it are taken, and
 the notification stays owed. Reported with smaller receipts it is accepted, unless the name
 alone fills a record: then every DELIVERED of it gets code 12, one with no receipts included.
 
 ### DELIVERY_FAILED (3)
 
-COUNT `u32`, then COUNT facts. Each says that sending one notification failed:
+COUNT `u32`, then COUNT reports. Each says that sending one notification failed:
 
 | Field | Type |
 |---|---|
@@ -324,13 +325,13 @@ Decisions that pass together or not at all: checks defined and checks removed.
 | LOG_ID | 16 bytes | the id of the log the client read |
 | READ_UP_TO | `u64` | the LSN up to which it had read that log when it decided; 0 for nothing |
 | COUNT | `u32` | 0 to 4,096 |
-| facts | COUNT times | as below |
+| reports | COUNT times | as below |
 
-Each fact:
+Each report:
 
 | Field | Type | Meaning |
 |---|---|---|
-| FACT_KIND | `u8` | 1: a check is defined, 2: a check is removed |
+| FACT_KIND | `u8` | the kind of fact the report is to become, 1: a check is defined, 2: a check is removed |
 | REPLACES | `u64` | the LSN of the fact in force that this one replaces or ends, as the client read it; 0 when it read of none |
 | content | `str` | by FACT_KIND |
 
@@ -340,9 +341,9 @@ Each fact:
 | 2 | CHECK_REMOVED | CHECK, the check's name | 255 bytes |
 
 The fields are judged in the order they stand, each as soon as it is read, and the first fault gives
-the code. A COUNT over 4,096 is code 4 before any fact is read. Any other FACT_KIND is code 2, as an
+the code. A COUNT over 4,096 is code 4 before any report is read. Any other FACT_KIND is code 2, as an
 unknown kind of frame is, before REPLACES is read. It is not skipped: a bundle without one of its
-facts is another bundle. A content over its bound, or not UTF-8, is code 4.
+reports is another bundle. A content over its bound, or not UTF-8, is code 4.
 
 Whether the content is valid is not judged here but with the bundle. `{}` is a good DEFINITION for
 this section and is refused with code 16. How a canonical definition is written, to the byte, is
@@ -378,7 +379,7 @@ b8 00 00 00                  length 184
 00 01 02 03 04 05 06 07      LOG_ID
 08 09 0a 0b 0c 0d 0e 0f
 00 00 00 00 00 00 00 00      read up to 0
-01 00 00 00                  1 fact
+01 00 00 00                  1 report
 01                           CHECK_DEFINED
 00 00 00 00 00 00 00 00      replaces none
 91 00                        a definition of 145 bytes
@@ -403,7 +404,7 @@ b8 00 00 00                  length 184
 00 01 02 03 04 05 06 07      LOG_ID
 08 09 0a 0b 0c 0d 0e 0f
 84 03 00 00 00 00 00 00      read up to 900
-01 00 00 00                  1 fact
+01 00 00 00                  1 report
 02                           CHECK_REMOVED
 f4 01 00 00 00 00 00 00      ends the fact at 500
 02 00 75 70                  "up"
@@ -412,19 +413,19 @@ f4 01 00 00 00 00 00 00      ends the fact at 500
 
 ### ACKNOWLEDGED (128)
 
-`ingest` answers each client frame with exactly one acknowledgement, in order, once every fact of the
-frame is settled: written and synced, with the checks' decisions made. This is the one for every
+`ingest` answers each client frame with exactly one acknowledgement, in order, once every report of
+the frame is settled: written and synced, with the checks' decisions made. This is the one for every
 kind but BUNDLE.
 
 | Field | Type | Meaning |
 |---|---|---|
-| UP_TO | `u64` | every fact up to this number is settled; 0 before the first |
+| UP_TO | `u64` | every report up to this number is settled; 0 before the first |
 | SERIES_COUNT | `u32` | the series of a LABELLED_SAMPLES frame; otherwise 0 |
-| REFUSED_COUNT | `u32` | refusals among the facts of this frame |
+| REFUSED_COUNT | `u32` | refusals among the reports of this frame |
 | series | SERIES_COUNT times | ID `u32`, REPLICA `u32`, in the order of the frame |
 | refusals | REFUSED_COUNT times | PLACE `u32`, CODE `u16`, TEXT `str`, by rising place |
 
-PLACE is the fact's place in the frame, from 1.
+PLACE is the report's place in the frame, from 1.
 
 ID is the series the labels name once the frame is settled, whether or not this
 frame defined it. It is 0 when there is no such series, or when its id does not
@@ -444,18 +445,18 @@ series and its id, so the id alone would not say whose sample it is.
 `ingest` may have restarted with another scrapers' config, under which the same
 labels are another series.
 
-The client counts too. If UP_TO is not the number of the frame's last fact,
+The client counts too. If UP_TO is not the number of the frame's last report,
 SERIES_COUNT is not the number of series in its LABELLED_SAMPLES frame (0 for any
 other kind), or a refusal's place is not in the frame, one side has a bug: the
 client closes the connection and treats the frame as not acknowledged.
 
-A fact up to UP_TO that is not listed was accepted. That includes a fact that
+A report up to UP_TO that is not listed was accepted. That includes a report that
 needed no write: a sample already written, or one from a scraper that is not
 its cluster's leader.
 
 TEXT is for people and is at most 256 bytes, cut between characters. It is
 empty from the 101st refusal of a frame on. An acknowledgement therefore always
-fits a frame: a refusal without a text takes 8 bytes and no fact takes fewer than
+fits a frame: a refusal without a text takes 8 bytes and no report takes fewer than
 12, and a series takes 8 bytes here and at least 24 in its frame. Clients act on CODE only.
 
 | Code | Refusal | Kinds |
@@ -487,7 +488,7 @@ what a repeated `Delivered` gets: `ingest` cannot tell "already delivered" from
 notification as done.
 
 Code 14 is about the id and not the sample. The client forgets the id. Then it
-either reports the refused samples again with their labels, as new facts, in the
+either reports the refused samples again with their labels, as new reports, in the
 order they stood and before any later sample of that series, or leaves the
 repeat to its own source.
 
@@ -498,71 +499,72 @@ of the WAL, with the checks' decisions made and the audit written, but for what 
 
 | Field | Type | Meaning |
 |---|---|---|
-| UP_TO | `u64` | every fact up to this number is settled |
-| COUNT | `u32` | the facts of the bundle |
+| UP_TO | `u64` | every report up to this number is settled |
+| COUNT | `u32` | the reports of the bundle |
 | | 4 bytes | 0 |
-| LSNS | COUNT times `u64` | of each fact, in the order of the bundle |
+| LSNS | COUNT times `u64` | the fact of each report, in the order of the bundle |
 
 COUNT has no bound but LENGTH. A client compares it with the bytes left divided by 8, or works out
-the size in 64 bits: in 32 bits 2^29 times 8 is 0. Then it compares it with the number of facts it
+the size in 64 bits: in 32 bits 2^29 times 8 is 0. Then it compares it with the number of reports it
 sent, and closes the connection if they differ.
 
 An LSN is that of the fact written now, or of an earlier one when the same was in force already. It
 is 0 for the removal of a check that had nothing in force. A client may use an LSN that is not 0 as
-the REPLACES of its next fact about that check: if somebody changed the check since, that fact
+the REPLACES of its next report about that check: if somebody changed the check since, that report
 is refused.
 
 A check that fails while it is brought up to date is quarantined, and its bundle stays accepted. The
 client is told by PROBLEM_OPEN, before ACCEPTED like any news of the state.
 
-A definition written at 900, the first fact of its stream:
+A definition written at 900, the first report of its stream:
 
 ```text
 18 00 00 00                  length 24
 85                           ACCEPTED
 00 00 00                     zeros
 01 00 00 00 00 00 00 00      settled up to number 1
-01 00 00 00                  1 fact
+01 00 00 00                  1 report
 00 00 00 00                  zeros
 84 03 00 00 00 00 00 00      its LSN, 900
 ```
 
-A bundle of no facts, before any fact of the stream:
+A bundle of no reports, before any report of the stream:
 
 ```text
 10 00 00 00                  length 16
 85                           ACCEPTED
 00 00 00                     zeros
 00 00 00 00 00 00 00 00      settled up to number 0
-00 00 00 00                  no facts
+00 00 00 00                  no reports
 00 00 00 00                  zeros
 ```
 
 ### REFUSED (134)
 
-The acknowledgement of a BUNDLE of which at least one fact is refused. Nothing of the bundle is
+The acknowledgement of a BUNDLE of which at least one report is refused. Nothing of the bundle is
 written.
 
 | Field | Type | Meaning |
 |---|---|---|
-| UP_TO | `u64` | every fact up to this number is settled, those of this bundle included |
+| UP_TO | `u64` | every report up to this number is settled, those of this bundle included |
 | COUNT | `u32` | refusals, at least 1 |
 | refusals | COUNT times | PLACE `u32`, CODE `u16`, LSN `u64`, TEXT `str` |
 
-PLACE is the fact's place in the bundle, from 1. The places rise, none twice; anything else does not
-follow this page. A fact that is not listed had no fault of its own, was refused with its bundle,
-and may stand in the next one. LSN is explained with codes 15 and 19. With any other `ingest` sends 0, and a client ignores it.
+PLACE is the report's place in the bundle, from 1. The places rise, none twice; anything else does
+not follow this page. A report that is not listed had no fault of its own, was refused with its
+bundle, and may stand in the next one. LSN is explained with codes 15 and 19. With any other
+`ingest` sends 0, and a client ignores it.
 
 TEXT is as in ACKNOWLEDGED: for people, at most 256 bytes, empty from the 101st refusal on. So with
-every one of 4,096 facts refused the body has 91,148 bytes, and fits a frame.
+every one of 4,096 reports refused the body has 91,148 bytes, and fits a frame.
 
 | Code | Refusal | Reported again unchanged |
 |---|---|---|
-| 12 | the bundle does not fit one record of the log; PLACE is of the first fact that does not | may fit once some of it is in force |
+| 12 | the bundle does not fit one record of the log; PLACE is of the first report that does not | may fit once some of it is in force |
 | 15 | another fact is in force than the one REPLACES names; LSN is that fact's, or 0 when none is in force | refused again |
 | 16 | the content is not valid, or is of semantics that `ingest` does not implement, or a removal has REPLACES 0 | refused again |
-| 17 | a second fact about one entity in the bundle; PLACE is of the second | refused again |
-| 18 | too many checks, or too many bytes of definitions; PLACE is of the first fact with no room | may fit once there is room; if a removal made it, a first definition then gets 19 |
+| 17 | a second report about one entity in the bundle; PLACE is of the second | refused again |
+| 18 | too many checks, or too many bytes of definitions; PLACE is of the first report with no room | may fit once there is room; if a removal made it, a first definition then gets 19 |
 | 19 | something ended after READ_UP_TO, or READ_UP_TO is beyond the end of the log; LSN is the newest end | refused again |
 | 20 | LOG_ID is another log's; PLACE is 1 | refused again |
 
@@ -570,12 +572,12 @@ every one of 4,096 facts refused the body has 91,148 bytes, and fits a frame.
 put into force just what the bundle asks for, it is accepted without a write (rules 1 and 2 below).
 A client treats a code that it does not know as refused again.
 
-The client counts here too. If UP_TO is not the number of the bundle's last fact, the COUNT of
+The client counts here too. If UP_TO is not the number of the bundle's last report, the COUNT of
 ACCEPTED is not that of the bundle, or a PLACE is not in it, one side has a bug: the client closes
 the connection and treats the bundle as not acknowledged. The same goes for ACKNOWLEDGED in answer
 to a BUNDLE, and for ACCEPTED or REFUSED in answer to any other frame.
 
-An example: a fact with REPLACES 500, when the one in force is at 1200:
+An example: a report with REPLACES 500, when the one in force is at 1200:
 
 ```text
 1f 00 00 00                  length 31
@@ -592,13 +594,13 @@ b0 04 00 00 00 00 00 00      the one at 1200
 
 ### How `ingest` judges a bundle
 
-All facts are judged before anything is written. If any is refused, the bundle is. Every fact is
-judged against the log as it was before the bundle, never against what an earlier fact of the same
+All reports are judged before anything is written. If any is refused, the bundle is. Every report is
+judged against the log as it was before the bundle, never against what an earlier report of the same
 bundle would change. Below, the *end of the log* is the LSN where its next record will begin.
 An LSN is *beyond* it only if it is greater: one equal to the end passes, as READ_UP_TO and as
 REPLACES.
 
-**First the bundle.** One of no facts is accepted, whatever its LOG_ID and READ_UP_TO. Otherwise, in
+**First the bundle.** One of no reports is accepted, whatever its LOG_ID and READ_UP_TO. Otherwise, in
 this order, and nothing else is judged once one applies:
 
 1. LOG_ID is not the id of this log: 20 at place 1.
@@ -607,17 +609,17 @@ this order, and nothing else is judged once one applies:
    log has grown past READ_UP_TO
    ([gotchas](gotchas.md#a-data-directory-put-back-from-a-copy-can-take-an-old-bundle)).
 
-**Then each fact by itself.** The first of these that applies gives the code:
+**Then each report by itself.** The first of these that applies gives the code:
 
 1. The content is not valid, or a removal has REPLACES 0: 16. A definition is valid here if it is
    canonical, by every rule of the semantics that `ingest` implements. One whose `semantics` is
    another number, from 1, is asked only for its spelling, its limits of size and nesting and its
    name; the rest comes after the five rules below. A removal is asked for nothing: the empty name
    is judged like any other, though no check has it, and a definition with an empty name is 16.
-2. An earlier fact of the bundle is about the same check: 17. A definition and a removal of one
-   check are two facts about it.
+2. An earlier report of the bundle is about the same check: 17. A definition and a removal of one
+   check are two reports about it.
 
-**Then each fact by what is in force.** The first of these five rules that applies decides:
+**Then each report by what is in force.** The first of these five rules that applies decides:
 
 1. The same is in force already, a definition of the same bytes, and REPLACES is not beyond the end
    of the log: accepted and not written, whatever else REPLACES says. Its LSN is that of the fact in
@@ -637,7 +639,7 @@ A definition that fits and whose semantics `ingest` does not implement is then r
 only content that can get 15 or 19 first. It is asked this late because an earlier release may have
 put it into force, and sent again it is no news (rule 1).
 
-**Last, the room**, asked only when no fact was refused, 18 before 12:
+**Last, the room**, asked only when no report was refused, 18 before 12:
 
 - 18: at most 100,000 checks may be defined, and all definitions in force together may have
   33,554,432 bytes. Both are counted in the state that the bundle would leave, so with 100,000
@@ -652,7 +654,7 @@ put it into force, and sent again it is no news (rule 1).
   defines `a`, defines `b` and removes `c` is refused at place 2.
 - 12: what is written has to fit one record, 65,536 bytes. A bundle takes 12, and in it a first
   definition of d bytes d + 4, one that replaces another d + 12, and a removal of a name of n bytes
-  n + 30. Facts that need no write take nothing. So 257 first definitions of 250 bytes fit, or 3 of
+  n + 30. Reports that need no write take nothing. So 257 first definitions of 250 bytes fit, or 3 of
   the greatest.
 
 **A lost answer.** `hot` is in force from 500. A client reports another threshold for it, with
@@ -748,7 +750,7 @@ any moment, also on an idle stream or before the client has sent a frame:
 | Code | Reason |
 |---|---|
 | 1 | the opening is not as above, or the version is unknown |
-| 2 | unknown kind of frame, or of a fact in a BUNDLE |
+| 2 | unknown kind of frame, or FACT_KIND in a BUNDLE |
 | 3 | LENGTH is over the limit |
 | 4 | the body does not follow this page |
 
@@ -769,7 +771,7 @@ open problem and one OWED. After that, before any acknowledgement, it sends the
 difference between its state and what it last told this client. A problem that
 opened and closed in between is not mentioned. So the state is complete at the
 first acknowledgement and current at every one. A client that wants to stay
-current while idle sends frames with no facts.
+current while idle sends frames with no reports.
 
 The order is fixed: every PROBLEM_OPEN, then every PROBLEM_CLOSED, then OWED, then
 the acknowledgement. So a client that takes the frames one by one never sees a
@@ -819,9 +821,9 @@ left, to the end of the stream or a reset, before it decides what to report agai
 client that gives up at the failed send never learns which frame was to blame. It
 reports that frame again on every new stream, and each ends in the same way, for ever.
 
-A fact without an acknowledgement then has an unknown fate: it may be written
+A report without an acknowledgement then has an unknown fate: it may be written
 or not. The client opens a new connection, whose numbers start at 1 again, and
-reports those facts again in the same order, except a frame that codes 2 to 4
+reports those reports again in the same order, except a frame that codes 2 to 4
 blame. It sends every series with its labels again, as the old ids no longer
 hold. That is safe:
 
@@ -835,22 +837,22 @@ hold. That is safe:
   refused bundle, or none").
 
 A new reason to end a stream needs no new client: whatever the code, the
-stream has ended and the unacknowledged facts are open.
+stream has ended and the unacknowledged reports are open.
 
 ## What a frame cannot carry
 
-A client must not send a string over 65,535 bytes or a fact that does not fit one frame. It refuses
-such a fact itself, towards its own source. It splits everything else into as many frames as needed,
-but never a bundle: one that is over LENGTH, or over 4,096 facts, it refuses itself.
+A client must not send a string over 65,535 bytes or a report that does not fit one frame. It refuses
+such a report itself, towards its own source. It splits everything else into as many frames as needed,
+but never a bundle: one that is over LENGTH, or over 4,096 reports, it refuses itself.
 
 ## The gateway
 
 This is the gateway's side, not part of the protocol. It holds the only
 mention of HTTP.
 
-- A request becomes facts in one or more frames. The sender is answered once all
+- A request becomes reports in one or more frames. The sender is answered once all
   of them are settled.
-- A frame holds facts of one request only.
+- A frame holds reports of one request only.
 - All accepted: 204. Any refused: 400 with the texts.
 - Any code 14: 503, whatever the other refusals. The gateway forgets the id, the
   sender repeats, and the series goes with its labels. A 400 would make the
@@ -862,7 +864,7 @@ mention of HTTP.
   stream for everyone each time. The gateway judges what it can itself, such as
   UTF-8, so that a sender cannot bring this about: code 4 then means a bug in the
   gateway.
-- `/health`: a frame with no facts was acknowledged in time.
+- `/health`: a frame with no reports was acknowledged in time.
 - `/status`: 200 when no problem is open, 503 when one is, and 503 when there is
   no stream or its state is not complete yet. 503 also when COUNT has been above 0 and
   OLDEST the same for 60 seconds: that notification does not go out. The gateway measures that itself, over all its streams.

@@ -154,6 +154,6 @@ def test_the_page_gives_the_bounds_of_a_bundle() -> None:
     assert kinds == [("1", "CHECK_DEFINED", "16,384"), ("2", "CHECK_REMOVED", "255")]
     # 12 bytes, then 16 for each refusal, and the 100 texts there can be.
     assert 12 + 4_096 * 16 + 100 * 256 == 91_148
-    assert "with every one of 4,096 facts refused the body has 91,148 bytes" in " ".join(
+    assert "with every one of 4,096 reports refused the body has 91,148 bytes" in " ".join(
         section.split()
     )

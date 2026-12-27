@@ -113,8 +113,8 @@ recorded. A gotcha that spans packages stays in the root
   acknowledged with nothing written. A client that only counts acknowledgements
   loses those samples in silence.
 - **What to do:** read the refusals of every acknowledgement.
-- **Why:** acknowledged means settled: the client never has to send the fact
-  again. A refusal is permanent, so it is settled too, and the other facts of the
+- **Why:** acknowledged means settled: the client never has to send the report
+  again. A refusal is permanent, so it is settled too, and the other reports of the
   stream are not held back by it.
 - **Where:** [port.md](../../facts/docs/port.md) ("ACKNOWLEDGED"),
   `Stream.take` in `gregoreo/ingest/application/stream.py`.
@@ -146,7 +146,7 @@ recorded. A gotcha that spans packages stays in the root
   written, but the acknowledgement is lost. Two segments roll before the client is back. Reported again,
   2000 is accepted, as each series' newest sample is always held, and 1000 is refused
   with code 7.
-- **What to do:** do not count code 7 as a loss for facts that are reported again.
+- **What to do:** do not count code 7 as a loss for samples that are reported again.
 - **Why:** `ingest` holds the hot tail and each series' newest sample, not all it ever
   wrote
   ([above](#a-resend-older-than-the-hot-tail-is-refused-as-late)).

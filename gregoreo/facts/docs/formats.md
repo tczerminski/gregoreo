@@ -117,7 +117,7 @@ where the fact begins in the payload. The first is always 29 past the record. A 
 that LSN, not from the record's.
 
 **No fact cites one of its own record.** With the record at R and the fact at F, a distance D is
-sound only if 0 <= F - D < R. Whoever reports a fact learns its LSN from the answer to its bundle, so
+sound only if 0 <= F - D < R. A client learns a fact's LSN from the answer to its bundle, so
 a citation within the bundle is damage or a mistake (ADR
 [0067](../../../docs/adr/0067-facts-form-a-causal-dag.md), Decision 7).
 

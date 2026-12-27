@@ -5,7 +5,7 @@
 - Amends: [0079](0079-the-ingest-port-is-a-stream-of-facts.md) (two more acknowledgements, a frame
   that is atomic, and what may be reported again),
   [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) (what decides which fact a
-  request is, and a second limit)
+  report becomes, and a second limit)
 - Builds on: [0087](0087-a-bundle-of-reported-facts-is-one-record.md) (a bundle is one record, a
   definition cites the one it replaces, the newest end), [0067](0067-facts-form-a-causal-dag.md) (a
   fact names its causes), [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) (a
@@ -13,21 +13,24 @@
 
 ## Context
 
+A fact is only what is in the WAL already. What a client sends is a **report**: `ingest` writes a fact
+for it, or refuses it, or answers that it is so already.
+
 Checks are to come through the ingest port, and after them the facts of on-call: schedules,
 overrides, policies. The port was made for samples and deliveries. Two of its properties do not suit
 a definition:
 
-- **Each fact is judged alone.** Forty checks of one service, one of them misspelled, would leave 39
+- **Each report is judged alone.** Forty checks of one service, one of them misspelled, would leave 39
   in force and a client that has to find out which.
-- **What was not acknowledged is reported again.** For a sample that is safe, as the same series, time
+- **What was not acknowledged is sent again.** For a sample that is safe, as the same series, time
   and value is a duplicate. For a definition it is not. A client defines `hot` with 65, and the answer
   is lost. Somebody sets 70. The client repeats its 65 and undoes that change, and nobody is told.
 
 ## Decision
 
 The rule of the port: **observations come in a stream and each is judged alone; decisions come in a
-bundle and pass together.** The author of a decision can mend a refused bundle, and its facts may make
-sense only together. An observation has already happened, and its sender cannot mend it. Were a
+bundle and pass together.** The author of a decision can mend a refused bundle, and its reports may
+make sense only together. An observation has already happened, and its sender cannot mend it. Were a
 request of 2,000 samples refused whole for one out of order, 1,999 would be lost, or the sender's
 queue would stand still.
 
@@ -38,9 +41,10 @@ reference takes today. This record says why.
 
 ### No fact is accepted twice
 
-A fact names what it replaces: REPLACES, the LSN of the fact in force that it replaces or ends, 0 for
-none. If another is in force, the fact is refused (15). That settles the example above: 65 was to
-replace the one at 500, and 70 stands at 1200.
+The rule in full: no report becomes a fact twice. A report names what it replaces: REPLACES, the LSN
+of the fact in force that it replaces or ends, 0 for none. If another is in force, the report is
+refused (15). That settles the example above: 65 was to replace the one at 500, and 70 stands at
+1200.
 
 It does not settle a first definition, which replaces nothing. `new` is defined at 900, the answer is
 lost, and somebody removes it at 1200. The repeat again replaces nothing, which is true again, and
@@ -52,7 +56,7 @@ brings the removed check back.
 | remember every removal | says exactly which one ended | a table that grows for ever, 4 to 26 MB in each snapshot, or a rule for forgetting that becomes a part of the log's format; and again for each kind of on-call |
 | ids of requests, remembered | the usual answer | state that says nothing about the domain, and has to be forgotten some day; a repeat after that is taken for new |
 | the hash of the content alone | no field at all | 65, then 70, then 65 again is a real change, and looks like a repeat |
-| READ_UP_TO alone, against the last fact about the entity | one field for the bundle | a fact does not say what it replaces, and ADR 0067 wants that fact cited |
+| READ_UP_TO alone, against the last fact about the entity | one field for the bundle | a report does not say what it replaces, and ADR 0067 wants that fact cited |
 | REPLACES, and READ_UP_TO against the newest end (chosen) | eight bytes of state, no hole, the same for every kind | see below |
 
 Decided: a bundle also says how far its client had read the log, READ_UP_TO, and a first definition
@@ -69,7 +73,7 @@ What it costs:
 A repeat that asks for what is so already is accepted and not written: the same bytes in force, or a
 removal of what is not there. So a client whose answer was lost gets a good one in the usual case.
 
-**A client reports the identical bundle again**, never one made from a new reading. With a new
+**A client sends the identical bundle again**, never one made from a new reading. With a new
 reading the repeat carries the LSNs of whatever others did meanwhile, and passes. After a refusal it
 reads again, and goes on by itself only if nobody decided anything about the checks of the bundle.
 Otherwise a person decides. The other way is "the last one wins", with more steps.
@@ -84,11 +88,11 @@ Accepted there once, the same bundle could meet a later fact at just that LSN an
   somebody's change in silence.
 - **Once, in `Entities.judge` (chosen).** It knows a kind of fact by its row in `BUNDLE_FACTS`, and
   asks the lifecycle of the entity for what only that knows: which entity a content is about, what is
-  in force, whether it says the same, which event a fact becomes, and whether there is room. Cost: a
+  in force, whether it says the same, which event a report becomes, and whether there is room. Cost: a
   protocol of six methods between the two, `apply` included.
 
-`judge` answers what is to be written, with what each fact cites, or every refusal. It changes
-nothing, so a write that fails afterwards leaves nothing to take back. Whether the facts fit one record is
+`judge` answers what is to be written, with what each fact will cite, or every refusal. It changes
+nothing, so a write that fails afterwards leaves nothing to take back. Whether they fit one record is
 not its question: that is the log's layout.
 
 ### Content that is not valid is refused before the rules, but for other semantics
@@ -116,7 +120,7 @@ checks defined in the same order get the same LSNs. An old bundle would then fit
 | the id in each bundle, LOG_ID (chosen) | it comes from where READ_UP_TO does, the audit | 16 bytes a bundle |
 
 Another log's id refuses the bundle before anything else is judged (20), but for a bundle of no
-facts, which asks for nothing and is accepted. A READ_UP_TO beyond the end of the log is still
+reports, which asks for nothing and is accepted. A READ_UP_TO beyond the end of the log is still
 refused (19): it is all that shows a data directory put back from a copy, which keeps its id. The
 client can tell it from an end it had not read, as the LSN in the refusal is then not above its
 READ_UP_TO. The log has lost history, so it does as after 20: nothing it has read holds, and it does
@@ -124,10 +128,10 @@ not report again by itself.
 
 ### Judged against the log before the bundle, limits against the log after it
 
-- **At most one fact about an entity** (17). Two would need an order between them, and the second an
+- **At most one report about an entity** (17). Two would need an order between them, and the second an
   LSN that is not given yet.
-- **What a fact replaces is judged against the state before the bundle**, so the order of the facts
-  does not matter for it.
+- **What a report replaces is judged against the state before the bundle**, so the order of the
+  reports does not matter for it.
 - **The limits are judged against the state the bundle would leave**: 100,000 checks, and 33,554,432
   bytes of all definitions in force. The count alone would let a snapshot reach 1.6 GB. So at the
   limit one check can be exchanged for another in one bundle, in either order.
@@ -137,13 +141,13 @@ not report again by itself.
 - **What makes room is counted first**, a removal or a shorter definition, wherever it stands in the
   bundle. Then the others are counted in their order, and the first past the limit is named. Counted
   strictly in order, a definition before the removal that makes its room would be refused, and the
-  order of the facts would decide. What makes room is so never the one at fault.
+  order of the reports would decide. What makes room is so never the one at fault.
 - **The limit of bytes is asked of a client's bundle only**, and that of the count also of a start's
   config, as before.
 - **The room is asked last** (18, then 12), when nothing else is wrong. Otherwise a client would
   divide a bundle that has to be mended.
 
-A refused bundle names every fact at fault that the judging came to, not the first alone, so that
+A refused bundle names every report at fault that the judging came to, not the first alone, so that
 one round mends them all.
 
 ### Two answers of their own
@@ -155,20 +159,21 @@ one round mends them all.
   Cost: a client that waits for the end of a frame waits for one of three kinds.
 
 Both are acknowledgements: one for each frame, in order, after the news of the state, and UP_TO counts
-every fact, refused ones included. So a stream may mix bundles with other frames.
+every report, refused ones included. So a stream may mix bundles with other frames.
 
-A client gets the LSN of each fact, as it needs it for the next REPLACES. It never takes READ_UP_TO
-from there: its own LSN does not say that it has seen what others ended before it.
+A client gets the LSN of the fact of each report, as it needs it for the next REPLACES. It never
+takes READ_UP_TO from there: its own LSN does not say that it has seen what others ended before it.
 
 ### Bounds, and what ends the stream
 
-A bundle has at most 4,096 facts, so that the largest REFUSED, 91,148 bytes, fits a frame. A
+A bundle has at most 4,096 reports, so that the largest REFUSED, 91,148 bytes, fits a frame. A
 definition has at most 16,384 bytes and a name 255, as in the log. More is a bug of the client and
 ends the stream (4), as does any body that does not follow the page.
 
-An unknown kind of fact ends the stream with code 2, like an unknown kind of frame: the client is
-newer than `ingest`. Refusing that fact alone was the option. But its content cannot be read past by
-a reader that does not know its layout, so nothing after it could be judged.
+An unknown FACT_KIND, the kind of fact a report is to become, ends the stream with code 2, like an
+unknown kind of frame: the client is newer than `ingest`. Refusing that report alone was the option.
+But its content cannot be read past by a reader that does not know its layout, so nothing after it
+could be judged.
 
 The version of the protocol stays 1, as new kinds do not change it (ADR 0079).
 
@@ -201,7 +206,7 @@ The vectors of the three frames in `tests/vectors/port/` are written from the pa
 the codec has to agree with it on every vector, cut at every byte and with every bit flipped.
 
 The rule is held for every kind of fact by one suite (`tests/test_reported_kinds.py`) over a table
-with a row for each kind (`tests/reported_kinds.py`). Bundles of several facts and the limits are in
+with a row for each kind (`tests/reported_kinds.py`). Bundles of several reports and the limits are in
 `tests/test_judging_a_bundle.py` and `tests/test_defined_checks.py`. In
 `tests/test_two_clients_machine.py` two clients lose answers and repeat, over random histories,
 against a model that shares no code with the rule.

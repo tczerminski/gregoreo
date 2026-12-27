@@ -26,7 +26,7 @@ characters an underscore.
   reader given `bytes` reads the meaning. `kind` is the page's name, or `OPENING`.
   Of a NOTIFICATION `group` is there only when `about` is 0, as in the bytes.
   Of a BUNDLE `log_id` is its 16 bytes in hex, and `fact_kind` a number, which decides
-  whether the content is a `definition` or a `check`.
+  whether the content is a `definition` or a `check`. Its reports are under `facts`.
 - `ends_with`, in place of `means`: the code of STREAM_ENDED that `ingest`
   answers with. 1 is an opening, the others are frames. A frame `from` `ingest`
   has it too: the body does not follow the page, and a client must not accept it.

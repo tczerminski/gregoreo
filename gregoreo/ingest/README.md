@@ -70,7 +70,7 @@ fact (ADR [0087](../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md
 
 A bundle that a client reports is judged first (`Entities.judge`), so that a repeat undoes nobody's
 change (ADR [0088](../../docs/adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)). The
-answer is what to write, with what each fact cites, or every refusal; nothing changes. The rules, in
+answer is what to write, with what each fact will cite, or every refusal; nothing changes. The rules, in
 their order, are in
 [port.md](../facts/docs/port.md#how-ingest-judges-a-bundle). They stand there once for every kind of
 fact: a new kind is a row of `BUNDLE_FACTS` and a `Lifecycle`. Nothing calls `judge` yet; the port
@@ -80,7 +80,7 @@ will, once it takes a bundle (planned).
 
 `DefinedChecks` holds which definition of each name is in force (ADR
 [0086](../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). It tells
-`Entities.judge` what is in force and which event a reported fact becomes (`event`), and `apply`
+`Entities.judge` what is in force and which event a report becomes (`event`), and `apply`
 moves the name:
 
 ```mermaid
@@ -133,7 +133,7 @@ the next start writes the rest.
   [0079](../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md)). It takes samples,
   which the [gateway](../gateway/README.md) reports for the senders that speak HTTP, and
   deliveries, which [`deliver`](../deliver/README.md) reports.
-  Planned: the other processes report their facts through it.
+  Planned: the other processes send their reports through it.
 - Inside, for delivery: `report_delivered` and `report_delivery_failed` of the store, the
   only way a delivery enters the log (ADR
   [0082](../../docs/adr/0082-delivered-names-its-notifications.md)). The ingest port

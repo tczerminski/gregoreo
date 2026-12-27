@@ -18,7 +18,7 @@
 A check's definition and its removal had a record each, types 29 and 30. Two things did not fit:
 
 - **Decisions that belong together had nothing that holds them together.** Planned: a client
-  reports several facts at once through the ingest port, such as the 40 checks of one service, and
+  sends several reports at once through the ingest port, such as the 40 checks of one service, and
   they are accepted or refused as a whole. Written as 40 records, a power cut after the 17th leaves
   17 of them in force. "As a whole" would then be untrue exactly when it matters.
 - **A definition that took the place of another did not say so.** A removal cites the definition
