@@ -39,11 +39,13 @@ from gregoreo.facts.domain.audit import (
     TransitionEntry,
 )
 from gregoreo.facts.domain.checks import Alert, Check, canonical
+from gregoreo.facts.domain.checks import check as check_module
 from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery
 from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.owed import AuditedNotification, Owed, audited
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.segments import base_of
@@ -51,12 +53,15 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from gregoreo.verify import verify_log
 from tests.check_facts import (
     AT,
     HOT_60,
     HOT_60_3S,
     HOT_60_3S_IDENTITY,
     HOT_60_IDENTITY,
+    HOT_60_SEMANTICS_2,
+    HOT_60_SEMANTICS_2_IDENTITY,
     HOT_65,
     HOT_65_IDENTITY,
     NEW,
@@ -651,6 +656,65 @@ def test_bytes_in_force_that_cannot_run_are_quarantined_once(
             assert _files(shard) == before
             assert [p.subject for p in shard.store.problems()] == [OTHER_SEMANTICS_IDENTITY]
             assert shard.owed() == [(HOT_60_IDENTITY, "firing", fired, 1_000, 62.0, "a")]
+
+
+def _owes(shard: Shard) -> list[tuple[object, ...]]:
+    """What the store owes, which is what its audit says is owed."""
+    of_the_audit = Owed[AuditedNotification]()
+    for entry in shard.store.audit():
+        audited(of_the_audit, entry, lambda told: told)
+    names = [NotificationName.of(one) for one in shard.store.owed]
+    assert [name for name, _ in of_the_audit] == names
+    return shard.owed()
+
+
+@pytest.mark.parametrize(
+    ("segment_size", "behind"),
+    [(1 << 20, False), (1 << 20, True), (1, False)],
+    ids=["one segment", "the audit behind", "from a snapshot"],
+)
+def test_what_a_check_of_another_release_decided_is_owed_no_more(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, segment_size: int, *, behind: bool
+) -> None:
+    """A release that decides otherwise ran the check, and it fired. Then this one starts again.
+
+    It cannot run the bytes, so the check is out since its definition, and nothing it decided
+    from there on is owed: `ingest` drops it, and so does who folds the audit. What was decided
+    is history: the audit has it once, also when this release is the one that writes it there.
+    The closing of the version before stays owed, as it was not the check that decided it."""
+
+    audit = tmp_path / "audit.log"
+    with Shard(tmp_path, segment_size=segment_size) as shard:
+        shard.start({"hot": HOT_60})
+        with monkeypatch.context() as release:
+            release.setattr(check_module, "EVALUATION_SEMANTICS", 2)
+            shard.start({"hot": HOT_60_SEMANTICS_2})
+            closing = (HOT_60_IDENTITY, "closing", shard.defined())
+            before_it_fired = audit.stat().st_size
+            fired = shard.sample(1_000, 62.0)
+            alert = (HOT_60_SEMANTICS_2_IDENTITY, "firing", fired, 1_000, 62.0, "a")
+            assert _owes(shard) == [closing, alert]
+        shard.stop()
+        if behind:  # a power cut after the log was synced, and before the audit was written
+            os.truncate(audit, before_it_fired)
+
+        shard.start()
+        assert _owes(shard) == [closing]
+        assert [type(entry) for entry in shard.audited(fired)] == [PhaseEntry, TransitionEntry]
+        [out] = shard.store.quarantined
+        assert (out.identity, out.lsn) == (HOT_60_SEMANTICS_2_IDENTITY, shard.defined())
+        assert out.error.type == "InvalidDefinition"
+        files = _files(shard)
+        shard.start()
+        assert _owes(shard) == [closing]
+        assert _files(shard) == files
+        shard.stop()
+        with DiskMedium(tmp_path, base_of, read_only=True) as medium:
+            [said] = verify_log(medium).quarantined
+        assert said.startswith(
+            f"{HOT_60_SEMANTICS_2_IDENTITY} quarantined at LSN {out.lsn}: InvalidDefinition: "
+        )
+        assert _files(shard) == files
 
 
 def test_bytes_that_cannot_run_are_no_problem_once_the_config_replaces_them(shard: Shard) -> None:
