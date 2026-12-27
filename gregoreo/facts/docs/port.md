@@ -562,7 +562,7 @@ every one of 4,096 reports refused the body has 91,148 bytes, and fits a frame.
 |---|---|---|
 | 12 | the bundle does not fit one record of the log; PLACE is of the first report that does not | may fit once some of it is in force |
 | 15 | another fact is in force than the one REPLACES names; LSN is that fact's, or 0 when none is in force | refused again |
-| 16 | the content is not valid, or is of semantics that `ingest` does not implement, or a removal has REPLACES 0 | refused again |
+| 16 | the content is not valid, or is of semantics that `ingest` does not implement, or is another definition of the version in force, or a removal has REPLACES 0 | refused again |
 | 17 | a second report about one entity in the bundle; PLACE is of the second | refused again |
 | 18 | too many checks, or too many bytes of definitions; PLACE is of the first report with no room | may fit once there is room; if a removal made it, a first definition then gets 19 |
 | 19 | something ended after READ_UP_TO, or READ_UP_TO is beyond the end of the log; LSN is the newest end | refused again |
@@ -635,9 +635,13 @@ this order, and nothing else is judged once one applies:
 So a REPLACES beyond the end of the log fits nothing: no fact stands there yet, and one that comes
 to stand there later is not the one the client meant.
 
-A definition that fits and whose semantics `ingest` does not implement is then refused: 16. It is the
-only content that can get 15 or 19 first. It is asked this late because an earlier release may have
-put it into force, and sent again it is no news (rule 1).
+A definition that fits is then refused with 16 in two cases, the only content that can get 15 or 19
+first:
+
+- `ingest` does not implement its semantics. It is asked this late because an earlier release may have
+  put it into force, and sent again it is no news (rule 1);
+- it has other bytes than the definition in force and the same version, the first 16 hex digits of
+  their SHA-256. The log tells definitions apart by name and version.
 
 **Last, the room**, asked only when no report was refused, 18 before 12:
 

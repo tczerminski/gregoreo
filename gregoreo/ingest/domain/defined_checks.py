@@ -18,6 +18,7 @@ from gregoreo.facts.domain.checks.definition import (
     CHECK_REMOVED_SIGNATURE,
     CheckDefined,
     CheckRemoved,
+    InvalidDefinition,
     check_of,
     name_in,
 )
@@ -113,7 +114,8 @@ class DefinedChecks:
         self, report: Bundle.Report, at: int
     ) -> tuple[CheckDefined | CheckRemoved, tuple[int, ...]]:
         """The fact to be written and then applied, and what it cites: the definition in force,
-        which it replaces or ends. `InvalidDefinition` for a definition that `check_of` refuses.
+        which it replaces or ends. `InvalidDefinition` for a definition that `check_of` refuses,
+        and for another one of the identity in force.
 
         A removal has the whole identity, though its client sends the name alone: which
         definition it means is said by the LSN that it replaces."""
@@ -122,6 +124,16 @@ class DefinedChecks:
             return CheckRemoved(held.event.check, held.event.version, at), (held.lsn,)
         check = check_of(report.content)
         replaced = self.in_force(check.name)
+        # A report of the bytes in force comes to no event, so these are others with the same
+        # version: 64 bits of a hash, which two definitions share by accident once in 2^64, and
+        # on purpose after less than a minute on a laptop. Written, it would make a log that never
+        # opens again, as `apply` takes it for damage. Options were to compare the bytes in `apply`
+        # (one identity would be two rules, and closings go by identity), a longer version (a
+        # change of every format that holds one) or to refuse it here (this). Not covered: a
+        # definition that was in force and has ended is not held, so another of its identity is
+        # taken.
+        if replaced is not None and replaced.event.version == check.version:
+            raise InvalidDefinition(f"another definition of {check.identity} is in force")
         return (
             CheckDefined(check.name, check.version, report.content, at),
             () if replaced is None else (replaced.lsn,),
@@ -175,7 +187,7 @@ class DefinedChecks:
         """The facts, each with what it cites, that leave these definitions in force and no
         other, `wanted` by name: the removals by name, then the definitions by name, in the
         order they are to be written. `InvalidDefinition` for bytes that are not in force and
-        that `check_of` refuses, `TooManyChecks` when more than MAX_CHECKS are wanted and one of
+        that `event` refuses, `TooManyChecks` when more than MAX_CHECKS are wanted and one of
         them is a new name.
 
         All are decided before the first is written, so that a refusal leaves the log as it

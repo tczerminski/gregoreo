@@ -95,14 +95,25 @@ Accepted there once, the same bundle could meet a later fact at just that LSN an
 nothing, so a write that fails afterwards leaves nothing to take back. Whether they fit one record is
 not its question: that is the log's layout.
 
-### Content that is not valid is refused before the rules, but for other semantics
+### Content that is not valid is refused before the rules, with two exceptions
 
 A definition's name is read by the rule for stored definitions (ADR
 [0085](0085-a-checks-definition-is-a-fact.md)). Of the semantics implemented that rule accepts exactly
 what may be defined, so any other such definition has no name to be judged by, and is refused (16)
 first. Of other semantics it asks only for the envelope. Such a definition may be in force since an
 earlier release, and sent again it is accepted without a write, as ADR 0086 has it. So that it is of
-other semantics is said last, after the rules: it alone can be refused with 15 or 19 first.
+other semantics is said last, after the rules.
+
+So is the other fault that needs the state: a definition with other bytes than the one in force and
+the same version (16). A version is 64 bits of a hash, so two definitions share one by accident once
+in 2^64, and on purpose after less than a minute on a laptop. Written, the second would make a log
+that never opens again, as a replay takes it for damage.
+
+- **Compare the bytes in a replay too.** One identity would then be two rules, and closings go by
+  identity.
+- **A longer version.** A change of every format that holds one.
+- **Refuse it before the write (chosen)**, on the port and at a start. Not covered: a definition that
+  was in force and has ended is not held, so another one of its identity is taken.
 
 A removal of the empty name is judged like any other. No definition has that name, so what it asks for
 is so already. A rule of its own would refuse what harms nobody.
@@ -184,12 +195,18 @@ The version of the protocol stays 1, as new kinds do not change it (ADR 0079).
 - **A bundle is atomic**, the one frame that is. After a crash it is in the log whole or not at all,
   as it is one record.
 - "Refused" speaks of the report in hand. A bundle that was written, and one of whose checks somebody
-  changed since, is refused when it is repeated, unless it was changed back. What became of it is in the audit.
+  changed since, is refused when it is repeated, unless it was changed back. What became of it is in
+  the audit.
 - A bundle has to fit a record: 257 first definitions of 250 bytes. A client never divides a larger
   one in silence.
 - A refusal with 18 is not cured by a removal alone. The removal moves the newest end, so the same
   first definition then gets 19, and is reported anew after a new reading.
-- The kinds of fact are rows of one table (`BUNDLE_FACTS`). On-call brings rows, and the rules stay.
+- The kinds of fact are rows of one table (`BUNDLE_FACTS`). On-call brings rows and lifecycles, and
+  the five rules stay. Two things of on-call are more than that:
+  - a rule across entities, such as that a policy names a schedule that exists, is judged on the
+    state that the bundle would leave, and needs a step of its own in `judge`;
+  - an override that runs out ends with no report. That end has to move the newest end too, or a
+    repeat brings the override back.
 - **Open: an entry that the audit lost.** If the audit lost a removal, a client that reads again
   sees nothing new, sends a fresh READ_UP_TO and brings the check back. Nothing notices lost entries
   today (ADR [0078](0078-a-log-that-lost-data-is-refused.md)). That has to be closed before on-call

@@ -118,9 +118,9 @@ class Entities:
         known: dict[int, int] = {}
         about: set[tuple[str, str]] = set()  # the entities of the reports so far, each by its kind
 
-        def _refusal(place: int, report: Bundle.Report) -> BundleRefusal | None:
-            """Judge one report, against the state before the bundle: it is `written`, or `known`,
-            or this is why not."""
+        def _judge_report(place: int, report: Bundle.Report) -> BundleRefusal | None:
+            """Judge one report, against the state before the bundle: it goes to `written` or to
+            `known`, or its refusal is returned. Its entity goes to `about` either way."""
 
             def _refused(code: RefusalCode, lsn: int, text: str) -> BundleRefusal:
                 return BundleRefusal(place, code, lsn, text)
@@ -147,8 +147,9 @@ class Entities:
             held = lifecycle.in_force(entity)
             in_force = 0 if held is None else held.lsn
             # No fact stands beyond the end of the log yet, so a REPLACES there fits none of the
-            # rules, the first two included: accepted now, the same bundle sent again could name
-            # by accident whatever comes to stand there, and undo it.
+            # rules. Rules 3 and 4 cannot match it, and the first two have to ask: accepted now,
+            # the same bundle sent again could name by accident whatever comes to stand there, and
+            # undo it.
             beyond = report.replaces > end
             # Rules 1 and 2: what the report asks for is so already, the same content in force, or
             # nothing in force to end.
@@ -164,7 +165,7 @@ class Entities:
                 known[place] = 0
                 return None
             # Rules 3 and 4: it names the fact in force, or none where there is none.
-            if beyond or report.replaces != in_force:
+            if report.replaces != in_force:
                 now = f"the one at LSN {in_force} is in force" if in_force else "none is in force"
                 text = f"{named}: the report replaces LSN {report.replaces}, {now}"
                 return _refused(RefusalCode.ANOTHER_IN_FORCE, in_force, text)
@@ -200,7 +201,7 @@ class Entities:
             return sorted(refusals, key=lambda refusal: refusal.place)
 
         # Then each report. All are judged, so that one answer names every fault.
-        judged = [_refusal(place, report) for place, report in enumerate(bundle.reports, 1)]
+        judged = [_judge_report(place, report) for place, report in enumerate(bundle.reports, 1)]
         refused = [refusal for refusal in judged if refusal is not None]
         # Last the room, of a bundle that nothing else refuses. Told of the room first, a client
         # would remove something, send the bundle again and only then hear of the rest.

@@ -73,7 +73,9 @@ change (ADR [0088](../../docs/adr/0088-the-port-takes-bundles-and-no-fact-is-acc
 answer is what to write, with what each fact will cite, or every refusal; nothing changes. The rules, in
 their order, are in
 [port.md](../facts/docs/port.md#how-ingest-judges-a-bundle). They stand there once for every kind of
-fact: a new kind is a row of `BUNDLE_FACTS` and a `Lifecycle`. Nothing calls `judge` yet; the port
+fact: a new kind is a row of `BUNDLE_FACTS` and a `Lifecycle`. A rule across entities would need a
+step of its own in `judge`, and an end that nobody reports has to move the newest end as well (the
+ADR's Consequences). Nothing calls `judge` yet; the port
 will, once it takes a bundle (planned).
 
 ## The lifecycle of a check's name
@@ -99,10 +101,13 @@ What a client reports moves the name, or does not:
 | `UNDEFINED` | a removal | an LSN | so already, nothing written |
 | `DEFINED` | the definition in force | any | so already, nothing written |
 | `DEFINED` | another definition, a removal | the LSN in force | `CheckDefined`, `CheckRemoved` |
+| `DEFINED` | another definition | 0 | refused (15) |
 | `DEFINED` | another definition, a removal | another LSN | refused (15) |
 | either | a removal | 0 | refused (16) |
 
-An LSN beyond the end of the log is refused (15) in every row.
+An LSN beyond the end of the log is refused (15) in every row. A definition of the version in force
+with other bytes, which only a collision of hashes gives, is refused (16) where another would be
+written.
 
 A `CheckDefined` in `DEFINED` is of other bytes: those in force already are no news. It cites the
 LSN of the definition it replaces (signature `replacing`), one from `UNDEFINED` cites nothing
