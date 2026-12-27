@@ -33,6 +33,7 @@ from tests.explain_store import TEMP, WALL, A, B, Receipts, hot, shard_config
 from tests.hypothesis_profiles import examples
 from tests.readers import explained
 from tests.stores import open_disk_store
+from tests.test_live_shard import wait_until
 from tests.test_query_http import get, serving
 
 MINUTE = Retention(60_000)
@@ -92,8 +93,9 @@ def test_the_page_and_explain_of_an_alert_past_retention_are_served(
     [(_, answer)] = alerts_of(data)
     lsn = answer["opened"]["lsn"]
     with serving(data, shard_config(hot())) as (url, live):
-        while live.tick():
-            pass
+        # The server's own poller reads the audit: a tick here could come between its read and
+        # its fold, find nothing new, and say that all is read when nothing is folded yet.
+        wait_until(lambda: live.shard()["reader"]["caught_up"])
         status, _, body = get(url, f"/alerts/hot/{KEY}/{lsn}")
         assert (status, b"0.95 &gt; 0.9" in body) == (200, True)
     said = explained(capsys, data, "hot", "--group", "host=a", "--opened", str(lsn))
