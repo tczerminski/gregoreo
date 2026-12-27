@@ -60,6 +60,14 @@ so it needs the codec as long as `ingest` does either. Two more are in
 `gregoreo/facts`, as `ingest` reads its log through them until then:
 `log_reader.py` and `segments.py`.
 
+## The facts of a bundle
+
+Every fact of a bundle goes through `Reported` (`domain/reported.py`), live and at a replay. It hands the
+fact to the lifecycle of its entity, today `DefinedChecks`, and keeps the *newest end*: the LSN of the
+last fact that ended an entity. The snapshot holds it, so it is known after retention deleted that
+fact (ADR [0087](../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)). Nothing asks for it
+yet; the port will, once a client reports bundles (planned).
+
 ## The lifecycle of a check's name
 
 `DefinedChecks` holds which definition of each name is in force (ADR

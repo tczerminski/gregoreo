@@ -72,6 +72,7 @@ from gregoreo.ingest.application.deciding import (
 from gregoreo.ingest.application.ports import EventLog, Log, ReadableLog, Segment
 from gregoreo.ingest.domain.defined_checks import DefinedChecks
 from gregoreo.ingest.domain.registry import RecordScratchpad, SeriesRegistry, UnknownSeries
+from gregoreo.ingest.domain.reported import Reported
 
 logger = logging.getLogger(__name__)
 
@@ -265,6 +266,7 @@ class TimeSeriesStore:
         for definition in wanted.values():
             check_of(definition)
         self._definitions = DefinedChecks()
+        self._reported = Reported({"check": self._definitions})
         self._quarantined: list[Quarantine] = []
         # Of those the checks', by identity: each recorded decision asks for its own (_inert).
         self._stopped: dict[str, Quarantine] = {}
@@ -778,6 +780,7 @@ class TimeSeriesStore:
             # The definitions too, so that every removal and definition replayed is held
             # to the one in force there (DefinedChecks.apply).
             self._definitions.restore(first.definitions)
+            self._reported.restore(first.newest_end)
         # docs/adr/0027. With a snapshot at LSN L, everything before L is
         # replayed only for what the snapshot doesn't hold: the registry,
         # projections that aren't checks, and checks it has no section for
@@ -958,7 +961,7 @@ class TimeSeriesStore:
             made = _change(written)
             if isinstance(fact, CheckDefined):
                 _write_missing([fact.identity])
-            self._audit([Audited(written.lsn, fact)], made)
+            self._audit([Audited(written.lsn, fact, context=written.context)], made)
             decided += made
 
         # The missing fact (problems as facts, "Recovery"): a check replay
@@ -1315,6 +1318,7 @@ class TimeSeriesStore:
             # these (SeriesRegistry.restore_newest), as live holds it.
             newest_samples=self._registry.newest_samples(),
             definitions=self._definitions.snapshot(),
+            newest_end=self._reported.newest_end,
         )
 
     def report_delivered(self, reports: Sequence[ReportedDelivery]) -> list[tuple[int, Exception]]:
@@ -1622,7 +1626,7 @@ class TimeSeriesStore:
         if isinstance(entry.event, SeriesDropped) and entry.event.reason is DropReason.OPERATOR:
             known = self._registry.labels()
             return Audited(entry.lsn, entry.event, tuple(known[i] for i in entry.event.series_ids))
-        return Audited(entry.lsn, entry.event)
+        return Audited(entry.lsn, entry.event, context=entry.context)
 
     def _record[E: (CheckQuarantined, DeliveryFailed, DeliveryRestored)](self, event: E) -> None:
         """Write a problem fact, apply it to Problems, queue it for the other
@@ -2077,7 +2081,7 @@ class TimeSeriesStore:
                 # set live and on replay, since both come here.
                 _apply_to(_bystanders())
             case (CheckDefined() | CheckRemoved()) as event:
-                self._definitions.apply(Recorded(entry.lsn, event, context=entry.context))
+                self._reported.apply(Recorded(entry.lsn, event, context=entry.context))
                 self._problems.apply(entry)
                 # docs/adr/0085. Never to a check, as the problem facts above:
                 # it would ignore the fact and be touched, so drained, for

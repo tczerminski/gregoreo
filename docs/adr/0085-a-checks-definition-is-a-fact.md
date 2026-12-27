@@ -171,8 +171,9 @@ options for a stricter rule were:
 ### The fact and its record
 
 > Amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): type 29 is
-> retired. A definition is written in a `BUNDLE` record (31). The payload below is still its form
-> in the audit and in a snapshot.
+> retired. A definition is written in a `BUNDLE` record (31). The payload below is its form in
+> the audit and in a snapshot, where one that replaced another has SIGNATURE 1 and, after AT, the
+> LSN of that one.
 
 `CheckDefined(check, version, definition, at)`. `at` is `ingest`'s wall clock when it wrote the
 fact. It is evidence only: nothing is decided from it.

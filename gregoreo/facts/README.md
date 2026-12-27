@@ -22,10 +22,11 @@ share only what is in this package.
   domain: the standard library and itself, nothing else
   (`tests/test_architecture.py`, `tests/test_check_purity.py`).
 - `infrastructure/`: the log's formats and their versions (the record
-  file, the segment's EVENTS, its bundles of reported facts, a check's definition and its removal
-  (`bundle_codec.py`), and the records of single facts, a definition as the audit and a
-  snapshot store it (`check_fact_codec.py`), the snapshot (version 9, with the definitions
-  in force), the `.col`, the catalog, the audit), the medium they are written on (`medium.py`, `disk_medium.py`),
+  file, the segment's EVENTS, its bundles of reported facts and the stored form of a
+  definition in the audit and a snapshot (`bundle_codec.py`), the records of single
+  facts, the snapshot (version 10, with the definitions in force and the newest
+  end), the `.col`, the catalog, the audit), the medium they are written on
+  (`medium.py`, `disk_medium.py`),
   the log's one reading (`open_log.py`, `OpenLog`, the files opened, and
   `log_reader.py`, `LogReader`, the replay, and `files_check.py`,
   `FilesCheck`, the files held to what the replay said; over

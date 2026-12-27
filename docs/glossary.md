@@ -792,15 +792,15 @@ makes a name `DEFINED` or replaces its definition, a `CheckRemoved` makes it `UN
 again. It refuses a removal of what is not in force (`NotDefined`) and the name over
 100,000 (`TooManyChecks`, `MAX_CHECKS`), and no fact of a log that it would not have decided
 (`IllegalFact`). A *quarantined* check is `DEFINED`. The store asks it which facts a start
-writes (`changes`), and gives it every definition and removal, live and on replay.
+writes (`changes`), and *reported* gives it every definition and removal, live and on replay.
 → `ingest/domain/defined_checks.py`,
 [ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
 
 **Definition in force.** The *canonical definition* of a check that runs at
 an LSN: that of the last `CheckDefined` of its name, unless a `CheckRemoved` ended it since.
 Not every definition in the log: one stays there after its check was
-changed or removed. What *defined checks* hold. A snapshot holds those in force at its LSN, by
-name. A removal cites the one it ends (its role `defined`), a definition the one it replaces (its
+changed or removed. What *defined checks* hold, each with the one it replaced. A snapshot holds
+those in force at its LSN, by name. A removal cites the one it ends (its role `defined`), a definition the one it replaces (its
 role `replaced`); of any other fact it is payload and never a *cause*.
 → `ingest/domain/defined_checks.py` (`DefinedChecks`), `facts/infrastructure/log_checks.py`
 (`Succession`), [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md),
@@ -1414,6 +1414,12 @@ stays the evidence as of the LSN its header names. A closed episode's
 page opens no stream. → `query/application/alert_page.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
+**Newest end (`Reported.newest_end`, `Snapshot.newest_end`).** The LSN of the last fact that ended an
+*entity*, today the last *check removed*; 0 if none ever did. A redefinition ends no entity. In every
+snapshot, as nothing else says that something ended once retention deleted the fact. Planned: what a
+client that reports a *bundle* read of the log is held to it.
+→ `ingest/domain/reported.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+
 **Newest sample (`Snapshot.newest_samples`).** Each series' newest held
 sample and the LSN it was written at, in every snapshot (since codec
 version 4, about 17 bytes per series), so `latest` answers after a start
@@ -1878,6 +1884,11 @@ that would cross a UTC month's start moves back before it. Not the
 anonymization's shift, which moved the committed corpora to a fixed epoch
 once. → [ADR 0041](adr/0041-codec-corpus.md)
 
+**Reported (`Reported`).** The aggregate that every fact of a *bundle* passes, live and on replay. It
+hands the fact to the lifecycle of its *entity* (`Lifecycle`, today *defined checks* alone) and moves the
+*newest end*. It refuses an end that is not after the newest one (`IllegalFact`).
+→ `ingest/domain/reported.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+
 **Reported delivery (`ReportedDelivery`, `ReportedFailure`).** What a sender tells the
 store of one *notification*: that it went out, with the *receipts*, or that sending it
 failed. `report_delivered` and `report_delivery_failed` take them, write the facts and
@@ -2231,8 +2242,8 @@ segment's writes. → [ADR 0040](adr/0040-compacted-segments.md)
 **Snapshot.** The store's derived state, written at the start of every
 segment: check states, the notifications *owed*, each
 series' newest time and newest sample, the *scrapers' config*, the scraping leaders, open
-problems, the manifest of closed segments, and the *definitions in force*
-(codec version 9).
+problems, the manifest of closed segments, the *newest end* and the *definitions in force*
+(codec version 10).
 `TimeSeriesStore.snapshot(lsn)` takes one, for a roll to write. A restart
 restores checks from the newest one and replays the hot tail; no other
 sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
@@ -2336,7 +2347,7 @@ names its true predecessor, and that each snapshot says what the log before
 it came to. Every reading of the log holds it to that: a
 `ScrapingLeaderChanged` whose `previous` was not leading at that LSN, one to
 the replica that leads already, or a later snapshot with other leaders
-or other *definitions in force* than the log gives, is
+or other *definitions in force* or another *newest end* than the log gives, is
 corruption. Whether a fact of a check was allowed is not its question, but that of
 *defined checks*. → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md),
 [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)

@@ -64,7 +64,7 @@ DEFINITION = 250
 SHARDS = ((100_000, 250), (2_048, 16_384), (100_000, 335))
 
 _MAX_LABEL_VALUE = 255
-_COUNT = 4  # bytes of the number a snapshot's section begins with
+_NEWEST_END, _COUNT = 8, 4  # bytes a snapshot's definitions begin with
 
 
 class SegmentReads(SegmentOps):
@@ -238,7 +238,7 @@ def snapshot_and_restart(count: int, size: int) -> tuple[dict[str, Any], dict[st
         stateless = replace(snapshot_codec.decode(payloads), checks={})
         definitions = _encoded(stateless) - _encoded(replace(stateless, definitions={}))
         return {
-            "definitions_section_bytes": _COUNT + definitions,
+            "definitions_section_bytes": _NEWEST_END + _COUNT + definitions,
             "snapshot_bytes": sum(map(len, payloads)),
             "payloads": len(payloads),
         }

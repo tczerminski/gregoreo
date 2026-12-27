@@ -1,4 +1,7 @@
-"""The payload of a BUNDLE record: the facts of a bundle, in one record (docs/adr/0087).
+"""The bytes of the facts of a bundle (docs/adr/0087): the payload of their BUNDLE record, and
+the stored form of a definition, as the audit and a snapshot hold it.
+
+The record:
 
     AT i64 | COUNT u32, from 1 | COUNT facts, each:
     KIND u8 | SIGNATURE u8 | a distance u64 for each role of the signature | the content
@@ -21,6 +24,18 @@ LSN from the answer to its bundle, so a fact that cites one of the same bundle i
 mistake (docs/adr/0067). Options were this, or to accept an earlier fact of the record. This may
 be loosened later and every log written still reads; the other could not be tightened. No count
 of the distances is stored, the signature says it.
+
+A stored definition (docs/adr/0085):
+
+    SIGNATURE u8 | AT i64 | the LSN cited u64 for each role | DEFINITION (LENGTH u16, bytes)
+
+It cites by LSN and not by a distance: its own LSN stands beside it there, and nobody who reads
+it knows a record it lies in. Options were the record's fact as it is, whose distance each reader
+would turn back into an LSN, or this. Cost: a definition has two layouts. A removal has no stored
+form: a snapshot holds what is in force, and the audit's entry of a removal is its own.
+
+In either form a definition is its canonical bytes, those hashed into the check's identity, so
+the name and the version are not stored: a second copy could disagree with the first.
 """
 
 import struct
@@ -39,6 +54,7 @@ from gregoreo.facts.domain.checks.definition import (
 )
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.series import TooLargeForTheLog
+from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.facts.infrastructure.wire import decode_str, encode_str
 
@@ -52,8 +68,9 @@ _SIGNATURES: Mapping[tuple[FactKind, int], Signature] = {
 
 _HEAD = struct.Struct("<qI")  # AT|COUNT
 _FACT = struct.Struct("<BB")  # KIND|SIGNATURE
-_DISTANCE = struct.Struct("<Q")
+_U64 = struct.Struct("<Q")  # a distance, or an LSN cited
 _LENGTH = struct.Struct("<H")  # of a definition
+_STORED = struct.Struct("<Bq")  # SIGNATURE|AT, of a stored definition
 
 
 def encode_bundle(
@@ -83,7 +100,7 @@ def encode_bundle(
                 f"{event.identity} can't be encoded at LSN {own}, in a record of {at}: "
                 f"written at {event.at}, citing {cited}"
             )
-        return _FACT.pack(kind, code) + b"".join(_DISTANCE.pack(own - c) for c in cited) + body
+        return _FACT.pack(kind, code) + b"".join(_U64.pack(own - c) for c in cited) + body
 
     if not facts:
         raise ValueError("a bundle can't be encoded: it has no fact")
@@ -146,7 +163,7 @@ def decode_bundle(lsn: int, payload: bytes) -> list[Recorded[ReportedEvent]]:
             )
         cited: list[int] = []
         for role in signature.roles:
-            [back] = _take(_DISTANCE)
+            [back] = _take(_U64)
             if not 0 <= own - back < lsn:
                 raise WALCorrupted(
                     f"bundle record whose fact at LSN {own} has a distance of {back} to "
@@ -167,7 +184,7 @@ def fact_lsns(lsn: int, facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]]) 
     checks) or this. Cost: the layout of a fact is said here a second time."""
     sizes = (
         _FACT.size
-        + _DISTANCE.size * len(cited)
+        + _U64.size * len(cited)
         + (
             _LENGTH.size + len(event.definition)
             if isinstance(event, CheckDefined)
@@ -183,3 +200,65 @@ def fits(facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]]) -> int | None:
     if all have."""
     _, *ends = fact_lsns(-HEADER_SIZE, facts)  # as places in the payload
     return next((index for index, end in enumerate(ends) if end > MAX_PAYLOAD_SIZE), None)
+
+
+def encode_stored(entry: Recorded[CheckDefined]) -> bytes:
+    """A stored definition. ValueError, before anything is written, for an AT past an i64, more
+    than one LSN cited, and one that is not an earlier LSN of the log."""
+    event, cited = entry.event, entry.context
+    if len(cited) > 1 or any(not 0 <= one < entry.lsn for one in cited):
+        raise ValueError(f"check defined can't be encoded: at LSN {entry.lsn}, citing {cited}")
+    try:
+        head = _STORED.pack(REPLACING if cited else REPORTED, event.at)
+    except struct.error as error:
+        raise ValueError(f"check defined can't be encoded: {error}") from None
+    lsns = b"".join(map(_U64.pack, cited))
+    return head + lsns + _LENGTH.pack(len(event.definition)) + event.definition
+
+
+def decode_stored(lsn: int, stored: bytes) -> Recorded[CheckDefined]:
+    """The definition at `lsn` that `encode_stored` wrote; ValueError for anything else."""
+    if len(stored) < _STORED.size:
+        raise ValueError("truncated check defined")
+    code, at = _STORED.unpack_from(stored)
+    if (signature := _SIGNATURES.get((FactKind.CHECK_DEFINED, code))) is None:
+        raise ValueError(f"check defined with an unknown signature {code}")
+    rest = struct.Struct(f"<{len(signature.roles)}QH")  # the LSNs cited|LENGTH
+    if len(stored) < _STORED.size + rest.size:
+        raise ValueError("truncated check defined")
+    *cited, length = rest.unpack_from(stored, _STORED.size)
+    if any(one >= lsn for one in cited):
+        raise ValueError(f"check defined at LSN {lsn} that cites {cited}, no earlier LSN")
+    definition = stored[_STORED.size + rest.size :]
+    if len(definition) != length:
+        raise ValueError("check defined of the wrong size")
+    try:
+        return Recorded(lsn, CheckDefined.of(definition, at), context=tuple(cited))
+    except InvalidDefinition as error:
+        raise ValueError(f"check defined with no definition: {error}") from None
+
+
+def check_definitions(snapshot: Snapshot) -> None:
+    """ValueError unless the snapshot's definitions and its newest end are what it can hold:
+    each definition under its check's name, from a fact of its own before the snapshot; one of
+    every check that has a section, in the version that has it; and the newest end before the
+    snapshot too, at the LSN of no definition.
+
+    The rule of the sections is all that holds the oldest snapshot retained, which nothing in
+    the log contradicts. A deciding projection that is no `Check` has no section, and needs no
+    definition. The encoder and the decoder both ask, so that what encodes decodes."""
+    at: set[int] = set()
+    for name, defined in snapshot.definitions.items():
+        if name != defined.event.check:
+            raise ValueError(f"a definition as {name}, not its own name")
+        if defined.lsn >= snapshot.lsn:
+            raise ValueError(f"a definition written after its snapshot, at LSN {defined.lsn}")
+        if defined.lsn in at:
+            raise ValueError(f"two definitions at LSN {defined.lsn}")
+        at.add(defined.lsn)
+    # 0 is none: a log begins with its first segment's header, so nothing ended there.
+    if (end := snapshot.newest_end) and (end >= snapshot.lsn or end in at):
+        raise ValueError(f"a newest end at LSN {end}, after its snapshot or a definition's LSN")
+    in_force = {defined.event.identity for defined in snapshot.definitions.values()}
+    if undefined := snapshot.checks.keys() - in_force:
+        raise ValueError(f"no definition of {min(undefined)}, a check with a section")

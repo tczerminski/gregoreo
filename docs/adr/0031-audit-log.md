@@ -15,7 +15,9 @@
   check's definition;
   amended 2026-12-26 by [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md):
   format 4, with the time a check was removed;
-  amended 2026-12-26: format 5, without the applied config
+  amended 2026-12-26: format 5, without the applied config;
+  amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): format 6, with what
+  a definition replaced
 - Date: 2026-12-11
 - Refines: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (a second stateful file, derived from the WAL and never deleted),
@@ -430,3 +432,10 @@ stored in an announcement is `check_defined`, with the code that `config` had, 1
 tells the two apart.
 
 An audit of format 4 is refused by its number, by a start, by `verify` and by a follower.
+
+## Amended 2026-12-27: format 6, with what a definition replaced
+
+The entry of a definition (kind 14) says which definition it replaced, by its LSN (ADR
+[0087](0087-a-bundle-of-reported-facts-is-one-record.md)). A definition is an entry of its own, so
+the reference is enough, with no copy of what it cites. An audit of format 5 is refused by its
+number: it has lost what its definitions replaced, and nobody may read that as "replaced nothing".

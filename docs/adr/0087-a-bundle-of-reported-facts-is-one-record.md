@@ -4,7 +4,8 @@
 - Date: 2026-12-27
 - Amends: [0085](0085-a-checks-definition-is-a-fact.md) (the record of a definition, and a second
   signature), [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) (the record of a
-  removal, and what a definition cites), [0067](0067-facts-form-a-causal-dag.md) (a fact with two
+  removal, and what a definition cites), [0031](0031-audit-log.md) (format 6),
+  [0027](0027-snapshot-at-the-start-of-each-segment.md) (the snapshot, version 10), [0067](0067-facts-form-a-causal-dag.md) (a fact with two
   signatures)
 - Builds on: [0003](0003-sync-every-record-and-torn-tail-recovery.md) (a torn tail is cut),
   [0013](0013-group-commit-one-record-per-batch.md) (a batch is one record)
@@ -101,10 +102,51 @@ Example: `hot` is defined at 500 with threshold 60 and at 900 with 65. A definit
 cites 500 is refused by the start, though a definition of `hot` does begin there: whoever decided
 it had not seen 65.
 
-The definition in force is held without what it cited. A snapshot and the audit store a definition
-in the form it had before, which has no place for it, and what is in force must not depend on
-whether it was replayed or restored. Cost: beyond retention the log no longer says what a
-definition replaced.
+### What a definition replaced is kept with it
+
+The definition in force, a snapshot's and the audit's entry are the whole fact: its LSN, what it
+says and what it cites. So they are the same live, after a restart and from the audit, and the
+question what a rule replaced has an answer once retention deleted the record.
+
+- **Leave it in the log alone.** Every definition keeps the bytes it had. Beyond retention nobody
+  can say what was replaced, and a definition replayed differs from one restored.
+- **Store the record's fact as it is.** One layout, but its distance counts back from a place in a
+  record that whoever reads the audit does not have.
+- **A stored form that cites by LSN (chosen).** Its own LSN stands beside it in both places. Cost: a
+  definition has two layouts, in one module, and one that replaced another takes 8 bytes more in
+  the audit and in every snapshot.
+
+| Field of the stored form | Type | |
+|---|---|---|
+| SIGNATURE | `u8` | 0 `reported`, 1 `replacing` |
+| AT | `i64` | |
+| the LSN cited | `u64` | with SIGNATURE 1 alone; below the definition's own |
+| LENGTH, DEFINITION | `u16`, bytes | |
+
+A removal has none. A snapshot holds what is in force, and the audit's entry of a removal is shared
+with the version that another one ends (ADR 0086).
+
+### The newest end
+
+Decided: the shard knows the LSN of the last fact that ended an entity, 0 before the first. One
+aggregate, `Reported`, moves it: each fact of a bundle passes it on its way to the lifecycle of its
+entity, live and at a replay. A redefinition ends no entity and leaves it.
+
+What it is for: planned, a client that reports a bundle says up to which LSN it read the log. What
+is in force carries its LSN, so a definition that came later is seen. An entity that ended is
+nowhere, so without this number a client that read before the removal of `hot` could define it again
+and never learn that somebody had just removed it.
+
+| Option | For | Against |
+|---|---|---|
+| each ended entity with its LSN | says exactly which one ended | grows for as long as the shard lives, in every snapshot |
+| the newest LSN alone (chosen) | 8 bytes | a client that read before an end of something else has to read again, though nothing of its own changed |
+| read it from the log when asked | nothing kept | retention deletes the record, and a start does not read older segments |
+
+It is in the snapshot now, though nothing asks for it before the port takes bundles. The snapshot's
+version changes here anyway, and an end that is not kept today cannot be found later. A snapshot
+that says another newest end than the log is refused as corrupted, as one with other definitions
+is. So is a removal at or below the newest end: the log hands its facts over in order.
 
 ## Consequences
 
@@ -113,10 +155,11 @@ definition replaced.
   saves the 17 bytes of a header, the 12 of AT and COUNT, and a sync.
 - A start still writes each fact as a bundle of one, so its counts of writes and syncs (ADR 0086)
   stand.
-- The audit and the snapshot keep their formats. So neither refuses a data directory whose
-  log has records 29 or 30. Each is refused as unknown where it is read: by a start in the hot
-  tail, and in an older segment, which a start does not read, by `verify`. A start that meets
-  none goes on and writes.
+- The audit is of format 6 and the snapshot of version 10. A data directory with older ones is
+  refused by its number, by a start and by `verify`, and left as it was. The numbers are needed for
+  the records too: one of type 29 or 30 in an older segment is met by no start, as that reads the
+  hot tail alone, so without them a start would go on and write.
+- Every snapshot is 8 bytes longer, for the newest end.
 - `append` takes no context any more: only a fact in a bundle cites others.
 - Two decisions of which one ends the other, such as a definition and its removal, take two
   bundles.

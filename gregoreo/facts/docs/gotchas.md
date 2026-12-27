@@ -377,7 +377,9 @@ root [gotchas](../../../docs/gotchas.md).
   nothing else.
 - **Why:** an older audit holds entries the newer rules call damage (an
   alert transition with no phase entry before it), so it is refused by
-  its number before it is scanned, never as corrupt.
+  its number before it is scanned, never as corrupt. The number also speaks for the log: a
+  record of a type that is retired (29 and 30, a check's definition and its removal) may lie in
+  an older segment, which a start does not read, so nothing else would refuse it there.
 - **Where:** `decode_audit_header` in
   `gregoreo/facts/infrastructure/audit_codec.py`, ADR
   [0031](../../../docs/adr/0031-audit-log.md), "Amendment: a format number".
@@ -570,7 +572,9 @@ root [gotchas](../../../docs/gotchas.md).
   time (ADR [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md))
   the audit format is 4. Since a config's list of checks is no fact any more (ADR
   [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md)) the snapshot is
-  version 9 and the audit format 5. Where the
+  version 9 and the audit format 5. Since a definition says which one it replaced (ADR
+  [0087](../../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)) the snapshot is
+  version 10, with the newest end too, and the audit format 6. Where the
   audit's number is an older one too, the start names that and not the snapshot's, as it reads
   it first ("An older data directory is refused by the audit's format number", above).
 - **What to do:** start such a shard from an empty data directory.

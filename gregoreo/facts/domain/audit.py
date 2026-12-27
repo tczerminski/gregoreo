@@ -76,7 +76,8 @@ class Audited:
     `timestamp`: for a recorded decision a sample caused, that sample's
     time, which the decision does not repeat (docs/adr/0049).
     `at`: for the closing of a version, the time of the definition that ended
-    it, which the closing does not repeat.
+    it, which the closing does not repeat. `context`: the LSNs the fact cites, a role each,
+    as recorded (`Recorded.context`); only a definition's entry keeps them.
 
     A drop's SeriesPhaseChanged takes the dropped series' labels from
     `labels`, one element: the field an operator's drop already uses for
@@ -90,6 +91,7 @@ class Audited:
     sample: DecidingSample | None = field(default=None)
     timestamp: int | None = None
     at: int | None = None
+    context: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,11 +342,13 @@ class CheckDefinedEntry:
     """A check was defined (docs/adr/0085): its identity and its whole definition.
 
     The audit is never deleted, so the rule behind each decision it holds can be
-    read long after retention took the segment that defined it.
+    read long after retention took the segment that defined it. `context`: the LSN of the
+    definition it replaced, empty for a name's first (docs/adr/0087).
     """
 
     lsn: int
     defined: CheckDefined
+    context: tuple[int, ...] = ()
 
 
 type AuditEntry = (

@@ -39,7 +39,7 @@ class TooManyChecks(ValueError):
 
 
 class IllegalFact(ValueError):
-    """A fact of the log that the lifecycle of its check's name does not allow. Of its own
+    """A fact of the log that the lifecycle of its entity does not allow. Of its own
     type, so that a start refuses the log that holds it as corrupted (`open_store_over`)."""
 
 
@@ -194,9 +194,7 @@ class DefinedChecks:
             return
         if same:
             raise IllegalFact(f"{event.identity} defined again at LSN {entry.lsn}, in force")
-        # Without what it cites: a snapshot's definition has no place for it, and what is in
-        # force must not depend on whether it was restored or replayed.
-        self._in_force[event.check] = Recorded(entry.lsn, event)
+        self._in_force[event.check] = Recorded(entry.lsn, event, context=entry.context)
 
     def snapshot(self) -> dict[str, Recorded[CheckDefined]]:
         """The definitions in force by name, in ascending order, so that one state has one

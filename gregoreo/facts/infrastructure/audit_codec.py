@@ -10,6 +10,7 @@ from enum import IntEnum
 from typing import Any
 
 from gregoreo.facts.domain import (
+    Recorded,
     SeriesId,
 )
 from gregoreo.facts.domain.audit import (
@@ -37,10 +38,7 @@ from gregoreo.facts.domain.checks.base import (
     Cause,
 )
 from gregoreo.facts.domain.checks.kinds import CAUSE_CODE, CODE_CAUSE
-from gregoreo.facts.infrastructure.check_fact_codec import (
-    decode_check_defined,
-    encode_check_defined,
-)
+from gregoreo.facts.infrastructure.bundle_codec import decode_stored, encode_stored
 from gregoreo.facts.infrastructure.event_log import (
     CODE_REASON,
     LOG_ID_SIZE,
@@ -86,9 +84,10 @@ from gregoreo.facts.infrastructure.wire import (
 # (docs/adr/0082). 3: checks' definitions are entries (kind 14, docs/adr/0085).
 # 4: a removed check's entry begins with its time (kind 1, docs/adr/0086).
 # 5: no entry lists the checks in force (kind 2 is gone, docs/adr/0086).
+# 6: a definition's entry says which one it replaced (kind 14, docs/adr/0087).
 # Bumped with any change a reader of the previous one would misread;
 # no reader of an older number is kept (docs/adr/0042).
-AUDIT_FORMAT_VERSION = 5
+AUDIT_FORMAT_VERSION = 6
 
 
 class AuditKind(IntEnum):
@@ -138,7 +137,7 @@ _TTL = struct.Struct("<qIQQ")
 # SCRAPING_LEADER_CHANGED: the WAL's change payload, then the causing sample's
 # LABELS and VALUE (NaN kept bit for bit). SCRAPERS_CONFIG_APPLIED: the WAL's payload.
 # SERIES_PHASE_CHANGED: phase_entry_codec.py.
-# CHECK_DEFINED: the stored definition, as in a snapshot (check_fact_codec.py).
+# CHECK_DEFINED: the stored definition, as in a snapshot (bundle_codec.py).
 # CHECK_QUARANTINED, DELIVERY_FAILED, DELIVERY_RESTORED: the WAL's payloads, as the
 # facts' own records hold them (event_log.py).
 # Why the WAL's payload and not an audit-only layout: each fact already names everything by labels
@@ -241,7 +240,7 @@ def encode_body(entry: AuditEntry) -> bytes:
             case DeliveryRestoredEntry():
                 return encode_delivery_restored(entry.fact)
             case CheckDefinedEntry():  # pragma: no branch (the fourteen kinds are every entry)
-                return encode_check_defined(entry.defined)
+                return encode_stored(Recorded(entry.lsn, entry.defined, context=entry.context))
 
     try:
         return _encode_body()
@@ -349,7 +348,8 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
             case AuditKind.DELIVERY_RESTORED:
                 entry = DeliveryRestoredEntry(lsn, decode_delivery_restored(body))
             case AuditKind.CHECK_DEFINED:
-                entry = CheckDefinedEntry(lsn, decode_check_defined(body))
+                stored = decode_stored(lsn, body)
+                entry = CheckDefinedEntry(lsn, stored.event, stored.context)
             case _:
                 raise WALCorrupted(f"unknown audit kind {kind}")
     except ValueError as error:

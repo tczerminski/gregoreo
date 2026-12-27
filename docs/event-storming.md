@@ -244,7 +244,9 @@ is `name@version`, the version a hash of its definition, so a changed check is a
 new identity. What runs is said by two facts: `CheckDefined`, a check's whole
 definition (ADR 0085), which cites the one it replaces if there is one, and
 `CheckRemoved`, which cites the definition it ends (ADR 0086). Both are written in the
-record of a bundle, today a bundle of one (ADR 0087). `DefinedChecks`, the lifecycle of a check's name, decides which of
+record of a bundle, today a bundle of one (ADR 0087). Each goes through
+`Reported`, which hands it to the lifecycle of its entity and keeps the newest end, the LSN of the
+last removal. `DefinedChecks`, the lifecycle of a check's name, decides which of
 them a start writes (`changes`): the removals by name, then the definitions by
 name, each only where the config differs from what is in force. A name that gets
 another version has the definition alone. Its commands for one check, `define`
@@ -261,6 +263,9 @@ flowchart LR
   names --> toomany{{"more than 100,000 checks wanted, one of them a new name → TooManyChecks: the start is refused, nothing written"}}:::policy
   names --> removed[CheckRemoved, cites the CheckDefined it ends]:::event
   names --> defined[CheckDefined, cites the CheckDefined it replaces, if any]:::event
+  removed --> reported[Reported: the newest end]:::aggregate
+  defined --> reported
+  reported -->|apply| names
   removed --> gone{{"identity ended → close all its alerts, end its quarantine"}}:::policy
   defined -->|another version ran| gone
   gone --> closing[CheckClosing]:::notification

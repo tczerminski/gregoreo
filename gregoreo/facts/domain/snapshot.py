@@ -112,12 +112,16 @@ class Snapshot:
     Both default to empty, what a store with no held sample and no closed
     segment holds; the store fills them at each roll.
 
-    `definitions`: the definitions in force, by check name, each recorded below `lsn`
-    (docs/adr/0085, docs/adr/0086). Past retention only the snapshot says what a check in
-    force was, and that it is. An identity with a section in `checks` must be here: nothing
-    in the log contradicts the oldest snapshot retained, and alerts of a check that nothing
-    defines would never be closed. A definition may have no section: its check is
-    quarantined.
+    `definitions`: the definitions in force, by check name, each recorded below `lsn`, with
+    what it replaced (docs/adr/0085, docs/adr/0086, docs/adr/0087). Past retention only the
+    snapshot says what a check in force was, and that it is. An identity with a section in
+    `checks` must be here: nothing in the log contradicts the oldest snapshot retained, and
+    alerts of a check that nothing defines would never be closed. A definition may have no
+    section: its check is quarantined.
+
+    `newest_end`: the LSN of the last fact that ended an entity, today a CheckRemoved; 0 if
+    none ever did (docs/adr/0087). Here because an entity that ended is in no other section,
+    and retention deletes the fact.
     """
 
     lsn: int
@@ -131,3 +135,4 @@ class Snapshot:
     newest_samples: dict[SeriesId, tuple[Sample, int]] = field(default_factory=dict)
     manifest: tuple[ManifestEntry, ...] = ()
     definitions: dict[str, Recorded[CheckDefined]] = field(default_factory=dict)
+    newest_end: int = 0

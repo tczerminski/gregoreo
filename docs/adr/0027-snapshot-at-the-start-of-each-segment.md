@@ -8,7 +8,9 @@
   and no delivery position);
   amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): no round before the roll;
   amended 2026-12-25 by [0085](0085-a-checks-definition-is-a-fact.md): a section with the
-  definitions in force; amended 2026-12-26: no config in the snapshot, version 9
+  definitions in force; amended 2026-12-26: no config in the snapshot, version 9;
+  amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): the newest end,
+  and what a definition replaced, version 10
 - Date: 2026-12-10
 - Refines: [0025](0025-segments-and-series-catalog.md) (what a segment
   holds, when it rolls, how recovery reads it)

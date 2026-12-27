@@ -126,8 +126,8 @@ class Lineage:
 
 class Succession:
     """Each new scraping leader must name its true predecessor (docs/adr/0034), and each
-    snapshot must say what the log came to: its leaders and the checks' definitions in
-    force (docs/adr/0085, docs/adr/0086).
+    snapshot must say what the log came to: its leaders, the checks' definitions in force
+    (docs/adr/0085, docs/adr/0086) and the newest end (docs/adr/0087).
 
     Holds these at each point of the log, to refuse a log that contradicts
     them. Seeded from the first snapshot replayed and fed every event
@@ -137,7 +137,8 @@ class Succession:
         (None while it has one, or a replica that isn't it);
       - a change to the leader the cluster has already;
       - a later snapshot whose scrapers' config or leaders are not the replay's;
-      - a later snapshot whose definitions are not the replay's. Its CRC
+      - a later snapshot whose definitions, with what each replaced, or whose newest end
+        are not the replay's. Its CRC
         and the chain are right when a writer with a fault wrote it, and once
         retention deletes the segments before it nothing is left to contradict it.
 
@@ -158,6 +159,7 @@ class Succession:
         self._leaders.restore(first.scraping_leaders, first.scrapers_config)
         # The definitions in force, by check name.
         self._definitions = dict(first.definitions)
+        self._newest_end = first.newest_end
         self._lineage = lineage
 
     def check(self, entry: Recorded[DomainEvent]) -> None:
@@ -183,9 +185,10 @@ class Succession:
                 # Checked by Lineage first: the series is alive.
                 self._leaders.observe(self._lineage.labels(series_id), sample.timestamp)
             case CheckDefined() as event:
-                self._definitions[event.check] = Recorded(entry.lsn, event)
+                self._definitions[event.check] = Recorded(entry.lsn, event, context=entry.context)
             case CheckRemoved(check=name):
                 self._definitions.pop(name, None)
+                self._newest_end = entry.lsn
             case _:
                 pass  # no other fact moves a leader or a definition
 
@@ -207,13 +210,21 @@ class Succession:
 
             def _of(table: Mapping[str, Recorded[CheckDefined]]) -> str:
                 held = table.get(first)
-                return "none" if held is None else f"LSN {held.lsn}, written at {held.event.at}"
+                if held is None:
+                    return "none"
+                return f"LSN {held.lsn}, written at {held.event.at}, citing {held.context}"
 
             first = min(i for i in said.keys() | replayed.keys() if said.get(i) != replayed.get(i))
             raise WALCorrupted(
                 f"the definitions in segment {start}'s snapshot disagree with the log "
                 f"replayed up to it: {first!r} is {_of(said)} in the snapshot and "
                 f"{_of(replayed)} in the log"
+            )
+        if snapshot.newest_end != self._newest_end:
+            raise WALCorrupted(
+                f"the newest end in segment {start}'s snapshot disagrees with the log replayed "
+                f"up to it: LSN {snapshot.newest_end} in the snapshot and "
+                f"LSN {self._newest_end} in the log"
             )
 
 
