@@ -20,7 +20,7 @@ from gregoreo.facts.domain.checks.definition import (
     check_of,
 )
 from gregoreo.facts.domain.events import Recorded
-from gregoreo.ingest.domain.reported import IllegalFact
+from gregoreo.ingest.domain.entities import IllegalFact
 
 # How many names may be defined at once. Every definition in force is in the snapshot each
 # segment begins with, so this bounds that snapshot: at 250 bytes a definition 100,000 are

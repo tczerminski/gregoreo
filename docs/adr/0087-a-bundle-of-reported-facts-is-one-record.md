@@ -56,7 +56,7 @@ The payload:
 | 2 | `CheckRemoved` | CHECK `str`, VERSION `str` |
 
 - **One type for all such facts, not one for each kind.** A bundle may mix them. The kinds are
-  rows of one table (`REPORTED_KINDS`), so the next ones, on-call schedules and policies, bring a row
+  rows of one table (`BUNDLE_FACTS`), so the next ones, on-call schedules and policies, bring a row
   and no record.
 - **The types 29 and 30 are retired.** They are refused as unknown, and no other record gets the
   numbers. No reader of them is kept, as nothing is deployed (ADR
@@ -139,7 +139,7 @@ with the version that another one ends (ADR 0086).
 ### The newest end
 
 Decided: the shard knows the LSN of the last fact that ended an entity, 0 before the first. One
-aggregate, `Reported`, moves it: each fact of a bundle passes it on its way to the lifecycle of its
+aggregate, `Entities`, moves it: each fact of a bundle passes it on its way to the lifecycle of its
 entity, live and at a replay. A redefinition ends no entity and leaves it.
 
 What it is for: planned, a client that reports a bundle says up to which LSN it read the log. What

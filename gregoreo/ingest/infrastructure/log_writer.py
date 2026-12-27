@@ -31,7 +31,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
-from gregoreo.facts.domain.bundle import ReportedEvent
+from gregoreo.facts.domain.bundle import BundleFact
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
@@ -392,13 +392,13 @@ class LogWriter:
         return out
 
     @staticmethod
-    def fits(facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]]) -> int | None:
+    def fits(facts: Sequence[tuple[BundleFact, tuple[int, ...]]]) -> int | None:
         """How many of these facts, from the first, one record holds; None if all."""
         return fits(facts)
 
     def append_bundle(
-        self, facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]], at: int
-    ) -> list[Recorded[ReportedEvent]]:
+        self, facts: Sequence[tuple[BundleFact, tuple[int, ...]]], at: int
+    ) -> list[Recorded[BundleFact]]:
         """Write these facts, each with the LSNs it cites, as one record: one write and one
         sync, so a crash leaves all of them or none (docs/adr/0087). ValueError, before
         anything is written, for what no record can say (`encode_bundle`)."""

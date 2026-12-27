@@ -42,7 +42,7 @@ import struct
 from collections.abc import Iterator, Mapping, Sequence
 from itertools import accumulate, islice
 
-from gregoreo.facts.domain.bundle import REPORTED_KINDS, FactKind, ReportedEvent
+from gregoreo.facts.domain.bundle import BUNDLE_FACTS, BundleFact, BundleFactKind
 from gregoreo.facts.domain.checks.definition import (
     CHECK_DEFINED_REPLACING,
     CHECK_DEFINED_SIGNATURE,
@@ -60,10 +60,10 @@ from gregoreo.facts.infrastructure.wire import decode_str, encode_str
 
 # The codes of the signatures' tags. Stored, so by hand and never by the order of a list.
 REPORTED, REPLACING = 0, 1
-_SIGNATURES: Mapping[tuple[FactKind, int], Signature] = {
-    (FactKind.CHECK_DEFINED, REPORTED): CHECK_DEFINED_SIGNATURE,
-    (FactKind.CHECK_DEFINED, REPLACING): CHECK_DEFINED_REPLACING,
-    (FactKind.CHECK_REMOVED, REPORTED): CHECK_REMOVED_SIGNATURE,
+_SIGNATURES: Mapping[tuple[BundleFactKind, int], Signature] = {
+    (BundleFactKind.CHECK_DEFINED, REPORTED): CHECK_DEFINED_SIGNATURE,
+    (BundleFactKind.CHECK_DEFINED, REPLACING): CHECK_DEFINED_REPLACING,
+    (BundleFactKind.CHECK_REMOVED, REPORTED): CHECK_REMOVED_SIGNATURE,
 }
 
 _HEAD = struct.Struct("<qI")  # AT|COUNT
@@ -73,22 +73,20 @@ _LENGTH = struct.Struct("<H")  # of a definition
 _STORED = struct.Struct("<Bq")  # SIGNATURE|AT, of a stored definition
 
 
-def encode_bundle(
-    lsn: int, at: int, facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]]
-) -> bytes:
+def encode_bundle(lsn: int, at: int, facts: Sequence[tuple[BundleFact, tuple[int, ...]]]) -> bytes:
     """The payload of the record at `lsn` with these facts, each with the LSNs it cites.
 
     ValueError for what no record can say: no fact, a fact of another time than `at` (the
     record has one), LSNs that are no signature's roles, or one that is not an LSN of the log
     before `lsn`. TooLargeForTheLog, naming the first fact that does not fit."""
 
-    def _fact(own: int, event: ReportedEvent, cited: tuple[int, ...]) -> bytes:
+    def _fact(own: int, event: BundleFact, cited: tuple[int, ...]) -> bytes:
         if isinstance(event, CheckDefined):
-            kind = FactKind.CHECK_DEFINED
+            kind = BundleFactKind.CHECK_DEFINED
             # Always fits its LENGTH: MAX_DEFINITION_BYTES is far below.
             body = _LENGTH.pack(len(event.definition)) + event.definition
         else:
-            kind = FactKind.CHECK_REMOVED
+            kind = BundleFactKind.CHECK_REMOVED
             body = encode_str(event.check) + encode_str(event.version)
         # A kind's signatures differ in how many roles they have, so the LSNs say which it is.
         code = next(
@@ -117,7 +115,7 @@ def encode_bundle(
         raise ValueError(f"a bundle can't be encoded: {error}") from None
 
 
-def decode_bundle(lsn: int, payload: bytes) -> list[Recorded[ReportedEvent]]:
+def decode_bundle(lsn: int, payload: bytes) -> list[Recorded[BundleFact]]:
     """The facts of the record at `lsn`, each at its own LSN; WALCorrupted for anything
     `encode_bundle` does not write. That includes a distance into the record itself, and one
     past the log's first byte: no log ever held what that cites, so it must not pass for a
@@ -132,9 +130,9 @@ def decode_bundle(lsn: int, payload: bytes) -> list[Recorded[ReportedEvent]]:
         pos += layout.size
         return values
 
-    def _event(kind: int) -> ReportedEvent:
+    def _event(kind: int) -> BundleFact:
         nonlocal pos
-        if kind == FactKind.CHECK_REMOVED:
+        if kind == BundleFactKind.CHECK_REMOVED:
             check, pos = decode_str(payload, pos)
             version, pos = decode_str(payload, pos)
             return CheckRemoved(check, version, at)
@@ -150,16 +148,16 @@ def decode_bundle(lsn: int, payload: bytes) -> list[Recorded[ReportedEvent]]:
     at, count = _take(_HEAD)
     if count == 0:
         raise WALCorrupted("bundle record of no fact")
-    facts: list[Recorded[ReportedEvent]] = []
+    facts: list[Recorded[BundleFact]] = []
     # Nothing is made from COUNT: one of 4 billion fails at the first fact that isn't there.
     for _ in range(count):
         own = lsn + HEADER_SIZE + pos
         kind, code = _take(_FACT)
-        if kind not in REPORTED_KINDS:
+        if kind not in BUNDLE_FACTS:
             raise WALCorrupted(f"bundle record with an unknown kind of fact {kind}")
-        if (signature := _SIGNATURES.get((FactKind(kind), code))) is None:
+        if (signature := _SIGNATURES.get((BundleFactKind(kind), code))) is None:
             raise WALCorrupted(
-                f"bundle record with an unknown signature {code} of {FactKind(kind).name}"
+                f"bundle record with an unknown signature {code} of {BundleFactKind(kind).name}"
             )
         cited: list[int] = []
         for role in signature.roles:
@@ -176,7 +174,7 @@ def decode_bundle(lsn: int, payload: bytes) -> list[Recorded[ReportedEvent]]:
     return facts
 
 
-def fact_lsns(lsn: int, facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]]) -> Iterator[int]:
+def fact_lsns(lsn: int, facts: Sequence[tuple[BundleFact, tuple[int, ...]]]) -> Iterator[int]:
     """The LSN of each of these facts in the record at `lsn`, then the LSN where it ends.
 
     By the sizes, so that the writer can answer with them. Options were decoding the payload
@@ -195,7 +193,7 @@ def fact_lsns(lsn: int, facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]]) 
     return accumulate(sizes, initial=lsn + HEADER_SIZE + _HEAD.size)
 
 
-def fits(facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]]) -> int | None:
+def fits(facts: Sequence[tuple[BundleFact, tuple[int, ...]]]) -> int | None:
     """The index of the first fact that has no room in one record after those before it; None
     if all have.
 
@@ -224,7 +222,7 @@ def decode_stored(lsn: int, stored: bytes) -> Recorded[CheckDefined]:
     if len(stored) < _STORED.size:
         raise ValueError("truncated check defined")
     code, at = _STORED.unpack_from(stored)
-    if (signature := _SIGNATURES.get((FactKind.CHECK_DEFINED, code))) is None:
+    if (signature := _SIGNATURES.get((BundleFactKind.CHECK_DEFINED, code))) is None:
         raise ValueError(f"check defined with an unknown signature {code}")
     rest = struct.Struct(f"<{len(signature.roles)}QH")  # the LSNs cited|LENGTH
     if len(stored) < _STORED.size + rest.size:

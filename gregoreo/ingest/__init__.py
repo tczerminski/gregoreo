@@ -7,7 +7,7 @@ from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
-from gregoreo.ingest.domain.reported import IllegalFact
+from gregoreo.ingest.domain.entities import IllegalFact
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 
 

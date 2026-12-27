@@ -26,7 +26,7 @@ from gregoreo.ingest.domain.defined_checks import (
     NotDefined,
     TooManyChecks,
 )
-from gregoreo.ingest.domain.reported import IllegalFact
+from gregoreo.ingest.domain.entities import IllegalFact
 from tests.check_facts import (
     AT,
     CPU_80,

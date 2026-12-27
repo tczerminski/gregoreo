@@ -68,7 +68,7 @@ The ceilings:
 - `definition.py`, a check's canonical definition and its validator: 600;
 - `bundle.py` and `bundle_codec.py`, the kinds of fact a bundle holds and the
   bytes they are written in, in a record and outside the log: 600 each;
-- `reported.py`, what every reported fact passes on its way to its entity's
+- `entities.py`, what every fact of a bundle passes on its way to its entity's
   lifecycle: 600;
 - the modules the helpers around the log's class moved to (the segments, the
   catalog, the checks of a log as it is read, its opening, the check of its
@@ -111,7 +111,7 @@ NEW_MODULES = [
     "gregoreo/ingest/application/deciding.py",
     "gregoreo/ingest/application/ports.py",
     "gregoreo/ingest/domain/defined_checks.py",
-    "gregoreo/ingest/domain/reported.py",
+    "gregoreo/ingest/domain/entities.py",
     # What moved out of `log_writer.py`.
     "gregoreo/ingest/infrastructure/compaction.py",
     "gregoreo/ingest/infrastructure/catalog_writer.py",

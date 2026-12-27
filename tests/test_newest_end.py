@@ -17,7 +17,7 @@ from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.domain.defined_checks import DefinedChecks
-from gregoreo.ingest.domain.reported import IllegalFact, Reported
+from gregoreo.ingest.domain.entities import Entities, IllegalFact
 from gregoreo.verify import verify_log
 from tests.check_facts import (
     AT,
@@ -36,9 +36,9 @@ from tests.stores import copied, open_test_store
 from tests.test_retention import Clock
 
 
-def _reported() -> tuple[Reported, DefinedChecks]:
+def _entities() -> tuple[Entities, DefinedChecks]:
     checks = DefinedChecks()
-    return Reported({"check": checks}), checks
+    return Entities({"check": checks}), checks
 
 
 def _defined(definition: bytes, lsn: int, *cited: int) -> Recorded[CheckDefined]:
@@ -54,55 +54,55 @@ def _removed(identity: str, lsn: int, cited: int) -> Recorded[CheckRemoved]:
 
 
 def test_a_removal_is_the_newest_end_and_no_definition_is() -> None:
-    reported, checks = _reported()
-    assert reported.newest_end == 0
-    reported.apply(_defined(UP, 300))
-    reported.apply(_defined(NEW, 700))
-    reported.apply(_defined(UP_07, 1178, 300))  # a redefinition ends no name
-    assert reported.newest_end == 0
-    reported.apply(_removed(NEW_IDENTITY, 1339, 700))
-    assert reported.newest_end == 1339
-    reported.apply(_defined(NEW, 1500))  # nor does the name's next life undo the end
-    reported.apply(_defined(UP, 1700, 1178))
-    assert reported.newest_end == 1339
-    reported.apply(_removed(UP_IDENTITY, 1900, 1700))
-    assert reported.newest_end == 1900
+    entities, checks = _entities()
+    assert entities.newest_end == 0
+    entities.apply(_defined(UP, 300))
+    entities.apply(_defined(NEW, 700))
+    entities.apply(_defined(UP_07, 1178, 300))  # a redefinition ends no name
+    assert entities.newest_end == 0
+    entities.apply(_removed(NEW_IDENTITY, 1339, 700))
+    assert entities.newest_end == 1339
+    entities.apply(_defined(NEW, 1500))  # nor does the name's next life undo the end
+    entities.apply(_defined(UP, 1700, 1178))
+    assert entities.newest_end == 1339
+    entities.apply(_removed(UP_IDENTITY, 1900, 1700))
+    assert entities.newest_end == 1900
     # Each went on to the lifecycle of its entity, whole.
     assert checks.snapshot() == {"new": _defined(NEW, 1500)}
 
 
 def test_a_definition_of_any_semantics_ends_like_any() -> None:
-    reported, _ = _reported()
-    reported.apply(_defined(OTHER_SEMANTICS, 300))
-    reported.apply(_removed(OTHER_SEMANTICS_IDENTITY, 500, 300))
-    assert reported.newest_end == 500
+    entities, _ = _entities()
+    entities.apply(_defined(OTHER_SEMANTICS, 300))
+    entities.apply(_removed(OTHER_SEMANTICS_IDENTITY, 500, 300))
+    assert entities.newest_end == 500
 
 
 def test_what_was_restored_goes_on() -> None:
-    reported, checks = _reported()
+    entities, checks = _entities()
     checks.restore({"up": _defined(UP, 300), "new": _defined(NEW, 700)})
-    reported.restore(1200)
-    assert reported.newest_end == 1200
-    reported.apply(_defined(HOT_60, 1300))
-    assert reported.newest_end == 1200
-    reported.apply(_removed(NEW_IDENTITY, 1339, 700))
-    assert reported.newest_end == 1339
-    reported.restore(0)
-    assert reported.newest_end == 0
+    entities.restore(1200)
+    assert entities.newest_end == 1200
+    entities.apply(_defined(HOT_60, 1300))
+    assert entities.newest_end == 1200
+    entities.apply(_removed(NEW_IDENTITY, 1339, 700))
+    assert entities.newest_end == 1339
+    entities.restore(0)
+    assert entities.newest_end == 0
 
 
 @pytest.mark.parametrize("lsn", [900, 1199, 1200])
 def test_a_removal_that_is_not_after_the_newest_end_is_illegal(lsn: int) -> None:
     """The log hands its facts over in order, so one of them is damage, or the end is."""
-    reported, checks = _reported()
+    entities, checks = _entities()
     checks.restore({"up": _defined(UP, 300)})
-    reported.restore(1200)
+    entities.restore(1200)
     said = rf"{UP_IDENTITY}\b.*\b{lsn}\b.*\b1200\b"
     with pytest.raises(IllegalFact, match=said):
-        reported.apply(_removed(UP_IDENTITY, lsn, 300))
-    assert (reported.newest_end, checks.snapshot()) == (1200, {"up": _defined(UP, 300)})
-    reported.apply(_removed(UP_IDENTITY, 1201, 300))
-    assert (reported.newest_end, checks.snapshot()) == (1201, {})
+        entities.apply(_removed(UP_IDENTITY, lsn, 300))
+    assert (entities.newest_end, checks.snapshot()) == (1200, {"up": _defined(UP, 300)})
+    entities.apply(_removed(UP_IDENTITY, 1201, 300))
+    assert (entities.newest_end, checks.snapshot()) == (1201, {})
 
 
 REFUSED: dict[str, Callable[[], Recorded[Any]]] = {
@@ -114,11 +114,11 @@ REFUSED: dict[str, Callable[[], Recorded[Any]]] = {
 
 @pytest.mark.parametrize("case", REFUSED)
 def test_a_fact_its_lifecycle_refuses_moves_nothing(case: str) -> None:
-    reported, checks = _reported()
-    reported.apply(_defined(UP, 300))
+    entities, checks = _entities()
+    entities.apply(_defined(UP, 300))
     with pytest.raises(IllegalFact):
-        reported.apply(REFUSED[case]())
-    assert (reported.newest_end, checks.snapshot()) == (0, {"up": _defined(UP, 300)})
+        entities.apply(REFUSED[case]())
+    assert (entities.newest_end, checks.snapshot()) == (0, {"up": _defined(UP, 300)})
 
 
 # --- the store -------------------------------------------------------------------------------

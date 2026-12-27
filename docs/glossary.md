@@ -303,6 +303,13 @@ through the *ingest port*.
 → `facts/domain/bundle.py`, `facts/infrastructure/bundle_codec.py`,
 [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
 
+**Bundle fact (`BundleFact`, `BundleFactKind`).** A fact that a *bundle* holds: a check's definition
+(`CheckDefined`) or its removal (`CheckRemoved`). `BundleFactKind` is the number of its kind in the
+record, and `BUNDLE_FACTS` has a row for each kind (`BundleFactTraits`): the kind of *entity* it is
+about, and whether it ends that entity. It is a *reported fact*, and of those the only ones a bundle
+holds: samples and deliveries have records of their own. Today a start reports them from the config.
+→ `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+
 **Canonical order (of a unit's decisions, `CanonicalOrder`).** The one
 order a sample's decisions are written in: right after the sample, by
 check identity as one string, `check@version`, strictly ascending
@@ -911,7 +918,12 @@ check and every read at the drop's LSN; alerts it held open close with
 cause `dropped series`. Its samples stay in their segments until those are
 deleted. Its ID is never reused. → [ADR 0030](adr/0030-dropping-series.md)
 
-**Entity (`ReportedKind.entity`).** What a decision in a *bundle* is about, and what has a lifecycle: a
+**Entities (`Entities`).** The aggregate that every *bundle fact* passes, live and on replay. It hands
+the fact to the lifecycle of its *entity* (`Lifecycle`, today *defined checks* alone) and moves the
+*newest end*. It refuses an end that is not after the newest one (`IllegalFact`).
+→ `ingest/domain/entities.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+
+**Entity (`BundleFactTraits.entity`).** What a decision in a *bundle* is about, and what has a lifecycle: a
 check, by its name; planned, a schedule by its name and an alert. At most one fact is *in force*
 for an entity. Not the `subject` of an open problem.
 → `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
@@ -1415,11 +1427,11 @@ stays the evidence as of the LSN its header names. A closed episode's
 page opens no stream. → `query/application/alert_page.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
-**Newest end (`Reported.newest_end`, `Snapshot.newest_end`).** The LSN of the last fact that ended an
+**Newest end (`Entities.newest_end`, `Snapshot.newest_end`).** The LSN of the last fact that ended an
 *entity*, today the last *check removed*; 0 if none ever did. A redefinition ends no entity. In every
 snapshot, as nothing else says that something ended once retention deleted the fact. Planned: what a
 client that reports a *bundle* read of the log is held to it.
-→ `ingest/domain/reported.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+→ `ingest/domain/entities.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
 
 **Newest sample (`Snapshot.newest_samples`).** Each series' newest held
 sample and the LSN it was written at, in every snapshot (since codec
@@ -1885,11 +1897,6 @@ that would cross a UTC month's start moves back before it. Not the
 anonymization's shift, which moved the committed corpora to a fixed epoch
 once. → [ADR 0041](adr/0041-codec-corpus.md)
 
-**Reported (`Reported`).** The aggregate that every fact of a *bundle* passes, live and on replay. It
-hands the fact to the lifecycle of its *entity* (`Lifecycle`, today *defined checks* alone) and moves the
-*newest end*. It refuses an end that is not after the newest one (`IllegalFact`).
-→ `ingest/domain/reported.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
-
 **Reported delivery (`ReportedDelivery`, `ReportedFailure`).** What a sender tells the
 store of one *notification*: that it went out, with the *receipts*, or that sending it
 failed. `report_delivered` and `report_delivery_failed` take them, write the facts and
@@ -1904,14 +1911,12 @@ one *frame* of *reported deliveries* or failures in one try, and says whether `i
 *settled* it, whatever it refused. Implemented by `PortReports`, a *stream* on the *ingest port*.
 → [`deliver/application/ports.py`](../gregoreo/deliver/application/ports.py), [ADR 0083](adr/0083-deliver-goes-on-from-what-is-owed.md)
 
-**Reported fact (`ReportedEvent`, `FactKind`).** A *fact* a client reports through the *ingest port*, as against
+**Reported fact.** A *fact* a client reports through the *ingest port*, as against
 one `ingest` derives while it applies another. `ingest` writes it or refuses it (a
 *refusal*). It has no *trigger*, only *context*, and cites nothing of its own
-record. Samples and deliveries come that way today. `ReportedEvent` is one that a
-*bundle* holds, a check's definition or its removal, and `FactKind` its number there,
-with a `ReportedKind` for each in `REPORTED_KINDS`; today a start reports them from the
-config, and a client will through the port (planned). Planned too: ticks, drops,
-acknowledgements of alerts.
+record. Samples and deliveries come that way today. *Bundle facts* are reported by a
+start, from the config, and will be by a client through the port (planned). Planned too:
+ticks, drops, acknowledgements of alerts.
 → `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md), [ADR 0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md)
 

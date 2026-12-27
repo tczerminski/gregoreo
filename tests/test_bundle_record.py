@@ -34,6 +34,12 @@ from gregoreo.facts.domain import (
     Recorded,
     TooLargeForTheLog,
 )
+from gregoreo.facts.domain.bundle import (
+    BUNDLE_FACTS,
+    BundleFact,
+    BundleFactKind,
+    BundleFactTraits,
+)
 from gregoreo.facts.domain.checks import Check, definition
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -83,7 +89,6 @@ from tests.log_tools import recovered, refused_as_found, segment_file, verify_re
 from tests.medium_tools import append_record, files
 from tests.stores import append_reported, locked_reader, open_test_store
 
-type Reported = CheckDefined | CheckRemoved
 type Cited = tuple[int, ...]
 
 LSN = 1000
@@ -100,13 +105,13 @@ def removal_of_new() -> CheckRemoved:
     return removed(check, version)
 
 
-def encoded(*facts: tuple[Reported, Cited], lsn: int = LSN, at: int = AT) -> bytes:
+def encoded(*facts: tuple[BundleFact, Cited], lsn: int = LSN, at: int = AT) -> bytes:
     from gregoreo.facts.infrastructure.bundle_codec import encode_bundle
 
     return encode_bundle(lsn, at, facts)
 
 
-def decoded(payload: bytes, lsn: int = LSN) -> list[Recorded[Reported]]:
+def decoded(payload: bytes, lsn: int = LSN) -> list[Recorded[BundleFact]]:
     from gregoreo.facts.infrastructure.bundle_codec import decode_bundle
 
     return decode_bundle(lsn, payload)
@@ -116,19 +121,24 @@ def decoded(payload: bytes, lsn: int = LSN) -> list[Recorded[Reported]]:
 
 
 def test_the_kinds_of_fact_a_bundle_holds_have_a_row_each() -> None:
-    from gregoreo.facts.domain.bundle import REPORTED_KINDS, FactKind, ReportedKind
-
     # Stored numbers: another one would change what a log already written means.
-    assert {kind.name: kind.value for kind in FactKind} == {"CHECK_DEFINED": 1, "CHECK_REMOVED": 2}
-    assert dict(REPORTED_KINDS) == {
-        FactKind.CHECK_DEFINED: ReportedKind(FactKind.CHECK_DEFINED, "check", False, 16_384),  # noqa: FBT003
-        FactKind.CHECK_REMOVED: ReportedKind(FactKind.CHECK_REMOVED, "check", True, 255),  # noqa: FBT003
+    assert {kind.name: kind.value for kind in BundleFactKind} == {
+        "CHECK_DEFINED": 1,
+        "CHECK_REMOVED": 2,
     }
-    rows: Any = REPORTED_KINDS
+    assert dict(BUNDLE_FACTS) == {
+        BundleFactKind.CHECK_DEFINED: BundleFactTraits(
+            BundleFactKind.CHECK_DEFINED, "check", ends=False
+        ),
+        BundleFactKind.CHECK_REMOVED: BundleFactTraits(
+            BundleFactKind.CHECK_REMOVED, "check", ends=True
+        ),
+    }
+    rows: Any = BUNDLE_FACTS
     with pytest.raises(TypeError):
-        del rows[FactKind.CHECK_REMOVED]
+        del rows[BundleFactKind.CHECK_REMOVED]
     with pytest.raises(FrozenInstanceError):
-        rows[FactKind.CHECK_REMOVED].ends = False
+        rows[BundleFactKind.CHECK_REMOVED].ends = False
 
 
 def test_the_numbers_of_the_record_and_of_the_signatures() -> None:
@@ -162,7 +172,7 @@ def test_a_record_of_one_definition_is_its_bytes() -> None:
 
 
 def test_a_record_of_three_facts_gives_each_its_own_lsn() -> None:
-    facts: list[tuple[Reported, Cited]] = [
+    facts: list[tuple[BundleFact, Cited]] = [
         (defined(UP), ()),
         (defined(HOT_65), (500,)),
         (removal_of_new(), (700,)),
@@ -228,12 +238,12 @@ def test_a_distance_reaches_the_record_before_and_no_nearer() -> None:
             assert encoded((entry.event, entry.context)) == payload_of(fact)
     # The second fact of a record is no nearer to it, however far its own LSN is.
     for own, first in ((OWN, ()), (OWN + UP_SIZE, (definition_of(UP),))):
-        event_of: list[tuple[Callable[[int], bytes], Reported, str]] = [
+        event_of: list[tuple[Callable[[int], bytes], BundleFact, str]] = [
             (lambda back: definition_of(UP_07, back), defined(UP_07), "replaced"),
             (removal_of, removed(), "defined"),
         ]
         for write, event, role in event_of:
-            before: list[tuple[Reported, Cited]] = [(defined(UP), ())] if first else []
+            before: list[tuple[BundleFact, Cited]] = [(defined(UP), ())] if first else []
             for cited in {LSN, LSN + 1, OWN - 1, OWN, own - 1}:
                 payload = payload_of(*first, write(own - cited))
                 assert not _held(payload)
@@ -292,7 +302,7 @@ def test_a_name_and_a_version_of_any_length_are_kept_whole() -> None:
 
 OWN = LSN + FIRST
 
-REFUSED: dict[str, Callable[[], list[tuple[Reported, Cited]]]] = {
+REFUSED: dict[str, Callable[[], list[tuple[BundleFact, Cited]]]] = {
     "no fact": list,
     "a definition of two causes": lambda: [(defined(UP), (500, 700))],
     "a removal of none": lambda: [(removed(), ())],
@@ -341,11 +351,11 @@ def test_the_encoder_refuses_a_distance_past_a_u64() -> None:
 # --- what fits -------------------------------------------------------------------------
 
 
-def _many(count: int, size: int, *cited: int) -> list[tuple[Reported, Cited]]:
+def _many(count: int, size: int, *cited: int) -> list[tuple[BundleFact, Cited]]:
     return [(defined(up_of_size(size)), cited)] * count
 
 
-FITTING: dict[str, tuple[Callable[[], list[tuple[Reported, Cited]]], int]] = {
+FITTING: dict[str, tuple[Callable[[], list[tuple[BundleFact, Cited]]], int]] = {
     # 12 + n x (d + 4) is at most 65,536.
     "257 of 250 bytes": (lambda: _many(257, 250), 65_290),
     "3 of the greatest": (lambda: _many(3, 16_384), 49_176),
@@ -360,7 +370,7 @@ FITTING: dict[str, tuple[Callable[[], list[tuple[Reported, Cited]]], int]] = {
         65_536,
     ),
 }
-TOO_LARGE: dict[str, tuple[Callable[[], list[tuple[Reported, Cited]]], int]] = {
+TOO_LARGE: dict[str, tuple[Callable[[], list[tuple[BundleFact, Cited]]], int]] = {
     "258 of 250 bytes": (lambda: _many(258, 250), 258),
     "4 of the greatest": (lambda: _many(4, 16_384), 4),
     "440 of 145": (lambda: _many(440, 145), 440),
@@ -746,7 +756,7 @@ def test_a_fact_whose_cause_no_record_can_say_is_not_written(kind: str, case: st
     m, at = _log()
     log = recovered(m)
     before = files(m)
-    fact: Reported = defined(UP_07) if kind == "definition" else removed()
+    fact: BundleFact = defined(UP_07) if kind == "definition" else removed()
     with pytest.raises(ValueError, match="can't be encoded"):
         log.append_bundle([(fact, WRONG_CAUSES[case](at))], AT)
     assert files(m) == before
@@ -762,7 +772,7 @@ def test_a_fact_that_cites_one_of_its_own_bundle_is_not_written(of: str) -> None
     log = recovered(m)
     before = files(m)
     name, version = HOT_60_IDENTITY.split("@")
-    first: tuple[Reported, Cited] = (defined(HOT_60), ())
+    first: tuple[BundleFact, Cited] = (defined(HOT_60), ())
     cited = at.end + (FIRST if of == "the fact before it" else 0)
     for fact in (defined(HOT_65), removed(name, version)):
         with pytest.raises(ValueError, match="can't be encoded"):
@@ -781,7 +791,7 @@ def test_one_fact_that_cannot_be_written_refuses_the_whole_bundle() -> None:
     m, at = _log()
     log = recovered(m)
     before = files(m)
-    sound: tuple[Reported, Cited] = (defined(HOT_60), ())
+    sound: tuple[BundleFact, Cited] = (defined(HOT_60), ())
     for bad, kind in (
         ([sound, (removed(), ())], ValueError),
         ([(removed(), ()), sound], ValueError),
