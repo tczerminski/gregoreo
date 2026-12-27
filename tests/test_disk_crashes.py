@@ -15,7 +15,7 @@ import errno
 import os
 import shutil
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from os import PathLike
 from pathlib import Path
 from typing import Any, Literal, override
@@ -23,15 +23,30 @@ from typing import Any, Literal, override
 import pytest
 
 from gregoreo import ingest
-from gregoreo.facts.domain import Labels, SampleAppended, SeriesDefined, SeriesDropped
+from gregoreo.facts.domain import (
+    Delivered,
+    Labels,
+    Receipt,
+    SampleAppended,
+    SeriesDefined,
+    SeriesDropped,
+)
+from gregoreo.facts.domain.audit import DeliveredEntry
 from gregoreo.facts.domain.checks import Check
-from gregoreo.facts.domain.port import LabelledSamples, LabelledSeries
+from gregoreo.facts.domain.delivery import NotificationName
+from gregoreo.facts.domain.port import (
+    LabelledSamples,
+    LabelledSeries,
+    RefusalCode,
+    ReportedDelivered,
+)
 from gregoreo.facts.infrastructure.catalog import catalog_name
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests import test_reported_deliveries as deliveries
 from tests.check_facts import CPU_90, UP
 from tests.definitions_kept import cpu, up
 from tests.delivering import delivering
@@ -39,8 +54,8 @@ from tests.disk_faults import ALLOCATING, CachingOps, Unsynced, for_each_syscall
 from tests.explain_store import Receipts
 from tests.port_client import StreamOver
 from tests.serving import Exited
-from tests.serving_port import serving_port
-from tests.stores import log_of, open_test_store, with_log
+from tests.serving_port import Serving, serving_port
+from tests.stores import events_from, log_of, open_test_store, with_log
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -495,6 +510,84 @@ def test_a_store_alone_takes_the_next_batch_after_a_refused_write(tmp_path: Path
             s.append_batch(_batch(1))
         assert refused.value.errno == errno.ENOSPC
         assert s.append_batch(_batch(2)).lsns[0] is not None
+
+
+# --- a report of deliveries on a disk that fails -------------------------------------
+
+
+@contextlib.contextmanager
+def _ingest_with_alerts(
+    root: str | PathLike[str], ops: FileOps
+) -> Iterator[tuple[TimeSeriesStore, Serving]]:
+    """An `ingest` whose check fires for each host, and its loop."""
+    with (
+        DiskMedium(root, base_of, ops=ops) as m,
+        open_test_store(m, [deliveries.cpu()], None, Clock(7)) as store,
+        serving_port(store) as served,
+    ):
+        yield store, served
+
+
+@pytest.mark.parametrize("power_cut", [False, True], ids=["restart", "power-cut"])
+@pytest.mark.parametrize("partly", [False, True], ids=["refused", "partly-done"])
+def test_a_report_of_deliveries_that_fails_at_any_call_is_accepted_once(
+    tmp_path: Path, *, partly: bool, power_cut: bool
+) -> None:
+    # Ten of the largest receipts are 41 KB, so the two deliveries take two records; the
+    # outage they end is a third, and the audit comes after the log. Every system call of
+    # the frame fails in turn: a write refused (ENOSPC) or short, any other before its
+    # effect or after it (EIO). Then the process ends without a word to the client, and the
+    # next one starts on the cache as it stands, or on what a power cut leaves of it.
+    receipts = (Receipt(*["x" * 1_024] * 4),) * 10
+
+    def alerts(store: TimeSeriesStore) -> tuple[list[NotificationName], ReportedDelivered]:
+        """What is owed, with an outage open, and the report that it went out."""
+        owed = deliveries.owing(store, "a", "b")
+        assert store.report_delivery_failed([deliveries.failed(owed[0])]) == []
+        return owed, ReportedDelivered(tuple(deliveries.sent(name, *receipts) for name in owed))
+
+    probe = Traced(tmp_path / "probe")
+    with _ingest_with_alerts(probe.root, probe) as (store, served):
+        _, frame = alerts(store)
+        before = len(probe.calls)
+        assert served.client().report(frame).refused == ()
+        calls = probe.calls[before:]
+    writes = {n: probe.on[before + n] for n, call in enumerate(calls, 1) if call == "write"}
+    first, second, _, *audited = writes
+    assert [is_segment(path) for path in writes.values()] == [True] * 3 + [False] * len(audited)
+    assert {writes[n] for n in audited} == {"audit.log"}
+    assert [calls[n] for n in writes] == ["fsync"] * len(writes)  # the call after each
+
+    for n in range(1, len(calls) + 1):
+        ops = CachingOps(tmp_path / f"run-{n}")
+        with _ingest_with_alerts(ops.root, ops) as (store, served):
+            owed, frame = alerts(store)
+            ops.fail_after(n, torn=partly, dies=False)
+            with pytest.raises(StreamOver) as over:
+                served.client().report(frame)
+            assert over.value.ended is None
+            assert isinstance(served.death(), Exited), f"no fail-stop at call {n}"
+            assert not ops.failure_pending
+        # A record is there once its write was whole; over a power cut, once it was synced.
+        there = sum(
+            n > write + 1 or (n == write + 1 and partly) if power_cut else n > write
+            for write in (first, second)
+        )
+        root = ops.crash() if power_cut else ops.root
+        again = Unsynced() if power_cut else ops
+        with _ingest_with_alerts(root, again) as (store, served):
+            assert deliveries.names(store) == owed[there:], f"failed at call {n}"
+            ack = served.client().report(frame)
+            assert [(r.place, r.code) for r in ack.refused] == [
+                (place, RefusalCode.NOT_OWED) for place in range(1, there + 1)
+            ]
+            assert (store.owed, store.problems()) == ((), ())
+            in_log = [r.event for r in events_from(log_of(store))]
+            in_audit = [e.delivered for e in store.audit() if isinstance(e, DeliveredEntry)]
+            for told in ([e for e in in_log if isinstance(e, Delivered)], in_audit):
+                assert [one.name for fact in told for one in fact.deliveries] == owed
+        with _ingest_with_alerts(root, again) as (store, _):
+            assert store.owed == ()
 
 
 # --- a power cut inside the restart: the two-phase sweep ---------------------------
