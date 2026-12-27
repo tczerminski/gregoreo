@@ -36,6 +36,7 @@ from gregoreo.gateway.application.ingest_stream import (
     Known,
     Unknown,
 )
+from tests.answering_port import AnsweringPort, Said
 from tests.gateway_peers import (
     A2,
     FRAMEFUL,
@@ -58,8 +59,12 @@ from tests.gateway_peers import (
     says,
     sent,
 )
+from tests.port_client import socket_directory
 
 NONE_OWED = Owed.Summary(0, 0)
+# The answers to a BUNDLE, which the gateway never sends, for two facts settled up to 4.
+ACCEPTED = bundle.Accepted(4, (900, 929))
+REFUSED = bundle.Refused(4, (bundle.BundleRefusal(1, 15, 1_200, "old"),))
 
 
 def knowing(*later: Answer) -> Scripted:
@@ -305,6 +310,9 @@ ENDINGS = {
     "a place in the frame and one past it": says(
         ack(4, refused=(Refusal(1, 7, "late"), Refusal(3, 7, "late")))
     ),
+    # The two sides count different frames, so no acknowledgement after it can be trusted.
+    "ACCEPTED before the acknowledgement": says(ACCEPTED, ack(4)),
+    "REFUSED before the acknowledgement": says(REFUSED, ack(4)),
     # It fits, but `ingest` cannot have settled a frame it never had whole.
     "a failed send and an acknowledgement": says(ack(4), sent=False),
     # The peer was gone before it had the whole frame: what it said last is read.
@@ -541,12 +549,17 @@ def test_the_state_is_what_ingest_told_up_to_its_last_acknowledgement() -> None:
     assert [frame in (Samples(()), LabelledSamples(())) for frame in sent(end)] == [True] * 5
 
 
-def test_an_answer_to_a_bundle_says_nothing_of_the_state() -> None:
-    # The gateway sends no BUNDLE, so it has no use for these two kinds and skips them.
-    refused = bundle.Refused(1, (bundle.BundleRefusal(1, 15, 1_200, "old"),))
-    end = Scripted(says(Owed.Summary(1, 3), bundle.Accepted(1, (900,)), refused, ack(0)))
-    stream = IngestStream(Connects(end), clock=Clock())
-    assert stream.state() == Known((), Owed.Summary(1, 3), waited=0.0, overdue=False)
+def test_a_kind_the_gateway_does_not_know_is_skipped() -> None:
+    # Unlike an answer to a BUNDLE, which it knows and never asked for. The bytes are read by
+    # the connection, so it is the real one here.
+    later = bytes.fromhex("03 00 00 00 8c 00 00 00 01 02 03 00 00 00 00 00")  # kind 140
+    answers = Said(NONE_OWED, later, ack(1, (7, 0))), Said(later, ack(2))
+    with socket_directory() as directory, AnsweringPort(directory / "port", *answers) as port:
+        stream = IngestStream(port.dial)
+        assert stream.settle(at(1, A)) == Accepted()
+        assert stream.settle(at(2, A)) == Accepted()
+        assert port.connections == 1
+        stream.close()
 
 
 def test_what_was_told_with_a_request_is_known_and_ids_outlive_a_question() -> None:
@@ -585,6 +598,8 @@ def test_the_state_says_whether_what_is_owed_is_overdue() -> None:
         says(TimeoutError("10 s")),
         says(BAD),
         says(NONE_OWED, ack(1)),
+        says(NONE_OWED, bundle.Accepted(0, ()), ack(0)),  # nobody sent a BUNDLE
+        says(NONE_OWED, REFUSED, ack(0)),
         says(ack(0)),  # no OWED, so the state is not whole
         says(delivery(3), ack(0)),
         says(None, sent=False),

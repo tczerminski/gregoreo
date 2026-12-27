@@ -14,7 +14,7 @@ import pytest
 
 from gregoreo.deliver.adapters.port.reports import PortReports
 from gregoreo.deliver.application.ports import Blamed
-from gregoreo.facts.domain import ErrorValue, Labels, Receipt
+from gregoreo.facts.domain import ErrorValue, Labels, Receipt, bundle
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
@@ -41,6 +41,9 @@ TWO = ReportedDelivered(
 )
 ONE = ReportedDeliveryFailed((ReportedFailure(NAMES[0], 700, ErrorValue("OSError", "down")),))
 TOLD = Owed.Summary(2, 7)
+# The answers to a BUNDLE, which `deliver` never sends, for two facts settled up to 2.
+ACCEPTED = bundle.Accepted(2, (900, 929))
+REFUSED = bundle.Refused(2, (bundle.BundleRefusal(1, 15, 1_200, "old"),))
 DOWN = ProblemOpen(
     Problem(3, "delivery_failed", "deliver", 3, 1_000, ErrorValue("E", "down"), None), 0
 )
@@ -109,6 +112,8 @@ def test_frames_go_one_after_another_on_one_stream(
         Said(TOLD, ack(2, series=((0, 0),))),
         Said(TOLD, ack(2, Refusal(0, 13, "?"))),
         Said(TOLD, ack(2, Refusal(1, 13, "not owed"), Refusal(3, 13, "?"))),
+        Said(TOLD, ACCEPTED, ack(2)),
+        Said(TOLD, REFUSED, ack(2)),
     ],
     ids=[
         "the end",
@@ -126,6 +131,8 @@ def test_frames_go_one_after_another_on_one_stream(
         "a series learnt",
         "a refusal of fact 0",
         "a refusal past the frame",
+        "ACCEPTED before the acknowledgement",
+        "REFUSED before the acknowledgement",
     ],
 )
 def test_what_is_no_acknowledgement_is_tried_again_on_a_new_stream(
@@ -137,6 +144,16 @@ def test_what_is_no_acknowledgement_is_tried_again_on_a_new_stream(
     assert reports.settle(ONE) is True
     whole = [(1, TWO_BYTES)] if not answer.reset else []  # a reset: it was never read
     assert port.frames == [*whole, (2, TWO_BYTES), (2, ONE_BYTES)]
+
+
+def test_a_kind_that_deliver_does_not_know_is_skipped(
+    port: AnsweringPort, reports: PortReports
+) -> None:
+    # Unlike an answer to a BUNDLE, which it knows and never asked for.
+    later = bytes.fromhex("03 00 00 00 8c 00 00 00 01 02 03 00 00 00 00 00")  # kind 140
+    port.answers += [Said(TOLD, later, ack(2)), Said(later, ack(3))]
+    assert [reports.settle(TWO), reports.settle(ONE)] == [True, True]
+    assert port.frames == [(1, TWO_BYTES), (1, ONE_BYTES)]
 
 
 def test_a_new_stream_counts_from_1_again(port: AnsweringPort, reports: PortReports) -> None:
@@ -199,7 +216,11 @@ def test_the_stream_is_opened_with_the_first_frame_and_closed_once(
     reports.close()
 
 
-@pytest.mark.parametrize("answer", [Said(ack(9)), Said(ended(4, "a bug"))], ids=["odd", "blamed"])
+@pytest.mark.parametrize(
+    "answer",
+    [Said(ack(9)), Said(ended(4, "a bug")), Said(ACCEPTED, ack(2)), Said(REFUSED, ack(2))],
+    ids=["odd", "blamed", "ACCEPTED", "REFUSED"],
+)
 def test_a_stream_that_is_given_up_is_closed(
     port: AnsweringPort, reports: PortReports, answer: Said
 ) -> None:

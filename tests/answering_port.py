@@ -84,9 +84,13 @@ class AnsweringPort:
             self._current = None
 
     def sees_the_end(self) -> bool:
-        """Whether the client closed the connection there is."""
+        """Whether the client closed the connection there is, with everything read or not: the
+        kernel calls the latter a reset."""
         assert self._current is not None
-        return self._current.recv(1) == b""
+        try:
+            return self._current.recv(1) == b""
+        except ConnectionResetError:
+            return True
 
     def _act(self) -> None:
         try:
