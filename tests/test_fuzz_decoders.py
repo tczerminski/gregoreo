@@ -2251,7 +2251,7 @@ def test_any_segment_frames_exactly_or_is_corruption(records: list[tuple[int, by
 
 _AUDIT_KINDS = st.sampled_from(list(AuditKind)) | st.integers(0, 255)
 _NOTES = st.text(max_size=6)
-_AUDIT_ENTRIES = st.one_of(
+_TRANSITIONS = st.one_of(
     st.builds(
         TransitionEntry,
         _U64,
@@ -2279,6 +2279,9 @@ _AUDIT_ENTRIES = st.one_of(
         st.builds(DropCause, st.just(DropReason.TTL), st.just(""), _LABELS)
         | st.builds(DropCause, st.just(DropReason.OPERATOR), _NOTES, _LABELS),
     ),
+)
+_AUDIT_ENTRIES = st.one_of(
+    _TRANSITIONS,
     st.builds(CheckRemovedEntry, _U64, _TEXT, _TEXT, _I64),
     st.builds(
         OperatorDropEntry, _U64, _I64, _NOTES, st.lists(_LABELS, min_size=1, max_size=3).map(tuple)
@@ -2484,7 +2487,7 @@ def test_a_valid_write_with_phase_entries_round_trips(entries: list[AuditEntry])
     assert decode_write(b"".join(c for _, c in chunks)) == entries
 
 
-@given(_AUDIT_ENTRIES.filter(lambda entry: isinstance(entry, TransitionEntry)) | _phase_entries())
+@given(_TRANSITIONS | _phase_entries())
 def test_a_decision_of_the_audit_with_a_definition_as_its_cause_is_corruption(
     entry: TransitionEntry | PhaseEntry,
 ) -> None:
