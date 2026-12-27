@@ -13,7 +13,7 @@ over the files that the one before left.
 import os
 import shutil
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import override
 
@@ -692,6 +692,34 @@ def _owes(shard: Shard) -> list[tuple[object, ...]]:
     names = [NotificationName.of(one) for one in shard.store.owed]
     assert [name for name, _ in of_the_audit] == names
     return shard.owed()
+
+
+@pytest.mark.parametrize("then", [{"hot": HOT_65}, {}], ids=["redefined", "removed"])
+@pytest.mark.parametrize("dropped", [True, False], ids=["a drop", "a sample"])
+def test_what_a_check_decided_last_is_audited_by_the_start_that_replays_its_end(
+    tmp_path: Path, then: Mapping[str, bytes], *, dropped: bool
+) -> None:
+    """The alert closed, and then the check ended, and none of it reached the audit. Nobody is
+    owed the close any more, but the audit is the history: it says how the alert went. That a
+    drop closed it no record of the log says, only the check, replayed until its end."""
+    audit = tmp_path / "audit.log"
+    with Shard(tmp_path) as shard:
+        shard.start({"hot": HOT_60})
+        before_it_fired = audit.stat().st_size
+        shard.sample(1_000, 62.0)
+        if dropped:
+            shard.store.drop_series(TEMP, "gone")
+        else:
+            shard.sample(2_000, 50.0)
+        shard.start(then)
+        said, owed = [*shard.store.audit()], shard.store.owed
+        moves = [one.to_state for one in said if isinstance(one, TransitionEntry)]
+        assert moves == [Alert.State.FIRING, Alert.State.OK]
+        shard.stop()
+        os.truncate(audit, before_it_fired)
+        shard.start()
+        assert [*shard.store.audit()] == said
+        assert shard.store.owed == owed
 
 
 class RaisesAbove90(Fed):
