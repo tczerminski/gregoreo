@@ -9,9 +9,7 @@ from collections.abc import Callable, Collection, Generator, Iterator, Sequence
 from typing import Protocol, runtime_checkable
 
 from gregoreo.facts.domain import (
-    CheckDefined,
     CheckQuarantined,
-    CheckRemoved,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -23,6 +21,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
+from gregoreo.facts.domain.bundle import BundleFact
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 
 
@@ -119,12 +118,32 @@ class Log(ReadableLog, Protocol):
             DeliveryFailed,
             DeliveryRestored,
             SegmentCompacted,
-            CheckDefined,
-            CheckRemoved,
         )
-    ](self, event: E, context: tuple[int, ...] = ()) -> list[Recorded[E]]:
-        """Write a fact the store records on its own (`EventLog`). `context`: the LSNs of
-        the facts it cites, a role each (docs/adr/0067), which only a CheckRemoved has."""
+    ](self, event: E) -> list[Recorded[E]]:
+        """Write a fact the store records on its own (`EventLog`)."""
+        ...
+
+    def fits(self, facts: Sequence[tuple[BundleFact, tuple[int, ...]]]) -> int | None:
+        """How many of these facts, from the first, one `append_bundle` has room for; None if
+        for all. Asked by a start, whose facts may be more than one record holds.
+
+        Options were to let `append_bundle` divide them (a bundle is whole or refused, and its
+        caller would not learn where one record ends), the bound in the domain (it is the
+        log's layout) or this. Cost: each fact is sized once more."""
+        ...
+
+    def append_bundle(
+        self, facts: Sequence[tuple[BundleFact, tuple[int, ...]]], at: int
+    ) -> list[Recorded[BundleFact]]:
+        """Write these facts together, all or none after a crash (docs/adr/0087), and return
+        them as recorded, in this order. Each comes with the LSNs of the facts it cites, a
+        role each (docs/adr/0067), and `at`, the time of all of them, is in each.
+
+        ValueError, with nothing written, for no fact, more than one record holds
+        (TooLargeForTheLog, naming the first fact with no room), two facts about one entity, a
+        time past an i64, and LSNs that are not one per role, each before the record.
+        Whether a definition begins at an LSN cited is not asked: the caller took it from the
+        definitions in force."""
         ...
 
     def check_fits(self, event: Delivered | DeliveryFailed) -> None:
@@ -245,7 +264,7 @@ class EventLog[Encoded](Log, Protocol):
     or several if it doesn't fit one record, each naming some of the
     notifications (a delivery too big for a record is cut by its receipts,
     Delivery.last), and one no cut makes fit is ValueError before anything is
-    written; a CheckDefined or a CheckRemoved as one; a
+    written; a
     RetentionForced as one, or ValueError before anything is written unless
     it names exactly the oldest closed segment in `manifest()` (which it
     then leaves); a SeriesDropped as one, or several if its
@@ -255,14 +274,10 @@ class EventLog[Encoded](Log, Protocol):
     ValueError before anything is written; a ScrapersConfigApplied as one; a
     CheckQuarantined, DeliveryFailed or DeliveryRestored as one, or
     ValueError before anything is written if it doesn't fit one record; a
-    CheckDefined as one, or ValueError before anything is written if its
-    time is past an i64; a CheckRemoved as one, or ValueError before anything
-    is written unless its context is one LSN before its own, that of the
-    definition it ends (that it is one is not asked: the caller took it from
-    the definitions in force); a
     SegmentCompacted as one, or ValueError before anything is written if it
     names no closed segment of the manifest, or one compacted already, or
-    not the sealed `.col`'s hash and size.
+    not the sealed `.col`'s hash and size. A check's CheckDefined and
+    CheckRemoved are written by `append_bundle` alone.
 
     A log that lacks one of the writes is taken for one that is only read
     (`ReadableLog`): the store refuses at the first write, not at the start.

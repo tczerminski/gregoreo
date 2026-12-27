@@ -22,7 +22,14 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from tests.check_facts import AT, UP
 from tests.delivering import report_all
-from tests.stores import compact_inline, delete_oldest, log_of, open_test_store, writer_of
+from tests.stores import (
+    append_reported,
+    compact_inline,
+    delete_oldest,
+    log_of,
+    open_test_store,
+    writer_of,
+)
 from tests.test_routing import (
     CPU_A,
     CPU_B,
@@ -65,9 +72,9 @@ def log() -> MemoryMedium:
         log_of(store).append(FAILED)
         log_of(store).append(QUARANTINED)
         log_of(store).append(RESTORED)
-        [definition] = log_of(store).append(CheckDefined.of(UP, AT))
+        definition = append_reported(log_of(store), CheckDefined.of(UP, AT))
         removal = CheckRemoved(definition.event.check, definition.event.version, AT + 1)
-        log_of(store).append(removal, context=(definition.lsn,))
+        append_reported(log_of(store), removal, definition.lsn)
     return m
 
 

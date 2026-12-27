@@ -29,10 +29,11 @@ from gregoreo.verify import verify_log
 from tests.background import in_background
 from tests.check_facts import CPU_80_IDENTITY, CPU_90_IDENTITY, UP_IDENTITY
 from tests.definitions_kept import Kept
-from tests.ingest_process import GREGOREO, ROOT, IngestProcess, series, write
+from tests.ingest_process import GREGOREO, ROOT, IngestProcess, ServerProcess, series, write
 from tests.port_client import socket_directory
 from tests.proc import until
 from tests.shard_processes import CHECK, ShardProcesses, delivered
+from tests.sized_checks import matcher_of, sized
 from tests.test_processes_killed import PER_REQUEST, Sender
 from tests.test_query_http import get, get_json
 
@@ -57,6 +58,8 @@ MEM: File = {
 # {"debounce":null,"matcher":{"__name__":"mem","job":"api"},"max_gap":null,"name":"mem",
 # "resolve_debounce":null,"semantics":1,"threshold":0.5,"type":"threshold"}
 MEM_IDENTITY = "mem@d4c8bccb4786dd3c"
+# Four of the greatest definitions there are: three fill a record.
+GREATEST = [sized(name, 16_384) for name in "abcd"]
 
 
 def configure(config: Path, *checks: File) -> None:
@@ -295,28 +298,123 @@ def test_a_removal_and_a_redefinition_of_one_start_are_each_told_once(
         shard.close()
 
 
+@pytest.mark.process
+def test_a_start_that_redefines_many_firing_checks_is_told_in_order_by_a_deliver_that_is_killed(
+    tmp_path: Path, directory: Path
+) -> None:
+    """300 redefinitions are two records of the log, and what the first decided is one write of
+    the audit in several records. `deliver` follows as they come, and is killed between the
+    closing of a check and its announcement. It reports 100 at a time, so the next one tells
+    again what the last hundred begun had, and nothing else twice."""
+    count, line = 300, 352  # an even line: the announcement of the 176th check
+
+    def files(threshold: float) -> list[File]:
+        # Names of one length, so one matcher: one sample is every check's.
+        made = [sized(f"c{n:03}", 250, threshold) for n in range(count)]
+        return [
+            {"type": "threshold", "name": one.name, "matcher": matcher_of(one)}
+            | {"threshold": threshold}
+            for one in made
+        ]
+
+    shard = ShardProcesses(tmp_path, directory, ["gateway", "deliver"])
+    gateway = f"http://{shard.processes['gateway'].listening()}"
+
+    def lines() -> list[tuple[int, str, str]]:
+        # Whole ones: `deliver` may be writing the last.
+        said = [json.loads(each) for each in shard.journal.read_bytes().split(b"\n")[:-1]]
+        return [(one["lsn"], one["notification"], one["check"]) for one in said]
+
+    def started(threshold: float) -> None:
+        configure(shard.config, *files(threshold))
+        shard.start("ingest")
+        shard.processes["ingest"].listening()
+
+    def nothing_owed() -> bool:
+        return bool(json.loads(get(gateway, "/status")[2])["owed"]["count"] == 0)
+
+    try:
+        started(0.5)
+        batch = [series(files(0.5)[0]["matcher"], int(time.time() * 1000), 0.95)]
+        until(lambda: write(gateway, batch) == 204, "a 204")
+        until(lambda: shard.journal.exists() and len(lines()) == count, "every alert to be told")
+        until(nothing_owed, "every alert to be reported")
+        shard.stop("deliver")
+        shard.stop("ingest")
+        where = ["--data", shard.data, "--journal", shard.journal, "--socket", shard.socket]
+        command = [sys.executable, "-m", "tests.dying_deliver", "before", line, "deliver", *where]
+        shard.processes["deliver"] = ServerProcess([str(each) for each in command])
+        started(0.6)
+        assert shard.processes["deliver"].proc.wait(30) == -signal.SIGKILL
+        first = lines()[count:]
+        shard.start("deliver")
+        until(nothing_owed, "every notification to be reported")
+        again = lines()[count + len(first) :]
+        shard.stop("ingest")
+        found = verified(shard.data)
+        wanted = [
+            (fact.lsn, notification, fact.event.check)
+            for fact in found.facts[count:]
+            for notification in ("check_removed", "alert_transition")
+        ]
+        assert len(wanted) == 2 * count
+        assert first == wanted[: line - 1]
+        assert again == wanted[(line - 1) // 100 * 100 :]
+        assert set(delivered(shard.data).values()) == {1}
+        assert [name.lsn for name in delivered(shard.data)][count:] == [lsn for lsn, *_ in wanted]
+    finally:
+        shard.close()
+
+
 # --- killed inside a start ------------------------------------------------------------------
+
+CHANGED = ["-" + UP_IDENTITY, CPU_80_IDENTITY, MEM_IDENTITY]
 
 
 @pytest.mark.process
 @pytest.mark.parametrize(
-    ("moment", "fresh"),
-    [("whole", True), ("whole", False), ("half", False)],
-    ids=["a first start", "a changed config", "a changed config, half a write"],
+    ("moment", "before", "then", "added", "ends"),
+    [
+        ("whole", [], [CPU_80, MEM], [CPU_80_IDENTITY, MEM_IDENTITY], [2]),
+        ("whole", [UP, CPU_90], [CPU_80, MEM], CHANGED, [3]),
+        ("half", [UP, CPU_90], [CPU_80, MEM], CHANGED, [3]),
+        (
+            "whole",
+            [],
+            [
+                {"type": "threshold", "name": one.name, "matcher": matcher_of(one)}
+                | {"threshold": 0.5}
+                for one in GREATEST
+            ],
+            [one.identity for one in GREATEST],
+            [3, 4],
+        ),
+    ],
+    ids=[
+        "a first start",
+        "a changed config",
+        "a changed config, half a write",
+        "a first start of two records",
+    ],
 )
 def test_an_ingest_killed_at_any_call_of_a_defining_start_leaves_what_the_next_ends(
-    tmp_path: Path, directory: Path, moment: str, *, fresh: bool
+    tmp_path: Path,
+    directory: Path,
+    moment: str,
+    before: list[File],
+    then: list[File],
+    added: list[str],
+    ends: list[int],
 ) -> None:
+    """`ends`: how many of the facts are in the log after each record of the start."""
     config, seed, socket = tmp_path / "config", tmp_path / "seed", directory / "port"
     (config / "checks").mkdir(parents=True)
     seed.mkdir()
-    before: list[str] = []
-    if not fresh:
-        configure(config, UP, CPU_90)
+    if before:
+        configure(config, *before)
         assert IngestProcess(config, seed, socket).terminate() == 0
-        before = [CPU_90_IDENTITY, UP_IDENTITY]
-    configure(config, CPU_80, MEM)
-    whole = [*before, *([] if fresh else ["-" + UP_IDENTITY]), CPU_80_IDENTITY, MEM_IDENTITY]
+    configure(config, *then)
+    whole = [*([CPU_90_IDENTITY, UP_IDENTITY] if before else []), *added]
     left = set()  # how many facts a kill left, in the log and in the audit
     for call in itertools.count(1):
         data = tmp_path / f"data-{call}"
@@ -332,19 +430,19 @@ def test_an_ingest_killed_at_any_call_of_a_defining_start_leaves_what_the_next_e
             assert told(found.said) == whole[: len(found.facts)]
             assert told(found.audited) == whole[: len(found.audited)]
             left.add((len(found.facts) - len(before), len(found.audited) - len(before)))
-        if not fresh:
+        if before:
             verified(data)
         assert IngestProcess(config, data, socket).terminate() == 0
         found = verified(data)
         assert told(found.said) == told(found.audited) == whole
         assert found.in_force == found.in_force_by_audit
-        assert list(found.in_force) == ["cpu_high", "mem"]
+        assert list(found.in_force) == [file["name"] for file in then]
         shutil.rmtree(data)
         if survived:
             break
-    # Killed after each of the facts, with it in the audit and without.
-    facts = len(whole) - len(before)
-    assert left >= {(n, n) for n in range(facts + 1)} | {(n + 1, n) for n in range(facts)}
+    # Killed before each record and after it, with its facts in the audit and without: all of
+    # a record's facts are there, or none.
+    assert left == {(0, 0)} | {(n, n) for n in ends} | set(zip(ends, [0, *ends], strict=False))
 
 
 @pytest.mark.process
@@ -439,13 +537,13 @@ def in_force(found: Kept) -> set[tuple[str, float]]:
 
 
 def _killed_while_changing(shard: ShardProcesses, kills: int, seed: int) -> int:
-    """How many of the kills left a part of what a start writes."""
+    """How many of the kills left nothing of what a start was to write."""
     rng = random.Random(seed)
     print(f"seed {seed}")
     sender = Sender(shard)
     sending = in_background(sender.run)
     running: list[File] = [HOT]
-    partly = 0
+    undone = 0
     before = wanted = rules_of(running)
 
     def taken_more(requests: int) -> None:
@@ -472,14 +570,15 @@ def _killed_while_changing(shard: ShardProcesses, kills: int, seed: int) -> int:
             if any((shard.data / "wal").glob("*")):
                 found = verified(shard.data)
                 now = in_force(found)
-                partly += now not in (before, wanted)
+                assert now in (before, wanted), "a part of what a start writes"
+                undone += now != wanted
                 before = now
             if rng.random() < 0.7:  # else the same again
                 running = rng.choice(CONFIGS)
             configure(shard.config, *running)
             wanted = rules_of(running)
             # Every second one is killed at one of the calls of its start, which a
-            # signal from here hardly ever meets between two facts of one start.
+            # signal from here hardly ever meets before the record of a start.
             if kill % 4 in (1, 2):
                 which = rng.choice(["whole", "half"]), rng.randint(1, 20)
                 its = dying(shard.config, shard.data, shard.socket, *which)
@@ -497,7 +596,7 @@ def _killed_while_changing(shard: ShardProcesses, kills: int, seed: int) -> int:
     sending.result(30)
     shard.stop("ingest")
     found = verified(shard.data)
-    print(f"{kills} kills, {partly} left a part of what a start writes")
+    print(f"{kills} kills, {undone} before what a start writes")
 
     assert found.in_force == found.in_force_by_audit
     assert in_force(found) == {("hot", 0.8), ("warm", 0.7)}
@@ -526,7 +625,7 @@ def _killed_while_changing(shard: ShardProcesses, kills: int, seed: int) -> int:
         ),
         "query to show the checks in force",
     )
-    return partly
+    return undone
 
 
 @pytest.fixture

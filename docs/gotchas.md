@@ -297,7 +297,7 @@ entry that spans packages stays here.
     cuts and a config that comes back. A start brings `b` with a threshold of 0.5 and is cut when
     the definition is in the WAL and not in the audit. The next has `b` at 0.7, or no `b`: it
     audits that definition to catch up, with no alert, as it does not run `b` at 0.5, and is cut
-    before it writes a fact of its own. Then a start has `b` at 0.5 again and announces its firing
+    before it writes its fact about `b`. Then a start has `b` at 0.5 again and announces its firing
     alert at the definition's LSN, which the audit has passed. `ingest` owes that alert, and
     nobody is told of it: `deliver` and `query` never see it. Once it has been owed for 60
     seconds the gateway's `/status` is 503, with no problem listed. A restart does not end that,

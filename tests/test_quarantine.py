@@ -59,6 +59,7 @@ from tests.delivering import Receiver, delivering
 from tests.drawn_types import rule
 from tests.faults import for_each_failure
 from tests.stores import (
+    append_reported,
     events_from,
     forge_snapshots,
     locked_reader,
@@ -1195,9 +1196,9 @@ def test_the_removal_of_one_version_does_not_end_the_quarantine_of_another() -> 
     with contextlib.closing(LogWriter(medium, _SEGMENT)) as log:
         list(log.recover()[1])
         log.finish_recovery()
-        [defined] = log.append(other)
+        defined = append_reported(log, other)
         log.append(CheckQuarantined(Flaky().identity, failed, None, error, 2))
-        log.append(CheckRemoved("flaky", other.version, 3), (defined.lsn,))
+        append_reported(log, CheckRemoved("flaky", other.version, 3), defined.lsn)
     store = _memory_store([Flaky()], medium=medium)
     assert [q.lsn for q in store.quarantined] == [failed]
     assert [p.subject for p in store.problems()] == [Flaky().identity]
@@ -1345,14 +1346,14 @@ def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past: in
     assert files_of(medium) == before
 
 
-@pytest.mark.parametrize("old", [2, 3, 4, 5, 6, 7, 8])
+@pytest.mark.parametrize("old", [2, 3, 4, 5, 6, 7, 8, 9])
 def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old: int) -> None:
     # No legacy formats: a snapshot written before problems were in it (2),
     # before each series' newest sample and the manifest (3), before a
     # threshold state counted its window's samples (4), before decisions were
     # entries of their sample's record (5), before it named what is owed
-    # instead of a position (6), before the definitions in force were in it (7), or with
-    # the config beside them (8).
+    # instead of a position (6), before the definitions in force were in it (7), with
+    # the config beside them (8), or with no word of what they replaced and what ended (9).
     medium = MemoryMedium()
     store = _open("rolled", medium, [Check("cpu_high", CPU, 0.9)])
     for t in range(1, 6):
@@ -1364,7 +1365,7 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old: int)
     whole = whole_records(medium, newest)
     index = next(i for i, (_, rtype, _) in enumerate(whole) if rtype == RecordType.SNAPSHOT)
     lsn, rtype, payload = whole[index]
-    assert payload[0] == 9
+    assert payload[0] == 10
     entries[index] = (lsn, rtype, bytes([old]) + payload[1:])
     medium.replace(newest, entries, base_of(newest))
     before = files_of(medium)

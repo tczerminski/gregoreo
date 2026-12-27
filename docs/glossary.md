@@ -140,8 +140,8 @@ place, then `problem`, sticky. → `facts/infrastructure/audit_follower.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Audit format version (`AUDIT_FORMAT_VERSION`).** The number the
-audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 4: the
-format whose removed check has a time (`CheckRemovedEntry.at`). An unknown number, or a header of the log id
+audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 6: the
+format whose definitions say which one they replaced (`CheckDefinedEntry.context`). An unknown number, or a header of the log id
 alone, is refused by number, never as damage: by a start, `gregoreo
 verify` and the *audit follower*. → [ADR 0031](adr/0031-audit-log.md),
 [`audit_codec.py`](../gregoreo/facts/infrastructure/audit_codec.py)
@@ -294,6 +294,23 @@ child process over a closed `.seg` read by path (`build_from_path`); in
 tests, in the test's own process (`compact_inline`). See *Build*.
 → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Bundle (`BUNDLE`, `append_bundle`).** Facts reported together: decisions about *entities*, which
+pass together or not at all. In the log one record of at most 64 KiB, with one time for all, so a
+crash leaves all of them or none; each fact has an LSN of its own in it, and no two are about one
+entity. Not a batch, which is of
+samples: each is judged alone, and a batch may be cut into several records. A start writes its
+definitions and removals as bundles, as many to each as fit. Planned: a client reports bundles
+through the *ingest port*.
+→ `facts/domain/bundle.py`, `facts/infrastructure/bundle_codec.py`,
+[ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+
+**Bundle fact (`BundleFact`, `BundleFactKind`).** A fact that a *bundle* holds: a check's definition
+(`CheckDefined`) or its removal (`CheckRemoved`). `BundleFactKind` is the number of its kind in the
+record, and `BUNDLE_FACTS` has a row for each kind (`BundleFactTraits`): the kind of *entity* it is
+about, and whether it ends that entity. It is a *reported fact*, and of those the only ones a bundle
+holds: samples and deliveries have records of their own. Today a start reports them from the config.
+→ `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+
 **Canonical order (of a unit's decisions, `CanonicalOrder`).** The one
 order a sample's decisions are written in: right after the sample, by
 check identity as one string, `check@version`, strictly ascending
@@ -381,17 +398,19 @@ future Wasm plugins and the Rust port too. →
 
 **Check defined (`CheckDefined`).** The fact that a check was defined: its
 name, its version, its whole *canonical definition*, and the writer's clock
-(`at`, evidence only). A *root fact*, with one *signature*, `reported`: no
-earlier fact makes somebody define a check. A record of its own
-(`CHECK_DEFINED`), audited whole (`CheckDefinedEntry`). The pages, the
+(`at`, evidence only). A name's first definition is a *root fact*, *signature* `reported`: no
+earlier fact makes somebody define a check. One that takes the place of another has the signature
+`replacing` and cites it, in the *role* `replaced`. Written in a *bundle*,
+audited whole (`CheckDefinedEntry`). The pages, the
 answers and `explain` show it as a *fact row*, `check_defined`, with the
 *change of a check* it made. It closes the alerts of the version before, if there was one, and
 announces those of its own that fire, with the cause `Cause.CHECK_DEFINED` (`check_defined`;
 `defined check` on the pages). Not the same as in force: see *definition in force*. `ingest`
 writes one at a start for each configured check whose definition is not in force.
-→ `facts/domain/checks/definition.py`, `facts/infrastructure/check_fact_codec.py`,
+→ `facts/domain/checks/definition.py`, `facts/infrastructure/bundle_codec.py`,
 `ingest/domain/defined_checks.py`,
-[ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
+[ADR 0085](adr/0085-a-checks-definition-is-a-fact.md),
+[ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
 
 **Check identity (`name@version`).** What a running check is known by: its
 name, at most 255 bytes of UTF-8 (`MAX_NAME_BYTES`), and a 16-hex-char hash of
@@ -423,11 +442,10 @@ pass. A draft: its open issues are its Appendix A.
 
 **Check removed (`CheckRemoved`).** The fact that a check was removed: its name and
 version, and the writer's clock (`at`, evidence only). Its cause has one *signature*,
-`reported`, with one *role*, `defined`: the `CheckDefined` it ends. A record of its own
-(`CHECK_REMOVED`), audited as a `CheckRemovedEntry` and shown as a *fact row*,
+`reported`, with one *role*, `defined`: the `CheckDefined` it ends. Written in a *bundle*, audited as a `CheckRemovedEntry` and shown as a *fact row*,
 `check_removed`. `ingest` writes one at a start for each name in force that the config no
 longer has; at its LSN the check gets its *check closing*.
-→ `facts/domain/checks/definition.py`, `facts/infrastructure/check_fact_codec.py`,
+→ `facts/domain/checks/definition.py`, `facts/infrastructure/bundle_codec.py`,
 [ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
 
 **Check state (`Check.State`; `live`, `quarantined`, `removed`).** The
@@ -605,7 +623,7 @@ or all of them for a *reported fact*: earlier facts, known when the effect
 was decided or reported, that put the aggregate in the state from which
 the effect could happen (the notification an escalation awaited, an
 override in force, the notification a `Delivered` reports, the definition a
-`CheckRemoved` ends). In code `Recorded.context`, the LSNs in the roles' order. Each further
+`CheckRemoved` ends, or a `CheckDefined` replaces). In code `Recorded.context`, the LSNs in the roles' order. Each further
 back than the trigger, or before the fact's own record where there is no
 trigger; a fixed u64 distance back on the wire. Not the *relation*
 `"context"` of an episode's fact (planned `"during"`). → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
@@ -783,16 +801,16 @@ makes a name `DEFINED` or replaces its definition, a `CheckRemoved` makes it `UN
 again. It refuses a removal of what is not in force (`NotDefined`) and the name over
 100,000 (`TooManyChecks`, `MAX_CHECKS`), and no fact of a log that it would not have decided
 (`IllegalFact`). A *quarantined* check is `DEFINED`. The store asks it which facts a start
-writes (`changes`), and gives it every definition and removal, live and on replay.
+writes (`changes`), and *reported* gives it every definition and removal, live and on replay.
 → `ingest/domain/defined_checks.py`,
 [ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
 
 **Definition in force.** The *canonical definition* of a check that runs at
 an LSN: that of the last `CheckDefined` of its name, unless a `CheckRemoved` ended it since.
 Not every definition in the log: one stays there after its check was
-changed or removed. What *defined checks* hold. A snapshot holds those in force at its LSN, by
-name. A removal cites the one it ends (its role `defined`); of any other fact it is payload and
-never a *cause*.
+changed or removed. What *defined checks* hold, each with the one it replaced. A snapshot holds
+those in force at its LSN, by name. A removal cites the one it ends (its role `defined`), a definition the one it replaces (its
+role `replaced`); of any other fact it is payload and never a *cause*.
 → `ingest/domain/defined_checks.py` (`DefinedChecks`), `facts/infrastructure/log_checks.py`
 (`Succession`), [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md),
 [ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
@@ -900,6 +918,16 @@ once it has had no sample within the TTL. It leaves the registry, every
 check and every read at the drop's LSN; alerts it held open close with
 cause `dropped series`. Its samples stay in their segments until those are
 deleted. Its ID is never reused. → [ADR 0030](adr/0030-dropping-series.md)
+
+**Entities (`Entities`).** The aggregate that every *bundle fact* passes, live and on replay. It hands
+the fact to the lifecycle of its *entity* (`Lifecycle`, today *defined checks* alone) and moves the
+*newest end*. It refuses an end that is not after the newest one (`IllegalFact`).
+→ `ingest/domain/entities.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+
+**Entity (`BundleFactTraits.entity`).** What a decision in a *bundle* is about, and what has a lifecycle: a
+check, by its name; planned, a schedule by its name and an alert. At most one fact is *in force*
+for an entity. Not the `subject` of an open problem.
+→ `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
 
 **Episode (`Episode`).** One alert of a check, (check name, group), from
 the firing that opens it to the transition or removal that closes it
@@ -1134,6 +1162,12 @@ check. In `deliver`, its two machines (`Deliverer.TRANSITIONS`,
 `ingest`. `deliver` reports it again at each poll and tells nothing more. A crash now means that the
 next start tells it again.
 → [gregoreo/deliver/docs/lifecycle.md](../gregoreo/deliver/docs/lifecycle.md)
+
+**In force (`DefinedChecks.in_force`).** Of a fact: the one that holds for its *entity* now, its
+latest definition, until another replaces it or a fact ends it. An entity that ended has none. For
+a check see *definition in force*.
+→ `ingest/domain/defined_checks.py`,
+[ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
 
 **Index (`COL_INDEX`).** The `.col`'s table of blocks: per block its series,
 record offset, place within the record, count, time and value ranges. A
@@ -1393,6 +1427,12 @@ quarantine; `fragments.delta_fragments`'s `_fact_marker`). Nothing else is swapp
 stays the evidence as of the LSN its header names. A closed episode's
 page opens no stream. → `query/application/alert_page.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
+
+**Newest end (`Entities.newest_end`, `Snapshot.newest_end`).** The LSN of the last fact that ended an
+*entity*, today the last *check removed*; 0 if none ever did. A redefinition ends no entity. In every
+snapshot, as nothing else says that something ended once retention deleted the fact. Planned: what a
+client that reports a *bundle* read of the log is held to it.
+→ `ingest/domain/entities.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
 
 **Newest sample (`Snapshot.newest_samples`).** Each series' newest held
 sample and the LSN it was written at, in every snapshot (since codec
@@ -1874,9 +1914,12 @@ one *frame* of *reported deliveries* or failures in one try, and says whether `i
 
 **Reported fact.** A *fact* a client reports through the *ingest port*, as against
 one `ingest` derives while it applies another. `ingest` writes it or refuses it (a
-*refusal*). It has no *trigger*, only *context*. Today samples and
-deliveries; planned: check definitions, ticks, drops, acknowledgements of alerts.
-→ [ADR 0067](adr/0067-facts-form-a-causal-dag.md), [ADR 0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md)
+*refusal*). It has no *trigger*, only *context*, and cites nothing of its own
+record. Samples and deliveries come that way today. *Bundle facts* are reported by a
+start, from the config, and will be by a client through the port (planned). Planned too:
+ticks, drops, acknowledgements of alerts.
+→ `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
+[ADR 0067](adr/0067-facts-form-a-causal-dag.md), [ADR 0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md)
 
 **Retained segments (`RetainedSegments`).** The segments a log holds, oldest
 first, the active one last: each one's open file, the form that holds it,
@@ -1913,7 +1956,8 @@ first, so newer segments wait behind it (head-of-line blocking).
 **Role (of a cause; `Role`; planned `cause.roles[].role` in answers).** One
 position of a *cause*'s tuple, named by its kind's *signature* table,
 `(tag, [(role name, required kind)])`: the *trigger* or one *context*
-role, such as `defined` (the definition a `CheckRemoved` ends), `tick` or
+role, such as `defined` (the definition a `CheckRemoved` ends), `replaced` (the one a
+`CheckDefined` takes the place of), `tick` or
 `awaited_since`. On the wire a role is its
 position; answers use its name, never an index. A role is named after
 the fact in it, not after a conclusion. In answers a role item may carry
@@ -2205,8 +2249,8 @@ segment's writes. → [ADR 0040](adr/0040-compacted-segments.md)
 **Snapshot.** The store's derived state, written at the start of every
 segment: check states, the notifications *owed*, each
 series' newest time and newest sample, the *scrapers' config*, the scraping leaders, open
-problems, the manifest of closed segments, and the *definitions in force*
-(codec version 9).
+problems, the manifest of closed segments, the *newest end* and the *definitions in force*
+(codec version 10).
 `TimeSeriesStore.snapshot(lsn)` takes one, for a roll to write. A restart
 restores checks from the newest one and replays the hot tail; no other
 sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
@@ -2276,6 +2320,12 @@ parsed (`ParsedDefinition`), and not the bytes.
 → [`facts/docs/formats.md`](../gregoreo/facts/docs/formats.md#the-stored-definition),
 `query/application/definitions.py`, [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
 
+**Stored form (`encode_stored`, `decode_stored`).** A `CheckDefined` as the audit and a snapshot hold
+it: its *signature*, its time, the LSN of the definition it replaced, if any, and its *stored
+definition*. In the log the fact is in the record of a *bundle*, and cites by a distance.
+→ [`facts/docs/formats.md`](../gregoreo/facts/docs/formats.md#a-definition-in-the-audit-and-in-a-snapshot),
+`facts/infrastructure/bundle_codec.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+
 **Stream (of the check language, planned).** What an operator produces:
 updates `(key, time, value or none)`, with a key schema and a *clock*.
 Not the `.col` *stream* below, which is a storage term.
@@ -2310,7 +2360,7 @@ names its true predecessor, and that each snapshot says what the log before
 it came to. Every reading of the log holds it to that: a
 `ScrapingLeaderChanged` whose `previous` was not leading at that LSN, one to
 the replica that leads already, or a later snapshot with other leaders
-or other *definitions in force* than the log gives, is
+or other *definitions in force* or another *newest end* than the log gives, is
 corruption. Whether a fact of a check was allowed is not its question, but that of
 *defined checks*. → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md),
 [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)

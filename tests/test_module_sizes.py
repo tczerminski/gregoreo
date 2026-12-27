@@ -65,8 +65,11 @@ The ceilings:
   added to the view next needs a split first;
 - every module of `gregoreo/` added with check decisions recorded in the
   WAL (ADR 0049), listed by name: 600 each;
-- `definition.py`, a check's canonical definition and its validator, and
-  `check_fact_codec.py`, the bytes of the fact that holds one: 600 each;
+- `definition.py`, a check's canonical definition and its validator: 600;
+- `bundle.py` and `bundle_codec.py`, the kinds of fact a bundle holds and the
+  bytes they are written in, in a record and outside the log: 600 each;
+- `entities.py`, what every fact of a bundle passes on its way to its entity's
+  lifecycle: 600;
 - the modules the helpers around the log's class moved to (the segments, the
   catalog, the checks of a log as it is read, its opening, the check of its
   files), listed by name: 600 each;
@@ -108,6 +111,7 @@ NEW_MODULES = [
     "gregoreo/ingest/application/deciding.py",
     "gregoreo/ingest/application/ports.py",
     "gregoreo/ingest/domain/defined_checks.py",
+    "gregoreo/ingest/domain/entities.py",
     # What moved out of `log_writer.py`.
     "gregoreo/ingest/infrastructure/compaction.py",
     "gregoreo/ingest/infrastructure/catalog_writer.py",
@@ -120,7 +124,8 @@ NEW_MODULES = [
     "gregoreo/facts/domain/checks/phases.py",
     "gregoreo/facts/infrastructure/audit_codec.py",
     "gregoreo/facts/infrastructure/audit_scanner.py",
-    "gregoreo/facts/infrastructure/check_fact_codec.py",
+    "gregoreo/facts/domain/bundle.py",
+    "gregoreo/facts/infrastructure/bundle_codec.py",
     "gregoreo/facts/infrastructure/decision_codec.py",
     "gregoreo/facts/infrastructure/phase_entry_codec.py",
     "gregoreo/facts/infrastructure/wire.py",

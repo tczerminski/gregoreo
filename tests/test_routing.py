@@ -34,10 +34,10 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
-from tests.check_facts import AT, UP, UP_DEFINED
+from tests.check_facts import AT, UP, UP_BUNDLE
 from tests.delivering import report_all
 from tests.log_tools import segment_file
-from tests.stores import disk_events, holds, log_of, open_disk_store
+from tests.stores import append_reported, disk_events, holds, log_of, open_disk_store
 
 FIRING = Alert.State.FIRING
 CPU_A = {"__name__": "cpu", "host": "a"}
@@ -479,9 +479,9 @@ def test_a_definition_reaches_plain_projections_and_no_check() -> None:
     list(log.recover()[1])
     log.finish_recovery()
     fact = CheckDefined.of(UP, AT)
-    [recorded] = log.append(fact)
+    recorded = append_reported(log, fact)
     log.close()
-    assert m.content(segment_file(0))[-1] == (recorded.lsn, 29, UP_DEFINED)
+    assert m.content(segment_file(0))[-1] == (recorded.lsn - 29, 31, UP_BUNDLE)
 
     plain, observer, check = Told(), ToldObserver(), ToldCheck("cpu")
     later, later_observer, later_check = Told(), ToldObserver(), ToldCheck("later")
@@ -515,9 +515,9 @@ def test_a_removal_reaches_plain_projections_and_no_check() -> None:
     log = LogWriter(m)
     list(log.recover()[1])
     log.finish_recovery()
-    [definition] = log.append(CheckDefined.of(UP, AT))
+    definition = append_reported(log, CheckDefined.of(UP, AT))
     fact = CheckRemoved(definition.event.check, definition.event.version, AT + 1)
-    [recorded] = log.append(fact, context=(definition.lsn,))
+    recorded = append_reported(log, fact, definition.lsn)
     log.close()
     assert recorded.context == (definition.lsn,)
 
@@ -582,9 +582,9 @@ def test_a_check_that_names_no_series_is_told_late_what_it_is_told_live(*, absen
     log = LogWriter(m)
     list(log.recover()[1])
     log.finish_recovery()
-    [definition] = log.append(CheckDefined.of(UP, AT))
+    definition = append_reported(log, CheckDefined.of(UP, AT))
     fact = CheckRemoved(definition.event.check, definition.event.version, AT + 1)
-    log.append(fact, context=(definition.lsn,))
+    append_reported(log, fact, definition.lsn)
     log.close()
 
     plain, check = Told(), ToldDecider("cpu", absent=absent)

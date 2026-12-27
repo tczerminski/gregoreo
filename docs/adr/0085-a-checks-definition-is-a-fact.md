@@ -2,7 +2,9 @@
 
 - Status: Accepted; amended 2026-12-26 by
   [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): a definition has a row on the pages;
-  amended 2026-12-26: a definition is in force from its own LSN, with no list beside it
+  amended 2026-12-26: a definition is in force from its own LSN, with no list beside it;
+  amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): the record is a
+  bundle's, a definition that replaces another cites it, and a start writes many to a record
 - Date: 2026-12-25
 - Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (it had rejected
   definitions in the log), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the
@@ -168,6 +170,11 @@ options for a stricter rule were:
 
 ### The fact and its record
 
+> Amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): type 29 is
+> retired. A definition is written in a `BUNDLE` record (31). The payload below is its form in
+> the audit and in a snapshot, where one that replaced another has SIGNATURE 1 and, after AT, the
+> LSN of that one.
+
 `CheckDefined(check, version, definition, at)`. `at` is `ingest`'s wall clock when it wrote the
 fact. It is evidence only: nothing is decided from it.
 
@@ -188,6 +195,9 @@ definition, so there is no second copy that could disagree. The payload of the c
 
 ### What caused it
 
+> Amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): a definition that
+> replaces another has a second signature, `replacing`, and cites the one it replaces.
+
 A fact kind declares the signatures its cause may have (ADR 0067). `CheckDefined` has one:
 
 | Signature | Code | Roles | Trigger |
@@ -202,6 +212,10 @@ At a start, after the replay, `ingest` writes a `CheckDefined` for each configur
 definition is not in force, in ascending order of name, after the removals of the checks that the
 config no longer has (ADR [0026](0026-config-from-the-repo-identity-and-config-applied.md)). So a
 start with an unchanged config writes nothing, and a check that went and came back is defined again.
+
+> Amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): a definition is no
+> longer a record of its own. As many as fit share one, with one audit, and a crash leaves whole
+> records.
 
 It asks `check_of` of every configured definition before it opens the log, and counts the checks
 before its first write, so a config that cannot be recorded refuses the start while nothing is
@@ -219,7 +233,8 @@ A projection that decides and is no `Check` (a test's double) gets no definition
 
 Retention deletes the segment a definition was written in, so the snapshot at the start of each
 segment has a section with the definitions in force: the LSN of each fact and its payload, in
-the order of the names, each name once. No two have one LSN, as no two records do. An identity
+the order of the names, each name once. No two have one LSN, as each fact has its own, in a
+record shared with others too. An identity
 must be there if the snapshot also has a
 section with the check's state, as nothing in the log contradicts the oldest snapshot retained.
 These rules are held by the writer and by the reader. The snapshot's version is 9.

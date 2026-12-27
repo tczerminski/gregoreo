@@ -9,14 +9,15 @@ written out in each module's docstring and comments, next to the code that
 reads and writes them; this page says where each one is. The segment and
 the catalog carry no version in their headers. At start, an older data
 directory is refused by the audit's `AUDIT_FORMAT_VERSION`, read before any
-snapshot, and the hot tail's snapshots by their `_VERSION`. An older
-segment's snapshot, which comes right after its header, is refused by
-`_VERSION` when it is first read, or by `gregoreo verify`.
+snapshot, and the hot tail's snapshots by their `_VERSION`, with every file left
+as it was. An older segment's snapshot, which comes right after its header, is
+refused by `_VERSION` when it is first read, or by `gregoreo verify`. So a change
+to a record's type raises a number too: a start does not read an older segment.
 
 | File | What it holds | Module | Version | Decided in |
 |---|---|---|---|---|
 | any record file | records: a header (length, CRC) and a payload of at most 64 KiB, synced one by one; a torn tail is cut at recovery | `facts/infrastructure/wal.py` | none: the record frame is fixed | ADR [0003](../../../docs/adr/0003-sync-every-record-and-torn-tail-recovery.md), [0013](../../../docs/adr/0013-group-commit-one-record-per-batch.md) |
-| `wal/<start>.seg` | a segment: its header, its snapshot, then the facts as EVENTS records | `facts/infrastructure/event_log.py`, `facts/infrastructure/wire.py`, `facts/infrastructure/decision_codec.py`, `facts/infrastructure/check_fact_codec.py` | none in its header | ADR [0025](../../../docs/adr/0025-segments-and-series-catalog.md), [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md) |
+| `wal/<start>.seg` | a segment: its header, its snapshot, then the facts, as EVENTS records, BUNDLE records and records of single facts | `facts/infrastructure/event_log.py`, `facts/infrastructure/wire.py`, `facts/infrastructure/decision_codec.py`, `facts/infrastructure/bundle_codec.py` | none in its header | ADR [0025](../../../docs/adr/0025-segments-and-series-catalog.md), [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md) |
 | the snapshot at a segment's start | the state a start needs, cut into payloads | `facts/infrastructure/snapshot_codec.py` | `_VERSION` | ADR [0027](../../../docs/adr/0027-snapshot-at-the-start-of-each-segment.md) |
 | `wal/<start>.col` | a closed segment compacted to columns, expanded back byte for byte | `facts/infrastructure/compacted.py`, `facts/infrastructure/column_codec.py` | `FORMAT_VERSION` | ADR [0040](../../../docs/adr/0040-compacted-segments.md) |
 | `series.<lsn>.catalog` | the series catalog | `facts/infrastructure/catalog.py` | none in its header | ADR [0025](../../../docs/adr/0025-segments-and-series-catalog.md) |
@@ -84,21 +85,136 @@ over a record is cut into parts that repeat everything up to GROUP. Only the fin
 LAST 1, and only that part delivers the notification. One whose fields up to GROUP leave no
 room for its largest receipt is not written: `TooLargeForTheLog`.
 
-## The CHECK_DEFINED record
+## The BUNDLE record
 
-Record type 29 in a segment, and the body of the audit's kind 14, byte for byte the same
-(ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)). Little endian.
+Record type 31 in a segment: facts reported together, whole or not there (ADR
+[0087](../../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)). Little endian. A
+`str` is its length as a `u16` and its UTF-8 bytes. Types 29 and 30 held one definition and one
+removal; they are retired and refused as unknown.
 
 | Field | Type | Meaning |
 |---|---|---|
-| SIGNATURE | `u8` | what caused the fact: 0, `reported`, the only one |
-| AT | `i64` | when it was written, ms since the epoch, wall clock |
-| LENGTH | `u16` | how many bytes of definition follow, at most 16,384 |
-| DEFINITION | bytes | the stored definition (below), to the payload's end |
+| AT | `i64` | when it was written, ms since the epoch, wall clock; the `at` of each fact |
+| COUNT | `u32` | how many facts follow, at least 1 |
 
-The check's name and version are not stored: they are read from the definition, the version
-as the first 16 hexadecimal digits, in lower case, of its SHA-256. A payload is refused if its
-signature is another, if its length is not what follows, or if the bytes are no stored definition.
+Then each fact:
+
+| Field | Type | Meaning |
+|---|---|---|
+| KIND | `u8` | 1: a check was defined; 2: a check was removed |
+| SIGNATURE | `u8` | what caused the fact, by its kind (below) |
+| a distance for each role | `u64` | how many bytes before this fact the cited one begins, which is before this record |
+| content | | KIND 1: LENGTH `u16`, at most 16,384, and the stored definition (below). KIND 2: CHECK `str`, VERSION `str` |
+
+| KIND | SIGNATURE | Tag | Roles |
+|---|---|---|---|
+| 1 | 0 | `reported` | none: a first definition |
+| 1 | 1 | `replacing` | `replaced`: the definition in force until now |
+| 2 | 0 | `reported` | `defined`: the definition it ends |
+
+**A fact's LSN** is that of its first byte, KIND: the record's LSN, 17 for the record's header, and
+where the fact begins in the payload. The first is always 29 past the record. A distance counts back from
+that LSN, not from the record's.
+
+**No fact cites one of its own record.** With the record at R and the fact at F, a distance D is
+sound only if 0 <= F - D < R. Whoever reports a fact learns its LSN from the answer to its bundle, so
+a citation within the bundle is damage or a mistake (ADR
+[0067](../../../docs/adr/0067-facts-form-a-causal-dag.md), Decision 7).
+
+**A record has one fact about a check at most**, by its name, whatever the two kinds are. A bundle is one
+decision about each check it names, and a removal and a definition of one check would be a
+redefinition that says it replaced nothing (ADR
+[0087](../../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)).
+
+A payload has at most 65,536 bytes. Three facts in the record at LSN 1000, 355 bytes: `up` defined,
+`hot` defined in the place of the definition at LSN 500, and `new@48bcbc1c83bafadc`, defined at
+LSN 700, removed:
+
+```text
+00 b2 32 f2 9a 01 00 00                   AT 1765000000000
+03 00 00 00                               COUNT 3
+
+01 00                                     KIND 1, SIGNATURE 0: at LSN 1029
+91 00                                     LENGTH 145, then `up` with threshold 0.5
+7b 22 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c
+2c 22 6d 61 74 63 68 65 72 22 3a 7b 22 5f 5f 6e
+61 6d 65 5f 5f 22 3a 22 75 70 22 7d 2c 22 6d 61
+78 5f 67 61 70 22 3a 6e 75 6c 6c 2c 22 6e 61 6d
+65 22 3a 22 75 70 22 2c 22 72 65 73 6f 6c 76 65
+5f 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c 2c
+22 73 65 6d 61 6e 74 69 63 73 22 3a 31 2c 22 74
+68 72 65 73 68 6f 6c 64 22 3a 30 2e 35 2c 22 74
+79 70 65 22 3a 22 74 68 72 65 73 68 6f 6c 64 22
+7d
+
+01 01                                     KIND 1, SIGNATURE 1: at LSN 1178
+a6 02 00 00 00 00 00 00                   `replaced` 678 back, LSN 500
+95 00                                     LENGTH 149, then `hot` with threshold 65.0
+7b 22 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c
+2c 22 6d 61 74 63 68 65 72 22 3a 7b 22 5f 5f 6e
+61 6d 65 5f 5f 22 3a 22 74 65 6d 70 22 7d 2c 22
+6d 61 78 5f 67 61 70 22 3a 6e 75 6c 6c 2c 22 6e
+61 6d 65 22 3a 22 68 6f 74 22 2c 22 72 65 73 6f
+6c 76 65 5f 64 65 62 6f 75 6e 63 65 22 3a 6e 75
+6c 6c 2c 22 73 65 6d 61 6e 74 69 63 73 22 3a 31
+2c 22 74 68 72 65 73 68 6f 6c 64 22 3a 36 35 2e
+30 2c 22 74 79 70 65 22 3a 22 74 68 72 65 73 68
+6f 6c 64 22 7d
+
+02 00                                     KIND 2, SIGNATURE 0: at LSN 1339
+7f 02 00 00 00 00 00 00                   `defined` 639 back, LSN 700
+03 00 6e 65 77                            CHECK "new"
+10 00 34 38 62 63 62 63 31 63             VERSION "48bcbc1c83bafadc"
+38 33 62 61 66 61 64 63
+```
+
+With the 17 bytes of its header, the record is 372.
+
+What a payload is refused for: a COUNT of 0, or one that is not how many facts there are; another
+KIND, or a SIGNATURE its kind does not have; a distance that ends in this record,
+0 included, or reaches past LSN 0; bytes that are no stored definition; a string that is no UTF-8; a second fact about one check;
+a byte too few or too many. No log ever held anything before LSN 0, so that is damage and never
+"beyond retention".
+
+What a read of the log checks of a cited LSN (`CitedDefinitions`, `log_checks.py`):
+
+| The cited LSN | What happens |
+|---|---|
+| in a segment that was read | a definition of that name must begin there, and for a removal of that version, or the log is refused as corrupted |
+| below the first segment read, a full read (`verify`) | beyond retention: accepted, and `verify` says so |
+| below the first segment read, a start | accepted: `verify` checks it |
+
+Whether that definition was still in force is `DefinedChecks`' to refuse, in `ingest`.
+
+## A definition, in the audit and in a snapshot
+
+The stored form: the body of the audit's kind 14 since format 6, and the payload in a snapshot's
+definitions in force since version 10 (ADR
+[0087](../../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)). Little endian.
+
+| Field | Type | Meaning |
+|---|---|---|
+| SIGNATURE | `u8` | 0: a name's first definition; 1: it replaced another |
+| AT | `i64` | when it was written, ms since the epoch, wall clock |
+| REPLACED | `u64` | with SIGNATURE 1 alone: the LSN of the definition it replaced, below its own |
+| LENGTH | `u16` | how many bytes of definition follow, at most 16,384 |
+| DEFINITION | bytes | the stored definition (below), to the end |
+
+Its own LSN stands beside it, in the entry's SOURCE_LSN or the section's LSN. So REPLACED is an LSN
+too, and no distance as in a BUNDLE record. The smallest check below, first of its name, takes 156
+bytes. With threshold 0.7, in the place of the definition at LSN 500, it takes 164 and begins:
+
+```text
+01                                        SIGNATURE 1
+00 b2 32 f2 9a 01 00 00                   AT 1765000000000
+f4 01 00 00 00 00 00 00                   REPLACED 500
+91 00                                     LENGTH 145
+```
+
+The check's name and version are not stored, here or in a BUNDLE record: they are read from the
+definition, the version as the first 16 hexadecimal digits, in lower case, of its SHA-256. The bytes
+are refused if the signature is another, if REPLACED is not below the definition's own LSN, if the
+length is not what follows, or if they are no stored definition.
 
 ### The stored definition
 
@@ -136,52 +252,9 @@ bytes, in the same spelling and within the same limits of size and nesting. Its 
 anything. Booleans (`true`, `false`) and `-0.0` may be there, and stay as they are written; a
 number that no float can hold is refused. Such a definition is shown and never run.
 
-## The CHECK_REMOVED record
-
-Record type 30 in a segment (ADR
-[0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). Little
-endian.
-
-| Field | Type | Meaning |
-|---|---|---|
-| SIGNATURE | `u8` | what caused the fact: 0, `reported`, the only one |
-| DEFINED | `u64` | the role `defined`: how many bytes before this record the CHECK_DEFINED record it ends begins, from 1 |
-| AT | `i64` | when it was written, ms since the epoch, wall clock |
-| CHECK | `str` | the check's name |
-| VERSION | `str` | its version |
-
-A `str` is its length as a `u16` and its UTF-8 bytes. The removal of `up@e1b2d5cd41b197ca`,
-defined 300 bytes earlier, at 1765000000000, is 39 bytes:
-
-```text
-00                                        SIGNATURE 0
-2c 01 00 00 00 00 00 00                   DEFINED 300
-00 b2 32 f2 9a 01 00 00                   AT 1765000000000
-02 00 75 70                               CHECK "up"
-10 00 65 31 62 32 64 35 63 64 34 31 62 31 39 37 63 61
-                                          VERSION "e1b2d5cd41b197ca"
-```
-
-With the 17 bytes of its header, the record is 56. A reader has the reference as an LSN: the
-record's own minus DEFINED.
-
-What a payload is refused for: another signature, a DEFINED of 0 or one that reaches past LSN 0,
-a string that is no UTF-8, and a byte too few or too many. No log ever held anything before LSN 0,
-so that is damage and never "beyond retention".
-
-What a read of the log checks of the reference (`CitedDefinitions`, `log_checks.py`):
-
-| The cited LSN | What happens |
-|---|---|
-| in a segment that was read | a CHECK_DEFINED of that name and version must begin there, or the log is refused as corrupted |
-| below the first segment read, a full read (`verify`) | beyond retention: accepted, and `verify` says so |
-| below the first segment read, a start | accepted: `verify` checks it |
-
-Whether that definition was still in force is `DefinedChecks`' to refuse, in `ingest`.
-
 ## A removed check, in the audit
 
-The body of the audit's kind 1 since format 4, 30 bytes for the check above. Little endian.
+The body of the audit's kind 1 since format 4, 30 bytes for `up@e1b2d5cd41b197ca`. Little endian.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -192,7 +265,8 @@ The body of the audit's kind 1 since format 4, 30 bytes for the check above. Lit
 Two facts have this entry, each at its own LSN and with its own AT: a `CheckRemoved`, and a
 `CheckDefined` that gives a name another version, for the version it ends. It is never the time the entry
 was written: a start writes the entries a crash kept back, and they must be the same bytes. The
-definition a removal cites is not in the entry.
+definition a fact cites is not in the entry. Beside a `CheckDefined` that replaced nothing (SIGNATURE 0) the
+entry is refused: a name's first definition ended no version.
 
 ## What is owed, in a snapshot
 
@@ -203,23 +277,32 @@ is there once, and each was decided at an LSN of 0 or more, before the snapshot'
 
 ## The definitions in force, in a snapshot
 
-The last section of version 9 (ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md),
-[0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). It alone says
-which checks run at the snapshot's LSN.
-Little endian: COUNT `u32`, then for each definition, ascending by the UTF-8 bytes of the check's
-name (so `a` comes before `a-b`):
+The last section of version 10 (ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md),
+[0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md),
+[0087](../../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)). It alone says
+which checks run at the snapshot's LSN. Little endian:
+
+- NEWEST_END `u64`: the LSN of the last fact that ended an entity, today the last removal of a check,
+  or 0 if there never was one. Below the snapshot's LSN, and the LSN of no definition in the section.
+- COUNT `u32`, then for each definition, ascending by the UTF-8 bytes of the check's
+  name (so `a` comes before `a-b`):
 
 | Field | Type | Meaning |
 |---|---|---|
-| LSN | `u64` | of its CHECK_DEFINED record, below the snapshot's |
+| LSN | `u64` | of the fact that defined it, below the snapshot's |
 | LENGTH | `u32` | how many bytes of payload follow |
-| PAYLOAD | bytes | the payload of that record, byte for byte |
+| PAYLOAD | bytes | the definition, as in the audit (above) |
 
-Each name is there once, and each definition has an LSN of its own. The definition of `up` above,
-from a CHECK_DEFINED record at LSN 300 written at 1765000000000, is the whole section of a shard
-with that one check, in 172 bytes:
+Each name is there once, and each definition has an LSN of its own. The LSNs in REPLACED are other ones
+again: none is the LSN of a definition in the section, none is NEWEST_END (unless that is 0, none), and no
+two are the same. What was replaced is in force no more, and one definition ended it, not a removal.
+
+The definition of `up` above,
+defined at LSN 300 and written at 1765000000000, is the whole section of a shard
+with that one check, whose last removal was at LSN 1200, in 180 bytes:
 
 ```text
+b0 04 00 00 00 00 00 00                   NEWEST_END 1200
 01 00 00 00                               COUNT 1
 2c 01 00 00 00 00 00 00                   LSN 300
 9c 00 00 00                               LENGTH 156
@@ -235,6 +318,6 @@ A section that breaks one of these rules is refused by the writer, and by the re
 its CRC says.
 
 A section that keeps these rules can still say something else than the log, if a writer with a
-fault wrote it. So each reading of the log compares it with the facts
+fault wrote it. So each reading of the log compares it, NEWEST_END included, with the facts
 from the first snapshot it reads. That first one has nothing before it, and is taken at its
 word: for `verify` it is the oldest one retained, for a start that of the newest closed segment.

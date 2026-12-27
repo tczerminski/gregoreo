@@ -518,7 +518,7 @@ def test_each_decision_names_the_identity_that_made_it_and_only_its_definition(d
 
 def test_a_definition_of_the_version_that_runs_already_changes_nothing() -> None:
     """No start writes one, and the fold trusts the audit with it."""
-    view = fold(defined(2, CPU_90), defined(5, CPU_90, AT + 9))
+    view = fold(defined(2, CPU_90), defined(5, CPU_90, AT + 9, replaces=2))
     known: dict[str, Any] = {CPU_90_IDENTITY: {"threshold": 0.9}}
     found = check(view, "cpu_high", known.get)
     assert found is not None
@@ -535,7 +535,7 @@ def _redefined(known: dict[str, Any]) -> EvidenceAnswer:
     view = fold(
         defined(1, CPU_90),
         firing(2, cpu, V_90),
-        defined(3, CPU_80),
+        defined(3, CPU_80, replaces=1),
         removed(3, cpu, V_90),
         firing(3, cpu, V_80, cause=Cause.CHECK_DEFINED),
     )
@@ -1497,7 +1497,7 @@ def test_an_episode_carries_the_transition_that_opened_it() -> None:
     view = fold(
         running(1),
         opening,
-        running(3, threshold=0.8),
+        running(3, threshold=0.8, replaces=1),
         removed(3),
         firing(3, version=V2, cause=Cause.CHECK_DEFINED),
     )

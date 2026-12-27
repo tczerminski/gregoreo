@@ -173,7 +173,7 @@ def _segment_compacted(audited: Audited, event: SegmentCompacted) -> SegmentComp
 
 
 def _check_defined(audited: Audited, event: CheckDefined) -> CheckDefinedEntry:
-    return CheckDefinedEntry(audited.lsn, event)
+    return CheckDefinedEntry(audited.lsn, event, audited.context)
 
 
 def _check_removed(audited: Audited, event: CheckRemoved) -> CheckRemovedEntry:

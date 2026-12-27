@@ -20,6 +20,11 @@ So it holds an alert fired and resolved (a transition with no phase entry
 before it, which this format calls damage), a lagging catalog and a torn
 tail: a start of that revision repairs both. This one must repair nothing,
 and say why by the format's number, not as damage.
+
+`tests/fixtures/snapshot-v9/` was written by c19f98bd, with the snapshot version 9 and the
+audit format 5, in the steps that tests/fixtures/before-deliver-reported/README.md has. Its one definition is a record of its own
+(type 29), and lies in a segment that no start reads. So a start reads nothing there that it
+does not know but for the two numbers: before they were raised, it went on in this directory.
 """
 
 import shutil
@@ -37,6 +42,8 @@ from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.ingest import open_store
+from gregoreo.ingest.application.config import Config, load_config
 from gregoreo.verify import verify_log
 from tests import restart_tools
 from tests.stores import open_disk_store, whole_records
@@ -93,6 +100,55 @@ def test_the_audit_follower_alone_refuses_an_old_audit_by_its_number(tmp_path: P
     assert _tree(data) == _tree(FIXTURE)
 
 
+# --- from before a snapshot said what was replaced and what ended ------------------
+
+
+V9 = Path(__file__).parent / "fixtures" / "snapshot-v9"
+V9_AT = 1_798_243_200_000 + 40 * 15_000  # after its 40 requests
+V9_BY_NUMBER = r"unknown snapshot version 9$|unknown audit format version 5$"
+
+
+def _v9(tmp_path: Path) -> tuple[Path, Config]:
+    shutil.copytree(V9, tmp_path, dirs_exist_ok=True)
+    return tmp_path / "data", load_config(tmp_path / "config")
+
+
+def test_a_directory_whose_snapshots_do_not_say_what_ended_is_refused_as_found(
+    tmp_path: Path,
+) -> None:
+    data, config = _v9(tmp_path)
+    with (
+        DiskMedium(data, base_of) as medium,
+        pytest.raises(WALCorrupted, match=V9_BY_NUMBER),
+        open_store(medium, config, lambda: V9_AT) as store,
+    ):
+        # What a start that went on would add, for the tree to tell.
+        store.append({"__name__": "temp", "host": "b"}, V9_AT, 0.5)
+    assert _tree(data) == _tree(V9 / "data")
+
+
+def test_verify_refuses_a_directory_whose_snapshots_do_not_say_what_ended(tmp_path: Path) -> None:
+    data, config = _v9(tmp_path)
+    with (
+        DiskMedium(data, base_of, read_only=True) as medium,
+        pytest.raises(WALCorrupted, match=V9_BY_NUMBER),
+    ):
+        verify_log(medium, config)
+    assert _tree(data) == _tree(V9 / "data")
+
+
+def test_a_follower_refuses_the_audit_whose_definitions_do_not_say_what_they_replaced(
+    tmp_path: Path,
+) -> None:
+    data, _ = _v9(tmp_path)
+    with DiskMedium(data, base_of, read_only=True) as medium:
+        follower = AuditFollower(medium)
+        assert follower.poll() == []
+        assert follower.problem is not None
+        assert "unknown audit format version 5" in follower.problem
+    assert _tree(data) == _tree(V9 / "data")
+
+
 # --- the audit's format number -----------------------------------------------------
 
 
@@ -105,7 +161,8 @@ def test_the_audit_header_carries_its_format_version() -> None:
     # 3 since a check's definition has an entry: a reader of 2 knows no such kind.
     # 4 since a check's removal has its time: a body of 3 begins with the name instead.
     # 5 since no config has an entry: a reader of 4 knows a kind that nothing writes.
-    assert AUDIT_FORMAT_VERSION == 5
+    # 6 since a definition says which one it replaced: an entry of 5 lost it.
+    assert AUDIT_FORMAT_VERSION == 6
     assert (
         encode_audit_header(restart_tools.LOG_A)
         == struct.pack("<B", AUDIT_FORMAT_VERSION) + restart_tools.LOG_A
@@ -123,9 +180,9 @@ def test_the_audit_header_carries_its_format_version() -> None:
 
 def test_an_audit_of_an_unknown_format_version_is_refused() -> None:
 
-    # Below, the four before, just above and at the top of the byte: only the one version
+    # Below, the five before, just above and at the top of the byte: only the one version
     # this code writes is read, an older number as much as a newer one.
-    unknown = (0, 1, 2, 3, 4, 6, 255)
+    unknown = (0, 1, 2, 3, 4, 5, 7, 255)
     for version in unknown:
         with pytest.raises(WALCorrupted, match=f"unknown audit format version {version}$"):
             decode_audit_header(

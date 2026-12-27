@@ -209,7 +209,7 @@ def test_a_check_that_was_removed_is_in_the_removed_section() -> None:
 
 
 def test_a_version_change_keeps_the_check_live_in_one_period() -> None:
-    view = fold(running(3), running(9, threshold=0.8), removed(9))
+    view = fold(running(3), running(9, threshold=0.8, replaces=3), removed(9))
     assert view.checks()["cpu"] == CheckSummary(
         "cpu", "live", (CPU_V1, CPU_V2), CPU_V2, ((3, None),)
     )
@@ -251,7 +251,7 @@ def test_a_quarantine_puts_its_check_in_the_quarantined_section_and_opens_a_prob
 
 
 def test_a_quarantine_closes_on_a_definition_of_another_version() -> None:
-    view = fold(running(3), quarantined(11), running(20, threshold=0.8), removed(20))
+    view = fold(running(3), quarantined(11), running(20, threshold=0.8, replaces=3), removed(20))
     assert view.checks()["cpu"].section == "live"
     assert view.problems() == ()
 
@@ -389,7 +389,7 @@ def test_a_definition_announcing_ok_beside_an_open_episode_does_not_close_it() -
     # No store writes it. Were the closing of the version before lost from the audit, the
     # announcement would not be what closed the alert, so it is kept beside it.
     announced = resolved(9, version=V2, cause=Cause.CHECK_DEFINED)
-    view = fold(running(3), firing(7), running(9, threshold=0.8), announced)
+    view = fold(running(3), firing(7), running(9, threshold=0.8, replaces=3), announced)
     [episode] = view.episodes("cpu")
     assert episode.closing_lsn is None
     assert view.check_facts("cpu")[-1] == announced
@@ -476,7 +476,7 @@ def test_a_version_change_continues_the_episode() -> None:
     entries = (
         running(3),
         firing(7),
-        running(12, threshold=0.8),
+        running(12, threshold=0.8, replaces=3),
         removed(12),
         firing(12, version=V2, cause=Cause.CHECK_DEFINED),
     )
@@ -491,7 +491,7 @@ def test_a_version_change_continues_the_episode() -> None:
         None,
         (
             firing(7),
-            running(12, threshold=0.8),
+            running(12, threshold=0.8, replaces=3),
             removed(12),
             firing(12, version=V2, cause=Cause.CHECK_DEFINED),
         ),
@@ -502,7 +502,7 @@ def test_a_version_change_continues_the_episode() -> None:
     )
     assert view.open_alerts() == [episode]
     # And it closes under its new identity.
-    view.apply(running(20, threshold=0.7), 300)
+    view.apply(running(20, threshold=0.7, replaces=12), 300)
     view.apply(removed(20, version=V2), 300)
     [closed] = view.episodes("cpu")
     # The check goes on under another version, so nothing was removed.
@@ -515,7 +515,7 @@ def test_a_firing_at_another_lsn_than_the_removal_is_a_new_episode() -> None:
     view = fold(
         running(3),
         firing(7),
-        running(12, threshold=0.8),
+        running(12, threshold=0.8, replaces=3),
         removed(12),
         firing(15, version=V2),
     )
@@ -530,7 +530,7 @@ def test_a_firing_at_a_removals_lsn_after_a_sample_close_is_a_new_episode() -> N
         running(3),
         firing(7),
         resolved(12),
-        running(14, threshold=0.8),
+        running(14, threshold=0.8, replaces=3),
         removed(14),
         firing(14, version=V2, cause=Cause.CHECK_DEFINED),
     )
@@ -667,7 +667,7 @@ def test_a_removal_delivery_lands_on_the_episode_a_version_change_continued() ->
     view = fold(
         running(3),
         firing(7),
-        running(12, threshold=0.8),
+        running(12, threshold=0.8, replaces=3),
         removed(12),
         firing(12, version=V2, cause=Cause.CHECK_DEFINED),
         delivered(13, closing),
@@ -770,7 +770,7 @@ def test_applying_in_any_split_gives_the_same_view() -> None:
         leader(9),
         quarantined(10, f"disk@{version_of('disk')}"),
         removed(11, check="disk"),
-        running(12, threshold=0.8),
+        running(12, threshold=0.8, replaces=2),
         removed(12),
         firing(12, version=V2, cause=Cause.CHECK_DEFINED),
         delivered(13, delivery(12, version=V2), delivery(7)),
@@ -913,7 +913,7 @@ def test_a_version_change_in_a_write_of_several_lsns_keeps_each_place() -> None:
     view.apply(running(3), 50)
     view.apply(firing(7), 51)
     view.apply(leader(11), 60)
-    view.apply(running(12, threshold=0.8), 60)
+    view.apply(running(12, threshold=0.8, replaces=3), 60)
     view.apply(removed(12), 60)
     view.apply(firing(12, version=V2, cause=Cause.CHECK_DEFINED), 60)
     view.apply(delivered(13, delivery(12, group=None, state=Alert.State.OK)), 64)
@@ -921,7 +921,7 @@ def test_a_version_change_in_a_write_of_several_lsns_keeps_each_place() -> None:
     assert episode.facts == (
         firing(7),
         leader(11),
-        running(12, threshold=0.8),
+        running(12, threshold=0.8, replaces=3),
         removed(12),
         firing(12, version=V2, cause=Cause.CHECK_DEFINED),
     )
@@ -943,7 +943,7 @@ def test_the_guard_refuses_what_the_scanner_refuses() -> None:
     with pytest.raises(WALCorrupted):
         fold(leader(4), RetentionEntry(4, RetentionForced(0, 1, "ttl", 1)))
     view = CheckedView()
-    view.apply(running(3, threshold=0.8), 40)
+    view.apply(running(3, threshold=0.8, replaces=1), 40)
     with pytest.raises(AssertionError, match="split over two writes"):
         view.apply(removed(3), 41)
 
@@ -961,7 +961,7 @@ def test_a_removal_alone_at_its_lsn_ends_its_check_and_closes_its_alerts() -> No
 def test_a_definition_closes_the_version_before_it_and_continues_its_alert() -> None:
     """No config anywhere: the definition is the first fact at its LSN, then the closing it
     makes, then the alert that is still on under it."""
-    before, after = defined(3, CPU_90), defined(12, CPU_80)
+    before, after = defined(3, CPU_90), defined(12, CPU_80, replaces=3)
     old, new = (i.rpartition("@")[2] for i in (CPU_90_IDENTITY, CPU_80_IDENTITY))
     cpu = "cpu_high"
     entries = (
@@ -990,7 +990,7 @@ def test_a_definition_ends_the_quarantine_of_the_version_before_it() -> None:
     view = fold(
         defined(3, CPU_90),
         quarantined(5, CPU_90_IDENTITY),
-        defined(12, CPU_80),
+        defined(12, CPU_80, replaces=3),
         removed(12, "cpu_high", old),
     )
     assert view.problems() == ()
@@ -1032,7 +1032,7 @@ def test_a_removal_of_the_version_before_closes_the_alert_that_was_still_its_own
     view = fold(
         defined(3, CPU_90),
         firing(7, "cpu_high", OLD),
-        defined(12, CPU_80),
+        defined(12, CPU_80, replaces=3),
         firing(13, "cpu_high", RUNS, DB),
         removed(15, "cpu_high", OLD),
     )
@@ -1044,7 +1044,7 @@ def test_a_removal_of_the_version_before_closes_the_alert_that_was_still_its_own
     assert view.open_alerts() == [other]
     assert view.check_facts("cpu_high") == (
         defined(3, CPU_90),
-        defined(12, CPU_80),
+        defined(12, CPU_80, replaces=3),
         removed(15, "cpu_high", OLD),
     )
     assert view.checks()["cpu_high"].periods == ((3, None),)
@@ -1054,7 +1054,7 @@ def test_a_removal_of_the_version_before_leaves_what_a_definition_closed() -> No
     view = fold(
         defined(3, CPU_90),
         firing(7, "cpu_high", OLD),
-        defined(12, CPU_80),
+        defined(12, CPU_80, replaces=3),
         removed(12, "cpu_high", OLD),
         removed(15, "cpu_high", OLD),
     )
@@ -1074,7 +1074,7 @@ def test_a_removal_of_the_version_before_leaves_the_quarantine_of_the_one_that_r
     closing = [removed(12, "cpu_high", OLD)] if closed else []
     view = fold(
         defined(3, CPU_90),
-        defined(12, CPU_80),
+        defined(12, CPU_80, replaces=3),
         *closing,
         firing(13, "cpu_high", RUNS),
         quarantined(14, CPU_80_IDENTITY),
@@ -1088,6 +1088,6 @@ def test_a_removal_of_the_version_before_leaves_the_quarantine_of_the_one_that_r
 
 
 def test_a_definition_written_again_while_its_check_runs_is_no_second_fact() -> None:
-    view = fold(defined(1), defined(5, at=AT + 9))
+    view = fold(defined(1), defined(5, at=AT + 9, replaces=1))
     assert view.check_facts("up") == (defined(1),)
     assert view.checks()["up"].periods == ((1, None),)

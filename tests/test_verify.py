@@ -30,7 +30,7 @@ from gregoreo.facts.domain import DeliveryRestored, ErrorValue, Labels, SeriesDe
 from gregoreo.facts.domain.audit import Audited
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import MalformedState
-from gregoreo.facts.domain.checks.definition import CheckRemoved
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.facts.domain.series import Sample
@@ -60,11 +60,22 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import LogKeptMoving, VerifyReport, verify_log
-from tests import check_removed_bytes, log_tools, medium_tools, restart_tools
-from tests.check_facts import AT, CPU_80_IDENTITY, CPU_90, CPU_90_IDENTITY, UP, UP_IDENTITY
+from tests import log_tools, medium_tools, restart_tools
+from tests.bundle_bytes import BUNDLE, FIRST, definition_of, payload_of, removal_of
+from tests.check_facts import (
+    AT,
+    CPU_80_IDENTITY,
+    CPU_90,
+    CPU_90_IDENTITY,
+    UP,
+    UP_07,
+    UP_07_IDENTITY,
+    UP_IDENTITY,
+)
 from tests.definitions_in_force import InForce, append_fact
 from tests.definitions_kept import Kept, cpu, up
 from tests.stores import (
+    append_reported,
     compact_inline,
     copied,
     locked_reader,
@@ -1509,7 +1520,7 @@ def test_verify_reads_a_log_with_definitions_and_writes_nothing(tmp_path: Path) 
     assert kept.in_force["up"].lsn < kept.first.lsn
 
 
-# --- a removal and the definition it cites ------------------------------------------------
+# --- a removal, or a redefinition, and the definition it cites ------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -1537,39 +1548,56 @@ class _Lives:
         name = segment_name(self.log.segments()[-1].start)
         return base_of(name) + self.medium.size(name)
 
-    def damaged_by(self, cited: int) -> None:
-        """Close the log, and put a removal of `UP` that cites the LSN after its end."""
+    def damaged_by(self, role: str, cited: int) -> None:
+        """Close the log, and put a removal of `UP`, or a redefinition, that cites the LSN
+        after its end."""
         end, active = self.end, segment_name(self.log.segments()[-1].start)
         self.log.close()
-        payload = check_removed_bytes.payload_of(end - cited)
-        assert medium_tools.append_record(self.medium, active, 30, payload) == end
+        back = end + FIRST - cited
+        fact = removal_of(back) if role == "defined" else definition_of(UP_07, back)
+        payload = payload_of(fact)
+        assert medium_tools.append_record(self.medium, active, BUNDLE, payload) == end
+
+
+_ENDING = {"defined": UP_IDENTITY, "replaced": UP_07_IDENTITY}
+"""By the role in which it cites the definition of `UP`, the identity of the fact."""
 
 
 def _up_removed(log: LogWriter, definition: int) -> int:
     return _removed(log, UP_IDENTITY, definition)
 
 
+def _redefined(log: LogWriter, definition: bytes, replaced: int) -> int:
+    recorded = append_reported(log, CheckDefined.of(definition, AT + 2), replaced)
+    log.audit([Audited(recorded.lsn, recorded.event, context=recorded.context)])
+    return recorded.lsn
+
+
+@pytest.mark.parametrize("role", _ENDING)
 @pytest.mark.parametrize("form", ["seg", "col"])
-def test_a_removal_whose_definition_is_retained_verifies(form: str) -> None:
+def test_a_fact_whose_definition_is_retained_verifies(form: str, role: str) -> None:
     # In a segment a start leaves unread, as it was written and compacted: the distance
     # counts LSNs, not the bytes of a file.
     lives = _Lives.written()
     if form == "col":
         log_tools.compact(lives.log, lives.medium, 0)
-    removal = _up_removed(lives.log, lives.lsns[0])
+    if role == "defined":
+        ending = _up_removed(lives.log, lives.lsns[0])
+    else:
+        ending = _redefined(lives.log, UP_07, lives.lsns[0])
     lives.log.close()
     before = medium_tools.files(lives.medium)
     report = verify_log(lives.medium, None)
     assert (report.segments, report.beyond_retention) == (5, ())
     assert medium_tools.files(lives.medium) == before
     log = log_tools.recovered(lives.medium, 1)  # and a start takes it unlooked up
-    assert log.segments()[-1].start < removal
+    assert log.segments()[-1].start < ending
     log.close()
 
 
 def _removed(log: LogWriter, identity: str, definition: int) -> int:
     name, version = identity.split("@")
-    [recorded] = log.append(CheckRemoved(name, version, AT + 2), context=(definition,))
+    recorded = append_reported(log, CheckRemoved(name, version, AT + 2), definition)
     log.audit([Audited(recorded.lsn, recorded.event)])
     return recorded.lsn
 
@@ -1597,6 +1625,30 @@ def test_a_removal_whose_definition_retention_deleted_is_beyond_retention() -> N
     assert medium_tools.files(lives.medium) == before
 
 
+def test_a_redefinition_whose_replaced_one_retention_deleted_is_beyond_retention() -> None:
+    lives = _Lives.written()
+    for start in [segment.start for segment in lives.log.segments()[:3]]:
+        log_tools.delete_first(lives.log, start)
+    up, cpu = lives.lsns[0], lives.lsns[2]
+    again = _redefined(lives.log, UP_07, up)
+    back = _redefined(lives.log, UP, again)  # what it replaced is retained: no line
+    removal = _removed(lives.log, CPU_90_IDENTITY, cpu)
+    lives.log.close()
+    before = medium_tools.files(lives.medium)
+    report = verify_log(lives.medium, None)
+    assert report.start > cpu
+    assert report.beyond_retention == (
+        f"{UP_07_IDENTITY} defined at LSN {again}: "
+        f"the definition it replaced at LSN {up} is beyond retention",
+        f"{CPU_90_IDENTITY} removed at LSN {removal}: "
+        f"its definition at LSN {cpu} is beyond retention",
+    )
+    assert medium_tools.files(lives.medium) == before
+    with open_test_store(lives.medium, [Check("up", {"__name__": "up"}, 0.5)]) as store:
+        assert store.snapshot(1 << 40).definitions["up"].lsn == back
+    assert medium_tools.files(lives.medium) == before
+
+
 def test_the_floor_is_the_first_segment_retained() -> None:
     # `UP`'s definition is the last fact of the segment that is gone, `CPU_90`'s the first of
     # one that is not.
@@ -1612,20 +1664,36 @@ def test_the_floor_is_the_first_segment_retained() -> None:
     assert line.startswith(f"{UP_IDENTITY} removed at LSN {removal}: ")
 
 
+@pytest.mark.parametrize("role", _ENDING)
 @pytest.mark.parametrize("back", [1, 0], ids=["below the floor", "the first byte retained"])
-def test_a_wrong_cause_nobody_can_look_up_is_refused_all_the_same(back: int) -> None:
-    """The oldest snapshot still says at which LSN `UP` was defined, so a removal that cites
+def test_a_wrong_cause_nobody_can_look_up_is_refused_all_the_same(back: int, role: str) -> None:
+    """The oldest snapshot still says at which LSN `UP` was defined, so a fact that cites
     another is wrong wherever that LSN is: `verify` and a start refuse it."""
     lives = _Lives.written()
     log_tools.delete_first(lives.log, 0)
     floor = lives.log.segments()[0].start
-    lives.damaged_by(floor - back)
-    log_tools.verify_refuses(lives.medium, rf"{UP_IDENTITY}.*\b{floor - back}\b")
-    _start_refuses(lives.medium, rf"{UP_IDENTITY}.*\b{floor - back}\b")
+    lives.damaged_by(role, floor - back)
+    says = rf"{_ENDING[role]}.*\b{floor - back}\b"
+    log_tools.verify_refuses(lives.medium, says)
+    _start_refuses(lives.medium, says)
+
+
+@pytest.mark.parametrize("role", _ENDING)
+def test_the_log_looks_a_cause_up_from_the_first_segment_it_reads(role: str) -> None:
+    # A byte before it, nothing was read that says what is there. At its first byte is a
+    # header, and no definition.
+    lives = _Lives.written()
+    first = lives.log.segments()[-2].start
+    lives.damaged_by(role, first - 1)
+    log_tools.recovered(lives.medium, 1).close()
+    lives = _Lives.written()
+    lives.damaged_by(role, first)
+    with pytest.raises(WALCorrupted, match=rf"{_ENDING[role]}.*\b{first}\b"):
+        log_tools.recovered(lives.medium, 1)
 
 
 def _start_refuses(medium: MemoryMedium, match: str) -> None:
-    """With the check that is said to be removed, and without it."""
+    """With the check that is said to be removed or redefined, and without it."""
     before = medium_tools.files(medium)
     for checks in ([], [Check("up", {"__name__": "up"}, 0.5)]):
         with pytest.raises(WALCorrupted, match=match):
@@ -1633,20 +1701,22 @@ def _start_refuses(medium: MemoryMedium, match: str) -> None:
         assert medium_tools.files(medium) == before
 
 
+@pytest.mark.parametrize("role", _ENDING)
 @pytest.mark.parametrize("cited", [1, 2], ids=["no definition", "another check's definition"])
 def test_a_wrong_cause_in_a_segment_a_start_leaves_unread_is_refused_by_the_start(
-    cited: int,
+    cited: int, role: str
 ) -> None:
     lives = _Lives.written()
     lsn = lives.lsns[cited]
     unread = len(lives.log.segments()) - 2
     assert lsn < lives.log.segments()[unread].start
-    lives.damaged_by(lsn)
+    lives.damaged_by(role, lsn)
+    says = rf"{_ENDING[role]}.*\b{lsn}\b"
     # The log's own recovery looks up none that is so old: the snapshot's definitions do.
     log_tools.recovered(lives.medium, 1).close()
-    _start_refuses(lives.medium, rf"{UP_IDENTITY}.*\b{lsn}\b")
-    log_tools.verify_refuses(lives.medium, rf"{UP_IDENTITY}.*\b{lsn}\b")
+    _start_refuses(lives.medium, says)
+    log_tools.verify_refuses(lives.medium, says)
     before = medium_tools.files(lives.medium)
-    with pytest.raises(WALCorrupted, match=UP_IDENTITY):
+    with pytest.raises(WALCorrupted, match=_ENDING[role]):
         log_tools.recovered(lives.medium, 1, full_read=True)
     assert medium_tools.files(lives.medium) == before

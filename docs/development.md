@@ -253,7 +253,8 @@ Four more markers are left out of the plain run too:
   branch, in the `dev` service, and nightly or on demand in CI, in
   [.github/workflows/nightly.yml](../.github/workflows/nightly.yml).
   `tests/test_check_lives_timelapse.py`, checks that come, change, go and come back, runs one week in
-  the gate and four here.
+  the gate and four here. `tests/test_lives_of_many_checks.py`, 24 random lives of shards whose
+  starts write several records and are cut anywhere, runs here alone.
 
 The machines run a few dozen examples each in the plain run, to keep it
 a gate run before each commit. The deep run is the same tests with 300
@@ -355,6 +356,18 @@ uv run python -m bench.ingest_syncs   # about 15 seconds
 It counts the WAL's syncs and bytes where the store makes them, each request
 a batch of its own beside every sender's request merged into one. No clock is
 read, so a run prints the same JSON on any machine.
+
+### Many checks
+
+What warm-ups, a snapshot and a restart cost a shard with up to 100,000 checks (the numbers
+and what they say are in [docs/bench/checks-cost.md](bench/checks-cost.md)):
+
+```sh
+uv run python -m bench checks-cost   # about 8 minutes
+```
+
+It prints a JSON object of rows. Every count in it is the same on any machine; `seconds` is
+the machine's.
 
 ### The same samples by remote write and by the port
 

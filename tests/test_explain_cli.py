@@ -661,7 +661,7 @@ def test_the_line_of_a_definition_says_what_changed_and_of_a_removal_what_ran() 
     view = fold(
         defined(1, CPU_90),
         firing(2, cpu, v90),
-        defined(3, CPU_80),
+        defined(3, CPU_80, replaces=1),
         removed(3, cpu, v90),
         firing(3, cpu, v80, cause=Cause.CHECK_DEFINED),
         removed(9, cpu, v80),

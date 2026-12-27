@@ -242,11 +242,15 @@ flowchart LR
 Checks come from the config repo, read at a start (ADR 0026). A check's identity
 is `name@version`, the version a hash of its definition, so a changed check is a
 new identity. What runs is said by two facts: `CheckDefined`, a check's whole
-definition (ADR 0085), and `CheckRemoved`, which cites the definition it ends
-(ADR 0086). `DefinedChecks`, the lifecycle of a check's name, decides which of
+definition (ADR 0085), which cites the one it replaces if there is one, and
+`CheckRemoved`, which cites the definition it ends (ADR 0086). Both are written in the
+record of a bundle, which a start fills with as many as fit (ADR 0087). Each goes through
+`Entities`, which hands it to the lifecycle of its entity and keeps the newest end, the LSN of the
+last removal. `DefinedChecks`, the lifecycle of a check's name, decides which of
 them a start writes (`changes`): the removals by name, then the definitions by
 name, each only where the config differs from what is in force. A name that gets
-another version has the definition alone. Its commands for one check, `define`
+another version has the definition alone. For each record the start writes the quarantines
+of its checks that raised as they came, and one audit, before the next record. Its commands for one check, `define`
 and `remove`, are there; a client's way to them, through the ingest port, is
 planned.
 
@@ -259,7 +263,10 @@ flowchart LR
   define -.-> names
   names --> toomany{{"more than 100,000 checks wanted, one of them a new name → TooManyChecks: the start is refused, nothing written"}}:::policy
   names --> removed[CheckRemoved, cites the CheckDefined it ends]:::event
-  names --> defined[CheckDefined]:::event
+  names --> defined[CheckDefined, cites the CheckDefined it replaces, if any]:::event
+  removed --> entities[Entities: the newest end]:::aggregate
+  defined --> entities
+  entities -->|apply| names
   removed --> gone{{"identity ended → close all its alerts, end its quarantine"}}:::policy
   defined -->|another version ran| gone
   gone --> closing[CheckClosing]:::notification
@@ -487,8 +494,8 @@ segment and the active one), checks every older segment against the
 manifest without reading it, repairs the medium once nothing can refuse it
 any more, and only then writes: first what replay owes the audit and
 retention, then the scrapers' config, the removals and the definitions that the
-config asks for (a check that raised as it came is quarantined right after its
-definition; one whose definition the audit still lacks, before that catch-up), then
+config asks for, as many to a record as fit (a check that raised as it came is quarantined
+after the record with its definition, before the next record; one whose definition the audit still lacks, before that catch-up), then
 the missing quarantines of the checks in force, each only if there is something to say, then a
 `DeliveryRestored` if a delivery problem is open and nothing is owed, with no
 roll (`TimeSeriesStore.__init__`, in this order).
@@ -506,7 +513,7 @@ flowchart LR
   settle --> scrapersconfig[ScrapersConfigApplied, if the scrapers' config is another one]:::event
   scrapersconfig --> removed[CheckRemoved, for each name in force that the config does not have]:::event
   removed --> defined[CheckDefined, for each configured check whose definition is not in force]:::event
-  defined --> raised{{"it raised in its warm-up → append its CheckQuarantined before the next definition, one audit write for the two"}}:::policy
+  defined --> raised{{"it raised in its warm-up → append its CheckQuarantined after the record with its definition, before the next record; one audit of the record and its quarantines"}}:::policy
   raised --> missing{{"any other quarantined check with no fact in force at its L, also one that did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
   missing --> restored{{"nothing owed and a delivery problem open → append DeliveryRestored; no roll"}}:::policy
   operator([operator]):::actor --> verify[gregoreo verify: the full read, read-only, every segment, chain, .col hash, catalog, snapshots]:::command

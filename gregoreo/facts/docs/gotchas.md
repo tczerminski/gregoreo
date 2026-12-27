@@ -377,7 +377,9 @@ root [gotchas](../../../docs/gotchas.md).
   nothing else.
 - **Why:** an older audit holds entries the newer rules call damage (an
   alert transition with no phase entry before it), so it is refused by
-  its number before it is scanned, never as corrupt.
+  its number before it is scanned, never as corrupt. The number also speaks for the log: a
+  record of a type that is retired (29 and 30, a check's definition and its removal) may lie in
+  an older segment, which a start does not read, so nothing else would refuse it there.
 - **Where:** `decode_audit_header` in
   `gregoreo/facts/infrastructure/audit_codec.py`, ADR
   [0031](../../../docs/adr/0031-audit-log.md), "Amendment: a format number".
@@ -570,24 +572,44 @@ root [gotchas](../../../docs/gotchas.md).
   time (ADR [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md))
   the audit format is 4. Since a config's list of checks is no fact any more (ADR
   [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md)) the snapshot is
-  version 9 and the audit format 5. Where the
+  version 9 and the audit format 5. Since a definition says which one it replaced (ADR
+  [0087](../../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)) the snapshot is
+  version 10, with the newest end too, and the audit format 6. Where the
   audit's number is an older one too, the start names that and not the snapshot's, as it reads
   it first ("An older data directory is refused by the audit's format number", above).
 - **What to do:** start such a shard from an empty data directory.
 - **Where:** `snapshot_codec._VERSION`, ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("Older logs are refused").
 
-### A start accepts a removal whose definition it did not read
+### A start accepts a cited definition that it did not read
 
-- **You might expect:** a `CheckRemoved` that cites a wrong LSN refused by every reader.
-- **What happens:** a start refuses it only if the LSN lies in a segment it read, the hot tail.
-  Below that it accepts any. `gregoreo verify` reads every retained segment and refuses it there;
-  below the oldest it prints `<identity> removed at LSN <n>: its definition at LSN <m> is beyond
-  retention` and exits 0.
-- **Why:** a check may be defined months before it is removed, and retention deletes segments.
-  Refused, such a removal would make the log unreadable once its definition had gone.
+- **You might expect:** a `CheckRemoved`, or a `CheckDefined` that replaces another, that cites a
+  wrong LSN refused by every reader.
+- **What happens:** the log's reader refuses it only if the LSN lies in a segment it read, for a
+  start the hot tail. Below that it accepts any. `gregoreo verify` reads every retained segment and
+  refuses it there; below the oldest it prints `<identity> removed at LSN <n>: its definition at LSN
+  <m> is beyond retention`, or `<identity> defined at LSN <n>: the definition it replaced at LSN <m>
+  is beyond retention`, and exits 0. A wrong LSN still gets by neither: the store applies each fact
+  and refuses one that does not cite the definition in force.
+- **Why:** a check may be defined months before it is changed or removed, and retention deletes
+  segments. Refused, such a fact would make the log unreadable once the definition had gone.
 - **Where:** `CitedDefinitions` in `gregoreo/facts/infrastructure/log_checks.py`, ADR
-  [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md).
+  [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md),
+  [0087](../../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md).
+
+### Nothing bounds the state of the checks in a snapshot
+
+- **You might expect:** the limit of 100,000 checks to bound the snapshot each segment begins with.
+- **What happens:** it bounds how many definitions there are. A check's state adds 35 bytes for
+  each series the check follows, and a check that fires adds its open alert and the notification
+  while it is owed: 123 bytes measured with one short label, 307 with labels 184 bytes longer. With
+  100,000 checks of 335 bytes the snapshot passes 64 MiB, a segment's size, at nine series a check
+  if all are quiet, and at one if all fire with the longer labels.
+- **Why:** a snapshot larger than a segment is no error, as a segment rolls by its events alone
+  (`LogWriter.roll`). It costs disk at each roll and time at each start. A bound on the state would
+  have to refuse a new series of a check, which is a decision of its own.
+- **Where:** `snapshot_codec.encode`; the numbers are in
+  [checks-cost.md](../../../docs/bench/checks-cost.md).
 
 ### A decision entry read alone trusts its `BACK`
 

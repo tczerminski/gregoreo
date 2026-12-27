@@ -21,9 +21,8 @@ import pytest
 
 from gregoreo import query
 from gregoreo.__main__ import main
-from gregoreo.facts.domain.audit import Audited, AuditEntry
+from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.domain.checks import Check, canonical
-from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
@@ -37,6 +36,7 @@ from gregoreo.query.application.live_shard import Event, LiveShard, Position
 from gregoreo.query.application.series_cache import DEFAULT_CACHE_BYTES
 from tests.audit_entries import writes
 from tests.background import in_background
+from tests.definitions_in_force import InForce, append_fact
 from tests.page_tools import answered
 from tests.serving import WAIT
 
@@ -84,14 +84,14 @@ def define(data: Path, *definitions: Check | bytes, at: int = AT) -> list[int]:
     with DiskMedium(data, base_of) as medium:
         log = LogWriter(medium)
         try:
-            for _ in log.recover()[1]:
-                pass
+            _, events = log.recover()
+            in_force = InForce(log.first_snapshot())
+            for entry in events:
+                in_force.met(entry)
             log.finish_recovery()
             for given in definitions:
                 definition = canonical(given) if isinstance(given, Check) else given
-                [written] = log.append(CheckDefined.of(definition, at))
-                log.audit([Audited(written.lsn, written.event)])
-                lsns.append(written.lsn)
+                lsns.append(append_fact(log, in_force, (definition, at)).lsn)
         finally:
             log.close()
     return lsns

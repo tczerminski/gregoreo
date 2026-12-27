@@ -26,7 +26,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.verify import verify_log
 from tests.board_tools import tree
-from tests.check_removed_bytes import payload_of
+from tests.bundle_bytes import BUNDLE, FIRST, payload_of, removal_of
 from tests.definitions_kept import Kept
 from tests.disk_faults import CachingOps, Unsynced, for_each_syscall_failure
 from tests.explain_store import WALL, A, Receipts, hot, warm
@@ -358,8 +358,9 @@ def test_a_removal_that_cites_an_earlier_definition_of_the_same_rule_refuses_the
 
     def removed(cited: int) -> MemoryMedium:
         log = copied(medium)
-        payload = payload_of(end - cited, "rule", _check("rule", 0.5).version)
-        assert append_record(log, name, 30, payload) == end
+        version = _check("rule", 0.5).version
+        payload = payload_of(removal_of(end + FIRST - cited, check="rule", version=version))
+        assert append_record(log, name, BUNDLE, payload) == end
         return log
 
     _refused(removed(defined[0]), rf"rule@.*\b{defined[0]}\b")

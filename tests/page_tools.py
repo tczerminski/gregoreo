@@ -268,7 +268,7 @@ EVERY_KIND: tuple[AuditEntry, ...] = (
     delivered(13),
     firing(14, check="mem", version=version_of("mem")),
     quarantined(15, identity=f"mem@{version_of('mem')}"),
-    running(16, threshold=0.8),
+    running(16, threshold=0.8, replaces=1),
     removed(16, version=V1),
     firing(16, version=V2, cause=Cause.CHECK_DEFINED),
     OperatorDropEntry(17, 170, "gone", (WEB,)),

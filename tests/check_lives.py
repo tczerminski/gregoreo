@@ -57,7 +57,7 @@ from tests.board_tools import Node, tree
 from tests.definitions_in_force import InForce
 from tests.explain_store import WALL, Receipts
 from tests.readers import answer_of, page_of
-from tests.stores import audit_writes, disk_events, open_disk_store, read_segment
+from tests.stores import append_reported, audit_writes, disk_events, open_disk_store, read_segment
 
 type Form = Literal["by ingest", "by hand"]
 
@@ -119,7 +119,8 @@ class Shard:
         [cited] = [lsn for identity, lsn, _ in self.written(name) if identity == old.identity]
         with self._log() as log:
             fact = CheckRemoved(old.name, old.version, self.now)
-            log.audit([Audited(at.lsn, at.event) for at in log.append(fact, context=(cited,))])
+            written = append_reported(log, fact, cited)
+            log.audit([Audited(written.lsn, written.event, context=written.context)])
 
     def samples(self, *values: float, host: str = "a") -> None:
         if self.form == "by ingest":
@@ -268,8 +269,10 @@ class Shard:
             host for host, value in self._values.items() if value > self.thresholds[check.name]
         }
         with self._log() as log:
-            [at] = log.append(CheckDefined.of(canonical(check), self.now))
-            entries = [Audited(at.lsn, at.event)]
+            replaced = self._definitions.held.get(check.name)
+            cited = () if replaced is None else (replaced.lsn,)
+            at = append_reported(log, CheckDefined.of(canonical(check), self.now), *cited)
+            entries = [Audited(at.lsn, at.event, context=at.context)]
             told = []
             if before is not None:
                 closing = CheckClosing(check.name, before.rpartition("@")[2], at.lsn)
@@ -300,7 +303,7 @@ class Shard:
     def _remove_alone(self, check: Check) -> None:
         with self._log() as log:
             fact = CheckRemoved(check.name, check.version, self.now)
-            [at] = log.append(fact, context=(self._definitions.held[check.name].lsn,))
+            at = append_reported(log, fact, self._definitions.held[check.name].lsn)
             self._definitions.met(at)
             log.audit([Audited(at.lsn, at.event)])
             name = NotificationName(check.name, check.version, None, at.lsn)

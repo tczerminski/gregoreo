@@ -12,13 +12,15 @@ from types import MappingProxyType
 from typing import ClassVar
 
 from gregoreo.facts.domain.checks.definition import (
+    CHECK_DEFINED_REPLACING,
     CHECK_DEFINED_SIGNATURE,
     CHECK_REMOVED_SIGNATURE,
     CheckDefined,
     CheckRemoved,
     check_of,
 )
-from gregoreo.facts.domain.events import Recorded, holds
+from gregoreo.facts.domain.events import Recorded
+from gregoreo.ingest.domain.entities import IllegalFact
 
 # How many names may be defined at once. Every definition in force is in the snapshot each
 # segment begins with, so this bounds that snapshot: at 250 bytes a definition 100,000 are
@@ -35,11 +37,6 @@ class NotDefined(ValueError):
 
 class TooManyChecks(ValueError):
     """Another name would be over MAX_CHECKS."""
-
-
-class IllegalFact(ValueError):
-    """A fact of the log that the lifecycle of its check's name does not allow. Of its own
-    type, so that a start refuses the log that holds it as corrupted (`open_store_over`)."""
 
 
 class DefinedChecks:
@@ -70,8 +67,8 @@ class DefinedChecks:
             ),
             (State.DEFINED, CheckDefined): (
                 State.DEFINED,
-                CHECK_DEFINED_SIGNATURE.tag,
-                CHECK_DEFINED_SIGNATURE.role_names,
+                CHECK_DEFINED_REPLACING.tag,
+                CHECK_DEFINED_REPLACING.role_names,
             ),
             (State.DEFINED, CheckRemoved): (
                 State.UNDEFINED,
@@ -147,39 +144,53 @@ class DefinedChecks:
         came = [
             fact for name in sorted(wanted) if (fact := self._news(wanted[name], at)) is not None
         ]
+        replaced = [self.in_force(fact.check) for fact in came]
         # The removals are written first, so once the last new name is in, just what is wanted
         # is in force: some new name finds no place exactly if that is over the limit. With no
         # new name none is refused, as a log over the limit starts with the checks it has.
-        if len(wanted) > MAX_CHECKS and any(self.in_force(fact.check) is None for fact in came):
+        if len(wanted) > MAX_CHECKS and None in replaced:
             raise TooManyChecks(f"{MAX_CHECKS} checks may be defined, {len(wanted)} are wanted")
-        return [*((fact, (lsn,)) for fact, lsn in gone), *((fact, ()) for fact in came)]
+        return [
+            *((fact, (lsn,)) for fact, lsn in gone),
+            *(
+                (fact, () if held is None else (held.lsn,))
+                for fact, held in zip(came, replaced, strict=True)
+            ),
+        ]
 
     def apply(self, entry: Recorded[CheckDefined | CheckRemoved]) -> None:
         """Take in a fact of the log. `IllegalFact`, with nothing changed, for one `define`
-        and `remove` never decide: no such transition, a definition of what is in force, or a
-        removal that cites any LSN but that of the definition in force."""
-        event = entry.event
+        and `remove` never decide: no such transition, a definition of what is in force, a
+        removal of another version, or a fact that cites anything but the definition in force
+        (a first definition: anything at all)."""
+        event, held = entry.event, self.in_force(entry.event.check)
         state = self.state(event.check)
         if (state, type(event)) not in self.TRANSITIONS:
             raise IllegalFact(
                 f"no {type(event).__name__} of {event.identity} at LSN {entry.lsn}: "
                 f"{event.check!r} is {state.value}"
             )
-        if holds(entry, CheckDefined):
-            replaced = self.in_force(event.check)
-            if replaced is not None and replaced.event.version == event.version:
-                raise IllegalFact(f"{event.identity} defined again at LSN {entry.lsn}, in force")
-            self._in_force[event.check] = entry
-            return
         # The LSN is asked for, not only the version: one identity may be defined, ended and
         # defined again, and whoever asks why it ended is answered from what is cited.
-        held = self._in_force[event.check]
-        if (event.version, entry.context) != (held.event.version, (held.lsn,)):
-            raise IllegalFact(
-                f"{event.identity} removed at LSN {entry.lsn}, citing {entry.context}, but "
-                f"{held.event.identity} is in force, defined at LSN {held.lsn}"
+        if entry.context != (() if held is None else (held.lsn,)):
+            now = (
+                "no definition of it is in force"
+                if held is None
+                else f"{held.event.identity} is in force, defined at LSN {held.lsn}"
             )
-        del self._in_force[event.check]
+            raise IllegalFact(
+                f"{event.identity} at LSN {entry.lsn}, a {type(event).__name__}, cites "
+                f"{entry.context}, but {now}"
+            )
+        same = held is not None and held.event.version == event.version
+        if isinstance(event, CheckRemoved):
+            if not same:
+                raise IllegalFact(f"{event.identity} removed at LSN {entry.lsn}, not in force")
+            del self._in_force[event.check]
+            return
+        if same:
+            raise IllegalFact(f"{event.identity} defined again at LSN {entry.lsn}, in force")
+        self._in_force[event.check] = Recorded(entry.lsn, event, context=entry.context)
 
     def snapshot(self) -> dict[str, Recorded[CheckDefined]]:
         """The definitions in force by name, in ascending order, so that one state has one

@@ -40,7 +40,7 @@ from tests.deliver_fakes import (
     transition,
     unowed,
 )
-from tests.uncollected import uncollected
+from tests.uncollected import steps_of
 
 OK = Alert.State.OK
 A, B = Labels.of({"host": "a"}), Labels.of({"host": "b"})
@@ -208,27 +208,10 @@ def test_an_audit_out_of_the_log_s_order_fails_the_deliverer() -> None:
     assert deliverer.state is Deliverer.State.FAILED
 
 
-@uncollected()
-def steps_of(deliverer: Deliverer) -> int:
+def poll_steps(deliverer: Deliverer) -> int:
     """The jumps and branches the interpreter takes in one poll."""
-    monitoring, count = sys.monitoring, 0
-    events = monitoring.events
-    kinds = (events.JUMP, events.BRANCH_LEFT, events.BRANCH_RIGHT)
-
-    def one_more(*_: object) -> None:
-        nonlocal count
-        count += 1
-
-    tool = monitoring.PROFILER_ID
-    monitoring.use_tool_id(tool, "a poll's steps")
-    try:
-        for kind in kinds:
-            monitoring.register_callback(tool, kind, one_more)
-        monitoring.set_events(tool, sum(kinds))
-        deliverer.poll()
-    finally:
-        monitoring.free_tool_id(tool)
-    return count
+    events = sys.monitoring.events
+    return steps_of(deliverer.poll, events.JUMP, events.BRANCH_LEFT, events.BRANCH_RIGHT)
 
 
 def _after(handed_on: int) -> Deliverer:
@@ -256,14 +239,14 @@ def test_a_poll_costs_what_it_hands_on_and_not_what_there_is(
     make: Callable[[int], Deliverer],
 ) -> None:
     # A poll that went over all there is, or was, would do so five times a second.
-    few = steps_of(make(200))
+    few = poll_steps(make(200))
     assert few > 0
-    assert steps_of(make(4_000)) <= 1.5 * few
+    assert poll_steps(make(4_000)) <= 1.5 * few
 
 
 def test_a_start_costs_as_much_as_the_audit_is_long() -> None:
     def steps(count: int) -> int:
-        return steps_of(over(ScriptedAuditSource([written(*history(count))]), MemorySink()))
+        return poll_steps(over(ScriptedAuditSource([written(*history(count))]), MemorySink()))
 
     assert steps(20_000) <= 11 * steps(2_000)
 

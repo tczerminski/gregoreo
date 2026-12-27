@@ -71,6 +71,7 @@ from gregoreo.ingest.application.deciding import (
 )
 from gregoreo.ingest.application.ports import EventLog, Log, ReadableLog, Segment
 from gregoreo.ingest.domain.defined_checks import DefinedChecks
+from gregoreo.ingest.domain.entities import Entities
 from gregoreo.ingest.domain.registry import RecordScratchpad, SeriesRegistry, UnknownSeries
 
 logger = logging.getLogger(__name__)
@@ -265,6 +266,7 @@ class TimeSeriesStore:
         for definition in wanted.values():
             check_of(definition)
         self._definitions = DefinedChecks()
+        self._entities = Entities({"check": self._definitions})
         self._quarantined: list[Quarantine] = []
         # Of those the checks', by identity: each recorded decision asks for its own (_inert).
         self._stopped: dict[str, Quarantine] = {}
@@ -778,6 +780,7 @@ class TimeSeriesStore:
             # The definitions too, so that every removal and definition replayed is held
             # to the one in force there (DefinedChecks.apply).
             self._definitions.restore(first.definitions)
+            self._entities.restore(first.newest_end)
         # docs/adr/0027. With a snapshot at LSN L, everything before L is
         # replayed only for what the snapshot doesn't hold: the registry,
         # projections that aren't checks, and checks it has no section for
@@ -884,7 +887,8 @@ class TimeSeriesStore:
             return
         # Which checks go and come, before the repairs: too many of them refuse the
         # start (TooManyChecks), and a refused start leaves the log as it found it.
-        changes = self._definitions.changes(wanted, self._clock())
+        now = self._clock()
+        changes = self._definitions.changes(wanted, now)
         # Nothing can refuse the log any more: now its repairs, before the
         # first write (the audit's catch-up below).
         writer.finish_recovery()
@@ -945,25 +949,20 @@ class TimeSeriesStore:
             self._dispatch(entry)
             self._audit([Audited(entry.lsn, applied)])
 
-        # docs/adr/0086. Each a record of its own, and an audit of its own: it closes and
-        # announces at its LSN, and a crash in between leaves a beginning of what the
-        # start writes, which the next start completes. A start with the checks in force
-        # writes none. Before what is owed is worked out, so the closings and
-        # announcements are owed in the same LSN order as the rest.
-        #
-        # A check added with subscribe is in no fact, so nothing here closes what it
-        # told receivers. It is a test tool; a check that must be closed is defined.
-        for fact, context in changes:
-            # `append` takes one kind of fact at a time. A definition cites nothing.
-            [written] = (
-                writer.append(fact)
-                if isinstance(fact, CheckDefined)
-                else writer.append(fact, context)
-            )
-            made = _change(written)
-            if isinstance(fact, CheckDefined):
-                _write_missing([fact.identity])
-            self._audit([Audited(written.lsn, fact)], made)
+        # docs/adr/0087. As many to a record as fit, in their order: a cut leaves whole
+        # records, and the next start writes the rest. Options were a record a fact (1,000
+        # checks: 1,000 syncs of the log, not 4) or this. One audit a record, over 65,535
+        # bytes several of the audit's own. Each fact decides as it is applied: after the last
+        # would be the same, as a start has one about a name, and takes a loop more. Before
+        # what is owed is worked out, so that is in LSN order. A check added with subscribe is
+        # in no fact, so nothing here closes what it told receivers: it is a test tool.
+        while changes:
+            fitting = writer.fits(changes)  # None: all, as in a slice
+            record = writer.append_bundle(changes[:fitting], now)
+            del changes[:fitting]
+            made = [decision for fact in record for decision in _change(fact)]
+            _write_missing(fact.event.identity for fact in record)
+            self._audit([self._fact(fact) for fact in record], made)
             decided += made
 
         # The missing fact (problems as facts, "Recovery"): a check replay
@@ -986,8 +985,8 @@ class TimeSeriesStore:
         # each start, and the audit takes nothing at an LSN it has passed. So a check that
         # raised as it came, its definition audited alone, and a cut: if it is well at the
         # next start, it owes an alert nobody is told of. Options were
-        # (a) all after the last definition: a cut in any of the writes between does that;
-        # (b) each right after its definition, one audit for the two: a cut before the
+        # (a) all after the last record: a cut in any of the writes between does that;
+        # (b) right after the record of its definition, one audit for all: a cut before the
         # quarantine leaves a definition not audited. The next start audits it to catch
         # up, and a second cut there, before the quarantine, does it again; or
         # (c) this: (b), and at the catch-up the quarantine before the audit. No cut
@@ -1320,6 +1319,7 @@ class TimeSeriesStore:
             # these (SeriesRegistry.restore_newest), as live holds it.
             newest_samples=self._registry.newest_samples(),
             definitions=self._definitions.snapshot(),
+            newest_end=self._entities.newest_end,
         )
 
     def report_delivered(self, reports: Sequence[ReportedDelivery]) -> list[tuple[int, Exception]]:
@@ -1627,7 +1627,7 @@ class TimeSeriesStore:
         if isinstance(entry.event, SeriesDropped) and entry.event.reason is DropReason.OPERATOR:
             known = self._registry.labels()
             return Audited(entry.lsn, entry.event, tuple(known[i] for i in entry.event.series_ids))
-        return Audited(entry.lsn, entry.event)
+        return Audited(entry.lsn, entry.event, context=entry.context)
 
     def _record[E: (CheckQuarantined, DeliveryFailed, DeliveryRestored)](self, event: E) -> None:
         """Write a problem fact, apply it to Problems, queue it for the other
@@ -2082,7 +2082,7 @@ class TimeSeriesStore:
                 # set live and on replay, since both come here.
                 _apply_to(_bystanders())
             case (CheckDefined() | CheckRemoved()) as event:
-                self._definitions.apply(Recorded(entry.lsn, event, context=entry.context))
+                self._entities.apply(Recorded(entry.lsn, event, context=entry.context))
                 self._problems.apply(entry)
                 # docs/adr/0085. Never to a check, as the problem facts above:
                 # it would ignore the fact and be touched, so drained, for

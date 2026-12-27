@@ -35,7 +35,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.verify import verify_log
 from tests import restart_tools
-from tests.definitions_kept import Fact, Kept
+from tests.definitions_kept import Fact, Kept, records
 from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 from tests.medium_tools import files
@@ -66,7 +66,11 @@ REACHED = {
         for alerts in ("an alert open", "none open")
     ),
     "a start of two facts that decide",
-    "a start cut after a fact",
+    "a start's record of 1",
+    "a start's record of 2",
+    "a start's record of more than 2",
+    "a start cut before its record",
+    "a start cut after its record",
     "a batch cut with its record whole",
     "a batch cut before it",
     "a roll",
@@ -155,7 +159,10 @@ class ChecksComeAndGo(RuleBasedStateMachine):
             if name not in config
         ]
         came = [
-            (CheckDefined.of(canonical(_check(name, threshold)), now), ())
+            (
+                CheckDefined.of(canonical(_check(name, threshold)), now),
+                (self.in_force[name][1],) if name in self.in_force else (),
+            )
             for name, threshold in sorted(config.items())
             if name not in self.in_force or self.in_force[name][0] != threshold
         ]
@@ -212,15 +219,22 @@ class ChecksComeAndGo(RuleBasedStateMachine):
         self._reach(f"a check {how}, {'an alert open' if had else 'none open'}")
 
     def _take_in(self, config: Config, *, cut: bool = False) -> None:
-        """The facts of a start with these checks, held to what it was to write: all of it, or
-        a beginning if it was cut."""
+        """The facts of a start with these checks, held to what it was to write: all of it, in
+        one record, or nothing if it was cut."""
         expected = self._expected(config)
         kept = Kept.of(self.medium)
         facts = [fact for fact in kept.facts if fact.lsn > self.read_to]
         written = [(fact.event, fact.context) for fact in facts]
-        assert written == (expected[: len(facts)] if cut else expected)
-        if cut and facts:
-            self._reach("a start cut after a fact")
+        if cut and expected:
+            self._reach(f"a start cut {'after' if facts else 'before'} its record")
+        assert written == (expected if facts or not cut else [])
+        lsns = [[fact.lsn for fact in told] for _, _, told in records(self.medium)]
+        assert [each for each in lsns if each[0] > self.read_to] == (
+            [[fact.lsn for fact in facts]] if facts else []
+        )
+        if facts:
+            size = len(facts) if len(facts) <= 2 else "more than 2"
+            self._reach(f"a start's record of {size}")
         # A start never rolls, so these are the segments it warmed the checks up from.
         hot = kept.heads[-2:][0]
         for fact in facts:
@@ -280,7 +294,8 @@ class ChecksComeAndGo(RuleBasedStateMachine):
         for value in values[:6]:
             self.append({host: value})
 
-    @rule(moves=_MOVES, write=st.integers(1, 6), torn=st.booleans())
+    # The first write is the batch's record, and the others come after it.
+    @rule(moves=_MOVES, write=st.just(1) | st.integers(1, 6), torn=st.booleans())
     def crash_in_a_batch(self, moves: dict[str, float], write: int, *, torn: bool) -> None:
         """The process is cut at a write of the batch, or of the roll after it."""
         batch = self._batch(moves)
@@ -330,12 +345,41 @@ class ChecksComeAndGo(RuleBasedStateMachine):
             self.append({"x": value})
         self.restart({**rest, WEAK: threshold})
 
-    @rule(config=_CONFIGS, then=_CONFIGS, same=st.booleans(), write=st.integers(1, 9))
-    def crash_in_a_start(self, config: Config, then: Config, write: int, *, same: bool) -> None:
+    @rule(versions=st.permutations(THRESHOLDS))
+    def out_and_changed(self, versions: list[float]) -> None:
+        """The weak check fires and then raises; the next start has another version. Then again,
+        and the next has none; and again with none, and no alert was open."""
+        rest = {name: held for name, held in self._config().items() if name != WEAK}
+        first, other, second, third = versions
+        for threshold, value, then in (
+            (first, 0.9, {WEAK: other}),
+            (second, 0.9, {}),
+            (third, 0.1, {}),
+        ):
+            # A version that met a sample it raises at would be out as it comes.
+            self.one_host_alone("x", [0.1] * 6)
+            self.restart({**rest, WEAK: threshold})
+            self.append({"x": value})
+            self.append({"x": POISON})
+            self.restart({**rest, **then})
+
+    # The first write is the start's record, and the others come after it.
+    @rule(
+        config=_CONFIGS,
+        then=_CONFIGS,
+        write=st.just(1) | st.integers(1, 9),
+        torn=st.booleans(),
+        same=st.booleans(),
+    )
+    def crash_in_a_start(
+        self, config: Config, then: Config, write: int, *, torn: bool, same: bool
+    ) -> None:
         """A start is cut at a write, and the next has the same checks or others."""
+        if config == self._config():  # it would write nothing, so there is nothing to cut
+            config = {} if config else {WEAK: 0.4}
         self._stop()
         self.clock.now += 1
-        self.medium.fail_after(write, torn=write % 2 == 0)
+        self.medium.fail_after(write, torn=torn)
         with contextlib.suppress(SimulatedCrash):
             self._opened(self.medium, config).close()
         self.medium = self.medium.crash()
@@ -343,8 +387,19 @@ class ChecksComeAndGo(RuleBasedStateMachine):
         self.clock.now += 1
         self._start(config if same else then)
 
+    @rule(config=_CONFIGS, then=_CONFIGS, moves=_MOVES, torn=st.booleans())
+    def crash_before_and_after_each_record(
+        self, config: Config, then: Config, moves: dict[str, float], *, torn: bool
+    ) -> None:
+        """Of a start and of a batch: at the write of the record, and at the one after it."""
+        for write in (1, 2):
+            self.crash_in_a_start(config, then, write, torn=torn, same=True)
+            self.crash_in_a_batch(moves, write, torn=torn)
+
+    # Once a segment is closed, or there would seldom be one to compact.
     @rule()
     def compact(self) -> None:
+        self._say_again()
         if compact_inline(self._live()) is not None:
             self._reach("a compaction")
 
@@ -352,9 +407,17 @@ class ChecksComeAndGo(RuleBasedStateMachine):
     def forget(self) -> None:
         """Every closed segment but the newest goes past the TTL. The hosts go on: each says
         its value again, so no series is dropped and no alert moves."""
-        self.clock.now += TTL
-        self.append({host: value for host, (value, _) in self.values.items()})
-        self._live().roll_and_retain()
+        if not self.in_force:  # then none would be older than the log
+            self.restart({WEAK: 0.4})
+        for _ in range(2):  # as the newest one stays whatever its age
+            self.clock.now += TTL
+            self._say_again()
+            self._live().roll_and_retain()
+
+    def _say_again(self) -> None:
+        """Enough batches of the values there are that the log rolls."""
+        for _ in range(4):
+            self.append({host: value for host, (value, _) in self.values.items()})
 
     # --- what holds after each -----------------------------------------------------------
 

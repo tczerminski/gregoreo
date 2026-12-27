@@ -1,5 +1,5 @@
 """A start writes what its config changes, a fact a check: the removals by name, then the
-definitions by name (docs/adr/0086). A definition is held for as long as it is in force.
+definitions by name, in one record as long as they fit (docs/adr/0086, docs/adr/0087). A definition is held for as long as it is in force.
 
 The definitions and their identities are written by hand (tests/check_facts.py). What the
 log and the audit hold is read back from their bytes by tests/definitions_kept.py.
@@ -33,6 +33,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
+from tests.bundle_bytes import FIRST
 from tests.check_facts import (
     AT,
     CPU_80,
@@ -46,13 +47,15 @@ from tests.check_facts import (
 )
 from tests.definitions_kept import Kept, cpu, up
 from tests.medium_tools import files, segment_start, segments, snapshot_of
-from tests.stores import holds, open_disk_store, open_test_store, quarantined_check
+from tests.stores import append_reported, holds, open_disk_store, open_test_store, quarantined_check
 from tests.test_retention import Clock
 
-# A record's header is 17 bytes, and before the definition there are 11: `UP` has 145 bytes,
-# each of the other two 156.
-UP_RECORD = 17 + 11 + 145
-CPU_RECORD = 17 + 11 + 156
+# A record's header is 17 bytes, and before its one definition there are 16: `UP` has 145
+# bytes, each of the other two 156. One that replaces another has a distance of 8 more.
+UP_RECORD = 17 + 16 + 145
+CPU_RECORD = 17 + 16 + 156
+# In a record the next fact begins where the one before it ends.
+CPU_FACT = 1 + 1 + 2 + 156
 
 SERIES = {"__name__": "up", "job": "node"}
 
@@ -92,7 +95,7 @@ def test_a_first_start_writes_the_definition_and_nothing_else(tmp_path: Path) ->
     defined = CheckDefined.of(UP, AT)
     assert _events(kept.events) == [defined]
     lsn = kept.facts[0].lsn
-    assert end == lsn + UP_RECORD
+    assert end == lsn - FIRST + UP_RECORD
     assert kept.audit == [CheckDefinedEntry(lsn, defined)]
 
 
@@ -116,9 +119,10 @@ def test_a_changed_check_is_defined_again_and_the_old_definition_stays_in_the_au
     assert _events(kept.facts) == [first, second]
     a, b = (entry.lsn for entry in kept.facts)
     assert b == a + CPU_RECORD
+    assert [entry.context for entry in kept.facts] == [(), (a,)]
     assert kept.audit == [
         CheckDefinedEntry(a, first),
-        CheckDefinedEntry(b, second),
+        CheckDefinedEntry(b, second, (a,)),
         CheckRemovedEntry(b, "cpu_high", CPU_90_IDENTITY.partition("@")[2], AT + 1),
     ]
     assert in_force == {"cpu_high": kept.facts[1]}
@@ -146,7 +150,7 @@ def test_two_checks_are_defined_in_the_order_of_their_names(*, turned: bool) -> 
     _started(medium, *([up(), cpu(90.0)] if turned else [cpu(90.0), up()]))
     kept = Kept.of(medium)
     assert _events(kept.facts) == [CheckDefined.of(CPU_90, AT), CheckDefined.of(UP, AT)]
-    assert kept.facts[1].lsn - kept.facts[0].lsn == CPU_RECORD
+    assert kept.facts[1].lsn - kept.facts[0].lsn == CPU_FACT
 
 
 def _named(name: str, threshold: float = 1.0) -> Check:
@@ -405,7 +409,7 @@ def _write(medium: Medium, *events: Any) -> None:
         list(log.recover()[1])
         log.finish_recovery()
         for event in events:
-            [entry] = log.append(event)
+            entry = append_reported(log, event)
             log.audit([Audited(entry.lsn, entry.event)])
     finally:
         log.close()
@@ -487,7 +491,7 @@ def test_a_snapshot_holds_the_definitions_in_force_with_their_first_lsn() -> Non
             more = len(segments(medium)) + 2
             _rolled(store, clock, partial(_has_segments, medium, more))
     [cpu_defined, up_defined] = Kept.of(medium).facts
-    assert up_defined.lsn == cpu_defined.lsn + CPU_RECORD  # each its own, of one start
+    assert up_defined.lsn == cpu_defined.lsn + CPU_FACT  # each its own, of one record
     first, *later = segments(medium)
     assert len(later) >= 6
     assert snapshot_of(medium, first).definitions == {}

@@ -46,6 +46,7 @@ from gregoreo.facts.domain.checks import (
     SeriesPhase,
     SeriesPhaseChanged,
 )
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.checks.phases import TRANSITIONS, PhaseEdge, Window
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.events import CompactionFailed
@@ -74,11 +75,11 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import SegmentReader, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
-from tests import check_removed_bytes
-from tests.check_facts import AT, UP, UP_DEFINED
+from tests.bundle_bytes import BUNDLE, definition_of, payload_of, removal_of
+from tests.check_facts import AT, HOT_60, HOT_65, NEW, NEW_IDENTITY, UP
 from tests.drawn_definitions import SOUND, Drawn, written
 from tests.hypothesis_profiles import examples
-from tests.stores import open_test_store, spy, writer_of
+from tests.stores import append_reported, open_test_store, spy, writer_of
 
 LOG = bytes(range(16))
 _U64 = 2**64
@@ -119,6 +120,8 @@ def closed_segment(steps: Iterable[Any]) -> list[tuple[int, int, bytes]]:
             # what is built here is the record's shape in a `.col`, not a deletion.
             at = len(m.content(segment_name(0)))
             forced.append((at, [(rtype, payload) for rtype, payload, _ in pack_fact(step)]))
+        elif isinstance(step, CheckDefined):
+            append_reported(log, step)
         else:
             log.append(step)
     log.close()
@@ -1509,38 +1512,50 @@ def test_a_segment_with_decisions_expands_and_skims_as_its_records_say(steps: li
     assert compacted.skim(col).events == expanded_answer(records)
 
 
-def test_a_compacted_segment_keeps_a_definition_verbatim() -> None:
-    from gregoreo.facts.domain.checks.definition import CheckDefined
+def test_a_compacted_segment_keeps_a_bundle_verbatim_with_its_causes() -> None:
+    # A cause is a distance back, so it holds only while every record keeps its LSN. The
+    # facts of the record have LSNs inside it, and their causes are in the segment too.
 
-    fact = CheckDefined.of(UP, AT)
-    records = closed_segment([[defined(0)], fact, [sample_events(0, 2, 2.5)]])
-    assert [(rtype, payload) for _, rtype, payload in records].count((29, UP_DEFINED)) == 1
+    name, version = NEW_IDENTITY.split("@")
+    steps = [
+        [defined(0)],
+        CheckDefined.of(HOT_60, AT),
+        CheckDefined.of(NEW, AT),
+        [sample_events(0, 2, 2.5)],
+    ]
+    before = closed_segment(steps)
+    hot, new = (lsn + 29 for lsn, rtype, _ in before if rtype == BUNDLE)
+    last, _, payload = before[-1]
+    lsn = last + HEADER_SIZE + len(payload)
+    first, second, third = lsn + 29, lsn + 178, lsn + 339
+    bundle = payload_of(
+        definition_of(UP),
+        definition_of(HOT_65, second - hot),
+        removal_of(third - new, check=name, version=version),
+    )
+    assert len(bundle) == 355
+    records = with_offsets(
+        [
+            *((rtype, payload) for _, rtype, payload in before),
+            (BUNDLE, bundle),
+            *(
+                (rtype, payload)
+                for _, rtype, payload in closed_segment([DeliveryRestored(AT)])[-1:]
+            ),
+        ]
+    )
+    assert (lsn, BUNDLE, bundle) in records
     col = _compacted(records)
     assert list(expand(col)) == records
     _, _, streams = sections(col)
     # A whole record's payload, not an entry of an EVENTS record.
-    assert stream_items(streams).count((UP_DEFINED, False)) == 1
-    [recorded] = [r for r in compacted.skim(col).events if r.event == fact]
-    assert (recorded.lsn, 29, UP_DEFINED) in records
-
-
-def test_a_compacted_segment_keeps_a_removal_verbatim_with_its_cause() -> None:
-    # Its cause is a distance back, so it holds only while every record keeps its LSN.
-    from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
-
-    before = closed_segment([[defined(0)], CheckDefined.of(UP, AT), [sample_events(0, 2, 2.5)]])
-    [definition] = [lsn for lsn, rtype, _ in before if rtype == 29]
-    last, _, payload = before[-1]
-    end = last + HEADER_SIZE + len(payload)
-    removal = check_removed_bytes.payload_of(end - definition)
-    records = with_offsets([*((rtype, payload) for _, rtype, payload in before), (30, removal)])
-    assert records[-1] == (end, 30, removal)
-    col = _compacted(records)
-    assert list(expand(col)) == records
-    _, _, streams = sections(col)
-    assert stream_items(streams).count((removal, False)) == 1
-    fact = CheckRemoved("up", "e1b2d5cd41b197ca", AT)
-    assert compacted.skim(col).events[-1] == Recorded(end, fact, context=(definition,))
+    assert stream_items(streams).count((bundle, False)) == 1
+    assert compacted.skim(col).events[-4:] == [
+        Recorded(first, CheckDefined.of(UP, AT)),
+        Recorded(second, CheckDefined.of(HOT_65, AT), context=(hot,)),
+        Recorded(third, CheckRemoved(name, version, AT), context=(new,)),
+        Recorded(lsn + HEADER_SIZE + 355, DeliveryRestored(AT)),
+    ]
 
 
 @settings(deadline=None, max_examples=examples(60))
@@ -1555,8 +1570,6 @@ def test_a_compacted_segment_keeps_a_removal_verbatim_with_its_cause() -> None:
 def test_a_segment_with_definitions_expands_and_skims_as_its_records_say(
     steps: list[Any], drawn: list[tuple[Drawn, int, int]]
 ) -> None:
-    from gregoreo.facts.domain.checks.definition import CheckDefined
-
     steps = _in_time_order(steps)
     for definition, at, place in drawn:
         steps.insert(place, CheckDefined.of(written(definition.members()), at))

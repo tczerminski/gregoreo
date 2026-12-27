@@ -424,8 +424,8 @@ series' labels, a TTL sweep as a count and an ID range), forced deletions,
 deliveries, scraping leader changes with the sample that caused each (its stored
 labels and value) and scrapers' configs.
 Written after the WAL, one synced
-record per write, before the caller hears; a crash in between is caught up
-at the next start. `store.audit()` reads it, in order (ADR
+record per write (several, if its entries are over 65,535 bytes), before the
+caller hears; a crash in between is caught up at the next start. `store.audit()` reads it, in order (ADR
 [0031](adr/0031-audit-log.md)).
 
 ## Operating it
@@ -439,7 +439,8 @@ unknown check type refuses the whole config and names the file.
 
 Only `ingest` runs what the config says, and it reads it at a start. It writes the
 removal of each check that the config no longer has to the log (`CheckRemoved`), and then
-the definition of each one that is not in force (`CheckDefined`). A start with the same
+the definition of each one that is not in force (`CheckDefined`), as many to a record as fit (ADR
+[0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)). A start with the same
 checks writes neither. `query` and `explain` take the
 definitions from there, not from the config (ADR
 [0085](adr/0085-a-checks-definition-is-a-fact.md),
@@ -619,8 +620,8 @@ delivery problem closes at the next accepted delivery, also in an idle store (AD
 A start reads only the hot tail ([Local recovery](#local-recovery));
 `verify` reads every retained segment, its records, its chain hash, each
 `.col`'s physical hash, the catalog, every snapshot (the checks' definitions in
-force, which it reads from the log, included), each removal of a check against the
-definition it cites, and with `--config`
+force, which it reads from the log, included), each removal or redefinition of a check
+against the definition it cites, and with `--config`
 each check's saved state in the newest snapshot (older snapshots' are
 framed by the codec and covered by the chain hash; without `--config` the
 newest's are only framed too, and the output says so), and changes
@@ -633,7 +634,7 @@ uv run python -m gregoreo verify --data data [--config config]
 
 | Code | Meaning |
 |---|---|
-| 0 | `verified N segments, LSN [START, END)` on stdout, followed without `--config` by `; check sections checked at the codec level only (no --config)`; then one line per removal of a check whose definition is beyond retention: `<identity> removed at LSN <n>: its definition at LSN <m> is beyond retention`; and with `--config`, one more line per check its replay quarantined: `<identity> quarantined at LSN <n>: <error type>: <message>` (a `DecisionMismatch` too: a check's problem, not damage) |
+| 0 | `verified N segments, LSN [START, END)` on stdout, followed without `--config` by `; check sections checked at the codec level only (no --config)`; then one line per removal or redefinition of a check whose cited definition is beyond retention: `<identity> removed at LSN <n>: its definition at LSN <m> is beyond retention`, or `<identity> defined at LSN <n>: the definition it replaced at LSN <m> is beyond retention`; and with `--config`, one more line per check its replay quarantined: `<identity> quarantined at LSN <n>: <error type>: <message>` (a `DecisionMismatch` too: a check's problem, not damage) |
 | 65 | any mismatch: one line on stderr naming the segment and the check. A data directory that kept its catalog but lost every segment is 65 too, as for `ingest` |
 | 75 | `EX_TEMPFAIL`: a busy `ingest` moved the log under every pass. Nothing was found damaged; run it again later |
 | 2 | unusable arguments: `--data` missing, not a directory, unreadable (a segment included), or holding no log yet (none of its files, or one caught mid-creation); a bad `--config` |

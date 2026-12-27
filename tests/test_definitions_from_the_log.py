@@ -128,7 +128,7 @@ def test_each_version_of_a_name_is_answered_by_its_own_identity() -> None:
     eighty = CPU_READ | {"threshold": 80.0}
     explorer = folded(
         defined(1, CPU_90),
-        defined(3, CPU_80),
+        defined(3, CPU_80, replaces=1),
     )
     assert explorer.definition(CPU_90_IDENTITY) == CPU_READ
     assert explorer.definition(CPU_80_IDENTITY) == eighty
@@ -241,7 +241,7 @@ CHANGED_WHILE_OPEN = "alert-hot-a.html"
 def test_a_change_is_at_the_last_sample_before_it(
     rendered: dict[str, str],
 ) -> None:
-    """By hand: `written` defines `hot` with 0.8 (LSN 1852) after the sample at T0 + 90 s."""
+    """By hand: `written` defines `hot` with 0.8 (LSN 1846) after the sample at T0 + 90 s."""
     page = tree(rendered[CHANGED_WHILE_OPEN])
     bands = [
         "".join(title.children).split(" · ", 1)[1]
@@ -252,8 +252,8 @@ def test_a_change_is_at_the_last_sample_before_it(
     assert (
         bands
         == [
-            f"LSN 891 to 1852 · data clock, {day}16:00:15Z to {day}16:01:30Z",
-            f"LSN 1852 to 2558 · data clock, {day}16:01:30Z to {day}16:02:00Z",
+            f"LSN 856 to 1846 · data clock, {day}16:00:15Z to {day}16:01:30Z",
+            f"LSN 1846 to 2536 · data clock, {day}16:01:30Z to {day}16:02:00Z",
         ]
         * 2
     )
@@ -270,7 +270,7 @@ def test_a_change_is_at_the_last_sample_before_it(
 def test_a_resolving_diagram_is_drawn_by_the_rule_that_closed_the_alert(
     rendered: dict[str, str],
 ) -> None:
-    """By hand, from the samples `written` gives and the closing in the audit's facts: LSN 2558,
+    """By hand, from the samples `written` gives and the closing in the audit's facts: LSN 2536,
     by the 0.2 at T0 + 120 s, under 0.8. The 0.85 before it is above that."""
     layouts = tree(rendered[CHANGED_WHILE_OPEN]).having("data-edge", "resolve")
     assert len(layouts) == 2
@@ -283,7 +283,7 @@ def test_a_resolving_diagram_is_drawn_by_the_rule_that_closed_the_alert(
             for column in svg.having("data-value")
         ] == [
             ("1764000105000", "0.85", "FIRE", ".", None),
-            ("1764000120000", "0.2", "OK", "○", "2558"),
+            ("1764000120000", "0.2", "OK", "○", "2536"),
             ("1764000135000", "0.2", "OK", ".", None),
             ("1764000150000", "0.2", "OK", ".", None),
         ]

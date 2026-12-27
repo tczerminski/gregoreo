@@ -17,6 +17,7 @@ from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.bundle_bytes import BUNDLE, Told, told_by
 from tests.medium_tools import segment_start, segments
 from tests.stores import copied, holds, locked_reader
 
@@ -72,19 +73,19 @@ class Kept:
 
     @property
     def said(self) -> list[tuple[int, DomainEvent]]:
-        """`facts` without the LSN each removal cites, to compare with the audit's."""
+        """`facts` without the LSNs they cite, to compare with the audit's."""
         return [(entry.lsn, entry.event) for entry in self.facts]
 
     @property
     def audited(self) -> list[tuple[int, DomainEvent]]:
-        """The same facts as the audit has them, of the whole life of the log. The audit
-        does not keep what a removal cites. A version that another took the place of is no
+        """The same facts as the audit has them, of the whole life of the log. Without what
+        they cite: the audit keeps it of a definition alone. A version that another took the place of is no
         fact of its own: `ended` has those."""
         found: list[tuple[int, DomainEvent]] = []
         definitions = {entry.lsn for entry in self.audit if isinstance(entry, CheckDefinedEntry)}
         for entry in self.audit:
             match entry:
-                case CheckDefinedEntry(lsn, defined):
+                case CheckDefinedEntry(lsn, defined, _):
                     found.append((lsn, defined))
                 case CheckRemovedEntry(lsn, check, version, at) if lsn not in definitions:
                     found.append((lsn, CheckRemoved(check, version, at)))
@@ -108,13 +109,19 @@ class Kept:
         return in_force(self.facts, self.first.definitions)
 
     @property
+    def newest_end(self) -> int:
+        """The LSN of the last removal, by the log alone; 0 if there never was one."""
+        removals = [entry.lsn for entry in self.facts if holds(entry, CheckRemoved)]
+        return max(removals, default=self.first.newest_end)
+
+    @property
     def in_force_by_audit(self) -> InForce:
-        """By the audit alone, which has every definition's LSN."""
+        """By the audit alone, which has every definition's LSN and the one it replaced."""
         held: InForce = {}
         for entry in self.audit:
             match entry:
-                case CheckDefinedEntry(lsn, defined):
-                    held[defined.check] = Recorded(lsn, defined)
+                case CheckDefinedEntry(lsn, defined, context):
+                    held[defined.check] = Recorded(lsn, defined, context=context)
                 case CheckRemovedEntry(_, check, version, _):
                     if check in held and held[check].event.version == version:
                         del held[check]
@@ -123,12 +130,34 @@ class Kept:
         return dict(sorted(held.items()))
 
 
+def records(medium: MemoryMedium | DiskMedium) -> list[tuple[int, int, list[Told]]]:
+    """The BUNDLE records of the log's `.seg` files, each as its LSN, its AT and its facts, by
+    the layout written in tests/bundle_bytes.py."""
+    found = []
+    for name in sorted(segments(medium)):
+        if not name.endswith(".seg"):
+            continue
+        file = medium.open(name, segment_start(name))
+        try:
+            for lsn, kind, payload in file.recover():
+                if kind == BUNDLE:
+                    told = told_by(lsn, payload)
+                    assert told is not None
+                    found.append((lsn, *told))
+        finally:
+            file.close()
+    return found
+
+
 def in_force(facts: Iterable[Fact], held: InForce | None = None) -> InForce:
-    """By name, in ascending order. A removal that ends anything but what is in force, by its
-    version and by the LSN it cites, is a fault of the log and fails here."""
+    """By name, in ascending order, each as a snapshot has it: whole, with what it
+    replaced. A fact that cites anything but what is in force, or a removal of another version, is a fault
+    of the log and fails here."""
     held = dict(held or {})
     for entry in facts:
         if holds(entry, CheckDefined):
+            replaced = held.get(entry.event.check)
+            assert entry.context == (() if replaced is None else (replaced.lsn,))
             held[entry.event.check] = entry
         elif holds(entry, CheckRemoved):
             ended = held.pop(entry.event.check)

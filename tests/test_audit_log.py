@@ -95,13 +95,21 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import audit_entries as ae
 from tests import restart_tools
 from tests.audit_entries import delivered, delivery
-from tests.check_defined_bytes import entry_of, payload_of
-from tests.check_facts import AT, OTHER_SEMANTICS, UP, UP_DEFINED, UP_REMOVED_ENTRY
+from tests.bundle_bytes import entry_of, stored_of
+from tests.check_facts import (
+    AT,
+    OTHER_SEMANTICS,
+    UP,
+    UP_07,
+    UP_07_REPLACING,
+    UP_DEFINED,
+    UP_REMOVED_ENTRY,
+)
 from tests.definitions_kept import Kept
 from tests.delivering import report_all
 from tests.drawn_definitions import up_with
 from tests.faults import for_each_failure
-from tests.stores import definitions, events_from, forget, log_of, whole_records
+from tests.stores import append_reported, definitions, events_from, forget, log_of, whole_records
 from tests.test_drop_series import host, store_on
 from tests.test_event_log import FAILED, QUARANTINED, RESTORED
 from tests.test_retention import Clock
@@ -2009,6 +2017,24 @@ def test_a_definition_is_audited_with_its_bytes() -> None:
     assert decode_body(14, UP_DEFINED, 4096) == entry
 
 
+def test_a_replacing_definition_is_audited_with_what_it_replaced() -> None:
+    fact = CheckDefined.of(UP_07, AT)
+    entry = encode_entry(Audited(900, fact, context=(500,)))
+    assert entry == CheckDefinedEntry(900, fact, (500,))
+    assert encode_body(entry) == UP_07_REPLACING
+    assert write_records([entry]) == [b"\0" + entry_of(900, UP_07_REPLACING)]
+    assert decode_body(14, UP_07_REPLACING, 900) == entry
+
+
+@pytest.mark.parametrize("cited", [(4096,), (4097,), (1, 2), (-1,)])
+def test_a_definition_that_cites_no_earlier_lsn_is_not_audited(cited: tuple[int, ...]) -> None:
+    # Before a byte of the write: the entry before it does not go in alone.
+    fact = CheckDefined.of(UP_07, AT)
+    sound = encode_entry(Audited(500, CheckDefined.of(UP, AT)))
+    with pytest.raises(ValueError, match="can't be encoded"):
+        write_records([sound, encode_entry(Audited(4096, fact, context=cited))])
+
+
 def test_a_removal_is_audited_with_its_time() -> None:
 
     # The entry a config's closing has, whose time is that config's. The cause is not in it.
@@ -2067,9 +2093,9 @@ def test_two_closings_derived_in_one_start_have_each_the_time_of_its_own_config(
     )
 
 
-@pytest.mark.parametrize("version", [2, 3, 4, 6])
+@pytest.mark.parametrize("version", [2, 3, 4, 5, 7])
 def test_an_audit_of_another_format_is_refused_by_its_number(version: int) -> None:
-    # Nobody reads a 4 as a 5 that happens to hold no config: refused, as found.
+    # Nobody reads a 5 as a 6 whose definitions replaced nothing: refused, as found.
     m = MemoryMedium()
     with restart_tools.open_restarted_store(m, [_hot()]) as s:
         s.append(host("a"), 1, 99.0)
@@ -2090,8 +2116,8 @@ def _log_with_definitions() -> tuple[MemoryMedium, list[Recorded[DomainEvent]]]:
     log.finish_recovery()
     recorded: list[Recorded[DomainEvent]] = []
     for definition in (UP, OTHER_SEMANTICS):
-        [one] = log.append(CheckDefined.of(definition, AT))
-        log.audit([Audited(one.lsn, one.event)])
+        one = append_reported(log, CheckDefined.of(definition, AT), *(r.lsn for r in recorded))
+        log.audit([Audited(one.lsn, one.event, context=one.context)])
         recorded.append(one)
     log.close()
     return m, recorded
@@ -2109,7 +2135,7 @@ def test_a_log_holding_definitions_recovers_with_their_audit_entries() -> None:
         assert all(isinstance(entry, CheckDefinedEntry) for entry in entries)
         assert [(entry.lsn, encode_body(entry)) for entry in entries] == [
             (recorded[0].lsn, UP_DEFINED),
-            (recorded[1].lsn, payload_of(OTHER_SEMANTICS)),
+            (recorded[1].lsn, stored_of(OTHER_SEMANTICS, AT, recorded[0].lsn)),
         ]
         assert again.audited_to() == recorded[-1].lsn
     finally:
@@ -2121,7 +2147,7 @@ def test_an_audit_with_a_definition_of_no_semantics_refuses_the_start() -> None:
     m, recorded = _log_with_definitions()
     entries = m.content(AUDIT)
     last = whole_records(m, AUDIT)[-1]
-    body = payload_of(up_with(semantics=b"0"))
+    body = stored_of(up_with(semantics=b"0"))
     entries[-1] = (last[0], RecordType.AUDIT, b"\0" + entry_of(recorded[1].lsn, body))
     m.replace(AUDIT, entries)
     restart_tools.refuses(m, "semantics", checks=[])

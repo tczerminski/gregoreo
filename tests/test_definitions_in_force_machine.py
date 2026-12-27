@@ -119,12 +119,17 @@ class DefinitionsMachine(RuleBasedStateMachine):
     def lie(self, data: st.DataObject) -> None:
         """In a copy, a snapshot after one more fact; the log itself goes on."""
         medium, live = copied(self.medium), InForce()
-        live.held = dict(self.live.held)
+        live.held, live.newest_end = dict(self.live.held), self.live.newest_end
         log = recovered(medium, 1)
         append_fact(log, live, DeliveryRestored(self.at + 1))
-        lies = {name: said for name, lie in LIES.items() if (said := lie(live.said()))}
+        truth, end = live.said(), live.newest_end
+        lies = {name: (said, end) for name, lie in LIES.items() if (said := lie(truth))}
+        lies |= {"a newest end one byte higher": (truth, end + 1)}
+        if end:
+            lies |= {"no newest end": (truth, 0)}
         name = data.draw(st.sampled_from(sorted(lies)))
-        assert log.roll(partial(snapshot_at, said=lies[name]))
+        said, newest_end = lies[name]
+        assert log.roll(partial(snapshot_at, said=said, newest_end=newest_end))
         log.close()
         event(f"a lie: {name}")
         for full_read in (False, True):
@@ -140,6 +145,10 @@ class DefinitionsMachine(RuleBasedStateMachine):
         assert files(self.medium) == before
         oldest, *closed = [s.start for s in self.log.segments()]
         lsns = [held.lsn for held in said.values()]
+        if any(held.context for held in said.values()):
+            event("a definition in force that replaced one")
+        if 0 < self.live.newest_end < oldest:
+            event("the last removal is older than the log")
         if len(lsns) > 1:
             event("two definitions in force or more")
         if any(held.event.definition == FOREIGN for held in said.values()):

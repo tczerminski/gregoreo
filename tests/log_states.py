@@ -20,6 +20,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.audit import Audited
+from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -28,6 +29,7 @@ from gregoreo.facts.infrastructure.segments import segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
+from tests.check_facts import AT, UP
 from tests.log_tools import CPU, MEM, segment_records
 from tests.medium_tools import PortSpy, files, segment_start, segments
 from tests.stores import copied
@@ -145,6 +147,7 @@ def sample(t: int) -> Any:
 WRITES = [
     Write("append_encoded", lambda log: list(log.append_encoded([sample(9)]))),
     Write("append", lambda log: log.append(DROP)),
+    Write("append_bundle", lambda log: log.append_bundle([(CheckDefined.of(UP, AT), ())], AT)),
     Write("append", lambda log: log.append(RetentionForced(0, starts()[1], "ttl", 0))),
     Write("append", lambda log: log.append(_fact()), _sealed),
     Write("audit", lambda log: log.audit([Audited(starts()[-1] + 1, DROP)]), _dropped),
@@ -212,7 +215,7 @@ KNOWN: dict[str, tuple[Callable[[LogWriter], object], Callable[[], object]]] = {
     "replay_starts": (lambda log: log.replay_starts(), lambda: starts()[-2:]),
 }
 LIFECYCLE = {"recover", "finish_recovery", "close"}
-FREE = {"encode", "check_fits"}  # static: no log, so no state
+FREE = {"encode", "check_fits", "fits"}  # static: no log, so no state
 
 
 # --- how a state is reached ---------------------------------------------------------

@@ -420,7 +420,8 @@ def _snapshot(**kw: Any) -> Snapshot:
     fields: dict[str, Any] = dict(
         lsn=4096,
         checks={_A.identity: b"\x01\x02", _B.identity: b""},
-        definitions={"a": Recorded(90, _A), "b": Recorded(95, _B)},
+        definitions={"a": Recorded(90, _A), "b": Recorded(95, _B, context=(40,))},
+        newest_end=70,
         owed=(
             CheckClosing("gone", "v0", 50),
             _transition("a", "v1", 1, 100, FIRING),
@@ -452,22 +453,21 @@ def _empty() -> Snapshot:
 
 
 @pytest.mark.parametrize(
-    "snapshot",
+    "changed",
     [
-        _snapshot(),
-        _empty(),
-        _snapshot(owed=()),
+        {},
+        dict(owed=()),
         # No scrapers' config, with the leaders of the last one: kept, so
         # setting it again starts from them (docs/adr/0034).
-        _snapshot(scrapers_config=None),
-        _snapshot(scraping_leaders={}),
+        dict(scrapers_config=None),
+        dict(scraping_leaders={}),
         # The open problems (problems as facts): none, a quarantine without a
         # cause, a failing delivery of an alert (a group, the empty one).
-        _snapshot(problems=()),
-        _snapshot(problems=(Recorded(3000, dataclasses.replace(_QUARANTINED, cause=None)),)),
-        _snapshot(problems=(Recorded(1, dataclasses.replace(_FAILED, group=Labels.of({}))),)),
+        dict(problems=()),
+        dict(problems=(Recorded(3000, dataclasses.replace(_QUARANTINED, cause=None)),)),
+        dict(problems=(Recorded(1, dataclasses.replace(_FAILED, group=Labels.of({}))),)),
         # A quarantine with a second fact failing earlier (an L' recovery wrote).
-        _snapshot(
+        dict(
             problems=(
                 Recorded(3000, _QUARANTINED),
                 Recorded(3100, dataclasses.replace(_QUARANTINED, failed_lsn=5, cause=None)),
@@ -475,7 +475,15 @@ def _empty() -> Snapshot:
         ),
     ],
 )
-def test_snapshot_round_trips(snapshot: Snapshot) -> None:
+def test_snapshot_round_trips(changed: dict[str, Any]) -> None:
+    _round_trips(_snapshot(**changed))
+
+
+def test_an_empty_snapshot_round_trips() -> None:
+    _round_trips(_empty())
+
+
+def _round_trips(snapshot: Snapshot) -> None:
     payloads = snapshot_codec.encode(snapshot)
     assert all(0 < len(p) <= MAX_PAYLOAD_SIZE for p in payloads)
     assert snapshot_codec.decode(payloads) == snapshot
@@ -575,9 +583,10 @@ _LABELS_NONE = _ZERO
 
 
 _NO_SCRAPERS = b"\x00"
+_NO_DEFINITIONS = bytes(8 + 4)  # no newest end and a count of none
 
 
-def _stream(body: bytes, version: int = 9) -> list[bytes]:
+def _stream(body: bytes, version: int = 10) -> list[bytes]:
     return [struct.pack("<BQI", version, len(body), zlib.crc32(body)) + body]
 
 
@@ -592,7 +601,7 @@ def _body(
     problems: bytes = _ZERO,
     pos: bytes = _POS,
     manifest: bytes = _ZERO,
-    definitions: bytes = _ZERO,
+    definitions: bytes = _NO_DEFINITIONS,
 ) -> bytes:
     return (
         pos
@@ -631,13 +640,15 @@ def test_a_snapshot_of_the_format_before_scraping_leaders_is_refused() -> None:
     # No legacy formats (the project's rule): version 1 had no scrapers' section, and
     # is refused by its number, not misread as a body cut short.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 1"):
-        snapshot_codec.decode(_stream(_body()[: -len(_NO_SCRAPERS + _ZERO * 4)], version=1))
+        snapshot_codec.decode(
+            _stream(_body()[: -len(_NO_SCRAPERS + _ZERO * 3 + _NO_DEFINITIONS)], version=1)
+        )
 
 
 def test_a_snapshot_of_the_format_before_problems_is_refused() -> None:
     # Version 2 had no problems section: refused by its number, as version 1.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 2"):
-        snapshot_codec.decode(_stream(_body()[: -len(_ZERO * 3)], version=2))
+        snapshot_codec.decode(_stream(_body()[: -len(_ZERO * 2 + _NO_DEFINITIONS)], version=2))
 
 
 def test_the_crafted_empty_body_is_a_valid_snapshot() -> None:
@@ -902,7 +913,8 @@ def test_a_quarantine_s_second_fact_failing_earlier_is_valid() -> None:
 @pytest.mark.parametrize(
     ("problems", "match"),
     [
-        (_n(1), "truncated snapshot"),
+        # One more than there are: the empty sections after it are read as its first bytes.
+        (_n(1), "unknown problem record type 0"),
         (_n(1, _problem(20, _q())[:-1]), "truncated snapshot"),
         # A byte past the problem: the next section, the manifest, reads it as
         # the start of its count (bytes after the last section: a case above).
@@ -911,8 +923,8 @@ def test_a_quarantine_s_second_fact_failing_earlier_is_valid() -> None:
         (_n(1, _problem(20, _q(), payload=b"\x00" * 16 + b"\x02")), "quarantine cause flag"),
         # A closing fact never opens a problem; nor does any other record.
         (_n(1, _problem(20, _q(), rtype=RecordType.DELIVERY_RESTORED)), "unknown problem"),
-        (_n(1, _problem(20, _q(), rtype=RecordType.CHECK_REMOVED)), "unknown problem"),
-        (_n(2, _problem(30, _q("b@1"))), "truncated"),
+        (_n(1, _problem(20, _q(), rtype=RecordType.EVENTS)), "unknown problem"),
+        (_n(2, _problem(30, _q("b@1"))), "unknown problem record type 0"),
         (_n(2, _problem(30, _q("b@1")), _problem(20, _q())), "problems not sorted"),
         (_n(2, _problem(20, _q("b@1")), _problem(20, _q())), "problems not sorted"),
         # One open problem per kind and subject, as the projection holds them.
@@ -1226,17 +1238,36 @@ def test_a_snapshot_of_version_7_is_refused_by_its_number() -> None:
 
 def test_a_snapshot_of_version_8_is_refused_by_its_number() -> None:
     # Version 8 said which checks run by a list after its LSN, and had the definitions by
-    # identity: refused by its number, not misread. As it was, and shaped as version 9.
+    # identity: refused by its number, not misread. As it was, and shaped as this one.
     was = struct.pack("<q", 6) + b"\x01" + _str("sha") + struct.pack("<q", 0) + _n(1, _str("a@1"))
     for body in (was + _body(pos=b""), _body()):
         with pytest.raises(WALCorrupted, match="unknown snapshot version 8"):
             snapshot_codec.decode(_stream(body, version=8))
 
 
+def test_a_snapshot_of_version_9_is_refused_by_its_number() -> None:
+    # Version 9 had no newest end before its definitions: refused by its number, not misread as
+    # one with a definition's bytes. As it was, and shaped as this one.
+    for body in (_body(definitions=_ZERO), _body()):
+        with pytest.raises(WALCorrupted, match="unknown snapshot version 9"):
+            snapshot_codec.decode(_stream(body, version=9))
+
+
+@pytest.mark.parametrize("version", [9, 11])
+def test_another_version_is_told_by_its_number_whatever_follows_it(version: int) -> None:
+    # What follows the number is that version's own: a length or a CRC that is wrong by this
+    # one's layout is no damage. Told so, it would send an operator to look for a bad disk.
+    [stream] = _stream(_body(), version=version)
+    _, length, crc = struct.unpack_from("<BQI", stream)
+    for head in ((version, length + 1, crc), (version, length, crc ^ 1)):
+        with pytest.raises(WALCorrupted, match=f"unknown snapshot version {version}$"):
+            snapshot_codec.decode([struct.pack("<BQI", *head) + _body()])
+
+
 def test_decode_refuses_version_3() -> None:
     # Version 3 had no newest samples and no manifest: refused by its number.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 3"):
-        snapshot_codec.decode(_stream(_body()[: -len(_ZERO * 2)], version=3))
+        snapshot_codec.decode(_stream(_body()[: -len(_ZERO + _NO_DEFINITIONS)], version=3))
 
 
 def test_decode_refuses_version_4() -> None:

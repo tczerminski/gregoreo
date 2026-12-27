@@ -69,13 +69,20 @@ V1, V2, V3 = version_of(), version_of(threshold=0.8), version_of(threshold=0.7)
 CPU_V1, CPU_V2 = f"cpu@{V1}", f"cpu@{V2}"
 
 
-def running(lsn: int, check: str = "cpu", threshold: float = 0.9) -> CheckDefinedEntry:
-    """`check` runs with this threshold from here on."""
-    return defined(lsn, rule(check, threshold), 1_000 + lsn)
+def running(
+    lsn: int, check: str = "cpu", threshold: float = 0.9, *, replaces: int | None = None
+) -> CheckDefinedEntry:
+    """`check` runs with this threshold from here on, in place of the definition at LSN
+    `replaces` if there was one."""
+    return defined(lsn, rule(check, threshold), 1_000 + lsn, replaces=replaces)
 
 
-def defined(lsn: int, definition: bytes = UP, at: int = AT) -> CheckDefinedEntry:
-    return CheckDefinedEntry(lsn, CheckDefined.of(definition, at))
+def defined(
+    lsn: int, definition: bytes = UP, at: int = AT, *, replaces: int | None = None
+) -> CheckDefinedEntry:
+    """Only one that replaces another may have a closing at its LSN."""
+    context = () if replaces is None else (replaces,)
+    return CheckDefinedEntry(lsn, CheckDefined.of(definition, at), context)
 
 
 def firing(

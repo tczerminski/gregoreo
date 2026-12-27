@@ -1,5 +1,5 @@
-"""What thousands of checks cost a start: a record and an audit write for each fact, and bytes
-in proportion (docs/adr/0086). Counted, not timed: bytes and calls are the same on any machine.
+"""What thousands of checks cost a start: a record and an audit write for as many facts as one
+record holds, and bytes in proportion (docs/adr/0086). Counted, not timed: bytes and calls are the same on any machine.
 
 A record that named every check, written at each change, would cost the square of them.
 """
@@ -21,16 +21,41 @@ from tests.stores import open_test_store
 
 AT = 1_765_000_000_000
 SMALL, LARGE = 500, 2_000
-# Of a record: 17 bytes of header, 1 of signature, 8 of time and 2 of length, then the
-# definition. Of a removal: the header, the signature, the distance to the definition, the
-# time, and the name and the version with their lengths.
-DEFINED = 17 + 1 + 8 + 2
-REMOVED = 17 + 1 + 8 + 8 + (2 + 5) + (2 + 16)
+# A record: 17 bytes of header, 8 of time and 4 of count, then its facts, each 1 of kind and 1
+# of signature. Of a definition 2 of length and the definition; of one that replaces another
+# the distance to that one too. Of a removal the distance to the definition, and the name and
+# the version with their lengths.
+RECORD = 17 + 12
+DEFINED = 2 + 2
+REDEFINED = DEFINED + 8
+REMOVED = 2 + 8 + (2 + 5) + (2 + 16)
+# A record of the audit: the same header and a flag, then its entries, each 8 of LSN, 1 of kind
+# and 4 of length, then 1 of signature, 8 of time and 2 of length before a definition, and the
+# LSN it cites. A check that is gone, by a removal or by another definition: the name and the
+# version with their lengths, and the time.
+AUDITED = 17 + 1
+DEFINED_ENTRY = 13 + 11
+GONE_ENTRY = 13 + (2 + 5) + (2 + 16) + 8
+REDEFINED_ENTRY = DEFINED_ENTRY + 8 + GONE_ENTRY
 
 
 def _checks(count: int, threshold: float) -> list[Check]:
     """Names of one length, so each fact of a kind has one size."""
     return [Check(f"c{n:04}", {"job": "api"}, threshold) for n in range(count)]
+
+
+def _in_each(count: int, fact: int) -> list[int]:
+    """How many of `count` facts of so many bytes each record holds."""
+    most = (65_536 - 12) // fact
+    return [min(most, count - at) for at in range(0, count, most)]
+
+
+def _grown(count: int, fact: int, entry: int) -> tuple[int, int]:
+    """The bytes that `count` such facts take in the log, and their entries in the audit, whose
+    records hold 65,535 bytes of a write each."""
+    each = _in_each(count, fact)
+    parts = sum(-(-n * entry // 65_535) for n in each)
+    return len(each) * RECORD + count * fact, parts * AUDITED + count * entry
 
 
 def _sizes(medium: MemoryMedium) -> tuple[int, int]:
@@ -61,20 +86,34 @@ def _lapse(count: int) -> list[tuple[int, int]]:
 
 
 def test_a_start_writes_bytes_in_proportion_to_the_facts() -> None:
-    definition = len(canonical(_checks(1, 0.5)[0]))
-    small, large = _lapse(SMALL), _lapse(LARGE)
-    for count, grown in ((SMALL, small), (LARGE, large)):
-        facts = [count, 0, count, 1, 1, count - 1]
-        sizes = [DEFINED + definition] * 4 + [REMOVED] * 2
-        assert [log for log, _ in grown] == [n * size for n, size in zip(facts, sizes, strict=True)]
-    # One check among the many costs what it costs among the few, in the audit too.
-    assert small[3:5] == large[3:5]
-    for (_, few), (_, many) in zip(small[:3], large[:3], strict=True):
-        assert many * SMALL == few * LARGE
+    size = len(canonical(_checks(1, 0.5)[0]))
+    assert size == 144
+    defined = DEFINED + size, DEFINED_ENTRY + size
+    redefined = REDEFINED + size, REDEFINED_ENTRY + size
+    removed = REMOVED, GONE_ENTRY
+    # 65,524 bytes hold 442 of 148 bytes, 420 of 156 and 1,872 of 35.
+    assert [len(_in_each(LARGE, fact)) for fact, _ in (defined, redefined, removed)] == [5, 5, 2]
+    for count in (SMALL, LARGE):
+        assert _lapse(count) == [
+            _grown(count, *defined),
+            (0, 0),
+            _grown(count, *redefined),
+            # One check among the many costs what it costs among the few.
+            _grown(1, *redefined),
+            _grown(1, *removed),
+            _grown(count - 1, *removed),
+        ]
 
 
-@pytest.mark.parametrize("count", [50, 200])
-def test_a_start_writes_and_syncs_once_in_each_file_for_a_fact(tmp_path: Path, count: int) -> None:
+@pytest.mark.parametrize(
+    ("count", "log", "audit"),
+    # 1,000 definitions of 148 bytes: 442, 442 and 116 in a record. The audit has 168 bytes of
+    # each: 74,256 of the first two, a record more than one, and 19,488 of the last.
+    [(50, 1, 1), (200, 1, 1), (1_000, 3, 5)],
+)
+def test_a_start_writes_and_syncs_once_in_each_file_for_a_record(
+    tmp_path: Path, count: int, log: int, audit: int
+) -> None:
     seed = tmp_path / "seed"
     seed.mkdir()
     with DiskMedium(seed, base_of) as medium:
@@ -93,5 +132,6 @@ def test_a_start_writes_and_syncs_once_in_each_file_for_a_fact(tmp_path: Path, c
     _, *removed = calls("removed", root, [])
     assert same == none
     assert [made - idle for made, idle in zip(one, none, strict=True)] == [2, 2]
-    for many in (defined, removed):
-        assert [made - idle for made, idle in zip(many, none, strict=True)] == [2 * count] * 2
+    assert [made - idle for made, idle in zip(defined, none, strict=True)] == [log + audit] * 2
+    # 1,000 removals of 35 bytes are one record, and their entries 46,000 bytes.
+    assert [made - idle for made, idle in zip(removed, none, strict=True)] == [2, 2]

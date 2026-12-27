@@ -11,6 +11,35 @@ UP = (
     b'"resolve_debounce":null,"semantics":1,"threshold":0.5,"type":"threshold"}'
 )
 UP_IDENTITY = "up@e1b2d5cd41b197ca"
+UP_07 = (  # 145 bytes too
+    b'{"debounce":null,"matcher":{"__name__":"up"},"max_gap":null,"name":"up",'
+    b'"resolve_debounce":null,"semantics":1,"threshold":0.7,"type":"threshold"}'
+)
+UP_07_IDENTITY = "up@9ade02251a2fff72"
+
+# 149 bytes each: one check in three versions.
+HOT_60 = (
+    b'{"debounce":null,"matcher":{"__name__":"temp"},"max_gap":null,"name":"hot",'
+    b'"resolve_debounce":null,"semantics":1,"threshold":60.0,"type":"threshold"}'
+)
+HOT_60_IDENTITY = "hot@d5917603778777ea"
+HOT_65 = (
+    b'{"debounce":null,"matcher":{"__name__":"temp"},"max_gap":null,"name":"hot",'
+    b'"resolve_debounce":null,"semantics":1,"threshold":65.0,"type":"threshold"}'
+)
+HOT_65_IDENTITY = "hot@374e3ad5ebd88144"
+HOT_70 = (
+    b'{"debounce":null,"matcher":{"__name__":"temp"},"max_gap":null,"name":"hot",'
+    b'"resolve_debounce":null,"semantics":1,"threshold":70.0,"type":"threshold"}'
+)
+HOT_70_IDENTITY = "hot@8b45e6bb84fe1ea6"
+
+# 148 bytes.
+NEW = (
+    b'{"debounce":null,"matcher":{"__name__":"temp"},"max_gap":null,"name":"new",'
+    b'"resolve_debounce":null,"semantics":1,"threshold":1.0,"type":"threshold"}'
+)
+NEW_IDENTITY = "new@48bcbc1c83bafadc"
 
 # 156 bytes each.
 CPU_90 = (
@@ -53,17 +82,35 @@ OTHER_SEMANTICS_IDENTITY = "up@f9d3c1cecf6ccd32"
 
 AT = 1_765_000_000_000
 
-# 156 bytes: the record of `UP` defined at `AT`. SIGNATURE u8 (0, reported), AT i64
-# (0x0000_019A_F232_B200, lowest byte first), then DEFINITION: its length as a u16
-# (145 is 0x0091) and its bytes.
+# 156 bytes: `UP` defined at `AT`, as the audit and a snapshot store it. SIGNATURE u8 (0,
+# reported), AT i64 (0x0000_019A_F232_B200, lowest byte first), then DEFINITION: its length
+# as a u16 (145 is 0x0091) and its bytes.
 UP_DEFINED = bytes.fromhex("00 00b232f29a010000 9100") + UP
+# 164 bytes: `UP_07` in the place of the definition at LSN 500.
+UP_07_REPLACING = bytes.fromhex("01 00b232f29a010000 f401000000000000 9100") + UP_07
 
-# 39 bytes: the record of `UP`'s removal at `AT`, 300 bytes after its definition. SIGNATURE
-# u8 (0, reported), DEFINED u64 (300 is 0x012C), AT i64, then CHECK and VERSION, each its
-# length as a u16 and its bytes: 1 + 8 + 8 + 4 + 18.
-UP_REMOVED = bytes.fromhex("00 2c01000000000000 00b232f29a010000 0200 7570 1000") + (
-    b"e1b2d5cd41b197ca"
-)
-
-# 30 bytes: the same removal in the audit, AT, CHECK and VERSION: 8 + 4 + 18.
+# 30 bytes: the removal of `UP` at `AT` in the audit: AT, CHECK and VERSION, each of the
+# strings its length as a u16 and its bytes: 8 + 4 + 18.
 UP_REMOVED_ENTRY = bytes.fromhex("00b232f29a010000 0200 7570 1000") + b"e1b2d5cd41b197ca"
+
+# 161 bytes: the payload of the BUNDLE record of `UP` defined at `AT`. AT i64, COUNT u32,
+# then the fact, 149 bytes: KIND u8 (1, a definition), SIGNATURE u8 (0, reported), the
+# definition's length and its bytes.
+UP_BUNDLE = bytes.fromhex("00b232f29a010000 01000000") + bytes.fromhex("01 00 9100") + UP
+
+# 355 bytes: the payload of a BUNDLE record at LSN 1000, whose first fact is at 1000 + 17 of
+# the record's header + 12 = 1029.
+#   1029: `UP` defined, 149 bytes;
+#   1178: `HOT_65` defined, SIGNATURE 1, replacing the definition at 500, 678 (0x02A6) bytes
+#         back: 1 + 1 + 8 + 2 + 149 = 161 bytes;
+#   1339: `new@48bcbc1c83bafadc` removed (KIND 2), defined at 700, 639 (0x027F) bytes back:
+#         1 + 1 + 8 + 2 + 3 + 2 + 16 = 33 bytes.
+THREE_FACTS = (
+    bytes.fromhex("00b232f29a010000 03000000")
+    + bytes.fromhex("01 00 9100")
+    + UP
+    + bytes.fromhex("01 01 a602000000000000 9500")
+    + HOT_65
+    + bytes.fromhex("02 00 7f02000000000000 0300 6e6577 1000")
+    + b"48bcbc1c83bafadc"
+)

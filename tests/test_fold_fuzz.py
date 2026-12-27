@@ -127,6 +127,7 @@ class Audit:
 
     lsn: int = 0
     live: dict[str, str] = field(default_factory=dict)  # check name -> version
+    defined_at: dict[str, int] = field(default_factory=dict)  # of each in `live`
     firing: set[tuple[str, str, Labels]] = field(default_factory=set)
     # Each decision a delivery or a failure may name: (check, version, group, LSN, to state).
     decisions: list[tuple[str, str, Labels | None, int, Alert.State]] = field(default_factory=list)
@@ -177,8 +178,10 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
             name = data.draw(st.sampled_from(sorted(VERSIONS)))
             version = data.draw(st.sampled_from(VERSIONS[name]))
             was = audit.live.get(name)
-            audit.live[name] = version
-            entries: list[AuditEntry] = [defined(lsn, DEFINITIONS[f"{name}@{version}"])]
+            replaces = audit.defined_at.get(name)
+            audit.live[name], audit.defined_at[name] = version, lsn
+            definition = DEFINITIONS[f"{name}@{version}"]
+            entries: list[AuditEntry] = [defined(lsn, definition, replaces=replaces)]
             if was == version:
                 event("a definition of what runs already")
                 return entries
@@ -204,7 +207,7 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
             if audit.live.get(name) != version:
                 event("a removal of what does not run")
             else:
-                del audit.live[name]
+                del audit.live[name], audit.defined_at[name]
                 audit.firing = {alert for alert in audit.firing if alert[0] != name}
             audit.decisions.append((name, version, None, lsn, Alert.State.OK))
             return [removed(lsn, name, version)]

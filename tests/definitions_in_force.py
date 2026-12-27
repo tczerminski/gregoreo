@@ -1,6 +1,6 @@
 """What a log says is in force: a reference fold of its facts, and logs to fold.
 
-A definition is in force from its record until another of its name, or the removal that cites
+A definition is in force from its fact until another of its name, or a removal, that cites
 it. Whether the log rolls between two facts, and where, changes nothing. Takes no answer from
 the code under test but the facts.
 """
@@ -16,7 +16,7 @@ from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests.check_facts import AT, UP
-from tests.stores import holds
+from tests.stores import append_reported, holds
 
 type Definitions = dict[str, Recorded[CheckDefined]]
 """By name, ascending."""
@@ -37,24 +37,30 @@ type Fact = tuple[bytes, int] | Gone | DeliveryRestored
 class InForce:
     def __init__(self, start: Snapshot | None = None) -> None:
         self.held: Definitions = {} if start is None else dict(start.definitions)
+        # The LSN of the last removal met, 0 before the first.
+        self.newest_end = 0 if start is None else start.newest_end
 
     def met(self, entry: Recorded[Any]) -> None:
         if holds(entry, CheckDefined):
+            replaced = self.held.get(entry.event.check)
+            assert entry.context == (() if replaced is None else (replaced.lsn,))
             self.held[entry.event.check] = entry
         elif holds(entry, CheckRemoved):
             ended = self.held.pop(entry.event.check)
             assert (ended.event.version, (ended.lsn,)) == (entry.event.version, entry.context)
+            self.newest_end = entry.lsn
 
     def said(self) -> Definitions:
         return dict(sorted(self.held.items()))
 
     def snapshot(self, lsn: int) -> Snapshot:
         """What a roll asks for."""
-        return snapshot_at(lsn, self.said())
+        return snapshot_at(lsn, self.said(), self.newest_end)
 
 
-def snapshot_at(lsn: int, said: Definitions) -> Snapshot:
-    return Snapshot(lsn, {}, (), empty_snapshot(lsn).open_alerts, {}, definitions=said)
+def snapshot_at(lsn: int, said: Definitions, newest_end: int = 0) -> Snapshot:
+    alerts = empty_snapshot(lsn).open_alerts
+    return Snapshot(lsn, {}, (), alerts, {}, definitions=said, newest_end=newest_end)
 
 
 def defined(definition: bytes = UP, at: int = AT) -> CheckDefined:
@@ -63,17 +69,20 @@ def defined(definition: bytes = UP, at: int = AT) -> CheckDefined:
 
 def append_fact(log: LogWriter, live: InForce, fact: Fact) -> Recorded[Any]:
     """Append the fact, and audit it, as `ingest` does: retention deletes no segment before.
-    `live` says what a removal ends, and meets the fact."""
+    `live` says what the fact ends, and meets it."""
     entry: Recorded[Any]
     if isinstance(fact, Gone):
         ended = live.held[fact.check]
         removed = CheckRemoved(fact.check, ended.event.version, fact.at)
-        [entry] = log.append(removed, (ended.lsn,))
+        entry = append_reported(log, removed, ended.lsn)
     elif isinstance(fact, DeliveryRestored):
         [entry] = log.append(fact)
     else:
-        [entry] = log.append(defined(*fact))
-    log.audit([Audited(entry.lsn, entry.event)])
+        definition = defined(*fact)
+        replaced = live.held.get(definition.check)
+        cited = () if replaced is None else (replaced.lsn,)
+        entry = append_reported(log, definition, *cited)
+    log.audit([Audited(entry.lsn, entry.event, context=entry.context)])
     live.met(entry)
     return entry
 

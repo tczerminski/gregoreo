@@ -15,7 +15,9 @@
   amended 2026-12-25 by [0084](0084-query-judges-what-is-owed-by-its-own-watch.md):
   `query` keeps a second watch, by the same rule;
   amended 2026-12-26 by [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md):
-  what closes a quarantine, and when a start writes a missing one
+  what closes a quarantine, and when a start writes a missing one;
+  amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): that one comes after
+  the record with the check's definition
 - Date: 2026-12-11
 - Refines: [0007](0007-quarantine.md) (a quarantine is now written in the
   log, and replay obeys it), [0006](0006-at-least-once-delivery.md)
@@ -531,4 +533,5 @@ There is no `ConfigApplied` (ADR
   them. But that of a check which is new in this config, or whose definition the audit lacks, is
   written right after that definition and audited with it (ADR
   [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md), "A quarantine comes right
-  after the definition it is about").
+  after the definition it is about"). Since 2026-12-27 a record holds many definitions, and their
+  quarantines follow the record (ADR [0087](0087-a-bundle-of-reported-facts-is-one-record.md)).

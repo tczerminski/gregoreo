@@ -116,7 +116,7 @@ ALERTS_AND_BANNERS = frozenset({"open-alerts", "checks", "problems", "problem-co
                 running(1),
                 firing(2),
                 quarantined(4, failed_lsn=3),
-                running(5, threshold=0.8),
+                running(5, threshold=0.8, replaces=1),
                 removed(5),
             ),
             {"lsn", "open-alerts", "checks", "problems", "problem-count"},

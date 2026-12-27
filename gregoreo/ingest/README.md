@@ -60,6 +60,14 @@ so it needs the codec as long as `ingest` does either. Two more are in
 `gregoreo/facts`, as `ingest` reads its log through them until then:
 `log_reader.py` and `segments.py`.
 
+## The facts of a bundle
+
+Every fact of a bundle goes through `Entities` (`domain/entities.py`), live and at a replay. It hands the
+fact to the lifecycle of its entity, today `DefinedChecks`, and keeps the *newest end*: the LSN of the
+last fact that ended an entity. The snapshot holds it, so it is known after retention deleted that
+fact (ADR [0087](../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)). Nothing asks for it
+yet; the port will, once a client reports bundles (planned).
+
 ## The lifecycle of a check's name
 
 `DefinedChecks` holds which definition of each name is in force (ADR
@@ -74,16 +82,24 @@ stateDiagram-v2
 ```
 
 A `CheckDefined` in `DEFINED` is of other bytes: those in force already are no news, and
-`define` writes nothing for them. A `CheckRemoved` cites the LSN of the definition it ends.
+`define` writes nothing for them. It cites the LSN of the definition it replaces (signature
+`replacing`), one from `UNDEFINED` cites nothing (`reported`), and a `CheckRemoved` cites the
+LSN of the definition it ends. A fact that cites anything else is refused (ADR
+[0087](../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)).
 A name past the 100,000th is refused by `define` alone, so a log written under a higher
 limit is still read.
 
 At a start the store asks it what the config changes (`changes`), after the replay and before the
 first write, so a config with too many checks is refused with the log as it was. Then it writes
-each fact as a record of its own, with its own audit entry: the removals by name, then the
+the facts as bundles, as many to a record as fit (`Log.fits`): the removals by name, then the
 definitions by name. A name that gets another version has the definition alone. At the LSN of each,
 the version it ends is closed (`CheckClosing`), and the one it begins announces its alerts that
 fire. A start with the checks that are in force writes nothing.
+
+For each record, before the next: one write and one sync of the log; the quarantines of its checks
+that raised as they came; and one audit of all that, in several records if it is over 65,535 bytes.
+1,000 checks of 250 bytes are 4 records of the log and 7 of the audit. A cut leaves whole records, and
+the next start writes the rest.
 
 ## Ports and adapters
 
