@@ -52,8 +52,8 @@ def _owed(cause: int, *, has_value: bool) -> bytes:
     """A snapshot that owes one alert with this cause: OK to FIRING at LSN 5."""
     fixed = struct.pack("<BBBqQQBd", 0, 2, cause, 5, 50, 1, has_value, 0.97 if has_value else 0.0)
     alert = b"\x00" + NAMED + WEB_BYTES + fixed + WEB_BYTES
-    # No checks, times, decided or closed alerts before what is owed; nothing after it.
-    whole = struct.pack("<q", 9) + bytes(4 * 4) + struct.pack("<I", 1) + alert
+    # No checks, times or alerts before what is owed; nothing after it.
+    whole = struct.pack("<q", 9) + bytes(4 * 3) + struct.pack("<I", 1) + alert
     [payload] = sealed(whole + bytes(1 + 4 * 3 + 8 + 4))
     return payload
 

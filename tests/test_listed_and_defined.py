@@ -39,7 +39,7 @@ def _snapshot(*defined: str, sections: tuple[str, ...]) -> Snapshot:
         4_096,
         {identity: b"state" for identity in sections},
         (),
-        OpenAlertsState((), ()),
+        OpenAlertsState(()),
         {},
         definitions={name: DEFINED[name] for name in defined},
     )

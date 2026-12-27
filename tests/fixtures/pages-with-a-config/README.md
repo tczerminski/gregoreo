@@ -156,6 +156,9 @@ a map with that one definition in it. The three `alert-*.json` were changed so b
 definitions in the log, 380, 569 and 1846. `explain hot` lists two alerts of host a where it listed one, so its file was
 deleted.
 
+Then a snapshot no longer counted the checks whose alerts were closed, 4 bytes, and the log begins with a snapshot:
+every LSN is 4 less. The places in the audit did not change.
+
 ## When a page changes on purpose
 
 Then these files are no longer what the pages should be, and the comparison has done its work for that page. Delete the

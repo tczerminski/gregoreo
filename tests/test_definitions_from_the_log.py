@@ -293,7 +293,7 @@ def test_each_alert_on_either_side_of_a_change_is_held_to_its_own_threshold(
 def test_a_resolving_diagram_is_drawn_by_the_rule_that_closed_the_alert(
     rendered: dict[str, str],
 ) -> None:
-    """By hand, from the samples `written` gives and the closing in the audit's facts: LSN 2633,
+    """By hand, from the samples `written` gives and the closing in the audit's facts: LSN 2629,
     by the 0.2 at T0 + 120 s, under 0.8. The 0.85 before it is above that."""
     layouts = tree(rendered[OPENED_AFTER_IT]).having("data-edge", "resolve")
     assert len(layouts) == 2
@@ -305,8 +305,8 @@ def test_a_resolving_diagram_is_drawn_by_the_rule_that_closed_the_alert(
             )
             for column in svg.having("data-value")
         ] == [
-            ("1764000105000", "0.85", "FIRE", "●", "2144"),
-            ("1764000120000", "0.2", "OK", "○", "2633"),
+            ("1764000105000", "0.85", "FIRE", "●", "2140"),
+            ("1764000120000", "0.2", "OK", "○", "2629"),
             ("1764000135000", "0.2", "OK", ".", None),
             ("1764000150000", "0.2", "OK", ".", None),
         ]

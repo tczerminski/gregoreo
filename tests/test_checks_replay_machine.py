@@ -714,6 +714,13 @@ class ChecksComeAndGo(RuleBasedStateMachine):
             for identity, group, _, state in snapshot.open_alerts.decided
             if state is Alert.State.FIRING
         } == self._open()
+        # Nor is anything kept of a life that is over.
+        since = {identities[name]: life.lsn for name, life in self.lives.items()}
+        assert [
+            (identity, lsn)
+            for identity, _, lsn, _ in snapshot.open_alerts.decided
+            if identity not in since or lsn < since[identity]
+        ] == []
         # A section of each that is well, which begins with how many series it follows.
         assert {
             identity: int.from_bytes(section[:4], "little")

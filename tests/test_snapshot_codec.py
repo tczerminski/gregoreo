@@ -12,12 +12,10 @@ import pytest
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    Delivery,
     DeliveryFailed,
     ErrorValue,
     Labels,
     QuarantineCause,
-    Receipt,
     Recorded,
     Sample,
     SampleAppended,
@@ -38,8 +36,7 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.checks.base import MalformedState
 from gregoreo.facts.domain.checks.definition import CheckDefined, canonical
 from gregoreo.facts.domain.checks.phases import Window
-from gregoreo.facts.domain.delivery import NotificationName
-from gregoreo.facts.domain.open_alerts import OpenAlerts
+from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import snapshot_codec
@@ -49,6 +46,7 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_delivery_failed,
 )
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
+from tests.check_facts import NEW_IDENTITY, UP_DEFINED, UP_IDENTITY
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 
@@ -320,7 +318,7 @@ def test_check_snapshot_with_trailing_bytes_or_unsorted_series_is_refused() -> N
         target.restore(swapped, AnyLabels())
 
 
-# --- OpenAlerts -------------------------------------------------------------
+# --- alerts, decided or owed ------------------------------------------------
 
 
 def _group(sid: int) -> Labels:
@@ -352,47 +350,6 @@ def _transition(
     )
 
 
-def _delivery(check: str, sid: int, lsn: int) -> Delivery:
-    name = NotificationName(check, "v1", _group(sid), lsn)
-    return Delivery(name, FIRING, 1, (Receipt("r", "ch", "t", "ref"),))
-
-
-def test_restored_open_alerts_behave_like_the_original() -> None:
-    original = OpenAlerts()
-    original.record(_transition("a", "v1", 1, 100, FIRING))
-    original.record(_transition("a", "v1", 2, 110, FIRING))
-    original.record(_transition("a", "v1", 2, 120, OK))
-    original.record(_transition("a", "v1", 2, 125, FIRING))
-    original.record(_transition("b", "v1", 1, 130, FIRING))
-    original.record(_transition("b", "v1", 1, 140, OK))  # an OK marker
-    original.close("a@v1", 115)  # closes alert 1; alert 2 decided again after it
-    original.delivered(_delivery("c", 5, 90))
-
-    restored = OpenAlerts()
-    restored.restore(original.snapshot())
-    assert restored.snapshot() == original.snapshot()
-
-    # The same later input gives the same answers: the OK marker still refuses
-    # an older decision, the closing still covers what arrives late.
-    for target in (original, restored):
-        target.record(_transition("b", "v1", 1, 135, FIRING))  # older than the OK at 140
-        target.delivered(_delivery("a", 1, 105))  # late, under the closing at 115
-    for identity in ("a@v1", "b@v1", "c@v1"):
-        assert restored.open_count(identity) == original.open_count(identity)
-        for sid in (1, 2, 5):
-            assert restored.state(identity, _group(sid)) == original.state(identity, _group(sid))
-    assert restored.state("a@v1", _group(2)) is FIRING
-    assert restored.open_count("a@v1") == 1
-
-
-def test_restore_replaces_what_open_alerts_held() -> None:
-    alerts = OpenAlerts()
-    alerts.record(_transition("x", "v", 1, 10, FIRING))
-    alerts.close("x@v", 5)
-    alerts.restore(OpenAlerts().snapshot())
-    assert alerts.snapshot() == OpenAlerts().snapshot()
-
-
 # --- the snapshot -----------------------------------------------------------
 
 
@@ -414,9 +371,6 @@ _A, _B = (CheckDefined.of(canonical(Check(name, {}, 0.5)), 7) for name in ("a", 
 
 
 def _snapshot(**kw: Any) -> Snapshot:
-    alerts = OpenAlerts()
-    alerts.record(_transition("a", "v1", 1, 100, FIRING))
-    alerts.close("gone@v0", 50)
     fields: dict[str, Any] = dict(
         lsn=4096,
         checks={_A.identity: b"\x01\x02", _B.identity: b""},
@@ -427,7 +381,9 @@ def _snapshot(**kw: Any) -> Snapshot:
             _transition("a", "v1", 1, 100, FIRING),
             _transition("a", "v1", 2, 110, OK, Labels.of({"é": "ü", "x": ""})),
         ),
-        open_alerts=alerts.snapshot(),
+        open_alerts=OpenAlertsState(
+            ((_A.identity, _group(1), 100, FIRING), (_A.identity, _group(2), 110, OK))
+        ),
         last_timestamps={SeriesId(1): 10, SeriesId(2): 2**64 - 1},
         scrapers_config=ScrapersConfig("gregoreo_cluster", "__replica__", 30_000),
         scraping_leaders={"prod-eu": ("prometheus-0", 1_000), "prød": ("b", 2**64 - 1)},
@@ -438,18 +394,21 @@ def _snapshot(**kw: Any) -> Snapshot:
 
 
 def _sections(**blobs: bytes) -> dict[str, Any]:
-    """A section of each check named, and the definition that puts it in force."""
+    """A section of each check named, the definition that puts it in force, and an alert of it."""
     facts = {name: CheckDefined.of(canonical(Check(name, {}, 0.5)), 7) for name in blobs}
     return {
         "checks": {facts[name].identity: blob for name, blob in blobs.items()},
         "definitions": {
             name: Recorded(200 + at, facts[name]) for at, name in enumerate(sorted(blobs))
         },
+        "open_alerts": OpenAlertsState(
+            tuple((facts[name].identity, _group(1), 300, FIRING) for name in sorted(blobs))
+        ),
     }
 
 
 def _empty() -> Snapshot:
-    return Snapshot(6, {}, (), OpenAlerts().snapshot(), {})
+    return Snapshot(6, {}, (), OpenAlertsState(()), {})
 
 
 @pytest.mark.parametrize(
@@ -594,7 +553,6 @@ def _body(
     checks: bytes = _ZERO,
     stamps: bytes = _ZERO,
     decided: bytes = _ZERO,
-    closed: bytes = _ZERO,
     owed: bytes = _ZERO,
     scrapers: bytes = _NO_SCRAPERS,
     leaders: bytes = _ZERO,
@@ -608,13 +566,29 @@ def _body(
         + checks
         + stamps
         + decided
-        + closed
         + owed
         + scrapers
         + leaders
         + problems
         + manifest
         + definitions
+    )
+
+
+# `UP` in force since LSN 500, in a snapshot at 1000: what an alert has to be of.
+_UP_IN_FORCE = struct.pack("<QI", 0, 1) + struct.pack("<QI", 500, len(UP_DEFINED)) + UP_DEFINED
+
+
+def _row(
+    identity: str = UP_IDENTITY, group: bytes = _LABELS_NONE, lsn: int = 600, state: int = 2
+) -> bytes:
+    """An alert: IDENTITY, GROUP, LSN of what was decided last, STATE."""
+    return _str(identity) + group + struct.pack("<qB", lsn, state)
+
+
+def _with_alerts(*rows: bytes, definitions: bytes = _UP_IN_FORCE) -> list[bytes]:
+    return _stream(
+        _body(pos=struct.pack("<q", 1000), decided=_n(len(rows), *rows), definitions=definitions)
     )
 
 
@@ -702,29 +676,6 @@ def test_a_crafted_owed_alert_is_valid() -> None:
         _stream(_body(checks=_n(1, _str("a"), struct.pack("<I", 100)))),  # state cut short
         _stream(_body(checks=_n(2, _str("b"), _ZERO, _str("a"), _ZERO))),  # unsorted
         _stream(_body(stamps=_n(2, struct.pack("<QQB", 2, 0, 0), struct.pack("<QQB", 1, 0, 0)))),
-        _stream(_body(decided=_n(1, _str("a"), _LABELS_NONE, struct.pack("<qB", 0, 9)))),
-        _stream(_body(decided=_n(1, _str("a"), _LABELS_NONE, struct.pack("<qB", 0, 1)))),  # pending
-        _stream(
-            _body(
-                decided=_n(
-                    1,
-                    _str("a"),
-                    _n(2, _str("b"), _str(""), _str("a"), _str("")),  # group unsorted
-                    struct.pack("<qB", 0, 0),
-                )
-            )
-        ),
-        _stream(  # the same alert twice
-            _body(
-                decided=_n(
-                    2,
-                    *(_str("a") + _LABELS_NONE + struct.pack("<qB", 0, 0) for _ in range(2)),
-                )
-            )
-        ),
-        _stream(
-            _body(closed=_n(2, _str("b"), struct.pack("<q", 0), _str("a"), struct.pack("<q", 0)))
-        ),
         _stream(_body(owed=_n(1, b"\x09", _str("a"), _str("v")))),  # unknown kind
         _stream(_body(owed=_owed(_alert(to=7)))),  # unknown state
         _stream(_body(owed=_owed(_alert(to=1)))),  # an alert does not go pending
@@ -784,6 +735,138 @@ def test_bytes_the_encoder_never_writes_are_corruption(payloads: list[bytes]) ->
 def test_a_damaged_scrapers_section_is_corruption(body: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         snapshot_codec.decode(_stream(body))
+
+
+# --- the alerts: each of a definition in force, and decided since ---------------------
+
+
+@pytest.mark.parametrize("lsn", [500, 501, 999], ids=["at the definition", "next", "newest"])
+@pytest.mark.parametrize(("code", "state"), [(0, OK), (2, FIRING)])
+def test_an_alert_decided_since_its_definition_is_valid(
+    lsn: int, code: int, state: Alert.State
+) -> None:
+    # The control for the cases below, and the first LSN that is not refused.
+    payloads = _with_alerts(_row(lsn=lsn, state=code))
+    snapshot = snapshot_codec.decode(payloads)
+    assert snapshot.open_alerts == OpenAlertsState(((UP_IDENTITY, Labels(()), lsn, state),))
+    assert snapshot_codec.encode(snapshot) == payloads
+
+
+def test_the_alerts_of_a_snapshot_are_a_count_and_the_rows() -> None:
+    """Nothing about checks that ended lies between them and what is owed."""
+    alerts = _row(group=_n(1, _str("host"), _str("a"))) + _row(group=_n(1, _str("host"), _str("b")))
+    [stream] = snapshot_codec.encode(
+        dataclasses.replace(
+            snapshot_codec.decode(_with_alerts()),
+            open_alerts=OpenAlertsState(
+                tuple((UP_IDENTITY, Labels.of({"host": host}), 600, FIRING) for host in ("a", "b"))
+            ),
+        )
+    )
+    empty = _ZERO
+    sections = (
+        struct.pack("<q", 1000),
+        empty,  # the checks' states
+        empty,  # the newest times
+        struct.pack("<I", 2) + alerts,
+        empty,  # what is owed
+        _NO_SCRAPERS,
+        empty,  # the leaders
+        empty,  # the problems
+        empty,  # the manifest
+        _UP_IN_FORCE,
+    )
+    assert stream[struct.calcsize("<BQI") :] == b"".join(sections)
+
+
+@pytest.mark.parametrize(
+    ("rows", "definitions", "said"),
+    [
+        ((_row(),), _NO_DEFINITIONS, UP_IDENTITY),
+        ((_row(NEW_IDENTITY),), _UP_IN_FORCE, NEW_IDENTITY),
+        ((_row(NEW_IDENTITY), _row()), _UP_IN_FORCE, NEW_IDENTITY),
+        ((_row(), _row("up@ffffffffffffffff")), _UP_IN_FORCE, "up@ffffffffffffffff"),
+        ((_row("up@0000000000000000"), _row()), _UP_IN_FORCE, "up@0000000000000000"),
+        ((_row(state=0, identity=NEW_IDENTITY),), _UP_IN_FORCE, NEW_IDENTITY),
+        ((_row(lsn=499),), _UP_IN_FORCE, UP_IDENTITY),
+        ((_row(lsn=499, state=0),), _UP_IN_FORCE, UP_IDENTITY),
+        ((_row(lsn=0),), _UP_IN_FORCE, UP_IDENTITY),
+        ((_row(lsn=-(2**63)),), _UP_IN_FORCE, UP_IDENTITY),
+        ((_row(), _row(group=_n(1, _str("h"), _str("a")), lsn=499)), _UP_IN_FORCE, UP_IDENTITY),
+    ],
+    ids=[
+        "no definition at all",
+        "of another check",
+        "one of another check, one sound",
+        "a later version of the check",
+        "an earlier version of the check",
+        "of another check, and ok",
+        "just before the definition",
+        "just before it, and ok",
+        "at 0",
+        "the least there is",
+        "one sound, one before it",
+    ],
+)
+def test_an_alert_of_no_definition_in_force_is_refused(
+    rows: tuple[bytes, ...], definitions: bytes, said: str
+) -> None:
+    """By the decoder, which has the definitions in the same snapshot, and so by a start and by
+    `verify`; and by the encoder, so that what encodes decodes."""
+    with pytest.raises(WALCorrupted, match=said):
+        snapshot_codec.decode(_with_alerts(*rows, definitions=definitions))
+
+
+@pytest.mark.parametrize(
+    ("identity", "lsn"),
+    [("gone@0123456789abcdef", 300), (_A.identity, 89)],
+    ids=["not in force", "before its definition"],
+)
+@pytest.mark.parametrize("state", [OK, FIRING])
+def test_the_encoder_refuses_an_alert_of_no_definition_in_force(
+    identity: str, lsn: int, state: Alert.State
+) -> None:
+    """`a` is in force since 90."""
+    sound = OpenAlertsState(((_A.identity, _group(1), 90, state),))
+    assert snapshot_codec.encode(_snapshot(open_alerts=sound))
+    alerts = OpenAlertsState(((identity, _group(1), lsn, state),))
+    with pytest.raises(ValueError, match=identity):
+        snapshot_codec.encode(_snapshot(open_alerts=alerts))
+
+
+@pytest.mark.parametrize("lsn", [1_000, 1_001, 2**63 - 1], ids=["at it", "next", "the greatest"])
+@pytest.mark.parametrize(("code", "state"), [(0, OK), (2, FIRING)])
+def test_an_alert_decided_after_its_snapshot_is_refused(
+    lsn: int, code: int, state: Alert.State
+) -> None:
+    """A snapshot is of what came before its own LSN, 1000. 999 is valid, above."""
+    with pytest.raises(WALCorrupted, match=UP_IDENTITY):
+        snapshot_codec.decode(_with_alerts(_row(lsn=lsn, state=code)))
+    alerts = OpenAlertsState(((UP_IDENTITY, Labels(()), lsn, state),))
+    with pytest.raises(ValueError, match=UP_IDENTITY):
+        snapshot_codec.encode(
+            dataclasses.replace(snapshot_codec.decode(_with_alerts()), open_alerts=alerts)
+        )
+
+
+@pytest.mark.parametrize(
+    ("rows", "said"),
+    [
+        ((_row(state=9),), "unknown state 9"),
+        ((_row(state=1),), "unknown state 1"),  # pending
+        ((_row(group=_n(2, _str("b"), _str(""), _str("a"), _str(""))),), "labels"),  # unsorted
+        ((_row(), _row()), "open alerts not sorted or not unique"),
+        (
+            (_row(group=_n(1, _str("h"), _str("b"))), _row(group=_n(1, _str("h"), _str("a")))),
+            "open alerts not sorted or not unique",
+        ),
+        ((_row(NEW_IDENTITY), _row(), _row(NEW_IDENTITY)), "open alerts not sorted"),
+    ],
+    ids=["no state", "pending", "a group unsorted", "twice", "groups unsorted", "checks unsorted"],
+)
+def test_alerts_the_encoder_never_writes_are_corruption(rows: tuple[bytes, ...], said: str) -> None:
+    with pytest.raises(WALCorrupted, match=said):
+        snapshot_codec.decode(_with_alerts(*rows))
 
 
 def test_swapped_payloads_are_corruption() -> None:

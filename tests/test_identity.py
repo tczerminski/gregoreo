@@ -34,7 +34,6 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved, canonical
 from gregoreo.facts.domain.delivery import NotificationName
-from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.delivering import delivering
@@ -361,41 +360,6 @@ def _decided(
     return AlertTransition(
         check, version, group, frm, to, lsn, 0, SeriesId(1), Labels.of(CPU), 0.0, Cause.SAMPLE
     )
-
-
-def test_open_alerts_keep_the_newest_decided_state_per_alert() -> None:
-    x, y = Labels.of({"host": "x"}), Labels.of({"host": "y"})
-    alerts = OpenAlerts()
-    alerts.record(_decided("a", "1", "x", OK, FIRING, 10))
-    alerts.record(_decided("a", "1", "y", OK, FIRING, 11))
-    alerts.record(_decided("a", "2", "z", OK, FIRING, 12))  # another identity
-    alerts.record(_decided("a", "1", "x", FIRING, OK, 20))
-    alerts.record(_decided("a", "1", "x", OK, FIRING, 5))  # older: changes nothing
-    assert (alerts.state("a@1", y), alerts.open_count("a@1")) == (FIRING, 1)
-    assert alerts.state("a@1", x) is OK
-    assert alerts.state("a@1", Labels.of({"host": "q"})) is OK  # never decided
-    assert alerts.open_count("nobody@0") == 0
-    assert alerts.open_count("a@2") == 1
-    alerts.close("a@1", 11)  # closed: everything decided up to 11 is
-    alerts.close("a@1", 3)  # an older closing changes nothing
-    assert alerts.open_count("a@1") == 0
-    assert alerts.open_count("a@2") == 1
-    alerts.record(_decided("a", "1", "y", OK, FIRING, 30))  # back, and fired again
-    assert alerts.state("a@1", y) is FIRING
-
-
-def test_a_closing_is_refused_as_a_delivery_and_changes_nothing() -> None:
-    # A delivery with no group is a removal's closing of every alert of its
-    # identity: OpenAlerts takes it through close(), which knows the LSN
-    # covers them all. Through delivered() it is refused, as one alert's
-    # delivery with no alert named.
-    alerts = OpenAlerts()
-    alerts.record(_decided("a", "1", "x", OK, FIRING, 10))
-    receipt = Receipt("oncall", "log", "ops", "ref")
-    closing = Delivery(NotificationName("a", "1", None, 20), OK, 0, (receipt,))
-    with pytest.raises(ValueError, match="close"):
-        alerts.delivered(closing)
-    assert alerts.state("a@1", Labels.of({"host": "x"})) is FIRING
 
 
 def test_an_alert_goes_from_ok_to_firing_or_back() -> None:

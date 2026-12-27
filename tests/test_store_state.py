@@ -26,6 +26,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Alert, Check, CheckClosing, Duration
 from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application import TimeSeriesStore
@@ -203,16 +204,14 @@ def test_the_snapshot_keeps_a_resolved_alert_as_ok_at_its_resolve(m: MemoryMediu
         assert resolve.lsn == resolved
         alerts = store.snapshot(0).open_alerts
     assert alerts.decided == ((hot.identity, Labels.of({"host": "a"}), resolved, Alert.State.OK),)
-    assert alerts.closed == ()
 
 
-def test_the_snapshot_keeps_the_closing_of_each_removed_check(m: MemoryMedium) -> None:
-    hot, held = checks = _checks()
-    with open_test_store(m, checks, restart_tools.Receiver()) as store:
+def test_the_snapshot_keeps_nothing_of_a_removed_check(m: MemoryMedium) -> None:
+    with open_test_store(m, _checks(), restart_tools.Receiver()) as store:
         written(store, A, 1, 0.95)  # "hot" fires, and is open when it goes
     receiver = restart_tools.Receiver()
-    # Full at once, so the next `roll_and_retain` rolls: the last start reads the closings
-    # from a snapshot.
+    # Full at once, so the next `roll_and_retain` rolls: the last start takes its state from a
+    # snapshot after the removals.
     with open_test_store(m, [], receiver, segment_size=32) as store:
         removed = store.snapshot(0).open_alerts
         store.roll_and_retain()
@@ -225,9 +224,8 @@ def test_the_snapshot_keeps_the_closing_of_each_removed_check(m: MemoryMedium) -
         (CheckClosing, "held", first),
         (CheckClosing, "hot", second),
     ]
-    assert removed.closed == ((held.identity, first), (hot.identity, second))
-    assert removed.decided == ()  # its FIRING is covered by the closing
-    assert restarted == removed
+    # Nor the FIRING of the one that went with its alert open.
+    assert removed == restarted == OpenAlertsState(())
 
 
 def test_a_delivery_older_than_the_snapshot_s_ok_does_not_reopen_the_alert(

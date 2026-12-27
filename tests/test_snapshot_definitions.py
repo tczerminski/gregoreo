@@ -166,7 +166,7 @@ def test_a_snapshot_without_definitions_ends_in_a_count_of_zero() -> None:
     assert (snapshot.definitions, snapshot.newest_end) == ({}, 0)
     [payload] = snapshot_codec.encode(snapshot)
     # Every byte there is, by hand: no config, whose place an earlier version had.
-    assert payload[13:] == bytes.fromhex("0010000000000000") + bytes(4 * 5 + 1 + 4 * 3 + 8 + 4)
+    assert payload[13:] == bytes.fromhex("0010000000000000") + bytes(4 * 4 + 1 + 4 * 3 + 8 + 4)
     assert [payload] == sealed(body(bytes(12)))
     assert snapshot_codec.decode([payload]) == snapshot
 

@@ -161,7 +161,6 @@ def state(store: TimeSeriesStore, checks: list[Any], *, lsns: bool = True) -> tu
         [c.states() for c in checks],
         [without_lsn(n) for n in store.owed],
         [(i, group, state) for i, group, _, state in alerts.decided],
-        [i for i, _ in alerts.closed],
         snapshot.last_timestamps,
     )
 

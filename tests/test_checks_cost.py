@@ -27,10 +27,10 @@ from tests.test_a_start_in_bundles import Trace
 AT = 1_765_000_000_000
 RECORD = 17
 # VERSION, BODY_LENGTH and BODY_CRC32; then the LSN, the counts of the checks, the times, the
-# decided, the closed and the owed, no scrapers' config, the counts of the leaders, the
-# problems and the manifest, and the definitions' section: NEWEST_END and a count.
+# alerts and the owed, no scrapers' config, the counts of the leaders, the problems and the
+# manifest, and the definitions' section: NEWEST_END and a count.
 EMPTY_SECTION = 8 + 4
-EMPTY_SNAPSHOT = (1 + 8 + 4) + 8 + 5 * 4 + 1 + 3 * 4 + EMPTY_SECTION
+EMPTY_SNAPSHOT = (1 + 8 + 4) + 8 + 4 * 4 + 1 + 3 * 4 + EMPTY_SECTION
 # Of a first definition in a snapshot, which cites nothing: SIGNATURE, AT and LENGTH, before
 # its bytes.
 DEFINED = 1 + 8 + 2
@@ -74,7 +74,7 @@ def test_the_snapshot_of_many_checks_is_their_definitions_and_states() -> None:
     # START, END, CHAIN_HASH, FORM, PHYSICAL_HASH, HAS_NEWEST, NEWEST, SIZE.
     states = CHECKS * ((2 + 6 + 16) + (4 + 4))
     manifest = 8 + 8 + 32 + 1 + 32 + 1 + 8 + 8
-    assert len(stream) == EMPTY_SNAPSHOT - EMPTY_SECTION + states + manifest + section == 305_164
+    assert len(stream) == EMPTY_SNAPSHOT - EMPTY_SECTION + states + manifest + section == 305_160
 
 
 def test_every_check_has_as_large_a_state_in_the_snapshot() -> None:

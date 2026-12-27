@@ -43,7 +43,7 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.checks.definition import canonical
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.checks.series_state import SeriesState
-from gregoreo.facts.domain.open_alerts import OpenAlerts
+from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.snapshot import Snapshot
@@ -1174,7 +1174,7 @@ def test_a_quarantine_no_retained_record_reaches_is_obeyed_still() -> None:
         100,
         {},
         (),
-        OpenAlerts().snapshot(),
+        OpenAlertsState(()),
         {},
         definitions={"flaky": Recorded(5, CheckDefined.of(canonical(Flaky()), 0))},
         problems=(Recorded(50, fact),),

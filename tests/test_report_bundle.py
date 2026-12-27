@@ -328,9 +328,8 @@ def test_a_redefinition_closes_the_old_alert_and_opens_nothing(
         CheckDefinedEntry(redefined, CheckDefined.of(HOT_65, 7), (first,)),
         CheckRemovedEntry(redefined, *HOT, 7),
     ]
-    # No alert of it is open, and none can be opened by a decision up to there.
-    closed = OpenAlertsState((), ((HOT_60_IDENTITY, redefined),))
-    assert shard.snapshot().open_alerts == closed
+    # No alert of it is open, and nothing of it is kept.
+    assert shard.snapshot().open_alerts == OpenAlertsState(())
     _restarted_is_the_same(shard)
     at = shard.sample(2_000, next_value)
     opened = (HOT_65_IDENTITY, "firing", at, 2_000, 66.0, "a")
@@ -349,8 +348,7 @@ def test_a_removal_closes_and_the_check_decides_no_more(shard: Shard) -> None:
     ]
     assert shard.audited(removed) == [CheckRemovedEntry(removed, *HOT, 7)]
     assert shard.store.defined() == ()
-    closed = OpenAlertsState((), ((HOT_60_IDENTITY, removed),))
-    assert shard.snapshot().open_alerts == closed
+    assert shard.snapshot().open_alerts == OpenAlertsState(())
     after = shard.sample(2_000, 66.0)
     assert shard.decided(after) == []
     assert shard.owed() == [(HOT_60_IDENTITY, "closing", removed)]

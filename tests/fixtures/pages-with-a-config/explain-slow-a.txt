@@ -1,17 +1,17 @@
-alert slow{host="a"}, opened at LSN 1244, closed at LSN 2633 by sample
+alert slow{host="a"}, opened at LSN 1240, closed at LSN 2629 by sample
 identity    slow@5814a20052670cec
 group key   a636c0d9d02440df
-audit       read to LSN 3404
-opened      LSN 1244, data time 2025-11-24T16:00:45.000Z, by sample temp{host="a"} = 0.95
+audit       read to LSN 3400
+opened      LSN 1240, data time 2025-11-24T16:00:45.000Z, by sample temp{host="a"} = 0.95
             under slow@5814a20052670cec: {"type": "threshold", "semantics": 1, "name": "slow", "matcher": {"__name__": "temp"}, "threshold": 0.9, "debounce": {"samples": 3}, "resolve_debounce": {"samples": 2}, "max_gap": null, "independent_by": ["host"]}
-closed      LSN 2633, data time 2025-11-24T16:02:00.000Z, by sample temp{host="a"} = 0.2
+closed      LSN 2629, data time 2025-11-24T16:02:00.000Z, by sample temp{host="a"} = 0.2
             under slow@5814a20052670cec: {"type": "threshold", "semantics": 1, "name": "slow", "matcher": {"__name__": "temp"}, "threshold": 0.9, "debounce": {"samples": 3}, "resolve_debounce": {"samples": 2}, "max_gap": null, "independent_by": ["host"]}
 definition
   slow@5814a20052670cec  {"type": "threshold", "semantics": 1, "name": "slow", "matcher": {"__name__": "temp"}, "threshold": 0.9, "debounce": {"samples": 3}, "resolve_debounce": {"samples": 2}, "max_gap": null, "independent_by": ["host"]}
 facts
-  LSN 1244  transition (cause)  data time 2025-11-24T16:00:45.000Z  identity="slow@5814a20052670cec" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "temp", "host": "a"}, "value": 0.95, "timestamp": 1764000045000}] drop=null
-  LSN 2633  transition (cause)  data time 2025-11-24T16:02:00.000Z  identity="slow@5814a20052670cec" from="firing" to="ok" cause="sample" inputs=[{"labels": {"__name__": "temp", "host": "a"}, "value": 0.2, "timestamp": 1764000120000}] drop=null
+  LSN 1240  transition (cause)  data time 2025-11-24T16:00:45.000Z  identity="slow@5814a20052670cec" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "temp", "host": "a"}, "value": 0.95, "timestamp": 1764000045000}] drop=null
+  LSN 2629  transition (cause)  data time 2025-11-24T16:02:00.000Z  identity="slow@5814a20052670cec" from="firing" to="ok" cause="sample" inputs=[{"labels": {"__name__": "temp", "host": "a"}, "value": 0.2, "timestamp": 1764000120000}] drop=null
 deliveries
-  LSN 1368  wall time 2025-12-06T05:46:42.000Z  alice via slack to #ops (ref ref-1244) for the decision at LSN 1244 (firing)
-  LSN 2854  wall time 2025-12-06T05:46:50.000Z  alice via slack to #ops (ref ref-2633) for the decision at LSN 2633 (ok)
+  LSN 1364  wall time 2025-12-06T05:46:42.000Z  alice via slack to #ops (ref ref-1240) for the decision at LSN 1240 (firing)
+  LSN 2850  wall time 2025-12-06T05:46:50.000Z  alice via slack to #ops (ref ref-2629) for the decision at LSN 2629 (ok)
 pending     recorded from the next release

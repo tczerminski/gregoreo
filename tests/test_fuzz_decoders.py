@@ -178,7 +178,7 @@ from gregoreo.query.application.live_shard import LiveShard, event_id, parse_eve
 from gregoreo.query.domain.episodes import group_key
 from tests import bundle_bytes, definitions_section, gateway_serving, port_bundles
 from tests import port_deliveries as reports
-from tests.check_facts import UP
+from tests.check_facts import NEW, NEW_IDENTITY, UP, UP_07_IDENTITY, UP_IDENTITY
 from tests.delivered_bytes import delivery_bytes, payload_of, text
 from tests.drawn_definitions import FAULTS, SOUND, hostile_definitions, written
 from tests.explain_store import WALL, A, Receipts, hot
@@ -1769,14 +1769,34 @@ def _newest_ends(draw: st.DrawFn, below: int, definitions: Collection[Recorded])
 
 
 @st.composite
-def _snapshots(draw: st.DrawFn) -> Snapshot:
-    decided_keys = draw(
-        st.lists(st.tuples(_TEXT, _LABELS), max_size=4, unique_by=lambda k: (k[0], k[1].pairs)).map(
-            lambda keys: sorted(keys, key=lambda k: (k[0], k[1].pairs))
+def _alerts_of(
+    draw: st.DrawFn, definitions: Collection[Recorded[CheckDefined]], end: int
+) -> tuple[tuple[str, Labels, int, Alert.State], ...]:
+    """What was decided last of alerts of these definitions, each at its definition's LSN or
+    after it, and before the snapshot's, `end`."""
+    since = {definition.event.identity: definition.lsn for definition in definitions}
+    if not since:
+        return ()
+    keys = draw(
+        st.lists(
+            st.tuples(st.sampled_from(sorted(since)), _LABELS),
+            max_size=4,
+            unique_by=lambda key: (key[0], key[1].pairs),
         )
     )
-    decided = tuple((i, g, draw(_I64), draw(_ALERT_STATES)) for i, g in decided_keys)
-    closed = tuple(draw(st.dictionaries(_TEXT, _I64, max_size=3)).items())
+    event(f"a snapshot with {len(keys) if len(keys) < 2 else 'several'} alerts")
+
+    def _row(identity: str, group: Labels) -> tuple[str, Labels, int, Alert.State]:
+        lsn = draw(st.just(since[identity]) | st.integers(since[identity], end - 1))
+        if lsn == since[identity]:
+            event("a snapshot with an alert at its definition")
+        return identity, group, lsn, draw(_ALERT_STATES)
+
+    return tuple(_row(*key) for key in sorted(keys, key=lambda key: (key[0], key[1].pairs)))
+
+
+@st.composite
+def _snapshots(draw: st.DrawFn) -> Snapshot:
     lsn = draw(_I64)
     definitions = draw(_definitions_in_force(lsn))
     # A section is of a check in force. One in force may have none: a quarantined check.
@@ -1787,7 +1807,7 @@ def _snapshots(draw: st.DrawFn) -> Snapshot:
         lsn,
         {i: draw(st.binary(max_size=12)) for i in sorted(sections)},
         draw(_owed(lsn)),
-        OpenAlertsState(decided, tuple(sorted(closed))),
+        OpenAlertsState(draw(_alerts_of(definitions.values(), lsn))),
         last_timestamps,
         draw(st.none() | _SCRAPERS_CONFIGS),
         draw(st.dictionaries(_TEXT, st.tuples(_TEXT, _U64), max_size=3)),
@@ -1840,7 +1860,7 @@ _BOTH_FORMS = (
         4096,
         {},
         (),
-        OpenAlertsState((), ()),
+        OpenAlertsState(()),
         {SeriesId(3): 100},
         newest_samples={SeriesId(3): (_HELD_NAN, 40)},
         manifest=_BOTH_FORMS,
@@ -1850,6 +1870,110 @@ def test_a_valid_snapshot_round_trips(snapshot: Snapshot) -> None:
     payloads = snapshot_codec.encode(snapshot)
     assert all(0 < len(p) <= MAX_PAYLOAD_SIZE for p in payloads)
     assert _value_bits(snapshot_codec.decode(payloads)) == _value_bits(snapshot)
+
+
+@given(_snapshots(), st.data())
+def test_a_snapshot_with_an_alert_of_no_definition_in_force_is_refused(
+    snapshot: Snapshot, data: st.DataObject
+) -> None:
+    """A sound snapshot, and one row more: of a check that is not in force, of another version of
+    one that is, or decided before the definition of one."""
+    since = {one.event.identity: one.lsn for one in snapshot.definitions.values()}
+    late = [identity for identity, lsn in since.items() if lsn > -(2**63)]
+    how = data.draw(st.sampled_from(["another", "a version", "before"]), label="how")
+    if how == "before" and late:
+        identity = data.draw(st.sampled_from(late), label="of")
+        below = st.just(since[identity] - 1) | st.integers(-(2**63), since[identity] - 1)
+        lsn = data.draw(below, label="lsn")
+    else:
+        names = [one.event.check for one in snapshot.definitions.values()]
+        name = data.draw(st.sampled_from(names) if names and how == "a version" else _TEXT)
+        identity = f"{name}@{data.draw(st.sampled_from(['0' * 16, 'f' * 16]))}"
+        assume(identity not in since)
+        lsn = data.draw(_I64, label="lsn")
+    event(f"an alert of no definition in force: {how}, {len(since) and 'some'} in force")
+    row = identity, data.draw(_LABELS, label="group"), lsn, data.draw(_ALERT_STATES, label="state")
+    rows = {(one[0], one[1].pairs): one for one in (*snapshot.open_alerts.decided, row)}
+    alerts = OpenAlertsState(tuple(one for _, one in sorted(rows.items(), key=lambda one: one[0])))
+    with pytest.raises(ValueError, match=re.escape(identity)):
+        snapshot_codec.encode(dataclasses.replace(snapshot, open_alerts=alerts))
+
+
+# Two checks in force, defined at 500 and at 502, in a snapshot at 1000.
+_IN_FORCE = {UP_IDENTITY: 500, NEW_IDENTITY: 502}
+_IN_FORCE_SECTION = definitions_section.section(
+    *(
+        definitions_section.item(_IN_FORCE[identity], bundle_bytes.stored_of(definition, 0))
+        for identity, definition in ((NEW_IDENTITY, NEW), (UP_IDENTITY, UP))
+    )
+)
+
+
+@st.composite
+def _alerts_section(draw: st.DrawFn) -> tuple[list[tuple[str, str, int, int]], str]:
+    """The rows of a section, mostly sound, each an identity, the host of its group, an LSN and
+    the code of a state; and what is done to the bytes."""
+    near = st.sampled_from([499, 500, 501, 502, 503, 999, 1_000, 1_001]) | _I64
+    rows = draw(
+        st.lists(
+            st.tuples(
+                st.sampled_from(
+                    [UP_IDENTITY] * 3 + [NEW_IDENTITY] * 3 + [UP_07_IDENTITY, "", "up"]
+                ),
+                st.sampled_from("ab"),
+                st.just(600) | st.just(600) | near,
+                st.sampled_from([0, 2, 0, 2, 0, 2, 1, 3, 255]),
+            ),
+            max_size=4,
+        )
+    )
+    if draw(st.sampled_from([True, True, True, False])):
+        rows = sorted({row[:2]: row for row in rows}.values())
+    return rows, draw(st.sampled_from(["left"] * 5 + ["a row more said", "a row less said", "cut"]))
+
+
+@given(_alerts_section())
+def test_an_alerts_section_is_read_just_if_each_is_of_a_definition_in_force(
+    drawn: tuple[list[tuple[str, str, int, int]], str],
+) -> None:
+    rows, how = drawn
+    keys = [row[:2] for row in rows]
+    sound = {
+        "of no definition in force": all(row[0] in _IN_FORCE for row in rows),
+        "before its definition": all(row[2] >= _IN_FORCE.get(row[0], row[2]) for row in rows),
+        "after the snapshot": all(row[2] < 1_000 for row in rows),
+        "in no state": all(row[3] in (0, 2) for row in rows),
+        "out of order": all(a < b for a, b in itertools.pairwise(keys)),
+        f"with {how}": how == "left" or (how == "cut" and not rows),
+    }
+    data = b"".join(
+        struct.pack("<H", len(identity))
+        + identity.encode()
+        + struct.pack("<IH4sH1s", 1, 4, b"host", 1, host.encode())
+        + struct.pack("<qB", lsn, state)
+        for identity, host, lsn, state in rows
+    )
+    said = len(rows) + {"a row more said": 1, "a row less said": -1}.get(how, 0)
+    assume(said >= 0)
+    section = struct.pack("<I", said) + (data[:-1] if how == "cut" else data)
+    body = (
+        struct.pack("<q", 1_000) + bytes(4 * 2) + section + bytes(4 + 1 + 4 * 3) + _IN_FORCE_SECTION
+    )
+    payloads = definitions_section.sealed(body)
+    if not all(sound.values()):
+        faults = [fault for fault, held in sound.items() if not held]
+        event(f"an alerts section refused: {faults[0] if len(faults) == 1 else 'several'}")
+        with pytest.raises(WALCorrupted):
+            snapshot_codec.decode(payloads)
+        return
+    event(f"an alerts section of {len(rows) if len(rows) < 2 else 'several'}")
+    snapshot = snapshot_codec.decode(payloads)
+    states = {0: Alert.State.OK, 2: Alert.State.FIRING}
+    assert snapshot.open_alerts.decided == tuple(
+        (identity, Labels.of({"host": host}), lsn, states[state])
+        for identity, host, lsn, state in rows
+    )
+    assert snapshot_codec.encode(snapshot) == payloads
 
 
 def _decodes_exactly_or_is_corruption(payloads: Sequence[bytes]) -> None:
@@ -1955,7 +2079,7 @@ def test_damaged_snapshot_decodes_exactly_or_is_corruption(
 
 
 def _empty_but(*owed: Notification) -> Snapshot:
-    return Snapshot(2**62, {}, owed, OpenAlertsState((), ()), {})
+    return Snapshot(2**62, {}, owed, OpenAlertsState(()), {})
 
 
 @st.composite
@@ -2000,9 +2124,9 @@ def test_any_owed_section_decodes_exactly_or_is_corruption(
     section: tuple[int, bytes, bool],
 ) -> None:
     lsn, owed, readable = section
-    # No checks, times, decided or closed alerts before it; no scrapers' config,
-    # leaders, problems, manifest, newest end or definitions after it.
-    body = struct.pack("<q", lsn) + bytes(4 * 4) + owed + bytes(1 + 4 * 3 + 8 + 4)
+    # No checks, times or alerts before it; no scrapers' config, leaders, problems,
+    # manifest, newest end or definitions after it.
+    body = struct.pack("<q", lsn) + bytes(4 * 3) + owed + bytes(1 + 4 * 3 + 8 + 4)
     raw = _HEAD.pack(definitions_section.VERSION, len(body), zlib.crc32(body)) + body
     try:
         snapshot = snapshot_codec.decode([raw])
