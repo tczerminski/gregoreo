@@ -106,6 +106,9 @@ rows of 10,000 series are the command's. Those of 100,000 are of the same functi
 25.7 million pairs. That was not run. A pair took some 270 bytes of this process (its peak grew by 663 MiB in
 D-all, an internal number as the seconds are), so it would need about 7 GB.
 
+A pair costs after the bundle too: 35 bytes in every later snapshot, also when no sample of the
+series was seen. After D-all each segment begins with a snapshot of 90.3 MB.
+
 **The number that led to this.** Before, a check that began was given the samples of the hot tail. One
 pass over a full one, two segments of 64 MiB with 5.4 million samples, took 18.4 s, and 17.7 s in
 another run. `ingest` has one thread and its clients wait ten seconds for an acknowledgement, so no

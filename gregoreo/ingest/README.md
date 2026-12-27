@@ -85,8 +85,10 @@ The store's `report_bundle` does the rest, in this order:
 2. one record of the log, synced;
 3. each fact in the order of the bundle: it goes through `Entities`, the life of the check it ends is
    over and its alerts are closed, and the check it defines begins to judge
-   (ADR [0089](../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md));
-4. one write of the audit, with the closings and the quarantine of a check that raised as it began;
+   (ADR [0089](../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+   A check that raises as it begins adds its quarantine, a record of the log with a sync of its own;
+4. one audit of the facts, the closings and those quarantines, in several records if it is over
+   65,535 bytes;
 5. the answer: an LSN for each report, 0 for a removal of what is not in force.
 
 A bundle of nothing new stops after the first step. No process calls it yet: the port will, once it

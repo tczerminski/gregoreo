@@ -1153,7 +1153,10 @@ class TimeSeriesStore:
 
     def report_bundle(self, bundle: Bundle) -> tuple[int, ...] | tuple[BundleRefusal, ...]:
         """Take a client's decisions about checks, all or none (docs/adr/0088, 0089): the LSN of
-        the fact that holds for each report, in the order sent, or every refusal."""
+        the fact that holds for each report, in the order sent, or every refusal.
+
+        An exception can leave memory behind the log, as the record may be durable by then:
+        nothing may go on with the store after one. `log_failure_exits` ends the process."""
         log, at = self._writable(), self._clock()
         judged = judge(bundle, self._entities, log, at)
         if isinstance(judged, tuple):

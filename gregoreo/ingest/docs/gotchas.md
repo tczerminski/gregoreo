@@ -355,6 +355,19 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** `report_bundle` in `gregoreo/ingest/application/store.py`,
   `tests/test_report_bundle.py`.
 
+### Bundles do not roll the log
+
+- **You might expect:** a segment that bundles filled to be closed, as one that samples filled is.
+- **What happens:** only a batch of samples, or a drop of series, rolls. Until then each bundle makes
+  the active segment longer. A shard that gets no samples meanwhile runs no retention either, and a
+  start replays all of that segment.
+- **What to do:** nothing. The next batch rolls it.
+- **Why:** a report of deliveries does the same (ADR
+  [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md),
+  "A bundle at run time").
+- **Where:** `report_bundle` and `roll_and_retain` in `gregoreo/ingest/application/store.py`,
+  `tests/test_report_bundle.py`.
+
 ### A bundle of checks that take every series holds up the shard
 
 - **You might expect:** a bundle to cost what its size says: at most one record of 64 KiB.
@@ -362,6 +375,9 @@ recorded. A gotcha that spans packages stays in the root
   no sample is taken in until all are. 257 checks that each took all of 10,000 series held it for
   7.9 seconds (an internal number of one laptop), and a client waits for ten. One check that took all
   of 100,000 needed 0.44.
+- **And afterwards:** each pair of a check and a series it takes is 35 bytes in every later snapshot,
+  also with no sample seen, and some 270 bytes of memory (internal too). Those 257 checks make it
+  90.3 MB at the start of every segment.
 - **What to do:** give a check the matcher it needs. Send many checks that take everything in several
   bundles: samples are taken in between.
 - **Why:** a check judges from its definition on, so it has to follow its series before the next sample
