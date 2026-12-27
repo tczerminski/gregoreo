@@ -93,3 +93,35 @@ def test_another_thread_that_runs_during_the_work_adds_no_step(kinds: tuple[int,
     assert steps_of(_work, *kinds) == alone
     other.join()
     assert turns == 1_000
+
+
+def test_threads_that_run_all_through_the_work_take_no_step_from_it() -> None:
+    """The threads are switched at nearly every call, so that some are stopped between any two
+    instructions of the count itself."""
+    stop = threading.Event()
+
+    def _busy() -> None:
+        while not stop.is_set():
+            for _ in range(100):
+                pass
+
+    def _work() -> None:
+        for _ in range(100_000):
+            pass
+
+    kinds = (_EVENTS.JUMP, _EVENTS.PY_START)
+    # A jump at each turn, and the start of `_work`.
+    alone = steps_of(_work, *kinds)
+    assert alone == 100_001
+    interval = sys.getswitchinterval()
+    others = [threading.Thread(target=_busy, daemon=True) for _ in range(3)]
+    sys.setswitchinterval(1e-6)
+    try:
+        for other in others:
+            other.start()
+        assert [steps_of(_work, *kinds) for _ in range(3)] == [alone] * 3
+    finally:
+        sys.setswitchinterval(interval)
+        stop.set()
+        for other in others:
+            other.join()

@@ -48,7 +48,10 @@ def steps_of(call: Callable[[], object], *kinds: int) -> int:
 
     def _one_more(*_: object) -> None:
         nonlocal count
-        count += threading.get_ident() == caller
+        # Not `count += ... == caller`, which reads `count` before it asks who runs: another
+        # thread that is paused there writes the old value over the caller's steps.
+        if threading.get_ident() == caller:
+            count += 1
 
     # Not the coverage tool's id, nor a debugger's.
     tool = monitoring.PROFILER_ID
