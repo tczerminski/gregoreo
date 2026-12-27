@@ -3,8 +3,9 @@
 The place is the time of the newest sample before a fact, by the order of the log
 (tests/test_where_a_closing_stands.py). Nothing that `query` holds in memory has that order, so
 a segment is read. The bound is counted here: one read for a fact, however often its alert is
-looked at, and no lock held meanwhile. The definition of the alert may be one more such fact: what
-was before it no diagram of the alert folds. A log that can't be read costs the place, not the page.
+looked at, and no lock held meanwhile. The definition of the alert may be one more such fact, for
+no diagram folds what was before it, and the opening another, for no sample before it is the
+alert's. A log that can't be read costs the place, not the page.
 """
 
 import sys
@@ -12,7 +13,7 @@ import threading
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -61,9 +62,9 @@ class _Series(SeriesCache):
         self.selector: Callable[[Selector], Selector] = lambda selector: selector
 
     @override
-    def last_sample(self, selector: Selector, lsn: int) -> int | None:
+    def last_sample(self, selector: Selector, lsn: int, *more: Any, **named: Any) -> int | None:
         self.asked.append(lsn)
-        return super().last_sample(self.selector(selector), lsn)
+        return super().last_sample(self.selector(selector), lsn, *more, **named)
 
 
 @contextmanager
@@ -107,8 +108,9 @@ def test_the_log_is_read_once_for_each_fact_that_stopped_the_check(shard: Shard)
         [quarantined] = [row["lsn"] for row in facts if row["kind"] == "check_quarantined"]
         [(_, opened_under, _), (_, defined, _)] = shard.written()
         read = [lsn for _, lsn in follower.reads]
+        opened = int(where.rpartition("/")[2])
         assert len(read) == len(set(read))
-        assert {*read} - {opened_under} == {quarantined, defined}
+        assert {*read} - {opened_under, opened} == {quarantined, defined}
         # The page again, also once the log went on: what was before a fact stays.
         assert page_of(live, where) == page
         shard.samples(0.7)
@@ -128,7 +130,8 @@ def test_a_page_asks_once_for_the_place_of_each_fact(shard: Shard) -> None:
         page_of(live, where)
         assert len(series.asked) == len(set(series.asked))
         [(_, opened_under, _), _] = shard.written()
-        assert len({*series.asked} - {opened_under}) == 2
+        opened = int(where.rpartition("/")[2])
+        assert len({*series.asked} - {opened_under, opened}) == 2
 
 
 def test_pages_asked_at_once_each_have_their_own_place(shard: Shard) -> None:
