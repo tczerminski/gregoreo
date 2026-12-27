@@ -1,8 +1,8 @@
 """Every audit the scanner accepts folds, and every answer over the fold is made.
 
 Random audits, built write by write as ingest writes them (a sample's phase
-entry and transition, a definition with the closing and the
-announcements it makes, a removal, a drop with its closings, quarantines, deliveries, an
+entry and transition, a definition with the closing it
+makes, a removal, a drop with its closings, quarantines, deliveries, an
 outage and its end, leader changes) with hostile shapes mixed in: a removal
 that closes nothing, one of an identity that does not run, a definition of
 what runs already, a version change of a firing alert,
@@ -117,7 +117,7 @@ KINDS = [
 ]
 
 
-def _no_definition(_identity: str) -> None:
+def _no_definition(_lsn: int) -> None:
     return None
 
 
@@ -173,8 +173,7 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
             audit.firing.add(alert)
             return [phase(lsn, name, version, group), firing(lsn, name, version, group)]
         case "define":
-            # The definition, the closing of the version before it, and the alerts that go on
-            # under it.
+            # The definition, and the closing of the version before it with all its alerts.
             name = data.draw(st.sampled_from(sorted(VERSIONS)))
             version = data.draw(st.sampled_from(VERSIONS[name]))
             was = audit.live.get(name)
@@ -190,15 +189,8 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
             entries.append(removed(lsn, name, was))
             audit.decisions.append((name, was, None, lsn, Alert.State.OK))
             for group in GROUPS_IN_ORDER:
-                if (name, was, group) not in audit.firing:
-                    continue
-                audit.firing.discard((name, was, group))
-                if data.draw(st.booleans()):
-                    event("an alert that goes on under a definition")
-                    audit.firing.add((name, version, group))
-                    entries.append(firing(lsn, name, version, group, cause=Cause.CHECK_DEFINED))
-                    audit.decisions.append((name, version, group, lsn, Alert.State.FIRING))
-                else:
+                if (name, was, group) in audit.firing:
+                    audit.firing.discard((name, was, group))
                     event("an alert closed by a definition")
             return entries
         case "remove":

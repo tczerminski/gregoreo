@@ -3,8 +3,7 @@ folded from audit entries alone.
 
 Every claim the view makes is a fact it was given: these tests feed it
 entries as `audit.log` holds them (in the order the audit scanner accepts:
-SOURCE_LSN never goes down, at one LSN the fact first, then its closings,
-then its announcements) and read back what it says.
+SOURCE_LSN never goes down, at one LSN the fact first, then its closings) and read back what it says.
 """
 
 import ast
@@ -292,18 +291,11 @@ def test_delivery_failed_and_restored_open_and_close_the_problem_of_deliver() ->
 def test_a_firing_opens_an_episode() -> None:
     view = fold(running(3), firing(7))
     (episode,) = view.open_alerts()
-    assert episode == Episode(
-        "cpu",
-        V1,
-        WEB,
-        group_key(WEB),
-        firing(7),
-        None,
-        (firing(7),),
-        (Position(101, 0),),
-        (),
-        (),
-    )
+    assert (episode.check, episode.version, episode.group) == ("cpu", V1, WEB)
+    assert (episode.group_key, episode.opening) == (group_key(WEB), firing(7))
+    assert (episode.closing_lsn, episode.closed_by) == (None, None)
+    assert (episode.facts, episode.positions) == ((firing(7),), (Position(101, 0),))
+    assert (episode.deliveries, episode.delivery_positions) == ((), ())
     assert view.episodes("cpu") == [episode]
     assert view.episode("cpu", group_key(WEB), 7) == episode
 
@@ -342,38 +334,6 @@ def test_an_episode_closed_by_its_check_being_removed() -> None:
     assert view.open_alerts() == []
 
 
-def test_a_definition_announcing_ok_with_no_episode_open_is_on_the_check() -> None:
-    # A subscribed check's FIRING went out (Delivered) but its decision was
-    # never audited; its definition announces OK at its LSN.
-    told = delivered(6, delivery(5, check="probe"))
-    announced = resolved(9, check="probe", cause=Cause.CHECK_DEFINED)
-    view = fold(running(3), told, running(9, "probe"), announced)
-    assert view.episodes("probe") == []
-    assert view.check_facts("probe")[-1] == announced
-    # The definition and its announcement: one write, the announcement second.
-    assert view.check_positions("probe")[-1] == Position(102, 1)
-
-
-def test_a_definition_announcing_ok_beside_an_open_episode_does_not_close_it() -> None:
-    # No store writes it. Were the closing of the version before lost from the audit, the
-    # announcement would not be what closed the alert, so it is kept beside it.
-    announced = resolved(9, version=V2, cause=Cause.CHECK_DEFINED)
-    view = fold(running(3), firing(7), running(9, threshold=0.8, replaces=3), announced)
-    [episode] = view.episodes("cpu")
-    assert episode.closing_lsn is None
-    assert view.check_facts("cpu")[-1] == announced
-
-
-def test_an_alert_announced_after_a_removal_has_no_definition_of_another_life() -> None:
-    # The announcement's own definition is not there: that of before the removal opened nothing.
-    view = ShardView()
-    announced = firing(9, cause=Cause.CHECK_DEFINED)
-    for offset, entry in writes([running(3), removed(7), announced]):
-        view.apply(entry, offset)
-    [episode] = view.episodes("cpu")
-    assert episode.facts == (announced,)
-
-
 def test_a_removal_closes_only_its_own_identitys_episodes() -> None:
     view = fold(
         running(2),
@@ -392,12 +352,12 @@ def test_a_removal_with_nothing_open_is_on_the_check_only() -> None:
 
 
 def test_a_resolve_with_no_episode_open_is_on_the_check() -> None:
-    # A subscribed check told receivers of a FIRING the audit never held;
-    # its definition announces OK.
-    announced = resolved(9, check="probe", cause=Cause.CHECK_DEFINED)
-    view = fold(running(9, "probe"), announced)
+    # An audit whose opening is lost: what is left of the alert is a fact of its check.
+    lone = resolved(10, check="probe")
+    view = fold(running(9, "probe"), lone)
     assert view.episodes("probe") == []
-    assert view.check_facts("probe") == (running(9, "probe"), announced)
+    assert view.check_facts("probe") == (running(9, "probe"), lone)
+    assert view.check_positions("probe")[-1] == Position(101, 0)
 
 
 def test_a_new_firing_after_a_close_is_a_new_episode() -> None:
@@ -441,43 +401,17 @@ def test_a_refire_of_an_alert_held_open_continues_its_episode() -> None:
 # A version change inside an episode.
 
 
-def test_a_version_change_continues_the_episode() -> None:
-    entries = (
-        running(3),
-        firing(7),
-        running(12, threshold=0.8, replaces=3),
-        removed(12),
-        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
-    )
-    view = fold(*entries)
-    (episode,) = view.episodes("cpu")
-    assert episode == Episode(
-        "cpu",
-        V2,
-        WEB,
-        group_key(WEB),
-        firing(7),
-        None,
-        (
-            firing(7),
-            running(12, threshold=0.8, replaces=3),
-            removed(12),
-            firing(12, version=V2, cause=Cause.CHECK_DEFINED),
-        ),
-        # The definition, its closing and its announcement: one write.
-        (Position(101, 0), Position(102, 0), Position(102, 1), Position(102, 2)),
-        (),
-        (),
-    )
-    assert view.open_alerts() == [episode]
-    # And it closes under its new identity.
-    view.apply(running(20, threshold=0.7, replaces=12), 300)
-    view.apply(removed(20, version=V2), 300)
-    [closed] = view.episodes("cpu")
+def test_a_version_change_closes_the_episode() -> None:
+    opening, change, closing = firing(7), running(12, threshold=0.8, replaces=3), removed(12)
+    view = fold(running(3), opening, change, closing)
+    [episode] = view.episodes("cpu")
+    # The definition and its closing: one write.
+    assert (episode.check, episode.version, episode.group) == ("cpu", V1, WEB)
+    assert (episode.opening, episode.facts) == (opening, (opening, change, closing))
+    assert episode.positions == (Position(101, 0), Position(102, 0), Position(102, 1))
     # The check goes on under another version, so nothing was removed.
-    assert closed.closed_by == "defined"
-    assert closed.facts[-1:] == (removed(20, version=V2),)
-    assert len(closed.facts) == 6
+    assert (episode.closing_lsn, episode.closed_by) == (12, "defined")
+    assert view.open_alerts() == []
 
 
 def test_a_firing_at_another_lsn_than_the_removal_is_a_new_episode() -> None:
@@ -491,21 +425,6 @@ def test_a_firing_at_another_lsn_than_the_removal_is_a_new_episode() -> None:
     assert [(e.opening_lsn, e.closed_by) for e in view.episodes("cpu")] == [
         (7, "defined"),
         (15, None),
-    ]
-
-
-def test_a_firing_at_a_removals_lsn_after_a_sample_close_is_a_new_episode() -> None:
-    view = fold(
-        running(3),
-        firing(7),
-        resolved(12),
-        running(14, threshold=0.8, replaces=3),
-        removed(14),
-        firing(14, version=V2, cause=Cause.CHECK_DEFINED),
-    )
-    assert [(e.opening_lsn, e.closed_by) for e in view.episodes("cpu")] == [
-        (7, "sample"),
-        (14, None),
     ]
 
 
@@ -631,19 +550,6 @@ def test_a_removal_delivery_lands_on_every_episode_it_closed() -> None:
     ]
 
 
-def test_a_removal_delivery_lands_on_the_episode_a_version_change_continued() -> None:
-    closing = delivery(12, group=None, state=Alert.State.OK)
-    view = fold(
-        running(3),
-        firing(7),
-        running(12, threshold=0.8, replaces=3),
-        removed(12),
-        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
-        delivered(13, closing),
-    )
-    assert view.episodes("cpu")[0].deliveries == (delivered(13, closing),)
-
-
 def test_a_delivery_with_no_transition_shows_on_the_check() -> None:
     # A subscribed check's decisions are not audited; its deliveries are.
     orphan = delivery(7, check="probe")
@@ -741,10 +647,10 @@ def test_applying_in_any_split_gives_the_same_view() -> None:
         removed(11, check="disk"),
         running(12, threshold=0.8, replaces=2),
         removed(12),
-        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
-        delivered(13, delivery(12, version=V2), delivery(7)),
-        resolved(14, version=V2),
-        RetentionEntry(15, RetentionForced(0, 5, "ttl", 1)),
+        firing(13, version=V2),
+        delivered(14, delivery(13, version=V2), delivery(7)),
+        resolved(15, version=V2),
+        RetentionEntry(16, RetentionForced(0, 5, "ttl", 1)),
     )
     placed = writes(entries)
     whole = fold(*entries)
@@ -754,7 +660,7 @@ def test_applying_in_any_split_gives_the_same_view() -> None:
         for i in range(len(placed) + 1)
         if i in (0, len(placed)) or placed[i - 1][0] != placed[i][0]
     ]
-    assert len(cuts) == 12  # 11 writes (the definition's LSN 12 is one of 3 entries), 12 cuts
+    assert len(cuts) == 13  # 12 writes (the definition's LSN 12 is one of 2 entries), 13 cuts
     for cut in cuts:
         live = fold(*entries[:cut])
         restarted = fold(*entries[:cut])
@@ -876,15 +782,14 @@ def test_every_check_fact_and_delivery_carries_its_place_in_the_audit() -> None:
 
 def test_a_version_change_in_a_write_of_several_lsns_keeps_each_place() -> None:
     # A store write can hold several LSNs (a batch: a sample, then a
-    # definition after it); the definition, its closing and its announcement are
-    # one LSN and so always one write, whose places the episode keeps.
+    # definition after it); the definition and its closing are one LSN and so
+    # always one write, whose places the episode keeps.
     view = CheckedView()
     view.apply(running(3), 50)
     view.apply(firing(7), 51)
     view.apply(leader(11), 60)
     view.apply(running(12, threshold=0.8, replaces=3), 60)
     view.apply(removed(12), 60)
-    view.apply(firing(12, version=V2, cause=Cause.CHECK_DEFINED), 60)
     view.apply(delivered(13, delivery(12, group=None, state=Alert.State.OK)), 64)
     (episode,) = view.episodes("cpu")
     assert episode.facts == (
@@ -892,14 +797,12 @@ def test_a_version_change_in_a_write_of_several_lsns_keeps_each_place() -> None:
         leader(11),
         running(12, threshold=0.8, replaces=3),
         removed(12),
-        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
     )
     assert episode.positions == (
         Position(51, 0),
         Position(60, 0),
         Position(60, 1),
         Position(60, 2),
-        Position(60, 3),
     )
     assert episode.delivery_positions == (Position(64, 0),)
 
@@ -927,9 +830,8 @@ def test_a_removal_alone_at_its_lsn_ends_its_check_and_closes_its_alerts() -> No
     assert [e.check for e in view.open_alerts()] == ["disk"]
 
 
-def test_a_definition_closes_the_version_before_it_and_continues_its_alert() -> None:
-    """No config anywhere: the definition is the first fact at its LSN, then the closing it
-    makes, then the alert that is still on under it."""
+def test_a_definition_closes_the_version_before_it_with_all_its_alerts() -> None:
+    """The definition is the first fact at its LSN, then the closing it makes."""
     before, after = defined(3, CPU_90), defined(12, CPU_80, replaces=3)
     old, new = (i.rpartition("@")[2] for i in (CPU_90_IDENTITY, CPU_80_IDENTITY))
     cpu = "cpu_high"
@@ -939,7 +841,7 @@ def test_a_definition_closes_the_version_before_it_and_continues_its_alert() -> 
         firing(8, cpu, old, DB),
         after,
         removed(12, cpu, old),
-        firing(12, cpu, new, cause=Cause.CHECK_DEFINED),
+        firing(15, cpu, new),
     )
     view = fold(*entries)
     assert view.checks()["cpu_high"] == CheckSummary(
@@ -947,11 +849,12 @@ def test_a_definition_closes_the_version_before_it_and_continues_its_alert() -> 
     )
     # The closing is what the definition did, and no fact of the check beside it.
     assert view.check_facts("cpu_high") == (before, after)
-    web, db = view.episodes("cpu_high")
-    assert (web.version, web.closed_by) == (new, None)
-    assert web.facts == (entries[1], *entries[3:])
-    assert (db.version, db.closing_lsn, db.closed_by) == (old, 12, "defined")
-    assert db.facts == (entries[2], after, entries[4])
+    web, db, again = view.episodes("cpu_high")
+    for closed, opening in ((web, entries[1]), (db, entries[2])):
+        assert (closed.version, closed.closing_lsn, closed.closed_by) == (old, 12, "defined")
+        assert closed.facts == (opening, after, entries[4])
+    assert (again.version, again.opening_lsn, again.closed_by) == (new, 15, None)
+    assert again.facts == (entries[5],)
 
 
 def test_a_definition_ends_the_quarantine_of_the_version_before_it() -> None:

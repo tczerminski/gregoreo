@@ -23,7 +23,6 @@ from gregoreo.query.application.fragments import delta_fragments, page_renderers
 from gregoreo.query.application.page_parts import alert_href, check_href
 from gregoreo.query.application.timeline_html import timeline_page
 from tests.audit_entries import (
-    CPU_V1,
     DOWN,
     V1,
     WEB,
@@ -45,7 +44,8 @@ from tests.test_fragments import folded, page_of, sections_in
 
 UP_VERSION = UP_IDENTITY.rpartition("@")[2]
 FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", V1, WEB, 2, DOWN, 30))
-DEFINITIONS = {CPU_V1: Check("cpu", {"__name__": "cpu"}, 0.9).definition()}
+DEFINITIONS = {1: Check("cpu", {"__name__": "cpu"}, 0.9).definition()}
+"""By the LSN of the fact that defined it: `running(1)`, in these tests."""
 
 
 def patched(*entries: AuditEntry, last: int = 1) -> tuple[str, str, str]:

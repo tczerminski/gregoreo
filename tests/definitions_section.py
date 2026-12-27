@@ -24,7 +24,7 @@ from typing import NamedTuple
 
 from tests import bundle_bytes
 
-VERSION = 10
+VERSION = 11
 PAYLOAD_SIZE = 65_536
 LSN = 4096
 """The snapshot's, unless a test says another."""

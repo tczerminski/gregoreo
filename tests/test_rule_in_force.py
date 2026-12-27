@@ -167,7 +167,7 @@ def test_a_checks_page_shows_the_rule_in_force(shard: Shard, live: LiveShard, st
 def test_the_answer_and_explain_name_the_identity_in_force(
     shard: Shard, live: LiveShard, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The JSON holds every definition by its identity, and says beside them which is live."""
+    """The JSON holds every definition with its identity, and says beside them which is live."""
     first, second = hot(0.9).identity, hot(0.8).identity
     for threshold, identity in ((0.8, second), (0.9, first), (None, None)):
         shard.runs(threshold)
@@ -177,10 +177,10 @@ def test_the_answer_and_explain_name_the_identity_in_force(
             json.loads(explained(capsys, shard.data, "hot", "--json")),
         ):
             assert answer["live_identity"] == identity
-            assert {
-                name: entry["definition"]["threshold"]
-                for name, entry in answer["definitions"].items()
-            } == {first: 0.9, second: 0.8}
+            assert [
+                (entry["identity"], entry["definition"]["threshold"])
+                for entry in answer["definitions"]
+            ] == [(first, 0.9), (second, 0.8)]
 
 
 def test_an_alert_is_told_by_the_rule_that_decided_it(
@@ -210,15 +210,22 @@ def test_an_alert_is_told_by_the_rule_that_decided_it(
         shard.runs(None)
 
 
-def test_an_alert_open_across_an_edit_is_told_by_the_rule_that_opened_it(
+def test_an_alert_open_at_an_edit_is_told_by_the_rule_that_opened_it(
     shard: Shard, live: LiveShard
 ) -> None:
-    """It opens under 0.8 and is still over the line of 0.9, which the edit brings back."""
+    """It opens under 0.8 and is still over the line of 0.9, which the edit brings back: the
+    edit closes it, and it is told by 0.8 all the same. The next one is told by 0.9."""
     opened_by, then = shard.runs(0.8, 0.95), shard.runs(0.9, 0.96)
     caught_up(live)
-    episode = answer_of(live, "/api/checks/hot")["episodes"][-1]
-    where = f"alerts/hot/{KEY}/{episode['opened']['lsn']}"
-    assert episode["opened"]["identity"] == opened_by
-    assert {opened_by, then} <= answer_of(live, f"/api/{where}")["definitions"].keys()
-    [why] = re.findall(r'<div class="card" data-card="why">.*?</div>', page_of(live, f"/{where}"))
-    assert "0.95 &gt; 0.8" in why
+    after, before = answer_of(live, "/api/checks/hot")["episodes"]
+    for episode, identity, threshold, compared in (
+        (before, opened_by, 0.8, "0.95 &gt; 0.8"),
+        (after, then, 0.9, "0.96 &gt; 0.9"),
+    ):
+        where = f"alerts/hot/{KEY}/{episode['opened']['lsn']}"
+        assert episode["opened"]["identity"] == identity
+        told = answer_of(live, f"/api/{where}")["definition"]
+        assert told["definition"]["threshold"] == threshold
+        page = page_of(live, f"/{where}")
+        [why] = re.findall(r'<div class="card" data-card="why">.*?</div>', page)
+        assert compared in why

@@ -3,26 +3,25 @@
   "check": "hot",
   "version": "fd981b52d3db3b2d",
   "identity": "hot@fd981b52d3db3b2d",
-  "definitions": {
-    "hot@fd981b52d3db3b2d": {
-      "definition": {
-        "type": "threshold",
-        "semantics": 1,
-        "name": "hot",
-        "matcher": {
-          "__name__": "temp"
-        },
-        "threshold": 0.9,
-        "debounce": null,
-        "resolve_debounce": null,
-        "max_gap": null,
-        "independent_by": [
-          "host"
-        ]
+  "definition": {
+    "lsn": 202,
+    "definition": {
+      "type": "threshold",
+      "semantics": 1,
+      "name": "hot",
+      "matcher": {
+        "__name__": "temp"
       },
-      "source": "config",
-      "note": null
-    }
+      "threshold": 0.9,
+      "debounce": null,
+      "resolve_debounce": null,
+      "max_gap": null,
+      "independent_by": [
+        "host"
+      ]
+    },
+    "source": "config",
+    "note": null
   },
   "group": {
     "host": "a"

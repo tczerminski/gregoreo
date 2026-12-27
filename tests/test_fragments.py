@@ -44,7 +44,6 @@ from gregoreo.query.application.pages import check_page
 from gregoreo.query.application.timeline_html import timeline_page, timeline_rows
 from gregoreo.query.domain.episodes import Position
 from gregoreo.query.domain.shard_view import ShardView
-from tests.announcing import open_announcing_store
 from tests.audit_entries import (
     DOWN,
     V1,
@@ -256,13 +255,16 @@ def test_every_page_renders_from_a_real_store(tmp_path: Path) -> None:
     assert all(re.search(r'class="strip\b', c) for c in checks)
 
 
-def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path: Path) -> None:
+def test_an_episode_page_draws_the_threshold_of_the_definition_it_opened_under(
+    tmp_path: Path,
+) -> None:
     data = tmp_path / "data"
-    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
-    assert opened is not None
-    with open_announcing_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
+        assert opened is not None
         store.append(A, 2_000, 0.5)
+    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL):
+        pass
     with explored(data, shard_config(hot(), hot(0.8))) as explorer:
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
@@ -276,10 +278,10 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path: 
     html = episode_page(found, chart, unsent=(), places={})
     for svg in [n for n in tree(html).tagged("svg") if "chart" in n.classes()]:
         groups = [g.classes() for g in svg.tagged("g")]
-        assert sum("threshold" in c for c in groups) == 2
+        assert sum("threshold" in c for c in groups) == 1
         assert sum("marker" in c for c in groups) == 2  # the opening and the closing decisions
     assert "threshold 0.9" in html
-    assert "threshold 0.8" in html
+    assert "threshold 0.8" not in html
     # Closed by a sample: closed, with its cause, never the green ok of a state.
     [h1] = tree(html).tagged("h1")
     assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["closed"]

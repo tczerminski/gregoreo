@@ -24,7 +24,6 @@ from tests.audit_entries import (
     DB,
     DOWN,
     V1,
-    V2,
     WEB,
     delivered,
     delivery,
@@ -123,19 +122,6 @@ def test_a_removed_check_s_closing_has_no_episode() -> None:
 def test_a_decision_with_no_episode_in_the_audit_has_none() -> None:
     view = fold(running(1), resolved(2))
     assert view.oldest_owed() == (NotificationName("cpu", V1, WEB, 2), None)
-
-
-def test_an_alert_announced_by_another_version_has_the_opening_of_its_episode() -> None:
-    # The alert never stopped firing, so its page is still the one the first version opened.
-    view = fold(
-        running(1),
-        firing(2),
-        running(3, threshold=0.8, replaces=1),
-        removed(3),
-        firing(3, version=V2, cause=Cause.CHECK_DEFINED),
-        delivered(4, delivery(3, group=None, state=Alert.State.OK)),
-    )
-    assert view.oldest_owed() == (NotificationName("cpu", V2, WEB, 3), 2)
 
 
 @pytest.mark.parametrize(

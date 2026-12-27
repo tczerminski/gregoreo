@@ -201,7 +201,7 @@ def quarantined(
     lsn: int, identity: str = CPU_V1, failed_lsn: int | None = None, *, sampled: bool = True
 ) -> CheckQuarantinedEntry:
     """A quarantine; `sampled=False` for a check that raised on no sample (on a
-    definition's announcement), whose fact carries no failing sample."""
+    drop), whose fact carries no failing sample."""
     failed = lsn - 1 if failed_lsn is None else failed_lsn
     cause = QuarantineCause(WEB, 70, 0.5, failed) if sampled else None
     return CheckQuarantinedEntry(lsn, CheckQuarantined(identity, failed, cause, BOOM, 2_000 + lsn))
@@ -218,7 +218,7 @@ class CheckedView(ShardView):
     """A ShardView fed only what a real audit can hold: every entry goes through
     AuditScanner's own ordering rule first (SOURCE_LSN never goes down, at one
     LSN at most one fact, then only the decisions it caused, closings before
-    announcements, by identity, then group), and one SOURCE_LSN never spans two
+    alerts, by identity, then group), and one SOURCE_LSN never spans two
     writes (AuditLog.append: no two writes share one). So a shape the store
     can't write fails the test that builds it, at once.
 

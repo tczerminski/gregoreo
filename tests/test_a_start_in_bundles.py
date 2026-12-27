@@ -362,14 +362,14 @@ def _firing_hot() -> MemoryMedium:
     return medium
 
 
-def test_a_changed_and_a_removed_check_in_one_record_close_and_announce_at_their_own_lsns() -> None:
+def test_a_changed_and_a_removed_check_in_one_record_close_at_their_own_lsns() -> None:
     medium = _firing_hot()
     with open_test_store(medium, [_hot(65.0)], None, lambda: LATER) as store:
         owed = list(store.owed)
     [_, (record, _, facts)] = records(medium)
     first, second = record + FIRST, record + FIRST + 32
     assert [fact.lsn for fact in facts] == [first, second]
-    # 62 is under 65, so the new version announces nothing.
+    # The closings alone: a definition decides nothing of its own.
     assert owed == [
         CheckClosing("up", UP_IDENTITY.partition("@")[2], first),
         CheckClosing("hot", HOT_60_IDENTITY.partition("@")[2], second),

@@ -125,10 +125,11 @@ PARTS = {
     "EvidenceAnswer": _part(
         EVIDENCE,
         "EvidenceAnswer",
-        "lsn check version identity definitions group group_key opened closed"
+        "lsn check version identity definition group group_key opened closed"
         " quarantined_since blocked_by facts deliveries pending",
     ),
-    "DefinitionEntry": _part(EVIDENCE, "DefinitionEntry", "definition source note"),
+    "DefinitionEntry": _part(EVIDENCE, "DefinitionEntry", "lsn definition source note"),
+    "CheckDefinition": _part(EVIDENCE, "CheckDefinition", "identity lsn definition source note"),
     "Opened": _part(EVIDENCE, "Opened", "lsn at clock cause identity inputs"),
     "Closed": _part(EVIDENCE, "Closed", "lsn at clock cause identity inputs drop"),
     "QuarantinedSince": _part(EVIDENCE, "QuarantinedSince", "derived failed_lsn until fact"),
@@ -199,7 +200,7 @@ NESTED: dict[str, dict[str, tuple[str, str]]] = {
     "Change": {"difference": ("Difference", "list")},
     "ProblemRow": {"since": ("ProblemSince", "one"), "cause": ("ProblemCause", "one")},
     "EvidenceAnswer": {
-        "definitions": ("DefinitionEntry", "values"),
+        "definition": ("DefinitionEntry", "one"),
         "opened": ("Opened", "one"),
         "closed": ("Closed", "one"),
         "quarantined_since": ("QuarantinedSince", "one"),
@@ -212,7 +213,7 @@ NESTED: dict[str, dict[str, tuple[str, str]]] = {
     "EpisodeDelivery": {"position": ("PositionObject", "one")},
     "CheckAnswer": {
         "periods": ("Period", "list"),
-        "definitions": ("DefinitionEntry", "values"),
+        "definitions": ("CheckDefinition", "list"),
         "episodes": ("EpisodeSummary", "list"),
         "facts": ("", "row"),
     },
@@ -355,10 +356,10 @@ def _answers(seen: Seen, live: LiveShard, evidences: list[EvidenceAnswer]) -> No
     walk(seen, "BoardModel", model, episode=False)
 
 
-# cpu's definitions before and after its version change (EVERY_KIND's LSN 16).
+# The definitions of EVERY_KIND, by the LSN of each. None is there of `mem`'s (LSN 2).
 _DEFINITIONS = {
-    "cpu@v1": Check("cpu", {"__name__": "cpu"}, 0.5).definition(),
-    "cpu@v2": Check("cpu", {"__name__": "cpu"}, 0.9, max_gap=60).definition(),
+    1: Check("cpu", {"__name__": "cpu"}, 0.9).definition(),
+    16: Check("cpu", {"__name__": "cpu"}, 0.8).definition(),
 }
 
 

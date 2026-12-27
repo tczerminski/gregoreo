@@ -596,9 +596,10 @@ def test_a_definitions_source_is_in_its_tooltip_not_a_line_under_it(board: Board
         section = main_of(tree(alert["html"])).by_id("definitions")
         for version in section.having("data-identity"):
             identity = version.attrs["data-identity"]
-            entry = e["definitions"][identity]
-            if entry["definition"] is None:
+            entry = e["definition"]
+            if entry is None:
                 continue
+            assert identity == e["identity"], i
             seen += 1
             source = entry["source"]
             assert source == "config", (i, identity, entry)

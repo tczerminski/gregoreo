@@ -18,7 +18,6 @@ from gregoreo.query.application.svg import (
     HATCHED,
     INFO,
     MUTED,
-    NEUTRAL_HUES,
     PANEL,
     PROBLEM,
     RED,
@@ -52,14 +51,14 @@ def _link() -> str:
 
 
 def test_every_text_colour_meets_wcag_aa_on_the_dark_backgrounds() -> None:
-    texts = [TEXT, MUTED, *STATE_COLOURS.values(), PROBLEM, INFO, _link(), *NEUTRAL_HUES]
+    texts = [TEXT, MUTED, *STATE_COLOURS.values(), PROBLEM, INFO, _link()]
     for colour in texts:
         for background in (BACKGROUND, PANEL):
             assert contrast(colour, background) >= AA, (colour, background)
 
 
 def test_dark_text_meets_wcag_aa_on_every_filled_colour() -> None:
-    for fill in [*STATE_COLOURS.values(), *NEUTRAL_HUES, PROBLEM, MUTED]:
+    for fill in [*STATE_COLOURS.values(), PROBLEM, MUTED]:
         assert contrast(BACKGROUND, fill) >= AA, fill
 
 
@@ -141,11 +140,6 @@ def test_links_are_underlined_not_told_by_colour_alone() -> None:
     assert [line for line in css.splitlines() if "text-decoration: none" in line] == [
         line for line in css.splitlines() if line.startswith("a.home ")
     ]
-
-
-def test_versions_are_never_drawn_in_a_state_colour() -> None:
-    states = {*STATE_COLOURS.values(), PROBLEM}
-    assert not states & set(NEUTRAL_HUES)
 
 
 # Decimation.

@@ -63,25 +63,17 @@ def _evidence(
     closed: dict[str, Any] | None = None,
     facts: list[dict[str, Any]] | None = None,
     definition: Mapping[str, object] | None = None,
-    recorded: bool = True,
-    group: dict[str, str] | None = None,
 ) -> Any:
     """An evidence answer cut to what the window and the series read: opened,
-    closed, facts, definitions, group. `definition` the opening identity's
-    (None: recorded as unknown when `recorded`, absent from the map if not).
+    closed, facts, definition. `definition` None: not recorded.
     Typed Any: a part of an EvidenceAnswer, which the reads take whole."""
-    identity = "hot@1"
-    opened = {"lsn": 5, "at": opened_at, "clock": "data", "identity": identity}
-    definitions: dict[str, dict[str, Mapping[str, object] | None]] = {}
-    if recorded:
-        definitions[identity] = {"definition": definition}
     rows = facts if facts is not None else [_row(5, opened_at)]
+    opened = {"lsn": 5, "at": opened_at, "clock": "data", "inputs": rows[0]["inputs"]}
     return {
         "opened": opened,
         "closed": closed,
         "facts": rows,
-        "definitions": definitions,
-        "group": group or {},
+        "definition": None if definition is None else {"lsn": 2, "definition": definition},
     }
 
 
@@ -105,7 +97,7 @@ def test_a_duration_debounce_opens_the_window_that_long_before_the_opening() -> 
         _threshold(Samples(3)),  # a count of samples is no span of time
         _threshold(None),  # no debounce: nothing says how far back
         {"type": "threshold"},  # a definition without the key
-        None,  # not recorded: the evidence has the identity, with no definition
+        None,  # not recorded
     ],
 )
 def test_without_a_recorded_span_the_window_opens_five_minutes_before(
@@ -113,11 +105,6 @@ def test_without_a_recorded_span_the_window_opens_five_minutes_before(
 ) -> None:
     found = _evidence(definition=definition, closed={"at": 20_000, "clock": "data", "lsn": 9})
     assert DEFAULT_SPAN_MS == 5 * 60 * 1000
-    assert chart_window(found, newest_ms=0, places={})[0] == 10_000 - DEFAULT_SPAN_MS
-
-
-def test_an_identity_missing_from_the_definitions_opens_five_minutes_before() -> None:
-    found = _evidence(recorded=False, closed={"at": 20_000, "clock": "data", "lsn": 9})
     assert chart_window(found, newest_ms=0, places={})[0] == 10_000 - DEFAULT_SPAN_MS
 
 
@@ -205,51 +192,12 @@ def test_only_an_input_older_than_the_opening_moves_the_start() -> None:
 
 
 def test_the_series_is_the_opening_input_at_the_opening_lsn() -> None:
-    facts = [_row(5, 10_000, inputs=[{"labels": A, "timestamp": 10_000}])]
-    assert chart_series(_evidence(facts=facts)) == (Selector(Labels.of(A)), 5)
-
-
-def test_a_config_opened_episode_is_named_by_the_first_decision_with_inputs() -> None:
-    facts = [_row(5, 10_000), _row(8, 12_000, inputs=[{"labels": B, "timestamp": 12_000}])]
-    assert chart_series(_evidence(facts=facts)) == (Selector(Labels.of(B)), 8)
-
-
-def test_a_drop_closing_names_its_series_at_the_closing_lsn() -> None:
-    # Transitions are per group: a series that joined an alert already firing
-    # wrote none, so the series a drop closes it with may be defined after the
-    # opening. At the closing's LSN it was alive until that very drop.
-    drop = {"reason": "operator", "note": "", "series": B}
-    facts = [_row(5, 10_000), {**_row(9, 1, clock="wall"), "drop": drop}]
-    found = _evidence(facts=facts, definition=_threshold(None), group={"host": "b"})
-    assert chart_series(found) == (Selector(Labels.of(B)), 9)
-
-
-def test_without_inputs_the_matcher_selects_within_the_group() -> None:
-    # As a check selects: the matcher a subset of the labels, the group's
-    # labels equal (a missing one is "", Check.group).
-    found = _evidence(
-        definition=_threshold(None), group={"host": "a", "rack": ""}, facts=[_row(5, 10_000)]
-    )
-    selector = Selector(Labels.of(CPU), Labels.of({"host": "a", "rack": ""}))
-    assert chart_series(found) == (selector, 5)
-
-
-@pytest.mark.parametrize("definition", [None, {"type": "threshold"}])
-def test_without_inputs_or_a_matcher_no_series_is_named(definition: dict[str, str] | None) -> None:
-    assert chart_series(_evidence(definition=definition, group={"host": "a"})) is None
-
-
-def test_an_unrecorded_identity_names_no_series_without_inputs() -> None:
-    assert chart_series(_evidence(recorded=False)) is None
-
-
-def test_a_non_transition_row_with_inputs_does_not_name_the_series() -> None:
-    # Only a decision's inputs are the samples that decided.
+    # Whatever a later decision names: another series of the group may close the alert.
     facts = [
-        _row(5, 10_000),
-        _row(6, 10_000, kind="scraping_leader_changed", inputs=[{"labels": B}]),
+        _row(5, 10_000, inputs=[{"labels": A, "timestamp": 10_000}]),
+        _row(8, 12_000, inputs=[{"labels": B, "timestamp": 12_000}]),
     ]
-    assert chart_series(_evidence(facts=facts)) is None
+    assert chart_series(_evidence(facts=facts)) == (Selector(Labels.of(A)), 5)
 
 
 # --- labels to series, as of an LSN --------------------------------------------------
@@ -387,43 +335,6 @@ def test_an_unknown_series_has_no_points_and_says_so() -> None:
     )
     answer = _window(Scripted([_found((), matches=())]))
     assert answer["note"] == 'no series {"__name__": "cpu", "host": "a"} in the retained log'
-
-
-GROUPED = Selector(Labels.of(CPU), Labels.of({"host": "a"}))
-
-
-def test_a_group_with_one_series_charts_it() -> None:
-    full = {**A, "job": "node"}
-    answer = _window(Scripted([_found(matches=(full,))]), series=GROUPED)
-    assert answer["series"] == full
-    assert answer["note"] is None
-    assert answer["points"]
-
-
-def test_a_group_with_no_series_says_so() -> None:
-    answer = _window(Scripted([_found((), matches=())]), series=GROUPED, as_of=42)
-    assert answer["series"] is None
-    assert answer["points"] == []
-    assert answer["note"] == (
-        'no series of the check\'s matcher {"__name__": "cpu"} in the group {"host": "a"} '
-        "is defined at LSN 42 in the retained log"
-    )
-
-
-def test_a_group_with_several_series_names_none_of_them() -> None:
-    many = ({**A, "instance": "x:1"}, {**A, "instance": "x:2"})
-    answer = _window(Scripted([_found((), matches=many)]), series=GROUPED)
-    assert answer["series"] is None
-    assert answer["points"] == []
-    assert answer["note"] == (
-        'the group {"host": "a"} has 2 series of the check\'s matcher {"__name__": "cpu"}, '
-        "and no fact says which one decided"
-    )
-
-
-def test_a_refusal_of_a_group_names_no_series() -> None:
-    log = Scripted([LogRefused("bad")] * 2, [LogRefused("bad")] * 2)
-    assert _window(log, series=GROUPED)["series"] is None
 
 
 @pytest.mark.parametrize(

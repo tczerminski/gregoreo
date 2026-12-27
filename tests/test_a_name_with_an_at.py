@@ -69,12 +69,18 @@ def _change(answer: dict[str, Any]) -> dict[str, Any]:
     return change
 
 
-def _defines(page: str, said: str, *identities: str) -> None:
-    """The definitions that the alert's page and `explain` show."""
+def _threshold(answer: dict[str, Any]) -> float:
+    """Of the alert's one definition."""
+    threshold: float = answer["definition"]["definition"]["threshold"]
+    return threshold
+
+
+def _defines(page: str, said: str, identity: str) -> None:
+    """The definition that the alert's page and `explain` show."""
     items = tree(page).by_id("definitions").having("data-identity")
     text = said.partition("\ndefinitions\n")[2].partition("\nfacts\n")[0]
-    assert [item.attrs["data-identity"] for item in items] == [*identities]
-    assert [line.split()[0] for line in text.splitlines()] == [*identities]
+    assert [item.attrs["data-identity"] for item in items] == [identity]
+    assert [line.split()[0] for line in text.splitlines()] == [identity]
 
 
 def test_an_edit_leads_to_the_checks_own_next_version(
@@ -88,8 +94,8 @@ def test_an_edit_leads_to_the_checks_own_next_version(
         "difference": [{"key": "threshold", "before": 0.8, "after": 0.9, "absent": None}],
         "note": None,
     }
-    assert answer["definitions"].keys() == {OLD, NEW}
-    _defines(page, said, OLD, NEW)
+    assert _threshold(answer) == 0.8
+    _defines(page, said, OLD)
 
 
 def test_a_check_removed_while_the_other_stays_leads_to_none(
@@ -100,7 +106,7 @@ def test_a_check_removed_while_the_other_stays_leads_to_none(
         ("transition", OLD),
         ("check_removed", OLD),
     ]
-    assert answer["definitions"].keys() == {OLD}
+    assert _threshold(answer) == 0.8
     _defines(page, said, OLD)
 
 
@@ -110,5 +116,5 @@ def test_the_one_with_the_longer_name_leads_to_its_own_next_version(
     answer, page, said = _alert(tmp_path, capsys, "hot@b", hot(0.8), _hot_b(0.6))
     change = _change(answer)
     assert (change["from"], change["to"]) == (OTHER, _hot_b(0.6).identity)
-    assert answer["definitions"].keys() == {OTHER, _hot_b(0.6).identity}
-    _defines(page, said, OTHER, _hot_b(0.6).identity)
+    assert _threshold(answer) == 0.5
+    _defines(page, said, OTHER)

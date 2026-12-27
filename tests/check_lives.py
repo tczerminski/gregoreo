@@ -5,15 +5,14 @@
 - BY_HAND: the real log and audit writers and their encoders, and a model of the alerts that is
   no code of gregoreo's.
 
-By hand, a definition announces what the values there were make it say, as the releases before
-did, unless `announces` is False. Then both write the same facts, decisions and audit
-(tests/test_check_lives.py holds it), so the model is the oracle of `ingest`; and a page must
-say the same of both, where no definition had anything to announce. What a test expects is in
-thresholds, values and minutes; the LSNs and the identities come from the log itself
+Both write the same facts, decisions and audit (tests/test_check_lives.py holds it), so the
+model is the oracle of `ingest`; and a page must say the same of both. What a test expects is
+in thresholds, values and minutes; the LSNs and the identities come from the log itself
 (`Shard.written`, `Shard.identity`), never from a page.
 
-The model: a check fires for a host while the host's last value is above the threshold. No
-debounce, one series a host.
+The model: a check fires for a host from a value above the threshold to one that is not, and a
+definition judges the samples after it alone, so it closes what fires. No debounce, one series
+a host.
 """
 
 from collections.abc import Iterator, Sequence
@@ -41,7 +40,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.audit import Audited, CheckDefinedEntry, DecidingSample
 from gregoreo.facts.domain.checks import Check, canonical
-from gregoreo.facts.domain.checks.base import Alert, AlertTransition, Cause, CheckClosing
+from gregoreo.facts.domain.checks.base import Alert, CheckClosing
 from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
@@ -65,9 +64,6 @@ type Form = Literal["by ingest", "by hand"]
 
 FORMS: tuple[Form, ...] = ("by ingest", "by hand")
 forms = pytest.mark.parametrize("form", FORMS)
-# A story of an alert that a definition opens, or that goes on under another version: only an
-# audit of the releases before has one, and it is written by hand.
-announced = pytest.mark.parametrize("form", ["by hand"])
 
 MINUTE = 60_000
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
@@ -90,8 +86,6 @@ class Shard:
         self.now = WALL
         # Whether BY_HAND writes that the receiver was told; BY_INGEST always does.
         self.delivers = True
-        self.announces = True
-        self._values: dict[str, float] = {}
         # The minute of each host's last sample.
         self._last: dict[str, int] = {}
         # What the hand of BY_HAND knows of what it wrote.
@@ -134,13 +128,11 @@ class Shard:
                 for value in values:
                     self.minute += 1
                     store.append(_series(host), self.minute * MINUTE, value)
-                    self._values[host] = value
             return
         with self._log() as log:
             for value in values:
                 self.minute += 1
                 self._sample_alone(log, host, value)
-                self._values[host] = value
 
     def batch(self, *values: float) -> None:
         """`samples` of host a, all in one record of the log. By `ingest` only."""
@@ -150,7 +142,6 @@ class Shard:
             store.append_batch(
                 [(_series("a"), (first + i) * MINUTE, value) for i, value in enumerate(values)]
             )
-        self._values["a"] = values[-1]
 
     def quarantine(self, name: str, on: str | None = None) -> None:
         """The check raised on its definition's own record, so on no sample, or on the last
@@ -169,7 +160,7 @@ class Shard:
             log.audit([Audited(at.lsn, at.event) for at in log.append(fact)])
 
     def roll(self) -> None:
-        """The segment ends. A check that is defined later sees the samples of the last two, by hand."""
+        """The segment ends."""
         if self.form == "by ingest":
             with self._store(segment_size=1) as store:
                 store.roll_and_retain()
@@ -271,11 +262,6 @@ class Shard:
         log.audit([Audited(at.lsn, at.event) for at in log.append(event)])
 
     def _define_alone(self, check: Check, before: str | None) -> None:
-        firing = (
-            {host for host, value in self._values.items() if value > self.thresholds[check.name]}
-            if self.announces
-            else set()
-        )
         with self._log() as log:
             replaced = self._definitions.held.get(check.name)
             cited = () if replaced is None else (replaced.lsn,)
@@ -286,27 +272,10 @@ class Shard:
                 closing = CheckClosing(check.name, before.rpartition("@")[2], at.lsn)
                 entries.append(Audited(at.lsn, closing, at=self.now))
                 told.append(self._told(NotificationName(*_split(before), None, at.lsn), OK))
-            for host in sorted(firing):
-                announced = AlertTransition(
-                    check.name,
-                    check.version,
-                    _group(host),
-                    OK,
-                    FIRING,
-                    at.lsn,
-                    self._last[host] * MINUTE,
-                    self._id(host),
-                    Labels.of(_series(host)),
-                    None,
-                    Cause.CHECK_DEFINED,
-                )
-                entries.append(Audited(at.lsn, announced))
-                name = NotificationName(check.name, check.version, _group(host), at.lsn)
-                told.append(self._told(name, FIRING))
             log.audit(entries)
             self._report(log, told)
         self._definitions.met(at)
-        self._firing[check.name] = firing
+        self._firing[check.name] = set()
 
     def _remove_alone(self, check: Check) -> None:
         with self._log() as log:
@@ -401,8 +370,7 @@ def rows_of(section: Node) -> list[str]:
 
 def why_opened(live: LiveShard) -> dict[tuple[str, str], str]:
     """Why each open alert was opened, by its check and its host: what its row on the status
-    page says, once its own page said the same. Under a definition that opened one, the page
-    also says what that changed."""
+    page says, once its own page said the same."""
     said = {}
     alerts = answer_of(live, "/api/shard")["open_alerts"]
     rows = tree(page_of(live, "/")).by_id("open-alerts").having("data-sent")
@@ -411,7 +379,7 @@ def why_opened(live: LiveShard) -> dict[tuple[str, str], str]:
         assert where in [link.attrs["href"] for link in row.tagged("a")]
         [value] = row.having("class", "value")
         [card] = tree(page_of(live, where)).having("data-card", "why")
-        why = card.having("class", "v")[0].text()
+        [why] = [said.text() for said in card.having("class", "v")]
         assert why == value.text(), f"{where}: its page says {why}, its row {value.text()}"
         said[alert["check"], alert["group"]["host"]] = value.text()
     return said

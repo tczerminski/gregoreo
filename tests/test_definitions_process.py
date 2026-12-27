@@ -180,8 +180,8 @@ def test_each_alert_is_told_by_the_rule_it_was_decided_by_whatever_ran_since(
             until(seen, "query to show the alert and the check in force")
             answer = answered()
             assert {
-                identity: entry["definition"]["threshold"]
-                for identity, entry in answer["definitions"].items()
+                entry["identity"]: entry["definition"]["threshold"]
+                for entry in answer["definitions"]
             } == {identity: rules[identity] for identity in known}
             episodes = answer["episodes"][::-1]
             assert [one["opened"]["identity"] for one in episodes] == opened
@@ -194,7 +194,7 @@ def test_each_alert_is_told_by_the_rule_it_was_decided_by_whatever_ran_since(
             for one, identity in zip(episodes, opened, strict=True):
                 key, lsn = one["group_key"], one["opened"]["lsn"]
                 evidence = get_json(query, f"/api/alerts/cpu_high/{key}/{lsn}")[1]
-                rule = evidence["definitions"][identity]["definition"]
+                rule = evidence["definition"]["definition"]
                 assert (rule["name"], rule["threshold"]) == ("cpu_high", rules[identity])
                 where = ("cpu_high", "--data", shard.data, "--group", key, "--opened", lsn)
                 assert json.loads(gregoreo("explain", *where, "--json")) == evidence
@@ -518,7 +518,7 @@ def test_a_definition_a_kill_left_is_removed_and_told_of_after_its_segment_went(
         assert list(found.in_force) == ["up"]
         answer = json.loads(gregoreo("explain", "mem", "--data", shard.data, "--json"))
         assert answer["live_identity"] is None
-        assert list(answer["definitions"]) == [MEM_IDENTITY]
+        assert [entry["identity"] for entry in answer["definitions"]] == [MEM_IDENTITY]
         said = gregoreo("verify", "--data", shard.data)
         assert f"{MEM_IDENTITY} removed at LSN {removal.lsn}" in said
         assert "beyond retention" in said

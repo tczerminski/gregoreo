@@ -268,8 +268,9 @@ class Life:
             identity = check_of(name, self.checks[name]).identity if name in self.checks else None
             assert answer["live_identity"] == identity
             rules = {
-                one: its["definition"]["threshold"] for one, its in answer["definitions"].items()
+                its["identity"]: its["definition"]["threshold"] for its in answer["definitions"]
             }
+            assert len(rules) == len(answer["definitions"])
             assert rules == {
                 one: rule for one, rule in self.rules.items() if one.startswith(f"{name}@")
             }

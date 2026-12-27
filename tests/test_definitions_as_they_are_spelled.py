@@ -17,7 +17,6 @@ import pytest
 
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.checks import Check
-from gregoreo.facts.domain.checks.base import Cause
 from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.query.adapters.cli import explain_cli
 from gregoreo.query.application.evidence import evidence
@@ -46,8 +45,8 @@ def _of(
 
 
 def _changed(before: bytes, after: bytes) -> tuple[Any, str]:
-    """The difference that the evidence gives when an open alert goes on under another
-    definition, and the same as `explain` prints it."""
+    """The difference that the evidence gives when another definition closes an open
+    alert, and the same as `explain` prints it."""
     old, new = CheckDefined.of(before, AT), CheckDefined.of(after, AT)
     explorer = Explorer(
         GivenAudit(
@@ -55,7 +54,6 @@ def _changed(before: bytes, after: bytes) -> tuple[Any, str]:
             firing(100, "cpu", old.version),
             defined(200, after, replaces=10),
             removed(200, "cpu", old.version),
-            firing(200, "cpu", new.version, cause=Cause.CHECK_DEFINED),
         )
     )
     explorer.refresh()

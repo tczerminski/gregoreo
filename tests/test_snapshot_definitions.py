@@ -115,7 +115,7 @@ def test_the_section_begins_with_the_newest_end() -> None:
     literal = bytes.fromhex("b004000000000000 01000000 2c01000000000000 9c000000") + UP_DEFINED
     assert len(literal) == 180
     assert payload[-180:] == literal == section(item(300, UP_DEFINED), newest_end=1200)
-    assert payload[0] == 10  # the snapshot's version
+    assert payload[0] == 11  # the snapshot's version
     assert [payload] == sealed(body(literal))
     assert snapshot_codec.decode([payload]) == snapshot
 
@@ -720,14 +720,14 @@ CONFIG = (
 )
 
 
-@pytest.mark.parametrize("version", [7, 8, 9, 11])
+@pytest.mark.parametrize("version", [7, 8, 9, 10, 12])
 def test_a_log_of_another_snapshot_version_is_refused_by_its_number(
     tmp_path: Path, version: int
 ) -> None:
     start = _rolled_on_disk(tmp_path / "log")
 
     def as_it_was(whole: bytes) -> list[bytes]:
-        if version == 11:
+        if version >= 10:
             return sealed(whole, version)
         # No version before had a newest end: 9 had the section from its COUNT on, 8 the config
         # beside it, and 7 no definitions at all.

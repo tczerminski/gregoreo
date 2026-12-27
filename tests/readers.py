@@ -49,11 +49,12 @@ class DefinedOnly(Explorer):
     def __init__(self, source: AuditSource, config: Config | None) -> None:
         super().__init__(source)
         checks = () if config is None else config.checks
-        self._found = {check.identity for check in checks}
+        self._known = [check.definition() for check in checks]
 
     @override
-    def definition(self, identity: str) -> ParsedDefinition | None:
-        return super().definition(identity) if identity in self._found else None
+    def definition(self, lsn: int) -> ParsedDefinition | None:
+        found = super().definition(lsn)
+        return found if found in self._known else None
 
 
 @contextmanager
@@ -125,7 +126,7 @@ class GivenAudit(AuditSource):
 def query_of(data: Path, **options: Any) -> Iterator[LiveShard]:
     """The shard in `data` as the command serves it: its openers, its renderers."""
     renderers = page_renderers(
-        lambda identity: live.definition(identity), lambda: live.newest(), lambda: live.overdue
+        lambda lsn: live.definition(lsn), lambda: live.newest(), lambda: live.overdue
     )
     with query.open_live_shard(data, **renderers, **options) as live:
         yield live

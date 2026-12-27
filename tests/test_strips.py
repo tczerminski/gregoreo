@@ -36,11 +36,9 @@ from gregoreo.query.application.strips import (
     history_spans,
     placed,
     state_spans,
-    version_spans,
     when,
 )
 from gregoreo.query.application.svg import GLYPH_WIDTH
-from tests.announcing import open_announcing_store
 from tests.board_tools import tree
 from tests.check_lives import Shard
 from tests.explain_store import (
@@ -90,76 +88,6 @@ def assert_every_state_segment_has_text(svg: str) -> list[dict[str, Any]]:
     return found
 
 
-def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data: Path) -> None:
-    """hot fired under 0.9 (not recorded), was defined again with 0.8 (recorded), then 0.5 resolved it."""
-    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
-        store.append(A, 1_000, 0.95)
-    with open_announcing_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
-        store.append(A, 2_000, 0.85)
-        store.append(A, 3_000, 0.5)
-    found = explained(data, config=shard_config(hot(0.8)))
-    old, new = f"hot@{hot().version}", f"hot@{hot(0.8).version}"
-    drawn = episode_strip(found, 0, 10_000, 800, places={})
-    shown = re.findall(
-        r'<g class="band"><title>([^<]*)</title><rect x="([^"]*)"[^>]*width="([^"]*)"'
-        r'[^>]*fill="([^"]*)"',
-        drawn,
-    )
-
-    def at(value: str) -> float:
-        # A hatched band is drawn apart from the plot, at a share of the
-        # strip's width (its hatch keeps its angle); a plain one in px.
-        return float(value[:-1]) * 8 if value.endswith("%") else float(value)
-
-    # Along the axis, by where each band starts and then where it ends. The
-    # old band fired and was replaced at the same data time, so it is 1 px
-    # wide and starts where the new one does: ordered by start alone, the tie
-    # fell to the title, so to the versions' hashes, which any change of a
-    # definition's bytes reorders.
-    bands = [
-        (title, fill)
-        for _, _, title, fill in sorted(
-            (at(x), at(x) + at(width), title, fill) for title, x, width, fill in shown
-        )
-    ]
-    assert [title.split(" · LSN")[0] for title, _ in bands] == [
-        f"{old} · definition not recorded",
-        new,
-    ]
-    assert bands[0][1] == "url(#hatch-unknown)"  # not recorded: hatched
-    assert bands[1][1].startswith("#")  # a neutral hue
-    # One arrow on every page, the readout's: `→`, never `->`.
-    assert f"▲ @{hot().version[:8]}→@{hot(0.8).version[:8]}" in drawn
-    assert "definition not recorded" in drawn
-    states = assert_every_state_segment_has_text(drawn)
-    assert [s["class"] for s in states] == ["seg s-ok", "seg s-firing", "seg s-ok"]
-    assert all("LSN" in s["title"] for s in states)
-
-
-def test_the_version_bands_lie_in_the_version_lane(data: Path) -> None:
-    """The version lane is the strip's top lane: every band, plain or hatched,
-    lies there (y 4, 18 high), its word centred on it; the state lane comes
-    below, after the change markers' line."""
-    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
-        store.append(A, 1_000, 0.95)
-    with open_announcing_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
-        store.append(A, 2_000, 0.85)
-        store.append(A, 3_000, 0.5)
-    drawn = episode_strip(explained(data, config=shard_config(hot(0.8))), 0, 10_000, 800, places={})
-    bands = re.findall(
-        r'<g class="band"><title>[^<]*</title><rect x="[^"]*" y="([^"]*)"[^>]*height="([^"]*)"',
-        drawn,
-    )
-    assert len(bands) == 2
-    assert all((float(y), float(h)) == (4, 18) for y, h in bands), bands
-    # Each band's word, centred on the lane (a known version's on the plot, an
-    # unrecorded one's beside its chip).
-    # An unrecorded version's word too narrow to fit is "?".
-    words = re.findall(r'<text x="[^"]*" y="([^"]*)" fill="[^"]*">(@[^<]*|\?)</text>', drawn)
-    assert len(words) == 2, words
-    assert all(float(y) == 4 + 18 / 2 + 4 for y, _ in words), words
-
-
 TITLED = re.compile(r'<g class="([^"]*)"[^>]*><title>([^<]*)</title>')
 
 
@@ -183,13 +111,13 @@ def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data: Path) -> None:
         receiver.up = True
         store.append(A, 3_000, 0.95)
     with open_disk_store(data, [hot(0.8)], receiver, lambda: WALL) as store:
-        store.append(A, 4_000, 0.95)  # a version change of the open alert, then its removal
+        store.append(A, 4_000, 0.95)  # the definition closed the alert, and the removal this one
     with open_disk_store(data, [], receiver, lambda: WALL):
         pass
     with explored(data, shard_config(hot(0.8))) as explorer:
         view = explorer.view
         drawn = [
-            # The removal closed the alert at the group's last sample before it.
+            # What closed an alert without a sample stands at the group's last one before it.
             episode_strip(found, 0, 10_000, 800, places=sample_places(found, lambda *_: 4_000))
             for e in view.episodes("hot")
             if (found := evidence(view, "hot", e.group_key, e.opening_lsn, explorer.definition))
@@ -199,12 +127,58 @@ def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data: Path) -> None:
         pair for svg in drawn for pair in assert_every_titled_element_has_an_lsn_and_a_clock(svg)
     ]
     kinds = {kind for kind, _ in titled}
-    # The version change is the episode strip's own marker (`mark change wall`).
-    assert {"band", "seg s-ok", "seg s-firing", "mark", "mark wall", "mark change wall"} <= kinds
+    # A definition is a mark of the events' lane, as a removal is.
+    assert {"seg s-ok", "seg s-firing", "mark", "mark wall"} == kinds
     marks = [text for kind, text in titled if kind.startswith("mark")]
     assert any(m.startswith("delivered") for m in marks)
     assert any(m.startswith("delivery failed") for m in marks)
     assert any(m.startswith("delivery restored") for m in marks)
+    assert any(m.startswith("check defined") for m in marks)
+    assert any(m.startswith("check removed") for m in marks)
+
+
+def test_an_alert_that_a_definition_closed_has_two_lanes_and_one_state_to_its_end(
+    data: Path,
+) -> None:
+    """The version before it judged the alert whole, so there is no lane of versions. What the
+    definition did is the closing: the state ends there, and the events' lane has its mark."""
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+        store.append(A, 3_000, 0.97)
+    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL):
+        pass
+    found = explained(data, config=shard_config(hot()))
+    assert found["closed"] is not None
+    at = found["closed"]["lsn"]
+    places = sample_places(found, lambda *_: 3_000)
+    assert places == {at: 3_000}
+    spans = state_spans(found, placed(found, places=places), 0, 10_000, places=places)
+    assert [(s.kind, s.start, s.end) for s in spans][:2] == [
+        ("ok", 0, 1_000),
+        ("firing", 1_000, 3_000),
+    ]
+    drawn = tree(episode_strip(found, 0, 10_000, 800, places=places))
+    groups = [node.classes() for node in drawn.tagged("g")]
+    assert not any(classes & {"band", "change"} for classes in groups)
+    [mark] = [
+        "".join(title.children)
+        for title in drawn.tagged("title")
+        if "check defined" in "".join(title.children)
+    ]
+    assert f"LSN {at} " in mark
+    # The lanes are as high as those of an alert that a sample closed.
+    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
+        store.append(A, 4_000, 0.95)
+        store.append(A, 5_000, 0.1)
+    with explored(data) as explorer:
+        [_, after] = sorted(explorer.view.episodes("hot"), key=lambda e: e.opening_lsn)
+        by_sample = evidence(
+            explorer.view, "hot", after.group_key, after.opening_lsn, explorer.definition
+        )
+    assert by_sample is not None
+    other = tree(episode_strip(by_sample, 0, 10_000, 800, places={}))
+    heights = [one.tagged("svg")[0].attrs["height"] for one in (drawn, other)]
+    assert heights[0] == heights[1]
 
 
 def test_a_wall_clock_fact_is_drawn_as_placed_and_says_where(data: Path) -> None:
@@ -260,29 +234,6 @@ def test_a_frozen_alert_closed_by_its_removal_ends_with_no_state(data: Path) -> 
     assert spans[2].end == 2_000
 
 
-def test_a_version_change_keeps_the_alert_firing_in_the_state_lane(data: Path) -> None:
-    """A definition that leaves the alert on ends no state."""
-    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
-        store.append(A, 1_000, 0.95)
-    with open_announcing_store(data, [hot(0.8)], Receipts(), lambda: WALL):
-        pass
-    found = explained(data, config=shard_config(hot(0.8)))
-    spans = state_spans(found, placed(found, places={}), 0, 10_000, places={})
-    assert [s.kind for s in spans] == ["ok", "firing"]  # one segment: it never stopped
-    bands = version_spans(found, placed(found, places={}), 10_000, places={})
-    assert [b.kind for b in bands] == [f"hot@{hot().version}", f"hot@{hot(0.8).version}"]
-
-
-def test_a_removed_check_ends_its_last_band_at_the_closing(data: Path) -> None:
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
-        store.append(A, 1_000, 0.95)
-    with open_disk_store(data, [], Receipts(), lambda: WALL):
-        pass
-    found = explained(data)
-    [band] = version_spans(found, placed(found, places={}), 10_000, places={})
-    assert band.end == 1_000  # placed at the last data time before the removal
-
-
 def fixture_evidence(*transitions: tuple[str, str, int]) -> EvidenceAnswer:
     """Evidence of fixture transitions (from, to, at): what a later branch's
     PENDING and RESOLVING facts are expected to read as (a transition row
@@ -319,7 +270,7 @@ def fixture_evidence(*transitions: tuple[str, str, int]) -> EvidenceAnswer:
         "check": "cpu",
         "version": "v1",
         "identity": "cpu@v1",
-        "definitions": {"cpu@v1": {"definition": None, "source": None, "note": "not recorded"}},
+        "definition": None,
         "group": {},
         "group_key": "0" * 16,
         "opened": opened,
@@ -355,7 +306,7 @@ def test_pending_and_resolving_draw_hatched_in_their_destinations_colour() -> No
 
 
 def test_the_same_state_again_extends_its_segment_titled_by_its_first_decision() -> None:
-    """FIRING announced again at 200 decides no new state: one segment from 100
+    """FIRING decided again at 200 is no new state: one segment from 100
     to the resolve, and its title is the decision that began it."""
     found = fixture_evidence(
         ("ok", "firing", 100), ("firing", "firing", 200), ("firing", "ok", 300)
@@ -405,7 +356,7 @@ def _history(
         "identities": ["cpu@v1"],
         "live_identity": None,
         "periods": periods,
-        "definitions": {},
+        "definitions": [],
         "episodes": episodes,
         "facts": facts,
         "pending": "",

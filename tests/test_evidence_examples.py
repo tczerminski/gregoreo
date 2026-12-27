@@ -4,7 +4,7 @@ Two examples are shown (tests/evidence_examples.py makes both):
 
 - the resolved episode: whole in tests/fixtures/evidence-example.json, and
   as an excerpt in gregoreo/query/application/evidence.py's docstring;
-- the episode whose version a definition changed: docs/adr/0045's JSON block.
+- the episode that a definition closed: docs/adr/0045's JSON block.
 
 Why golden tests: an example written by hand, or generated once, drifts
 from the code the first time the shape changes, and a reader (an agent
@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 import gregoreo.query.application.evidence as evidence_module
-from tests.evidence_examples import FIXTURE, pretty, resolved, version_changed
+from tests.evidence_examples import FIXTURE, pretty, redefined, resolved
 
 ROOT = Path(__file__).parent.parent
 ADR = ROOT / "docs" / "adr" / "0045-query-process-and-explain.md"
@@ -87,17 +87,23 @@ def test_the_fixture_is_what_a_real_store_gives(tmp_path: Path) -> None:
 
 def test_the_adrs_example_is_what_a_real_store_gives(tmp_path: Path) -> None:
     [block] = _evidence_blocks(ADR.read_text())
-    assert block == pretty(version_changed(tmp_path / "data"))
+    assert block == pretty(redefined(tmp_path / "data"))
 
 
 def test_the_two_examples_show_what_they_say(tmp_path: Path) -> None:
     # What each is chosen to show, so a regenerated example that lost it is seen.
     one = resolved(tmp_path / "one")
-    two = version_changed(tmp_path / "two")
-    assert len(one["definitions"]) == 1
-    assert all(d["definition"] is not None for d in one["definitions"].values())
-    assert len(two["definitions"]) == 2
-    assert [d["definition"] is None for d in two["definitions"].values()].count(True) == 1
+    two = redefined(tmp_path / "two")
+    for example, cause in ((one, "sample"), (two, "defined check")):
+        assert example["definition"] is not None
+        # The definition of the alert, whatever closed it.
+        assert example["definition"]["definition"]["threshold"] == 0.9
+        assert example["closed"] is not None
+        assert example["closed"]["cause"] == cause
+    [row] = [fact for fact in two["facts"] if fact["kind"] == "check_defined"]
+    assert row["change"] is not None
+    assert row["change"]["difference"] is not None
+    assert [d["after"] for d in row["change"]["difference"]] == [0.8]
 
 
 def test_the_docstring_shows_an_excerpt_of_the_fixture_and_points_to_the_adr() -> None:

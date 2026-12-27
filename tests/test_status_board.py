@@ -48,7 +48,6 @@ from gregoreo.query.application.evidence import CheckAnswer, EvidenceAnswer
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.application.live_shard import LiveShard, Reader
 from gregoreo.query.application.page_parts import alert_href, check_href
-from tests.announcing import open_announcing_store
 from tests.audit_entries import (
     DOWN,
     V1,
@@ -477,7 +476,7 @@ TARGET = 24
 
 
 def test_every_summary_is_a_target_at_least_24_px_high(board: Board, tmp_path: Path) -> None:
-    """A version-change episode's two `<summary>` rows were 19.5 px high: under
+    """An episode page's `<summary>` rows were once 19.5 px high: under
     the 24 px a pointer target needs. Every `<summary>` on every page is
     picked by a rule that sets `min-height` to 24 px or more."""
     rules = [
@@ -486,7 +485,7 @@ def test_every_summary_is_a_target_at_least_24_px_high(board: Board, tmp_path: P
         if len(head) == 1
         for selector in head[-1].split(",")
     ]
-    pages = [*board.pages(), _version_change_page(tmp_path)]
+    pages = [*board.pages(), _redefined_page(tmp_path)]
     found = 0
     for html in pages:
         for summary in tree(html).tagged("summary"):
@@ -502,12 +501,11 @@ def test_every_summary_is_a_target_at_least_24_px_high(board: Board, tmp_path: P
     assert found
 
 
-def _version_change_page(tmp_path: Path) -> str:
-    """An alert page with two definitions (a version change): its definitions
-    section is two `<summary>` rows."""
+def _redefined_page(tmp_path: Path) -> str:
+    """The page of an alert that a definition closed."""
     from gregoreo.query.application.alert_page import episode_page
 
-    found = two_versions(tmp_path)
+    found = closed_by_a_definition(tmp_path)
     chart: ChartAnswer = {
         "series": None,
         "start": 0,
@@ -708,34 +706,33 @@ def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_s
             assert "✗" in row.text(), name
 
 
-def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(
+def test_of_two_episodes_closed_at_one_lsn_only_the_untold_one_reads_not_sent(
     tmp_path: Path,
 ) -> None:
-    """warm is defined while hosts a and b are over its threshold: both its
-    episodes open at the definition's LSN. The first announcement is
-    told, the second fails. On warm's page the told episode carries no ✗;
-    the other one does (each as its evidence says)."""
+    """A drop of both hosts' series closes both alerts of hot at its LSN. The first closing is
+    told, the second fails. On hot's page the told episode carries no ✗; the other one does
+    (each as its evidence says)."""
     data = tmp_path / "data"
-    with open_announcing_store(data, [hot(0.99)], _Calls(range(1, 100)), _wall()) as store:
-        store.append(A, 1_000, 0.7)
-        store.append(B, 1_000, 0.7)
-    with open_announcing_store(data, [hot(0.99), warm()], _Calls({1}), _wall()):
-        pass
-    config = shard_config(hot(0.99), warm())
-    with open_live_shard(data, config) as live:
+    with open_disk_store(data, [hot()], _Calls({1, 2, 3}), _wall()) as store:
+        store.append(A, 1_000, 0.95)
+        store.append(B, 1_000, 0.95)
+        store.drop_series({"__name__": "temp"}, "both are gone")
+    with open_live_shard(data, shard_config(hot())) as live:
         for _ in range(100):
             live.tick()
-        answer = live.check("warm")
+        answer = live.check("hot")
         assert answer is not None
-        page = tree(_get(live, check_href("warm")))
-        told = {}
+        page = tree(_get(live, check_href("hot")))
+        told, closed = {}, set()
         for e in answer["episodes"]:
-            evidence = live.alert("warm", e["group_key"], e["opened"]["lsn"])
+            evidence = live.alert("hot", e["group_key"], e["opened"]["lsn"])
             assert evidence is not None
-            told[alert_href("warm", e["group_key"], e["opened"]["lsn"])] = (
+            assert evidence["closed"] is not None
+            closed.add(evidence["closed"]["lsn"])
+            told[alert_href("hot", e["group_key"], e["opened"]["lsn"])] = (
                 evidence["blocked_by"] is None
             )
-    assert len(told) == 2, told
+    assert len(closed) == 1, closed
     assert sorted(told.values()) == [False, True], told
     rows = page.having("data-episode")
     assert len(rows) == 2
@@ -1071,13 +1068,6 @@ def test_the_threshold_and_the_opening_are_labelled_on_the_chart(board: Board) -
             labels = [g for g in svg.tagged("g") if "threshold-label" in g.classes()]
             assert all(f"> {threshold}" in g.text() for g in labels), text
             assert "fired" in text, text
-
-
-def test_no_version_lane_unless_the_version_changed(board: Board) -> None:
-    for alert in board.alerts:
-        assert len(alert["evidence"]["definitions"]) == 1  # no change on the board
-        bands = [g for g in tree(alert["html"]).tagged("g") if "band" in g.classes()]
-        assert bands == [], alert["check"]
 
 
 def own_title(node: Node) -> str:
@@ -2267,14 +2257,14 @@ def test_a_gap_of_exactly_max_gap_keeps_the_input_line_whole(board: Board) -> No
     e = alert["evidence"]
     ts = [t for t, _ in board.written["e"]]
     gap = ts[-1] - ts[-2]
-    identity = e["opened"]["identity"]
-    entry = e["definitions"][identity]
+    entry = e["definition"]
+    assert entry is not None
     exact = entry.copy()
     definition = interpreted(entry["definition"])
     assert definition is not None
     exact["definition"] = definition | {"max_gap": gap}
     evidence: EvidenceAnswer = e.copy()
-    evidence["definitions"] = {**e["definitions"], identity: exact}
+    evidence["definition"] = exact
     known = decisions_of(board.checks["patient"][0], e["group_key"])
     found = tree(diagrams(evidence, alert["chart"]["points"], known, unsent=()))
     [resolve] = [
@@ -2340,14 +2330,14 @@ def test_a_short_diagram_with_a_long_spec_is_as_wide_as_its_operator_text(board:
 
     alert = board.alert("slow", "a", open_=False)
     e = alert["evidence"]
-    identity = e["opened"]["identity"]
-    entry = e["definitions"][identity]
+    entry = e["definition"]
+    assert entry is not None
     longer = entry.copy()
     definition = interpreted(entry["definition"])
     assert definition is not None
     longer["definition"] = definition | {"max_gap": 75_000}
     evidence: EvidenceAnswer = e.copy()
-    evidence["definitions"] = {**e["definitions"], identity: longer}
+    evidence["definition"] = longer
     known = decisions_of(board.checks["slow"][0], e["group_key"])
     found = tree(diagrams(evidence, alert["chart"]["points"], known, unsent=()))
     wide = [
@@ -2595,28 +2585,9 @@ def test_a_collapsed_run_says_how_long_each_lasted(board: Board) -> None:
     raise AssertionError("no run of host d")
 
 
-# The alert page: the version lane when the version changed in the window only.
-
-
-def test_no_version_lane_when_no_change_falls_inside_the_window(board: Board) -> None:
-    """Two definitions known (an identity before this one, say) but no
-    change of the check among the episode's facts: one version held the whole window,
-    and the header names it. The lane was drawn whenever two were known."""
-    from gregoreo.query.application.alert_page import episode_page
-
-    alert = board.alert("slow", "a", open_=False)
-    e = alert["evidence"]
-    [(identity, entry)] = e["definitions"].items()
-    other = identity.rpartition("@")[0] + "@" + "0" * 16
-    two = e | {"definitions": {other: entry, identity: entry}}
-    assert not any(row["kind"] == "check_defined" for row in e["facts"])
-    page = tree(episode_page(two, alert["chart"], ASSETS, unsent=(), places={}))
-    assert [g for g in page.tagged("g") if "band" in g.classes()] == []
-
-
-def two_versions(tmp_path: Path) -> EvidenceAnswer:
-    """An episode of hot whose version changed after its opening: hot at 0.9
-    opens it at 1 s, hot at 0.8 takes over with a sample at 2 s."""
+def closed_by_a_definition(tmp_path: Path) -> EvidenceAnswer:
+    """An episode of hot that a definition closed: hot at 0.9 opens it at 1 s, and hot at
+    0.8 is defined."""
     from gregoreo.query.application.evidence import evidence
     from tests.explain_store import WALL, A, Receipts, hot
     from tests.explain_store import shard_config as shard_of
@@ -2634,54 +2605,6 @@ def two_versions(tmp_path: Path) -> EvidenceAnswer:
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
     assert found is not None
     return found
-
-
-def test_a_version_change_inside_the_window_draws_the_lane(tmp_path: Path) -> None:
-    from gregoreo.query.application.alert_page import episode_page
-
-    found = two_versions(tmp_path)
-    chart: ChartAnswer = {
-        "series": None,
-        "start": 0,
-        "end": 400_000,
-        "note": None,
-        "points": [(1_000, 0.95), (2_000, 0.5)],
-        "beyond_retention": False,
-    }
-    page = tree(episode_page(found, chart, unsent=(), places={}))
-    assert [g for g in page.tagged("g") if "band" in g.classes()]
-
-
-def test_a_version_change_at_the_windows_end_is_outside_it(tmp_path: Path) -> None:
-    """The window is [start, end): a change placed exactly at its end falls
-    after it, and draws no lane; one unit later, the window holds it. The
-    page's window ends at the chart's end, which the test places."""
-    from gregoreo.query.application.alert_page import episode_page
-    from gregoreo.query.application.strips import placed
-
-    found = two_versions(tmp_path)
-    [t] = [
-        t
-        for t, row in placed(found, places={})
-        if row["kind"] == "check_defined" and row["change"] is not None
-    ]
-
-    def lane(end: int) -> bool:
-        chart: ChartAnswer = {
-            "series": None,
-            "start": 0,
-            "end": end,
-            "note": None,
-            "points": [(1_000, 0.95), (2_000, 0.5)],
-            "beyond_retention": False,
-        }
-        return any(
-            "band" in g.classes()
-            for g in tree(episode_page(found, chart, unsent=(), places={})).tagged("g")
-        )
-
-    assert not lane(t)
-    assert lane(t + 1)
 
 
 # The page's code: names and signatures the fixes settle.

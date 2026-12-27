@@ -819,9 +819,6 @@ def test_a_repeated_decision_is_refused() -> None:
     "decision",
     [
         TransitionEntry(
-            0, "hot", "v", Labels(()), OK, FIRING, 1, Cause.CHECK_DEFINED, None, None
-        ),  # an announcement, no definition
-        TransitionEntry(
             0,
             "hot",
             "v",
@@ -1163,10 +1160,10 @@ def _closing_body() -> bytearray:
 
 
 def test_the_cause_of_a_transition_is_one_byte_of_its_own() -> None:
-    announced = TransitionEntry(
-        0, "c", "v", Labels(()), OK, FIRING, 1, Cause.CHECK_DEFINED, None, None
+    sampled = TransitionEntry(
+        0, "c", "v", Labels(()), OK, FIRING, 1, Cause.SAMPLE, DecidingSample(Labels(()), 1.0), None
     )
-    assert encode_body(announced)[12] == 1
+    assert encode_body(sampled)[12] == 0
     assert _closing_body()[12] == 2
 
 
@@ -1180,7 +1177,8 @@ def _patched(at: int, value: int) -> bytes:
     ("kind", "body", "match"),
     [
         (AuditKind.TRANSITION, _patched(10, 9), "unknown state"),
-        (AuditKind.TRANSITION, _patched(12, 9), "unknown cause"),
+        (AuditKind.TRANSITION, _patched(12, 9), "unknown cause 9"),
+        (AuditKind.TRANSITION, _patched(12, 1), "unknown cause 1"),
         (AuditKind.TRANSITION, _patched(21, 9), "unknown drop reason"),
         (AuditKind.TRANSITION, _patched(11, STATE_CODE[FIRING]), "not as we write them"),
         (AuditKind.TRANSITION, bytes(_closing_body()[:15]), "truncated audit entry"),
@@ -1201,7 +1199,7 @@ def test_a_damaged_entry_body_is_corruption(kind: int, body: bytes, match: str) 
 
 def test_an_entry_a_layout_can_t_hold_is_refused_before_it_is_written() -> None:
     entry = TransitionEntry(
-        0, "c", "v", Labels(()), FIRING, OK, -1, Cause.CHECK_DEFINED, None, None
+        0, "c", "v", Labels(()), FIRING, OK, -1, Cause.SAMPLE, DecidingSample(Labels(()), 1.0), None
     )
     with pytest.raises(ValueError, match="can't be encoded"):
         encode_body(entry)
@@ -1216,8 +1214,8 @@ def test_an_entry_a_layout_can_t_hold_is_refused_before_it_is_written() -> None:
             FIRING,
             OK,
             1,
-            Cause.CHECK_DEFINED,
-            None,
+            Cause.SAMPLE,
+            DecidingSample(Labels(()), 1.0),
             DropCause(DropReason.TTL, "", Labels(())),
         )
 
@@ -1663,7 +1661,7 @@ _PHASE_REFUSALS = [
     ("unknown phase code", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 24, b"\x07")),
     ("a pair not in the table (OK -> RESOLVING)", _ENTERED, _patch(_ENTERED, 23, b"\x00")),
     ("a pair not in the table (FIRING -> PENDING)", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 23, b"\x02\x01")),
-    ("a config causes no series move", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 25, b"\x01")),
+    ("the cause that a definition had", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 25, b"\x01")),
     ("unknown cause", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 25, b"\x09")),
     ("HAS_WINDOW past 1", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 26, b"\x02")),
     ("no window on a sample's edge", _SAMPLE_BODY, _patch(_patch(_SAMPLE_BODY, 26, b"\x00"), 35, bytes(12))),
@@ -1701,8 +1699,6 @@ def test_a_phase_entry_refuses_what_no_check_decides() -> None:
         ("OK -> RESOLVING caused by SAMPLE", dict(from_phase=_P_OK, to_phase=_RESOLVING)),
         # staying in FIRING is no fact
         ("FIRING -> FIRING caused by SAMPLE", dict(from_phase=_P_FIRING, to_phase=_P_FIRING)),
-        # a definition moves no series
-        ("PENDING -> FIRING caused by CHECK_DEFINED", dict(cause=Cause.CHECK_DEFINED, sample=None)),
         # a sample's edge always has its window
         ("FIRED out of PENDING has the wrong window", dict(window=None)),
         # opened: one sample
@@ -2078,9 +2074,9 @@ def test_two_closings_derived_in_one_start_have_each_the_time_of_its_own_config(
     )
 
 
-@pytest.mark.parametrize("version", [2, 3, 4, 5, 7])
+@pytest.mark.parametrize("version", [2, 3, 4, 5, 6, 8])
 def test_an_audit_of_another_format_is_refused_by_its_number(version: int) -> None:
-    # Nobody reads a 5 as a 6 whose definitions replaced nothing: refused, as found.
+    # Nobody reads a 5 as a 7 whose definitions replaced nothing: refused, as found.
     m = MemoryMedium()
     with restart_tools.open_restarted_store(m, [_hot()]) as s:
         s.append(host("a"), 1, 99.0)

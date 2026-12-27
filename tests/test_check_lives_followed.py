@@ -22,7 +22,7 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 from gregoreo import query
 from gregoreo.query.application.live_shard import LiveShard, Position
 from tests.board_tools import tree
-from tests.check_lives import FORMS, Form, Shard, announced, check_of, forms, rows_of, why_opened
+from tests.check_lives import FORMS, Form, Shard, check_of, forms, rows_of, why_opened
 from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 from tests.page_tools import apply_swaps, shown
@@ -53,7 +53,7 @@ def _as_a_fresh_reader(live: LiveShard, data: Path) -> dict[str, str]:
     return told
 
 
-@announced
+@forms
 def test_a_page_that_followed_each_change_is_the_page_of_a_fresh_read(
     tmp_path: Path, form: Form
 ) -> None:
@@ -66,12 +66,13 @@ def test_a_page_that_followed_each_change_is_the_page_of_a_fresh_read(
         steps: list[Callable[[], object]] = [
             lambda: shard.samples(0.1, 0.95),
             shard.roll,
-            lambda: shard.define("hot", 0.8),
+            lambda: shard.define("hot", 0.8),  # below the last sample, and closed all the same
             lambda: shard.samples(0.85),
             shard.roll,
             shard.compact,
-            lambda: shard.define("hot", 0.91),  # above the last sample: closed
-            lambda: shard.define("hot", 0.8),  # and open again
+            lambda: shard.define("hot", 0.91),
+            lambda: shard.define("hot", 0.8),
+            lambda: shard.samples(0.85),  # and open again
             lambda: shard.remove("hot"),
             shard.roll,
             lambda: shard.samples(0.85),  # no check runs
@@ -99,13 +100,14 @@ def test_a_page_that_followed_each_change_is_the_page_of_a_fresh_read(
     ]
     assert causes == [
         ("sample", "defined check"),
-        ("defined check", "removed check"),
-        ("defined check", "sample"),
+        ("sample", "defined check"),
+        ("sample", "removed check"),
         ("sample", "removed check"),
     ]
     # The log has lost the first definition. The audit has not.
     assert first not in [identity for identity, _, _ in shard.written()]
-    assert answer["definitions"][first]["definition"]["threshold"] == 0.9
+    [entry] = [entry for entry in answer["definitions"] if entry["identity"] == first]
+    assert entry["definition"]["threshold"] == 0.9
     assert answer["facts"][0]["identity"] == first
 
 
@@ -204,8 +206,8 @@ def _version(identity: str) -> str:
 class LivesMachine(RuleBasedStateMachine):
     """Two checks that are defined, defined otherwise and removed at random, and samples of two
     hosts, in a log of either form. A plain model says which rows each check has, when it
-    lived, what opened and closed its alerts (a definition opens one, or lets one go on, only by
-    hand), and why each open one was opened; a reader that
+    lived, what opened and closed its alerts (a sample opens each, and a definition closes every
+    one it finds), and why each open one was opened; a reader that
     follows says the same after each step, and in the end so does one that starts then."""
 
     @initialize(form=st.sampled_from(FORMS))
@@ -256,20 +258,11 @@ class LivesMachine(RuleBasedStateMachine):
         self.rows.setdefault(name, []).append(said)
         if was is None:
             self.lives.setdefault(name, []).append([self.shard.written(name)[-1][1], None])
-        announces = self.shard.form == "by hand"
-        for host, value in self.last.items():
-            alerts = self.alerts.setdefault(name, {}).setdefault(host, [])
-            firing = bool(alerts) and alerts[-1][1] is None
-            if firing and (value <= threshold or not announces):
+        for host, alerts in self.alerts.get(name, {}).items():
+            if alerts and alerts[-1][1] is None:
                 alerts[-1][1] = "defined check"
                 del self.why[name, host]
                 event("closed by a definition")
-            elif firing:
-                event("open across a definition")
-            elif value > threshold and announces:
-                alerts.append(["defined check", None])
-                self.why[name, host] = "check defined"
-                event("opened by a definition")
 
     @rule(name=st.sampled_from(["hot", "warm"]))
     def remove(self, name: str) -> None:

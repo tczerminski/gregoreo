@@ -22,14 +22,12 @@ from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.domain.checks import InvalidDefinition
 from gregoreo.facts.domain.checks import check as check_module
-from gregoreo.facts.domain.checks.base import Cause
 from gregoreo.query import open_series_cache
 from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.fragments import page_renderers
 from gregoreo.query.application.live_shard import START, LiveShard
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.domain.episodes import group_key
-from tests.announcing import open_announcing_store
 from tests.audit_entries import WEB, defined, firing, removed, resolved
 from tests.board_tools import tree
 from tests.check_facts import (
@@ -132,7 +130,8 @@ def says_only_what_it_knows(live: LiveShard, definition: bytes) -> None:
     semantics = f"semantics {stored['semantics']}"
 
     for target in ("/api/checks/cpu_high", f"/api/{ALERT}"):
-        entry = answer_of(live, target)["definitions"][identity]
+        answer = answer_of(live, target)
+        [entry] = answer["definitions"] if "definitions" in answer else [answer["definition"]]
         assert (entry["definition"], entry["source"]) == (stored, "config"), target
         assert semantics in entry["note"], target
         assert "not recorded" not in entry["note"], target
@@ -179,8 +178,7 @@ def serving_unknown(live: LiveShard) -> tuple[Any, Any, Any]:
     """The window and the points of the same alert's chart with no definition in the log."""
     found = live.alert("cpu_high", KEY, FIRED)
     assert found is not None
-    nothing: Any = {"definition": None, "source": None, "note": "none"}
-    chart = live.chart({**found, "definitions": dict.fromkeys(found["definitions"], nothing)})
+    chart = live.chart({**found, "definition": None})
     answer = json.loads(json.dumps(chart))
     return answer["start"], answer["end"], answer["points"]
 
@@ -250,23 +248,6 @@ def test_no_definition_of_other_semantics_breaks_a_page(
     says_only_what_it_knows(serving(series, *entries), definition)
 
 
-def test_the_chart_of_a_check_of_other_semantics_does_not_use_its_matcher(
-    series: SeriesCache,
-) -> None:
-    """Opened by a definition, no fact names a series. This release would select by the matcher."""
-    definition = bytes_of(FAMILIAR | {"matcher": {"instance": "web-1"}})
-    version = identity_of(definition).partition("@")[2]
-    live = serving(
-        series,
-        defined(FIRED, definition),
-        firing(FIRED, "cpu_high", version, cause=Cause.CHECK_DEFINED),
-    )
-    chart = answer_of(live, SERIES)
-    assert (chart["series"], chart["points"]) == (None, [])
-    assert "no definition records" not in chart["note"]
-    page_of(live, f"/{ALERT}")
-
-
 def test_a_check_page_tells_no_older_rule_as_the_one_of_its_newest_definition(
     series: SeriesCache,
 ) -> None:
@@ -280,12 +261,13 @@ def test_a_check_page_tells_no_older_rule_as_the_one_of_its_newest_definition(
         firing(FIRED, "cpu_high", old),
         defined(FIRED + 100, foreign),
         removed(FIRED + 100, "cpu_high", old),
-        firing(FIRED + 100, "cpu_high", new, cause=Cause.CHECK_DEFINED),
+        firing(FIRED + 101, "cpu_high", new),
     )
     assert '<p class="sub">&gt;' not in page_of(live, "/checks/cpu_high")
 
     # The change between them is one of stored values, and both are stored.
     answer = answer_of(live, f"/api/{ALERT}")
+    assert answer["definition"]["definition"] == json.loads(CPU_90)
     [change] = [row["change"] for row in answer["facts"] if row["kind"] == "check_defined"]
     assert change == {
         "from": CPU_90_IDENTITY,
@@ -302,6 +284,10 @@ def test_a_check_page_tells_no_older_rule_as_the_one_of_its_newest_definition(
     assert "0.97 &gt; 90" in alert
     assert f"{CPU_90_IDENTITY}: threshold 90.0" in alert
     assert f"{identity_of(foreign)}: threshold" not in alert
+    # And the next alert has no rule told, though the one before had.
+    after = answer_of(live, f"/api/alerts/cpu_high/{KEY}/{FIRED + 101}")["definition"]
+    assert (after["lsn"], after["definition"]) == (FIRED + 100, FAMILIAR)
+    assert "semantics 2" in after["note"]
 
 
 def test_a_closed_alert_of_other_semantics_is_explained_too(series: SeriesCache) -> None:
@@ -311,7 +297,7 @@ def test_a_closed_alert_of_other_semantics_is_explained_too(series: SeriesCache)
     live = serving(series, *alerted(definition, closed))
     answer = answer_of(live, f"/api/{ALERT}")
     assert answer["closed"]["identity"] == identity_of(definition)
-    assert answer["definitions"][identity_of(definition)]["definition"] == FAMILIAR
+    assert answer["definition"]["definition"] == FAMILIAR
     alert = page_of(live, f"/{ALERT}")
     assert "semantics 2" in alert
     assert "not recorded" not in alert
@@ -364,8 +350,10 @@ def test_a_shard_of_another_release_is_read_and_explained(
         assert '"threshold": 0.9' in line
         assert f"semantics {wrote}" in line
     assert "not recorded" not in text
-    for argv in (("--group", "host=a", "--json"), ("--json",)):
-        entry = json.loads(explained(capsys, data, "hot", *argv))["definitions"][identity]
+    of_the_alert = json.loads(explained(capsys, data, "hot", "--group", "host=a", "--json"))
+    [of_the_check] = json.loads(explained(capsys, data, "hot", "--json"))["definitions"]
+    assert of_the_check["identity"] == identity
+    for entry in (of_the_alert["definition"], of_the_check):
         assert entry["definition"]["semantics"] == wrote
         assert f"semantics {wrote}" in entry["note"]
     assert identity.partition("@")[0] in explained(capsys, data, "hot")
@@ -374,22 +362,30 @@ def test_a_shard_of_another_release_is_read_and_explained(
 def test_explain_reads_one_shard_with_the_definitions_of_two_releases(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The start after the number was raised defines the check again, and the alert goes on."""
+    """The start after the number was raised defines the check again: the alert that it closes
+    is of the first number, and the next one of the second."""
     data = tmp_path / "data"
     old = of_release(monkeypatch, 1, data)
     monkeypatch.setattr(check_module, "EVALUATION_SEMANTICS", 2)
     new = hot().identity
-    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 31_000, 0.96)
-    found = json.loads(explained(capsys, data, "hot", "--group", "host=a", "--json"))
-    assert {i: e["definition"]["semantics"] for i, e in found["definitions"].items()} == {
-        old: 1,
-        new: 2,
-    }
-    assert "semantics 1" in found["definitions"][old]["note"]
-    assert found["definitions"][new]["note"] is None
-    [change] = [row["change"] for row in found["facts"] if row["kind"] == "check_defined"]
+    of_the_check = json.loads(explained(capsys, data, "hot", "--json"))
+    told = {entry["identity"]: entry for entry in of_the_check["definitions"]}
+    assert {i: entry["definition"]["semantics"] for i, entry in told.items()} == {old: 1, new: 2}
+    assert "semantics 1" in told[old]["note"]
+    assert told[new]["note"] is None
+
+    second, first = (episode["opened"]["lsn"] for episode in of_the_check["episodes"])
+    where = ("hot", "--group", "host=a", "--opened")
+    before = json.loads(explained(capsys, data, *where, str(first), "--json"))
+    after = json.loads(explained(capsys, data, *where, str(second), "--json"))
+    assert before["definition"]["definition"]["semantics"] == 1
+    assert "semantics 1" in before["definition"]["note"]
+    assert after["definition"]["definition"]["semantics"] == 2
+    assert after["definition"]["note"] is None
+    [change] = [row["change"] for row in before["facts"] if row["kind"] == "check_defined"]
     assert change["difference"] == [
         {"key": "semantics", "before": 1, "after": 2, "absent": None},
     ]
-    assert "semantics 1 -> 2" in explained(capsys, data, "hot", "--group", "host=a")
+    assert "semantics 1 -> 2" in explained(capsys, data, *where, str(first))

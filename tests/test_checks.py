@@ -631,12 +631,9 @@ def test_transition_cause_and_value_agree() -> None:
         )
 
     make(1.0, Cause.SAMPLE)
-    make(None, Cause.CHECK_DEFINED)
     make(None, Cause.SERIES_DROPPED)
     with pytest.raises(ValueError, match="a value is there exactly when a sample decided"):
         make(None, Cause.SAMPLE)
-    with pytest.raises(ValueError, match="a value is there exactly when a sample decided"):
-        make(1.0, Cause.CHECK_DEFINED)
     with pytest.raises(ValueError, match="a value is there exactly when a sample decided"):
         make(1.0, Cause.SERIES_DROPPED)
     with pytest.raises(ValueError, match="a dropped series closes an alert, it can't open one"):

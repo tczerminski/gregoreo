@@ -300,10 +300,7 @@ def says_the_same(running: Running, facts: Sequence[tuple[int, Fact]]) -> None:
     }.items():
         answer = get_json(url, f"/api/checks/{name}")[1]
         assert json.loads(gregoreo("explain", name, "--data", data, "--json")) == answer
-        rules = {
-            identity: one["definition"]["threshold"]
-            for identity, one in answer["definitions"].items()
-        }
+        rules = {one["identity"]: one["definition"]["threshold"] for one in answer["definitions"]}
         assert sorted(rules.values(), reverse=True) == list(thresholds)
         live = answer["live_identity"]
         assert (None if live is None else rules[live]) == (

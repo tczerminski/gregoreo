@@ -141,6 +141,21 @@ the second and the third have no header, time and count of their own, 29 bytes e
 In the audit they have no header and flag of their own, 18 bytes each: a place after them is 36 less. The second `hot`
 is alone in its start, and nothing about it changed.
 
+Then a definition began to close the alert that it finds open, where before the alert went on under it. The second `hot`
+closes the alert on host a, and the 0.85 after it opens another. So nobody is told of an alert at the definition: its
+delivery is 87 bytes less, and its write in the audit 60 less, which is an alert's entry there. The 0.85 decides two
+things more, in 97 bytes of its record and 194 of its write, and its delivery tells of one alert more, 87. So an LSN
+after the second `hot`'s delivery is 87 less, after the record of the 0.85 it is 10 more, and after its delivery 97
+more; a place in the audit is 147 less, then 47 more, then 134 more. The decision of `minute` on the 0.85 is the fourth
+entry of its write, where it was the second. The writer reads the clock once
+more too, for that delivery, and its clock is a second further at each reading: every delivery after it is a second
+later.
+
+An answer about an alert has the one definition it opened under, `definition`, with the LSN of its fact, in the place of
+a map with that one definition in it. The three `alert-*.json` were changed so by hand: the LSNs are those of the
+definitions in the log, 380, 569 and 1846. `explain hot` lists two alerts of host a where it listed one, so its file was
+deleted.
+
 ## When a page changes on purpose
 
 Then these files are no longer what the pages should be, and the comparison has done its work for that page. Delete the

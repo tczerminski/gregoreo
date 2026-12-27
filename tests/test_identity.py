@@ -3,8 +3,9 @@
 
 A changed check is a new check: its old identity (name@content hash) goes,
 a new one comes. A `CheckDefined` or a `CheckRemoved` records every change, and its LSN is
-where the store closes all alerts of the identity that went (one CheckClosing) and announces
-those of the identity that came. Receivers are never left with an alert nobody will resolve.
+where the store closes all alerts of the identity that went (one CheckClosing). Those of
+the identity that came are opened by samples. Receivers are never left with an alert nobody
+will resolve.
 """
 
 from typing import Any
@@ -233,7 +234,7 @@ def test_a_check_that_came_and_went_is_closed_once_per_identity() -> None:
     with delivering(open_memory_store(m, [mem_high()]), RecordingReceiver()):
         pass  # cpu_high closed
     with delivering(open_memory_store(m, [mem_high(), cpu_high(0.8)]), RecordingReceiver()):
-        pass  # announced
+        pass  # defined again, at 0.8
     n = RecordingReceiver()
     with delivering(open_memory_store(m, []), n):
         pass

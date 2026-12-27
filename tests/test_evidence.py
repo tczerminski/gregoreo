@@ -81,9 +81,9 @@ from gregoreo.query.application.facts import (
 from gregoreo.query.application.live_shard import delta_text
 from gregoreo.query.domain.episodes import ClosedBy, Episode, Position, group_key
 from gregoreo.query.domain.shard_view import ShardView
-from tests.announcing import open_announcing_store
 from tests.audit_entries import (
     CPU_V1,
+    DB,
     DOWN,
     V1,
     V2,
@@ -154,13 +154,13 @@ def explain(explorer: Explorer, episode: Episode) -> EvidenceAnswer:
     assert found is not None
     # Whatever it says is JSON as any parser takes it: no NaN, no Infinity.
     assert json.loads(json.dumps(found, allow_nan=False)) == found
-    # One vocabulary of causes, and every decision tied to the identity that
-    # made it, with that identity's definition entry beside it.
+    # One vocabulary of causes, and every decision made by the one definition
+    # the answer names: nothing that decides an episode changes it.
     decisions: list[Mapping[str, object]] = [found["opened"], found["closed"] or found["opened"]]
     decisions += [f for f in found["facts"] if f["kind"] == "transition"]
     for decision in decisions:
         assert decision["cause"] in CAUSES
-        assert decision["identity"] in found["definitions"]
+        assert decision["identity"] == found["identity"]
     assert_one_cause_vocabulary(found)
     return found
 
@@ -217,6 +217,7 @@ def test_a_sample_opened_episode_with_a_matching_config_is_explained_whole(data:
         store.append(A, 1_000, 0.5)
         opened = store.append(A, 2_000, 0.95)
         closed = store.append(A, 3_000, 0.1)
+        [defined_at] = [entry.lsn for entry in store.defined()]
     with explored(data, shard_config(hot())) as explorer:
         episode = only_episode(explorer)
         found = explain(explorer, episode)
@@ -228,8 +229,11 @@ def test_a_sample_opened_episode_with_a_matching_config_is_explained_whole(data:
             "check": "hot",
             "version": version,
             "identity": identity,
-            "definitions": {
-                identity: {"definition": hot().definition(), "source": "config", "note": None}
+            "definition": {
+                "lsn": defined_at,
+                "definition": hot().definition(),
+                "source": "config",
+                "note": None,
             },
             "group": {"host": "a"},
             "group_key": group_key(GROUP_A),
@@ -321,7 +325,7 @@ def test_a_sample_opened_episode_with_a_matching_config_is_explained_whole(data:
             "check",
             "version",
             "identity",
-            "definitions",
+            "definition",
             "group",
             "group_key",
             "opened",
@@ -439,56 +443,88 @@ def test_a_held_entrys_index_is_its_place_in_its_write_read_back_from_the_file(
         assert set(entry.delivered.deliveries) <= set(kept.delivered.deliveries)
 
 
-# Definitions: by identity, only one that hashes to that identity.
+# The definition: by the LSN of its fact, the one in force where the alert opened.
 
 
 V_90, V_80 = (named.rpartition("@")[2] for named in (CPU_90_IDENTITY, CPU_80_IDENTITY))
 NOT_RECORDED = "definition not recorded: the audit holds none for {}"
 
 
-def test_another_version_s_definition_is_not_given_and_the_answer_says_why(data: Path) -> None:
+def test_another_version_s_definition_is_not_given(data: Path) -> None:
     """The log defines `hot` with another threshold than the one that decided:
     the evidence must never show that threshold (it did not decide this)."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-    identity = f"hot@{hot().version}"
     with explored(data, shard_config(hot(0.8))) as explorer:
         found = explain(explorer, only_episode(explorer))
-    assert found["definitions"] == {
-        identity: {"definition": None, "source": None, "note": NOT_RECORDED.format(identity)}
-    }
+    assert found["definition"] is None
     assert "0.8" not in json.dumps(found)
 
 
 def test_without_a_recorded_definition_there_is_none(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
+        [defined_at] = [entry.lsn for entry in store.defined()]
     with explored(data) as explorer:
         found = explain(explorer, only_episode(explorer))
-        assert explorer.definition(f"hot@{hot().version}") is None
-    [entry] = found["definitions"].values()
-    assert (entry["definition"], entry["source"]) == (None, None)
+        assert explorer.definition(defined_at) is None
+    assert found["definition"] is None
 
 
-def test_an_identity_that_no_longer_runs_still_gets_its_definition_by_hash(data: Path) -> None:
-    """The check was removed, and the log still defines that very identity:
-    the version is the hash of the definition, so it is the one that decided."""
+def test_an_alert_of_a_check_that_no_longer_runs_keeps_its_definition(data: Path) -> None:
+    """The check was removed: the definition is the one in force where the alert opened."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
+        [defined_at] = [entry.lsn for entry in store.defined()]
     with open_disk_store(data, [], Receipts(), lambda: WALL):
         pass
-    identity = f"hot@{hot().version}"
     with explored(data, shard_config(hot())) as explorer:
         found = explain(explorer, only_episode(explorer))
-    assert found["definitions"] == {
-        identity: {"definition": hot().definition(), "source": "config", "note": None}
+    assert found["definition"] == {
+        "lsn": defined_at,
+        "definition": hot().definition(),
+        "source": "config",
+        "note": None,
     }
 
 
-def test_each_decision_names_the_identity_that_made_it_and_only_its_definition(data: Path) -> None:
+def test_an_alert_names_the_definition_of_its_identity_that_was_in_force_where_it_opened() -> None:
+    """Or none: when the one in force is of another version, or there is none, or it comes after.
+    A check that nothing defined may be `subscribe`d. The nearest is not given instead."""
+    view = fold(
+        firing(2),
+        running(3),
+        firing(7, group=DB),
+        running(12, threshold=0.8, replaces=3),
+        removed(12),
+        firing(15, version=V2),
+        firing(16, group=DB),
+        removed(17, version=V2),
+        firing(18, version=V2),
+        running(20),
+        firing(21, group=Labels.of({"instance": "web-3"})),
+    )
+    named = {}
+    for episode in view.episodes("cpu"):
+        opening = episode.opening_lsn
+        found = evidence(view, "cpu", episode.group_key, opening, lambda _lsn: hot().definition())
+        assert found is not None
+        named[opening] = None if (one := found["definition"]) is None else one["lsn"]
+    assert named == {
+        2: None,  # before any definition
+        7: 3,
+        15: 12,
+        16: None,  # of the version before, which was in force no more
+        18: None,  # after the removal of the only one there was
+        21: 20,  # the same version as at 3, and another fact
+    }
+
+
+def test_an_alert_that_a_definition_closed_names_the_one_it_opened_under(data: Path) -> None:
     """hot(0.5) fires on 0.6; hot is then defined with 0.9, under which 0.6
     fires nothing, so the alert is closed by the change. The opening was
-    decided under 0.5: it names hot@old, whose definition is not recorded here; 0.9 is shown only under hot@new, never beside the 0.6 it didn't judge."""
+    decided under 0.5: it names hot@old, whose definition is not recorded here; 0.9 is in no
+    place of the answer, as it judged no sample of the alert."""
     with open_disk_store(data, [hot(0.5)], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.6)
     with open_disk_store(data, [hot(0.9)], Receipts(), lambda: WALL):
@@ -498,10 +534,7 @@ def test_each_decision_names_the_identity_that_made_it_and_only_its_definition(d
         found = explain(explorer, only_episode(explorer))
     assert (found["opened"]["lsn"], found["opened"]["identity"]) == (opened, old)
     assert found["opened"]["inputs"] == [{"labels": A, "value": 0.6, "timestamp": 1_000}]
-    assert found["definitions"] == {
-        old: {"definition": None, "source": None, "note": NOT_RECORDED.format(old)},
-        new: {"definition": hot(0.9).definition(), "source": "config", "note": None},
-    }
+    assert (found["identity"], found["definition"]) == (old, None)
     # The change is a step of the episode, between the opening and the closing.
     # The old version's closing is what the definition did: no row of its own.
     kinds = [(f["kind"], f.get("identity")) for f in found["facts"]]
@@ -520,7 +553,7 @@ def test_each_decision_names_the_identity_that_made_it_and_only_its_definition(d
 def test_a_definition_of_the_version_that_runs_already_changes_nothing() -> None:
     """No start writes one, and the fold trusts the audit with it."""
     view = fold(defined(2, CPU_90), defined(5, CPU_90, AT + 9, replaces=2))
-    known: dict[str, Any] = {CPU_90_IDENTITY: {"threshold": 0.9}}
+    known: dict[int, Any] = {2: {"threshold": 0.9}, 5: {"threshold": 0.9}}
     found = check(view, "cpu_high", known.get)
     assert found is not None
     [row] = found["facts"]
@@ -529,16 +562,15 @@ def test_a_definition_of_the_version_that_runs_already_changes_nothing() -> None
     assert (row["change"], row["again"]) == (None, False)
 
 
-def _redefined(known: dict[str, Any]) -> EvidenceAnswer:
-    """The evidence of an alert that fired under cpu_high at 0.9 and goes on under it at 0.8,
-    a reader's definitions being `known`."""
+def _redefined(known: dict[int, Any]) -> EvidenceAnswer:
+    """The evidence of an alert that fired under the cpu_high of LSN 1 and was closed by the
+    one of LSN 3, a reader's definitions being `known`, by LSN."""
     cpu = "cpu_high"
     view = fold(
         defined(1, CPU_90),
         firing(2, cpu, V_90),
         defined(3, CPU_80, replaces=1),
         removed(3, cpu, V_90),
-        firing(3, cpu, V_80, cause=Cause.CHECK_DEFINED),
     )
     [episode] = view.episodes("cpu_high")
     found = evidence(view, "cpu_high", episode.group_key, 2, known.get)
@@ -547,12 +579,12 @@ def _redefined(known: dict[str, Any]) -> EvidenceAnswer:
 
 
 def test_a_change_between_two_known_definitions_lists_what_changed() -> None:
-    """Both identities' definitions known: the definition's row says what moved."""
+    """Both definitions known: the definition's row says what moved."""
     # Only the keys the difference reads: a definition is compared key by key.
     found = _redefined(
         {
-            CPU_90_IDENTITY: {"threshold": 0.5, "max_gap": None, "matcher": {"a": "b"}},
-            CPU_80_IDENTITY: {"threshold": 0.9, "max_gap": 60_000, "matcher": {"a": "b"}},
+            1: {"threshold": 0.5, "max_gap": None, "matcher": {"a": "b"}},
+            3: {"threshold": 0.9, "max_gap": 60_000, "matcher": {"a": "b"}},
         }
     )
     assert _change(found["facts"][1]) == {
@@ -564,7 +596,13 @@ def test_a_change_between_two_known_definitions_lists_what_changed() -> None:
         ],
         "note": None,
     }
-    assert [e["source"] for e in found["definitions"].values()] == ["config", "config"]
+    # And the alert keeps the one that it opened under.
+    assert found["definition"] == {
+        "lsn": 1,
+        "definition": {"threshold": 0.5, "max_gap": None, "matcher": {"a": "b"}},
+        "source": "config",
+        "note": None,
+    }
 
 
 def test_a_key_one_definition_omits_is_absent_not_null() -> None:
@@ -573,8 +611,8 @@ def test_a_key_one_definition_omits_is_absent_not_null() -> None:
     explicit null against an absent key is a difference too (the hashes differ)."""
     found = _redefined(
         {
-            CPU_90_IDENTITY: {"threshold": 0.5, "debounce": None},
-            CPU_80_IDENTITY: {"threshold": 0.5, "independent_by": ["host"]},
+            1: {"threshold": 0.5, "debounce": None},
+            3: {"threshold": 0.5, "independent_by": ["host"]},
         }
     )
     assert _change(found["facts"][1])["difference"] == [
@@ -584,7 +622,7 @@ def test_a_key_one_definition_omits_is_absent_not_null() -> None:
 
 
 def test_a_change_from_a_definition_that_is_not_recorded_says_so() -> None:
-    found = _redefined({CPU_80_IDENTITY: {"x": 1}})  # what it holds is not read
+    found = _redefined({3: {"x": 1}})  # what it holds is not read
     assert _change(found["facts"][1]) == {
         "from": CPU_90_IDENTITY,
         "to": CPU_80_IDENTITY,
@@ -633,40 +671,12 @@ def test_the_first_definition_of_a_check_has_no_change() -> None:
 # How an episode opens and closes.
 
 
-def test_an_episode_a_definition_opened_has_no_inputs(data: Path) -> None:
-    """`warm` is added while temp{host="a"} is already above its threshold: its
-    definition announces FIRING, and no sample decided it."""
-    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
-        store.append(A, 1_000, 0.95)
-    with open_announcing_store(data, [hot(), warm()], Receipts(), lambda: WALL):
-        pass
-    with explored(data, shard_config(hot(), warm())) as explorer:
-        episode = only_episode(explorer, "warm")
-        found = explain(explorer, episode)
-    identity = f"warm@{warm().version}"
-    assert found["opened"] == {
-        "lsn": episode.opening_lsn,
-        "at": 1_000,  # the series' newest sample time: when the definition met the data
-        "clock": "data",
-        "cause": "defined check",
-        "identity": identity,
-        "inputs": [],
-    }
-    assert found["definitions"][identity]["definition"] == warm().definition()
-    assert found["closed"] is None
-    # What opened it stands before the opening.
-    assert [(f["kind"], f.get("cause")) for f in found["facts"]] == [
-        ("check_defined", None),
-        ("transition", "defined check"),
-    ]
-
-
-def test_a_version_change_continues_the_episode_and_shows_the_definition_that_made_it(
+def test_a_version_change_closes_the_episode_and_shows_the_definition_that_did(
     data: Path,
 ) -> None:
-    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
-    with open_announcing_store(data, [hot(0.8)], Receipts(), lambda: WALL):
+    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL):
         pass
     old, new = f"hot@{hot().version}", f"hot@{hot(0.8).version}"
     with explored(data, shard_config(hot(0.8))) as explorer:
@@ -674,19 +684,10 @@ def test_a_version_change_continues_the_episode_and_shows_the_definition_that_ma
         found = explain(explorer, episode)
         [_, definition] = explorer.view.check_facts("hot")
         [_, place] = explorer.view.check_positions("hot")
-    assert found["identity"] == new
-    assert found["definitions"] == {
-        old: {"definition": None, "source": None, "note": NOT_RECORDED.format(old)},
-        new: {"definition": hot(0.8).definition(), "source": "config", "note": None},
-    }
+    assert (found["identity"], found["definition"]) == (old, None)
     assert (found["opened"]["lsn"], found["opened"]["identity"]) == (opened, old)
-    assert found["closed"] is None
-    assert [(f["kind"], f.get("identity")) for f in found["facts"]] == [
-        ("transition", old),
-        ("check_defined", new),
-        ("transition", new),
-    ]
-    _, change, announced = found["facts"]
+    [opening, change] = found["facts"]
+    assert (opening["kind"], opening["lsn"]) == ("transition", opened)
     assert change == {
         "kind": "check_defined",
         "lsn": definition.lsn,
@@ -703,14 +704,19 @@ def test_a_version_change_continues_the_episode_and_shows_the_definition_that_ma
         },
         "again": False,
     }
-    assert announced["kind"] == "transition"
-    assert (announced["cause"], announced["inputs"]) == ("defined check", [])
-    decided = announced["lsn"]
-    # The closing's delivery (no group) and the announcement's, both on it.
+    assert found["closed"] == {
+        "lsn": definition.lsn,
+        "at": WALL,
+        "clock": "wall",
+        "cause": "defined check",
+        "identity": old,
+        "inputs": [],
+        "drop": None,
+    }
+    # The closing's delivery (no group) is on it.
     assert [(d["decision_lsn"], d["identity"], d["state"]) for d in found["deliveries"]] == [
         (opened, old, "firing"),
-        (decided, old, "ok"),
-        (decided, new, "firing"),
+        (definition.lsn, old, "ok"),
     ]
 
 
@@ -779,7 +785,6 @@ def test_causes_are_one_closed_vocabulary() -> None:
     transitions = {cause: cause_of(resolved(1, cause=cause)) for cause in Cause}
     assert transitions == {
         Cause.SAMPLE: "sample",
-        Cause.CHECK_DEFINED: "defined check",
         Cause.SERIES_DROPPED: "dropped series",
     }
     closings = {by: cause_of_closing(by) for by in get_args(ClosedBy.__value__)}
@@ -923,7 +928,8 @@ def test_a_quarantine_freezes_the_alert_from_its_failed_lsn(data: Path) -> None:
         "fact": quarantine["lsn"],
     }
     # The definition is still the config's: a quarantine changes no version.
-    assert found["definitions"][f"nanny@{nanny().version}"]["definition"] == nanny().definition()
+    assert found["definition"] is not None
+    assert found["definition"]["definition"] == nanny().definition()
 
 
 def test_a_quarantined_alert_closed_later_was_quarantined_until_its_closing(data: Path) -> None:
@@ -941,18 +947,21 @@ def test_a_quarantined_alert_closed_later_was_quarantined_until_its_closing(data
     assert (held["failed_lsn"], held["until"]) == (failed, _closed(found)["lsn"])
 
 
-def test_a_quarantine_of_a_version_the_alert_left_does_not_freeze_it(data: Path) -> None:
-    """v1 is quarantined, then v2 continues the alert: v2 decides again."""
+def test_a_quarantined_alert_closed_by_a_definition_was_quarantined_until_it(data: Path) -> None:
+    """v1 is quarantined, then v2 is defined: it closes the alert, and decides again."""
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-        store.append(A, 2_000, math.nan)
+        failed = store.append(A, 2_000, math.nan)
     moved = Check("nanny", TEMP, 0.8, independent_by=["host"])
-    with open_announcing_store(data, [moved], Receipts(), lambda: WALL):
+    with open_disk_store(data, [moved], Receipts(), lambda: WALL):
         pass
     with explored(data) as explorer:
         found = explain(explorer, only_episode(explorer, "nanny"))
     assert "check_quarantined" in [f["kind"] for f in found["facts"]]
-    assert found["quarantined_since"] is None
+    held, closed = found["quarantined_since"], _closed(found)
+    assert closed["cause"] == "defined check"
+    assert held is not None
+    assert (held["failed_lsn"], held["until"]) == (failed, closed["lsn"])
 
 
 def test_the_earliest_failure_is_where_the_alert_froze() -> None:
@@ -1141,9 +1150,15 @@ def test_a_check_lists_its_episodes_newest_first_with_its_definition(data: Path)
         "identities": [f"hot@{version}"],
         "live_identity": f"hot@{version}",
         "periods": [{"from": facts[0].lsn, "to": None}],
-        "definitions": {
-            f"hot@{version}": {"definition": hot().definition(), "source": "config", "note": None}
-        },
+        "definitions": [
+            {
+                "identity": f"hot@{version}",
+                "lsn": facts[0].lsn,
+                "definition": hot().definition(),
+                "source": "config",
+                "note": None,
+            }
+        ],
         "pending": PENDING,
     }
     assert [(e["opened"]["lsn"], e["closed"] is None) for e in found["episodes"]] == [
@@ -1165,7 +1180,7 @@ def test_a_check_lists_its_episodes_newest_first_with_its_definition(data: Path)
     ]
 
 
-def test_a_removed_check_keeps_its_definitions_by_identity_and_its_period_ends(data: Path) -> None:
+def test_a_removed_check_keeps_its_definitions_and_its_period_ends(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with open_disk_store(data, [], Receipts(), lambda: WALL):
@@ -1179,9 +1194,15 @@ def test_a_removed_check_keeps_its_definitions_by_identity_and_its_period_ends(d
     assert period["to"] is not None
     # Every identity the check ever had, also after its removal: another is defined here.
     identity = f"hot@{hot().version}"
-    assert found["definitions"] == {
-        identity: {"definition": None, "source": None, "note": NOT_RECORDED.format(identity)}
-    }
+    assert found["definitions"] == [
+        {
+            "identity": identity,
+            "lsn": None,
+            "definition": None,
+            "source": None,
+            "note": NOT_RECORDED.format(identity),
+        }
+    ]
     assert [f["kind"] for f in found["facts"]] == ["check_defined", "check_removed"]
 
 
@@ -1257,7 +1278,7 @@ def test_the_shard_says_what_burns_and_what_is_broken(data: Path) -> None:
 
 
 def test_a_quarantine_that_failed_on_no_sample_has_a_null_failure() -> None:
-    """A check that raised on no sample (a config's announcement): its fact row
+    """A check that raised on no sample (on a drop): its fact row
     still has `failure`, null, one shape whatever the quarantine."""
     row = fact(quarantined(3, sampled=False), Position(0, 0))
     assert row["kind"] == "check_quarantined"
@@ -1493,19 +1514,18 @@ def test_errors_read_as_a_traceback_line() -> None:
 
 def test_an_episode_carries_the_transition_that_opened_it() -> None:
     # Set when the episode is made, by the FIRING that makes it, and kept
-    # through a version change that continues it under another identity:
-    # the opening is the episode's own, not its first fact found again.
+    # when it closes: the opening is the episode's own, not its first fact
+    # found again.
     opening = firing(2)
     view = fold(
         running(1),
         opening,
         running(3, threshold=0.8, replaces=1),
         removed(3),
-        firing(3, version=V2, cause=Cause.CHECK_DEFINED),
     )
     [episode] = view.episodes("cpu")
     assert episode.opening == opening
-    assert episode.version == V2
+    assert (episode.version, episode.closed_by) == (V1, "defined")
     assert episode_summary(episode)["opened"]["lsn"] == opening.lsn
 
 

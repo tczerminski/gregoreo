@@ -586,7 +586,7 @@ _NO_SCRAPERS = b"\x00"
 _NO_DEFINITIONS = bytes(8 + 4)  # no newest end and a count of none
 
 
-def _stream(body: bytes, version: int = 10) -> list[bytes]:
+def _stream(body: bytes, version: int = 11) -> list[bytes]:
     return [struct.pack("<BQI", version, len(body), zlib.crc32(body)) + body]
 
 
@@ -692,13 +692,6 @@ def test_a_crafted_owed_alert_is_valid() -> None:
     [decided] = snapshot_codec.decode(_stream(_body(owed=_owed(_alert())))).owed
     assert isinstance(decided, AlertTransition)
     assert (decided.to_state, decided.value) == (FIRING, 1.0)
-
-
-def test_the_cause_of_an_owed_announcement_is_the_code_1() -> None:
-    announced = _owed(_alert(cause=1, has_value=0, value=0.0))
-    [decided] = snapshot_codec.decode(_stream(_body(owed=announced))).owed
-    assert isinstance(decided, AlertTransition)
-    assert (decided.cause, decided.cause.value) == (Cause.CHECK_DEFINED, "check_defined")
 
 
 @pytest.mark.parametrize(
@@ -820,16 +813,15 @@ def test_a_stream_of_exactly_whole_payloads_round_trips(k: int) -> None:
             snapshot_codec.decode(extra)
 
 
-def test_an_owed_announcement_has_no_value_and_round_trips() -> None:
-    # A definition's announcement has no causing sample: value None, not a NaN
+def test_an_owed_closing_by_a_drop_has_no_value_and_round_trips() -> None:
+    # A drop's closing has no causing sample: value None, not a NaN
     # (docs/adr/0028), and it can be owed when a snapshot is taken.
     # A sample's decision keeps whatever finite or infinite value it had.
-    announced = _transition("a", "v1", 1, 100, FIRING, value=None, cause=Cause.CHECK_DEFINED)
+    dropped = _transition("a", "v1", 1, 100, OK, value=None, cause=Cause.SERIES_DROPPED)
     sampled = [
-        dataclasses.replace(announced, value=v, cause=Cause.SAMPLE)
-        for v in (float("inf"), -0.0, 0.0)
+        dataclasses.replace(dropped, value=v, cause=Cause.SAMPLE) for v in (float("inf"), -0.0, 0.0)
     ]
-    for owed in (announced, *sampled):
+    for owed in (dropped, *sampled):
         snapshot = _snapshot(owed=(owed,))
         payloads = snapshot_codec.encode(snapshot)
         assert snapshot_codec.decode(payloads) == snapshot
@@ -840,7 +832,6 @@ def test_an_owed_alert_round_trips_with_each_cause() -> None:
     closed = _transition("a", "v1", 1, 100, OK, value=None, cause=Cause.SERIES_DROPPED)
     for owed in (
         _transition("a", "v1", 1, 100, FIRING),
-        _transition("a", "v1", 1, 100, FIRING, value=None, cause=Cause.CHECK_DEFINED),
         closed,
     ):
         snapshot = _snapshot(owed=(owed,))
@@ -1253,7 +1244,7 @@ def test_a_snapshot_of_version_9_is_refused_by_its_number() -> None:
             snapshot_codec.decode(_stream(body, version=9))
 
 
-@pytest.mark.parametrize("version", [9, 11])
+@pytest.mark.parametrize("version", [9, 10, 12])
 def test_another_version_is_told_by_its_number_whatever_follows_it(version: int) -> None:
     # What follows the number is that version's own: a length or a CRC that is wrong by this
     # one's layout is no damage. Told so, it would send an operator to look for a bad disk.

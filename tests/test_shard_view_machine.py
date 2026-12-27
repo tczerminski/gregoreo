@@ -281,7 +281,7 @@ class ShardMachine(RuleBasedStateMachine):
     @rule(host=st.sampled_from(HOSTS))
     def hot_changes_version_while_firing(self, host: str) -> None:
         # Another rare path made common: an alert open while its check gets a
-        # new definition, which continues the episode (one alert, two versions).
+        # new definition, which closes the episode; the next sample may open another.
         self._batch([({**TEMP, "host": host}, 0.95)])
         self.store.close()
         self.config = "hot" if self.config == "hot@0.5" else "hot@0.5"

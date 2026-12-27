@@ -1538,20 +1538,6 @@ _ALERTS = _ALERT_STATES.flatmap(
             _U64,
             _U64.map(SeriesId),
             _LABELS,
-            st.just(None),
-            st.just(Cause.CHECK_DEFINED),
-        )
-        | st.builds(
-            AlertTransition,
-            _TEXT,
-            _TEXT,
-            _LABELS,
-            st.just(Alert.State.FIRING if to is Alert.State.OK else Alert.State.OK),
-            st.just(to),
-            _I64,
-            _U64,
-            _U64.map(SeriesId),
-            _LABELS,
             st.floats(allow_nan=False),
             st.just(Cause.SAMPLE),
         )
@@ -1973,10 +1959,10 @@ def _empty_but(*owed: Notification) -> Snapshot:
 
 
 @st.composite
-def _owed_section(draw: st.DrawFn) -> tuple[int, bytes]:
+def _owed_section(draw: st.DrawFn) -> tuple[int, bytes, bool]:
     """A snapshot's LSN, and the bytes of what it owes as a decoder may meet them: whole
     notifications near that LSN, in any order, one maybe twice, their count maybe wrong,
-    then maybe a byte flipped or the section cut."""
+    then maybe a byte flipped or the section cut. And whether they may be read at all."""
     lsn = draw(st.integers(1, 6))
     drawn = draw(st.lists(st.tuples(_ALERTS | _CHECK_CLOSINGS, st.integers(0, lsn)), max_size=3))
     owed = [dataclasses.replace(one, lsn=at) for one, at in drawn]
@@ -1997,14 +1983,23 @@ def _owed_section(draw: st.DrawFn) -> tuple[int, bytes]:
             del data[draw(st.integers(0, len(data) - 1)) :]
         case 2 | 3 | 4 if owed and isinstance(owed[-1], CheckClosing):  # its LSN is its last field
             data[-8:] = struct.pack("<Q", draw(st.sampled_from([2**63, 2**64 - 1])))
+        case 2 | 3 if owed and isinstance(last := owed[-1], AlertTransition):
+            # Its cause as the code that a definition had: always refused.
+            whole = encoded[-1]
+            data[-len(whole) :] = b"\x00" + _with_cause_1(
+                whole[1:], [last.check, last.version, last.group]
+            )
+            return lsn, bytes(data), False
         case _:
             pass  # left whole
-    return lsn, bytes(data)
+    return lsn, bytes(data), True
 
 
 @given(_owed_section())
-def test_any_owed_section_decodes_exactly_or_is_corruption(section: tuple[int, bytes]) -> None:
-    lsn, owed = section
+def test_any_owed_section_decodes_exactly_or_is_corruption(
+    section: tuple[int, bytes, bool],
+) -> None:
+    lsn, owed, readable = section
     # No checks, times, decided or closed alerts before it; no scrapers' config,
     # leaders, problems, manifest, newest end or definitions after it.
     body = struct.pack("<q", lsn) + bytes(4 * 4) + owed + bytes(1 + 4 * 3 + 8 + 4)
@@ -2012,8 +2007,9 @@ def test_any_owed_section_decodes_exactly_or_is_corruption(section: tuple[int, b
     try:
         snapshot = snapshot_codec.decode([raw])
     except WALCorrupted:
-        event("an owed section refused")
+        event(f"an owed section refused{'' if readable else ', cause 1'}")
         return
+    assert readable
     event(f"an owed section of {len(snapshot.owed)}")
     assert snapshot_codec.encode(snapshot) == [raw]
     orders = [NotificationName.of(one).order for one in snapshot.owed]
@@ -2269,23 +2265,6 @@ _AUDIT_ENTRIES = st.one_of(
         st.builds(DecidingSample, _LABELS, st.floats(allow_nan=False)),
         st.none(),
     ),
-    st.tuples(_U64, _TEXT, _TEXT, _LABELS, st.booleans(), _U64).map(
-        lambda t: TransitionEntry(
-            t[0],
-            t[1],
-            t[2],
-            t[3],
-            *(
-                (Alert.State.OK, Alert.State.FIRING)
-                if t[4]
-                else (Alert.State.FIRING, Alert.State.OK)
-            ),
-            t[5],
-            Cause.CHECK_DEFINED,
-            None,
-            None,
-        )
-    ),
     st.builds(
         TransitionEntry,
         _U64,
@@ -2414,6 +2393,16 @@ def test_a_damaged_audit_body_decodes_exactly_or_is_corruption(
     _audit_body_decodes_exactly_or_refuses(kind_of(entry), bytes(body[:cut]))
 
 
+def _with_cause_1(body: bytes, before: Sequence[str | Labels]) -> bytes:
+    """`body` with the cause of its decision as 1, the code that a definition had: the byte is
+    the third after the fields `before` it, the two states being between."""
+    at = 2 + sum(
+        len(_str_bytes(f) if isinstance(f, str) else _labels_bytes(dict(f.pairs))) for f in before
+    )
+    assert body[at] in (0, 2)
+    return body[:at] + b"\x01" + body[at + 1 :]
+
+
 @given(st.binary(max_size=24))
 def test_any_audit_record_decodes_exactly_or_is_corruption(payload: bytes) -> None:
     try:
@@ -2495,6 +2484,19 @@ def test_a_valid_write_with_phase_entries_round_trips(entries: list[AuditEntry])
     assert decode_write(b"".join(c for _, c in chunks)) == entries
 
 
+@given(_AUDIT_ENTRIES.filter(lambda entry: isinstance(entry, TransitionEntry)) | _phase_entries())
+def test_a_decision_of_the_audit_with_a_definition_as_its_cause_is_corruption(
+    entry: TransitionEntry | PhaseEntry,
+) -> None:
+    before: list[str | Labels] = [entry.check, entry.version]
+    if isinstance(entry, TransitionEntry):
+        before.append(entry.group)
+    body = _with_cause_1(encode_body(entry), before)
+    event(f"{type(entry).__name__}, was {entry.cause.name}")
+    with pytest.raises(WALCorrupted, match=r"unknown (cause|code) 1\b"):
+        decode_body(kind_of(entry), body, _LSN)
+
+
 @given(_phase_entries(), st.data())
 def test_a_damaged_phase_entry_body_decodes_exactly_or_is_corruption(
     entry: PhaseEntry, data: st.DataObject
@@ -2512,6 +2514,7 @@ def test_a_damaged_phase_entry_body_decodes_exactly_or_is_corruption(
 _PHASE_DAMAGE = [
     "phase pair",
     "cause",
+    "cause 1",
     "has window 2",
     "window missing",
     "window where none",
@@ -2565,6 +2568,8 @@ def _phase_body(draw: st.DrawFn) -> tuple[bytes, str]:
             f["frm"], f["to"] = draw(st.integers(0, 4)), draw(st.integers(0, 4))
         case "cause":
             f["cause"] = draw(st.integers(0, 3))
+        case "cause 1":  # the code that a definition had
+            f["cause"] = 1
         case "has window 2":
             f["has_window"] = 2
         case "window missing":

@@ -34,7 +34,6 @@ from gregoreo.query.application.svg_parts import (
     GRID,
     INFO,
     MUTED,
-    NEUTRAL_HUES,
     PANEL,
     PROBLEM,
     STATE_COLOURS,
@@ -220,10 +219,6 @@ def assert_one_lightness_and_chroma(colours: dict[str, str]) -> None:
 
 def test_the_semantic_hues_share_one_lightness_and_one_chroma() -> None:
     assert_one_lightness_and_chroma(semantic())
-
-
-def test_the_definition_versions_hues_share_one_lightness_and_one_chroma() -> None:
-    assert_one_lightness_and_chroma({f"version {i}": c for i, c in enumerate(NEUTRAL_HUES)})
 
 
 # Tints: a banner's ground and border, its state's hue on the neutral ramp.

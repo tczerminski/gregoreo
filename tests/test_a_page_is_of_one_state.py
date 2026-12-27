@@ -133,15 +133,15 @@ def test_nobody_else_is_answered_while_a_page_reads_the_view(
 
 
 def test_a_page_listens_from_the_last_entry_of_a_write(tmp_path: Path) -> None:
-    """A config that changes a version writes three entries at once. A page that has shown
-    them all and listens from the first would be sent the other two again."""
+    """A config that changes a version writes two entries at once. A page that has shown
+    them both and listens from the first would be sent the other again."""
     before = delivered(tmp_path)
     change_version(before, Copying(before, tmp_path / "after"))
     data = tmp_path / "after"
     offset, written = max(audit_writes(data).items())
-    assert len(written) == 3
+    assert len(written) == 2
     with open_live_shard(data, shard_config(hot(0.8))) as live:
         live.tick()
-        page = tree(answered(live, "GET", opening_href(data)).body.decode())
+        page = tree(answered(live, "GET", "/").body.decode())
     [listener] = page.having("sse-connect")
-    assert listener.attrs["sse-connect"] == f"/events?after={offset}-2"
+    assert listener.attrs["sse-connect"] == f"/events?after={offset}-1"

@@ -1,3 +1,0 @@
-check hot (live), audit read to LSN 3307
-682f0ed0c4ce687c  {host="b"}  opened at LSN 3085 by sample, open
-a636c0d9d02440df  {host="a"}  opened at LSN 856 by sample, closed at LSN 2536 by sample

@@ -43,14 +43,12 @@ from tests.page_tools import answered
 from tests.readers import caught_up, open_live_shard, query_of
 from tests.sent_store import (
     closed_by_a_definition_on_its_way,
+    closing_by_a_definition_delivered,
     closing_delivered,
     closing_on_its_way,
-    continued_and_delivered,
-    continued_and_failed,
-    continued_and_its_closing_owed,
     decisions,
     delivered,
-    delivered_then_its_change_failed,
+    delivered_then_its_closing_by_a_definition_failed,
     delivered_then_quarantined,
     failed,
     failed_twice,
@@ -59,6 +57,7 @@ from tests.sent_store import (
     one_of_two_on_its_way,
     opening_and_resolving_failed,
     opening_href,
+    owed_and_its_closing_by_a_definition_failed,
     resolving_delivered_alone,
     resolving_on_its_way,
     resolving_superseded_by_a_quarantine,
@@ -214,11 +213,10 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
             ["deliveries none"],
         ),
     ),
-    # a's, which was told. An LSN alone does not say whose notification waits. A definition
-    # opened both, and no sample: its page has no diagram to mark.
+    # a's, of whose closing alice was told. An LSN alone does not say whose notification waits.
     "delivered, another of its LSN owed": (
         one_of_two_of_one_lsn_failed,
-        Said(SENT, "hot 2 firing 1 of 2 sent", None, [ALICE], [], ["deliveries"]),
+        Said(None, "hot ok", None, [ALICE, ALICE], ["●"], ["deliveries"]),
     ),
     # A diagram begins at the last sample below the threshold: here, the resolving of the
     # episode before, which waits too.
@@ -322,13 +320,13 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
         superseded_by_a_quarantine_then_closed,
         Said(None, "hot removed", None, [ALICE], ["●"], ["deliveries"]),
     ),
-    "continued under a new version, nothing delivered": (
-        continued_and_failed,
+    "opening superseded by its closing by a definition, which failed": (
+        owed_and_its_closing_by_a_definition_failed,
         Said(
-            NOT_SENT,
-            "hot 1 firing 0 of 1 sent",
+            None,
+            "hot ok",
             "not sent ✗",
-            ["not sent ✗ 00:00:01 UTC data"],
+            ["not sent ✗ 05:46:40 UTC wall"],
             ["●"],
             [
                 "blocked decisions at LSN M wait behind the failing delivery"
@@ -337,14 +335,14 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
             ],
         ),
     ),
-    # Alice keeps what she was told: the opening. She does not know of the change.
-    "opening delivered, continued under a new version": (
-        delivered_then_its_change_failed,
+    # Alice keeps what she was told: the opening. She does not know that it is over.
+    "opening delivered, its closing by a definition failed": (
+        delivered_then_its_closing_by_a_definition_failed,
         Said(
-            NOT_SENT,
-            "hot 1 firing 0 of 1 sent",
+            None,
+            "hot ok",
             "not sent ✗",
-            [ALICE, "not sent ✗ 00:00:01 UTC data"],
+            [ALICE, "not sent ✗ 05:46:40 UTC wall"],
             ["●"],
             [
                 "blocked decisions at LSN M wait behind the failing delivery"
@@ -353,28 +351,9 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
             ],
         ),
     ),
-    "continued under a new version, the old one's closing owed": (
-        continued_and_its_closing_owed,
-        Said(
-            OWED,
-            "hot 1 firing 0 of 1 sent",
-            "not sent ✗",
-            [ALICE, ALICE, "not sent ✗ 00:00:01 UTC data"],
-            ["●"],
-            ["deliveries"],
-        ),
-    ),
-    # Alice was told of the opening, of the old version's closing and of the new one's alert.
-    "continued under a new version, all delivered": (
-        continued_and_delivered,
-        Said(
-            SENT,
-            "hot 1 firing 1 of 1 sent",
-            None,
-            [ALICE, ALICE, ALICE],
-            ["●"],
-            ["deliveries"],
-        ),
+    "opening delivered, its closing by a definition delivered": (
+        closing_by_a_definition_delivered,
+        Said(None, "hot ok", None, [ALICE, ALICE], ["●"], ["deliveries"]),
     ),
     "delivered in part": (
         told_in_part,
@@ -437,7 +416,7 @@ def test_the_card_of_who_knows_rests_on_the_failure_what_is_owed_waits_behind(
     tmp_path: Path,
 ) -> None:
     # And not on the opening's delivery: the card ends with why the rest was not sent.
-    data = delivered_then_its_change_failed(tmp_path)
+    data = delivered_then_its_closing_by_a_definition_failed(tmp_path)
     [failure] = [
         entry.lsn
         for write in audit_writes(data).values()

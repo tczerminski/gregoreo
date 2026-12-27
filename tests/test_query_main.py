@@ -80,7 +80,8 @@ def test_query_serves_until_a_signal_and_returns_0(
     wait_until(lambda: get_json(url, "/api/shard")[1]["reader"]["caught_up"])
     status, answer = get_json(url, "/api/checks/hot")
     assert status == 200
-    assert answer["definitions"][f"hot@{hot().version}"]["source"] == "config"
+    [entry] = answer["definitions"]
+    assert (entry["identity"], entry["source"]) == (f"hot@{hot().version}", "config")
     signals.handlers[number](number, None)
     thread.join(10)
     assert result == [0]

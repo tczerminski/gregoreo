@@ -172,8 +172,8 @@ def test_query_shows_a_definition_it_was_given_no_config_for(shard: Shard) -> No
         for value in (95.0, 95.0):  # for 10 s
             send_cpu(shard.gateway.url, next(clock), value)
 
-    def thresholds() -> dict[str, dict[str, float]]:
-        """Of each alert of the check, by the version that opened it: the rules it shows."""
+    def thresholds() -> dict[str, float]:
+        """Of each alert of the check, by the version that opened it: the rule it shows."""
         status, answer = get_json(url, "/api/checks/cpu_high")
         found = {}
         for episode in answer["episodes"] if status == 200 else []:
@@ -181,18 +181,15 @@ def test_query_shows_a_definition_it_was_given_no_config_for(shard: Shard) -> No
             alert: dict[str, Any] = get_json(url, where)[1]
             identity = alert["opened"]["identity"]
             assert identity not in found
-            found[identity] = {
-                name: its["definition"]["threshold"] for name, its in alert["definitions"].items()
-            }
+            found[identity] = alert["definition"]["definition"]["threshold"]
         return found
 
     starts_with(90.0)
     before = {CPU_90_IDENTITY: 90.0}
-    until(lambda: thresholds() == {CPU_90_IDENTITY: before}, "query to show the alert")
+    until(lambda: thresholds() == before, "query to show the alert")
     nothing_owed(shard.gateway)
     starts_with(80.0)
-    after = {CPU_80_IDENTITY: 80.0}
-    both = {CPU_90_IDENTITY: before | after, CPU_80_IDENTITY: after}
+    both = before | {CPU_80_IDENTITY: 80.0}
     until(lambda: thresholds() == both, "query to show both alerts")
     nothing_owed(shard.gateway)
     assert get_json(url, "/api/checks/cpu_high")[1]["live_identity"] == CPU_80_IDENTITY

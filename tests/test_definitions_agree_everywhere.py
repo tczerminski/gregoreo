@@ -92,9 +92,12 @@ def _told(
     answer = answer_of(live, f"/api/{path}")
     assert answer["live_identity"] == (identity_of(_definition(name, rule)) if runs else None)
     said = {
-        identity: json.dumps(entry["definition"], sort_keys=True, separators=(",", ":")).encode()
-        for identity, entry in answer["definitions"].items()
+        entry["identity"]: json.dumps(
+            entry["definition"], sort_keys=True, separators=(",", ":")
+        ).encode()
+        for entry in answer["definitions"]
     }
+    assert len(said) == len(answer["definitions"])
     assert said == {i: one for i, one in defined.items() if json.loads(one)["name"] == name}
     rules = re.findall(r'<p class="sub">([^<]* on temp[^<]*)</p>', page_of(live, f"/{path}"))
     assert rules == [f"&gt; {rule:g} on temp, per host"]
