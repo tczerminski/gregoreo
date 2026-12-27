@@ -11,6 +11,7 @@ ended before the snapshot.
 """
 
 import dataclasses
+import itertools
 from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
@@ -173,8 +174,8 @@ def test_a_quarantine_of_the_life_before_explains_no_missing_section(tmp_path: P
 
 def test_the_first_snapshot_of_what_a_start_replays_is_judged_too(tmp_path: Path) -> None:
     """A check of it may have ended since, and then the newest snapshot says nothing of it. It
-    decided in what is replayed, so it must run there, and cannot. `verify` starts at the oldest
-    snapshot of the log, which here is another: this one it holds to its bytes alone."""
+    decided in what is replayed, so it must run there, and cannot. `verify`, which reads from the
+    oldest snapshot of the log on, reads as a start does too, or it would call this log sound."""
     with DiskMedium(tmp_path, base_of) as medium:
         with _opened(medium, BOTH, segment_size=1 << 20) as store:
             store.append(TEMP_A, AT, 62.0)
@@ -185,6 +186,56 @@ def test_the_first_snapshot_of_what_a_start_replays_is_judged_too(tmp_path: Path
             store.append_batch([(TEMP_A, AT + n, 62.0) for n in range(1, 20)])  # and rolls
             assert [one.start for one in log_of(store).segments()][-2] == lied
     _refuses(tmp_path, lied, HOT_60_IDENTITY, lambda medium: _opened(medium).close())
+    _refuses(tmp_path, lied, HOT_60_IDENTITY, verify_log)
+
+
+def _garbled_section(identity: str, snapshot: Snapshot) -> Snapshot:
+    assert identity in snapshot.checks
+    return dataclasses.replace(snapshot, checks={**snapshot.checks, identity: b"\xff"})
+
+
+@pytest.mark.parametrize("lies", [1, 2, 3, 4])
+@pytest.mark.parametrize(
+    ("damage", "refused"), [(_without_section, {3, 4}), (_garbled_section, {4})]
+)
+def test_verify_refuses_the_snapshots_that_a_start_refuses(
+    tmp_path: Path, damage: Callable[[str, Snapshot], Snapshot], refused: set[int], lies: int
+) -> None:
+    """Of five segments a start reads the last two, and takes the check's state from the newest
+    snapshot. It asks of both that they miss no check. What lies before, nobody uses."""
+
+    def lying(store: TimeSeriesStore) -> None:
+        log, rolls = log_of(store), itertools.count(1)
+        roll = log.roll
+
+        def lies_once(snapshot: Callable[[int], Snapshot]) -> bool:
+            if next(rolls) != lies:
+                return roll(snapshot)
+            return roll(lambda lsn: damage(HOT_60_IDENTITY, snapshot(lsn)))
+
+        vars(log)["roll"] = lies_once
+
+    with DiskMedium(tmp_path, base_of) as medium, _opened(medium, {"hot": HOT_60}) as store:
+        lying(store)
+        for n in range(4):
+            store.append(TEMP_A, AT + n, 62.0)  # and rolls
+        starts = [one.start for one in log_of(store).segments()]
+    assert len(starts) == 5
+    if lies in refused:
+        _refuses(tmp_path, starts[lies], HOT_60_IDENTITY, lambda m: _opened(m).close())
+        _refuses(tmp_path, starts[lies], HOT_60_IDENTITY, verify_log)
+    with DiskMedium(tmp_path, base_of, read_only=True) as medium:
+        if lies not in refused:
+            assert verify_log(medium).quarantined == ()
+        else:
+            with pytest.raises(WALCorrupted) as refusal:
+                verify_log(medium)
+            # Which of its two reads found it. The full one, which comes first, says nothing more.
+            found_as_a_start = str(refusal.value).startswith("as a start reads it: ")
+            assert found_as_a_start == (lies == 3)
+    if lies not in refused:
+        with DiskMedium(tmp_path, base_of) as medium, _opened(medium) as store:
+            assert store.problems() == ()
 
 
 # --- what comes near it, and is no damage ----------------------------------------------------

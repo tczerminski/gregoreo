@@ -1057,6 +1057,31 @@ def test_verify_keeps_a_pass_whose_read_segment_went_by_a_fact() -> None:
     store.close()
 
 
+def test_a_segment_that_retention_takes_at_any_moment_is_no_damage() -> None:
+    """`verify` reads the log more than once, and each time as a file or a listing is asked for
+    the log may move. Here it moves once, at each of these moments in turn."""
+    for moment in range(1, 1_000):
+        m, store, clock = _serving()
+        oldest = [one.start for one in writer_of(store).segments()[:2]]
+        asked = 0
+
+        def moves(_medium: _Shared) -> None:
+            nonlocal asked
+            asked += 1
+            if asked == moment:  # noqa: B023 - called before the loop goes on
+                _goes(store, clock)  # noqa: B023
+
+        report = verify_log(_Shared(m, on_open=lambda _name, medium: moves(medium), on_names=moves))
+        assert report.start in oldest
+        assert report.quarantined == ()
+        store.close()
+        if asked < moment:
+            break
+    else:
+        pytest.fail("never ran to its end")
+    assert moment > 20
+
+
 @pytest.mark.usefixtures("full_reads")
 def test_verify_gives_up_when_the_log_changes_under_every_pass() -> None:
     m, store, clock = _serving()
