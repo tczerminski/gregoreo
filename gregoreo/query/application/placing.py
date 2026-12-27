@@ -8,9 +8,10 @@ after some data and before other. So:
 
 - **A fact that stopped the check deciding** (what closed the alert in wall time, or a
   quarantine on no sample) is placed at the later of two times: that of the data-time fact
-  before it, and that of the newest sample of the alert's group before it in the log
-  (`sample_places`). The check judged that sample and the alert was on, so the picture is red
-  until there.
+  before it, and that of the newest sample of the alert's group that the log has between the
+  alert's opening and it (`sample_places`). The check judged that sample and the alert was on, so
+  the picture is red until there. One written before the opening is no part of the alert, though a
+  sender whose clock is ahead may have given it a later time.
 - **A quarantine on a sample** has that sample's time (`placed`), and a **delivery** its
   decision's place.
 - **Any other** (a delivery failed or restored, a leader change) is placed at the fact before
@@ -61,11 +62,12 @@ def when(at: int | None, clock: str | None) -> str:
 
 
 def sample_places(
-    evidence: EvidenceAnswer, last_sample: Callable[[Selector, int], int | None]
+    evidence: EvidenceAnswer, last_sample: Callable[[Selector, int, int], int | None]
 ) -> Mapping[int, int]:
     """The facts that stopped the check deciding, each at the time of the alert's group's
-    newest sample before it, where that is later than the data-time fact before it
-    (the module docstring's rule). `last_sample` reads the log (series_cache.py).
+    newest sample before it, from the alert's opening on, where that is later than the
+    data-time fact before it (the module docstring's rule). `last_sample` reads the log
+    (series_cache.py).
 
     The group's series are those that the check matched, by the alert's definition. With that
     one not recorded, or of other semantics, none is known, and the fact before it is the
@@ -86,7 +88,7 @@ def sample_places(
     facts = placed(evidence, {})
     places: dict[int, int] = {}
     for lsn in stopped:
-        at = last_sample(group, lsn)
+        at = last_sample(group, lsn, evidence["opened"]["lsn"])
         if at is not None and at > place_at(lsn, facts, {}):
             places[lsn] = at
     return places

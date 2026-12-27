@@ -238,7 +238,7 @@ class PolledLog(SeriesLog, Protocol):
 
     def poll(self) -> None: ...
 
-    def last_sample(self, selector: Selector, lsn: int) -> int | None: ...
+    def last_sample(self, selector: Selector, lsn: int, since: int | None = None) -> int | None: ...
 
     @property
     def newest(self) -> int | None: ...
@@ -626,9 +626,9 @@ class LiveShard:
         a fact whose samples can't be read: a page is a display, as a chart is, and the
         fact's title then says the place it has without them."""
 
-        def _last(group: Selector, lsn: int) -> int | None:
+        def _last(group: Selector, lsn: int, since: int) -> int | None:
             try:
-                return self._series.last_sample(group, lsn)
+                return self._series.last_sample(group, lsn, since)
             except LogMoved, LogRefused:
                 return None
 

@@ -13,7 +13,8 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **You might expect:** each fact on an episode's time strip at its own time.
 - **What happens:** the strip's axis is the chart's, data time. A definition, a
   removal, a drop or a delivery carries wall time. What closed the alert is
-  placed at the last sample of the alert's group before it in the log, or at the
+  placed at the last sample of the alert's group before it in the log and from the
+  alert's opening on, or at the
   data-time fact before it when that is later: the alert was on until there. A
   delivery is placed at its decision. A quarantine is placed at its failing sample's time, or at the
   data-time fact before it when that is later; on no sample, as a closing is.
@@ -39,7 +40,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 
 - **You might expect:** the page of a closed alert to say the same for as long as it exists.
 - **What happens:** an alert that a definition, a removal or a drop closed ends, in the picture, at
-  its group's last sample before that. The audit is kept and the samples are not. Once retention
+  its group's last sample before that, of those from its opening on. The audit is kept and the samples are not. Once retention
   deletes the segment of that sample, the red region, the firing segment and the
   threshold line end at the data-time fact before it: for an alert that fired steadily, at its opening.
   The mark's title then says "the data-time fact before it" and no longer "the group's last sample
@@ -53,7 +54,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   don't count; and where the audit does not hold the alert's definition, nothing
   says which series it matched.
 - **The first page of such an alert is slow:** its place is read by the log's order, one segment up
-  to the closing. The answer is kept for the pages after it.
+  to the closing and one up to the opening. The answer is kept for the pages after it.
 - **Where:** `sample_places` in `gregoreo/query/application/placing.py`, `last_sample` in
   `gregoreo/query/application/series_cache.py`, `last_before` in
   `gregoreo/query/infrastructure/series_follower.py`.

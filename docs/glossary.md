@@ -1712,8 +1712,7 @@ compaction. → [ADR 0040](adr/0040-compacted-segments.md)
 a drop, a delivery) drawn on a data-time axis, with a dashed tick, and
 "placed …" in its title next to its own time and clock. What closed the alert,
 or a quarantine on no sample, is placed at its group's last sample before it in
-the log, or at the data-time fact before it when that is later; a definition
-that left the alert on, at its own transition; a delivery, at its decision; any
+the log and from the alert's opening on, or at the data-time fact before it when that is later; a delivery, at its decision; any
 other, at the data-time fact before it. A quarantine on a sample is placed at
 that sample's time, or at the place before it when that is later (never back
 along the axis), and its title names the sample.

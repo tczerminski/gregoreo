@@ -49,13 +49,14 @@ What is kept, and where:
   for it (single-flight, single_flight.py), and share its answer or its
   failure. While a load decodes, its arrays are not counted yet: at most
   one decode per segment wanted is in flight, a transient beside the budget.
-- The last samples before a fact (`last_sample`), an answer per question, the
-  KEPT_LAST_SAMPLES asked for last: a few hundred bytes each, outside the
-  budget. Nothing takes one back: what is before an LSN changes only by
-  retention, and the oldest segment is part of the question. A read that
-  fails is not kept. Two pages that ask at the same time may both read: the
-  answer is the same, and speed alone is no reason to make one wait for the
-  other (docs/adr/0072).
+- The last samples before a fact (`last_sample`), one time for each series asked
+  about, the KEPT_LAST_SAMPLES facts asked for last: some hundred bytes a
+  series, outside the budget. By series and not their newest alone, since what
+  was written after another fact is told by comparing the two. Nothing takes
+  one back: what is before an LSN changes only by retention, and the oldest
+  segment is part of the question. A read that fails is not kept. Two pages
+  that ask at the same time may both read: the answer is the same, and speed
+  alone is no reason to make one wait for the other (docs/adr/0072).
 - The catalog, as the log's newest whole generation holds it, plus the
   definitions and drops in the hot tail (the catalog may lag the WAL by its
   last write): which series labels name at an LSN (`series_selected`).
@@ -119,7 +120,8 @@ DEFAULT_CACHE_BYTES = 256 << 20
 blocks of a month of `.col` windows. Beside the hot tail's two segments."""
 
 KEPT_LAST_SAMPLES = 1024
-"""Answers of `last_sample` kept, the least recently asked for dropped first."""
+"""Facts whose last samples are kept (`last_sample`), the least recently asked for
+dropped first."""
 
 NOT_CREATED = "the log is not created yet"
 
@@ -158,8 +160,9 @@ class SeriesCache:
         self._column_flights: Flights[tuple[State, int, object], Columns] = Flights()
         self._head_flights: Flights[tuple[State, int, str], Mapping[int, int]] = Flights()
 
-        def _last_sample(oldest: int, selector: Selector, lsn: int) -> int | None:
-            """What `last_sample` answers, read: one segment up to `lsn`."""
+        def _last_times(oldest: int, selector: Selector, lsn: int) -> Mapping[int, int]:
+            """The time of each selected series' newest retained sample before `lsn`, by its
+            ID, read: one segment up to `lsn`."""
             with self._lock:
                 state, active = self._check()
                 # As of just before the fact: a drop's series are the ones it is about.
@@ -170,9 +173,9 @@ class SeriesCache:
                 compacted = oldest in state.manifest and state.manifest[oldest].compacted
             found = self._feed.last_before(max(starts), lsn, wanted)
             deleted = self._deleted(state, oldest, compacted=compacted)
-            return max((t for i, t in found.items() if t > deleted.get(i, -1)), default=None)
+            return {i: t for i, t in found.items() if t > deleted.get(i, -1)}
 
-        self._last_samples = lru_cache(KEPT_LAST_SAMPLES)(_last_sample)
+        self._last_times = lru_cache(KEPT_LAST_SAMPLES)(_last_times)
 
     @property
     def problem(self) -> str | None:
@@ -274,14 +277,18 @@ class SeriesCache:
 
         return self._head_flights.once((state, oldest, "head"), load)
 
-    def last_sample(self, selector: Selector, lsn: int) -> int | None:
-        """The time of the newest retained sample that the log holds before LSN `lsn`, of the
-        series `selector` selects there; None when there is none. LogMoved or LogRefused, as
-        `read`.
+    def last_sample(self, selector: Selector, lsn: int, since: int | None = None) -> int | None:
+        """The time of the newest retained sample that the log holds before LSN `lsn`, and from
+        LSN `since` on if given, of the series `selector` selects there; None when there is none.
+        LogMoved or LogRefused, as `read`.
+
+        A series has a sample from `since` on when its last one before `lsn` is not its last
+        one before `since`: its times only rise. Series by series, as the newest of them all
+        may be of one whose clock is ahead, and hide the others.
 
         By the log's order, which the columns held here do not say: one segment read up to
         `lsn` (`LogFeed.last_before`), and the answer kept (the module docstring). A page of an
-        alert asks for one or two."""
+        alert asks for a few."""
         with self._lock:
             state, active = self._check()
             if self._doubt is not None:
@@ -289,7 +296,11 @@ class SeriesCache:
             oldest = next(iter(state.manifest), active)
         if lsn < oldest:
             return None
-        return self._last_samples(oldest, selector, lsn)
+        times = self._last_times(oldest, selector, lsn)
+        before: Mapping[int, int] = {}
+        if since is not None and since >= oldest:  # else nothing is left from before it
+            before = self._last_times(oldest, selector, since)
+        return max((t for i, t in times.items() if t != before.get(i)), default=None)
 
     def read(self, selector: Selector, as_of_lsn: int | None, start: int, end: int) -> SeriesPass:
         """One pass, as `LogSeries.read` makes it over the log as of the last poll.
