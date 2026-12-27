@@ -257,6 +257,81 @@ def test_no_sample_is_drawn_that_the_check_did_not_judge(tmp_path: Path, story: 
     assert withheld_in(section) == []
 
 
+def _scrapes(*scrapes: tuple[int, float, float], first: int = 0) -> list[Step]:
+    """One scrape gives both cores its time: the second, and the value of each. `first`: the core
+    that is written first."""
+    order = [first, 1 - first]
+    return [(core, at * 1_000, values[core]) for at, *values in scrapes for core in order]
+
+
+# What was done, and of one alert its place and its two diagrams. Each draws the series that opened
+# it, and another series has a decision at the time of one of its samples.
+SAME_TIME: dict[str, tuple[list[Step], int, str, str | None]] = {
+    "both fall, and the other one closes it": (
+        [_up(0.5), *_scrapes((0, 0.1, 0.1), (5, 0.9, 0.9), (10, 0.1, 0.1))],
+        0,
+        FIRED,
+        None,
+    ),
+    "both rise, and the other one opens the next alert": (
+        [
+            _up(0.5),
+            *_scrapes((0, 0.1, 0.1), (5, 0.9, 0.1), (10, 0.1, 0.1)),
+            *_scrapes((15, 0.9, 0.9), first=1),
+        ],
+        0,
+        CLOSED,
+        "0.9 . FIRE ● | 0.1 . OK ○",
+    ),
+    "the other one closes the alert before, at a sample of the wait": (
+        [
+            _up(0.5, Samples(3)),
+            *_scrapes((5, 0.1, 0.9), (10, 0.1, 0.9), (15, 0.1, 0.9), first=1),
+            *_scrapes((20, 0.9, 0.1), (25, 0.9, 0.1), (30, 0.9, 0.1), first=1),
+        ],
+        1,
+        "0.1 . OK . | 0.9 1 PEND . | 0.9 2 PEND . | 0.9 . FIRE ●",
+        None,
+    ),
+    # Its sender starts again from an earlier time. The core has two series then, one after the
+    # other, with the same labels.
+    "the core is dropped, and is back at the time that closed the alert before": (
+        [
+            _up(0.5),
+            *_core_0((5, 0.1), (10, 0.9), (15, 0.1)),
+            Drop(0),
+            *_core_0((15, 0.1), (20, 0.9)),
+        ],
+        1,
+        FIRED,
+        None,
+    ),
+    "the core is dropped, and is back to close the alert that it opened": (
+        [
+            _up(0.5),
+            *_core_0((5, 0.1), (10, 0.9)),
+            (1, 10_000, 0.9),
+            *_core_0((20, 0.1)),
+            Drop(0),
+            *_core_0((15, 0.9)),
+            (1, 25_000, 0.1),
+            *_core_0((20, 0.1)),
+        ],
+        0,
+        FIRED,
+        None,
+    ),
+}
+
+
+@pytest.mark.parametrize("story", SAME_TIME)
+def test_a_mark_is_of_the_series_that_is_drawn(tmp_path: Path, story: str) -> None:
+    steps, place, opening, resolving = SAME_TIME[story]
+    section = _after(tmp_path / "data", steps)[place].section
+    assert _line(section, "open") == opening
+    assert _line(section, "resolve") == resolving
+
+
 LATE = _core_0((540, 0.9), (545, 0.9), (555, 0.9), (585, 0.9))
 """It fires at the last one after a wait of 20 s. The page reads the samples from 545 s on, and the
 check had counted one before that."""
@@ -458,6 +533,9 @@ def _columns_are(section: Node, edge: str, series: Series, at: int) -> bool:
             if "data-t" in m.attrs
         ]
         assert drawn == told
+        # A sample that decided leads to its fact, and no other one does.
+        linked = ["data-lsn" in m.attrs for m in marbles if "data-t" in m.attrs]
+        assert linked == [j.notify != "." for j in shown]
         assert at in times
         skipped = 0
         following = where[times[0]]
@@ -530,14 +608,14 @@ VALUES = [0.1, 0.4, 0.9, 0.9, math.nan]
 
 @st.composite
 def _histories(draw: st.DrawFn) -> list[Step]:
-    """Any time is of one sample alone: the clocks of the cores are apart, and a series that comes
-    back after a drop, with an earlier clock, has another last digit.
+    """The clocks of the cores are one, as of one scrape, or an hour apart. A series that comes back
+    after a drop may have its old times again.
 
     Samples at random seldom end a wait, and what ends the check's judging seldom comes right
     after an alert opened. So most of a history is made of alerts: samples above the threshold,
     then what may end it, then more samples."""
     hour = 3_600_000
-    clock = {0: 2 * hour, 1: (2 + draw(st.sampled_from([0, -1, 1]))) * hour + 1}
+    clock = {0: 2 * hour, 1: (2 + draw(st.sampled_from([0, 0, -1, 1]))) * hour}
     held: bytes | None = None
     judging = False
     steps: list[Step] = []
@@ -549,7 +627,7 @@ def _histories(draw: st.DrawFn) -> list[Step]:
 
     def _dropped(core: int, note: str) -> None:
         steps.append(Drop(core, note))
-        clock[core] += 2 - draw(st.sampled_from([0, 60_000]))
+        clock[core] -= draw(st.sampled_from([0, 60_000]))
 
     def _ends(core: int, how: str) -> None:
         nonlocal held, judging
