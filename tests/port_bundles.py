@@ -63,7 +63,7 @@ def meant(means: dict[str, Any]) -> port.Frame:
     match means["kind"]:
         case "BUNDLE":
             log_id = bytes.fromhex(means["log_id"])
-            return bundle.Bundle(log_id, means["read_up_to"], tuple(map(report, means["facts"])))
+            return bundle.Bundle(log_id, means["read_up_to"], tuple(map(report, means["reports"])))
         case "ACCEPTED":
             return bundle.Accepted(means["up_to"], tuple(means["lsns"]))
         case _:

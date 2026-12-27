@@ -1,5 +1,5 @@
 {
-  "name": "labelled samples no facts",
+  "name": "labelled samples no reports",
   "from": "client",
   "bytes": "00 00 00 00 04 00 00 00",
   "means": {

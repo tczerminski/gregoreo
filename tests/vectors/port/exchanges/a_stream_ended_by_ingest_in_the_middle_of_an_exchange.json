@@ -30,7 +30,7 @@
       ]
     },
     {
-      "says": "Three frames sent at once. The first has no facts and is acknowledged. The second holds a good fact and one whose ABOUT is 2: it ends the stream with code 4, and its good fact is not written either. The third is good and is never read. The alert of b stays owed.",
+      "says": "Three frames sent at once. The first has no reports and is acknowledged. The second holds a good report and one whose ABOUT is 2: it ends the stream with code 4, and its good report is not written either. The third is good and is never read. The alert of b stays owed.",
       "client": [
         {
           "kind": "DELIVERED",

@@ -152,7 +152,7 @@ ERROR = {"error_type": string(characters=128), "error_message": string(character
 
 FACT_KIND = judged(U8, lambda kind: kind in (1, 2), "an unknown kind of fact", code=2)
 CHECK_DEFINED, CHECK_REMOVED = fields(definition=string(16_384)), fields(check=string(255))
-BUNDLE_FACT = then(
+BUNDLE_REPORT = then(
     fields(fact_kind=FACT_KIND, replaces=U64),
     lambda means: CHECK_DEFINED if means["fact_kind"] == 1 else CHECK_REMOVED,
 )
@@ -203,10 +203,13 @@ FAILURE = fields(notification=NOTIFICATION, at=I64, **ERROR)
 
 KINDS = {
     1: ("SAMPLES", fields(blocks=to_the_end(BLOCK))),
-    2: ("DELIVERED", fields(facts=counted(DELIVERY))),
-    3: ("DELIVERY_FAILED", fields(facts=counted(FAILURE))),
+    2: ("DELIVERED", fields(reports=counted(DELIVERY))),
+    3: ("DELIVERY_FAILED", fields(reports=counted(FAILURE))),
     4: ("LABELLED_SAMPLES", fields(series=to_the_end(SERIES_SAMPLES))),
-    5: ("BUNDLE", fields(log_id=LOG_ID, read_up_to=U64, facts=counted(BUNDLE_FACT, most=4_096))),
+    5: (
+        "BUNDLE",
+        fields(log_id=LOG_ID, read_up_to=U64, reports=counted(BUNDLE_REPORT, most=4_096)),
+    ),
     128: ("ACKNOWLEDGED", ACKNOWLEDGED),
     129: ("STREAM_ENDED", fields(code=U16, text=STR)),
     130: ("PROBLEM_OPEN", PROBLEM_OPEN),

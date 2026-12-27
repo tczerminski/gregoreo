@@ -29,7 +29,7 @@
       ]
     },
     {
-      "says": "A bundle of no facts says nothing of a log, so it is accepted whatever its LOG_ID and READ_UP_TO.",
+      "says": "A bundle of no reports says nothing of a log, so it is accepted whatever its LOG_ID and READ_UP_TO.",
       "client": [
         {
           "kind": "BUNDLE",

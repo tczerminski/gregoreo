@@ -1,12 +1,12 @@
 {
-  "name": "a bundle is refused whole for one fact",
+  "name": "a bundle is refused whole for one report",
   "given": {
     "log_id": "a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af",
     "defined": "11 11 00 00 00 00 00 00"
   },
   "steps": [
     {
-      "says": "The second fact is no definition. The first has no fault of its own and is not written either.",
+      "says": "The second report is no definition. The first has no fault of its own and is not written either.",
       "client": [
         {
           "kind": "OPENING",

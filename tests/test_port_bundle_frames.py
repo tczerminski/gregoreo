@@ -312,7 +312,7 @@ def _exchanges() -> list[dict[str, Any]]:
 def test_the_exchanges_of_bundles_are_all_there() -> None:
     assert {exchange["name"] for exchange in _exchanges()} == {
         "a bundle is accepted and reported again it writes nothing",
-        "a bundle is refused whole for one fact",
+        "a bundle is refused whole for one report",
         "a removal and its repeat",
         "a first definition after an end is refused with 19",
         "an unknown fact kind ends the stream",
@@ -356,7 +356,7 @@ def test_an_exchange_of_bundles_keeps_to_the_page(exchange: dict[str, Any]) -> N
                 means(frame, from_ingest=False)
             assert ended.value.args[0] == told["code"]
             continue
-        reports = means(frame, from_ingest=False)["facts"]
+        reports = means(frame, from_ingest=False)["reports"]
         up_to += len(reports)
         assert told["up_to"] == up_to
         if told["kind"] == "ACCEPTED":

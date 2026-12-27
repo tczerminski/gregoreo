@@ -90,7 +90,7 @@ def test_a_vector_that_claims_to_be_the_example_is() -> None:
     ("heading", "names"),
     [
         ("### BUNDLE (5)", ["bundle_a_check_defined", "bundle_a_check_removed"]),
-        ("### ACCEPTED (133)", ["accepted_one_fact", "accepted_no_facts"]),
+        ("### ACCEPTED (133)", ["accepted_one_report", "accepted_no_reports"]),
         ("### REFUSED (134)", ["refused_another_definition_in_force"]),
     ],
 )

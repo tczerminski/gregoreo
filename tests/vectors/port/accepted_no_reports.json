@@ -1,5 +1,5 @@
 {
-  "name": "accepted no facts",
+  "name": "accepted no reports",
   "from": "ingest",
   "bytes": "10 00 00 00 85 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
   "means": {
