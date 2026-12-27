@@ -205,7 +205,7 @@ first, and with 503 and `"degraded"` once the oldest one has waited for 60 secon
   "problems": [],
   "owed": {
     "count": 1,
-    "oldest_lsn": 451,
+    "oldest_lsn": 405,
     "waited_seconds": 4
   }
 }
@@ -243,8 +243,8 @@ uv run python -m gregoreo explain cpu_high --data data
 ```
 
 ```
-check cpu_high (live), audit read to LSN 574
-e3b0c44298fc1c14  {}  opened at LSN 451 by sample, open
+check cpu_high (live), audit read to LSN 528
+e3b0c44298fc1c14  {}  opened at LSN 405 by sample, open
 ```
 
 Each line is an alert (an *episode*): its group's key, its group, what
@@ -257,19 +257,19 @@ uv run python -m gregoreo explain cpu_high --data data --group e3b0c44298fc1c14
 ```
 
 ```
-alert cpu_high{}, opened at LSN 451, open
+alert cpu_high{}, opened at LSN 405, open
 identity    cpu_high@8b615c7d2c33f3ed
 group key   e3b0c44298fc1c14
-audit       read to LSN 574
-opened      LSN 451, data time 2026-12-25T10:53:44.000Z, by sample cpu{host="a"} = 0.95
+audit       read to LSN 528
+opened      LSN 405, data time 2026-12-27T20:16:13.000Z, by sample cpu{host="a"} = 0.95
             under cpu_high@8b615c7d2c33f3ed: {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 closed      not yet
-definitions
+definition
   cpu_high@8b615c7d2c33f3ed  {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 facts
-  LSN 451  transition (cause)  data time 2026-12-25T10:53:44.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1798196024000}] drop=null
+  LSN 405  transition (cause)  data time 2026-12-27T20:16:13.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1798402573000}] drop=null
 deliveries
-  LSN 574  wall time 2026-12-25T10:53:51.204Z  journal via journal to journal.jsonl for the decision at LSN 451 (firing)
+  LSN 528  wall time 2026-12-27T20:16:17.804Z  journal via journal to journal.jsonl for the decision at LSN 405 (firing)
 pending     recorded from the next release
 ```
 
