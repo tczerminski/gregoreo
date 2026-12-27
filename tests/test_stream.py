@@ -505,12 +505,12 @@ def test_the_numbers_run_across_the_frames_of_a_stream() -> None:
         assert ack.up_to == 6
         assert _refused(ack) == [(3, RefusalCode.SAMPLE_CONFLICT)]  # a place, not a number
         assert _ack(stream, Samples(())) == Acknowledged(6, (), ())
-        # Another stream counts its own facts.
+        # Another stream counts its own reports.
         assert _ack(other, _labelled((MEM, (1, 1.0)))).up_to == 1
         assert _ack(stream, _labelled((MEM, (2, 1.0)))).up_to == 7
 
 
-def test_a_frame_of_no_facts_writes_nothing() -> None:
+def test_a_frame_of_no_reports_writes_nothing() -> None:
     medium = MemoryMedium()
     with _open(medium) as store:
         before = _files(medium)
@@ -845,7 +845,7 @@ def test_a_large_frame_is_one_sync_per_full_record() -> None:
     assert all(65_536 - 64 < size <= 65_536 for size in sizes[:-1])
 
 
-def test_facts_sent_again_after_a_lost_acknowledgement_are_written_once() -> None:
+def test_reports_sent_again_after_a_lost_acknowledgement_are_written_once() -> None:
     medium = MemoryMedium()
     with _open(medium, scrapers=SCRAPERS) as store:
         stream = Stream(store)
@@ -862,7 +862,7 @@ def test_what_was_acknowledged_survives_a_crash_at_any_write() -> None:
     acknowledged: list[int] = []
 
     def send(stream: Stream, *, by_labels: bool) -> None:
-        """The client's facts, in three frames; `acknowledged` is what it counts on."""
+        """The client's reports, in three frames; `acknowledged` is what it counts on."""
         acknowledged[:] = [0]
         frame = _labelled((hot, (1, 99.0)), (cold, (1, 1.0)))
         ack = _ack(stream, frame)

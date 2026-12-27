@@ -2,7 +2,7 @@
 (docs/adr/0086).
 
 A name is defined, redefined and removed by facts of the log. The aggregate is the `Lifecycle`
-of a check: `Entities.judge` asks it what is in force and which event a reported fact becomes.
+of a check: `Entities.judge` asks it what is in force and which event a report becomes.
 It changes in `apply` alone, by the same code live and at a replay.
 """
 
@@ -11,7 +11,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import ClassVar
 
-from gregoreo.facts.domain.bundle import BundleFactKind, ReportedFact
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.checks.definition import (
     CHECK_DEFINED_REPLACING,
     CHECK_DEFINED_SIGNATURE,
@@ -94,36 +94,36 @@ class DefinedChecks:
         """The definition of the check called `check`; None if it has none."""
         return self._in_force.get(check)
 
-    def entity(self, fact: ReportedFact) -> str:
+    def entity(self, report: Bundle.Report) -> str:
         """The check's name. ValueError for bytes that no log may hold as a definition, and for
         a name that is not UTF-8.
 
         Of a definition by the rule of the stored ones (`name_in`), so that one of semantics no
         longer implemented still has a name: what is in force may be such, and sent again it is
         no news."""
-        if fact.kind is BundleFactKind.CHECK_REMOVED:
-            return fact.content.decode()
-        return name_in(fact.content)
+        if report.kind is Bundle.FactKind.CHECK_REMOVED:
+            return report.content.decode()
+        return name_in(report.content)
 
-    def says(self, entity: str, fact: ReportedFact) -> bool:
+    def says(self, entity: str, report: Bundle.Report) -> bool:
         held = self.in_force(entity)
-        return held is not None and held.event.definition == fact.content
+        return held is not None and held.event.definition == report.content
 
     def event(
-        self, fact: ReportedFact, at: int
+        self, report: Bundle.Report, at: int
     ) -> tuple[CheckDefined | CheckRemoved, tuple[int, ...]]:
         """The fact to be written and then applied, and what it cites: the definition in force,
         which it replaces or ends. `InvalidDefinition` for a definition that `check_of` refuses.
 
         A removal has the whole identity, though its client sends the name alone: which
         definition it means is said by the LSN that it replaces."""
-        if fact.kind is BundleFactKind.CHECK_REMOVED:
-            held = self._in_force[self.entity(fact)]
+        if report.kind is Bundle.FactKind.CHECK_REMOVED:
+            held = self._in_force[self.entity(report)]
             return CheckRemoved(held.event.check, held.event.version, at), (held.lsn,)
-        check = check_of(fact.content)
+        check = check_of(report.content)
         replaced = self.in_force(check.name)
         return (
-            CheckDefined(check.name, check.version, fact.content, at),
+            CheckDefined(check.name, check.version, report.content, at),
             () if replaced is None else (replaced.lsn,),
         )
 
@@ -140,7 +140,7 @@ class DefinedChecks:
             # passes, or a definition could be made shorter only by removing its check.
             most = max(limit, now)
             # What makes room is counted first, wherever it stands: the bundle is one change, so
-            # the order of its facts may not decide whether it passes. What makes room is
+            # the order of its reports may not decide whether it passes. What makes room is
             # therefore never the one named.
             total = now + sum(change for change in changes if change < 0)
             for index, change in enumerate(changes):
@@ -185,7 +185,7 @@ class DefinedChecks:
         A start has read the whole log, so it asks nothing that `Entities.judge` asks of what a
         client had read. Nor does it ask for MAX_DEFINITIONS_BYTES."""
         gone = [
-            ReportedFact(BundleFactKind.CHECK_REMOVED, held.lsn, name.encode())
+            Bundle.Report(Bundle.FactKind.CHECK_REMOVED, held.lsn, name.encode())
             for name, held in self.snapshot().items()
             if name not in wanted
         ]
@@ -193,14 +193,14 @@ class DefinedChecks:
         for name in sorted(wanted):
             held = self.in_force(name)
             replaces = 0 if held is None else held.lsn
-            fact = ReportedFact(BundleFactKind.CHECK_DEFINED, replaces, wanted[name])
-            if not self.says(name, fact):
-                came.append(fact)
-        changes = [self.event(fact, at) for fact in (*gone, *came)]
+            report = Bundle.Report(Bundle.FactKind.CHECK_DEFINED, replaces, wanted[name])
+            if not self.says(name, report):
+                came.append(report)
+        changes = [self.event(report, at) for report in (*gone, *came)]
         # The removals are written first, so once the last new name is in, just what is wanted
         # is in force: some new name finds no place exactly if that is over the limit. With no
         # new name none is refused, as a log over the limit starts with the checks it has.
-        if len(wanted) > MAX_CHECKS and any(fact.replaces == 0 for fact in came):
+        if len(wanted) > MAX_CHECKS and any(report.replaces == 0 for report in came):
             raise TooManyChecks(f"{MAX_CHECKS} checks may be defined, {len(wanted)} are wanted")
         return changes
 

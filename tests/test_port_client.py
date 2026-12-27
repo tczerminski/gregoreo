@@ -51,7 +51,7 @@ def _answers(its: socket.socket, *frames: Frame | bytes) -> None:
     its.sendall(b"".join(f if isinstance(f, bytes) else encode(f) for f in frames))
 
 
-def test_it_counts_its_facts_and_takes_what_it_is_told(
+def test_it_counts_its_reports_and_takes_what_it_is_told(
     ends: tuple[PortClient, socket.socket],
 ) -> None:
     client, its = ends
@@ -66,7 +66,7 @@ def test_it_counts_its_facts_and_takes_what_it_is_told(
     assert client.problems == {}
 
 
-def test_it_counts_the_facts_of_a_sender_of_notifications(
+def test_it_counts_the_reports_of_a_sender_of_notifications(
     ends: tuple[PortClient, socket.socket],
 ) -> None:
     client, its = ends
@@ -91,7 +91,7 @@ def test_it_counts_the_facts_of_a_sender_of_notifications(
         Acknowledged(2, ((7, 0),), (Refusal(2, 7, ""), Refusal(1, 7, ""))),
     ],
 )
-def test_it_refuses_an_acknowledgement_of_other_facts(
+def test_it_refuses_an_acknowledgement_of_other_reports(
     ends: tuple[PortClient, socket.socket], wrong: Acknowledged
 ) -> None:
     client, its = ends
@@ -101,12 +101,12 @@ def test_it_refuses_an_acknowledgement_of_other_facts(
 
 
 def _two_removals() -> bundle.Bundle:
-    kind = bundle.BundleFactKind.CHECK_REMOVED
-    facts = tuple(bundle.ReportedFact(kind, lsn, b"up") for lsn in (500, 600))
-    return bundle.Bundle(port_bundles.LOG_ID, 900, facts)
+    kind = bundle.Bundle.FactKind.CHECK_REMOVED
+    reports = tuple(bundle.Bundle.Report(kind, lsn, b"up") for lsn in (500, 600))
+    return bundle.Bundle(port_bundles.LOG_ID, 900, reports)
 
 
-def test_it_counts_the_facts_of_a_bundle_and_takes_either_answer(
+def test_it_counts_the_reports_of_a_bundle_and_takes_either_answer(
     ends: tuple[PortClient, socket.socket],
 ) -> None:
     client, its = ends

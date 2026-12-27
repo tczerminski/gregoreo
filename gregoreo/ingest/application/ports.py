@@ -21,7 +21,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
-from gregoreo.facts.domain.bundle import BundleFact
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 
 
@@ -123,7 +123,7 @@ class Log(ReadableLog, Protocol):
         """Write a fact the store records on its own (`EventLog`)."""
         ...
 
-    def fits(self, facts: Sequence[tuple[BundleFact, tuple[int, ...]]]) -> int | None:
+    def fits(self, facts: Sequence[tuple[Bundle.Fact, tuple[int, ...]]]) -> int | None:
         """How many of these facts, from the first, one `append_bundle` has room for; None if
         for all. Asked by a start, whose facts may be more than one record holds.
 
@@ -133,8 +133,8 @@ class Log(ReadableLog, Protocol):
         ...
 
     def append_bundle(
-        self, facts: Sequence[tuple[BundleFact, tuple[int, ...]]], at: int
-    ) -> list[Recorded[BundleFact]]:
+        self, facts: Sequence[tuple[Bundle.Fact, tuple[int, ...]]], at: int
+    ) -> list[Recorded[Bundle.Fact]]:
         """Write these facts together, all or none after a crash (docs/adr/0087), and return
         them as recorded, in this order. Each comes with the LSNs of the facts it cites, a
         role each (docs/adr/0067), and `at`, the time of all of them, is in each.

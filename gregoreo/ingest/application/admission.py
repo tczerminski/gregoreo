@@ -62,11 +62,11 @@ _CODES: dict[type[Exception], RefusalCode] = {
 
 
 def refusal_code(error: Exception) -> RefusalCode:
-    """The port's code for a refused fact's error; TypeError for one that is no
+    """The port's code for a refused report's error; TypeError for one that is no
     refusal of the table.
 
-    No code stands for "something else": a client never sends a refused fact
-    again, so a bug reported to it as a refusal would lose the fact in silence.
+    No code stands for "something else": a client never sends a refused report
+    again, so a bug told to it as a refusal would lose the report in silence.
     """
     code = _CODES.get(type(error))
     if code is None:

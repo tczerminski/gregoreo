@@ -42,5 +42,5 @@ def test_a_notification_takes_the_bytes_of_its_fact(
     fields = [(one.recipient, one.channel, one.target, one.reference) for one in receipts]
     size = len(delivered(named(name), fields))
     frame = encode(ReportedDelivered((ReportedDelivery(name, 1, receipts),)))
-    assert int.from_bytes(frame[:4], "little") == 4 + size  # the page's COUNT, and the fact
+    assert int.from_bytes(frame[:4], "little") == 4 + size  # the page's COUNT, and the report
     assert size_of(name, receipts) == size

@@ -113,7 +113,7 @@ def test_a_name_no_record_bounds_can_be_owed_and_keeps_no_other_back(
     with open_test_store(medium, checks) as store:
         huge, small = names(store)
         assert (huge.check, small.check) == ("a", "b")
-        # COUNT, then a fact: ABOUT and FACT, CHECK, VERSION, COUNT and the labels, AT and
+        # COUNT, then a report: ABOUT and FACT, CHECK, VERSION, COUNT and the labels, AT and
         # RECEIPT_COUNT (gregoreo/facts/docs/port.md, "DELIVERED").
         size = 4 + 9 + (2 + 1) + (2 + 16) + 4 + count * (2 + length + 2) + 12
         assert size > LIMIT - 16 * 4 * (2 + 1_024)  # the most receipts have no room

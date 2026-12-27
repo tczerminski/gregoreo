@@ -474,7 +474,7 @@ def test_a_refusal_of_the_log_is_a_value_error(refusal: type[Exception]) -> None
 
 
 def _codes_of_a_bundle() -> dict[int, str]:
-    """The page's table of REFUSED: CODE, and what the same fact reported again gets."""
+    """The page's table of REFUSED: CODE, and what the same report gets when it is sent again."""
     page = PAGE.read_text(encoding="utf-8")
     _, header, rows = page.partition("\n| Code | Refusal | Reported again unchanged |\n")
     assert header, "the page has no such table"

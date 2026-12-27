@@ -13,13 +13,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from gregoreo.facts.domain.bundle import (
-    Bundle,
-    BundleFact,
-    BundleFactKind,
-    BundleRefusal,
-    ReportedFact,
-)
+from gregoreo.facts.domain.bundle import Bundle, BundleRefusal
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.ingest.domain import defined_checks, entities
@@ -37,12 +31,12 @@ from tests.check_facts import (
 )
 from tests.drawn_definitions import up_of_size, up_with
 
-DEFINED, REMOVED = BundleFactKind.CHECK_DEFINED, BundleFactKind.CHECK_REMOVED
+DEFINED, REMOVED = Bundle.FactKind.CHECK_DEFINED, Bundle.FactKind.CHECK_REMOVED
 LOG_ID = bytes(range(16))
 END = 2000
 """The end of the log in these tests: past every fact that they apply."""
 
-type Entry = Recorded[BundleFact]
+type Entry = Recorded[Bundle.Fact]
 type Verdict = entities.Judged | tuple[BundleRefusal, ...]
 
 
@@ -69,31 +63,31 @@ class Shard:
 
     def judge(
         self,
-        *facts: ReportedFact,
+        *reports: Bundle.Report,
         read_up_to: int = END,
         log_id: bytes = LOG_ID,
         end: int = END,
         at: int = AT,
     ) -> Verdict:
-        """The verdict on a bundle of these facts, in a log whose id is `LOG_ID`."""
+        """The verdict on a bundle of these reports, in a log whose id is `LOG_ID`."""
 
         def _state() -> tuple[int, dict[str, Recorded[CheckDefined]]]:
             return self.entities.newest_end, self.checks.snapshot()
 
         before = _state()
-        bundle = Bundle(log_id, read_up_to, facts)
+        bundle = Bundle(log_id, read_up_to, reports)
         verdict = self.entities.judge(bundle, LOG_ID, end, at)
         assert self.entities.judge(bundle, LOG_ID, end, at) == verdict
         assert _state() == before
         return verdict
 
 
-def define(definition: bytes, replaces: int = 0) -> ReportedFact:
-    return ReportedFact(DEFINED, replaces, definition)
+def define(definition: bytes, replaces: int = 0) -> Bundle.Report:
+    return Bundle.Report(DEFINED, replaces, definition)
 
 
-def remove(check: str, replaces: int) -> ReportedFact:
-    return ReportedFact(REMOVED, replaces, check.encode())
+def remove(check: str, replaces: int) -> Bundle.Report:
+    return Bundle.Report(REMOVED, replaces, check.encode())
 
 
 def refused(verdict: Verdict) -> list[tuple[int, int, int]]:
@@ -131,9 +125,9 @@ class Kind:
     force in its place at 1200, `ended` its end at 1200.
     """
 
-    kind: BundleFactKind
+    kind: Bundle.FactKind
     content: bytes
-    event: BundleFact  # the fact that `content` becomes when it takes the place of `before`
+    event: Bundle.Fact  # the fact that `content` becomes when it takes the place of `before`
     same: Recorded[CheckDefined] | None  # `content` in force already, at 900; None: it ends
     another: bytes | None  # other content about the same entity; None: there is none
     no_entity: tuple[bytes, ...]  # content that names no entity
@@ -148,8 +142,8 @@ class Kind:
         """It makes the entity from nothing. A kind that does not, ends it."""
         return self.same is not None
 
-    def reported(self, replaces: int, content: bytes | None = None) -> ReportedFact:
-        return ReportedFact(self.kind, replaces, self.content if content is None else content)
+    def reported(self, replaces: int, content: bytes | None = None) -> Bundle.Report:
+        return Bundle.Report(self.kind, replaces, self.content if content is None else content)
 
 
 KINDS: Mapping[str, Kind] = {

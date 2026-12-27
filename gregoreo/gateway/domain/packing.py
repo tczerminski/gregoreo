@@ -29,7 +29,7 @@ _LABELLED_SAMPLE = 16  # bytes: TIME and VALUE
 class Packed:
     """A request as frames, and what no frame can carry.
 
-    `frames` gives each frame with the index in the request of each of its facts, by
+    `frames` gives each frame with the index in the request of each of its reports, by
     place. It is made as it is read, so one frame is in memory at a time. `refused` is
     (index, reason) pairs.
     """

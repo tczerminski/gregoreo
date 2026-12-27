@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from gregoreo.facts.domain.bundle import ReportedFact
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved, InvalidDefinition
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.port import RefusalCode
@@ -90,15 +90,15 @@ def ended(checks: DefinedChecks, fact: Fact) -> str | None:
     return None if before is None else before.event.identity
 
 
-def judged(checks: DefinedChecks, *facts: ReportedFact, at: int = AT) -> Verdict:
+def judged(checks: DefinedChecks, *reports: Bundle.Report, at: int = AT) -> Verdict:
     """The verdict on a bundle of these, whose client had read all there is."""
-    return Shard(checks=checks).judge(*facts, read_up_to=END, end=END, at=at)
+    return Shard(checks=checks).judge(*reports, read_up_to=END, end=END, at=at)
 
 
-def news(checks: DefinedChecks, fact: ReportedFact, at: int = AT) -> Fact | None:
+def news(checks: DefinedChecks, report: Bundle.Report, at: int = AT) -> Fact | None:
     """What this report becomes, with what it cites, as it would lie at `END`; None if it is
     so already."""
-    verdict = judged(checks, fact, at=at)
+    verdict = judged(checks, report, at=at)
     assert isinstance(verdict, entities.Judged), verdict
     if not verdict.written:
         return None

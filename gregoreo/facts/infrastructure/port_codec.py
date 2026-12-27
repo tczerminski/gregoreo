@@ -25,13 +25,11 @@ from itertools import pairwise
 
 from gregoreo.facts.domain.bundle import (
     BUNDLE_FACTS,
-    MAX_BUNDLE_FACTS,
+    MAX_BUNDLE_REPORTS,
     Accepted,
     Bundle,
-    BundleFactKind,
     BundleRefusal,
     Refused,
-    ReportedFact,
 )
 from gregoreo.facts.domain.checks.check import MAX_NAME_BYTES
 from gregoreo.facts.domain.delivery import (
@@ -258,26 +256,26 @@ def decode(head: Head, rest: bytes) -> Frame:
         (at,) = struct.unpack("<q", body.take(8))
         return ReportedFailure(name, at, ErrorValue(body.text(), body.text()))
 
-    def reported[Fact](fact: Callable[[], Fact]) -> tuple[Fact, ...]:
-        """COUNT u32, then that many facts."""
+    def reported[Report](report: Callable[[], Report]) -> tuple[Report, ...]:
+        """COUNT u32, then that many reports."""
         (count,) = struct.unpack("<I", body.take(4))
         # The bounds of a receipt's fields and of an error's texts, and the order of a
-        # group's labels, are the facts' own rules, checked by the facts' types as in
+        # group's labels, are the reports' own rules, checked by their types as in
         # `problem_open`.
         try:
-            return tuple(fact() for _ in range(count))
+            return tuple(report() for _ in range(count))
         except ValueError as refused:
             raise BadFrame(EndCode.BAD_BODY, str(refused)) from None
 
-    def bundle_fact() -> ReportedFact:
+    def bundle_report() -> Bundle.Report:
         # Each field is judged before the next is read, as the page says: a kind of fact
         # nobody knows is code 2 also where the body ends after it.
         (kind,) = body.take(1)
         if kind not in BUNDLE_FACTS:
-            raise BadFrame(EndCode.UNKNOWN_KIND, f"a fact of kind {kind} is unknown")
-        traits = BUNDLE_FACTS[BundleFactKind(kind)]
+            raise BadFrame(EndCode.UNKNOWN_KIND, f"a report of kind {kind} is unknown")
+        traits = BUNDLE_FACTS[Bundle.FactKind(kind)]
         (replaces,) = struct.unpack("<Q", body.take(8))
-        return ReportedFact(traits.kind, replaces, body.text(traits.greatest).encode())
+        return Bundle.Report(traits.kind, replaces, body.text(traits.greatest).encode())
 
     def refusal_code(code: int) -> int:
         return RefusalCode(code) if code in RefusalCode else code
@@ -337,9 +335,9 @@ def decode(head: Head, rest: bytes) -> Frame:
         case _Kind.BUNDLE:
             log_id = body.take(_LOG_ID_SIZE)
             read_up_to, count = struct.unpack("<QI", body.take(12))
-            if count > MAX_BUNDLE_FACTS:
-                raise BadFrame(EndCode.BAD_BODY, f"{count} facts, over {MAX_BUNDLE_FACTS}")
-            frame = Bundle(log_id, read_up_to, tuple(bundle_fact() for _ in range(count)))
+            if count > MAX_BUNDLE_REPORTS:
+                raise BadFrame(EndCode.BAD_BODY, f"{count} reports, over {MAX_BUNDLE_REPORTS}")
+            frame = Bundle(log_id, read_up_to, tuple(bundle_report() for _ in range(count)))
         case _Kind.ACKNOWLEDGED:
             up_to, series_count, refused_count = struct.unpack("<QII", body.take(16))
             ids = tuple(struct.unpack("<II", body.take(8)) for _ in range(series_count))
@@ -361,7 +359,7 @@ def decode(head: Head, rest: bytes) -> Frame:
         case _Kind.REFUSED:
             up_to, count = struct.unpack("<QI", body.take(12))
             refusals = tuple(bundle_refusal(i) for i in range(count))
-            # Judged here, unlike the places of ACKNOWLEDGED: a REFUSED that names no fact, or
+            # Judged here, unlike the places of ACKNOWLEDGED: a REFUSED that names no report, or
             # one twice, says nothing a client could act on.
             places = (0, *(one.place for one in refusals))
             if not refusals or any(place <= last for last, place in pairwise(places)):
@@ -412,9 +410,9 @@ def encode(frame: Frame) -> bytes:
     ValueError or struct.error for a frame the page does not allow (an empty block,
     columns of two lengths, a number out of its field, a string over 65,535 bytes,
     a check's name or version over 255, more than 16 receipts, a BODY over the limit,
-    a problem of kind "unknown", a bundle of more than 4,096 facts, a REFUSED that refuses
+    a problem of kind "unknown", a bundle of more than 4,096 reports, a REFUSED that refuses
     nothing). That is a bug of the caller, and sending the bytes would end a stream that
-    other facts share.
+    other reports share.
 
     Not checked: how the fields agree with each other or with the stream (the places
     of refusals, a REPLICA with ID 0). That is the caller's.
@@ -472,7 +470,7 @@ def encode(frame: Frame) -> bytes:
         at = struct.pack("<q", of.at)
         return b"".join((notification(of.name), at, text(of.error.type), text(of.error.message)))
 
-    def bundle_fact(of: ReportedFact) -> bytes:
+    def bundle_report(of: Bundle.Report) -> bytes:
         content = text(of.content.decode(), BUNDLE_FACTS[of.kind].greatest)
         return struct.pack("<BQ", of.kind, of.replaces) + content
 
@@ -521,13 +519,13 @@ def encode(frame: Frame) -> bytes:
             case ReportedDeliveryFailed(failures):
                 count = struct.pack("<I", len(failures))
                 return _Kind.DELIVERY_FAILED, count + b"".join(map(failure, failures))
-            case Bundle(log_id, read_up_to, facts):
+            case Bundle(log_id, read_up_to, reports):
                 if len(log_id) != _LOG_ID_SIZE:
                     raise ValueError(f"a log id of {len(log_id)} bytes")
-                if len(facts) > MAX_BUNDLE_FACTS:
-                    raise ValueError(f"{len(facts)} facts, over {MAX_BUNDLE_FACTS}")
-                counted = struct.pack("<QI", read_up_to, len(facts))
-                return _Kind.BUNDLE, b"".join((log_id, counted, *map(bundle_fact, facts)))
+                if len(reports) > MAX_BUNDLE_REPORTS:
+                    raise ValueError(f"{len(reports)} reports, over {MAX_BUNDLE_REPORTS}")
+                counted = struct.pack("<QI", read_up_to, len(reports))
+                return _Kind.BUNDLE, b"".join((log_id, counted, *map(bundle_report, reports)))
             case Acknowledged(up_to, ids, refused):
                 counts = struct.pack("<QII", up_to, len(ids), len(refused))
                 pairs = (struct.pack("<II", series_id, replica) for series_id, replica in ids)

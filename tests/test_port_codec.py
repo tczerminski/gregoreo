@@ -291,7 +291,7 @@ def test_a_frame_never_changes() -> None:
         port.ProblemClosed,
         Owed.Summary,
         bundle.Bundle,
-        bundle.ReportedFact,
+        bundle.Bundle.Report,
         bundle.Accepted,
         bundle.Refused,
         bundle.BundleRefusal,
@@ -469,7 +469,7 @@ def test_a_text_is_cut_at_256_bytes_between_characters(text: str, sent: str) -> 
 
 
 def test_the_101st_refusal_has_no_text() -> None:
-    # By its place in the list, not in the frame: the first refused fact may be
+    # By its place in the list, not in the frame: the first refused report may be
     # the frame's thousandth.
     late = tuple(port.Refusal(1000 + i, port.RefusalCode.TOO_OLD, "late") for i in range(101))
     decoded = read(port_codec.encode(port.Acknowledged(1101, (), late)), from_ingest=True)

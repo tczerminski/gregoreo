@@ -1,9 +1,9 @@
 """A bundle is judged as a whole, against the state before it, and changes nothing.
 
 `Entities.judge` answers which facts are to be written, with what each cites, and which are
-so already, or every refusal there is. What one fact alone is answered is in
+so already, or every refusal there is. What one report alone is answered is in
 tests/test_reported_kinds.py, for each kind; here are the examples that the rule exists for,
-the bundles of several facts and the limits. The count of checks has its limit's tests in
+the bundles of several reports and the limits. The count of checks has its limit's tests in
 tests/test_defined_checks.py, where a shard with 100,000 of them stands already. Two clients
 over random histories are in tests/test_two_clients_machine.py.
 """
@@ -16,7 +16,7 @@ import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.facts.domain.bundle import BUNDLE_FACTS, Bundle, BundleFact, ReportedFact
+from gregoreo.facts.domain.bundle import BUNDLE_FACTS, Bundle
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.port import RefusalCode
@@ -98,7 +98,7 @@ def test_a_repeat_of_a_redefinition_undoes_nobody_s_change() -> None:
 
 
 def test_a_repeat_of_a_first_definition_brings_no_removed_check_back() -> None:
-    """Nothing is in force and the fact says that it replaces nothing, which is true twice."""
+    """Nothing is in force and the report says that it replaces nothing, which is true twice."""
     shard = Shard()
     sent = define(NEW)
     first = shard.judge(sent, read_up_to=800, end=850)
@@ -140,8 +140,8 @@ def test_a_repeat_of_a_rename_undoes_no_part_of_what_came_after() -> None:
     ]
 
 
-def test_a_fact_that_was_no_news_the_first_time_undoes_nothing_either() -> None:
-    """Accepted without a write, a fact has no LSN of its own that a repeat could miss."""
+def test_a_report_that_was_no_news_the_first_time_undoes_nothing_either() -> None:
+    """Accepted without a write, a report has no LSN of its own that a repeat could miss."""
     same = define(HOT_65, 500)  # somebody defined the same at 900
     shard = Shard(defined(HOT_60, 500), defined(HOT_65, 900, 500))
     assert shard.judge(same, read_up_to=500, end=1000) == entities.Judged((), {1: 900})
@@ -155,7 +155,7 @@ def test_a_fact_that_was_no_news_the_first_time_undoes_nothing_either() -> None:
     assert refused(shard.judge(gone, read_up_to=500)) == [(1, ANOTHER_IN_FORCE, 1200)]
 
 
-def test_a_fact_accepted_once_never_matches_one_written_later() -> None:
+def test_a_report_accepted_once_never_matches_one_written_later() -> None:
     """65 is in force at 900 and a faulty client reports it again as replacing 2500, where
     the log has not come yet. Taken as so already, its repeat would name another's 70, which
     comes to lie at 2500, and undo it."""
@@ -191,18 +191,18 @@ def test_two_clients_that_replace_the_same_fact_are_not_both_written() -> None:
     assert refused(shard.judge(other)) == [(1, ANOTHER_IN_FORCE, 900)]
 
 
-# --- a bundle of several facts --------------------------------------------------------------------
+# --- a bundle of several reports ------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("read_up_to", [0, 1999, END, END + 1])
 @pytest.mark.parametrize("log_id", [LOG_ID, bytes(16)])
-def test_a_bundle_of_no_facts_is_accepted(read_up_to: int, log_id: bytes) -> None:
+def test_a_bundle_of_no_reports_is_accepted(read_up_to: int, log_id: bytes) -> None:
     """It asks for nothing, so there is nothing that its client could have misread."""
     for shard in (Shard(), Shard(*ENDED_ELSEWHERE)):
         assert shard.judge(read_up_to=read_up_to, log_id=log_id) == entities.Judged((), {})
 
 
-BUNDLES: dict[str, tuple[ReportedFact, ...]] = {
+BUNDLES: dict[str, tuple[Bundle.Report, ...]] = {
     "a replacement": (define(HOT_65, 500),),
     "a removal": (remove("hot", 500),),
     "a first definition": (define(UP),),
@@ -213,7 +213,7 @@ BUNDLES: dict[str, tuple[ReportedFact, ...]] = {
 
 
 @pytest.mark.parametrize("bundle", BUNDLES.values(), ids=BUNDLES.keys())
-def test_beyond_the_end_nothing_else_is_judged(bundle: tuple[ReportedFact, ...]) -> None:
+def test_beyond_the_end_nothing_else_is_judged(bundle: tuple[Bundle.Report, ...]) -> None:
     shard = Shard(defined(HOT_60, 500), *ENDED_ELSEWHERE)
     verdict = shard.judge(*bundle, read_up_to=END + 1)
     assert refused(verdict) == [(1, ENDED_SINCE_READ, 1200)]
@@ -227,7 +227,7 @@ def test_beyond_the_end_nothing_else_is_judged(bundle: tuple[ReportedFact, ...])
         assert isinstance(at_the_end, entities.Judged)
 
 
-def test_any_refusal_refuses_the_bundle_and_names_every_refused_fact() -> None:
+def test_any_refusal_refuses_the_bundle_and_names_every_refused_report() -> None:
     shard = Shard(defined(HOT_60, 500), defined(CPU_90, 600), *ENDED_ELSEWHERE)
     bundle = [define(UP), define(HOT_65, 499), define(CPU_90), define(b"{"), remove("cpu_high", 1)]
     assert refused(shard.judge(*bundle)) == [
@@ -263,7 +263,7 @@ def test_names_that_differ_by_a_byte_are_two_entities() -> None:
     assert [event.check for _, event, _ in verdict.written] == ["up", "up@", "Up"]
 
 
-# Facts about four entities of `_shard`, some for each verdict that a fact alone may get.
+# Reports about four entities of `_shard`, some for each verdict that a report alone may get.
 _SHARD: tuple[Entry, ...] = (
     defined(HOT_60, 500),
     defined(CPU_90, 600),
@@ -294,11 +294,11 @@ _ANY = st.lists(st.sampled_from([one for some in _ABOUT.values() for one in some
 
 @settings(max_examples=100, deadline=None)
 @given(data=st.data(), read_up_to=st.sampled_from([0, 1199, 1200, END, END + 1]))
-def test_the_order_of_a_bundle_s_facts_does_not_change_its_verdict(
+def test_the_order_of_a_bundle_s_reports_does_not_change_its_verdict(
     data: st.DataObject, read_up_to: int
 ) -> None:
     """Each is judged against the state before the bundle, and never against its neighbours.
-    Two facts about one entity are told apart by their order alone, and so are only refused
+    Two reports about one entity are told apart by their order alone, and so are only refused
     in any order."""
     bundle = tuple(data.draw(_ALONE))
     other = tuple(data.draw(st.permutations(bundle)))
@@ -306,19 +306,19 @@ def test_the_order_of_a_bundle_s_facts_does_not_change_its_verdict(
     one = shard.judge(*bundle, read_up_to=read_up_to)
     two = shard.judge(*other, read_up_to=read_up_to)
 
-    def _by_fact(facts: tuple[ReportedFact, ...], verdict: Verdict) -> Counter[object]:
-        """What each fact is answered, without its place."""
+    def _by_report(reports: tuple[Bundle.Report, ...], verdict: Verdict) -> Counter[object]:
+        """What each report is answered, without its place."""
         if isinstance(verdict, entities.Judged):
-            wrote = [(facts[place - 1], event, cited) for place, event, cited in verdict.written]
-            return Counter([*wrote, *((facts[p - 1], lsn) for p, lsn in verdict.known.items())])
+            wrote = [(reports[place - 1], event, cited) for place, event, cited in verdict.written]
+            return Counter([*wrote, *((reports[p - 1], lsn) for p, lsn in verdict.known.items())])
         places = [place for place, _, _ in refused(verdict)]
         assert places == sorted(set(places))
-        return Counter((facts[place - 1], code, lsn) for place, code, lsn in refused(verdict))
+        return Counter((reports[place - 1], code, lsn) for place, code, lsn in refused(verdict))
 
     if read_up_to > END:
         assert refused(one) == refused(two) == [(1, ENDED_SINCE_READ, 1200)]
     else:
-        assert _by_fact(bundle, one) == _by_fact(other, two)
+        assert _by_report(bundle, one) == _by_report(other, two)
     event("accepted" if isinstance(one, entities.Judged) else "refused")
 
     drawn = data.draw(_ANY)
@@ -479,23 +479,23 @@ class Notes:
     def __init__(self, room: int) -> None:
         self._room = room
 
-    def entity(self, fact: ReportedFact) -> str:
-        return fact.content.decode()
+    def entity(self, report: Bundle.Report) -> str:
+        return report.content.decode()
 
     def in_force(self, entity: str) -> None:
         del entity
 
-    def says(self, entity: str, fact: ReportedFact) -> bool:
-        raise AssertionError(f"{fact} is asked for, and {entity} is not in force")
+    def says(self, entity: str, report: Bundle.Report) -> bool:
+        raise AssertionError(f"{report} is asked for, and {entity} is not in force")
 
-    def event(self, fact: ReportedFact, at: int) -> tuple[BundleFact, tuple[int, ...]]:
-        return CheckRemoved(self.entity(fact), "a note", at), ()
+    def event(self, report: Bundle.Report, at: int) -> tuple[Bundle.Fact, tuple[int, ...]]:
+        return CheckRemoved(self.entity(report), "a note", at), ()
 
-    def room(self, facts: Sequence[BundleFact]) -> tuple[int, str] | None:
+    def room(self, facts: Sequence[Bundle.Fact]) -> tuple[int, str] | None:
         assert {event.version for event in facts} <= {"a note"}, "asked of another kind's"
         return (self._room, "no room for a note") if len(facts) > self._room else None
 
-    def apply(self, entry: Recorded[BundleFact]) -> None:
+    def apply(self, entry: Recorded[Bundle.Fact]) -> None:
         raise AssertionError(f"nothing is applied here: {entry}")
 
 
@@ -507,8 +507,8 @@ def test_each_kind_of_entity_has_names_and_room_of_its_own(monkeypatch: pytest.M
     monkeypatch.setattr(defined_checks, "MAX_CHECKS", 1)
     shard = Entities({"check": DefinedChecks(), "note": Notes(room=1)})
 
-    def _judge(*facts: ReportedFact) -> Verdict:
-        return shard.judge(Bundle(LOG_ID, END, facts), LOG_ID, END, AT)
+    def _judge(*reports: Bundle.Report) -> Verdict:
+        return shard.judge(Bundle(LOG_ID, END, reports), LOG_ID, END, AT)
 
     note, other, up, new = remove("up", 0), remove("other", 0), define(UP), define(NEW)
     # One name, and two entities.
@@ -534,7 +534,7 @@ def no_room_in_a_record(verdict: Verdict) -> int | None:
     has all it takes to ask: the facts to be written alone, each with what it cites, which
     has a size too, and its place."""
     assert isinstance(verdict, entities.Judged)
-    facts: list[tuple[BundleFact, tuple[int, ...]]] = [(e, c) for _, e, c in verdict.written]
+    facts: list[tuple[Bundle.Fact, tuple[int, ...]]] = [(e, c) for _, e, c in verdict.written]
     over = LogWriter.fits(facts)
     return None if over is None else verdict.written[over][0]
 

@@ -5,10 +5,10 @@ their bytes are `gregoreo/facts/infrastructure/port_codec.py`'s. The names are t
 page's, but for the reports of deliveries: `Delivered` and `DeliveryFailed` are the facts
 that `ingest` writes, so what a client sends is `ReportedDelivered` and
 `ReportedDeliveryFailed`. BUNDLE and its two answers are in bundle.py, beside the kinds
-of fact a bundle holds.
+of fact that its reports become.
 
 The values hold what was sent and judge nothing: whether a series has a metric
-name or a sample is too old is `ingest`'s to say, fact by fact, with a refusal.
+name or a sample is too old is `ingest`'s to say, report by report, with a refusal.
 """
 
 from collections.abc import Sequence
@@ -22,7 +22,7 @@ from gregoreo.facts.domain.problems import Problem
 
 # The most bytes a BODY may have. It bounds the buffer of a connection, and how
 # long one client's frame keeps `ingest` from the others. Here, not in the codec: a
-# client's domain cuts its facts into frames by it.
+# client's domain cuts its reports into frames by it.
 MAX_LENGTH = 262_144
 
 
@@ -40,7 +40,7 @@ BLAMING_CODES = (EndCode.UNKNOWN_KIND, EndCode.TOO_LONG, EndCode.BAD_BODY)
 
 
 class RefusalCode(IntEnum):
-    """Why `ingest` refuses a fact: CODE of a refusal in ACKNOWLEDGED or REFUSED."""
+    """Why `ingest` refuses a report: CODE of a refusal in ACKNOWLEDGED or REFUSED."""
 
     NO_METRIC_NAME = 1
     DUPLICATE_LABEL_NAME = 2
@@ -67,7 +67,7 @@ class RefusalCode(IntEnum):
 class BadFrame(ValueError):
     """Bytes that do not follow the page. The stream ends with `code`.
 
-    Not a refusal: a refusal is about one fact and the stream goes on. After a
+    Not a refusal: a refusal is about one report and the stream goes on. After a
     frame that cannot be read, nothing says where the next one starts.
 
     In the domain, not beside the codec: not every rule of a frame is about its
@@ -134,11 +134,11 @@ class ReportedDeliveryFailed:
 
 @dataclass(frozen=True, slots=True)
 class Refusal:
-    """A fact `ingest` will not accept as sent; `place` is its place in the frame, from 1.
+    """A report `ingest` will not accept as sent; `place` is its place in the frame, from 1.
 
     `code` is a `RefusalCode`, or a plain number when this version has no name
     for it: a new code does not change the protocol's version, and a client must
-    still learn that the fact was refused.
+    still learn that the report was refused.
     """
 
     place: int
@@ -148,10 +148,10 @@ class Refusal:
 
 @dataclass(frozen=True, slots=True)
 class Acknowledged:
-    """ACKNOWLEDGED: every fact up to number `up_to` is settled.
+    """ACKNOWLEDGED: every report up to number `up_to` is settled.
 
     `series` are the series of a LABELLED_SAMPLES frame in its order, (id,
-    replica) each. `refused` are the refusals among the facts of this frame.
+    replica) each. `refused` are the refusals among the reports of this frame.
     """
 
     up_to: int

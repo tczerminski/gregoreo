@@ -78,7 +78,7 @@ def path() -> Iterator[Path]:
 
 
 def _three_frames(a: int, b: int) -> list[bytes]:
-    """Labels; two blocks, the first odd; no facts. The first has padding, and the second
+    """Labels; two blocks, the first odd; no reports. The first has padding, and the second
     is a whole frame too if its last block has not come yet."""
     frames = [
         encode(labelled(2, "a", "b", "new")),
@@ -132,7 +132,7 @@ def test_how_the_bytes_of_deliveries_and_of_a_last_frame_arrive_changes_nothing(
     path: Path,
 ) -> None:
     # A frame to blame that comes in pieces must end the stream once, when it is whole, and
-    # with nothing of it written: neither its good fact nor the good frame behind it.
+    # with nothing of it written: neither its good report nor the good frame behind it.
     medium = MemoryMedium()
     with open_test_store(medium, [cpu()], clock=lambda: AT) as store:
         a, b, c = owing(store, "a", "b", "c")
@@ -447,7 +447,7 @@ def test_a_frame_costs_one_write_and_one_send(path: Path) -> None:
             assert len(other_side.reads) - reads <= 3
             # Its answer went out at once, so there was no room to wait for.
             assert modified == []
-        # A frame of no facts is answered and writes nothing.
+        # A frame of no reports is answered and writes nothing.
         spy.calls.clear()
         client.report(NO_FACTS)
         assert spy.calls == ["send"]

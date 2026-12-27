@@ -3980,17 +3980,17 @@ def _port_delivery_failed(draw: st.DrawFn) -> port.Frame:
 @st.composite
 def _port_bundles(draw: st.DrawFn) -> port.Frame:
     contents = {
-        bundle.BundleFactKind.CHECK_DEFINED: _PORT_TEXT
+        bundle.Bundle.FactKind.CHECK_DEFINED: _PORT_TEXT
         | _port_long(16_384)
         | st.sampled_from([UP.decode(), "{}"]),
-        bundle.BundleFactKind.CHECK_REMOVED: _PORT_TEXT | _port_long(255),
+        bundle.Bundle.FactKind.CHECK_REMOVED: _PORT_TEXT | _port_long(255),
     }
-    facts = []
-    for kind in draw(st.lists(st.sampled_from(bundle.BundleFactKind), max_size=4)):
+    drawn = []
+    for kind in draw(st.lists(st.sampled_from(bundle.Bundle.FactKind), max_size=4)):
         content = draw(contents[kind]).encode()
-        facts.append(bundle.ReportedFact(kind, draw(_PORT_U64), content))
+        drawn.append(bundle.Bundle.Report(kind, draw(_PORT_U64), content))
     log_id = draw(st.binary(min_size=16, max_size=16))
-    return bundle.Bundle(log_id, draw(_PORT_U64), tuple(facts))
+    return bundle.Bundle(log_id, draw(_PORT_U64), tuple(drawn))
 
 
 @st.composite
@@ -4178,7 +4178,7 @@ def _hostile_reports(draw: st.DrawFn) -> tuple[bytes, bool]:
         2: ["17 receipts", "a long field"],
         3: ["a long type", "a long message"],
     }[kind]
-    facts, sound = [], True
+    drawn, sound = [], True
     for _ in range(draw(st.integers(1, 3))):
         fault = draw(st.sampled_from(["none", "none", "none", *names, *after]))
         if fault != "none":
@@ -4191,16 +4191,16 @@ def _hostile_reports(draw: st.DrawFn) -> tuple[bytes, bool]:
                 fields = [""] * 4
                 fields[draw(st.integers(0, 3))] = draw(st.sampled_from(["x" * 1_025, "é" * 513]))
                 receipts = [*receipts, fields]
-            facts.append(reports.delivered(name, receipts))
+            drawn.append(reports.delivered(name, receipts))
         else:
-            facts.append(
+            drawn.append(
                 reports.failed(
                     name,
                     "x" * (129 if fault == "a long type" else 128),
                     "é" * (513 if fault == "a long message" else 512),
                 )
             )
-    return framed(kind, reports.body(*facts)), sound
+    return framed(kind, reports.body(*drawn)), sound
 
 
 @settings(max_examples=examples(300))
@@ -4249,29 +4249,29 @@ def _hostile_bundles(draw: st.DrawFn) -> tuple[bytes, int | None]:
         ),
     }
     code: int | None = None
-    facts = []
+    drawn = []
     for _ in range(draw(st.integers(0, 3))):
         fault = draw(st.sampled_from(["none", "none", *faults]))
         if fault == "none":
             of = draw(st.sampled_from([port_bundles.defined, port_bundles.removed]))
-            facts.append(of(draw(_PORT_TEXT), replaces=draw(_PORT_U64)))
+            drawn.append(of(draw(_PORT_TEXT), replaces=draw(_PORT_U64)))
             continue
         event(f"a bundle with a fault: {fault}")
         its, made = faults[fault]
-        facts.append(made())
+        drawn.append(made())
         code = code or its
-    count = len(facts)
+    count = len(drawn)
     how = draw(st.sampled_from(["true", "true", "true", "over", "under", "hostile"]))
     if how == "over":
-        # The last fact is asked for only when those before it are sound.
+        # The last report is asked for only when those before it are sound.
         count, code = count + 1, code or 4
-    elif how == "under" and facts and code is None:
+    elif how == "under" and drawn and code is None:
         count, code = count - 1, 4
     elif how == "hostile":
         count, code = draw(st.sampled_from([4_097, 2**29, 2**31, 2**32 - 1])), 4
     event(f"a bundle's count: {how}")
     body = port_bundles.bundled(
-        *facts,
+        *drawn,
         log_id=draw(st.binary(min_size=16, max_size=16)),
         read_up_to=draw(_PORT_U64),
         count=count,

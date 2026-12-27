@@ -5,7 +5,7 @@ frame are port_codec.py's.
 
 It is here because two processes are clients, the gateway and `deliver`, and a process
 imports nothing of another. Options were a copy in each (two readings of one page), a client
-here that also counts facts and checks acknowledgements (the gateway's exchange is about ids
+here that also counts reports and checks acknowledgements (the gateway's exchange is about ids
 and `deliver`'s about names, so it would serve each with the other's half) or the socket
 alone (this). Cost: the few lines of an exchange are alike in two places.
 """

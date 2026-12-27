@@ -1,7 +1,7 @@
 """`PortReports`, the real `Reports`: one frame, one try, and whether `ingest` settled it.
 
-By the page (gregoreo/facts/docs/port.md): a stream counts its facts from 1, each frame has
-one acknowledgement, whose UP_TO is the number of the frame's last fact, and before the first
+By the page (gregoreo/facts/docs/port.md): a stream counts its reports from 1, each frame has
+one acknowledgement, whose UP_TO is the number of the frame's last report, and before the first
 one `ingest` tells its open problems and what is owed. The other side is a real socket
 (tests/answering_port.py), and the bytes sent are held to bytes put together from the page.
 """
@@ -41,7 +41,7 @@ TWO = ReportedDelivered(
 )
 ONE = ReportedDeliveryFailed((ReportedFailure(NAMES[0], 700, ErrorValue("OSError", "down")),))
 TOLD = Owed.Summary(2, 7)
-# The answers to a BUNDLE, which `deliver` never sends, for two facts settled up to 2.
+# The answers to a BUNDLE, which `deliver` never sends, for two reports settled up to 2.
 ACCEPTED = bundle.Accepted(2, (900, 929))
 REFUSED = bundle.Refused(2, (bundle.BundleRefusal(1, 15, 1_200, "old"),))
 DOWN = ProblemOpen(
@@ -49,8 +49,8 @@ DOWN = ProblemOpen(
 )
 
 
-def on_the_wire(kind: int, *facts: bytes) -> bytes:
-    data = body(*facts)
+def on_the_wire(kind: int, *reports: bytes) -> bytes:
+    data = body(*reports)
     return len(data).to_bytes(4, "little") + bytes([kind, 0, 0, 0]) + data + bytes(-len(data) % 8)
 
 
@@ -129,7 +129,7 @@ def test_frames_go_one_after_another_on_one_stream(
         "UP_TO inside the frame",
         "UP_TO past the frame",
         "a series learnt",
-        "a refusal of fact 0",
+        "a refusal of report 0",
         "a refusal past the frame",
         "ACCEPTED before the acknowledgement",
         "REFUSED before the acknowledgement",

@@ -308,10 +308,10 @@ with what it *replaces*.
 [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
 [ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
-**Bundle fact (`BundleFact`, `BundleFactKind`; `ReportedFact` as a client sends it).** A fact that
+**Bundle fact (`Bundle.Fact`, `Bundle.FactKind`; `Bundle.Report` as a client sends it).** A fact that
 a *bundle* holds: a check's definition (`CheckDefined`) or its removal (`CheckRemoved`).
-`BundleFactKind` is the number of its kind in the record and in the *frame*, and `BUNDLE_FACTS`
-has a row for each kind (`BundleFactTraits`): the kind of *entity* it is about, whether it ends
+`Bundle.FactKind` is the number of its kind in the record and in the *frame*, and `BUNDLE_FACTS`
+has a row for each kind (`Bundle.FactTraits`): the kind of *entity* it is about, whether it ends
 that entity, and how large its content may be in a frame. It is a *reported fact*, and of those
 the only ones a bundle holds: samples and deliveries have records of their own. Today a start
 reports them from the config.
@@ -934,7 +934,7 @@ after the newest one (`IllegalFact`).
 → `ingest/domain/entities.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
 [ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
-**Entity (`BundleFactTraits.entity`).** What a decision in a *bundle* is about, and what has a lifecycle: a
+**Entity (`Bundle.FactTraits.entity`).** What a decision in a *bundle* is about, and what has a lifecycle: a
 check, by its name; planned, a schedule by its name and an alert. At most one fact is *in force*
 for an entity. Not the `subject` of an open problem.
 → `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
@@ -1940,7 +1940,7 @@ that would cross a UTC month's start moves back before it. Not the
 anonymization's shift, which moved the committed corpora to a fixed epoch
 once. → [ADR 0041](adr/0041-codec-corpus.md)
 
-**Replaces (`ReportedFact.replaces`, REPLACES).** Of a *bundle fact* as a client reports it: the
+**Replaces (`Bundle.Report.replaces`, REPLACES).** Of a *bundle fact* as a client reports it: the
 LSN of the fact *in force* that it replaces or ends, 0 for none. If another one is in force the
 fact is refused (`ANOTHER_IN_FORCE`), so a fact reported twice undoes nothing. In the log it is
 the *role* `replaced` or `defined`.

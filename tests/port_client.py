@@ -79,8 +79,8 @@ class PortClient:
         self._timeout = timeout
         self._received = bytearray()
         self._over = False  # nothing more comes
-        self._reported = 0  # the number of the last fact sent
-        # Each frame's facts, last number and series; None for a BUNDLE, which has none.
+        self._reported = 0  # the number of the last report sent
+        # Each frame's reports, last number and series; None for a BUNDLE, which has none.
         self._waiting: list[tuple[int, int, int | None]] = []
         self.problems: dict[int, ProblemOpen] = {}
         self.owed: Owed.Summary | None = None
@@ -127,17 +127,17 @@ class PortClient:
         """Send `frame` without waiting for its acknowledgement."""
         series: int | None = 0
         if isinstance(frame, Samples):
-            facts = sum(len(block.values) for block in frame.blocks)
+            reports = sum(len(block.values) for block in frame.blocks)
         elif isinstance(frame, LabelledSamples):
-            facts, series = sum(len(one.samples) for one in frame.series), len(frame.series)
+            reports, series = sum(len(one.samples) for one in frame.series), len(frame.series)
         elif isinstance(frame, port.ReportedDelivered):
-            facts = len(frame.deliveries)
+            reports = len(frame.deliveries)
         elif isinstance(frame, port.ReportedDeliveryFailed):
-            facts = len(frame.failures)
+            reports = len(frame.failures)
         else:
-            facts, series = len(frame.facts), None
-        self._reported += facts
-        self._waiting.append((facts, self._reported, series))
+            reports, series = len(frame.reports), None
+        self._reported += reports
+        self._waiting.append((reports, self._reported, series))
         self.send_bytes(encode(frame))
 
     def send_bytes(self, data: Buffer) -> bool:
@@ -222,7 +222,7 @@ class PortClient:
                     raise AssertionError(f"a client's own frame from ingest: {other}")
 
     def report(self, frame: Reported) -> Acknowledged:
-        """Send `frame` and wait until every fact of it is settled."""
+        """Send `frame` and wait until every report of it is settled."""
         assert not self._waiting, "an earlier frame still waits for its acknowledgement"
         self.send(frame)
         return self.acknowledged()
@@ -238,9 +238,9 @@ class PortClient:
         return list(iter(self.read, None))
 
     def _check(self, ack: Acknowledged | Answer) -> None:
-        """The client counts too: both sides must mean the same facts."""
+        """The client counts too: both sides must mean the same reports."""
         assert self._waiting, f"an acknowledgement of nothing: {ack}"
-        facts, last, series = self._waiting.pop(0)
+        reports, last, series = self._waiting.pop(0)
         assert ack.up_to == last, f"settled up to {ack.up_to}, not {last}"
         assert isinstance(ack, Acknowledged) == (series is not None), f"the wrong answer: {ack}"
         if isinstance(ack, Acknowledged):
@@ -249,10 +249,10 @@ class PortClient:
         elif isinstance(ack, bundle.Refused):
             places = [refusal.place for refusal in ack.refusals]
         else:
-            assert len(ack.lsns) == facts, f"{len(ack.lsns)} LSNs of {facts} facts"
+            assert len(ack.lsns) == reports, f"{len(ack.lsns)} LSNs of {reports} reports"
             places = []
         assert places == sorted(set(places)), f"places out of order: {places}"
-        assert all(1 <= place <= facts for place in places), f"{places} in a frame of {facts}"
+        assert all(1 <= place <= reports for place in places), f"{places} in a frame of {reports}"
         assert self.owed is not None, "acknowledged before the state was told"
 
     def _take(self, size: int) -> bytes | None:

@@ -1,7 +1,7 @@
 import copy
 from dataclasses import dataclass
 
-from gregoreo.facts.domain.bundle import BundleFact
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.checks import MalformedState
 from gregoreo.facts.domain.checks.base import DecidingProjection
 from gregoreo.facts.domain.checks.definition import CheckRemoved
@@ -141,7 +141,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
         as well."""
         return {start: read_col for start, (_, read_col) in gone.items()}
 
-    def _beyond(fact: Recorded[BundleFact]) -> str:
+    def _beyond(fact: Recorded[Bundle.Fact]) -> str:
         """The line of a fact whose cited definition retention deleted."""
         said, cited = (
             ("removed", "its definition")

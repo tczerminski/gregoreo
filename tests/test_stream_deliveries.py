@@ -1,7 +1,7 @@
 """`Stream` over DELIVERED and DELIVERY_FAILED (gregoreo/facts/docs/port.md).
 
 Whoever sends notifications reports here which went out and which failed. A stream holds
-each fact to what the store owes, and answers with what changed in the store's state and
+each report to what the store owes, and answers with what changed in the store's state and
 one acknowledgement. The facts written are read back from the log.
 
 Beside every store here stands a receiver that is down (tests/delivering.py), so it owes all
@@ -131,7 +131,7 @@ def medium() -> MemoryMedium:
 # --- delivered ----------------------------------------------------------------------------
 
 
-def test_facts_taken_and_refused_stand_side_by_side(medium: MemoryMedium) -> None:
+def test_reports_taken_and_refused_stand_side_by_side(medium: MemoryMedium) -> None:
     with opened(medium) as store:
         a, b, c = owing(store, "a", "b", "c")
         stream = Stream(store)
@@ -154,7 +154,7 @@ def test_facts_taken_and_refused_stand_side_by_side(medium: MemoryMedium) -> Non
 
 @pytest.mark.parametrize("owed", list(product([True, False], repeat=4)))
 @pytest.mark.parametrize("kind", ["delivered", "failed"])
-def test_every_refusal_has_the_place_of_its_fact(
+def test_every_refusal_has_the_place_of_its_report(
     medium: MemoryMedium, kind: str, owed: Sequence[bool]
 ) -> None:
     with opened(medium) as store:
@@ -200,7 +200,7 @@ def test_a_notification_named_twice_in_a_frame(medium: MemoryMedium) -> None:
     with opened(medium) as store:
         a, b = owing_and_well(store, "a", "b")
         stream = Stream(store)
-        # A failure leaves it owed, so both facts are about something owed.
+        # A failure leaves it owed, so both reports are about something owed.
         ack = stream.take(failures(failed(a), failed(a)))[-1]
         assert refused(ack) == []
         # Delivered once, it is owed no more, and the second is a repetition.
@@ -294,7 +294,7 @@ def test_of_the_failures_of_a_frame_the_first_owed_one_is_told(medium: MemoryMed
 # --- numbers, and frames of nothing ---------------------------------------------------------
 
 
-def test_a_frame_of_no_facts_says_the_state_and_writes_nothing(medium: MemoryMedium) -> None:
+def test_a_frame_of_no_reports_says_the_state_and_writes_nothing(medium: MemoryMedium) -> None:
     with opened(medium) as store:
         [a] = owing(store, "a")
         before = files(medium)
@@ -387,7 +387,7 @@ def test_another_stream_hears_of_it_with_its_next_frame(medium: MemoryMedium) ->
 # --- what a frame writes ------------------------------------------------------------------------
 
 
-def test_a_frame_is_one_write_however_many_facts_it_has() -> None:
+def test_a_frame_is_one_write_however_many_reports_it_has() -> None:
     spy = PortSpy(MemoryMedium())
     with open_test_store(spy, [cpu()], down(), lambda: CLOCK) as store:
         owed = owing_and_well(store, *(f"h{i:03}" for i in range(300)))
@@ -432,7 +432,7 @@ def test_a_delivery_over_a_record_is_taken_as_one_fact(medium: MemoryMedium) -> 
 
 # --- a delivery no record can hold ----------------------------------------------------------------
 
-# Each letter is one fact. `W` and `V` are two alerts whose names leave no room for the
+# Each letter is one report. `W` and `V` are two alerts whose names leave no room for the
 # receipt they come with; `w` is the first of them with a small one. `a` and `b` fit, and
 # `-` is owed by nobody. The digits are the answers: 0 is taken.
 FRAMES = [

@@ -53,12 +53,12 @@ def ends_with(code: port.EndCode, kind: int, body: bytes, reason: str = "") -> N
     assert bad.value.code is code
 
 
-def removal(check: str, replaces: int = 500) -> bundle.ReportedFact:
-    return bundle.ReportedFact(bundle.BundleFactKind.CHECK_REMOVED, replaces, check.encode())
+def removal(check: str, replaces: int = 500) -> bundle.Bundle.Report:
+    return bundle.Bundle.Report(bundle.Bundle.FactKind.CHECK_REMOVED, replaces, check.encode())
 
 
-def definition(content: str, replaces: int = 0) -> bundle.ReportedFact:
-    return bundle.ReportedFact(bundle.BundleFactKind.CHECK_DEFINED, replaces, content.encode())
+def definition(content: str, replaces: int = 0) -> bundle.Bundle.Report:
+    return bundle.Bundle.Report(bundle.Bundle.FactKind.CHECK_DEFINED, replaces, content.encode())
 
 
 # --- a bundle -------------------------------------------------------------------------------
@@ -66,7 +66,7 @@ def definition(content: str, replaces: int = 0) -> bundle.ReportedFact:
 
 @pytest.mark.parametrize("fill", FILLS)
 @pytest.mark.parametrize("most", [16_384, 255], ids=["definition", "name"])
-def test_the_content_of_a_fact_has_its_own_bound_in_bytes(most: int, fill: str) -> None:
+def test_the_content_of_a_report_has_its_own_bound_in_bytes(most: int, fill: str) -> None:
     of, meant = (defined, definition) if most == 16_384 else (removed, removal)
     longest = of_bytes(most, fill)
     whole = framed(BUNDLE, bundled(of(longest, replaces=7)))
@@ -79,8 +79,8 @@ def test_the_content_of_a_fact_has_its_own_bound_in_bytes(most: int, fill: str) 
     ends_with(port.EndCode.BAD_BODY, BUNDLE, bundled(removed(), defined(UP), over))
 
 
-def test_a_bundle_has_4096_facts_at_most() -> None:
-    assert bundle.MAX_BUNDLE_FACTS == 4_096
+def test_a_bundle_has_4096_reports_at_most() -> None:
+    assert bundle.MAX_BUNDLE_REPORTS == 4_096
     names = [f"c{number:04}" for number in range(4_097)]
     body = bundled(*(removed(name, replaces=at) for at, name in enumerate(names[:-1], 1)))
     # LOG_ID, READ_UP_TO and COUNT; then FACT_KIND, REPLACES and a name of 5 bytes each.
@@ -90,7 +90,7 @@ def test_a_bundle_has_4096_facts_at_most() -> None:
     )
     assert read(framed(BUNDLE, body)) == full
     assert port_codec.encode(full) == framed(BUNDLE, body)
-    # Each of its facts is there, so the count is the only fault.
+    # Each of its reports is there, so the count is the only fault.
     ends_with(port.EndCode.BAD_BODY, BUNDLE, bundled(*map(removed, names)))
 
 
@@ -108,17 +108,17 @@ def test_a_full_frame_is_taken_and_one_more_byte_is_too_long() -> None:
     assert bad.value.code is port.EndCode.TOO_LONG
 
 
-def test_the_facts_of_a_bundle_keep_their_order_and_their_bytes() -> None:
+def test_the_reports_of_a_bundle_keep_their_order_and_their_bytes() -> None:
     contents = [("b", 9), ("a", 4), ("b", 7)]
     frame = read(framed(BUNDLE, bundled(defined(b' {"z":1, "a":2}\n'), *_removals(contents))))
     assert isinstance(frame, bundle.Bundle)
-    assert [(fact.replaces, fact.content) for fact in frame.facts] == [
+    assert [(report.replaces, report.content) for report in frame.reports] == [
         (0, b' {"z":1, "a":2}\n'),
         (9, b"b"),
         (4, b"a"),
         (7, b"b"),
     ]
-    assert [fact.kind is bundle.BundleFactKind.CHECK_REMOVED for fact in frame.facts] == [
+    assert [report.kind is bundle.Bundle.FactKind.CHECK_REMOVED for report in frame.reports] == [
         False,
         True,
         True,
@@ -134,9 +134,9 @@ def test_every_kind_of_fact_but_the_two_of_the_page_is_unknown() -> None:
     # Code 2, as for a kind of frame: a client that is newer than `ingest`, and not one that
     # miscounts.
     for kind in {*range(256)} - {1, 2}:
-        fact = bytes([kind]) + removed()[1:]
-        ends_with(port.EndCode.UNKNOWN_KIND, BUNDLE, bundled(fact))
-        ends_with(port.EndCode.UNKNOWN_KIND, BUNDLE, bundled(removed(), fact))
+        report = bytes([kind]) + removed()[1:]
+        ends_with(port.EndCode.UNKNOWN_KIND, BUNDLE, bundled(report))
+        ends_with(port.EndCode.UNKNOWN_KIND, BUNDLE, bundled(removed(), report))
 
 
 def test_a_bundle_is_judged_as_it_is_read() -> None:
@@ -144,12 +144,12 @@ def test_a_bundle_is_judged_as_it_is_read() -> None:
     # gives one code. Each body has two faults, or ends with the number that is wrong.
     unknown = b"\3"
     for body, code, reason in (
-        (bundled(unknown, count=4_097), 4, "^4097 facts, over 4096$"),
-        (bundled(unknown), 2, "^a fact of kind 3 is unknown$"),
-        (bundled(unknown, count=4_096), 2, "^a fact of kind 3 is unknown$"),
+        (bundled(unknown, count=4_097), 4, "^4097 reports, over 4096$"),
+        (bundled(unknown), 2, "^a report of kind 3 is unknown$"),
+        (bundled(unknown, count=4_096), 2, "^a report of kind 3 is unknown$"),
         (bundled(removed("x" * 256), unknown), 4, "^a string of 256 bytes, over 255$"),
         (bundled(removed(b"\xed\xa0\x80"), unknown), 4, "^a string is not UTF-8$"),
-        (bundled(unknown, removed("x" * 256)), 2, "^a fact of kind 3 is unknown$"),
+        (bundled(unknown, removed("x" * 256)), 2, "^a report of kind 3 is unknown$"),
         (
             bundled(struct.pack("<BQH", 1, 0, 16_385)),
             4,
@@ -170,7 +170,7 @@ def test_the_answers_to_the_largest_bundle_fit_a_frame() -> None:
     assert read(framed(ACCEPTED, body), from_ingest=True) == bundle.Accepted(4_096, lsns)
     assert port_codec.encode(bundle.Accepted(4_096, lsns)) == framed(ACCEPTED, body)
 
-    # Every fact refused, each with a text: the first 100 texts are sent, 256 bytes each.
+    # Every report refused, each with a text: the first 100 texts are sent, 256 bytes each.
     told = [(place, 15, 1_200, "x" * 256) for place in range(1, 4_097)]
     sent = told[:100] + [(place, code, lsn, "") for place, code, lsn, _ in told[100:]]
     body = refused(4_096, *sent)
@@ -243,7 +243,7 @@ def test_the_four_bytes_after_the_count_of_accepted_are_0() -> None:
 
 # --- what a caller must never ask for ---------------------------------------------------------
 
-_KIND = bundle.BundleFactKind
+_KIND = bundle.Bundle.FactKind
 
 
 @pytest.mark.parametrize(
@@ -251,7 +251,7 @@ _KIND = bundle.BundleFactKind
     [
         "a log id of 15 bytes",
         "a log id of 17 bytes",
-        "4,097 facts",
+        "4,097 reports",
         "a definition of 16,385 bytes",
         "a name of 256 bytes",
         "a name that is not UTF-8",
@@ -262,21 +262,21 @@ _KIND = bundle.BundleFactKind
     ],
 )
 def test_a_frame_the_page_does_not_allow_is_never_encoded(case: str) -> None:
-    # Sent, it would end the stream that other facts share. The type of the exception is
+    # Sent, it would end the stream that other reports share. The type of the exception is
     # `encode`'s own to say, as for any other frame (tests/test_port_codec.py).
     good = bundle.Bundle(LOG_ID, 900, (removal("up"),))
     assert port_codec.encode(good) == framed(BUNDLE, bundled(removed()))
 
-    def of(*facts: bundle.ReportedFact) -> bundle.Bundle:
-        return dataclasses.replace(good, facts=facts)
+    def of(*reports: bundle.Bundle.Report) -> bundle.Bundle:
+        return dataclasses.replace(good, reports=reports)
 
     bad: dict[str, port.Frame] = {
         "a log id of 15 bytes": dataclasses.replace(good, log_id=bytes(15)),
         "a log id of 17 bytes": dataclasses.replace(good, log_id=bytes(17)),
-        "4,097 facts": of(*[removal("up")] * 4_097),
+        "4,097 reports": of(*[removal("up")] * 4_097),
         "a definition of 16,385 bytes": of(definition("x" * 16_385)),
         "a name of 256 bytes": of(removal("x" * 256)),
-        "a name that is not UTF-8": of(bundle.ReportedFact(_KIND.CHECK_REMOVED, 500, b"\xff")),
+        "a name that is not UTF-8": of(bundle.Bundle.Report(_KIND.CHECK_REMOVED, 500, b"\xff")),
         "a number below 0": dataclasses.replace(good, read_up_to=-1),
         "a number over u64": of(removal("up", 2**64)),
         "a body over the limit": of(*[definition("x" * 16_384)] * 16),
@@ -322,7 +322,7 @@ def test_the_exchanges_of_bundles_are_all_there() -> None:
 
 @pytest.mark.parametrize("exchange", _exchanges(), ids=lambda exchange: exchange["name"])
 def test_an_exchange_of_bundles_keeps_to_the_page(exchange: dict[str, Any]) -> None:
-    """Each bundle has one answer, of as many facts, or ends the stream; OWED comes before the
+    """Each bundle has one answer, of as many reports, or ends the stream; OWED comes before the
     first answer; and what is the log's own stands in the bytes."""
 
     def means(frame: dict[str, str], *, from_ingest: bool) -> port_reference.Means:
@@ -356,11 +356,11 @@ def test_an_exchange_of_bundles_keeps_to_the_page(exchange: dict[str, Any]) -> N
                 means(frame, from_ingest=False)
             assert ended.value.args[0] == told["code"]
             continue
-        facts = means(frame, from_ingest=False)["facts"]
-        up_to += len(facts)
+        reports = means(frame, from_ingest=False)["facts"]
+        up_to += len(reports)
         assert told["up_to"] == up_to
         if told["kind"] == "ACCEPTED":
-            assert len(told["lsns"]) == len(facts)
+            assert len(told["lsns"]) == len(reports)
         else:
-            assert all(1 <= one["place"] <= len(facts) for one in told["refused"])
+            assert all(1 <= one["place"] <= len(reports) for one in told["refused"])
             assert all(one["text"] for one in told["refused"])

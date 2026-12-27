@@ -27,7 +27,7 @@ from hypothesis.stateful import (
     run_state_machine_as_test,
 )
 
-from gregoreo.facts.domain.bundle import ReportedFact
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.ingest.domain import entities
@@ -103,10 +103,10 @@ class DefinedChecksMachine(RuleBasedStateMachine):
         DefinedChecksMachine.reached[what] += 1
         event(what)
 
-    def _judged(self, fact: ReportedFact) -> Verdict:
+    def _judged(self, report: Bundle.Report) -> Verdict:
         """Of a client that had read the whole log, which ends at the next LSN."""
         end = self.lsn + 1
-        return Shard(checks=self.checks).judge(fact, read_up_to=end, end=end, at=self.at)
+        return Shard(checks=self.checks).judge(report, read_up_to=end, end=end, at=self.at)
 
     def _written(self, entry: Fact, closing: str | None) -> None:
         self.lsn = entry.lsn

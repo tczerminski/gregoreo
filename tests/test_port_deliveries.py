@@ -94,7 +94,7 @@ def refusals(answer: bytes) -> list[tuple[int, int]]:
 # --- what goes in, and what comes back ----------------------------------------------------------
 
 
-def test_three_facts_the_second_not_owed(path: Path, medium: MemoryMedium) -> None:
+def test_three_reports_the_second_not_owed(path: Path, medium: MemoryMedium) -> None:
     with opened(medium) as store, Loop(store, path) as loop:
         a, b, c = owing(store, "a", "b", "c")
         frame = framed(
@@ -219,12 +219,12 @@ def test_a_full_frame_of_refusals_is_answered_in_one_frame(
     path: Path, medium: MemoryMedium, kind: int
 ) -> None:
     name = notification(about=REMOVED, check="", version="")
-    fact = delivered(name) if kind == DELIVERED else failed(name, "", "")
-    most = (LIMIT - 4) // len(fact)
+    report = delivered(name) if kind == DELIVERED else failed(name, "", "")
+    most = (LIMIT - 4) // len(report)
     with opened(medium) as store, Loop(store, path) as loop:
         before = files(medium)
         client = loop.client()
-        client.send_bytes(framed(kind, body(*[fact] * most)))
+        client.send_bytes(framed(kind, body(*[report] * most)))
         assert client.read() == Owed.Summary(0, 0)
         ack = client.read()
         assert isinstance(ack, Acknowledged)
@@ -242,8 +242,8 @@ def test_nothing_of_a_bad_frame_is_written_and_nothing_after_it(
 ) -> None:
     with opened(medium) as store, Loop(store, path) as loop:
         first, a, b = owing(store, "first", "a", "b")
-        fact = delivered if kind == DELIVERED else failed
-        bad = framed(kind, body(fact(named(a)), fact(notification(about=2))))
+        report = delivered if kind == DELIVERED else failed
+        bad = framed(kind, body(report(named(a)), report(notification(about=2))))
         before = facts(medium)
         client = loop.raw(OPENING + frame_of(first) + bad + frame_of(b) + failed_frame(b))
         loop.settle()
@@ -356,7 +356,7 @@ def test_a_crash_after_the_first_of_two_records_and_the_frame_again(
 def test_a_crash_between_the_two_parts_of_one_delivery_and_the_frame_again(
     path: Path, medium: MemoryMedium
 ) -> None:
-    # A leading part says who was told and delivers nothing: the fact is taken again.
+    # A leading part says who was told and delivers nothing: the report is taken again.
     with opened(medium) as store:
         [a] = owing(store, "a")
         frame = frame_of(a, receipts=[FULL] * 16)

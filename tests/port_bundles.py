@@ -21,21 +21,21 @@ type Told = tuple[int, int, int, str | bytes]
 
 
 def defined(definition: str | bytes, *, replaces: int = 0) -> bytes:
-    """One fact of a BUNDLE, a definition."""
+    """One report of a BUNDLE, a definition."""
     return struct.pack("<BQ", CHECK_DEFINED, replaces) + text(definition)
 
 
 def removed(check: str | bytes = "up", *, replaces: int = 500) -> bytes:
-    """One fact of a BUNDLE, a removal."""
+    """One report of a BUNDLE, a removal."""
     return struct.pack("<BQ", CHECK_REMOVED, replaces) + text(check)
 
 
 def bundled(
-    *facts: bytes, log_id: bytes = LOG_ID, read_up_to: int = 900, count: int | None = None
+    *reports: bytes, log_id: bytes = LOG_ID, read_up_to: int = 900, count: int | None = None
 ) -> bytes:
     """The BODY of a BUNDLE; `count` says something else than the truth if given."""
-    said = len(facts) if count is None else count
-    return log_id + struct.pack("<QI", read_up_to, said) + b"".join(facts)
+    said = len(reports) if count is None else count
+    return log_id + struct.pack("<QI", read_up_to, said) + b"".join(reports)
 
 
 def accepted(up_to: int, *lsns: int) -> bytes:
@@ -52,10 +52,10 @@ def refused(up_to: int, *refusals: Told) -> bytes:
 def meant(means: dict[str, Any]) -> port.Frame:
     """The frame of these kinds that a vector's `means` describes."""
 
-    def fact(told: dict[str, Any]) -> bundle.ReportedFact:
-        kind = bundle.BundleFactKind(told["fact_kind"])
+    def report(told: dict[str, Any]) -> bundle.Bundle.Report:
+        kind = bundle.Bundle.FactKind(told["fact_kind"])
         content = told["definition" if kind == CHECK_DEFINED else "check"]
-        return bundle.ReportedFact(kind, told["replaces"], content.encode())
+        return bundle.Bundle.Report(kind, told["replaces"], content.encode())
 
     def refusal(told: dict[str, Any]) -> bundle.BundleRefusal:
         return bundle.BundleRefusal(told["place"], told["code"], told["lsn"], told["text"])
@@ -63,7 +63,7 @@ def meant(means: dict[str, Any]) -> port.Frame:
     match means["kind"]:
         case "BUNDLE":
             log_id = bytes.fromhex(means["log_id"])
-            return bundle.Bundle(log_id, means["read_up_to"], tuple(map(fact, means["facts"])))
+            return bundle.Bundle(log_id, means["read_up_to"], tuple(map(report, means["facts"])))
         case "ACCEPTED":
             return bundle.Accepted(means["up_to"], tuple(means["lsns"]))
         case _:

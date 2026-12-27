@@ -28,7 +28,7 @@ from hypothesis.stateful import (
     run_state_machine_as_test,
 )
 
-from gregoreo.facts.domain.bundle import Bundle, ReportedFact
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.port import RefusalCode
@@ -53,8 +53,8 @@ ANOTHER_LOG = bytes(16)
 BEFORE_A_FACT = 29  # bytes of a record before its first fact
 
 
-def name_of(fact: ReportedFact) -> str | None:
-    return NAME_OF.get(fact.content) if fact.kind is DEFINED else fact.content.decode()
+def name_of(report: Bundle.Report) -> str | None:
+    return NAME_OF.get(report.content) if report.kind is DEFINED else report.content.decode()
 
 
 class Written(NamedTuple):
@@ -81,33 +81,33 @@ class Model:
         return max((fact.lsn for fact in self.facts if fact.content is None), default=0)
 
     def verdict(self, bundle: Bundle, end: int) -> tuple[list[tuple[int, int, int]], list[object]]:
-        """The refusals: place, code and LSN. And for each fact in its place the LSN it has
+        """The refusals: place, code and LSN. And for each report in its place the LSN it has
         already, or None if it is to be written."""
         if bundle.log_id != LOG_ID:
             return [(1, 20, 0)], []
         if bundle.read_up_to > end:
             return [(1, 19, self.newest_end())], []
         refusals, answers = [], list[object]()
-        for place, fact in enumerate(bundle.facts, 1):
-            name, ends = name_of(fact), fact.kind is not DEFINED
+        for place, report in enumerate(bundle.reports, 1):
+            name, ends = name_of(report), report.kind is not DEFINED
             now = self.in_force(end).get(name or "")
             lsn = now.lsn if now else 0
             code, said, answer = 0, 0, None
-            if name is None or (ends and not fact.replaces):
+            if name is None or (ends and not report.replaces):
                 code = 16
-            elif name in [name_of(before) for before in bundle.facts[: place - 1]]:
+            elif name in [name_of(before) for before in bundle.reports[: place - 1]]:
                 code = 17
-            elif fact.replaces > end:
+            elif report.replaces > end:
                 code, said = 15, lsn
-            elif now and now.content == fact.content:
+            elif now and now.content == report.content:
                 answer = lsn
             elif ends and not now:
                 answer = 0
-            elif fact.replaces != lsn:
+            elif report.replaces != lsn:
                 code, said = 15, lsn
             elif not now and bundle.read_up_to < self.newest_end():
                 code, said = 19, self.newest_end()
-            elif fact.content in OTHER_SEMANTICS:
+            elif report.content in OTHER_SEMANTICS:
                 code = 16
             if code:
                 refusals.append((place, code, said))
@@ -192,17 +192,17 @@ class TwoClientsMachine(RuleBasedStateMachine):
     def report(self, data: st.DataObject, client: int, fate: str) -> None:
         read_up_to = self._read(data)
         view = self.model.in_force(read_up_to)
-        facts = []
+        reports = []
         for name in data.draw(_ONE_EACH | _ONE_EACH | _ANY_NAMES):
             known = view[name].lsn if name in view else 0
             if known and data.draw(st.booleans()):
-                facts.append(remove(name, known))
+                reports.append(remove(name, known))
             else:
                 # What is in force already, too, as whoever runs a command twice does.
                 same = [view[name].content or b""] * 2 if known else []
                 content = data.draw(st.sampled_from(CONTENTS[name] + CONTENTS[name][:3] + same))
-                facts.append(define(content, known))
-        self._send(Sent(client, Bundle(LOG_ID, read_up_to, tuple(facts))), fate)
+                reports.append(define(content, known))
+        self._send(Sent(client, Bundle(LOG_ID, read_up_to, tuple(reports))), fate)
 
     @precondition(lambda self: self._behind())
     @rule(data=st.data(), client=_CLIENTS)
@@ -212,8 +212,8 @@ class TwoClientsMachine(RuleBasedStateMachine):
         """Refused though nothing happened to its entity: the client may do it again by itself.
         The other rules hardly ever lead there."""
         name, read_up_to = data.draw(st.sampled_from(self._behind()))
-        fact = define(data.draw(st.sampled_from(CONTENTS[name][:3])))
-        self._send(Sent(client, Bundle(LOG_ID, read_up_to, (fact,))), "answered")
+        report = define(data.draw(st.sampled_from(CONTENTS[name][:3])))
+        self._send(Sent(client, Bundle(LOG_ID, read_up_to, (report,))), "answered")
 
     def _behind(self) -> list[tuple[str, int]]:
         """The names with nothing in force and nothing new after a fact below the newest end,
@@ -238,18 +238,18 @@ class TwoClientsMachine(RuleBasedStateMachine):
         lsn = ahead if data.draw(st.booleans()) else data.draw(st.sampled_from(lsns))
         wrong = [define(NOTHING), remove(name, 0), remove(name, lsn)]
         wrong += [define(content, lsn) for content in CONTENTS[name]]
-        facts = tuple(data.draw(st.lists(st.sampled_from(wrong), min_size=1, max_size=2)))
+        reports = tuple(data.draw(st.lists(st.sampled_from(wrong), min_size=1, max_size=2)))
         log_id = data.draw(st.sampled_from([LOG_ID, LOG_ID, ANOTHER_LOG]))
         read_up_to = data.draw(st.sampled_from([self._read(data), self.end, self.end + 1]))
-        self._send(Sent(client, Bundle(log_id, read_up_to, facts)), "the answer lost")
+        self._send(Sent(client, Bundle(log_id, read_up_to, reports)), "the answer lost")
 
     @rule(data=st.data(), client=_CLIENTS, name=st.sampled_from(NAMES))
     def report_what_was_read_in_a_longer_log(
         self, data: st.DataObject, client: int, name: str
     ) -> None:
         """This one was put back from a copy: the same id, and less than the client had read."""
-        fact = define(data.draw(st.sampled_from(CONTENTS[name])))
-        self._send(Sent(client, Bundle(LOG_ID, self.end + 1, (fact,))), "answered")
+        report = define(data.draw(st.sampled_from(CONTENTS[name])))
+        self._send(Sent(client, Bundle(LOG_ID, self.end + 1, (report,))), "answered")
 
     @precondition(lambda self: self.sent)
     @rule(data=st.data(), fate=_ARRIVED)
@@ -258,7 +258,7 @@ class TwoClientsMachine(RuleBasedStateMachine):
         accepted = [sent for sent in self.sent if sent.accepted]
         biased = data.draw(st.booleans())
         sent = data.draw(st.sampled_from(accepted if accepted and biased else self.sent))
-        names = {name_of(fact) for fact in sent.bundle.facts}
+        names = {name_of(report) for report in sent.bundle.reports}
         news = self.model.news(names, sent.bundle.read_up_to)
         if not sent.answered:
             self._reach("a repeat of a bundle that never arrived")
@@ -271,7 +271,7 @@ class TwoClientsMachine(RuleBasedStateMachine):
                 self._reach("a repeat after another client's change")
             if any(fact.content is None for fact in others):
                 self._reach("a repeat after another client's end")
-            if len(own) > len(sent.bundle.facts):
+            if len(own) > len(sent.bundle.reports):
                 self._reach("a repeat after its own client's change")
         self._arrives(sent, fate)
 
@@ -280,7 +280,7 @@ class TwoClientsMachine(RuleBasedStateMachine):
     def read_again(self, data: st.DataObject, fate: str) -> None:
         sent = self.refused.pop(data.draw(st.integers(0, len(self.refused) - 1)))
         read_up_to = max(self._read(data), sent.bundle.read_up_to)  # it may lag still
-        names = {name_of(fact) for fact in sent.bundle.facts}
+        names = {name_of(report) for report in sent.bundle.reports}
         news = [f for f in self.model.news(names, sent.bundle.read_up_to) if f.lsn <= read_up_to]
         if news:
             self._reach("left to a person")
@@ -288,7 +288,7 @@ class TwoClientsMachine(RuleBasedStateMachine):
             self._reach("left to a person after three tries")
         else:
             self._reach("a report again by itself")
-            again = Bundle(LOG_ID, read_up_to, sent.bundle.facts)
+            again = Bundle(LOG_ID, read_up_to, sent.bundle.reports)
             self._send(Sent(sent.client, again, sent.tries + 1), fate)
 
     # --- on the way, and there ---
@@ -303,7 +303,7 @@ class TwoClientsMachine(RuleBasedStateMachine):
     def _arrives(self, sent: Sent, fate: str) -> None:
         bundle = sent.bundle
         verdict = self.shard.judge(
-            *bundle.facts, read_up_to=bundle.read_up_to, log_id=bundle.log_id, end=self.end
+            *bundle.reports, read_up_to=bundle.read_up_to, log_id=bundle.log_id, end=self.end
         )
         refusals, answers = self.model.verdict(bundle, self.end)
         repeated, sent.answered = sent.accepted, True
@@ -337,23 +337,23 @@ class TwoClientsMachine(RuleBasedStateMachine):
         if verdict.written and verdict.known:
             self._reach("a bundle written in part")
         for place in verdict.known:
-            self._known(bundle.facts[place - 1])
+            self._known(bundle.reports[place - 1])
         sent.accepted = True
         self._write(sent, verdict)
 
-    def _known(self, fact: ReportedFact) -> None:
-        if fact.content in OTHER_SEMANTICS:
+    def _known(self, report: Bundle.Report) -> None:
+        if report.content in OTHER_SEMANTICS:
             self._reach("of semantics no longer implemented, no news")
-        kind = "a definition" if fact.kind is DEFINED else "a removal"
+        kind = "a definition" if report.kind is DEFINED else "a removal"
         self._reach(f"so already: {kind}")
 
     def _refusal(self, sent: Sent, place: int, code: int, lsn: int) -> None:
         if code == RefusalCode.ANOTHER_IN_FORCE:
-            if sent.bundle.facts[place - 1].replaces > self.end:
+            if sent.bundle.reports[place - 1].replaces > self.end:
                 self._reach("refused: a REPLACES beyond the end of the log")
             self._reach(f"refused: 15 with {'the LSN' if lsn else 'nothing'} in force")
         elif code == RefusalCode.INVALID_CONTENT:
-            sound = sent.bundle.facts[place - 1].content in OTHER_SEMANTICS
+            sound = sent.bundle.reports[place - 1].content in OTHER_SEMANTICS
             self._reach(f"refused: 16 {'after' if sound else 'before'} the rules")
         elif code == RefusalCode.ENDED_SINCE_READ:
             beyond = sent.bundle.read_up_to > self.end
@@ -366,7 +366,7 @@ class TwoClientsMachine(RuleBasedStateMachine):
     def _write(self, sent: Sent, verdict: entities.Judged) -> None:
         self.end += BEFORE_A_FACT
         for place, fact, cited in verdict.written:
-            lsn, asked = self.end, sent.bundle.facts[place - 1]
+            lsn, asked = self.end, sent.bundle.reports[place - 1]
             self.end += 40
             # Of the list of facts alone: its client knew all there is about the entity, for
             # it read so far or names the newest one.

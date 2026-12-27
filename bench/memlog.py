@@ -14,7 +14,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
-from gregoreo.facts.domain.bundle import BundleFact
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.ingest.application.ports import EventLog, Segment
 
@@ -54,13 +54,13 @@ class MemoryEventLog(EventLog[int]):
         return [Recorded(self._next(), event)]
 
     @override
-    def fits(self, facts: Sequence[tuple[BundleFact, tuple[int, ...]]]) -> int | None:
+    def fits(self, facts: Sequence[tuple[Bundle.Fact, tuple[int, ...]]]) -> int | None:
         return None  # no records, so all fit
 
     @override
     def append_bundle(
-        self, facts: Sequence[tuple[BundleFact, tuple[int, ...]]], at: int
-    ) -> list[Recorded[BundleFact]]:
+        self, facts: Sequence[tuple[Bundle.Fact, tuple[int, ...]]], at: int
+    ) -> list[Recorded[Bundle.Fact]]:
         return [Recorded(self._next(), event, context=cited) for event, cited in facts]
 
     @override

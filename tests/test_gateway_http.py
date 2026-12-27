@@ -164,7 +164,7 @@ NOTHING = [
     pytest.param(WRITE, _zstd(b""), ZSTD, id="empty-zstd-frame"),
     pytest.param(WRITE, struct.pack("<II", 0x184D2A50, 3) + b"abc", ZSTD, id="skippable-frame"),
     pytest.param(WRITE, encode_write_request([_host("a")]), SNAPPY, id="no-samples"),
-    # No sample, so no fact to refuse: labels are judged with their first one.
+    # No sample, so no report to refuse: labels are judged with their first one.
     pytest.param(
         WRITE, encode_write_request([TimeSeries((("a", "1"),), (), 0)]), SNAPPY, id="bad-labels"
     ),

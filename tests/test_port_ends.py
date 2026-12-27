@@ -226,9 +226,9 @@ def test_an_id_never_given_ends_the_stream_as_a_bad_body_does(path: Path) -> Non
         assert written(store) == [("a", 1, 1.0)]
 
 
-@pytest.mark.parametrize("facts", [(removed(),), ()], ids=["a removal", "no facts"])
+@pytest.mark.parametrize("sent", [(removed(),), ()], ids=["a removal", "no reports"])
 def test_a_bundle_ends_its_stream_while_the_store_takes_none(
-    path: Path, facts: tuple[bytes, ...]
+    path: Path, sent: tuple[bytes, ...]
 ) -> None:
     """Once `ingest` judges bundles this goes, and the exchanges of
     vectors/port/bundle_exchanges/, played against a served `ingest`, take its place."""
@@ -241,10 +241,10 @@ def test_a_bundle_ends_its_stream_while_the_store_takes_none(
         assert isinstance(ack, Acknowledged)
         assert (ack.up_to, written(store)) == (1, [("a", 1, 1.0)])
         before = files(medium)
-        client.sendall(framed(BUNDLE, bundled(*facts)))
+        client.sendall(framed(BUNDLE, bundled(*sent)))
         loop.settle()
         answer, ended = received(client)
-        # One frame: no acknowledgement of the bundle, so its fact stays open.
+        # One frame: no acknowledgement of the bundle, so its report stays open.
         assert (frames_of(answer), ended) == (
             [StreamEnded(EndCode.UNKNOWN_KIND, "a BUNDLE is not taken yet")],
             True,
@@ -558,7 +558,7 @@ def test_a_damaged_stream_ends_and_the_process_lives(
         assert len(acks) >= which, "a good frame before the damaged one was lost"
         assert (ended, loop.connections) == (True, 0)
         # What is written is what was acknowledged, no more.
-        facts = acks[-1].up_to if acks else 0
+        settled = acks[-1].up_to if acks else 0
         refused = sum(len(ack.refused) for ack in acks)
-        assert len(written(store)) - 2 <= facts - refused
+        assert len(written(store)) - 2 <= settled - refused
         assert loop.client().report(labelled(2**62, "z")).refused == ()

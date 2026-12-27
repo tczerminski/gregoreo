@@ -105,7 +105,7 @@ class IngestStream:
 
     class Stream:
         """One connection and all that holds only as long as it does: the ids, the count
-        of facts, the state told. Kept together so that a new stream cannot start with
+        of reports, the state told. Kept together so that a new stream cannot start with
         something of the last one: `ingest` may have restarted meanwhile with another
         scrapers' config, under which an old id is another series.
 
@@ -134,16 +134,16 @@ class IngestStream:
             self._max_known = max_known
             self._watch = watch  # the `IngestStream`'s, which outlives this stream
             self._clock = clock
-            self._reported = 0  # the number of the last fact settled
+            self._reported = 0  # the number of the last report settled
 
         def report(self, frame: Samples | LabelledSamples) -> Acknowledged | Unsettled | Blamed:
             """Send `frame` and read to its acknowledgement, taking in the state told
             before it and the ids told with it. After any other answer the stream is over.
             """
             if isinstance(frame, Samples):
-                facts, series = sum(len(block.values) for block in frame.blocks), 0
+                reports, series = sum(len(block.values) for block in frame.blocks), 0
             else:
-                facts, series = sum(len(one.samples) for one in frame.series), len(frame.series)
+                reports, series = sum(len(one.samples) for one in frame.series), len(frame.series)
             # After a send that failed, what `ingest` said before it closed is still there,
             # and may be the one word that keeps this frame from being sent for ever: that
             # it is to blame. So it is read all the same.
@@ -168,9 +168,9 @@ class IngestStream:
             if (
                 not whole
                 or self._owed is None
-                or heard.up_to != self._reported + facts
+                or heard.up_to != self._reported + reports
                 or len(heard.series) != series
-                or not all(1 <= refusal.place <= facts for refusal in heard.refused)
+                or not all(1 <= refusal.place <= reports for refusal in heard.refused)
             ):
                 return Unsettled("ingest acknowledged a frame it was not sent, or told no state")
             self._reported = heard.up_to
@@ -254,7 +254,7 @@ class IngestStream:
         return SomeRefused(tuple(reasons)) if reasons else Accepted()
 
     def state(self) -> StateOfIngest:
-        """How `ingest` is now, asked with a frame of no facts: it tells every change
+        """How `ingest` is now, asked with a frame of no reports: it tells every change
         before it acknowledges one. Options were what the last request brought (free, but
         as old as that request), a timer (a second thing to do for the one thread) or
         this. Cost: a round trip per question."""

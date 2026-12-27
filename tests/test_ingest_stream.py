@@ -62,7 +62,7 @@ from tests.gateway_peers import (
 from tests.port_client import socket_directory
 
 NONE_OWED = Owed.Summary(0, 0)
-# The answers to a BUNDLE, which the gateway never sends, for two facts settled up to 4.
+# The answers to a BUNDLE, which the gateway never sends, for two reports settled up to 4.
 ACCEPTED = bundle.Accepted(4, (900, 929))
 REFUSED = bundle.Refused(4, (bundle.BundleRefusal(1, 15, 1_200, "old"),))
 
@@ -294,7 +294,7 @@ def test_one_unsettled_request_is_enough_for_all_its_dropped_series() -> None:
 # --- the stream ends ---------------------------------------------------------------------
 
 BAD = BadFrame(EndCode.BAD_BODY, "a body that does not follow the page")
-# What can come in place of the acknowledgement of a frame of ids with facts 3 and 4.
+# What can come in place of the acknowledgement of a frame of ids with reports 3 and 4.
 ENDINGS = {
     "an end without a word": says(None),
     "an end after some news": says(Owed.Summary(1, 5), None),
@@ -332,7 +332,7 @@ def test_a_stream_that_ends_first_leaves_the_request_unsettled(ending: Answer) -
         says(delivery(3), Owed.Summary(1, 3), ack(2, (7, 0), (8, 0))),
         ending,
     )
-    # Nothing of the old stream is kept: neither the ids, nor the count of facts, nor
+    # Nothing of the old stream is kept: neither the ids, nor the count of reports, nor
     # the problem.
     second = Scripted(says(NONE_OWED, ack(2, (17, 0), (18, 0))), says(ack(4)), says(ack(4)))
     stream, connects = learnt(first, second)
@@ -397,12 +397,12 @@ def test_labels_that_did_not_go_out_whole_are_not_settled_and_give_no_ids() -> N
     assert sent(second) == [labelled(1, A)]
 
 
-def test_the_facts_of_every_frame_of_a_stream_are_counted() -> None:
+def test_the_reports_of_every_frame_of_a_stream_are_counted() -> None:
     # An acknowledgement that would fit a stream with this frame alone does not fit.
     first = knowing(says(ack(4)), says(ack(4)), says(ack(2)))
     stream, _ = learnt(first)
     assert stream.settle(at(2, A, B)) == Accepted()
-    stream.state()  # no facts, no numbers
+    stream.state()  # no reports, no numbers
     reason(stream.settle(at(3, A, B)))
     assert first.closed
 
@@ -545,7 +545,7 @@ def test_the_state_is_what_ingest_told_up_to_its_last_acknowledgement() -> None:
     assert stream.state() == Known((unknown,), Owed.Summary(4, 6), waited=0.0, overdue=False)
     assert stream.state() == Known((), NONE_OWED, waited=None, overdue=False)
     assert stream.state() == Known((), NONE_OWED, waited=None, overdue=False)
-    # Each question is a frame of no facts, so each answer is current.
+    # Each question is a frame of no reports, so each answer is current.
     assert [frame in (Samples(()), LabelledSamples(())) for frame in sent(end)] == [True] * 5
 
 
@@ -594,7 +594,7 @@ def test_the_state_says_whether_what_is_owed_is_overdue() -> None:
     [
         says(delivery(3), None),
         says(StreamEnded(1, "the version is unknown")),
-        says(StreamEnded(2, "unknown kind")),  # a frame of no facts is nobody's request
+        says(StreamEnded(2, "unknown kind")),  # a frame of no reports is nobody's request
         says(TimeoutError("10 s")),
         says(BAD),
         says(NONE_OWED, ack(1)),
