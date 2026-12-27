@@ -109,6 +109,7 @@ from gregoreo.query.application.chart import (
     Selector,
     SeriesAnswer,
     SeriesLog,
+    chart_series,
     episode_chart,
     lead_window,
 )
@@ -633,12 +634,27 @@ class LiveShard:
 
         return sample_places(evidence, _last)
 
-    def lead_in(self, evidence: EvidenceAnswer, chart: SeriesAnswer) -> list[Point]:
-        """The episode's series' samples just before its chart's window
-        (chart.py, `lead_window`): what the alert page's marble diagram reads
-        when its wait began before the chart does."""
+    def folded(self, evidence: EvidenceAnswer, chart: SeriesAnswer) -> list[Point]:
+        """The samples that the alert page's marble diagrams fold: the chart's, and those
+        just before its window (chart.py, `lead_window`), where the wait may have begun.
+        None written before the alert's definition: its check has not seen them
+        (docs/adr/0089), and folded they would begin a wait that nobody waited.
+
+        Before, by the log's order: a sample has its sender's clock and a definition the
+        store's. A segment is read for it, once for a definition and a series
+        (`last_sample`). Empty when the log can't say, and the page then draws no
+        diagram: one with samples that may not belong there could be wrong."""
+        definition = evidence["definition"]
+        if definition is None:
+            return []  # and nothing to fold them by
+        selector, _ = chart_series(evidence)
+        try:
+            before = self._series.last_sample(selector, definition["lsn"])
+        except LogMoved, LogRefused:
+            return []
         window = lead_window(evidence, chart)
-        return episode_chart(self._series, evidence, None, window, places={})["points"]
+        lead = episode_chart(self._series, evidence, None, window, places={})["points"]
+        return [p for p in (*lead, *chart["points"]) if before is None or p[0] > before]
 
     def newest(self) -> int | None:
         """The newest sample time the series log holds (None before any): the

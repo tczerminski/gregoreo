@@ -213,8 +213,8 @@ def diagrams(
     """The episode's marble diagrams, one per edge, each in a wide and a phone
     layout with its replay button; an empty state, with the reason, for an edge
     that can't be drawn (`_rule`, and the honesty guard below).
-    `points`: the series' samples ([t, value]) from before the edge's wait
-    (the chart's, read further back when its window starts inside the wait);
+    `points`: the series' samples ([t, value]) from before the edge's wait, none from
+    before the alert's definition (`LiveShard.folded`);
     `known`: the decisions of the episode's group (`decisions_of`), the
     episode's own added here; `unsent`: the LSNs of those not sent.
 

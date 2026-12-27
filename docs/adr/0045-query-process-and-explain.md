@@ -910,7 +910,9 @@ opening, the last one above it before a resolving), and a test holds the
 rows equal to the docs' engine over the series' every sample. The chart
 reaches back one debounce's span, which under a `Duration` debounce starts
 one sample into the wait; so the page reads one more window as long
-before it (`chart.lead_window`), and the chart's answer stays as it is. A
+before it (`chart.lead_window`), and the chart's answer stays as it is. No
+sample written before the alert's definition is folded, as its check has seen
+none of them (ADR 0089). A
 fold that still starts inside the wait would put the edge where the
 machine had not decided it yet (PEND where the audit says FIRING): such a
 diagram is not drawn, and the section says why (the honesty guard). A

@@ -210,7 +210,7 @@ def episode(answer: EvidenceAnswer) -> str:
         decisions = ", ".join(str(lsn) for lsn in blocked["decisions"])
         text = f"decisions at LSN {decisions} wait behind the failing delivery"
         lines.append(_field("blocked", text + _derived(blocked)))
-    lines.append("definitions")
+    lines.append("definition")
     lines.append(f"  {answer['identity']}  {judged}")
     lines.append("facts")
     lines += [_row(row) for row in answer["facts"]]

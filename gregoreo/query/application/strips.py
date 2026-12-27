@@ -142,7 +142,7 @@ def episode_strip(
     parts = [
         f'<svg class="strip" width="100%" height="{height}" role="group"'
         f' aria-labelledby="{ident}-title" font-size="{FONT}">',
-        f'<title id="{ident}-title">The episode by data time: versions, states, events</title>',
+        f'<title id="{ident}-title">The episode by data time: states, events</title>',
         # The hatches, for what is hatched: drawn at the page's size, never on
         # the plot (svg_parts.py, "A hatch keeps its angle").
         defs() if hatches else "",

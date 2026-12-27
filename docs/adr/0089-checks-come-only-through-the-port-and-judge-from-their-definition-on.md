@@ -94,6 +94,12 @@ it is: the end of one alert, closed by `defined check`, and perhaps another aler
 
 An alert whose definition the audit does not hold is shown with none, and the page says so. A definition counts as *defined again* only when its bytes are the same.
 
+The diagrams of an alert's page fold its samples again, and they take none that was written before
+the definition. Its check has seen none of them: folded, they would begin a wait that nobody waited.
+What was before is told by the order of the log, at the cost of one segment read for each definition and
+series shown. The option was the wall time of the definition against the samples' own: a sender's
+clock may be hours off.
+
 ### The formats lose the cause
 
 Audit format 7 and snapshot version 11 have no `check_defined` as a cause of an alert. It had the code 1. That

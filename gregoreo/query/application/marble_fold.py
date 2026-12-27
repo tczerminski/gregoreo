@@ -86,8 +86,8 @@ def fold(
     def _start() -> int:
         """The index of the last sample before the edge with a finite value on the
         side of the threshold that `phase` is on: where the fold's state is
-        known (the module docstring). 0 when there is none: the chart's first
-        sample, in the phase the series had when its data began (OK)."""
+        known (the module docstring). 0 when there is none: the first point, in the
+        phase that the series had when its data, or the check's definition, began (OK)."""
         above = phase is SeriesPhase.FIRING
         found = [
             i

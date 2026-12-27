@@ -99,7 +99,7 @@ def episode_page(
     decisions: Mapping[int, Decision] = {},
     unsent: Collection[int],
     newest: int | None = None,
-    lead: Sequence[Point] = (),
+    folded: Sequence[Point] | None = None,
     places: Mapping[int, int],
     stream: str | None = None,
 ) -> str:
@@ -111,9 +111,9 @@ def episode_page(
     (`LiveShard.AlertPage`), its other episodes' too, each marked so;
     `newest`, the newest sample time the log holds, where an
     open episode's chart ends (left out: the chart answer's own end, which
-    may reach past the log's newest sample, `fitted`); `lead`, the series'
-    samples before the chart's window (chart.py's `lead_window`), where a
-    diagram's wait may begin. Left out, a diagram that needs them is not
+    may reach past the log's newest sample, `fitted`); `folded`, the series'
+    samples that the diagrams fold (`LiveShard.folded`). Left out, the chart's;
+    a diagram whose wait began before them is then not
     drawn (marbles.py, the honesty guard). `places`: where the group's samples put the
     wall-time facts (placing.py, `sample_places`). `stream`: the stream position
     (an event id) as of the evidence, from which an open episode's page
@@ -294,7 +294,8 @@ def episode_page(
         # The marble diagrams stay full width, between the chart and the two
         # columns; under them, what happened beside what it was checked by.
         f'<section id="marbles"><h2>the check, sample by sample</h2>'
-        f"{diagrams(evidence, [*lead, *chart['points']], decisions, unsent)}</section>"
+        f"{diagrams(evidence, chart['points'] if folded is None else folded, decisions, unsent)}"
+        f"</section>"
         f'<div class="columns"><div class="column">{episode_timeline(evidence)}</div>'
         f'<div class="column">{judged(evidence)}</div></div></main>{listener}'
     )

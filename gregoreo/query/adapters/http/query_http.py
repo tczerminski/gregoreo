@@ -358,7 +358,7 @@ def respond(
                 decisions=decisions_of(page.check, key),
                 unsent=page.unsent,
                 newest=live.newest(),
-                lead=live.lead_in(page.evidence, chart),
+                folded=live.folded(page.evidence, chart),
                 places=places,
                 stream=event_id(page.position),
             )

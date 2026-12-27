@@ -147,7 +147,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Under a `Duration` debounce** the chart's answer reaches back only the
   debounce's span, which starts one sample into the wait: the page reads
   one more window as long before it (`chart.lead_window`,
-  `LiveShard.lead_in`) for the diagram, and the chart's answer stays as it
+  `LiveShard.folded`) for the diagram, and the chart's answer stays as it
   is. A fold that still starts inside the wait (the samples read begin
   after it) is not drawn at all: its edge would say PEND where the audit
   says firing, and the section says "no opening diagram" instead.
@@ -155,6 +155,20 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   for every page view.
 - **Where:** `fold` in `gregoreo/query/application/marble_fold.py`, `diagrams`
   (the honesty guard) in `gregoreo/query/application/marbles.py`.
+
+### An opening's diagram leaves out samples that its chart shows
+
+- **You might expect:** the diagram to begin a wait at the first sample over the threshold on the chart.
+- **What happens:** it folds only samples written after the alert's definition. With 0.85, 0.85
+  before a change to `threshold 0.8, debounce 3` and 0.86, 0.86, 0.86 after it, the wait counts the
+  last three. Before and after are told by the order of the log, since a sample has its sender's clock.
+  While the log can't be read no diagram is drawn.
+- **Why:** a check judges from its definition on (ADR
+  [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+  The chart shows a series, the diagram what the check made of it.
+- **Cost:** one segment read up to the definition, once for each definition and series.
+- **Where:** `LiveShard.folded` in `gregoreo/query/application/live_shard.py`,
+  `tests/test_diagram_after_a_definition.py`.
 
 ### A marble diagram may end at its edge
 

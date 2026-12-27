@@ -148,16 +148,15 @@ class LogInDoubt(LogRefused):
 
 @dataclass(frozen=True)
 class Selector:
-    """Which series a chart is of: exactly `labels` (a fact names them), or, with
+    """Which series to read: exactly `labels` (a fact names them), or, with
     `group`, every series a check would put in that group: `labels` is then
     the check's matcher, a subset of the series' labels, and the group's
     labels are equal, a label the series lacks reading as "" (Check.group).
 
-    Why a check's selection and not equality with matcher plus group: a
-    check matches by subset (Check.observes), so the series a
-    definition-opened alert is about usually carries labels neither names (job,
-    instance). Options were exact labels (a "no series" note for a series
-    that exists) or this, the check's own rule.
+    A chart is of exact labels (`series_window`). A group is for the place of a closing
+    (placing.py), which any of its series may have moved: a check matches by subset
+    (Check.observes), so they usually carry labels that neither the matcher nor the
+    group names (job, instance).
     """
 
     labels: Labels
@@ -261,7 +260,7 @@ def series_window(
     *,
     as_of_lsn: int | None = None,
 ) -> ChartAnswer:
-    """The samples of the series `series` names (exact labels, or a `Selector`),
+    """The samples of the series `series` names (exact labels, or a `Selector` of them),
     at `as_of_lsn` (`series_selected`), with start <= timestamp < end, read
     by the module's rule; never raises for what the log does. See the module
     docstring for the answer.
@@ -287,41 +286,18 @@ def series_window(
     # `found` and `note` passed: they vary per answer, and the loop rebinds
     # `found`; the selector, window and LSN are read from series_window's scope.
     def _answer(*, found: SeriesPass | None = None, note: str | None = None) -> ChartAnswer:
-        """The answer's one shape: every key, always. `series` is the series charted:
-        the one a selector selected, else exact labels as asked, else null. A
-        chart of no selector at all is `episode_chart`'s own (no read)."""
-
-        def _unselected(count: int) -> str:
-            """Why a selection charts nothing: no series, or several in one group."""
-            named = json.dumps(labels_object(selector.labels))
-            if selector.group is not None and count:
-                group = json.dumps(labels_object(selector.group))
-                return (
-                    f"the group {group} has {count} series of the check's matcher {named}, "
-                    "and no fact says which one decided"
-                )
-            at = "" if as_of_lsn is None else f" is defined at LSN {as_of_lsn}"
-            if selector.group is None:
-                return f"no series {named}{at} in the retained log"
-            group = json.dumps(labels_object(selector.group))
-            return (
-                f"no series of the check's matcher {named} in the group {group}{at}"
-                " in the retained log"
-            )
-
+        """The answer's one shape: every key, always."""
+        series = labels_object(selector.labels)
         points: list[Point] = []
         beyond = False
-        series: LabelsObject | None = None
-        if selector.group is None:
-            series = labels_object(selector.labels)
         if found is not None:
-            if len(found.matches) == 1:
-                series = labels_object(found.matches[0])
+            if found.matches:
                 points = [(t, number(value)) for t, value in found.points]
                 beyond = found.lost_up_to is not None and start <= found.lost_up_to
                 note = found.note
             else:
-                note = _unselected(len(found.matches))
+                at = "" if as_of_lsn is None else f" is defined at LSN {as_of_lsn}"
+                note = f"no series {json.dumps(series)}{at} in the retained log"
         return {
             "series": series,
             "start": start,
