@@ -8,6 +8,7 @@ tests/test_defined_checks.py, where a shard with 100,000 of them stands already.
 over random histories are in tests/test_two_clients_machine.py.
 """
 
+import hashlib
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
@@ -22,7 +23,7 @@ from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.port import RefusalCode
 from gregoreo.ingest.domain import defined_checks, entities
 from gregoreo.ingest.domain.defined_checks import DefinedChecks
-from gregoreo.ingest.domain.entities import Entities
+from gregoreo.ingest.domain.entities import Entities, IllegalFact
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.check_facts import (
     AT,
@@ -45,6 +46,8 @@ from tests.reported_kinds import (
     END,
     ENDED_ELSEWHERE,
     LOG_ID,
+    OF_ONE_IDENTITY,
+    ONE_IDENTITY,
     REMOVED,
     Entry,
     Shard,
@@ -189,6 +192,46 @@ def test_two_clients_that_replace_the_same_fact_are_not_both_written() -> None:
     assert isinstance(shard.judge(other), entities.Judged)
     shard.apply(defined(HOT_65, 900, 500))
     assert refused(shard.judge(other)) == [(1, ANOTHER_IN_FORCE, 900)]
+
+
+# --- two definitions of one identity ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("held", "other"), [OF_ONE_IDENTITY, OF_ONE_IDENTITY[::-1]])
+def test_another_definition_of_the_identity_in_force_is_refused(held: bytes, other: bytes) -> None:
+    """An identity is 64 bits of a hash, and a log that defines the one in force again is
+    refused as damaged. Written, this definition would leave a log that never opens again."""
+    assert held != other
+    assert {f"up@{hashlib.sha256(d).hexdigest()[:16]}" for d in (held, other)} == {ONE_IDENTITY}
+    shard = Shard(defined(held, 500))
+    assert refused(shard.judge(define(other, 500))) == [(1, INVALID_CONTENT, 0)]
+    # With its bundle, as for any other fault.
+    assert refused(shard.judge(define(NEW), define(other, 500))) == [(2, INVALID_CONTENT, 0)]
+    assert refused(shard.judge(define(other, 500), define(NEW))) == [(1, INVALID_CONTENT, 0)]
+    # It does not fit what is in force: that is said first.
+    for replaces in (0, 499, END + 1):
+        assert refused(shard.judge(define(other, replaces))) == [(1, ANOTHER_IN_FORCE, 500)]
+    # The bytes in force are no news, and a definition of another identity is one like any.
+    for replaces in (0, 500):
+        assert shard.judge(define(held, replaces)) == entities.Judged((), {1: 500})
+    assert isinstance(shard.judge(define(UP, 500)), entities.Judged)
+    # A log that has it all the same is still refused: closings and the audit go by identity.
+    with pytest.raises(IllegalFact):
+        shard.apply(defined(other, 900, 500))
+    assert shard.checks.in_force("up") == defined(held, 500)
+
+
+@pytest.mark.parametrize(("held", "other"), [OF_ONE_IDENTITY, OF_ONE_IDENTITY[::-1]])
+def test_the_identity_of_a_definition_no_longer_in_force_is_free(held: bytes, other: bytes) -> None:
+    """Only what is in force is compared: nothing else of the past is kept, and a definition
+    may come back after another one too."""
+    gone = Shard(defined(held, 500), removed(ONE_IDENTITY, 900, 500))
+    replaced = Shard(defined(held, 500), defined(UP, 900, 500))
+    for shard, cited in ((gone, ()), (replaced, (900,))):
+        verdict = shard.judge(define(other, *cited))
+        assert verdict == entities.Judged(((1, fact(other), cited),), {})
+        shard.apply(defined(other, 1200, *cited))
+        assert shard.checks.in_force("up") == defined(other, 1200, *cited)
 
 
 # --- a bundle of several reports ------------------------------------------------------------------

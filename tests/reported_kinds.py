@@ -116,6 +116,18 @@ REPLACED = defined(HOT_70, 1200, 500)
 ENDED = removed(HOT_60_IDENTITY, 1200, 500)
 OF_OTHER_SEMANTICS = HOT_65.replace(b'"semantics":1', b'"semantics":2')
 
+# Two definitions of `up`, both valid, whose SHA-256 begin with the same 16 hex digits: other
+# bytes and one identity. Found by a search, and written out here.
+ONE_IDENTITY = "up@9957071334c328b2"
+OF_ONE_IDENTITY = (
+    b'{"debounce":null,"matcher":{"__name__":"up"},"max_gap":null,"name":"up",'
+    b'"resolve_debounce":{"ms":1024921207645955404},"semantics":1,"threshold":0.3,'
+    b'"type":"threshold"}',
+    b'{"debounce":null,"matcher":{"__name__":"up"},"max_gap":null,"name":"up",'
+    b'"resolve_debounce":{"ms":1224037093595212579},"semantics":1,"threshold":0.6,'
+    b'"type":"threshold"}',
+)
+
 
 @dataclass(frozen=True)
 class Kind:

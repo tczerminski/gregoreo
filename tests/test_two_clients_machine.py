@@ -13,6 +13,10 @@ rule is for is asserted of the list alone, with no word of the rule: whoever wro
 knew every earlier one about its entity, and a bundle that was accepted once writes nothing
 when it comes again. From these two no change is undone by one who has not seen it, and no
 entity that ended comes back.
+
+Whatever passes is applied at the LSNs it would lie at, as a restart does: a fact that passes
+and that the lifecycle refuses would leave a log that does not open again. Two of the
+definitions have one identity.
 """
 
 from collections import Counter
@@ -37,7 +41,7 @@ from tests.check_facts import AT
 from tests.drawn_definitions import up_with
 from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
-from tests.reported_kinds import DEFINED, LOG_ID, Shard, define, refused, remove
+from tests.reported_kinds import DEFINED, LOG_ID, OF_ONE_IDENTITY, Shard, define, refused, remove
 
 NAMES = ("hot", "new", "up")
 CONTENTS = {
@@ -46,6 +50,7 @@ CONTENTS = {
     + [b'{"name":"%s","semantics":2}' % name.encode()]
     for name in NAMES
 }
+CONTENTS["up"][1:3] = OF_ONE_IDENTITY  # in place of two, so that they meet often
 NAME_OF = {content: name for name, contents in CONTENTS.items() for content in contents}
 OTHER_SEMANTICS = {contents[-1] for contents in CONTENTS.values()}
 NOTHING = b"{"  # names no entity
@@ -92,6 +97,7 @@ class Model:
             name, ends = name_of(report), report.kind is not DEFINED
             now = self.in_force(end).get(name or "")
             lsn = now.lsn if now else 0
+            twin = now is not None and {now.content, report.content} == set(OF_ONE_IDENTITY)
             code, said, answer = 0, 0, None
             if name is None or (ends and not report.replaces):
                 code = 16
@@ -107,7 +113,7 @@ class Model:
                 code, said = 15, lsn
             elif not now and bundle.read_up_to < self.newest_end():
                 code, said = 19, self.newest_end()
-            elif report.content in OTHER_SEMANTICS:
+            elif report.content in OTHER_SEMANTICS or twin:
                 code = 16
             if code:
                 refusals.append((place, code, said))
@@ -141,6 +147,7 @@ REACHED = {
     "refused: a REPLACES beyond the end of the log",
     "refused: 16 before the rules",
     "refused: 16 after the rules",
+    "refused: another definition of the identity in force",
     "refused: 17",
     "refused: 19 after an end",
     "refused: 19 beyond the end of the log",
@@ -353,7 +360,10 @@ class TwoClientsMachine(RuleBasedStateMachine):
                 self._reach("refused: a REPLACES beyond the end of the log")
             self._reach(f"refused: 15 with {'the LSN' if lsn else 'nothing'} in force")
         elif code == RefusalCode.INVALID_CONTENT:
-            sound = sent.bundle.reports[place - 1].content in OTHER_SEMANTICS
+            content = sent.bundle.reports[place - 1].content
+            if content in OF_ONE_IDENTITY:
+                self._reach("refused: another definition of the identity in force")
+            sound = content in OTHER_SEMANTICS or content in OF_ONE_IDENTITY
             self._reach(f"refused: 16 {'after' if sound else 'before'} the rules")
         elif code == RefusalCode.ENDED_SINCE_READ:
             beyond = sent.bundle.read_up_to > self.end

@@ -11,6 +11,7 @@ histories against a model are in tests/test_defined_checks_machine.py.
 The identities are those of tests/check_facts.py, worked out with `sha256sum`.
 """
 
+import functools
 import hashlib
 import re
 from collections.abc import Callable
@@ -44,7 +45,7 @@ from tests.check_facts import (
     UP_IDENTITY,
 )
 from tests.drawn_definitions import up_with
-from tests.reported_kinds import Shard, Verdict, define, remove
+from tests.reported_kinds import OF_ONE_IDENTITY, Shard, Verdict, define, remove
 from tests.reported_kinds import refused as refusals
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -330,6 +331,17 @@ def test_bytes_that_are_no_definition_are_refused(definition: bytes) -> None:
     assert refusals(judged(checks, define(definition, 100))) == [(1, INVALID_CONTENT, 0)]
     # A start asks for a whole config.
     refused(checks, InvalidDefinition, lambda: checks.changes({"up": definition}, AT))
+
+
+@pytest.mark.parametrize(("held", "other"), [OF_ONE_IDENTITY, OF_ONE_IDENTITY[::-1]])
+def test_a_config_s_other_definition_of_the_identity_in_force_is_refused(
+    held: bytes, other: bytes
+) -> None:
+    """Written, `apply` would refuse it at this start and at every later one."""
+    checks = after(defined(held, 100), defined(CPU_90, 200))
+    for wanted in ({"up": other}, {"up": other, "cpu_high": CPU_80}):
+        refused(checks, InvalidDefinition, functools.partial(checks.changes, wanted, AT))
+    assert checks.changes({"up": held, "cpu_high": CPU_90}, AT) == []
 
 
 @pytest.mark.parametrize("cited", [(), (100,)])
