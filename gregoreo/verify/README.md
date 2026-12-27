@@ -1,7 +1,8 @@
 # verify
 
 A read-only tool, not a process (ADR 0042, ADR 0065): `gregoreo verify`
-reads the whole retained log as a full-read start does and changes nothing.
+reads the whole retained log as a full-read start does, then its hot tail as the next start will, and
+changes nothing.
 A start reads only the hot tail; `verify` is the full check it skips.
 
 ## What it holds

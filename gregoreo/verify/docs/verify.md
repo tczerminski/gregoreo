@@ -3,7 +3,8 @@
 `verify_log` reads every retained segment of the log, in both forms (a
 `.seg` and a compacted `.col`), with the code that wrote it: a full read
 (`LogReader(full_read=True)`, the tests' oracle) under a read-only store.
-So it accepts exactly what a full-read start accepts.
+So it accepts what a full-read start accepts. Then it reads the log as a start does
+([below](#then-as-a-start-reads-it)).
 
 ## What is checked
 
@@ -20,12 +21,18 @@ So it accepts exactly what a full-read start accepts.
   start restores it by the check that the log defines. The sections of the snapshots
   between the oldest and the newest are framed by the codec and held by the chain hash.
 
-Known limit: a catalog that lost its last entries, those of a segment older
-than the hot tail, passes. The full read finds the definitions in the segments
-and takes the catalog for one that lags. `ingest` starts from the catalog alone
-there and exits 65, so after such a refusal a sound report does not clear the
-catalog (ADR [0075](../../../docs/adr/0075-a-log-reader-and-a-log-writer.md),
-"Known limits").
+## Then as a start reads it
+
+After a sound full read, the same pass reads the log once more as the next start will: the catalog and
+the hot tail, under a read-only store. So `verify` refuses what a start refuses. The two reads take their
+state from different places. A full read takes the first snapshot from the oldest segment. A start
+takes it from the hot tail, and asks that snapshot for the section of each check in force. What only
+this read refuses begins `as a start reads it: `, for example `as a start reads it: snapshot: segment
+1770's section of hot@d5917603778777ea: none, and no fact says the check is out`.
+
+This read is left out when a segment that the full read had opened is gone by its end. A retention that
+runs during the pass does that, and so does a compaction. The full read then stands alone, if a fact says why the
+segment went. To have both, run `verify` again.
 
 ## What it reports
 

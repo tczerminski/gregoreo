@@ -622,7 +622,8 @@ A start reads only the hot tail ([Local recovery](#local-recovery));
 force, which it reads from the log, included), each removal or redefinition of a check
 against the definition it cites, and
 each check's saved state in the newest snapshot (older snapshots' are
-framed by the codec and covered by the chain hash), and changes
+framed by the codec and covered by the chain hash). Then it reads the hot tail
+as the next start will, so that it calls no log sound that a start refuses. It changes
 nothing: no lock, no sync, no file created or deleted. Run it beside
 `ingest`, after a disk incident or a restore, or on a timer:
 

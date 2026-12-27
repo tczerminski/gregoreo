@@ -54,8 +54,9 @@ class VerifyReport:
 
 
 def verify_log(medium: Medium, *, retries: int = 3) -> VerifyReport:
-    """Read the whole retained log as a full-read start does, changing nothing;
-    WALCorrupted, naming the segment and the check, on any mismatch.
+    """Read the whole retained log as a full-read start does, then its hot tail as the next
+    start does, changing nothing; WALCorrupted, naming the segment and the check, on any
+    mismatch.
 
     `gregoreo verify` (docs/adr/0042, "`gregoreo verify`").
     A start reads the hot tail and checks every older segment by name, form
@@ -68,7 +69,15 @@ def verify_log(medium: Medium, *, retries: int = 3) -> VerifyReport:
     the checks that ended since. The others' of an older snapshot are framed by
     the codec and held by the chain hash. It is the
     full read (`LogReader(full_read=True)`, the tests' oracle) under a
-    read-only store, so it accepts exactly what a full-read start accepts.
+    read-only store, so it accepts what a full-read start accepts.
+
+    Then the read of a start, the catalog and the hot tail, under a read-only store too: so
+    no log is called sound that the next start refuses. The two reads take their state from
+    different places. A full one takes the first snapshot from the oldest segment, a start from
+    the hot tail's first, where it asks for the section of each check in force. Its refusal
+    begins `as a start reads it: `. Options were asking every snapshot of the full read for
+    what a start asks of its first (a copy of the rules, for snapshots that no start uses) or
+    this. Cost: a start more, small beside the full read.
 
     `medium`: a read-only `DiskMedium` in production, which writes nothing
     and takes no lock, so this runs beside `ingest`. The logs it opens are
@@ -160,10 +169,10 @@ def verify_log(medium: Medium, *, retries: int = 3) -> VerifyReport:
     # exit 2, where `ingest` refused the same directory as corrupted, so a
     # wrapper tolerating 2 for shards not created yet passed over the
     # worst loss there is) or this.
-    def _verify_pass() -> tuple[VerifyReport, dict[int, tuple[str, bool]]]:
-        """One full read under a read-only store: the report and the segments it read
+    def _read(*, full_read: bool) -> tuple[VerifyReport, dict[int, tuple[str, bool]]]:
+        """One read under a read-only store: the report and the segments it read
         whose file went since (LogReader.gone), or what refused it."""
-        log = LogReader(medium, full_read=True)
+        log = LogReader(medium, full_read=full_read)
         try:
             store = TimeSeriesStore(log)
             starts = log.replay_starts()
@@ -187,6 +196,18 @@ def verify_log(medium: Medium, *, retries: int = 3) -> VerifyReport:
             raise WALCorrupted(str(error)) from error
         finally:
             log.close()
+
+    def _verify_pass() -> tuple[VerifyReport, dict[int, tuple[str, bool]]]:
+        """The full read, then a start's: the report of the first, and the segments whose file
+        went. Of a log that moved under the first, the second is not made: the log it would
+        read is another one."""
+        report, gone = _read(full_read=True)
+        if not gone:
+            try:
+                _, gone = _read(full_read=False)
+            except WALCorrupted as error:
+                raise WALCorrupted(f"as a start reads it: {error}") from error
+        return report, gone
 
     if not medium.names():
         raise LogNotCreated("no log: the medium holds none of the log's files")

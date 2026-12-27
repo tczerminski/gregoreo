@@ -776,3 +776,11 @@ newest snapshot takes its section in the first snapshot, and runs to its end. No
 
 So `gregoreo verify` restores every section with no config. `--config` is gone, with `sections_restored` and
 the line `check sections checked at the codec level only`.
+
+`verify` accepted logs that a start refuses. A start takes the first snapshot from the hot tail, and
+refuses one that lacks the section of a check in force. A full read takes the first from the oldest
+segment, and never asks the one that the start asks. So a full read that lost no file is followed by a
+start's own read, in the same pass and under the same retry. A refusal found only there begins
+`as a start reads it: `. Options were asking every snapshot of the full read (a second copy of what a
+start asks, and refusals of snapshots that no start uses) or this. Cost: one start more for each
+`verify`.

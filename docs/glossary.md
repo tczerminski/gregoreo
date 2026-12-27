@@ -2565,7 +2565,8 @@ twice. Not *refused*, and not *blamed*. → [ADR 0080](adr/0080-the-gateway.md)
 
 **Verify (`gregoreo verify`, `verify_log`, `VerifyReport`).** The full check
 a local start skips: `python -m gregoreo verify --data DIR`
-reads every retained segment as a full read, read-only, beside `ingest`.
+reads every retained segment as a full read, then the hot tail as a *local start* does, read-only,
+beside `ingest`.
 Its code is the read-only tool `gregoreo/verify/`.
 `verify_log(medium)` returns `VerifyReport(segments, start, end, …)` or raises `WALCorrupted` naming the segment and the
 check. A segment that goes after the pass opened it (`LogReader.gone`) is
