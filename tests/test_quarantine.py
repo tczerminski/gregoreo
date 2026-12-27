@@ -59,6 +59,7 @@ from tests.delivering import Receiver, delivering
 from tests.drawn_types import rule
 from tests.faults import for_each_failure
 from tests.stores import (
+    append_reported,
     events_from,
     forge_snapshots,
     locked_reader,
@@ -1195,9 +1196,9 @@ def test_the_removal_of_one_version_does_not_end_the_quarantine_of_another() -> 
     with contextlib.closing(LogWriter(medium, _SEGMENT)) as log:
         list(log.recover()[1])
         log.finish_recovery()
-        [defined] = log.append(other)
+        defined = append_reported(log, other)
         log.append(CheckQuarantined(Flaky().identity, failed, None, error, 2))
-        log.append(CheckRemoved("flaky", other.version, 3), (defined.lsn,))
+        append_reported(log, CheckRemoved("flaky", other.version, 3), defined.lsn)
     store = _memory_store([Flaky()], medium=medium)
     assert [q.lsn for q in store.quarantined] == [failed]
     assert [p.subject for p in store.problems()] == [Flaky().identity]

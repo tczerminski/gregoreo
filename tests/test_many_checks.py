@@ -21,11 +21,13 @@ from tests.stores import open_test_store
 
 AT = 1_765_000_000_000
 SMALL, LARGE = 500, 2_000
-# Of a record: 17 bytes of header, 1 of signature, 8 of time and 2 of length, then the
-# definition. Of a removal: the header, the signature, the distance to the definition, the
-# time, and the name and the version with their lengths.
-DEFINED = 17 + 1 + 8 + 2
-REMOVED = 17 + 1 + 8 + 8 + (2 + 5) + (2 + 16)
+# A record of one fact: 17 bytes of header, 8 of time and 4 of count, then the fact: 1 of
+# kind and 1 of signature. Of a definition 2 of length and the definition; of one that
+# replaces another the distance to that one too. Of a removal the distance to the
+# definition, and the name and the version with their lengths.
+DEFINED = 17 + 12 + 2 + 2
+REDEFINED = DEFINED + 8
+REMOVED = 17 + 12 + 2 + 8 + (2 + 5) + (2 + 16)
 
 
 def _checks(count: int, threshold: float) -> list[Check]:
@@ -65,7 +67,7 @@ def test_a_start_writes_bytes_in_proportion_to_the_facts() -> None:
     small, large = _lapse(SMALL), _lapse(LARGE)
     for count, grown in ((SMALL, small), (LARGE, large)):
         facts = [count, 0, count, 1, 1, count - 1]
-        sizes = [DEFINED + definition] * 4 + [REMOVED] * 2
+        sizes = [DEFINED + definition] * 2 + [REDEFINED + definition] * 2 + [REMOVED] * 2
         assert [log for log, _ in grown] == [n * size for n, size in zip(facts, sizes, strict=True)]
     # One check among the many costs what it costs among the few, in the audit too.
     assert small[3:5] == large[3:5]

@@ -911,7 +911,7 @@ def test_a_quarantine_s_second_fact_failing_earlier_is_valid() -> None:
         (_n(1, _problem(20, _q(), payload=b"\x00" * 16 + b"\x02")), "quarantine cause flag"),
         # A closing fact never opens a problem; nor does any other record.
         (_n(1, _problem(20, _q(), rtype=RecordType.DELIVERY_RESTORED)), "unknown problem"),
-        (_n(1, _problem(20, _q(), rtype=RecordType.CHECK_REMOVED)), "unknown problem"),
+        (_n(1, _problem(20, _q(), rtype=RecordType.EVENTS)), "unknown problem"),
         (_n(2, _problem(30, _q("b@1"))), "truncated"),
         (_n(2, _problem(30, _q("b@1")), _problem(20, _q())), "problems not sorted"),
         (_n(2, _problem(20, _q("b@1")), _problem(20, _q())), "problems not sorted"),

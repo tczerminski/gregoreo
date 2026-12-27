@@ -1,9 +1,11 @@
 # A shard written by another revision
 
-`data/` and `config/` were written on 2026-12-26 by the processes of c19f98bd. Its `deliver` found no room for its first
-line and ended, and nobody started it again. So four notifications are owed and the delivery problem is open. Each format
-is there: the WAL with its snapshots (version 9), three `.col` files (1), the catalog and the audit (5). The check's
-definition is a fact of the log, and in the snapshots.
+`config/` was written on 2026-12-26. `data/` was written on 2026-12-27 by a trial of the BUNDLE record (type 31), made to
+prove its tests and in no commit: the first directory with that record, not written by the code that reads it here. The
+one before it, of c19f98bd, had the definition in a record of type 29, which is refused now. Its `deliver` found no room
+for its first line and ended, and nobody started it again. So four notifications are owed and the delivery problem is
+open. Each format is there: the WAL with its snapshots (version 9), three `.col` files (1), the catalog and the audit
+(5). The check's definition is a fact of the log, and in the snapshots.
 
 `tests/test_directory_of_the_release_before.py` serves a copy of it. When a format's version is raised, that test fails
 on purpose, as no reader of an older one is kept (ADR 0042). Then replace `data/` by one that the first revision with the

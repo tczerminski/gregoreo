@@ -208,6 +208,14 @@ def memory_events(medium: MemoryMedium) -> list[Recorded[DomainEvent]]:
     return _events(medium.crash())
 
 
+def append_reported[E: (CheckDefined, CheckRemoved)](log: Log, fact: E, *cited: int) -> Recorded[E]:
+    """Write a check's definition or removal, with the LSN it cites if any, in a record of
+    its own."""
+    [entry] = log.append_bundle([(fact, cited)], fact.at)
+    assert holds(entry, type(fact))
+    return entry
+
+
 def spy[**P, R](real: Callable[P, R], note: Callable[P, object]) -> Callable[P, R]:
     """`real`, telling `note` of each call first (with the same arguments)."""
 
@@ -444,11 +452,14 @@ class FullReplay:
             DeliveryFailed,
             DeliveryRestored,
             SegmentCompacted,
-            CheckDefined,
-            CheckRemoved,
         )
-    ](self, event: E, context: tuple[int, ...] = ()) -> list[Recorded[E]]:
-        return self.log.append(event, context=context)
+    ](self, event: E) -> list[Recorded[E]]:
+        return self.log.append(event)
+
+    def append_bundle(
+        self, facts: Sequence[tuple[CheckDefined | CheckRemoved, tuple[int, ...]]], at: int
+    ) -> list[Recorded[CheckDefined | CheckRemoved]]:
+        return self.log.append_bundle(facts, at)
 
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
         return self.log.roll(snapshot)

@@ -95,13 +95,13 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import audit_entries as ae
 from tests import restart_tools
 from tests.audit_entries import delivered, delivery
-from tests.check_defined_bytes import entry_of, payload_of
+from tests.bundle_bytes import entry_of, stored_of
 from tests.check_facts import AT, OTHER_SEMANTICS, UP, UP_DEFINED, UP_REMOVED_ENTRY
 from tests.definitions_kept import Kept
 from tests.delivering import report_all
 from tests.drawn_definitions import up_with
 from tests.faults import for_each_failure
-from tests.stores import definitions, events_from, forget, log_of, whole_records
+from tests.stores import append_reported, definitions, events_from, forget, log_of, whole_records
 from tests.test_drop_series import host, store_on
 from tests.test_event_log import FAILED, QUARANTINED, RESTORED
 from tests.test_retention import Clock
@@ -2090,7 +2090,7 @@ def _log_with_definitions() -> tuple[MemoryMedium, list[Recorded[DomainEvent]]]:
     log.finish_recovery()
     recorded: list[Recorded[DomainEvent]] = []
     for definition in (UP, OTHER_SEMANTICS):
-        [one] = log.append(CheckDefined.of(definition, AT))
+        one = append_reported(log, CheckDefined.of(definition, AT), *(r.lsn for r in recorded))
         log.audit([Audited(one.lsn, one.event)])
         recorded.append(one)
     log.close()
@@ -2109,7 +2109,7 @@ def test_a_log_holding_definitions_recovers_with_their_audit_entries() -> None:
         assert all(isinstance(entry, CheckDefinedEntry) for entry in entries)
         assert [(entry.lsn, encode_body(entry)) for entry in entries] == [
             (recorded[0].lsn, UP_DEFINED),
-            (recorded[1].lsn, payload_of(OTHER_SEMANTICS)),
+            (recorded[1].lsn, stored_of(OTHER_SEMANTICS)),
         ]
         assert again.audited_to() == recorded[-1].lsn
     finally:
@@ -2121,7 +2121,7 @@ def test_an_audit_with_a_definition_of_no_semantics_refuses_the_start() -> None:
     m, recorded = _log_with_definitions()
     entries = m.content(AUDIT)
     last = whole_records(m, AUDIT)[-1]
-    body = payload_of(up_with(semantics=b"0"))
+    body = stored_of(up_with(semantics=b"0"))
     entries[-1] = (last[0], RecordType.AUDIT, b"\0" + entry_of(recorded[1].lsn, body))
     m.replace(AUDIT, entries)
     restart_tools.refuses(m, "semantics", checks=[])

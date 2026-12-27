@@ -33,6 +33,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
+from tests.bundle_bytes import FIRST
 from tests.check_facts import (
     AT,
     CPU_80,
@@ -44,15 +45,15 @@ from tests.check_facts import (
     UP,
     UP_IDENTITY,
 )
-from tests.definitions_kept import Kept, cpu, up
+from tests.definitions_kept import Kept, as_held, cpu, up
 from tests.medium_tools import files, segment_start, segments, snapshot_of
-from tests.stores import holds, open_disk_store, open_test_store, quarantined_check
+from tests.stores import append_reported, holds, open_disk_store, open_test_store, quarantined_check
 from tests.test_retention import Clock
 
-# A record's header is 17 bytes, and before the definition there are 11: `UP` has 145 bytes,
-# each of the other two 156.
-UP_RECORD = 17 + 11 + 145
-CPU_RECORD = 17 + 11 + 156
+# A record's header is 17 bytes, and before its one definition there are 16: `UP` has 145
+# bytes, each of the other two 156. One that replaces another has a distance of 8 more.
+UP_RECORD = 17 + 16 + 145
+CPU_RECORD = 17 + 16 + 156
 
 SERIES = {"__name__": "up", "job": "node"}
 
@@ -92,7 +93,7 @@ def test_a_first_start_writes_the_definition_and_nothing_else(tmp_path: Path) ->
     defined = CheckDefined.of(UP, AT)
     assert _events(kept.events) == [defined]
     lsn = kept.facts[0].lsn
-    assert end == lsn + UP_RECORD
+    assert end == lsn - FIRST + UP_RECORD
     assert kept.audit == [CheckDefinedEntry(lsn, defined)]
 
 
@@ -116,12 +117,13 @@ def test_a_changed_check_is_defined_again_and_the_old_definition_stays_in_the_au
     assert _events(kept.facts) == [first, second]
     a, b = (entry.lsn for entry in kept.facts)
     assert b == a + CPU_RECORD
+    assert [entry.context for entry in kept.facts] == [(), (a,)]
     assert kept.audit == [
         CheckDefinedEntry(a, first),
         CheckDefinedEntry(b, second),
         CheckRemovedEntry(b, "cpu_high", CPU_90_IDENTITY.partition("@")[2], AT + 1),
     ]
-    assert in_force == {"cpu_high": kept.facts[1]}
+    assert in_force == {"cpu_high": as_held(kept.facts[1])}
 
 
 def test_a_removed_check_is_told_once_and_cites_its_definition(tmp_path: Path) -> None:
@@ -405,7 +407,7 @@ def _write(medium: Medium, *events: Any) -> None:
         list(log.recover()[1])
         log.finish_recovery()
         for event in events:
-            [entry] = log.append(event)
+            entry = append_reported(log, event)
             log.audit([Audited(entry.lsn, entry.event)])
     finally:
         log.close()
@@ -436,7 +438,7 @@ def test_a_definition_of_another_semantics_does_not_stand_for_the_check_of_the_c
         in_force = store.snapshot(1 << 40).definitions
     kept = Kept.of(medium)
     assert _events(kept.facts)[1:] == [CheckDefined.of(UP, AT + 1)]
-    assert in_force == {"up": kept.facts[1]}
+    assert in_force == {"up": as_held(kept.facts[1])}
     assert kept.audited[0] == (kept.facts[0].lsn, CheckDefined.of(OTHER_SEMANTICS, AT))
 
 
@@ -473,7 +475,7 @@ def test_a_snapshot_with_a_definition_of_another_semantics_gives_way_to_the_chec
     [defined] = kept.facts[1:]
     assert isinstance(defined.event, CheckDefined)
     assert defined.event.definition == UP
-    assert in_force == {"up": defined}
+    assert in_force == {"up": as_held(defined)}
     assert snapshot_of(medium, segments(medium)[-1]).definitions == in_force
 
 
@@ -546,7 +548,7 @@ def test_a_restart_takes_each_definition_from_one_place(*, changed: bool) -> Non
         live = store.snapshot(1 << 40)
     facts = Kept.of(medium).facts
     # By hand: `cpu_high`, `up`, and after the change `cpu_high`.
-    assert live.definitions == {"cpu_high": facts[2 if changed else 0], "up": facts[1]}
+    assert live.definitions == {"cpu_high": as_held(facts[2 if changed else 0]), "up": facts[1]}
     before = files(medium)
     with _start(medium, *checks, at=clock, segment_size=128) as store:
         assert store.snapshot(1 << 40) == live

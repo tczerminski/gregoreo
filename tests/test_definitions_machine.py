@@ -128,7 +128,13 @@ class HeldDefinitionsMachine(RuleBasedStateMachine):
                 (CheckRemoved(name, version_of(self.model[name][0]), now), (self.model[name][1],))
                 for name in gone
             ),
-            *((CheckDefined.of(wanted[name], now), ()) for name in came),
+            *(
+                (
+                    CheckDefined.of(wanted[name], now),
+                    tuple(self.model[name][1:]) if name in self.model else (),
+                )
+                for name in came
+            ),
         ]
         # The audit had all but what a crash came before; each fact is in it once.
         assert after.audited[: len(audited)] == audited

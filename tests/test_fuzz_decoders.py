@@ -21,7 +21,7 @@ import zlib
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from compression import zstd
 from email.message import Message
-from typing import Any, Protocol, override
+from typing import Any, NamedTuple, Protocol, override
 
 import pytest
 import zstandard
@@ -84,7 +84,7 @@ from gregoreo.facts.domain.checks import (
     SeriesPhaseChanged,
     SeriesState,
 )
-from gregoreo.facts.domain.checks.definition import CheckDefined
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
@@ -175,9 +175,7 @@ from gregoreo.query.adapters.cli.explain_cli import parse_group
 from gregoreo.query.adapters.http.query_http import Stream, respond
 from gregoreo.query.application.live_shard import LiveShard, event_id, parse_event_id
 from gregoreo.query.domain.episodes import group_key
-from tests import check_defined_bytes as check_bytes
-from tests import check_removed_bytes as removed_bytes
-from tests import definitions_section, gateway_serving
+from tests import bundle_bytes, definitions_section, gateway_serving
 from tests import port_deliveries as reports
 from tests.delivered_bytes import delivery_bytes, payload_of, text
 from tests.drawn_definitions import FAULTS, SOUND, hostile_definitions, written
@@ -238,6 +236,26 @@ def _encode(events: Sequence[DomainEvent]) -> bytes:
     return encode_events(events).data
 
 
+def _bundle_as_told(lsn: int, payload: bytes, found: list[Recorded[Any]]) -> None:
+    """A BUNDLE record's facts are what the judge reads in it, and encode back to it."""
+    from gregoreo.facts.infrastructure.bundle_codec import encode_bundle
+
+    told = bundle_bytes.told_by(lsn, payload)
+    assert told is not None
+    at, facts = told
+    assert found == [
+        Recorded(
+            fact.lsn,
+            CheckDefined.of(fact.content, at)
+            if isinstance(fact.content, bytes)
+            else CheckRemoved(*fact.content, at),
+            context=fact.cited,
+        )
+        for fact in facts
+    ]
+    assert encode_bundle(lsn, at, [(entry.event, entry.context) for entry in found]) == payload
+
+
 def _decodes_exactly_or_refuses(payload: bytes, rtype: int) -> None:
     try:
         recorded = list(decode_record(_LSN, rtype, payload))
@@ -245,10 +263,8 @@ def _decodes_exactly_or_refuses(payload: bytes, rtype: int) -> None:
         return
     # Decoding is exact: what came out encodes back to the same bytes, and
     # every event's LSN points inside the record it came from.
-    if rtype == removed_bytes.CHECK_REMOVED:  # its cause is no part of the event
-        told = removed_bytes.told_by(payload)
-        assert told is not None
-        assert [r.context for r in recorded] == [(_LSN - told.back,)]
+    if rtype == bundle_bytes.BUNDLE:  # with the causes, which are no part of the events
+        _bundle_as_told(_LSN, payload, recorded)
     else:
         assert _encode([r.event for r in recorded]) == payload
     assert all(_LSN <= r.lsn < _LSN + HEADER_SIZE + max(len(payload), 1) for r in recorded)
@@ -2002,7 +2018,7 @@ def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, int]:
         st.lists(st.integers(0, lsn - 1), min_size=len(stored), max_size=len(stored), unique=True)
     )
     entries = [
-        (at, check_bytes.payload_of(one, draw(_I64))) for at, one in zip(lsns, stored, strict=True)
+        (at, bundle_bytes.stored_of(one, draw(_I64))) for at, one in zip(lsns, stored, strict=True)
     ]
     at = draw(st.integers(0, max(0, len(entries) - 1)))
     match how:
@@ -2014,13 +2030,13 @@ def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, int]:
             # Of the name before it, a record of its own: only one can be in force.
             other = json.dumps(json.loads(stored[at]) | {"semantics": 7}, separators=(",", ":"))
             free = next(one for one in itertools.count() if one not in lsns)
-            entries.insert(at + 1, (free, check_bytes.payload_of(other.encode(), 0)))
+            entries.insert(at + 1, (free, bundle_bytes.stored_of(other.encode(), 0)))
         case "two at one LSN":
             entries[at] = (entries[at - 1][0], entries[at][1])
         case "too late":
             entries[at] = (draw(st.sampled_from([lsn, lsn + 1, 2**64 - 1])), entries[at][1])
         case "a payload's own":
-            entries[at] = (entries[at][0], draw(_check_defined_payloads())[1])
+            entries[at] = (entries[at][0], draw(_stored_definitions())[1])
         case _:
             pass
     items = [definitions_section.item(*entry) for entry in entries]
@@ -4119,17 +4135,22 @@ _STORED = st.one_of(
 
 
 @given(_STORED, _I64, _U64)
-def test_a_check_defined_decodes_to_what_was_encoded(definition: bytes, at: int, lsn: int) -> None:
+def test_a_stored_definition_decodes_to_what_was_encoded(
+    definition: bytes, at: int, lsn: int
+) -> None:
     from gregoreo.facts.domain.audit import CheckDefinedEntry
-    from gregoreo.facts.infrastructure.check_fact_codec import encode_check_defined
+    from gregoreo.facts.infrastructure.check_fact_codec import (
+        decode_check_defined,
+        encode_check_defined,
+    )
 
     fact = CheckDefined.of(definition, at)
     payload = encode_check_defined(fact)
-    assert payload == check_bytes.payload_of(definition, at)
-    assert [r.event for r in decode_record(_LSN, RecordType.CHECK_DEFINED, payload)] == [fact]
+    assert payload == bundle_bytes.stored_of(definition, at)
+    assert decode_check_defined(payload) == fact
     entry = CheckDefinedEntry(lsn, fact)
-    assert encode_write([entry]) == check_bytes.entry_of(lsn, payload)
-    assert decode_write(check_bytes.entry_of(lsn, payload)) == [entry]
+    assert encode_write([entry]) == bundle_bytes.entry_of(lsn, payload)
+    assert decode_write(bundle_bytes.entry_of(lsn, payload)) == [entry]
 
 
 @given(st.data())
@@ -4146,9 +4167,9 @@ def test_a_valid_audit_write_with_definitions_round_trips(data: st.DataObject) -
 
 
 @st.composite
-def _check_defined_payloads(draw: st.DrawFn) -> tuple[str, bytes]:
-    """What was done, and a CHECK_DEFINED payload after it: a definition with a fault of
-    its own under a right LENGTH, or a sound one in a payload that is broken."""
+def _stored_definitions(draw: st.DrawFn) -> tuple[str, bytes]:
+    """What was done, and a stored definition after it: a definition with a fault of
+    its own under a right LENGTH, or a sound one in stored bytes that are broken."""
     how = draw(
         st.sampled_from(
             [
@@ -4173,15 +4194,15 @@ def _check_defined_payloads(draw: st.DrawFn) -> tuple[str, bytes]:
         ordered = sorted(members.items())
         definition = written(ordered) if fault == "none" else FAULTS[fault](draw, ordered)
         how = f"other semantics: {fault}"
-        return how, check_bytes.payload_of(definition[:65_535], draw(_I64))
+        return how, bundle_bytes.stored_of(definition[:65_535], draw(_I64))
     fault, definition = draw(hostile_definitions())
     if how == "the definition's own" and len(definition) < 65_536:
-        return f"the definition's own: {fault}", check_bytes.payload_of(definition, draw(_I64))
-    data = bytearray(check_bytes.payload_of(sound := written(draw(SOUND).members()), draw(_I64)))
+        return f"the definition's own: {fault}", bundle_bytes.stored_of(definition, draw(_I64))
+    data = bytearray(bundle_bytes.stored_of(sound := written(draw(SOUND).members()), draw(_I64)))
     match how:
         case "length":
             off = draw(st.sampled_from([-256, -1, 1, 256]) | st.integers(-(2**16), 2**16))
-            return how, check_bytes.payload_of(sound, length=(len(sound) + off) % 65_536)
+            return how, bundle_bytes.stored_of(sound, length=(len(sound) + off) % 65_536)
         case "signature":
             data[0] = draw(st.integers(1, 255))
         case "cut":
@@ -4195,8 +4216,8 @@ def _check_defined_payloads(draw: st.DrawFn) -> tuple[str, bytes]:
 
 
 @settings(max_examples=examples(500))
-@given(_check_defined_payloads())
-def test_any_bytes_as_a_check_defined_decode_exactly_or_are_corruption(
+@given(_stored_definitions())
+def test_any_bytes_as_a_stored_definition_decode_exactly_or_are_corruption(
     drawn: tuple[str, bytes],
 ) -> None:
     from gregoreo.facts.domain.audit import CheckDefinedEntry
@@ -4206,91 +4227,164 @@ def test_any_bytes_as_a_check_defined_decode_exactly_or_are_corruption(
     )
 
     how, payload = drawn
-    told = check_bytes.told_by(payload)
-    event(f"a CHECK_DEFINED payload, {how}: {'refused' if told is None else 'read'}")
+    told = bundle_bytes.told_by_stored(payload)
+    event(f"a stored definition, {how}: {'refused' if told is None else 'read'}")
     if told is None:
         with pytest.raises(WALCorrupted):
             decode_check_defined(payload)
         with pytest.raises(WALCorrupted):
-            list(decode_record(_LSN, RecordType.CHECK_DEFINED, payload))
-        with pytest.raises(WALCorrupted):
-            decode_write(check_bytes.entry_of(_LSN, payload))
+            decode_write(bundle_bytes.entry_of(_LSN, payload))
         return
     fact = decode_check_defined(payload)
     assert (fact.at, fact.definition) == told
     assert encode_check_defined(fact) == payload
-    assert [r.event for r in decode_record(_LSN, RecordType.CHECK_DEFINED, payload)] == [fact]
-    assert decode_write(check_bytes.entry_of(_LSN, payload)) == [CheckDefinedEntry(_LSN, fact)]
+    assert decode_write(bundle_bytes.entry_of(_LSN, payload)) == [CheckDefinedEntry(_LSN, fact)]
 
 
-# --- a check's removal, and the cause it names -----------------------------------------
+# --- the record of a bundle, and the causes its facts name -------------------------------
 
 _BACKS = st.sampled_from([1, 2, 255, 256, 2**32, 2**63, 2**64 - 1]) | st.integers(1, 2**64 - 1)
+_LEAST = b'{"name":"a","semantics":2}'
 
 
-@given(_TEXT, _TEXT, _I64, _BACKS)
-def test_a_check_removed_decodes_to_what_was_encoded(
-    check: str, version: str, at: int, back: int
-) -> None:
-    from gregoreo.facts.domain.checks.definition import CheckRemoved
-    from gregoreo.facts.infrastructure.check_fact_codec import (
-        decode_check_removed,
-        encode_check_removed,
-    )
+class _DrawnFact(NamedTuple):
+    definition: bytes | None  # None: a removal
+    check: str
+    version: str
+    back: tuple[int, ...]
 
-    fact = CheckRemoved(check, version, at)
-    payload = encode_check_removed(fact, back)
-    assert payload == removed_bytes.payload_of(back, check, version, at)
-    assert decode_check_removed(payload) == (fact, back)
+    def written(self) -> bytes:
+        if self.definition is not None:
+            return bundle_bytes.definition_of(self.definition, *self.back)
+        return bundle_bytes.removal_of(*self.back, check=self.check, version=self.version)
 
 
 @st.composite
-def _check_removed_payloads(draw: st.DrawFn) -> tuple[str, int, bytes]:
-    """What was done, the LSN of the record, and a CHECK_REMOVED payload after it."""
-    how = draw(
-        st.sampled_from(
-            [
-                "none",
-                "a distance of 0",
-                "a distance past the log's start",
-                "signature",
-                "a role too few",
-                "a role too many",
-                "length",
-                "no UTF-8",
-                "cut",
-                "bytes after",
-                "flip",
-                "random",
-            ]
+def _drawn_facts(draw: st.DrawFn, backs: st.SearchStrategy[int]) -> _DrawnFact:
+    if draw(st.booleans()):
+        return _DrawnFact(None, draw(_TEXT), draw(_TEXT), (draw(backs),))
+    back = (draw(backs),) if draw(st.booleans()) else ()
+    return _DrawnFact(draw(st.just(_LEAST) | _STORED), "", "", back)
+
+
+@given(st.lists(_drawn_facts(_BACKS), min_size=1, max_size=5), _I64)
+def test_a_bundle_record_decodes_to_what_was_encoded(drawn: list[_DrawnFact], at: int) -> None:
+    from gregoreo.facts.infrastructure.bundle_codec import encode_bundle
+
+    lsn = 2**64  # so that every distance a u64 holds is one into the log
+    written = [one.written() for one in drawn]
+    facts, own = [], lsn + bundle_bytes.FIRST
+    for one, raw in zip(drawn, written, strict=True):
+        fact = (
+            CheckRemoved(one.check, one.version, at)
+            if one.definition is None
+            else CheckDefined.of(one.definition, at)
         )
-    )
-    lsn = draw(st.sampled_from([0, 1, _LSN, 2**63]) | st.integers(0, 2**63))
+        facts.append((own, fact, tuple(own - back for back in one.back)))
+        own += len(raw)
+    payload = bundle_bytes.payload_of(*written, at=at)
+    assert encode_bundle(lsn, at, [(fact, cited) for _, fact, cited in facts]) == payload
+    assert list(decode_record(lsn, RecordType.BUNDLE, payload)) == [
+        Recorded(own, fact, context=cited) for own, fact, cited in facts
+    ]
+
+
+_FAULTS_OF_A_BUNDLE = [
+    "no fact",
+    "the greatest count",
+    "a count one over",
+    "a count one under",
+    "kind",
+    "signature",
+    "a role too few",
+    "a role too many",
+    "a distance of 0",
+    "a distance past the log's start",
+    "a distance of 2^63",
+    "a distance of 2^64 - 1",
+    "a length of 65,535 and 3 bytes",
+    "length",
+    "a lone surrogate",
+    "no UTF-8",
+    "the definition's own",
+    "cut",
+    "bytes after",
+    "flip",
+    "random",
+    "none",
+]
+
+
+@st.composite
+def _bundle_payloads(draw: st.DrawFn) -> tuple[str, int, bytes]:
+    """What was done, the LSN of the record, and its payload after it: sound facts, and one
+    field of one of them hostile."""
+    how = draw(st.sampled_from(_FAULTS_OF_A_BUNDLE))
+    lsn = draw(st.sampled_from([0, 1, _LSN, 2**62]) | st.integers(0, 2**62))
     if how == "random":
         return how, lsn, draw(st.binary(max_size=80))
-    check, version = draw(_TEXT), draw(_TEXT)
-    at = draw(_I64)
-    back = 0 if how == "a distance of 0" else draw(st.integers(1, max(1, lsn)))
-    if how == "a distance past the log's start":
-        back = lsn + draw(st.integers(1, 2**32))
-    data = bytearray(removed_bytes.payload_of(back, check, version, at))
+    # Of the first fact's place, so of any later one's too.
+    backs = st.integers(1, lsn + bundle_bytes.FIRST)
+    drawn = draw(st.lists(_drawn_facts(backs), min_size=1, max_size=4))
+    facts = [one.written() for one in drawn]
+    place = draw(st.integers(0, len(facts) - 1))
+    one, own = drawn[place], lsn + bundle_bytes.FIRST + sum(map(len, facts[:place]))
+    back = draw(backs)
+    count = len(facts)
+
+    def _as(check: str | bytes) -> bytes:
+        return bundle_bytes.removal_of(back, check=check, version=one.version)
+
+    def _citing(back: int) -> bytes:
+        return one._replace(back=(back,)).written()
+
     match how:
+        case "no fact":
+            count, facts = 0, draw(st.sampled_from([[], facts]))
+        case "the greatest count":
+            count = 2**32 - 1
+        case "a count one over":
+            count += 1
+        case "a count one under":
+            count -= 1
+        case "kind":
+            kind = draw(st.sampled_from([0, 3, 255]) | st.integers(3, 255))
+            facts[place] = bytes([kind]) + facts[place][1:]
         case "signature":
-            data[0] = draw(st.integers(1, 255))
+            code = draw(st.integers(2, 255) if one.definition is not None else st.integers(1, 255))
+            facts[place] = facts[place][:1] + bytes([code]) + facts[place][2:]
         case "a role too few":
-            del data[1:9]
+            # What is left says a role that is not there; the bytes after it are read as one.
+            facts[place] = _citing(back)[:2] + _citing(back)[10:]
         case "a role too many":
-            data[1:1] = struct.pack("<Q", draw(_BACKS))
+            head, rest = facts[place][:2], facts[place][2:]
+            facts[place] = head + struct.pack("<Q", back) + rest
+        case "a distance of 0":
+            facts[place] = _citing(0)
+        case "a distance past the log's start":
+            facts[place] = _citing(own + draw(st.just(1) | st.integers(1, 2**32)))
+        case "a distance of 2^63":
+            facts[place] = _citing(2**63)
+        case "a distance of 2^64 - 1":
+            facts[place] = _citing(2**64 - 1)
+        case "a length of 65,535 and 3 bytes":
+            facts[-1] = b"\1\0\xff\xff" + draw(st.binary(min_size=3, max_size=3))
         case "length":
-            data[17:19] = struct.pack(
-                "<H", draw(st.sampled_from([0, 1, 0xFFFF]) | st.integers(0, 0xFFFF))
-            )
+            off = draw(st.sampled_from([-256, -1, 1, 256]))
+            sound = written(draw(SOUND).members())
+            facts[place] = bundle_bytes.definition_of(sound, length=(len(sound) + off) % 65_536)
+        case "a lone surrogate":
+            facts[place] = _as(b"\xed\xa0\x80")
         case "no UTF-8":
-            bad = draw(st.sampled_from([b"\xff", b"\xed\xa0\x80", b"\xc0\x80", b"\xc3"]))
-            if draw(st.booleans()):
-                data = bytearray(removed_bytes.payload_of(back, bad, version, at))
-            else:
-                data = bytearray(removed_bytes.payload_of(back, check, bad, at))
+            facts[place] = _as(draw(st.sampled_from([b"\xff", b"\xc0\x80", b"\xc3"])))
+        case "the definition's own":
+            fault, definition = draw(hostile_definitions())
+            facts[place] = bundle_bytes.definition_of(definition[:65_535], *one.back)
+            how = f"the definition's own: {fault}"
+        case _:
+            pass
+    data = bytearray(bundle_bytes.payload_of(*facts, at=draw(_I64), count=count))
+    match how:
         case "cut":
             del data[draw(st.integers(0, len(data) - 1)) :]
         case "bytes after":
@@ -4302,35 +4396,37 @@ def _check_removed_payloads(draw: st.DrawFn) -> tuple[str, int, bytes]:
     return how, lsn, bytes(data)
 
 
-@settings(max_examples=examples(500))
-@given(_check_removed_payloads())
-def test_any_bytes_as_a_check_removed_decode_exactly_or_are_corruption(
+_ALWAYS_REFUSED_BUNDLES = {
+    "no fact",
+    "the greatest count",
+    "a count one over",
+    "a count one under",
+    "kind",
+    "signature",
+    "a distance of 0",
+    "a distance past the log's start",
+    "a distance of 2^63",
+    "a distance of 2^64 - 1",
+    "a length of 65,535 and 3 bytes",
+    "a lone surrogate",
+    "no UTF-8",
+    "cut",
+    "bytes after",
+}
+
+
+@settings(max_examples=examples(1000))
+@given(_bundle_payloads())
+def test_any_bytes_as_a_bundle_record_decode_exactly_or_are_corruption(
     drawn: tuple[str, int, bytes],
 ) -> None:
-    from gregoreo.facts.domain.checks.definition import CheckRemoved
-    from gregoreo.facts.infrastructure.check_fact_codec import (
-        decode_check_removed,
-        encode_check_removed,
-    )
-
     how, lsn, payload = drawn
-    told = removed_bytes.told_by(payload)
-    event(f"a CHECK_REMOVED payload, {how}: {'refused' if told is None else 'read'}")
-    if told is None:
+    refused = bundle_bytes.told_by(lsn, payload) is None
+    event(f"a BUNDLE payload, {how}: {'refused' if refused else 'read'}")
+    if how in _ALWAYS_REFUSED_BUNDLES | {"none"}:  # what the strategy says it did, it did
+        assert refused == (how != "none")
+    if refused:
         with pytest.raises(WALCorrupted):
-            decode_check_removed(payload)
-        with pytest.raises(WALCorrupted):
-            list(decode_record(lsn, removed_bytes.CHECK_REMOVED, payload))
+            list(decode_record(lsn, RecordType.BUNDLE, payload))
         return
-    fact = CheckRemoved(told.check, told.version, told.at)
-    assert decode_check_removed(payload) == (fact, told.back)
-    assert encode_check_removed(fact, told.back) == payload
-    if told.back > lsn:
-        event("a definition before the log begins: refused")
-        with pytest.raises(WALCorrupted):
-            list(decode_record(lsn, removed_bytes.CHECK_REMOVED, payload))
-        return
-    event("a definition in the log: cited")
-    assert list(decode_record(lsn, removed_bytes.CHECK_REMOVED, payload)) == [
-        Recorded(lsn, fact, context=(lsn - told.back,))
-    ]
+    _bundle_as_told(lsn, payload, list(decode_record(lsn, RecordType.BUNDLE, payload)))

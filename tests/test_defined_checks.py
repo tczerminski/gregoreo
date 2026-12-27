@@ -2,8 +2,8 @@
 
 `define` and `remove` decide which fact `ingest` writes, and `apply` alone changes the
 state, live and at a replay. What is held here: the table and its drawing, each of its
-rows, every refusal with the state equal before and after, and the LSN a removal cites as
-its cause, which is that of the definition in force and of no earlier life of the name.
+rows, every refusal with the state equal before and after, and the LSN a removal or a
+redefinition cites as its cause, which is that of the definition in force and of no earlier life of the name.
 Random histories against a model are in tests/test_defined_checks_machine.py.
 
 The identities are those of tests/check_facts.py, worked out with `sha256sum`.
@@ -23,6 +23,7 @@ from gregoreo.facts.domain.events import Recorded
 from gregoreo.ingest.domain.defined_checks import (
     MAX_CHECKS,
     DefinedChecks,
+    IllegalFact,
     NotDefined,
     TooManyChecks,
 )
@@ -34,9 +35,11 @@ from tests.check_facts import (
     CPU_90_IDENTITY,
     ESCAPED,
     ESCAPED_IDENTITY,
+    HOT_60,
     OTHER_SEMANTICS,
     OTHER_SEMANTICS_IDENTITY,
     UP,
+    UP_07,
     UP_IDENTITY,
 )
 from tests.drawn_definitions import up_with
@@ -47,11 +50,18 @@ UP_VERSION = "e1b2d5cd41b197ca"
 CPU_90_VERSION = "f28eb6c4bca665e9"
 CPU_80_VERSION = "090f20e6dd22216f"
 OTHER_VERSION = "f9d3c1cecf6ccd32"
+OTHER_CPU = up_with(name=b'"cpu_high"')
 
 type Fact = Recorded[CheckDefined] | Recorded[CheckRemoved]
 
 
-def defined(definition: bytes, lsn: int) -> Recorded[CheckDefined]:
+def defined(definition: bytes, lsn: int, *cited: int) -> Recorded[CheckDefined]:
+    """A definition at `lsn` that cites the ones at `cited`: the one it replaces, or none."""
+    return Recorded(lsn, CheckDefined.of(definition, AT), context=cited)
+
+
+def held(definition: bytes, lsn: int) -> Recorded[CheckDefined]:
+    """A definition as it is in force: what it says and where, not what it replaced."""
     return Recorded(lsn, CheckDefined.of(definition, AT))
 
 
@@ -75,7 +85,8 @@ def ended(checks: DefinedChecks, fact: Fact) -> str | None:
     before = checks.in_force(name)
     apply: Callable[[Fact], object] = checks.apply
     assert apply(fact) is None
-    assert checks.in_force(name) == (fact if isinstance(fact.event, CheckDefined) else None)
+    now = Recorded(fact.lsn, fact.event) if isinstance(fact.event, CheckDefined) else None
+    assert checks.in_force(name) == now
     return None if before is None else before.event.identity
 
 
@@ -94,7 +105,7 @@ def refused(checks: DefinedChecks, kind: type[ValueError], act: Callable[[], obj
 
 TABLE = {
     (UNDEFINED, CheckDefined): (DEFINED, "reported", ()),
-    (DEFINED, CheckDefined): (DEFINED, "reported", ()),
+    (DEFINED, CheckDefined): (DEFINED, "replacing", ("replaced",)),
     (DEFINED, CheckRemoved): (UNDEFINED, "reported", ("defined",)),
 }
 
@@ -170,7 +181,7 @@ def test_each_row_is_taken() -> None:
 
     second = checks.define(CPU_80, AT + 2)
     assert second == CheckDefined("cpu_high", CPU_80_VERSION, CPU_80, AT + 2)
-    assert ended(checks, Recorded(300, second)) == CPU_90_IDENTITY
+    assert ended(checks, Recorded(300, second, context=(200,))) == CPU_90_IDENTITY
     assert checks.state("cpu_high") is DEFINED
     assert checks.in_force("cpu_high") == Recorded(300, second)
     assert checks.snapshot() == {
@@ -203,7 +214,7 @@ def test_a_decision_changes_nothing_until_it_is_applied() -> None:
         assert checks.state("up") is UNDEFINED
         assert checks.in_force("up") is None
         assert checks.state("cpu_high") is DEFINED
-        assert checks.in_force("cpu_high") == defined(CPU_90, 100)
+        assert checks.in_force("cpu_high") == held(CPU_90, 100)
 
 
 def test_a_definition_in_force_is_no_new_fact() -> None:
@@ -211,11 +222,11 @@ def test_a_definition_in_force_is_no_new_fact() -> None:
     checks = after(defined(UP, 100))
     assert checks.define(UP, AT) is None
     assert checks.define(UP, AT + 60_000) is None
-    assert checks.in_force("up") == defined(UP, 100)
+    assert checks.in_force("up") == held(UP, 100)
 
 
 def test_a_definition_no_longer_in_force_is_a_new_fact() -> None:
-    checks = after(defined(CPU_90, 100), defined(CPU_80, 200))
+    checks = after(defined(CPU_90, 100), defined(CPU_80, 200, 100))
     assert checks.define(CPU_80, AT) is None
     assert checks.define(CPU_90, AT) == CheckDefined("cpu_high", CPU_90_VERSION, CPU_90, AT)
 
@@ -226,10 +237,10 @@ def test_a_definition_no_longer_in_force_is_a_new_fact() -> None:
 def test_a_redefinition_back_is_cited_by_its_newest_definition() -> None:
     """One identity has two definitions in the log, and the first of them is over: a removal
     that cited it would name a cause that another definition had already ended."""
-    checks = after(defined(CPU_90, 100), defined(CPU_80, 200))
-    assert ended(checks, defined(CPU_90, 300)) == CPU_80_IDENTITY
-    assert checks.in_force("cpu_high") == defined(CPU_90, 300)
-    assert checks.snapshot() == {"cpu_high": defined(CPU_90, 300)}
+    checks = after(defined(CPU_90, 100), defined(CPU_80, 200, 100))
+    assert ended(checks, defined(CPU_90, 300, 200)) == CPU_80_IDENTITY
+    assert checks.in_force("cpu_high") == held(CPU_90, 300)
+    assert checks.snapshot() == {"cpu_high": held(CPU_90, 300)}
     assert checks.remove("cpu_high", CPU_90_VERSION, AT)[1] == 300
 
 
@@ -248,7 +259,7 @@ def test_a_definition_after_a_removal_is_a_new_life() -> None:
 def test_another_definition_after_a_removal_closes_nothing() -> None:
     checks = after(defined(CPU_90, 100), removed("cpu_high", CPU_90_VERSION, 200, 100))
     assert ended(checks, defined(CPU_80, 300)) is None
-    assert checks.snapshot() == {"cpu_high": defined(CPU_80, 300)}
+    assert checks.snapshot() == {"cpu_high": held(CPU_80, 300)}
 
 
 def test_a_name_may_look_like_an_identity() -> None:
@@ -260,7 +271,7 @@ def test_a_name_may_look_like_an_identity() -> None:
     assert fact is not None
     assert fact.check == UP_IDENTITY
     assert ended(checks, Recorded(200, fact)) is None
-    assert checks.in_force("up") == defined(UP, 100)
+    assert checks.in_force("up") == held(UP, 100)
     removal, cited = checks.remove(UP_IDENTITY, fact.version, AT)
     assert cited == 200
     assert (
@@ -297,7 +308,7 @@ def test_a_name_past_ascii_is_a_name() -> None:
 def test_a_removal_of_what_is_not_in_force_is_refused(check: str, version: str) -> None:
     """By the whole identity: a removal by name alone, sent again, would remove a check that
     somebody defined in between."""
-    checks = after(defined(UP, 100), defined(CPU_90, 200), defined(CPU_80, 300))
+    checks = after(defined(UP, 100), defined(CPU_90, 200), defined(CPU_80, 300, 200))
     refused(checks, NotDefined, lambda: checks.remove(check, version, AT))
     cited = 300 if check == "cpu_high" else 100  # in force, so that only the identity is wrong
     refused(checks, ValueError, lambda: checks.apply(removed(check, version, 400, cited)))
@@ -340,19 +351,76 @@ def test_bytes_that_are_no_definition_are_refused(definition: bytes) -> None:
     refused(checks, InvalidDefinition, lambda: checks.define(definition, AT))
 
 
+@pytest.mark.parametrize("cited", [(), (100,)])
 @pytest.mark.parametrize("lsn", [100, 200])
-def test_a_fact_that_defines_what_is_in_force_is_refused(lsn: int) -> None:
-    """`ingest` writes no such fact, so a log that holds one is damaged."""
+def test_a_fact_that_defines_what_is_in_force_is_refused(lsn: int, cited: tuple[int, ...]) -> None:
+    """`ingest` writes no such fact, so a log that holds one is damaged, whatever it cites."""
     checks = after(defined(UP, 100))
-    refused(checks, ValueError, lambda: checks.apply(defined(UP, lsn)))
+    refused(checks, ValueError, lambda: checks.apply(defined(UP, lsn, *cited)))
+
+
+@pytest.mark.parametrize(
+    "cited",
+    [
+        (),  # a first definition of a name that has one
+        (500, 500),
+        (500, 400),
+        (400,),  # the definition before the one in force
+        (300,),  # another check's
+        (499,),
+        (501,),
+        (0,),
+        (600,),  # the redefinition itself
+    ],
+)
+def test_a_redefinition_that_cites_anything_but_the_definition_in_force_is_refused(
+    cited: tuple[int, ...],
+) -> None:
+    checks = after(defined(UP, 300), defined(CPU_90, 400), defined(CPU_80, 500, 400))
+    refused(checks, IllegalFact, lambda: checks.apply(defined(CPU_90, 600, *cited)))
+    assert ended(checks, defined(CPU_90, 600, 500)) == CPU_80_IDENTITY
+
+
+@pytest.mark.parametrize("before", [[], [defined(UP, 500), removed("up", UP_VERSION, 550, 500)]])
+def test_a_first_definition_that_cites_one_is_refused(before: list[Fact]) -> None:
+    """The one of an earlier life replaces nothing either: the removal ended it."""
+    checks = after(*before)
+    refused(checks, IllegalFact, lambda: checks.apply(defined(UP_07, 600, 500)))
+    assert ended(checks, defined(UP_07, 600)) is None
+
+
+@pytest.mark.parametrize("without", [[], [defined(CPU_90, 100)]])
+def test_without_the_one_it_replaced_a_redefinition_is_refused(without: list[Fact]) -> None:
+    """The counterfactual of the role `replaced`: with no definition the name is undefined, and
+    with the one before it another is in force. Neither history has this redefinition."""
+    redefinition = defined(OTHER_CPU, 300, 200)
+    whole = after(defined(CPU_90, 100), defined(CPU_80, 200, 100), redefinition)
+    assert whole.in_force("cpu_high") == held(OTHER_CPU, 300)
+    checks = after(*without)
+    refused(checks, IllegalFact, lambda: checks.apply(redefinition))
+
+
+def test_a_config_s_changes_cite_what_each_ends() -> None:
+    checks = after(defined(UP, 400), defined(UP_07, 450, 400), defined(UP, 500, 450))
+    assert checks.changes({"up": UP_07}, AT) == [(CheckDefined.of(UP_07, AT), (500,))]
+    # What is in force and wanted is no change; a first definition cites nothing.
+    checks.apply(defined(CPU_90, 600))
+    assert checks.changes({"up": UP, "cpu_high": CPU_80, "hot": HOT_60}, AT) == [
+        (CheckDefined.of(CPU_80, AT), (600,)),
+        (CheckDefined.of(HOT_60, AT), ()),
+    ]
+    assert checks.changes({"up": UP_07}, AT) == [
+        (CheckRemoved("cpu_high", CPU_90_VERSION, AT), (600,)),
+        (CheckDefined.of(UP_07, AT), (500,)),
+    ]
 
 
 def test_a_fact_refused_leaves_the_next_one_as_it_would_have_been() -> None:
     checks = after(defined(CPU_90, 100))
-    refused(checks, ValueError, lambda: checks.apply(defined(CPU_90, 200)))
+    refused(checks, ValueError, lambda: checks.apply(defined(CPU_90, 200, 100)))
     refused(checks, ValueError, lambda: checks.apply(removed("cpu_high", CPU_80_VERSION, 300, 100)))
     assert checks.remove("cpu_high", CPU_90_VERSION, AT)[1] == 100
-    assert ended(checks, defined(CPU_80, 400)) == CPU_90_IDENTITY
+    assert ended(checks, defined(CPU_80, 400, 100)) == CPU_90_IDENTITY
 
 
 @pytest.mark.parametrize("without", [[], [defined(CPU_90, 100)]])
@@ -360,7 +428,7 @@ def test_without_its_definition_a_removal_is_refused(without: list[Fact]) -> Non
     """The counterfactual of the role `defined`. In the second history the name is defined all
     the same: what a removal needs is the definition it cites, not any one of that name."""
     removal = removed("cpu_high", CPU_80_VERSION, 300, 200)
-    whole = after(defined(CPU_90, 100), defined(CPU_80, 200), removal)
+    whole = after(defined(CPU_90, 100), defined(CPU_80, 200, 100), removal)
     assert whole.state("cpu_high") is UNDEFINED
     checks = after(*without)
     refused(checks, ValueError, lambda: checks.apply(removal))
@@ -386,7 +454,7 @@ def test_a_removal_that_cites_anything_but_the_definition_in_force_is_refused(
 ) -> None:
     """Its cause is checked at a replay too: `explain` answers from the LSN the log holds."""
     checks = after(
-        defined(CPU_90, 100), defined(CPU_80, 200), defined(UP, 300), defined(CPU_90, 400)
+        defined(CPU_90, 100), defined(CPU_80, 200, 100), defined(UP, 300), defined(CPU_90, 400, 200)
     )
     removal = removed("cpu_high", CPU_90_VERSION, 500, *cited)
     refused(checks, ValueError, lambda: checks.apply(removal))
@@ -409,7 +477,7 @@ def test_a_stored_definition_of_other_semantics_is_in_force_like_any() -> None:
     check can be built from it here, and it can be removed and replaced."""
     checks = after(defined(OTHER_SEMANTICS, 100))
     assert checks.state("up") is DEFINED
-    assert checks.in_force("up") == defined(OTHER_SEMANTICS, 100)
+    assert checks.in_force("up") == held(OTHER_SEMANTICS, 100)
     assert checks.remove("up", OTHER_VERSION, AT) == (CheckRemoved("up", OTHER_VERSION, AT), 100)
     # `define` refuses its bytes as news (above). In force they are none: the repeat of what
     # is there is answered before anything is judged.
@@ -417,7 +485,7 @@ def test_a_stored_definition_of_other_semantics_is_in_force_like_any() -> None:
 
     fact = checks.define(UP, AT)
     assert fact == CheckDefined("up", UP_VERSION, UP, AT)
-    assert ended(checks, Recorded(200, fact)) == OTHER_SEMANTICS_IDENTITY
+    assert ended(checks, Recorded(200, fact, context=(100,))) == OTHER_SEMANTICS_IDENTITY
 
 
 # --- the limit --------------------------------------------------------------------------------
@@ -446,7 +514,7 @@ def looped() -> DefinedChecks:
     Made once, so only to be asked: the tests that apply restore its snapshot into an
     aggregate of their own."""
     many = (defined(one_of_many(number), 200 + number) for number in range(1, 99_999))
-    return after(defined(OTHER_FIRST, 100), defined(FIRST, 101), *many)
+    return after(defined(OTHER_FIRST, 100), defined(FIRST, 101, 100), *many)
 
 
 @pytest.fixture(scope="module")
@@ -493,8 +561,10 @@ def test_at_the_limit_only_a_new_name_is_refused(full: DefinedChecks) -> None:
     refused(full, InvalidDefinition, lambda: full.define(b"{}", AT))
     for lsn, definition in ((200_001, OTHER_FIRST), (200_002, FIRST)):  # and back
         fact = full.define(definition, AT)
+        replaced = full.in_force("check_000000")
         assert fact is not None
-        full.apply(Recorded(lsn, fact))
+        assert replaced is not None
+        full.apply(Recorded(lsn, fact, context=(replaced.lsn,)))
         assert full.in_force("check_000000") == Recorded(lsn, fact)
     refused(full, TooManyChecks, lambda: full.define(CPU_90, AT))
 
@@ -527,7 +597,7 @@ def test_a_history_past_the_limit_is_applied_and_restored(full: DefinedChecks) -
     assert ended(full, defined(ESCAPED, 200_002)) is None
     again = restored(full.snapshot())
     assert len(again.snapshot()) == 100_002
-    assert again.in_force("cpu_high") == defined(CPU_90, 200_001)
+    assert again.in_force("cpu_high") == held(CPU_90, 200_001)
     # Over it a name that is defined may still be redefined, and one removal is not enough.
     assert again.define(CPU_80, AT) is not None
     another = up_with(name=b'"another"')
@@ -542,16 +612,16 @@ def test_a_history_past_the_limit_is_applied_and_restored(full: DefinedChecks) -
 def test_a_restored_aggregate_is_the_same_one() -> None:
     """With the LSNs: past retention only the snapshot says what a removal has to cite."""
     original = after(
-        defined(CPU_90, 100), defined(CPU_80, 200), defined(CPU_90, 300), defined(UP, 400)
+        defined(CPU_90, 100), defined(CPU_80, 200, 100), defined(CPU_90, 300, 200), defined(UP, 400)
     )
     checks = DefinedChecks()
     checks.restore(original.snapshot())
     assert checks.snapshot() == original.snapshot()
-    assert checks.in_force("cpu_high") == defined(CPU_90, 300)
+    assert checks.in_force("cpu_high") == held(CPU_90, 300)
     assert checks.define(UP, AT) is None
     refused(checks, NotDefined, lambda: checks.remove("cpu_high", CPU_80_VERSION, AT))
     assert checks.remove("cpu_high", CPU_90_VERSION, AT)[1] == 300
-    assert ended(checks, defined(CPU_80, 500)) == CPU_90_IDENTITY
+    assert ended(checks, defined(CPU_80, 500, 300)) == CPU_90_IDENTITY
     assert ended(checks, removed("up", UP_VERSION, 600, 400)) == UP_IDENTITY
 
 
@@ -559,7 +629,7 @@ def test_a_restore_replaces_what_was_defined() -> None:
     """A name of before that stayed would be in force here and in no log."""
     checks = after(defined(UP, 100), defined(CPU_90, 200))
     checks.restore({"cpu_high": defined(CPU_80, 300)})
-    assert checks.snapshot() == {"cpu_high": defined(CPU_80, 300)}
+    assert checks.snapshot() == {"cpu_high": held(CPU_80, 300)}
     assert checks.state("up") is UNDEFINED
     refused(checks, NotDefined, lambda: checks.remove("up", UP_VERSION, AT))
     checks.restore({})
@@ -575,7 +645,7 @@ def test_a_snapshot_is_by_name_in_ascending_order() -> None:
     assert list(after(*facts).snapshot().items()) == expected
     assert list(after(*reversed(facts)).snapshot().items()) == expected
     # A name redefined, or removed and defined again, keeps its place.
-    again = after(*facts, defined(CPU_80, 500), removed("up", UP_VERSION, 600, 300))
+    again = after(*facts, defined(CPU_80, 500, 400), removed("up", UP_VERSION, 600, 300))
     again.apply(defined(UP, 700))
     assert list(again.snapshot()) == ["cpu_high", "up", "up@", name]
 
@@ -604,7 +674,7 @@ def test_what_was_restored_from_changes_nothing_later() -> None:
     checks = DefinedChecks()
     checks.restore(source)
     source.clear()
-    assert checks.in_force("up") == defined(UP, 100)
+    assert checks.in_force("up") == held(UP, 100)
     given = after(defined(UP, 100)).snapshot()
     checks.restore(given)
     checks.apply(removed("up", UP_VERSION, 200, 100))

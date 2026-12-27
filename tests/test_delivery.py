@@ -295,8 +295,8 @@ def test_a_delivery_to_nobody_is_a_fact_also_beside_a_failure_of_its_lsn() -> No
     # After the segment's header, snapshot and snapshot end:
     rtypes = [rtype for _, rtype, _ in medium.open(segment).recover()][3:]
     assert rtypes == [
-        RecordType.CHECK_DEFINED,
-        RecordType.CHECK_DEFINED,
+        RecordType.BUNDLE,
+        RecordType.BUNDLE,
         RecordType.EVENTS,
         RecordType.DELIVERED,
         RecordType.DELIVERY_FAILED,

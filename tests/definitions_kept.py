@@ -8,6 +8,7 @@ the rule is written again here.
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from gregoreo.facts.domain import DomainEvent, Recorded
 from gregoreo.facts.domain.audit import AuditEntry, CheckDefinedEntry, CheckRemovedEntry
@@ -72,13 +73,13 @@ class Kept:
 
     @property
     def said(self) -> list[tuple[int, DomainEvent]]:
-        """`facts` without the LSN each removal cites, to compare with the audit's."""
+        """`facts` without the LSNs they cite, to compare with the audit's."""
         return [(entry.lsn, entry.event) for entry in self.facts]
 
     @property
     def audited(self) -> list[tuple[int, DomainEvent]]:
         """The same facts as the audit has them, of the whole life of the log. The audit
-        does not keep what a removal cites. A version that another took the place of is no
+        does not keep what a fact cites. A version that another took the place of is no
         fact of its own: `ended` has those."""
         found: list[tuple[int, DomainEvent]] = []
         definitions = {entry.lsn for entry in self.audit if isinstance(entry, CheckDefinedEntry)}
@@ -123,13 +124,21 @@ class Kept:
         return dict(sorted(held.items()))
 
 
+def as_held(entry: Recorded[Any]) -> Recorded[Any]:
+    """A definition as it is in force: its LSN and what it says, not what it replaced."""
+    return Recorded(entry.lsn, entry.event)
+
+
 def in_force(facts: Iterable[Fact], held: InForce | None = None) -> InForce:
-    """By name, in ascending order. A removal that ends anything but what is in force, by its
-    version and by the LSN it cites, is a fault of the log and fails here."""
+    """By name, in ascending order, each as a snapshot has it: its LSN and what it says. A
+    fact that cites anything but what is in force, or a removal of another version, is a fault
+    of the log and fails here."""
     held = dict(held or {})
     for entry in facts:
         if holds(entry, CheckDefined):
-            held[entry.event.check] = entry
+            replaced = held.get(entry.event.check)
+            assert entry.context == (() if replaced is None else (replaced.lsn,))
+            held[entry.event.check] = Recorded(entry.lsn, entry.event)
         elif holds(entry, CheckRemoved):
             ended = held.pop(entry.event.check)
             assert (ended.event.version, (ended.lsn,)) == (entry.event.version, entry.context)

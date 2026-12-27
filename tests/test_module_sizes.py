@@ -67,6 +67,8 @@ The ceilings:
   WAL (ADR 0049), listed by name: 600 each;
 - `definition.py`, a check's canonical definition and its validator, and
   `check_fact_codec.py`, the bytes of the fact that holds one: 600 each;
+- `bundle.py` and `bundle_codec.py`, the kinds of fact a bundle holds and the
+  record they are written in: 600 each;
 - the modules the helpers around the log's class moved to (the segments, the
   catalog, the checks of a log as it is read, its opening, the check of its
   files), listed by name: 600 each;
@@ -121,6 +123,8 @@ NEW_MODULES = [
     "gregoreo/facts/infrastructure/audit_codec.py",
     "gregoreo/facts/infrastructure/audit_scanner.py",
     "gregoreo/facts/infrastructure/check_fact_codec.py",
+    "gregoreo/facts/domain/bundle.py",
+    "gregoreo/facts/infrastructure/bundle_codec.py",
     "gregoreo/facts/infrastructure/decision_codec.py",
     "gregoreo/facts/infrastructure/phase_entry_codec.py",
     "gregoreo/facts/infrastructure/wire.py",

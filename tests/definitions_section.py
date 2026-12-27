@@ -4,9 +4,9 @@ The layout is written here a second time, with nothing taken from gregoreo, so a
 and a decoder that agree on another one fail. The section is the last of the body:
 
     COUNT u32, then per definition in force, ascending by the check's name:
-    LSN u64 (of its CHECK_DEFINED record) | LENGTH u32 | the record's payload
+    LSN u64 (of its CheckDefined) | LENGTH u32 | the stored definition (bundle_bytes.py)
 
-One definition a name, its record written before the snapshot, no two at one LSN. Around it:
+One definition a name, written before the snapshot, no two at one LSN. Around it:
 VERSION u8 | BODY_LENGTH u64 | BODY_CRC32 u32, then the body, the whole cut into payloads of
 65,536 bytes. Every number is little-endian.
 """
@@ -17,7 +17,7 @@ import json
 import struct
 import zlib
 
-from tests import check_defined_bytes
+from tests import bundle_bytes
 
 VERSION = 9
 PAYLOAD_SIZE = 65_536
@@ -67,7 +67,7 @@ def told_by(data: bytes, lsn: int = LSN) -> dict[str, tuple[int, int, bytes]] | 
             return None
         written, length = struct.unpack_from("<QI", data, at)
         payload = data[at + 12 : at + 12 + length]
-        told = check_defined_bytes.told_by(payload)
+        told = bundle_bytes.told_by_stored(payload)
         if len(payload) < length or told is None or written >= lsn:
             return None
         found.append((json.loads(told[1])["name"], (written, *told)))

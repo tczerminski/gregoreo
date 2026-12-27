@@ -220,10 +220,14 @@ class Life:
         floor = kept.heads[0]
         self.forgotten += any(one.lsn < floor for one in kept.in_force.values())
         gone = [
-            f"{entry.event.identity} removed at LSN {entry.lsn}: its definition at LSN "
-            f"{entry.context[0]} is beyond retention"
+            f"{entry.event.identity} defined at LSN {entry.lsn}: the definition it replaced at "
+            f"LSN {cited} is beyond retention"
+            if isinstance(entry.event, CheckDefined)
+            else f"{entry.event.identity} removed at LSN {entry.lsn}: its definition at LSN "
+            f"{cited} is beyond retention"
             for entry in kept.facts
-            if not isinstance(entry.event, CheckDefined) and entry.context[0] < floor
+            for cited in entry.context
+            if cited < floor
         ]
         assert list(report.beyond_retention) == gone
         self.beyond += len(gone)

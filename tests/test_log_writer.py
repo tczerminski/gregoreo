@@ -2,11 +2,13 @@
 appends, rolls, recovers and answers. The catalog and the compaction have files of
 their own (test_catalog_writer.py, test_compaction.py)."""
 
+import contextlib
 import inspect
 import itertools
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
-from typing import TYPE_CHECKING, override
+from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -33,6 +35,7 @@ from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import (
     Encoded,
     RecordType,
@@ -42,7 +45,12 @@ from gregoreo.facts.infrastructure.event_log import (
 from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import TORN, Medium, MemoryMedium
 from gregoreo.facts.infrastructure.open_log import OpenLog
-from gregoreo.facts.infrastructure.segments import RetainedSegments, SegmentInfo, compacted_name
+from gregoreo.facts.infrastructure.segments import (
+    RetainedSegments,
+    SegmentInfo,
+    base_of,
+    compacted_name,
+)
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
@@ -50,9 +58,11 @@ from gregoreo.ingest.application.config import DEFAULT_SEGMENT_SIZE
 from gregoreo.ingest.infrastructure.compaction import Compaction
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from tests import medium_tools
-from tests.check_facts import AT, CPU_80, CPU_90, UP, UP_DEFINED
+from tests.bundle_bytes import removal_body, stored_of
+from tests.check_facts import AT, CPU_80, CPU_90, HOT_60, HOT_65, NEW, NEW_IDENTITY, UP, UP_BUNDLE
 from tests.definitions_in_force import InForce
 from tests.delivering import Receiver, delivering, report_all
+from tests.disk_faults import CachingOps
 from tests.faults import for_each_failure
 from tests.log_tools import CATALOG, CPU, compact, rolled_log, segment_records
 from tests.log_tools import cataloged as _catalog
@@ -64,11 +74,15 @@ from tests.log_tools import refused_as_found as _refused_as_found
 from tests.log_tools import segment_definitions as _segment_definitions
 from tests.log_tools import segment_file as _segment
 from tests.log_tools import verify_refuses as _verify_refuses
-from tests.stores import events_from, forget, open_test_store, whole_records, writer_of
+from tests.stores import (
+    append_reported,
+    events_from,
+    forget,
+    open_test_store,
+    whole_records,
+    writer_of,
+)
 from tests.test_quarantine import copy_of
-
-if TYPE_CHECKING:
-    from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 
 # --- segments -------------------------------------------------------------
 
@@ -165,12 +179,10 @@ def test_the_store_rolls_once_per_batch_after_its_facts_and_never_at_a_report() 
                 DeliveryFailed,
                 DeliveryRestored,
                 SegmentCompacted,
-                CheckDefined,
-                CheckRemoved,
             )
-        ](self, event: E, context: tuple[int, ...] = ()) -> list[Recorded[E]]:
+        ](self, event: E) -> list[Recorded[E]]:
             calls.append("fact")
-            return super().append(event, context=context)
+            return super().append(event)
 
         @override
         def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
@@ -698,22 +710,64 @@ def test_every_job_is_made_by_the_seam_for_its_segment_on_the_log_s_medium() -> 
     log.close()
 
 
-def test_a_definition_is_appended_and_read_back() -> None:
-    from gregoreo.facts.domain.checks.definition import CheckDefined
+def test_a_bundle_is_one_write_and_one_sync(tmp_path: Path) -> None:
+    from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 
+    ops = CachingOps(tmp_path / "log")
+    name, version = NEW_IDENTITY.split("@")
+    with (
+        DiskMedium(ops.root, base_of, ops=ops) as medium,
+        contextlib.closing(_recovered(medium, DEFAULT_SEGMENT_SIZE)) as log,
+    ):
+        hot = append_reported(log, CheckDefined.of(HOT_60, AT))
+        new = append_reported(log, CheckDefined.of(NEW, AT))
+        active = log.segments()[-1].name
+        before, calls = medium.size(active), len(ops.calls)
+        facts: list[CheckDefined | CheckRemoved] = [
+            CheckDefined.of(UP, AT + 1),
+            CheckDefined.of(HOT_65, AT + 1),
+            CheckRemoved(name, version, AT + 1),
+        ]
+        written = log.append_bundle(
+            list(zip(facts, [(), (hot.lsn,), (new.lsn,)], strict=True)), AT + 1
+        )
+        # The bundle is whole or not there because it is one record, written at once; and
+        # what it answers with was synced.
+        made = [call for call in ops.calls[calls:] if call != "fstat_size"]
+        assert made == ["write", "fsync"]
+        assert medium.size(active) == before + 372
+    assert written == [
+        Recorded(before + 29, facts[0]),
+        Recorded(before + 178, facts[1], context=(hot.lsn,)),
+        Recorded(before + 339, facts[2], context=(new.lsn,)),
+    ]
+    # What a power cut right after leaves on the disk.
+    with DiskMedium(ops.crash(), base_of, read_only=True) as medium:
+        reader = LogReader(medium, locked=False)
+        assert list(reader.recover()[1]) == [hot, new, *written]
+        reader.close()
+
+
+@pytest.mark.parametrize(
+    ("rtype", "payload"),
+    [
+        # What each held, whole and as it was written: a definition and a removal of its own.
+        (29, stored_of(UP)),
+        (30, b"\0" + (300).to_bytes(8, "little") + removal_body()),
+        (29, UP_BUNDLE),
+        (30, UP_BUNDLE),
+    ],
+)
+def test_a_record_of_type_29_or_30_refuses_the_log(rtype: int, payload: bytes) -> None:
+    # Retired: no log is kept that holds one (docs/adr/0042), and a number is not used again.
     m = MemoryMedium()
     log = _recovered(m, DEFAULT_SEGMENT_SIZE)
     active = log.segments()[-1].name
-    before = m.size(active)
-    fact = CheckDefined.of(UP, AT)
-    [recorded] = log.append(fact)
-    assert recorded == Recorded(before, fact)
-    assert m.size(active) == before + 173  # a header of 17 and a payload of 156
-    assert m.content(active)[-1] == (before, 29, UP_DEFINED)
     log.close()
-    reader = LogReader(m, locked=False)
-    assert list(reader.recover()[1]) == [recorded]
-    reader.close()
+    medium_tools.append_record(m, active, rtype, payload)
+    for full_read in (False, True):
+        _refused_as_found(m, rf"unknown record type {rtype}\b", full_read=full_read)
+    _verify_refuses(m, rf"unknown record type {rtype}\b")
 
 
 def test_definitions_are_read_back_across_a_roll() -> None:
@@ -727,12 +781,12 @@ def test_definitions_are_read_back_across_a_roll() -> None:
         CheckDefined.of(CPU_90, AT + 1),
         CheckDefined.of(CPU_80, AT + 2),
     ]
-    written = [*log.append(facts[0])]
+    written = [append_reported(log, facts[0])]
     in_force = InForce()
     in_force.met(written[0])
     assert log.roll(in_force.snapshot)
-    for fact in facts[1:]:
-        written += log.append(fact)
+    written.append(append_reported(log, facts[1]))
+    written.append(append_reported(log, facts[2], written[1].lsn))
     assert len(log.segments()) == 2
     log.close()
     again = LogWriter(m)

@@ -128,6 +128,11 @@ that the files name were moved by arithmetic, not by an output of the version un
 - Its write in the audit was 115 bytes: 17 of header, 1 of flag, 13 before the payload, and the payload. So a place is 115
   less after the first, and 230 less after the second.
 
+Then a definition's record became one of a bundle's facts, which is longer: 17 bytes of header, 8 of time and 4 of
+count, then 1 of kind, 1 of signature, 2 of length and the canonical JSON. That is 5 bytes more than before, and 13
+more where the definition replaces another, whose distance it has. So the LSNs are 15 more after the first three
+definitions, and 28 more after the second `hot`. The audit's writes did not change, nor did the places in it.
+
 ## When a page changes on purpose
 
 Then these files are no longer what the pages should be, and the comparison has done its work for that page. Delete the

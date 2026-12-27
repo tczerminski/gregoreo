@@ -30,7 +30,7 @@ from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
 from gregoreo.verify import verify_log
-from tests.check_defined_bytes import bits_flipped, bytes_inserted, cuts, payload_of, record_of
+from tests.bundle_bytes import bits_flipped, bytes_inserted, cuts, record_of, stored_of
 from tests.check_facts import (
     AT,
     CPU_80,
@@ -58,8 +58,8 @@ from tests.drawn_definitions import STRUCTURE, up_of_size, up_with
 from tests.faults import for_each_failure
 from tests.log_tools import compact, delete_first, recovered, segment_file, verify_refuses
 from tests.medium_tools import append_record, files, segment_start, segments
-from tests.stores import copied, whole_records
-from tests.test_check_defined_record import SPOILT
+from tests.stores import append_reported, copied, whole_records
+from tests.test_check_facts_stored import SPOILT
 
 UP_SECTION = section(item(100, UP_DEFINED))
 # In the order of their names, which is not that of their identities: "up@" comes after
@@ -130,7 +130,7 @@ def test_definitions_are_written_in_the_order_of_their_names() -> None:
     snapshot = _snapshot(*entries)
     assert list(snapshot.definitions) == list(SEVERAL)
     payloads = snapshot_codec.encode(snapshot)
-    items = [item(900 - i, payload_of(d, AT + i)) for i, d in enumerate(SEVERAL.values())]
+    items = [item(900 - i, stored_of(d, AT + i)) for i, d in enumerate(SEVERAL.values())]
     assert payloads == sealed(body(section(*items)))
     assert snapshot_codec.encode(_snapshot(*reversed(entries))) == payloads
     back = snapshot_codec.decode(payloads)
@@ -145,7 +145,7 @@ def test_definitions_of_the_most_bytes_go_over_several_payloads(semantics: bytes
     snapshot = _snapshot(*(Recorded(i, defined(d)) for i, d in enumerate(definitions)))
     payloads = snapshot_codec.encode(snapshot)
     assert len(payloads) == 4  # 12 x 16,407 bytes
-    items = [item(i, payload_of(d)) for i, d in enumerate(definitions)]
+    items = [item(i, stored_of(d)) for i, d in enumerate(definitions)]
     assert payloads == sealed(body(section(*items)))
     assert snapshot_codec.decode(payloads) == snapshot
 
@@ -209,7 +209,7 @@ def test_what_a_snapshot_cannot_hold_is_refused_before_a_roll_writes(
 
     m = MemoryMedium()
     log = recovered(m, 1)
-    log.append(defined())
+    append_reported(log, defined())
     before = files(m)
 
     def moved(lsn: int) -> Snapshot:
@@ -228,7 +228,7 @@ def test_what_a_snapshot_cannot_hold_is_refused_before_a_roll_writes(
     log.close()
 
 
-CPU_ITEM, UP_ITEM = item(300, payload_of(CPU_90)), item(100, UP_DEFINED)
+CPU_ITEM, UP_ITEM = item(300, stored_of(CPU_90)), item(100, UP_DEFINED)
 
 # A section, and what the refusal says.
 DAMAGED: dict[str, tuple[bytes, str]] = {
@@ -237,26 +237,26 @@ DAMAGED: dict[str, tuple[bytes, str]] = {
     "at the last LSN there is": (section(item(2**64 - 1, UP_DEFINED)), "after its snapshot"),
     "out of order": (section(UP_ITEM, CPU_ITEM), "definitions not sorted or not unique"),
     "in the order of the identities": (
-        section(item(50, payload_of(SEVERAL["up2"])), UP_ITEM),
+        section(item(50, stored_of(SEVERAL["up2"])), UP_ITEM),
         "definitions not sorted or not unique",
     ),
     "one twice": (section(UP_ITEM, UP_ITEM), "definitions not sorted or not unique"),
     "one twice, at two LSNs and two times": (
-        section(UP_ITEM, item(101, payload_of(UP, AT + 1))),
+        section(UP_ITEM, item(101, stored_of(UP, AT + 1))),
         "definitions not sorted or not unique",
     ),
     # A name has one definition in force, though the two are different checks.
     "two versions of one name": (
-        section(CPU_ITEM, item(400, payload_of(CPU_80))),
+        section(CPU_ITEM, item(400, stored_of(CPU_80))),
         "definitions not sorted or not unique",
     ),
     "two versions of one name, by their identities": (
-        section(item(400, payload_of(CPU_80)), CPU_ITEM),
+        section(item(400, stored_of(CPU_80)), CPU_ITEM),
         "definitions not sorted or not unique",
     ),
     # Two records cannot begin at one place in the log.
     "two at one LSN": (
-        section(item(100, payload_of(CPU_90)), UP_ITEM),
+        section(item(100, stored_of(CPU_90)), UP_ITEM),
         "two definitions at LSN 100",
     ),
     "a count of one over": (section(CPU_ITEM, UP_ITEM, count=3), "truncated"),
@@ -269,7 +269,7 @@ DAMAGED: dict[str, tuple[bytes, str]] = {
     "a length of none": (section(item(100, UP_DEFINED, length=0)), "check defined"),
     "the greatest length": (section(item(100, UP_DEFINED, length=2**32 - 1)), "truncated"),
     "a length over the next one's head": (
-        section(item(300, payload_of(CPU_90), length=len(payload_of(CPU_90)) + 1), UP_ITEM),
+        section(item(300, stored_of(CPU_90), length=len(stored_of(CPU_90)) + 1), UP_ITEM),
         "check defined",
     ),
     "bytes after": (UP_SECTION + b"\0", "trailing bytes"),
@@ -321,14 +321,14 @@ def test_a_definition_with_a_byte_inserted_and_its_lengths_right() -> None:
     longer = [
         UP[:at] + bytes([byte]) + UP[at:] for at in range(len(UP) + 1) for byte in b"a1" + STRUCTURE
     ]
-    held = [_held(section(item(100, payload_of(one)))) for one in longer]
+    held = [_held(section(item(100, stored_of(one)))) for one in longer]
     assert held == [is_stored(one) for one in longer]
     assert any(held)
 
 
 def test_several_definitions_with_any_bit_flipped_or_cut_anywhere() -> None:
     entries = zip((300, 200, 100), (CPU_90, UP, ESCAPED), strict=True)
-    whole = section(*(item(lsn, payload_of(d)) for lsn, d in entries))
+    whole = section(*(item(lsn, stored_of(d)) for lsn, d in entries))
     assert _held(whole)
     assert not any([_held(cut) for cut in cuts(whole)])
     # The judge says of each flip what `_held` holds the codec to. Of each of the three it
@@ -387,11 +387,11 @@ def test_a_start_from_a_snapshot_is_one_from_the_whole_log(rolls: int) -> None:
     # own record, however many segments ago that was.
     reader = LogReader(m, locked=False, full_read=True)
     _, events = reader.recover()
-    facts = {entry.lsn: entry for entry in events}
+    facts = {entry.lsn: entry.event for entry in events}
     for start in starts[1:]:
         snapshot = reader.snapshot_of(start)
         assert snapshot.definitions == said[start]
-        assert all(facts[entry.lsn] == entry for entry in snapshot.definitions.values())
+        assert all(facts[one.lsn] == one.event for one in snapshot.definitions.values())
     reader.close()
     assert reader.first_snapshot() == empty_snapshot(0)
     assert starts[1:] == list(said)
@@ -427,7 +427,7 @@ def test_compaction_and_retention_leave_what_is_in_force() -> None:
         asked()
     assert log.segments()[0].start > held.lsn
     log.close()
-    assert not any(rtype == 29 for name in segments(m) for _, rtype, _ in whole_records(m, name))
+    assert not any(rtype == 31 for name in segments(m) for _, rtype, _ in whole_records(m, name))
     # And a start that writes: it finds the same, and rolls on from it.
     log = LogWriter(m, 1)
     newest, events = log.recover()

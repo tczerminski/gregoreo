@@ -155,7 +155,10 @@ class ChecksComeAndGo(RuleBasedStateMachine):
             if name not in config
         ]
         came = [
-            (CheckDefined.of(canonical(_check(name, threshold)), now), ())
+            (
+                CheckDefined.of(canonical(_check(name, threshold)), now),
+                (self.in_force[name][1],) if name in self.in_force else (),
+            )
             for name, threshold in sorted(config.items())
             if name not in self.in_force or self.in_force[name][0] != threshold
         ]

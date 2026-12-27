@@ -18,18 +18,20 @@ import pytest
 from gregoreo.facts.domain.checks import Alert, Check, CheckClosing
 from gregoreo.facts.domain.checks.base import AlertTransition
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
+from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.verify import verify_log
-from tests.check_facts import AT, CPU_90, CPU_90_IDENTITY, UP
+from tests.check_facts import AT, CPU_90, CPU_90_IDENTITY, HOT_60, HOT_65, NEW, NEW_IDENTITY, UP
 from tests.definitions_kept import Kept, cpu, up
 from tests.disk_faults import CachingOps, Unsynced, for_each_syscall_failure
 from tests.faults import for_each_failure
+from tests.log_tools import recovered
 from tests.medium_tools import files
-from tests.stores import copied, open_test_store
+from tests.stores import append_reported, copied, open_test_store
 
 LATER = AT + 60_000
 CPU = {"__name__": "cpu", "job": "api"}
@@ -354,7 +356,7 @@ def test_a_write_that_fails_or_is_short_or_meets_a_full_disk_writes_no_half_defi
 
 @pytest.mark.parametrize(
     ("before", "after", "size"),
-    [((), (up,), 17 + 11 + 145), ((up,), (), 17 + 39)],
+    [((), (up,), 17 + 12 + 149), ((up,), (), 17 + 12 + 32)],
     ids=["a definition", "a removal"],
 )
 def test_a_fact_cut_at_any_byte_is_written_again(
@@ -394,3 +396,97 @@ def test_a_fact_cut_at_any_byte_is_written_again(
     # The audit's record of it, with the log's record whole.
     for cut in range(audit_begins, len(written[AUDIT])):
         restarted(ends, cut)
+
+
+# --- several facts in one record ----------------------------------------------------------------
+
+
+def _hot_and_new(medium: Medium) -> list[Recorded[Any]]:
+    log = recovered(medium, 1 << 20)
+    try:
+        return [append_reported(log, CheckDefined.of(one, AT)) for one in (HOT_60, NEW)]
+    finally:
+        log.close()
+
+
+def _three_facts(medium: Medium, hot: int, new: int) -> list[Recorded[Any]]:
+    log = recovered(medium, 1 << 20)
+    name, version = NEW_IDENTITY.split("@")
+    try:
+        return list(
+            log.append_bundle(
+                [
+                    (CheckDefined.of(UP, LATER), ()),
+                    (CheckDefined.of(HOT_65, LATER), (hot,)),
+                    (CheckRemoved(name, version, LATER), (new,)),
+                ],
+                LATER,
+            )
+        )
+    finally:
+        log.close()
+
+
+def _wanted() -> tuple[Check, Check]:
+    return up(), Check("hot", {"__name__": "temp"}, 65.0)
+
+
+def _facts_found(root: Path) -> list[Recorded[Any]]:
+    """What a start's reading finds, the torn tail cut away; then what the start of a store
+    with the checks of the bundle makes of it is the same, whatever was left."""
+    with DiskMedium(root, base_of, ops=Unsynced()) as medium:
+        found = Kept.of(medium).facts
+        with _start(medium, *_wanted()) as store:
+            held = store.snapshot(1 << 40).definitions
+    assert {name: entry.event for name, entry in held.items()} == {
+        "hot": CheckDefined.of(HOT_65, LATER),
+        "up": CheckDefined.of(UP, LATER),
+    }
+    return found
+
+
+def test_a_bundle_cut_at_any_byte_is_whole_or_not_there(tmp_path: Path) -> None:
+    whole = tmp_path / "whole"
+    whole.mkdir()
+    with DiskMedium(whole, base_of) as medium:
+        before = _hot_and_new(medium)
+        [name] = [name for name in medium.names() if name.startswith("wal/")]
+        begins = medium.size(name)
+        bundle = _three_facts(medium, *(entry.lsn for entry in before))
+        assert medium.size(name) == begins + 372
+    for cut in range(372 + 1):
+        root = tmp_path / "cut"
+        shutil.copytree(whole, root)
+        with (root / name).open("r+b") as file:
+            file.truncate(begins + cut)
+        assert _facts_found(root) == before + (bundle if cut == 372 else []), cut
+        shutil.rmtree(root)
+
+
+def test_a_crash_at_the_write_or_the_sync_of_a_bundle_leaves_all_of_it_or_nothing(
+    tmp_path: Path,
+) -> None:
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    with DiskMedium(seed, base_of) as medium:
+        before = _hot_and_new(medium)
+    answered: list[Recorded[Any]] = []
+    left = set()
+
+    def scenario(ops: CachingOps) -> None:
+        answered.clear()
+        with DiskMedium(ops.root, base_of, ops=ops) as medium:
+            answered.extend(_three_facts(medium, *(entry.lsn for entry in before)))
+
+    def check(root: Path) -> None:
+        found = _facts_found(root)
+        assert found[:2] == before
+        left.add((len(answered), len(found) - 2))
+        if answered:  # what was answered is there
+            assert found[2:] == answered
+
+    for_each_syscall_failure(scenario, check, ops=partial(CachingOps, seed=seed))
+    assert (0, 0) in left
+    assert (3, 3) in left
+    # Never a part of it; whole and not answered, where the crash came after the sync.
+    assert left <= {(0, 0), (0, 3), (3, 3)}

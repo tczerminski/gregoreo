@@ -1,14 +1,15 @@
 """Random histories of definitions and removals: `DefinedChecks` against a plain model.
 
 The model is a dict, name -> (version, LSN of its definition). A definition is a fact unless
-its identity is in force, and closes what the name had. A removal is one only of the
-identity in force, cites that LSN, and closes it. Three names in four versions each, so that
+its identity is in force, cites the one the name had, if any, and closes it. A removal is
+one only of the identity in force, cites that LSN, and closes it. Three names in four versions each, so that
 names are redefined back and defined again after a removal. A decision may come to nothing,
 as when its write fails, and the aggregate may be replaced by one restored from its snapshot.
 
 After each step the aggregate equals the model, and so does another one fed every fact from
-the first on: a replay is the same code. Each removal is also tried on the history without
-the definition it cites, which refuses it (the counterfactual of its cause).
+the first on: a replay is the same code. Each removal and each redefinition is also tried on
+the history without the definition it cites, which has no such fact (the counterfactual of
+its cause).
 """
 
 import hashlib
@@ -27,7 +28,7 @@ from hypothesis.stateful import (
 
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.events import Recorded
-from gregoreo.ingest.domain.defined_checks import DefinedChecks, NotDefined
+from gregoreo.ingest.domain.defined_checks import DefinedChecks, IllegalFact, NotDefined
 from tests.check_facts import AT
 from tests.drawn_definitions import up_with
 from tests.drawn_types import rule
@@ -54,6 +55,8 @@ REACHED = {
     "UNDEFINED -CheckDefined-> DEFINED",
     "DEFINED -CheckDefined-> DEFINED",
     "DEFINED -CheckRemoved-> UNDEFINED",
+    "a definition that cites the one it replaces",
+    "a definition that cites nothing",
     "a redefinition back to an earlier definition",
     "the same definition after a removal",
     "a removal of a definition defined more than once",
@@ -67,6 +70,12 @@ REACHED = {
     "refused: a removal that cites an earlier life",
     "refused: a removal that cites another fact",
     "refused: a removal that cites no one fact",
+    "refused: a removal that cites nothing",
+    "refused: a redefinition that cites an earlier life",
+    "refused: a redefinition that cites another fact",
+    "refused: a redefinition that cites no one fact",
+    "refused: a redefinition that cites nothing",
+    "refused: a first definition that cites a fact",
     "restored with checks defined",
     "restored with none",
 }
@@ -94,6 +103,15 @@ class DefinedChecksMachine(RuleBasedStateMachine):
         assert (None if before is None else before.event.identity) == closing
         self.checks.apply(entry)
         self.history.append(entry)
+
+    def _without(self, cited: int) -> DefinedChecks:
+        """The checks as the history without that definition, the newest of its name, leaves
+        them."""
+        without = DefinedChecks()
+        for entry in self.history:
+            if entry.lsn != cited:
+                without.apply(entry)
+        return without
 
     def _lives(self, name: str, version: str) -> int:
         """How many times this identity was defined."""
@@ -124,7 +142,14 @@ class DefinedChecksMachine(RuleBasedStateMachine):
             )
         self._reach(f"{'UNDEFINED' if before is None else 'DEFINED'} -CheckDefined-> DEFINED")
         closing = None if before is None else f"{name}@{before[0]}"
-        self._written(Recorded(self.lsn + gap, fact), closing)
+        cited = () if before is None else (before[1],)
+        self._reach(f"a definition that cites {'the one it replaces' if cited else 'nothing'}")
+        entry = Recorded(self.lsn + gap, fact, context=cited)
+        if before is not None:
+            without = self._without(before[1])
+            with pytest.raises(IllegalFact):
+                without.apply(entry)
+        self._written(entry, closing)
         self.model[name] = (version, self.lsn)
 
     @precondition(lambda self: self.model)
@@ -142,10 +167,7 @@ class DefinedChecksMachine(RuleBasedStateMachine):
         if self._lives(name, version) > 1:
             self._reach("a removal of a definition defined more than once")
         self._reach("DEFINED -CheckRemoved-> UNDEFINED")
-        without = DefinedChecks()
-        for entry in self.history:
-            if entry.lsn != cited:
-                without.apply(entry)
+        without = self._without(cited)
         self._written(Recorded(self.lsn + gap, fact, context=(cited,)), f"{name}@{version}")
         del self.model[name]
         with pytest.raises(NotDefined):
@@ -173,32 +195,56 @@ class DefinedChecksMachine(RuleBasedStateMachine):
     @rule(data=st.data())
     def remove_by_a_fact_of_another_cause(self, data: st.DataObject) -> None:
         name = data.draw(st.sampled_from(sorted(self.model)))
+        version = self.model[name][0]
+        removal = CheckRemoved(name, version, self.at)
+        for cited, how in self._wrong_causes(name).items():
+            self._reach(f"refused: a removal that cites {how}")
+            self._refused(Recorded(self.lsn + 1, removal, context=cited))
+
+    @precondition(lambda self: self.model)
+    @rule(data=st.data())
+    def redefine_by_a_fact_of_another_cause(self, data: st.DataObject) -> None:
+        name = data.draw(st.sampled_from(sorted(self.model)))
+        in_force = VERSIONS[name].index(self.model[name][0])
+        number = data.draw(st.sampled_from([n for n in range(len(THRESHOLDS)) if n != in_force]))
+        fact = CheckDefined.of(DEFINITIONS[name][number], self.at)
+        for cited, how in self._wrong_causes(name).items():
+            self._reach(f"refused: a redefinition that cites {how}")
+            self._refused(Recorded(self.lsn + 1, fact, context=cited))
+
+    @precondition(lambda self: self.history and len(self.model) < len(NAMES))
+    @rule(data=st.data(), number=_NUMBERS)
+    def define_first_by_a_fact_that_cites_one(self, data: st.DataObject, number: int) -> None:
+        name = data.draw(st.sampled_from([name for name in NAMES if name not in self.model]))
+        # Its own earlier life among them, which a removal ended.
+        cited = data.draw(st.sampled_from([entry.lsn for entry in self.history]))
+        self._reach("refused: a first definition that cites a fact")
+        fact = CheckDefined.of(DEFINITIONS[name][number], self.at)
+        self._refused(Recorded(self.lsn + 1, fact, context=(cited,)))
+
+    def _wrong_causes(self, name: str) -> dict[tuple[int, ...], str]:
+        """The causes that a fact ending the definition in force may not have, each with what
+        is wrong with it. All are tried: drawn, an earlier life would hardly ever be met."""
         version, lsn = self.model[name]
-        # Drawn by what is wrong with it, not by LSN: an earlier life is rare among the facts.
-        wrong: dict[str, list[tuple[int, ...]]] = {
-            "no one fact": [(), (lsn, lsn), (lsn - 1,), (lsn + 1,)]
-        }
+        wrong: dict[tuple[int, ...], str] = {(): "nothing"}
+        wrong |= dict.fromkeys([(lsn, lsn), (lsn - 1,), (lsn + 1,)], "no one fact")
         for entry in self.history:
             fact = entry.event
-            if entry.lsn == lsn:
-                continue
-            earlier = isinstance(fact, CheckDefined) and fact.identity == f"{name}@{version}"
-            wrong.setdefault("an earlier life" if earlier else "another fact", []).append(
-                (entry.lsn,)
-            )
-        how = data.draw(st.sampled_from(sorted(wrong)))
-        cited = data.draw(st.sampled_from(wrong[how]))
-        self._reach(f"refused: a removal that cites {how}")
-        removal = CheckRemoved(name, version, self.at)
-        self._refused(Recorded(self.lsn + 1, removal, context=cited))
+            if entry.lsn != lsn:
+                earlier = isinstance(fact, CheckDefined) and fact.identity == f"{name}@{version}"
+                wrong[entry.lsn,] = "an earlier life" if earlier else "another fact"
+        return wrong
 
     @precondition(lambda self: self.model)
     @rule(data=st.data())
     def define_what_is_in_force_by_a_fact(self, data: st.DataObject) -> None:
         name = data.draw(st.sampled_from(sorted(self.model)))
-        definition = DEFINITIONS[name][VERSIONS[name].index(self.model[name][0])]
+        version, lsn = self.model[name]
+        definition = DEFINITIONS[name][VERSIONS[name].index(version)]
         self._reach("refused: a fact that defines what is in force")
-        self._refused(Recorded(self.lsn + 1, CheckDefined.of(definition, self.at)))
+        for cited in ((), (lsn,)):
+            fact = CheckDefined.of(definition, self.at)
+            self._refused(Recorded(self.lsn + 1, fact, context=cited))
 
     def _refused(self, entry: Fact) -> None:
         """`apply` refuses it; that it changed nothing is the invariant's to say."""
@@ -239,7 +285,7 @@ def test_the_machine_reaches_what_it_is_for() -> None:
     # The same examples at each run, so the reach is a fact about the rules above.
     DefinedChecksMachine.reached.clear()
     fixed = settings(
-        max_examples=150, stateful_step_count=30, deadline=None, derandomize=True, database=None
+        max_examples=500, stateful_step_count=30, deadline=None, derandomize=True, database=None
     )
     run_state_machine_as_test(DefinedChecksMachine, settings=fixed)
     assert DefinedChecksMachine.reached.keys() == REACHED
