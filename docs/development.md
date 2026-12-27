@@ -359,11 +359,11 @@ read, so a run prints the same JSON on any machine.
 
 ### Many checks
 
-What warm-ups, a snapshot and a restart cost a shard with up to 100,000 checks (the numbers
+What a snapshot and a restart cost a shard with up to 100,000 checks (the numbers
 and what they say are in [docs/bench/checks-cost.md](bench/checks-cost.md)):
 
 ```sh
-uv run python -m bench checks-cost   # about 8 minutes
+uv run python -m bench checks-cost   # about 2 minutes
 ```
 
 It prints a JSON object of rows. Every count in it is the same on any machine; `seconds` is
